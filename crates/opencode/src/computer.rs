@@ -58,7 +58,7 @@ mod here {
     /// `program`, without what only the window has to know.
     fn asked(program: &str) -> Command {
         let mut command = Command::new(program);
-        command.env_remove("OPENCODE_SERVER_PASSWORD");
+        command.env_remove(crate::PASSWORD);
         command
     }
 
