@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 use opencode::testing::{Asked, approval, session};
 use rune::{AppSpec, Env, Key, Runtime};
 use serde_json::json;
-use types::{ModelChoice, PermissionMode};
+use types::ModelChoice;
+use types::agents::PermissionMode;
 
 use super::*;
 use crate::kept::Kept;
@@ -65,10 +66,9 @@ fn window(program: PathBuf) -> (Runtime<App>, Asked) {
         fonts: look::FONTS,
         families: look::FAMILIES,
         on_key: Some(App::key),
-        on_key_up_capture: Some(key_up),
         ..AppSpec::new("test", size, || unreachable!("the state is made above"), crate::view::view)
     };
-    let mut drawn = spec.with_state(app).headless_runtime(size, Env::new(true, 1.0));
+    let mut drawn = spec.with_state(app).on_key_up_capture(key_up).headless_runtime(size, Env::new(true, 1.0));
     drawn.window_focus(true);
     drawn.state.focused = true;
     frame(&mut drawn);
@@ -146,7 +146,7 @@ fn what_is_said_goes_out_with_what_was_picked_and_the_text_box_comes_back_with_i
         let line: serde_json::Value = serde_json::from_str(line).unwrap();
         line["to"].as_str().map(str::to_owned)
     });
-    let tell = Tell::Turn { to: to.unwrap(), text: "Run the tests.".into(), heard: None, check: false };
+    let tell = Tell::Turn { to: to.unwrap(), text: "Run the tests.".into(), heard: None, check: false, follows: false };
     drawn.update(move |s, tx| voice_view::hear_voice(s, tell.clone(), tx));
     let prompt = drawn.state.message(HERE, "And again.".into());
     assert_eq!((prompt.model, prompt.permissions), (Some(model), Some(mode)));
