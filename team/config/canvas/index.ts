@@ -156,6 +156,11 @@ const plugin: Plugin.Plugin = {
 				case "chat":
 					if (!(await exists(item.session))) throw new Refusal(`There is no session ${JSON.stringify(item.session)}.`)
 					return { kind: "chat", session: item.session }
+				case "asked": {
+					const { request, path } = item
+					if (typeof request !== "string" || typeof path !== "string" || !request || !path) throw new Refusal("A change that was asked for needs its request and its path.")
+					return { kind: "asked", request, path }
+				}
 				case "changes":
 				case "terminal":
 					return item
