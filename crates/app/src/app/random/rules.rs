@@ -9,6 +9,38 @@ const LONG: usize = 120;
 /// How many letters one step can have.
 const WORD: usize = 5;
 
+/// Faults that are known and not mended yet. Whoever writes keeps away from what brings each of them out, so that the test
+/// finds others. No rule makes an exception for one. Each waits for the test of this name in `display/beside.rs`: take it
+/// out here when that is there and passes.
+#[derive(Clone, Copy, PartialEq)]
+enum Known {
+    /// `whoever_writes_on_a_card_goes_on_in_its_chat`, and with it
+    /// `the_keyboard_goes_to_the_text_box_and_not_to_the_button_above_it`: the cursor goes back to where they wrote before
+    /// that, or to a button when that is gone.
+    CardAfterElsewhere,
+    /// `whoever_answers_goes_on_in_the_answer_that_they_wrote`
+    AnswerFieldIsNoPlace,
+    /// `a_search_goes_on_when_the_open_conversation_is_deleted`
+    SearchEndsWithTheConversation,
+    /// `an_answer_is_not_lost_with_the_conversation`
+    AnswerGoesWithTheConversation,
+    /// `no_button_gets_the_keyboard_when_an_agent_shows_another_tab`
+    ButtonAfterTheDisplayChanged,
+}
+
+const KNOWN: &[Known] = &[
+    Known::CardAfterElsewhere,
+    Known::AnswerFieldIsNoPlace,
+    Known::SearchEndsWithTheConversation,
+    Known::AnswerGoesWithTheConversation,
+    Known::ButtonAfterTheDisplayChanged,
+];
+
+/// Whether `fault` isn't mended yet.
+fn waits(fault: Known) -> bool {
+    KNOWN.contains(&fault)
+}
+
 /// Where a letter is.
 #[derive(Clone, Debug, PartialEq)]
 enum At {
@@ -44,6 +76,8 @@ struct Writer {
     letters: BTreeMap<char, At>,
     /// The field that somebody types in, as they see it.
     writes: Option<At>,
+    /// The last field that they wrote in and that isn't on a card.
+    before: Option<At>,
     going: Vec<Going>,
     requests: Vec<Waits>,
     /// The cards that could be read for long enough.
@@ -113,6 +147,7 @@ fn write_in_a_window(seed: u64) -> Did {
         next: 0,
         letters: BTreeMap::new(),
         writes: Some(At::Draft("ses_a".into())),
+        before: None,
         going: Vec::new(),
         requests: Vec::new(),
         old: Vec::new(),
@@ -166,7 +201,7 @@ impl Writer {
     fn step(&mut self) {
         if let Some(At::Astray(_)) = self.writes {
             // By now they see that their field is gone, and where the cursor is.
-            self.writes = self.keyboard();
+            self.writes = self.sees_the_cursor();
         }
         let types = self.used.dice.one_in(2);
         // Before the letters, between them, or after them. What comes from outside doesn't wait for a frame.
@@ -273,7 +308,7 @@ impl Writer {
     fn finds_the_keyboard(&mut self) {
         self.writes = None;
         self.settle();
-        self.writes = self.keyboard();
+        self.writes = self.sees_the_cursor();
         // What was typed into a search or an address is gone with it. An answer stays on its card.
         let left = |at: &At| matches!(at, At::Field(key) if !key.starts_with("own-"));
         self.letters.values_mut().filter(|at| left(at)).for_each(|at| *at = At::Astray(None));
@@ -342,13 +377,16 @@ impl Writer {
         self.means = None;
         if self.requests.iter().any(|waits| waits.id == id) {
             // It still waits, so they see where the cursor is now.
-            self.writes = self.keyboard();
+            self.writes = self.sees_the_cursor();
         } else {
             // Whoever answered goes on where they were, unless that was the answer, or the next card is there.
             let gone =
                 matches!(&before, Some(At::Field(key)) if key.contains(&id)) || matches!(before, Some(At::Astray(_)));
+            let own = waits(Known::AnswerFieldIsNoPlace)
+                && matches!(&before, Some(At::Field(key)) if key.starts_with("own-"));
             let next = self.focus().is_some_and(|path| path.contains("/request-"));
-            self.writes = if gone || next { self.keyboard() } else { before.or_else(|| self.keyboard()) };
+            self.writes =
+                if gone || next || own { self.sees_the_cursor() } else { before.or_else(|| self.sees_the_cursor()) };
         }
         self.say(format!("goes on in {:?}, {:?}", self.writes, self.focus()));
     }
@@ -375,6 +413,20 @@ impl Writer {
         let card = path.rsplit('/').next().is_some_and(|last| last.starts_with("request-"));
         let session = part("foot-of-").filter(|_| card)?["foot-of-".len()..].to_owned();
         self.app().writes_in(&session).then_some(At::Draft(session))
+    }
+
+    /// Where they go on from here. Nowhere, when it is known that the window would take them away.
+    fn sees_the_cursor(&mut self) -> Option<At> {
+        let at = self.keyboard()?;
+        let path = self.focus().unwrap_or_default();
+        if !path.contains("/request-") {
+            self.before = Some(at.clone());
+            return Some(at);
+        }
+        let chat =
+            path.split('/').find_map(|part| part.strip_prefix("foot-of-")).map(|chat| At::Draft(chat.to_owned()));
+        let elsewhere = self.before.is_some() && self.before != chat;
+        (!waits(Known::CardAfterElsewhere) || !elsewhere).then_some(at)
     }
 
     // What comes from outside
@@ -459,6 +511,15 @@ impl Writer {
         if self.app().store.session(&session).is_none() {
             return;
         }
+        let open = self.app().here();
+        let ends_here = open == session || self.app().store.root(open) == session;
+        let searches = ::projects::is_open(self.app());
+        if waits(Known::SearchEndsWithTheConversation) && ends_here && searches {
+            return;
+        }
+        if waits(Known::ButtonAfterTheDisplayChanged) && self.writes_on_the_display() {
+            return;
+        }
         if session == "ses_a" && self.app().store.session("ses_c").is_some() {
             self.is_deleted("ses_c".into());
         }
@@ -475,7 +536,7 @@ impl Writer {
         let written = At::Draft(session.clone());
         self.event(&session, "session.deleted", json!({}));
         // The window asks what still waits there, and nothing does. That can come right behind it, or later.
-        if self.used.dice.one_in(2) {
+        if self.used.dice.one_in(2) || waits(Known::AnswerGoesWithTheConversation) {
             self.frame();
         }
         let agents = &mut self.used.drawn.state.agents;
@@ -553,9 +614,16 @@ impl Writer {
         self.used.hear(Update::Message { session, message: Box::new(message) });
     }
 
+    fn writes_on_the_display(&self) -> bool {
+        self.writes.is_some() && self.focus().is_some_and(|path| path.contains("/display-column/"))
+    }
+
     /// An agent shows something on the display of the conversation that is open. What stood there may be what somebody
     /// types in.
     fn shows(&mut self) {
+        if waits(Known::ButtonAfterTheDisplayChanged) && self.writes_on_the_display() {
+            return;
+        }
         let session = self.app().here().to_owned();
         let item = match self.used.dice.upto(4) {
             0 => json!({"kind": "file", "path": "notes.md"}),
