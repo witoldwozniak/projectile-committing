@@ -134,9 +134,11 @@ pub fn left<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     let own = draft.written();
     if !own.is_empty() && draft.changing().is_none() {
         let why = draft.problem.as_deref().unwrap_or(NOT_TRIED);
+        let why = &format!("{why} It is back in the text box when this thread asks you something.");
         rows.push(row("own", &own, why, None, |s, session, _| throw_away(s, session), 0));
     }
-    let words = "Not sent. It is back in the text box when this thread asks you something.".to_owned();
+    // Whether it was sent is said for each of them: one may have arrived, and one was thrown away.
+    let words = "What you wrote here".to_owned();
     (!rows.is_empty()).then(|| panel(look, "left", session, words, None, rows))
 }
 
