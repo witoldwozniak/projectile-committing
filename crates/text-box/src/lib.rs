@@ -48,7 +48,7 @@ pub use choice::now as choice;
 pub use draft::{Draft, Known, Picked, Unsent};
 pub use keep::{Broken, restore, save};
 pub use menu::{Kind, is_open, open};
-pub use provider::{Connects, view as without_provider};
+pub use provider::view as without_provider;
 pub use queue::left;
 pub use scenes::scenes;
 pub use submit::{goes_with, send};
@@ -84,8 +84,6 @@ pub struct State {
     deaf: Option<(String, String)>,
     /// A copy of a conversation that is ready, while the user looks at another one.
     copy: Option<String>,
-    /// When the command that connects a provider was copied, on the window's clock.
-    copied: Option<f64>,
     /// The folders whose list of models is empty.
     lacks: HashMap<String, provider::Lack>,
     keeping: keep::Keeping,
@@ -118,7 +116,6 @@ impl State {
             listening: None,
             deaf: None,
             copy: None,
-            copied: None,
             lacks: HashMap::new(),
             keeping: keep::Keeping::default(),
         }
@@ -231,9 +228,6 @@ pub trait TextBoxHost: Host {
     fn answers_to(&self, _session: &str) -> Option<El> {
         None
     }
-
-    /// What connects a model provider to the harness of this window.
-    fn connects(&self) -> Connects;
 
     /// The message `message` of `session` went out. `from_field`: it left the text box just now, whose key is `text-box-` and
     /// the session. Others waited above it, and can go out by themselves, also in a conversation that isn't on screen.
