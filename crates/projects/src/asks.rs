@@ -126,7 +126,11 @@ pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &Tracked) {
         }
         Tracked::Record(record) => came(s, record),
         // After the tracker was away, one that came meanwhile is among all.
-        Tracked::All(records) => records.iter().for_each(|record| came(s, record)),
+        Tracked::All(records) => {
+            records.iter().for_each(|record| came(s, record));
+            let left = left_untrue(s);
+            s.projects_mut().asks.untrue.extend(left);
+        }
         _ => {}
     }
 }
@@ -135,6 +139,30 @@ pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &Tracked) {
 pub fn stops_again<H: ProjectsHost>(s: &H, update: &Tracked) -> bool {
     let Tracked::Refused { ticket, why: Refusal::Changed(_) } = update else { return false };
     s.projects().asks.stopping.iter().any(|stop| stop.ticket == Some(*ticket))
+}
+
+/// The user's stops that came after their task was done, by the ids of their events. A window that ended just then couldn't
+/// take them back, and until that agents may not go on with the task.
+fn left_untrue<H: ProjectsHost>(s: &H) -> Vec<String> {
+    let records = &s.store().records;
+    let mut newest: HashMap<&str, &Record> = HashMap::new();
+    for record in records.iter().filter(|record| record.made.by == Author::User) {
+        if let Content::Event(event) = &record.content
+            && let Some(task) = &event.task
+            && matches!(event.what, Happened::Started | Happened::Failed | Happened::Finished)
+        {
+            newest.insert(task, record);
+        }
+    }
+    let untrue = newest.into_iter().filter(|(task, word)| {
+        let stops = matches!(&word.content, Content::Event(event) if event.what == Happened::Failed);
+        // The tracker's order counts, and no clock.
+        let done = records.get(task).filter(|record| record.revision < word.revision);
+        stops
+            && done
+                .is_some_and(|record| matches!(&record.content, Content::Task(task) if task.state == TaskState::Done))
+    });
+    untrue.map(|(_, word)| word.id.clone()).collect()
 }
 
 /// Takes back what the user didn't do after all. Otherwise the timeline would tell it, and the plugin for tasks go by it.

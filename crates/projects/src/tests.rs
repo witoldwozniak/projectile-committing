@@ -1647,6 +1647,29 @@ fn a_stop_that_came_too_late_leaves_the_task_as_it_ended() {
     }
 }
 
+/// The window that wrote it ended before it could take it back.
+#[test]
+fn a_new_window_takes_back_a_stop_that_came_after_the_task_was_done() {
+    use tracker::{Author, Record, TaskState, Update as Tracked};
+    let removes = |state: TaskState, task_at: u64, word: Record| {
+        let mut stage = worked_on(state, vec![word]);
+        let mut all: Vec<Record> = stage.store.records.iter().cloned().collect();
+        all.iter_mut().filter(|record| record.id == "task_next_0").for_each(|record| record.revision = task_at);
+        let update = Tracked::All(all);
+        stage.hear_tracker(update.clone());
+        hear_tracker(&mut stage, &update, &mut Tx::default());
+        (0..3).for_each(|_| _ = poll(&mut stage, &mut Tx::default()));
+        removed(&stage)
+    };
+    let word = Record { revision: 9, ..sample::stopped("task_next_0") };
+    assert_eq!(removes(TaskState::Done, 8, word.clone()), 1);
+    assert_eq!(removes(TaskState::Done, 10, word.clone()), 0, "an agent said so after the stop");
+    assert_eq!(removes(TaskState::Failed, 8, word.clone()), 0, "it was stopped");
+    let mut agents = word;
+    agents.made.by = Author::Agent("ses_first_room".into());
+    assert_eq!(removes(TaskState::Done, 8, agents), 0, "that isn't the user's");
+}
+
 #[test]
 fn a_start_that_was_refused_did_not_happen() {
     let changed = types::Refusal::Changed("no".into());
