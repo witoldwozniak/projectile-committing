@@ -55,7 +55,7 @@ pub fn tasks<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     // later. And in a conversation that was deleted nobody can answer.
     let asks = |session: &str| s.state(session) != Doing::Waits && !store.works(session) && !store.is_gone(session);
     let waiting = asks::waiting(s).into_iter().filter_map(|(record, task, waits)| match (waits, &task.session) {
-        (asks::Waits::Word, _) => Some(Waiting::Word(record, task)),
+        (asks::Waits::Word | asks::Waits::GoOn, _) => Some(Waiting::Word(record, task)),
         (asks::Waits::Talk, Some(session)) if asks(session) => Some(Waiting::Talk(record, task, session)),
         (asks::Waits::Talk, _) => None,
     });
@@ -70,7 +70,7 @@ pub fn answers<'a, H: ProjectsHost>(s: &'a H, session: &str) -> Option<&'a Recor
         return None;
     }
     let mut waiting = asks::waiting(s).into_iter();
-    let here = waiting.find(|(_, task, waits)| *waits == asks::Waits::Talk && task.session.as_deref() == Some(session));
+    let here = waiting.find(|(_, task, waits)| *waits != asks::Waits::Word && task.session.as_deref() == Some(session));
     here.map(|(record, ..)| record)
 }
 

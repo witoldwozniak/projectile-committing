@@ -967,6 +967,38 @@ fn in_window(app: App, size: (f32, f32)) -> rune::Runtime<App> {
     spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0))
 }
 
+/// It is held back by an approval, which has the text box's place, or it stands above the text box.
+#[test]
+fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_text_box() {
+    use types::tracker::{Asks, Content, TaskState, Update};
+    for waits in [true, false] {
+        let mut app = app();
+        let (tracker, told) = Told::new();
+        app.tracker = Box::new(tracker);
+        arrive(&mut app, vec![session(ROOT, None, "/work", 1), session(THREAD, Some(ROOT), "/work", 2)]);
+        let mut records = worker_that_asks(TaskState::NeedsUser);
+        for record in &mut records {
+            if let Content::Event(event) = &mut record.content {
+                event.asks = Some(Asks::GoOn);
+            }
+        }
+        told.borrow_mut().news.push(Update::All(records));
+        if waits {
+            event(&mut app, "permission.asked", approval(THREAD));
+        }
+        app.go(Place::Session(THREAD.into()), &mut Tx::default());
+        let mut drawn = in_window(app, (1300.0, 900.0));
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        assert_eq!(host::words(&mut drawn).matches("Go on like that? ").count(), 1, "{waits}");
+        let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there")).0;
+        let card = place("waits-task_lamp");
+        assert_eq!(drawn.find(&format!("text-box-{THREAD}")).is_none(), waits);
+        if !waits {
+            assert!(card[1] + card[3] <= place(&format!("text-box-{THREAD}"))[1]);
+        }
+    }
+}
+
 /// Whatever stands above the text box scrolls, so that it stays in sight.
 #[test]
 fn the_text_box_stays_in_sight_in_a_low_window() {

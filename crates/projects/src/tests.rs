@@ -2971,6 +2971,71 @@ fn a_question_stands_in_the_thread_of_its_worker() {
     assert!(says(&drawn, "Choose the lamp").contains(&"Choose the lamp for the first room, works".to_owned()));
 }
 
+/// A change of its task was missed, so nobody knows whether the user wants it like that. One click is the answer.
+#[test]
+fn a_worker_that_is_held_back_goes_on_with_one_click() {
+    use tracker::{Author, Change, Content, Happened, TaskState, Update as Tracked};
+    const THREAD: &str = "ses_player_guide";
+    let held = || {
+        let mut drawn = drawn_in(crate::scenes::held(Look::dark()), (1300.0, 3000.0));
+        drawn.state.done.clear();
+        settle(&mut drawn);
+        drawn
+    };
+    let mut drawn = held();
+    let said = words(&mut drawn);
+    for wanted in
+        ["Go on like that? Choose the lamp", "Full access: it runs commands", "(before: It asks before commands"]
+    {
+        assert!(said.contains(wanted), "{wanted}: {said}");
+    }
+    assert!(answers(&drawn.state, THREAD), "the user can also write to it");
+    assert!(says(&drawn, "player-guide").concat().contains("player-guide, waits for you"));
+
+    // It works while an approval waits. Then it is there all the same, on Home once, and the project counts both.
+    let mut stage = crate::scenes::held(Look::dark());
+    stage.hear(Update::Works { session: THREAD.into(), works: true });
+    let request =
+        types::Request { id: "per_held".into(), session: Some(THREAD.into()), ..types::recordings::approval() };
+    stage.hear(Update::Asked(request));
+    assert!(go_on(&stage, THREAD).is_some() && go_on(&stage, "ses_land").is_none() && !answers(&stage, THREAD));
+    stage.place = Place::Home;
+    let all = waits::all(&stage).len();
+    let mut busy = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut busy);
+    assert_eq!(words(&mut busy).matches("Go on like that? ").count(), 1);
+    assert_eq!(all, 3, "with the approval of the first room");
+    let stops = says(&busy, "Stop this task: Choose the lamp").len();
+    assert_eq!(stops, 1, "its buttons stand on the card, and not in the list of tasks too");
+    assert!(words(&mut busy).contains("Lighthouse: 3 wait for you"), "{}", words(&mut busy));
+
+    // The click is the user's start of what they saw, and the Worker keeps its conversation.
+    let revision = drawn.state.store.records.get("task_next_0").unwrap().revision;
+    click(&mut drawn, "start-task_next_0");
+    let [Done::Saved(word), Done::Saved(Change::Save { revision: from, content: Content::Task(task), .. })] =
+        &drawn.state.done[..]
+    else {
+        panic!("{:?}", drawn.state.done)
+    };
+    let Change::Save { content: Content::Event(word), .. } = word else { panic!("{word:?}") };
+    assert_eq!((word.what, &word.who, *from), (Happened::Started, &Author::User, revision));
+    assert_eq!((task.state, task.session.as_deref()), (TaskState::Working, Some(THREAD)));
+
+    // A question that was answered, or that another one followed, brings up no button.
+    let mut started = sample::gives("task_next_0", 1, "");
+    let Content::Event(event) = &mut started.content else { panic!("it is an event") };
+    event.what = Happened::Started;
+    started.made.by = Author::User;
+    let mut other = sample::asks("task_next_0", THREAD);
+    (other.id, other.made.at) = ("event_later".into(), other.made.at + bits::MINUTE);
+    for (what, record) in [("the user's word", started), ("another question", other)] {
+        let mut drawn = held();
+        drawn.update(|s, _| s.hear_tracker(Tracked::Record(Box::new(record.clone()))));
+        settle(&mut drawn);
+        assert!(drawn.find("start-task_next_0").is_none() && answers(&drawn.state, THREAD), "{what}");
+    }
+}
+
 /// The server doesn't list old and archived conversations, and says nothing about one that was deleted while no window was
 /// open. So the window asks, once.
 #[test]

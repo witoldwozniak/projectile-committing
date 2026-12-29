@@ -217,7 +217,8 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
             _ => continue,
         };
         // One that waits for the user's word has its buttons above, beside what it gives.
-        let here = !waiting.contains(&*record.id) || task.state == TaskState::NeedsUser && task.session.is_some();
+        let talks = task.state == TaskState::NeedsUser && task.session.is_some() && !asks::goes_on(s, record, task);
+        let here = !waiting.contains(&*record.id) || talks;
         let stops = here && asks::can_stop(s, record, task);
         let starts = here && asks::can_start(s, record, task);
         all.push(Listed { record, task, words, color, order, place, stops, starts });

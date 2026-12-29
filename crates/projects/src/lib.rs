@@ -302,6 +302,12 @@ pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     asks::asked_here(s, session)
 }
 
+/// The card of a Worker in `session` that is held back, for the time while something else has the text box's place. Above the
+/// text box it is in [`asked_here`].
+pub fn go_on<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
+    asks::go_on(s, session)
+}
+
 /// What stands under a thread. Its Coordinator tells it what to do, so there is no text box.
 pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
     let look = s.look();

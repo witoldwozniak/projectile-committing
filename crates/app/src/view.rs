@@ -109,12 +109,18 @@ fn chat(s: &App, p: &Pal, alone: bool) -> El {
     // What waits stands above the bar of a thread that is switched to voice, because the microphone stays open.
     let request = approvals::request(s, p);
     let write = || if s.writes() { text_box::view(s) } else { projects::thread_foot(s) };
-    let foot = voice::view(s).or_else(|| request.is_none().then(write));
+    let voice = voice::view(s);
+    // Above the text box it is drawn there.
+    let writes = voice.is_none() && request.is_none() && s.writes();
+    let go_on = if writes { None } else { ::projects::go_on(s, s.here()) };
+    let go_on = go_on.map(|card| rune::col().w_full().px(::look::space::S).pt(::look::space::S).child(card));
+    let foot = voice.or_else(|| request.is_none().then(write));
     rune::col()
         .key("chat")
         .child(conversation::view(s, p, s.here(), projects::heading(s, p, alone)))
         .children(troubles(s, p, s.chat_trouble()))
         .children(pointing::view(s))
+        .children(go_on)
         .children(request)
         .children(foot)
 }

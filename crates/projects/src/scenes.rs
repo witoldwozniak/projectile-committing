@@ -102,6 +102,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/many", "Home with 13 projects", (1400.0, 1500.0), many, draw),
         Scene::new("projects/one", "Home with one project", (1400.0, 900.0), one, draw),
         Scene::new("projects/answer", "A thread whose Worker asked the user something", (1300.0, 500.0), answer, draw),
+        Scene::new("projects/held", "A Worker that is held back after a missed change", (1300.0, 640.0), held, draw),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
         Scene::new("projects/away", "Home while the work tracker is away", (1300.0, 700.0), away, draw),
         Scene::new("projects/asked", "A question with its answers, in a note and on Home", WINDOW, asked, draw),
@@ -404,6 +405,24 @@ pub(crate) fn one(look: Look) -> Window {
     stage.store.projects = Default::default();
     stage.hear(Update::Projects(first));
     stage.store.arrange(&order);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// The user started it as one that asks first. A change was missed, and it has all rights now.
+pub(crate) fn held(look: Look) -> Window {
+    let mut stage = answer(look);
+    let mut agreed = stage.store.records.get("task_next_0").expect("it is in the sample").clone();
+    let tracker::Content::Task(task) = &mut agreed.content else { unreachable!("it is a task") };
+    task.permissions = Some(PermissionMode::AskFirst);
+    let agreed = asks::parts(task);
+    keep(&mut stage, |kept| _ = kept.agreed.insert("task_next_0".into(), agreed));
+    let mut asks = sample::asks("task_next_0", "ses_player_guide");
+    asks.id = "event_held".into();
+    let tracker::Content::Event(event) = &mut asks.content else { unreachable!("it is an event") };
+    event.asks = Some(tracker::Asks::GoOn);
+    event.why = Some("A change of this task was missed.".into());
+    stage.hear_tracker(tracker::Update::Record(Box::new(asks)));
     poll(&mut stage, &mut Tx::default());
     stage
 }
