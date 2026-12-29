@@ -448,6 +448,7 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
     let bar = shows.then(|| actions::bar(s, &on, d.page.marks.get(id)));
     let flash = room.flash.as_ref().is_some_and(|(message, _)| message == id || also.contains(&message.as_str()));
     let (over, enter, right, tapped) = (on.clone(), on.clone(), on.clone(), on.clone());
+    let focused = key.clone();
     let block = if flash { block.fill(s.look().accent.alpha(0.22)) } else { block };
     // On words, a right click and holding a finger select one and open their own menu, which leads on to this one.
     let words = on.clone();
@@ -476,8 +477,10 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
                 pointed.take_if(|known| *known == over.0.message);
             }
         })
-        .on_key(move |s: &mut H, ev: &KeyEvent, _: &mut Tx| {
-            let opens = ev.key == rune::Key::Enter && ev.mods == rune::Mods::NONE;
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+            // A button inside it has its own Enter.
+            let here = tx.focused() == Some(&*focused);
+            let opens = here && ev.key == rune::Key::Enter && ev.mods == rune::Mods::NONE;
             if opens {
                 actions::open_all(s, &enter, None);
             }

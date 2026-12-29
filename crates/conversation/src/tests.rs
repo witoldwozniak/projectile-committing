@@ -2101,3 +2101,43 @@ fn a_flight_is_over_after_a_moment() {
     });
     assert!(!flies(&drawn));
 }
+
+/// A message takes Enter for its menu, but only when it has the keyboard itself.
+#[test]
+fn enter_presses_the_button_inside_a_message() {
+    let on = |key: &'static str| {
+        let mut drawn = scene("conversation/chat");
+        drawn.update(move |s, tx| {
+            // The window comes here, which closes every menu.
+            poll(s, tx);
+            tx.focus(key, true);
+        });
+        drawn.frame(FRAME);
+        assert_eq!(drawn.presented_focus_key(), Some(key));
+        enter(&mut drawn, Mods::NONE);
+        drawn.update(|s, tx| {
+            poll(s, tx);
+        });
+        drawn
+    };
+    let menu = |drawn: &Runtime<Window>| drawn.state.part.menu.is_some();
+    let drawn = on("reaction-👍-m01");
+    assert!(!menu(&drawn) && matches!(drawn.state.done[..], [Done::Saved(_)]), "{:?}", drawn.state.done);
+    let drawn = on("answers-m08");
+    let to = drawn.state.part.room(ROOM).flash.clone().map(|(message, _)| message);
+    assert_eq!((menu(&drawn), to.as_deref()), (false, Some("m08")));
+    assert!(menu(&on("message-m01")));
+}
+
+#[test]
+fn a_click_beside_the_chat_closes_the_menu() {
+    let makes = made();
+    let (_, make) = makes.iter().find(|(name, _)| *name == "conversation/menu").unwrap();
+    let mut drawn = drawn_as(make(Look::dark()), (1060.0, 900.0), beside_the_display);
+    run(&mut drawn, 60);
+    let ([x, y, w, _], _) = drawn.presented("display").unwrap();
+    drawn.pointer_down(x + w / 2.0, y + 300.0);
+    drawn.pointer_up(x + w / 2.0, y + 300.0);
+    drawn.frame(FRAME);
+    assert!(drawn.state.part.menu.is_none());
+}

@@ -19,6 +19,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if s.settings().less_motion {
         cx.reduced_motion(true);
     }
+    // Enter presses the button that has the keyboard, as Space does.
+    cx.press_on_return();
     let scale = cx.env().scale;
     opencode_ui::scroller::set_device_scale(scale);
     projects::less_motion(s, cx.is_reduced_motion());
