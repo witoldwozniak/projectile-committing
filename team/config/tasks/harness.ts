@@ -138,13 +138,22 @@ export class Harness {
 		}
 	}
 
+	/** The models in a folder, once OpenCode has loaded it. It says that there are none for a moment, also when it names the agents
+	 * already. Whoever has no provider gets none after a while. */
 	async models(directory: string): Promise<Model[]> {
-		return ((await within(`the models in ${directory}`, this.ctx().model.list({ location: { directory } } as any))) as unknown as { data: Model[] }).data
+		const end = Date.now() + SETTLE_MS
+		for (let before = -1; ; await Bun.sleep(50)) {
+			const { data } = (await within(`the models in ${directory}`, this.ctx().model.list({ location: { directory } } as any))) as unknown as { data: Model[] }
+			if ((data.length > 0 && data.length === before) || Date.now() > end) return data
+			before = data.length
+		}
 	}
 
 	/** Makes the session, or finds the one with that id. */
 	async create(session: { id: string; directory: string; agent: string; title: string; model?: Choice; mode?: Mode; permissions?: Rule[]; parent?: string }) {
 		const { id, directory, agent, title, model, mode, permissions, parent } = session
+		// A run that begins while there are no models fails, and nothing tries it again.
+		await this.models(directory)
 		const made = this.ctx().session.create({
 			id,
 			title,

@@ -12,6 +12,8 @@ test("the choice, until the winner is through once more", async () => {
 		const coordinator = await world.session(folder)
 		const { duel, task, attempts } = await world.duel(project, folder, `Moment ${nth} of a choice`, MODELS)
 		await until("the choice to be due", async () => (await world.task(task)).fields.state === "needs_user", 30_000)
+		// Otherwise something went wrong before the kill.
+		expect(await states(world, attempts)).toEqual(["done", "done"])
 		await Bun.sleep(400)
 		world.killAtWrite(nth)
 		await world.choose(duel, { winner: attempts[1]! })

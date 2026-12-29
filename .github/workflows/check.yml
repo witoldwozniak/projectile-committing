@@ -150,13 +150,14 @@ jobs:
       - run: bun run check
         working-directory: crates/editors/web
 
-  # Three parts side by side, because one after the other they take a quarter of an hour. Each test file is in exactly one:
-  # `kills` has those about tasks with "kill" in their name, `tasks` the others about tasks, and `rest` everything else.
+  # Parts side by side, because one after the other they take half an hour. Each test file is in exactly one: `kills` has
+  # those about tasks with "kill" in their name, except for the two sweeps through a duel, which are long and have a part each.
+  # `tasks` has the others about tasks, and `rest` everything else.
   team:
     strategy:
       fail-fast: false
       matrix:
-        part: [kills, tasks, rest]
+        part: [kills, duel-kills-until, duel-kills-after, tasks, rest]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -174,7 +175,8 @@ jobs:
       - run: |
           files=$(git ls-files '*.test.ts')
           case $PART in
-            kills) files=$(grep '^config/tasks/.*kill' <<< "$files") ;;
+            kills) files=$(grep '^config/tasks/.*kill' <<< "$files" | grep -v duel-kills) ;;
+            duel-kills-*) files=$(grep "^config/tasks/$PART" <<< "$files") ;;
             tasks) files=$(grep '^config/tasks/' <<< "$files" | grep -v kill) ;;
             rest) files=$(grep -v '^config/tasks/' <<< "$files") ;;
           esac

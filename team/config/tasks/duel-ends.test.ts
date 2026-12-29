@@ -119,9 +119,9 @@ test("one from which nothing comes any more ends by itself, and one that works o
 		expect(await other.events(attempts[0]!)).toEqual([])
 		other.answers.unshift({ said: "Red.", turns: [end("Red it is."), { text: "(quiet)" }] })
 		await other.call("POST", `session/${(await other.task(attempts[2]!)).fields.session}/prompt`, { text: "Red.", metadata: { "projectile-committing-by": "user" } })
-		await until("the results", async () => (await other.events(attempts[0]!)).length > 0)
+		// That comes last, after the results.
+		await until("the choice to be due", async () => (await other.task(task)).fields.state === "needs_user" && (await other.events(task)).length > 0)
 		expect((await other.events(attempts[0]!)).map(({ what, text, why }) => [what, text, why])).toEqual([["failed", "It stopped answering.", expect.stringContaining("Nothing came from it for")]])
-		expect((await other.task(task)).fields.state).toBe("needs_user")
 	} finally {
 		await other.stop()
 	}
