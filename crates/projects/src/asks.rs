@@ -599,6 +599,7 @@ fn word<H: ProjectsHost>(s: &mut H, task: &str, of: &Task, what: Happened, text:
         what,
         text: text.into(),
         why: None,
+        asks: None,
         leads_to: of.session.clone().map(LeadsTo::Session),
         at: s.now(),
     });

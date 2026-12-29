@@ -134,6 +134,7 @@ pub fn kinds() -> Vec<Kind> {
                 ])),
                 must("text", .Text),
                 may("why", .Text),
+                may("asks", word(["go_on"])),
                 may("leads_to", leads_to()),
                 must("at", .Time),
             ]
