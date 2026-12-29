@@ -536,11 +536,12 @@ fn may<H: DuelHost>(s: &H, form: &Form) -> El {
     let asked = form.too_much.filter(|asked| form.permissions != Some(*asked)).map(|asked| {
         let asked = match asked {
             PermissionMode::FullAccess => "full access",
-            PermissionMode::AcceptEdits => "to change files without asking",
-            PermissionMode::AskFirst => "to ask first",
+            PermissionMode::AcceptEdits => "the right to change files without asking",
+            PermissionMode::AskFirst => "the right to ask first",
         };
-        let words =
-            format!("The agent asked for {asked}. The project's Coordinator doesn't have that, so it isn't set.");
+        let words = format!(
+            "The agent asked for {asked}. The project's Coordinator isn't known to have that, so it isn't set."
+        );
         rune::text(words).font(text::SMALL).color(look.waits).wrap()
     });
     col().key("duel-may").w_full().gap(space::XS).child(words).children(asked)

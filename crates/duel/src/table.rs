@@ -109,7 +109,16 @@ pub fn view<H: DuelHost>(s: &H) -> El {
         // Where it is narrow, the numbers go below the name, which stays whole.
         let cells = row().shrink_by(0.0).children(cells.into_iter().map(cell));
         let name = name.grow(1.0).flex_basis(NAME).min_w(0.0);
-        row().w_full().min_h(look.row).flex_wrap().items_center().justify_end().px(space::S).child(name).child(cells)
+        row()
+            .w_full()
+            .min_h(look.row)
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .px(space::S)
+            .py(space::XS)
+            .child(name)
+            .child(cells)
     };
     let head = ["Duels", "Won", "Tied", "Lost", "None"].map(|words| words.to_owned());
     let head = line(bits::note(look, "Model"), head);
