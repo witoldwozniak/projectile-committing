@@ -53,10 +53,11 @@ impl Program {
                 let tell = line.map_err(|why| why.to_string());
                 let tell =
                     tell.and_then(|line| serde_json::from_str(&line).map_err(|_| "a line that isn't known".into()));
-                if send.send(tell.map_err(|why| format!("What looks at this computer said {why}."))).is_err() {
-                    break;
+                // Once the window is closed nobody hears it. It is still read to the end: a program that can't write any more
+                // ends, and this one can be in the middle of an installation.
+                if send.send(tell.map_err(|why| format!("What looks at this computer said {why}."))).is_ok() {
+                    waker();
                 }
-                waker();
             }
             let ended = child.wait().map_or_else(|why| why.to_string(), |status| status.to_string());
             send.send(Err(format!("What looks at this computer has ended ({ended}). \"Check again\" starts it anew.")))
@@ -165,12 +166,19 @@ impl SetupHost for App {
         let waker = self.waker.clone();
         ask(self, |s| &mut s.setting_up, waker, server(), &what);
     }
-    fn has_terminal(&self) -> bool {
+    fn has_team(&self) -> bool {
         true
     }
     fn run(&mut self, command: &str, tx: &mut Tx) {
         let by_hand = format!("run `{command}` in a terminal of your own");
         tools::ToolsHost::terminal(self, tools::Run { name: "Set up".into(), command: command.into(), by_hand }, tx);
+    }
+    fn open_page(&mut self, page: setup::Page, tx: &mut Tx) {
+        let place = match page {
+            setup::Page::Accounts => Place::Accounts(None),
+            setup::Page::Tools => Place::Setup(None),
+        };
+        host::Host::go(self, place, tx);
     }
     fn say(&mut self, why: String) {
         host::Host::say(self, why);

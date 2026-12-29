@@ -2,7 +2,9 @@
 // of JSON each way (../../format/README.md, "Setting up"). It listens nowhere, so no agent has a tool or an address for it.
 // It ends when its input does.
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { SetupFile } from "../config/setups/setup.ts"
 import { HOME } from "../home.ts"
@@ -31,7 +33,11 @@ export const here: At = {
 	write: (path, text) => writeFileSync(path, text, { mode: 0o600 }),
 	setups: () => new SetupFile().setups(),
 	fetch: (address, init) => fetch(address, init),
-	async run(command, say, { input, limit, env } = {}) {
+	async run(command, say, { input, limit, env, whole } = {}) {
+		if (whole) {
+			if (input !== undefined || limit !== undefined) throw new Error("What nothing may cut off has no limit, and what it reads would be lost.")
+			return installs(command, say ?? (() => {}))
+		}
 		const child = Bun.spawn(command, { stdio: [input === undefined ? "ignore" : new Blob([input]), "pipe", "pipe"], timeout: limit, env: { ...process.env, ...env } })
 		const read = async (stream: ReadableStream<Uint8Array>, most = Infinity) => {
 			const decoder = new TextDecoder()
@@ -58,6 +64,42 @@ function read(line: string): Ask {
 		return JSON.parse(line) as Ask
 	} catch {
 		throw new Error("The window sent a line that can't be read.")
+	}
+}
+
+/** How often what a step writes is looked at. */
+const LOOK_MS = 100
+
+/** Runs a step that nothing may cut off, because it could leave the system half changed. It writes into a file, so it can go on
+ * when all of the app is killed, and what a terminal ends with the app isn't this. */
+async function installs(command: string[], say: (line: string) => void) {
+	const folder = mkdtempSync(join(tmpdir(), "projectile-committing-step-"))
+	const file = openSync(join(folder, "wrote"), "ax+", 0o600)
+	// Whoever has it open keeps it, and nothing is left behind.
+	rmSync(folder, { recursive: true })
+	try {
+		const child = Bun.spawn(command, { stdio: ["ignore", file, file], detached: true })
+		const [decoder, part] = [new TextDecoder(), Buffer.alloc(65_536)]
+		let [all, line, at] = ["", "", 0]
+		const read = () => {
+			for (let length; (length = readSync(file, part, 0, part.length, at)) > 0; at += length) {
+				const text = decoder.decode(part.subarray(0, length), { stream: true })
+				all = (all + text).slice(-ERRORS)
+				const lines = (line + text).split(/\r?\n|\r/)
+				line = lines.pop()!
+				for (const each of lines) say(Bun.stripANSI(each))
+			}
+		}
+		while (child.exitCode === null && child.signalCode === null) {
+			await Promise.race([child.exited, Bun.sleep(LOOK_MS)])
+			read()
+		}
+		read()
+		if (line) say(Bun.stripANSI(line))
+		// Both come in one file, in the order in which they were written.
+		return { code: await child.exited, out: all, errors: all }
+	} finally {
+		closeSync(file)
 	}
 }
 

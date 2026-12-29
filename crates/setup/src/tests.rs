@@ -249,3 +249,13 @@ fn a_letter_right_after_the_row_went_ends_nothing() {
     let edits = &drawn.state.state.edits;
     assert!(edits.iter().filter(|((row, _), _)| row == "github_token").all(|(_, edit)| edit.is_secure()));
 }
+
+#[test]
+fn a_row_leads_to_another_page_once_the_team_runs() {
+    let mut drawn = open(first(Look::dark()));
+    assert!(drawn.find("setup-opens-models").is_none(), "there is no other page yet");
+    drawn.update(|s, _| s.starts = false);
+    drawn.frame(0.1);
+    click(&mut drawn, "setup-opens-models");
+    assert_eq!(drawn.state.went, [crate::Page::Accounts]);
+}

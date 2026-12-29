@@ -108,6 +108,23 @@ fn a_step_goes_on_when_the_window_is_closed() {
     until("the program ends by itself", || folder.join("ended").exists());
 }
 
+/// It writes more than a pipe holds, and nobody reads it in the window any more.
+#[test]
+fn a_step_that_writes_much_goes_on_when_the_window_is_closed() {
+    let many = r#"touch "$home/began"; until [ -e "$home/closed" ]; do sleep 0.01; done
+       i=0; while [ $i -lt 20000 ]; do echo '{"tell":"wrote","id":"git","line":"Installing: lamp"}'; i=$((i+1)); done
+       touch "$home/through""#;
+    let (command, folder) = program(many);
+    let mut drawn = alone(command);
+    shows(&mut drawn, "Missing");
+    host::click(&mut drawn, "setup-do-git");
+    until("it began", || folder.join("began").exists());
+    drop(drawn);
+    std::fs::write(folder.join("closed"), "").unwrap();
+    until("the step is through", || folder.join("through").exists());
+    until("the program ends by itself", || folder.join("ended").exists());
+}
+
 #[test]
 fn a_program_that_ends_is_said_and_started_again() {
     let (command, _) = program("exit 3");
@@ -190,5 +207,14 @@ fn the_program_hears_where_the_server_is_over_its_input_alone() {
     assert!(lines[0].contains(r#""server""#) && lines[0].contains("lampoil") && lines[1].contains("check"), "{asked}");
     for file in ["called", "env"] {
         assert!(!std::fs::read_to_string(folder.join(file)).unwrap().contains("lampoil"), "{file}");
+    }
+}
+
+#[test]
+fn a_row_opens_the_page_that_it_names() {
+    let mut app = crate::app::tests::app();
+    for (page, opens) in [(setup::Page::Accounts, Page::Accounts), (setup::Page::Tools, Page::Setup)] {
+        app.open_page(page, &mut Tx::default());
+        assert_eq!(app.page, opens);
     }
 }

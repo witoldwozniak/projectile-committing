@@ -2,7 +2,7 @@
 // used, and the ways of `pass-cli` are those of its documentation.
 
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { SetupFile } from "../config/setups/setup.ts"
@@ -74,6 +74,7 @@ function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = t
 				return Response.json({ message }, { status })
 			}
 			if (pathname === "/api/project") return Response.json([{ canonical: "/" }, ...projects.map((canonical) => ({ canonical }))])
+			if (pathname === "/api/integration") return Response.json({ data: [] })
 			if (pathname.endsWith("/version")) return Response.json({ output: { version: 1, github: w.taken !== undefined, agents: { token: false, ends: null, opens: null } } })
 			if (!w.serverTakes) return Response.json({ message: `refused ${TOKEN}` }, { status: 400 })
 			w.taken = JSON.parse(init.body as string).input.token
@@ -89,6 +90,70 @@ function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = t
 	}
 	return { ...w, w, at, row, click, lines, links }
 }
+
+test("the pages for providers and tools are linked, and say how many are connected", async () => {
+	const { at, row, ran } = world()
+	expect(await row("models")).toMatchObject({ state: "missing", goes: { page: "accounts" } })
+	const { fetch } = at
+	at.fetch = async (address, init) => (address.includes("/api/integration?") ? Response.json({ data: [{ name: "OpenAI", connections: [{}] }, { name: "xAI", connections: [] }, { name: "browser", source: "mcp", connections: [{}] }] }) : fetch(address, init))
+	expect(await row("models")).toMatchObject({ state: "there", says: "Connected: OpenAI." })
+	expect(await row("tools")).toMatchObject({ goes: { page: "tools" } })
+	delete at.server
+	for (const id of ["models", "tools"]) expect([(await row(id)).state, (await row(id)).goes]).toEqual(["unknown", undefined])
+	expect(passes(ran)).toEqual([])
+})
+
+/** Everything under `folder` that some program could read, and what this process has open. */
+const files = (folder: string) => readdirSync(folder, { recursive: true, withFileTypes: true }).filter((file) => file.isFile()).map((file) => join(file.parentPath, file.name))
+
+test("the address of a sign-in is in no file, and only a step that says so outlives the app", async () => {
+	for (const [id, program, ask, line] of [
+		["proton_pass", "pass-cli", "info", "https://account.proton.me/login?code=lampoil"],
+		["claude", "claude", "auth status", "https://claude.com/oauth/authorize?state=lampoil"],
+	] as const) {
+		const temporary = join(home, "tmp")
+		mkdirSync(temporary, { recursive: true })
+		// It prints the address and then looks at what its output is.
+		writeFileSync(join(home, "bin", program), `#!/bin/sh
+case "$*" in
+--version) echo "2.1.300 (Claude Code)"; exit;;
+"${ask}") echo '{"loggedIn": false}'; exit 1;;
+esac
+echo "Open ${line}"
+out=$(readlink /proc/$$/fd/1 /proc/$$/fd/2); echo "$out" > "${home}/outputs"
+sleep 0.3
+exit 1
+`)
+		chmodSync(join(home, "bin", program), 0o755)
+		const child = Bun.spawn([process.execPath, join(import.meta.dir, "run.ts")], { env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, TMPDIR: temporary }, stdio: ["pipe", "pipe", "inherit"] })
+		let told = ""
+		const reading = (async () => { for await (const part of child.stdout) told += new TextDecoder().decode(part) })()
+		const asks = async (ask: object, tell: string) => {
+			told = ""
+			child.stdin.write(`${JSON.stringify(ask)}\n`)
+			child.stdin.flush()
+			const end = Date.now() + 10_000
+			while (!told.includes(`"tell":"${tell}"`)) {
+				if (Date.now() > end) throw new Error(`no ${tell}`)
+				await Bun.sleep(10)
+			}
+			return told.trim().split("\n").map((line) => JSON.parse(line))
+		}
+		const shown = async () => (await asks({ ask: "check" }, "rows")).at(-1).rows.find((row: { id: string }) => row.id === id).shows
+		if (id === "proton_pass") await asks({ ask: "do", id, given: {}, shown: await shown() }, "ended")
+		const before = await shown()
+		await asks({ ask: "do", id, given: {}, shown: before }, "link")
+		expect(files(home).filter((file) => !file.startsWith(join(home, "bin")) && readFileSync(file, "utf8").includes("lampoil"))).toEqual([])
+		const end = Date.now() + 10_000
+		while (!told.includes('"tell":"ended"') && Date.now() < end) await Bun.sleep(10)
+		// Pipes or sockets, and no file that was deleted while it is still open.
+		expect(readFileSync(join(home, "outputs"), "utf8")).toMatch(/^(pipe|socket):\S+\n(pipe|socket):\S+\n$/)
+		child.stdin.end()
+		await child.exited
+		await reading
+	}
+	await expect(here.run(["true"], undefined, { whole: true, limit: 5 })).rejects.toThrow("no limit")
+}, 30_000)
 
 const passes = (ran: string[][]) => ran.filter(([program]) => program === "pass-cli").map((command) => command.slice(1).join(" "))
 
@@ -329,6 +394,8 @@ test("the team's own server says whether there is a token, and takes one", async
 	const row = async () => (await look(at)).find(({ id }) => id === "github_token")!
 	const before = await row()
 	expect(before).toMatchObject({ state: "missing" })
+	// OpenCode has a list of its own for the providers. Here the stand-in is named in the settings, and nobody signed in.
+	expect(await look(at).then((rows) => rows.find(({ id }) => id === "models"))).toMatchObject({ state: "missing", says: "None is connected, so no agent can answer yet." })
 	expect(await carryOut(at, { id: "github_token", given: { token: TOKEN }, shown: before.shows }, () => {})).toBeUndefined()
 	expect((await row()).state).toBe("there")
 	expect(w.taken).toBeUndefined()

@@ -4,7 +4,7 @@
 import type { Setups } from "../config/setups/setup.ts"
 import type { Computer } from "../needs.ts"
 import { Problem } from "../problem.ts"
-import { claude, protonPass, token } from "./accounts.ts"
+import { claude, models, protonPass, token, tools } from "./accounts.ts"
 import { agents } from "./agents.ts"
 import { git } from "./git.ts"
 import { sound, uses } from "./programs.ts"
@@ -39,6 +39,9 @@ export interface How {
 	limit?: number
 	/** Variables for it alone, beside those that it has anyway. */
 	env?: Record<string, string>
+	/** Nothing may cut it off, not even the end of the app, because it could leave the system half changed. What it writes goes
+	 * through a file for that, so it may never be something that signs somebody in. */
+	whole?: true
 }
 
 export interface Field {
@@ -72,6 +75,8 @@ export interface State {
 	/** What the person does first, one after the other. */
 	steps?: string[]
 	link?: Link
+	/** The page of the window where the user does it. */
+	goes?: { label: string; page: "accounts" | "tools" }
 }
 
 /** What a step says while it goes on. */
@@ -95,7 +100,7 @@ export interface Row {
 }
 
 /** In the order in which they stand in the window. */
-export const ROWS: Row[] = [uses, git, protonPass, token, agents, claude, sound]
+export const ROWS: Row[] = [uses, git, models, protonPass, token, agents, claude, tools, sound]
 
 /** The click on a button, with what was typed. */
 export interface Do {

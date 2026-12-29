@@ -1,7 +1,7 @@
 // The rows of the page "Set up", on computers that don't exist, and the program that the window talks with on this one.
 
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { computer } from "../needs.ts"
@@ -177,7 +177,8 @@ let home: string
 beforeEach(() => {
 	home = mkdtempSync(join(tmpdir(), "projectile-committing-setup-"))
 	mkdirSync(join(home, "bin"))
-	for (const program of ["gh", "notify-send"]) {
+	// Not the real Claude Code, which takes long to answer.
+	for (const program of ["gh", "notify-send", "claude"]) {
 		writeFileSync(join(home, "bin", program), "#!/bin/sh\n")
 		chmodSync(join(home, "bin", program), 0o755)
 	}
@@ -206,6 +207,39 @@ test("a line that can't be read is never repeated", async () => {
 	expect(errors).toContain("can't be read")
 	expect(lines.join() + errors).not.toContain("my-secret")
 })
+
+test("what a step starts goes on to its end, whoever is gone meanwhile", async () => {
+	const step = `
+		import { here } from ${JSON.stringify(join(import.meta.dir, "run.ts"))}
+		const { code, errors } = await here.run(["sh", "-c", 'echo began; until [ -e "$HOME/go" ]; do sleep 0.02; done; i=0; while [ $i -lt 20000 ]; do echo "Installing: lamp $i"; i=$((i+1)); done; echo last >&2; touch "$HOME/through"; exit 3'], (line) => { if (/began|last|lamp 19999$/.test(line)) console.log(line) }, { whole: true })
+		console.log(code, errors.endsWith("last\\n"))`
+	writeFileSync(join(home, "step.ts"), step)
+	const start = () => Bun.spawn([process.execPath, join(home, "step.ts")], { env: { PATH: process.env.PATH, HOME: home }, stdout: "pipe", detached: true })
+	const whole = start()
+	writeFileSync(join(home, "go"), "")
+	expect(await new Response(whole.stdout).text()).toBe("began\nInstalling: lamp 19999\nlast\n3 true\n")
+	// Now all of the app is killed in the middle, and what a terminal would end with it.
+	for (const file of ["go", "through"]) renameSync(join(home, file), join(home, `${file}-before`))
+	const killed = start()
+	const reader = killed.stdout.getReader()
+	await reader.read()
+	process.kill(-killed.pid, "SIGKILL")
+	await killed.exited
+	writeFileSync(join(home, "go"), "")
+	for (const end = Date.now() + 10_000; !existsSync(join(home, "through")) && Date.now() < end; ) await Bun.sleep(20)
+	expect(existsSync(join(home, "through"))).toBe(true)
+}, 30_000)
+
+test("the program goes on when nobody reads what it says, however much that is", async () => {
+	const lines = join(home, "lines")
+	const ask = JSON.stringify({ ask: "do", id: "git", given: { name: "Ada", email: "ada@example.com" }, shown: "It is saved for the team alone. Git's own settings stay as they are." })
+	writeFileSync(lines, `${'{"ask":"check"}\n'.repeat(300)}${ask}\n`)
+	const child = Bun.spawn(["sh", "-c", `"$0" "$1" < "$2" | head -c 1 > /dev/null; exit 0`, process.execPath, join(import.meta.dir, "run.ts"), lines], {
+		env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home },
+	})
+	await child.exited
+	expect(readFileSync(join(home, ".local/share/projectile-committing/author"), "utf8")).toContain("email = ada@example.com")
+}, 30_000)
 
 test("a step goes on to its end when the window is gone", async () => {
 	// Git is slow here, and by the time it saves the address nobody reads any more.
