@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
-import { copyAll, crates, type Files, heard, hotManifest, judge, shown, sources, variables } from "./hot.ts"
+import { concerns, copyAll, crates, type Files, heard, hotManifest, judge, leftovers, same, shown, sources, variables } from "./hot.ts"
 
 const REPOSITORY = resolve(import.meta.dir, "..")
 const read = (path: string) => readFileSync(join(REPOSITORY, path), "utf8")
@@ -54,17 +54,49 @@ const files = (of: Record<string, string>): Files => new Map(Object.entries(of).
 test("only the inside of functions goes into the open window", () => {
 	const before = files({ "crates/a/src/lib.rs": "1", "crates/a/src/b.rs": "1", "crates/a/page.html": "1" })
 	const changed = (now: Record<string, string>) => files({ ...Object.fromEntries([...before].map(([name, text]) => [name, String(text)])), ...now })
-	const fine = () => []
+	const seen: string[] = []
+	const fine = (changed: Files) => (seen.push(...[...changed].map(([name, text]) => `${name} ${text}`)), [])
 	expect(judge(before, changed({}), fine)).toEqual({ does: "nothing" })
 	expect(judge(before, changed({ "crates/a/src/lib.rs": "2" }), fine)).toEqual({ does: "patch", files: ["crates/a/src/lib.rs"] })
 	for (const now of [changed({ "crates/a/page.html": "2" }), changed({ "crates/a/src/new.rs": "1" }), files({ "crates/a/src/lib.rs": "1" })])
 		expect(judge(before, now, fine).does).toBe("restart")
+	// The check gets the text that goes into the window, whatever is saved meanwhile.
+	expect(seen).toEqual(["crates/a/src/lib.rs 2"])
 
 	const both = changed({ "crates/a/src/lib.rs": "2", "crates/a/src/b.rs": "2" })
 	// One that can't go in holds back the other one: the window never gets half of a change.
 	expect(judge(before, both, () => ["restart crates/a/src/b.rs"]).does).toBe("restart")
 	// While one is half written, what the other one needs isn't known.
 	expect(judge(before, both, () => ["restart crates/a/src/b.rs", "syntax crates/a/src/lib.rs: unclosed"])).toEqual({ does: "wait", why: "crates/a/src/lib.rs: unclosed" })
+})
+
+test("what the window isn't made of leaves it alone", () => {
+	const { window } = crates()
+	for (const name of ["crates/phone/src/app.rs", "crates/duel/README.md", "crates/app/src/app/tests.rs", "crates/opencode/tests/live.rs", "crates/README.md"]) {
+		expect(existsSync(join(REPOSITORY, name))).toBe(true)
+		expect(concerns(name, window)).toBe(false)
+	}
+	for (const name of ["Cargo.toml", "Cargo.lock", "crates/look/src/lib.rs", "crates/look/Cargo.toml", "crates/voice/wire/src/lib.rs"]) expect(concerns(name, window)).toBe(true)
+	// That holds only while `tests.rs` is in no program.
+	for (const [name, text] of sources())
+		if (name.endsWith(".rs")) for (const [, before] of text.toString().matchAll(/((?:\n\s*#\[.*\])*)\n\s*(?:pub(?:\(\w+\))? )?mod tests;/g)) expect(`${name}: ${before}`).toContain("cfg(")
+})
+
+test("what an earlier one left behind is found", async () => {
+	const ours = folder()
+	mkdirSync(join(ours, "source"))
+	expect(leftovers(ours)).toEqual([])
+	const child = Bun.spawn(["sleep", "60"], { cwd: join(ours, "source") })
+	expect(leftovers(ours)).toEqual([child.pid])
+	child.kill()
+	await child.exited
+	expect(leftovers(ours)).toEqual([])
+})
+
+test("a file that is saved while it is read is noticed", () => {
+	const one = files({ a: "1", b: "1" })
+	expect(same(one, files({ a: "1", b: "1" }))).toBe(true)
+	for (const other of [{ a: "1" }, { a: "1", b: "" }, { a: "1", b: "1", c: "" }, { a: "1", c: "1" }] as Record<string, string>[]) expect(same(one, files(other))).toBe(false)
 })
 
 test("the copy follows the repository, and what stays the same isn't built again", () => {

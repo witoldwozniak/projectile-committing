@@ -82,9 +82,11 @@ scrolled stay. The first time it builds for as long as a first `cargo run`, late
 
 - **Needs:** what the README asks for, `bun install` in `team/`, and `dx` 0.7.10. When `dx` isn't there, it says how to install it.
 - **Changes inside of functions** go into the open window. All others, such as a new field, a new file or `Cargo.toml`, start it
-  again by themselves, and so does a change that the window can't take. Then conversations and unfinished messages come
+  again by themselves, and so does a change that the window can't take. Tests, a crate's README and crates that aren't in the window do nothing. Then conversations and unfinished messages come
   back, but not where you were. Rune's own check decides (`dev/hot`).
-- **A build error** stands in the terminal, and the window keeps the code from before.
+- **A build error** stands in the terminal, and the window keeps the code from before. When the linker misses a symbol
+  although the code is right, change something and save, and it is built again.
+- **One at a time** for each copy of the repository. When it was killed with its window still open, it says how to end that first.
 - **A changed file outside of `crates/`** that is built in, such as one in `format/`, isn't noticed. Start the command again.
 - **Your data isn't touched.** The window has a home of its own in `target/hot/home`, with its settings and what it keeps, and so has
   the server with its conversations. The stand-in works in `target/hot/project`, or in the project that you name: it can change files there. The app that is

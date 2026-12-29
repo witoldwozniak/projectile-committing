@@ -6,10 +6,11 @@
 // has Rune's feature for it, and lets only those changes into the copy that a running window can take.
 
 import { type ChildProcess, spawn } from "node:child_process"
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join, relative, resolve } from "node:path"
 import { createInterface } from "node:readline"
+import { hold } from "../team/control.ts"
 import { mustRun, onFreePort, testPort } from "../team/test-port.ts"
 import { standIn } from "./model.ts"
 
@@ -18,10 +19,11 @@ const REPOSITORY = resolve(import.meta.dir, "..")
 const OURS = join(REPOSITORY, "target/hot")
 const COPY = join(OURS, "source")
 const HOME = join(OURS, "home")
+/** The changed files, as they were when `judge` looked. */
+const CHANGED = join(OURS, "changed")
 /** The version that the pinned Rune names in `rune doctor`. */
 export const DX = "0.7.10"
 const APP = "projectile-committing"
-const PASSWORD = "hot"
 /** An editor writes several files one after the other. */
 const SETTLES_MS = 60
 /** The window says only when it can't take a patch, and the reason for a failed build comes after the failure. */
@@ -105,17 +107,26 @@ export function copyAll(files: Files, repository = REPOSITORY, copy = COPY) {
 
 // What a change needs
 
+export const same = (one: Files, other: Files) => one.size === other.size && [...one].every(([name, content]) => other.get(name)?.equals(content))
+
+/** Whether the window is made of `name`. Tests aren't, and neither are other crates or what is written about them. */
+export function concerns(name: string, window: string[]): boolean {
+	if (!name.startsWith("crates/")) return true
+	const inside = window.some((folder) => name.startsWith(`${folder}/`))
+	return inside && !/\/(README\.md|tests\.rs|tests\/.*)$/.test(name)
+}
+
 export type Verdict = { does: "nothing" } | { does: "wait" | "restart"; why: string } | { does: "patch"; files: string[] }
 
 /** What to do about the difference between what the window has and what is there now. `check` says a line for each file
  * whose change a running window can't take. */
-export function judge(before: Files, now: Files, check: (files: string[]) => string[]): Verdict {
+export function judge(before: Files, now: Files, check: (changed: Files) => string[]): Verdict {
 	const changed = [...now].filter(([name, content]) => !before.get(name)?.equals(content)).map(([name]) => name)
 	const gone = [...before.keys()].filter((name) => !now.has(name))
 	if (changed.length + gone.length === 0) return { does: "nothing" }
 	const other = [...gone, ...changed.filter((name) => !name.endsWith(".rs") || !before.has(name))]
 	if (other.length > 0) return { does: "restart", why: `${other.join(", ")}: a file that is new, gone, or no code` }
-	const lines = check(changed)
+	const lines = check(new Map(changed.map((name) => [name, now.get(name)!])))
 	const waits = lines.filter((line) => line.startsWith("syntax "))
 	if (waits.length > 0) return { does: "wait", why: waits.map((line) => line.slice("syntax ".length)).join("\n") }
 	if (lines.length > 0) return { does: "restart", why: `${lines.map((line) => line.replace(/^restart /, "")).join(", ")}: more than the inside of functions changed` }
@@ -188,12 +199,15 @@ function findDx(): string {
   cargo install dioxus-cli --version ${DX} --locked --features disable-telemetry --root ${join(REPOSITORY, "target/tools")}`)
 }
 
-function buildCheck(): (files: string[]) => string[] {
+function buildCheck(): (changed: Files) => string[] {
 	const folder = join(OURS, "check")
 	const { success } = Bun.spawnSync(["cargo", "build", "--release", "--locked", "--quiet", "--manifest-path", join(REPOSITORY, "dev/hot/Cargo.toml"), "--target-dir", folder], { stdio: ["ignore", "inherit", "inherit"] })
 	if (!success) throw new Problem("The check of the changes can't be built, see above.")
-	return (files) => {
-		const { success, stdout, stderr } = Bun.spawnSync([join(folder, "release/hot-check"), COPY, REPOSITORY, ...files])
+	return (changed) => {
+		// Not from the repository, where they may be others by now.
+		rmSync(CHANGED, { recursive: true, force: true })
+		put(changed, CHANGED)
+		const { success, stdout, stderr } = Bun.spawnSync([join(folder, "release/hot-check"), COPY, CHANGED, ...changed.keys()])
 		if (!success) throw new Error(`hot-check: ${stderr}`)
 		return stdout.toString().split("\n").filter(Boolean)
 	}
@@ -204,6 +218,7 @@ async function ownServer(project: string) {
 	const program = join(REPOSITORY, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
 	if (!existsSync(program)) throw new Problem("OpenCode isn't there. Run `bun install` in `team/`.")
 	const model = standIn()
+	const password = crypto.randomUUID()
 	const config = {
 		update: "disable",
 		share: "disabled",
@@ -218,7 +233,7 @@ async function ownServer(project: string) {
 		const log = join(OURS, "server.log")
 		const child = Bun.spawn(["setpriv", "--pdeathsig", "TERM", program, "serve", "--port", String(port)], {
 			cwd: project,
-			env: { PATH: process.env.PATH, HOME, OPENCODE_SERVER_PASSWORD: PASSWORD, OPENCODE_DISABLE_FREE_MODELS: "1", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG_CONTENT: JSON.stringify(config) },
+			env: { PATH: process.env.PATH, HOME, OPENCODE_SERVER_PASSWORD: password, OPENCODE_DISABLE_FREE_MODELS: "1", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG_CONTENT: JSON.stringify(config) },
 			stdin: "ignore",
 			stdout: Bun.file(log),
 			stderr: Bun.file(log),
@@ -228,7 +243,7 @@ async function ownServer(project: string) {
 			mustRun(child, port, () => readFileSync(log, "utf8"))
 			await Bun.sleep(50)
 		}
-		return { url, password: PASSWORD, stop: () => child.kill() }
+		return { url, password, stop: () => child.kill() }
 	})
 }
 
@@ -258,11 +273,31 @@ class Running {
 	}
 }
 
+/** What an earlier one left behind when it was killed: `dx` works in the copy, and the window was built from it. */
+export function leftovers(ours: string): number[] {
+	const of = (pid: string, what: string) => {
+		try {
+			return readlinkSync(`/proc/${pid}/${what}`)
+		} catch {
+			// It is another user's, or ended just now.
+			return ""
+		}
+	}
+	const pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name) && Number(name) !== process.pid)
+	return pids.filter((pid) => of(pid, "exe").startsWith(`${ours}/build/`) || of(pid, "cwd") === `${ours}/source`).map(Number)
+}
+
 async function main() {
 	if (process.platform !== "linux") throw new Problem("This was made for Linux only.")
+	// Two would change the same copy, and a window crashes on a patch that was made for the other one.
+	mkdirSync(COPY, { recursive: true })
+	// `target` can be a link to another disk.
+	const real = realpathSync(OURS)
+	if (!(await hold(`projectile-committing-hot-${Bun.hash(real).toString(36)}`))) throw new Problem("`bun dev/hot.ts` runs already for this copy of the repository. One at a time.")
+	const left = leftovers(real)
+	if (left.length > 0) throw new Problem(`An earlier \`bun dev/hot.ts\` was killed, and its window or what builds it still runs. End that first:\n\n  kill ${left.join(" ")}`)
 	const dx = findDx()
 	const check = buildCheck()
-	mkdirSync(COPY, { recursive: true })
 	mkdirSync(HOME, { recursive: true, mode: 0o700 })
 	// The build of the terminal looks there for what it downloaded before.
 	const [had, cache] = [join(homedir(), ".cache/seer"), join(HOME, ".cache/seer")]
@@ -282,6 +317,7 @@ async function main() {
 	say(`The window is for ${project}, on ${named ? `the server ${named}, whose conversations are real` : "a server of its own with a stand-in for the model"}. Its settings are in ${relative(process.cwd(), HOME) || "."}.`)
 
 	let has: Files = new Map()
+	let parts = crates()
 	let running: Running | undefined
 	let open = false
 	let ends = false
@@ -294,13 +330,19 @@ async function main() {
 		server.stop()
 		process.exit(code)
 	}
+	for (const wrong of ["uncaughtException", "unhandledRejection"] as const)
+		process.on(wrong, (problem) => {
+			console.error(problem)
+			void finish(1)
+		})
 	for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => finish(0))
 
+	const concerning = (files: Files): Files => new Map([...files].filter(([name]) => concerns(name, parts.window)))
 	const start = async (now: Files) => {
 		await running?.stop()
 		open = false
 		copyAll(now)
-		has = now
+		has = concerning(now)
 		let tells: Timer | undefined
 		const later = (words: string) => {
 			clearTimeout(tells)
@@ -327,17 +369,27 @@ async function main() {
 		running = mine
 	}
 	const again = (why: string) => {
+		try {
+			parts = crates()
+			hotManifest(readFileSync(join(REPOSITORY, "Cargo.toml"), "utf8"), parts)
+		} catch (problem) {
+			return say(`A Cargo.toml can't be read, so nothing changes until it can: ${problem}`)
+		}
 		say(`The window starts again: ${why}. Conversations and what you typed in a message come back.`)
 		return start(sources())
 	}
-	const look = async () => {
-		const now = sources()
+	const look = async (): Promise<void> => {
+		const now = concerning(sources())
 		const verdict = judge(has, now, check)
 		if (verdict.does === "nothing") return
 		began = Date.now()
 		if (!open) return again("it wasn't open")
 		if (verdict.does === "wait") return say(`Half written, so the window waits:\n${verdict.why}`)
-		if (verdict.does === "restart") return again(verdict.why)
+		if (verdict.does === "restart") {
+			// A program that saves a file can empty it first, and then this looks like more than it is.
+			await Bun.sleep(SETTLES_MS)
+			return same(now, concerning(sources())) ? again(verdict.why) : look()
+		}
 		if (verdict.does === "patch") {
 			put(new Map(verdict.files.map((name) => [name, now.get(name)!])))
 			has = now
