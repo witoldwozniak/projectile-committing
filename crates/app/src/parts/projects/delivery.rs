@@ -233,6 +233,14 @@ fn on_screen(s: &App) -> Vec<String> {
     all.into_iter().map(str::to_owned).collect()
 }
 
+/// That program says `told`, or is gone, without there being one.
+#[cfg(test)]
+pub fn says(s: &mut App, told: Option<Told>, tx: &mut Tx) {
+    let Some(told) = told else { return hear(s, News::Gone, tx) };
+    hear(s, News::There, tx);
+    hear(s, News::Told(told), tx);
+}
+
 fn hear(s: &mut App, news: News, tx: &mut Tx) {
     match news {
         News::There => {
