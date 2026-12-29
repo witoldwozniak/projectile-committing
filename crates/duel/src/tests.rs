@@ -661,40 +661,7 @@ fn a_question_has_the_keyboard_on_back_and_back_gives_it_to_the_button_that_aske
         assert_eq!(has_keyboard(&drawn), "duel-sure");
         space(&mut drawn);
         assert_eq!(choices(&drawn.state).len(), 1, "{button}");
-        // The question goes when the tracker has the choice.
-        assert_eq!(has_keyboard(&drawn), "duel-duel_lamp");
-        space(&mut drawn);
-        assert_eq!(choices(&drawn.state).len(), 1);
     }
-}
-
-#[test]
-fn the_keyboard_stays_with_the_duel_when_what_was_pressed_goes() {
-    let mut window = runs(Look::dark());
-    let id = attempt("lamp", 2);
-    window.part.state.answers.insert(id.clone(), rune::TextEdit::new("Yes, also then."));
-    let mut drawn = draw(window, SIZE, one);
-    read(&mut drawn);
-    goes_to(&mut drawn, &format!("duel-send-{id}"));
-    space(&mut drawn);
-    assert!(drawn.state.done.iter().any(|done| matches!(done, Done::Sent(Command::Send { .. }))));
-    assert_eq!(has_keyboard(&drawn), "duel-duel_lamp");
-    // Without an answer there is nothing to send, and nothing goes.
-    goes_to(&mut drawn, &format!("duel-send-{id}"));
-    space(&mut drawn);
-    assert_eq!(has_keyboard(&drawn), format!("duel-send-{id}"));
-    goes_to(&mut drawn, &format!("duel-stop-{id}"));
-    space(&mut drawn);
-    assert!(saved(&drawn.state).iter().any(|(saved, _, _)| *saved == id));
-    assert_eq!(has_keyboard(&drawn), "duel-duel_lamp");
-
-    let mut drawn = draw(waits(Look::dark()), SIZE, one);
-    for button in ["duel-tie", "duel-sure"] {
-        read(&mut drawn);
-        click(&mut drawn, button);
-        look(&mut drawn);
-    }
-    assert_eq!((choices(&drawn.state).len(), has_keyboard(&drawn) == "duel-duel_lamp"), (1, false), "after a click");
 }
 
 /// As large as a window of 1200 by 800 is with everything at 150 % and at 200 %, a wide one of 720, and between them.

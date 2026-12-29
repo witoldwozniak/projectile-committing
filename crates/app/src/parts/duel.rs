@@ -158,4 +158,34 @@ mod tests {
             assert!(!sent.iter().any(|sent| sent.starts_with("send")), "{sent:?}");
         }
     }
+
+    /// The question goes when the tracker has the choice, and nothing has the keyboard then.
+    #[test]
+    fn after_the_choice_enter_sends_nothing_and_letters_go_into_the_message() {
+        let (mut drawn, asked) = window("done");
+        press(&mut drawn, Key::Text("Not ".into()));
+        drawn.update(|_, tx| tx.focus("duel-tie", true));
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        frames(&mut drawn);
+        press(&mut drawn, Key::Enter);
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        press(&mut drawn, Key::Tab);
+        assert_eq!(on(&drawn), "duel-sure");
+        press(&mut drawn, Key::Enter);
+        let duel = drawn.state.store.records.get("duel_lamp").unwrap().clone();
+        let Content::Duel(known) = duel.content else { panic!() };
+        let content = Content::Duel(Duel { choice: Some(types::tracker::Verdict::Tie), ..known });
+        let duel = Record { revision: duel.revision + 1, content, ..duel };
+        drawn.update(move |s, _| s.store.records.apply(Update::Record(Box::new(duel))));
+        frames(&mut drawn);
+        assert!(drawn.find("duel-sure").is_none() && drawn.find("duel-tie").is_none());
+        press(&mut drawn, Key::Enter);
+        press(&mut drawn, Key::Enter);
+        for letter in ["f", "in"] {
+            press(&mut drawn, Key::Text(letter.into()));
+        }
+        assert_eq!(drawn.state.text_box.state.draft(HERE).unwrap().edit.text, "Not fin");
+        let sent = asked.take(&drawn.state.agents);
+        assert!(!sent.iter().any(|sent| sent.starts_with("send")), "{sent:?}");
+    }
 }

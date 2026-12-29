@@ -57,9 +57,6 @@ pub fn view<H: DuelHost>(s: &H, id: &str) -> El {
     let wanted = id.to_owned();
     col()
         .key(format!("duel-{id}"))
-        // The keyboard rests here when a button that was pressed goes. Tab doesn't stop at it.
-        .focusable(true)
-        .tab_index(-1)
         .w_full()
         .h_full()
         .fill(look.chat)
@@ -101,7 +98,7 @@ fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool
         inside.push(whose(s, id, task));
     }
     match (found, state) {
-        (Some(task), Some(TaskState::NeedsUser)) if open => inside.extend(wants(s, duel, id, task, letter)),
+        (Some(task), Some(TaskState::NeedsUser)) if open => inside.extend(wants(s, id, task, letter)),
         // What one has to say before the others would tell which one is fast.
         (Some(_), Some(TaskState::Working)) if open => {
             let words = "What comes out is shown when all of them are through.";
@@ -116,11 +113,10 @@ fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool
     let begun = found.is_some_and(|task| task.session.is_some());
     if open && begun && matches!(state, Some(TaskState::Working | TaskState::NeedsUser)) {
         let (name, id) = (format!("duel-stop-{id}"), id.to_owned());
-        let (seen, duel) = (name.clone(), duel.to_owned());
-        let stop = look::button(look, &name, "Stop this one").on_press(move |s: &mut H, tx: &mut Tx| {
+        let seen = name.clone();
+        let stop = look::button(look, &name, "Stop this one").on_press(move |s: &mut H, _: &mut Tx| {
             if was_read(s, &seen) {
                 crate::stop(s, &id, letter);
-                rest(&duel, tx);
             }
         });
         inside.push(stands::<H>(row().w_full().child(stop), name));
@@ -204,7 +200,7 @@ fn whose<H: DuelHost>(s: &H, id: &str, task: &Task) -> El {
 }
 
 /// What the attempt needs from the user, without a word about whose it is.
-fn wants<H: DuelHost>(s: &H, duel: &str, id: &str, task: &Task, letter: char) -> Vec<El> {
+fn wants<H: DuelHost>(s: &H, id: &str, task: &Task, letter: char) -> Vec<El> {
     let look = s.look();
     let Some(session) = &task.session else { return Vec::new() };
     let request = s.store().requests().iter().find(|request| request.session.as_ref() == Some(session));
@@ -219,11 +215,10 @@ fn wants<H: DuelHost>(s: &H, duel: &str, id: &str, task: &Task, letter: char) ->
         let words = "Its provider refuses to go on now. Which limit that is would tell you the model. Try again later, or \
                      stop it and compare the others.";
         let (name, task) = (format!("duel-again-{id}"), id.to_owned());
-        let (seen, duel) = (name.clone(), duel.to_owned());
-        let again = look::button(look, &name, "Try again").on_press(move |s: &mut H, tx: &mut Tx| {
+        let seen = name.clone();
+        let again = look::button(look, &name, "Try again").on_press(move |s: &mut H, _: &mut Tx| {
             if was_read(s, &seen) {
                 crate::go_on(s, &task);
-                rest(&duel, tx);
             }
         });
         return vec![bits::body(look, words).wrap(), stands::<H>(row().w_full().child(again), name)];
@@ -232,21 +227,21 @@ fn wants<H: DuelHost>(s: &H, duel: &str, id: &str, task: &Task, letter: char) ->
     let words = question.map_or("It stands still, and goes on when you write to it.", |event| &event.text);
     let nothing = TextEdit::new("");
     let field = {
-        let (edited, sent, submits) = (id.to_owned(), id.to_owned(), duel.to_owned());
+        let (edited, sent) = (id.to_owned(), id.to_owned());
         TextArea::new(s.duels().answers.get(id).unwrap_or(&nothing))
             .label(format!("Your answer to attempt {letter}"))
             .placeholder("Your answer")
             .width(None)
             .auto_grow(2, 6)
             .on_edit(move |s: &mut H| s.duels_mut().answers.entry(edited.clone()).or_insert_with(|| TextEdit::new("")))
-            .on_submit(move |s: &mut H, tx: &mut Tx| sends(s, &submits, &sent, tx))
+            .on_submit(move |s: &mut H, _: &mut Tx| crate::answer(s, &sent))
             .build(&look.kit())
             .key(format!("duel-answer-{id}"))
             .w_full()
     };
-    let (duel, task) = (duel.to_owned(), id.to_owned());
+    let task = id.to_owned();
     let send = look::button(look, &format!("duel-send-{id}"), "Send").fill(look.accent);
-    let send = send.on_press(move |s: &mut H, tx: &mut Tx| sends(s, &duel, &task, tx));
+    let send = send.on_press(move |s: &mut H, _: &mut Tx| crate::answer(s, &task));
     vec![bits::said(look, words), field, row().w_full().child(send)]
 }
 
@@ -329,26 +324,13 @@ fn choice<H: DuelHost>(s: &H, id: &str, duel: &Duel, through: bool) -> El {
     stands::<H>(bar, format!("results-{id}"))
 }
 
-/// Asks whether the user means it, because the names are shown afterwards. The question takes the place of the button that was pressed, and so it gets the keyboard, on what
-/// changes nothing. Otherwise the next Enter would go wherever the keyboard goes then, such as into a message that isn't finished.
+/// Asks whether the user means it, because the names are shown afterwards. The question takes the place of the button that was
+/// pressed, and so it gets the keyboard, on what changes nothing.
 fn asks<H: DuelHost>(s: &mut H, id: &str, verdict: Verdict, tx: &mut Tx) {
     let state = s.duels_mut();
     state.since.remove(&format!("sure-{id}"));
     state.chooses.insert(id.to_owned(), verdict);
     tx.focus_in(format!("duel-{id}"), "duel-back", tx.by_keys());
-}
-
-/// What was pressed goes away now. Whoever uses the keyboard stays with the duel, and after a click it goes where the window wants it.
-fn rest(duel: &str, tx: &mut Tx) {
-    if tx.by_keys() {
-        tx.focus(format!("duel-{duel}"), false);
-    }
-}
-
-fn sends<H: DuelHost>(s: &mut H, duel: &str, attempt: &str, tx: &mut Tx) {
-    if crate::answer(s, attempt) {
-        rest(duel, tx);
-    }
 }
 
 fn sure<H: DuelHost>(s: &H, id: &str, duel: &Duel, verdict: &Verdict) -> El {
@@ -366,10 +348,9 @@ fn sure<H: DuelHost>(s: &H, id: &str, duel: &Duel, verdict: &Verdict) -> El {
     let words = format!("{words} Then you see whose each one is, so you can't change it afterwards.");
     let name = format!("sure-{id}");
     let (chosen, seen, verdict) = (id.to_owned(), name.clone(), verdict.clone());
-    let yes = look::button(look, "duel-sure", &yes).fill(look.accent).on_press(move |s: &mut H, tx: &mut Tx| {
+    let yes = look::button(look, "duel-sure", &yes).fill(look.accent).on_press(move |s: &mut H, _: &mut Tx| {
         if was_read(s, &seen) {
             crate::choose(s, &chosen, verdict.clone());
-            rest(&chosen, tx);
         }
     });
     let back = id.to_owned();
