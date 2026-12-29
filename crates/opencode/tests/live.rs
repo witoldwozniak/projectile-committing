@@ -725,7 +725,7 @@ fn each_permission_mode_asks_for_what_it_should() {
         (PermissionMode::FullAccess, &[]),
     ] {
         let mut live = start(&turns("Go", steps.clone()));
-        let (place, prompt) = (types::agents::Place::Folder(live.folder()), live.prompt("Go"));
+        let (place, prompt) = (Place::Folder(live.folder()), live.prompt("Go"));
         let session = live.begin(place, None, Some(mode), prompt);
         let mut asked = Vec::new();
         loop {
@@ -790,7 +790,7 @@ fn what_is_denied_stays_denied_in_every_mode() {
             live.send(Command::Answer { request: request.id.clone(), answer: Answer::Once });
             live.until("the answer", |live| live.store.request(&request.id).is_none());
         };
-        let (place, prompt) = (types::agents::Place::Folder(live.folder()), live.prompt("Go"));
+        let (place, prompt) = (Place::Folder(live.folder()), live.prompt("Go"));
         let session = live.begin(place, None, Some(mode), prompt);
         agree(&mut live, &session, "Done.");
         let there = |live: &Live| {
