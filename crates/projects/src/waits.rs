@@ -6,7 +6,7 @@ use look::{size, space, text};
 use rune::{El, Tx, col};
 use types::blind;
 use types::tracker::{Content, Duel, Record, Task};
-use types::{Deleted, Draft, Request, Session, State as Doing, UsedUpBy};
+use types::{Ask, Deleted, Draft, Request, Session, State as Doing, UsedUpBy};
 
 use crate::bits::count;
 use crate::{ProjectsHost, asks, bits, doing, icons, notes};
@@ -34,7 +34,7 @@ pub enum Waiting<'a> {
 /// All of it, in the order in which Home lists it.
 pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     let store = s.store();
-    let mut all: Vec<Waiting> = store.requests().iter().map(Waiting::Request).collect();
+    let mut all: Vec<Waiting> = requests(s).into_iter().map(Waiting::Request).collect();
     let used_up = store.used_up();
     let limited: Vec<&str> = used_up.iter().flat_map(|by| &by.sessions).map(|session| &*session.id).collect();
     // What stands still for another reason. Its requests are listed already.
@@ -51,6 +51,20 @@ pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     let written = homes.flat_map(|home| s.written_in(home));
     all.extend(written.filter_map(|session| doing::moved(s, session)).map(|(draft, was)| Waiting::Moved(draft, was)));
     all
+}
+
+/// The approvals and questions. While a Worker is held back, its card stands for each approval of the hold: the card's click
+/// ends it. Whatever waits after that is listed again.
+pub fn requests<H: ProjectsHost>(s: &H) -> Vec<&Request> {
+    let store = s.store();
+    let of_hold =
+        |request: &Request| matches!(&request.ask, Ask::Approval(asks) if asks.message.starts_with(asks::MISSED));
+    let held = if store.requests().iter().any(of_hold) { asks::held(s) } else { Vec::new() };
+    let is_held = |request: &Request| {
+        let of = |session: &str| held.iter().any(|worker| store.family.descends(session, worker));
+        of_hold(request) && request.session.as_deref().is_some_and(of)
+    };
+    store.requests().iter().filter(|request| !is_held(request)).collect()
 }
 
 /// Whether something may wait that nobody told the window of.

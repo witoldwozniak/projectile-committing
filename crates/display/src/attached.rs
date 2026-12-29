@@ -1,14 +1,18 @@
-//! Pictures that came with a message: attached by the user, or made by a tool. Their content is in the message, so it needs
-//! no file and no plugin.
+//! Files that came with a message, such as pictures: attached by the user, or made by a tool. Their content is in the
+//! message, so it needs no file and no plugin.
 
 use std::collections::{HashMap, HashSet};
 
-use look::Look;
-use rune::{El, Image, ImageCache, SurfaceFit, Tx, col, el, row};
-use rune_theme_opencode::icons;
-use types::{Attachment, Command, Item, Message, Store};
+use look::{Look, unseen};
+use std::sync::Arc;
 
-use crate::{DisplayHost, frame, kind};
+use rune::{El, Image, ImageCache, SurfaceFit, TextEdit, Tx, col, el, row};
+use rune_kit::CodeEditor;
+use rune_kit::syntax::lang_for_path;
+use rune_theme_opencode::icons;
+use types::{Attachment, Command, Item, Message, Shows, Store};
+
+use crate::{DisplayHost, Drawn, Raw, frame, kind};
 
 /// A picture that is read in the background. The view has no room for it before its size is known, so it has to be made
 /// again then.
@@ -37,25 +41,35 @@ impl std::ops::Deref for Picture {
     }
 }
 
-/// The pictures that are on screen, read once.
+enum Content {
+    Picture(Picture),
+    Pdf(Arc<[u8]>),
+    /// With the lines that have characters that nobody sees.
+    Text(Box<TextEdit>, Vec<u32>),
+    /// What came isn't what it is said to be.
+    Broken(&'static str),
+}
+
+/// What is on screen, read once.
 #[derive(Default)]
 pub struct Attached {
     /// Reads them in the background.
     cache: Option<ImageCache>,
-    known: HashMap<Item, Result<Picture, String>>,
+    known: HashMap<Item, Result<Content, String>>,
     /// The sessions whose messages were asked for, and whether the harness had named them by then.
     asked: HashSet<(String, bool)>,
 }
 
 const LOADING: &str = "Its message is still loading.";
-const GONE: &str =
-    "Its message isn't loaded here. Scroll up in the conversation until it shows, and open the picture there.";
+const GONE: &str = "Its message isn't loaded here. Scroll up in the conversation until it shows, and open it there.";
 const DELETED: &str = "Its conversation or thread was deleted.";
-const EMPTY: &str = "OpenCode told only its name, and not what is in it.";
+const BROKEN: &str = "What is in it didn't come along whole.";
 
 /// The files that came with what `item` is out of, or why they aren't here.
 fn files<'a>(store: &'a Store, item: &Item) -> Result<&'a [Attachment], String> {
-    let Item::Picture { session, message, step, .. } = item else { unreachable!("only a picture is asked for") };
+    let Item::Attached { session, message, step, .. } = item else {
+        unreachable!("only an attached file is asked for")
+    };
     if store.is_gone(session) {
         return Err(DELETED.into());
     }
@@ -77,17 +91,20 @@ fn files<'a>(store: &'a Store, item: &Item) -> Result<&'a [Attachment], String> 
 
 /// The file that `item` names, or why it isn't here.
 fn file<'a>(store: &'a Store, item: &Item) -> Result<&'a Attachment, String> {
-    let Item::Picture { at, .. } = item else { unreachable!("only a picture is asked for") };
+    let Item::Attached { at, .. } = item else { unreachable!("only an attached file is asked for") };
     files(store, item)?.get(*at).ok_or(GONE.into())
 }
 
 /// The pictures of the same message or step, and which of them `item` is.
 fn all(store: &Store, item: &Item) -> (Vec<Item>, usize) {
-    let Item::Picture { session, message, step, at } = item else { return (Vec::new(), 0) };
+    let Item::Attached { session, message, step, at } = item else { return (Vec::new(), 0) };
+    if !file(store, item).is_ok_and(Attachment::is_picture) {
+        return (Vec::new(), 0);
+    }
     let files = files(store, item).unwrap_or_default().iter().enumerate();
     let pictures: Vec<usize> = files.filter(|(_, file)| file.is_picture()).map(|(at, _)| at).collect();
     let here = pictures.iter().position(|picture| picture == at).unwrap_or(0);
-    let item = |at| Item::Picture { session: session.clone(), message: message.clone(), step: step.clone(), at };
+    let item = |at| Item::Attached { session: session.clone(), message: message.clone(), step: step.clone(), at };
     (pictures.into_iter().map(item).collect(), here)
 }
 
@@ -129,6 +146,14 @@ impl Attached {
         self.known.is_empty()
     }
 
+    #[cfg(test)]
+    pub fn edit(&self) -> Option<&TextEdit> {
+        self.known
+            .values()
+            .flatten()
+            .find_map(|content| if let Content::Text(edit, _) = content { Some(&**edit) } else { None })
+    }
+
     /// The connection was lost, and what was asked for may never come.
     pub fn gap(&mut self) {
         self.asked.clear();
@@ -137,8 +162,10 @@ impl Attached {
     /// Waits until the pictures were read, for scenes. A phone has no other thread to wait for.
     pub fn wait(&self) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.known.values().flatten().for_each(|picture| {
-            let _ = picture.wait();
+        self.known.values().flatten().for_each(|content| {
+            if let Content::Picture(picture) = content {
+                let _ = picture.wait();
+            }
         });
     }
 }
@@ -147,13 +174,13 @@ impl Attached {
 pub fn title(store: &Store, item: &Item) -> String {
     // A tool names it by its whole path.
     let name = file(store, item).ok().and_then(|file| file.name.trim().rsplit(['/', '\\']).next());
-    name.filter(|name| !name.is_empty()).unwrap_or("Picture").to_owned()
+    name.filter(|name| !name.is_empty()).unwrap_or("Attached file").to_owned()
 }
 
 /// Asks for the messages of the conversation that `item` is out of, once. A tab outlives the chat that it came from, and
 /// then nobody else reads them.
 fn ask<H: DisplayHost>(s: &mut H, item: &Item) {
-    let Item::Picture { session, .. } = item else { unreachable!("only a picture is asked for") };
+    let Item::Attached { session, .. } = item else { unreachable!("only an attached file is asked for") };
     if s.store().is_gone(session) || s.store().talk(session).is_some_and(|talk| talk.loaded) {
         return;
     }
@@ -169,28 +196,47 @@ fn ask<H: DisplayHost>(s: &mut H, item: &Item) {
     });
 }
 
-/// Reads the pictures `on` the screen that weren't read yet, and forgets the others. Returns whether something changed.
+/// What `file` has to show.
+fn read(file: &Attachment, cache: &mut ImageCache) -> Result<Content, String> {
+    let shows = file.shows()?;
+    let Some(bytes) = kind::bytes(file) else { return Ok(Content::Broken(BROKEN)) };
+    Ok(match shows {
+        Shows::Picture => Content::Picture(Picture::new(cache.load(bytes))),
+        Shows::Pdf => Content::Pdf(bytes.into()),
+        Shows::Text => {
+            let Some(text) = String::from_utf8(bytes).ok().filter(|text| !text.contains('\0')) else {
+                return Ok(Content::Broken("It says that it is text, and isn't."));
+            };
+            let hidden = unseen::hidden(&text);
+            let mut edit = TextEdit::new(text);
+            edit.set_caret(0);
+            Content::Text(Box::new(edit), hidden)
+        }
+    })
+}
+
+/// Reads the files `on` the screen that weren't read yet, and forgets the others. Returns whether something changed.
 pub fn need<H: DisplayHost>(s: &mut H, on: &[&Item]) -> bool {
     s.display_mut().attached.known.retain(|item, _| on.contains(&item));
     let mut changed = false;
     for item in on {
         ask(s, item);
-        if let Some(Ok(picture)) = s.display_mut().attached.known.get_mut(*item) {
-            changed |= picture.arrived();
-            continue;
-        }
-        let known = s.display().attached.known.get(*item);
-        let bytes = file(s.store(), item).and_then(|file| kind::bytes(file).ok_or(EMPTY.into()));
-        if let (Some(Err(before)), Err(now)) = (known, &bytes)
-            && before == now
-        {
+        if let Some(Ok(content)) = s.display_mut().attached.known.get_mut(*item) {
+            if let Content::Picture(picture) = content {
+                changed |= picture.arrived();
+            }
             continue;
         }
         let waker = s.waker();
+        let mut cache = s.display_mut().attached.cache.take().unwrap_or_else(|| ImageCache::new(waker));
+        let content = file(s.store(), item).and_then(|file| read(file, &mut cache));
         let attached = &mut s.display_mut().attached;
-        let cache = attached.cache.get_or_insert_with(|| ImageCache::new(waker));
-        attached.known.insert((*item).clone(), bytes.map(|bytes| Picture::new(cache.load(bytes))));
-        changed = true;
+        attached.cache = Some(cache);
+        let before = attached.known.get(*item);
+        if !matches!((before, &content), (Some(Err(before)), Err(now)) if before == now) {
+            attached.known.insert((*item).clone(), content);
+            changed = true;
+        }
     }
     changed
 }
@@ -199,13 +245,74 @@ pub fn view<H: DisplayHost>(s: &H, item: &Item) -> El {
     let look: &Look = s.look();
     let picture = match s.display().attached.known.get(item) {
         None => return col(),
-        Some(Err(why)) => return frame::note(look, "The picture can't be shown", why),
-        Some(Ok(picture)) => picture,
+        Some(Err(why)) => return failed(s, item, why),
+        Some(Ok(Content::Broken(why))) => return frame::note(look, "The file can't be shown", why),
+        Some(Ok(Content::Pdf(bytes))) => return pdf(s, item, bytes),
+        Some(Ok(Content::Text(edit, hidden))) => {
+            return words::<H>(look, &title(s.store(), item), item, edit, hidden);
+        }
+        Some(Ok(Content::Picture(picture))) => picture,
     };
     if let Some(why) = picture.error() {
         return frame::note(look, "The picture can't be read", &why.to_string());
     }
     shown(picture, |shown| shown)
+}
+
+/// Says why it isn't here, and asks again for messages that didn't load.
+fn failed<H: DisplayHost>(s: &H, item: &Item, why: &str) -> El {
+    let look: &Look = s.look();
+    let Item::Attached { session, .. } = item else { unreachable!("only an attached file is drawn") };
+    let note = frame::note(look, "The file can't be shown", why);
+    let lost = s.store().talk(session).is_some_and(|talk| !talk.loaded && talk.problem.is_some());
+    let session = session.clone();
+    note.children(lost.then(|| {
+        look::button(look, "attached-again", "Try again").on_press(move |s: &mut H, _: &mut Tx| {
+            s.send(Command::Reload { session: session.clone() });
+        })
+    }))
+}
+
+/// Another part draws it, as it does with a file of the project.
+fn pdf<H: DisplayHost>(s: &H, item: &Item, bytes: &Arc<[u8]>) -> El {
+    let Item::Attached { session, .. } = item else { unreachable!("only an attached file is drawn") };
+    // Its kind says that it is one, whatever its name is.
+    let mut name = title(s.store(), item);
+    if !name.to_ascii_lowercase().ends_with(".pdf") {
+        name.push_str(".pdf");
+    }
+    if !s.draws(&name) {
+        return frame::note(s.look(), "This window can't show PDFs", "");
+    }
+    // Two messages can have files with the same name.
+    s.draw(Drawn {
+        key: frame::name_of(item),
+        session,
+        file: &(String::new(), name),
+        content: Raw::Bytes(bytes),
+        version: 0,
+        from: "",
+    })
+}
+
+/// Text to read and to copy. It is in the message, so nobody changes it.
+fn words<H: DisplayHost>(look: &Look, name: &str, item: &Item, edit: &TextEdit, hidden: &[u32]) -> El {
+    let (key, there) = (frame::name_of(item), item.clone());
+    let editor = CodeEditor::new(edit)
+        .key(key.clone())
+        .label(name)
+        .read_only(true)
+        .language_opt(lang_for_path(name).map(str::to_owned))
+        .style(look::text::CODE)
+        .on_edit_opt(move |s: &mut H| match s.display_mut().attached.known.get_mut(&there) {
+            Some(Ok(Content::Text(edit, _))) => Some(edit),
+            _ => None,
+        });
+    // The editor itself scrolls only when it is told how high it is.
+    let room = col().key(format!("{key}/scroll")).w_full().grow(1.0).min_h(0.0);
+    let room = room.scroll(rune::ScrollSpec { stick_bottom: false });
+    let room = room.child(editor.build(&look.kit()).w_full().grow(1.0).shrink_by(0.0));
+    col().w_full().h_full().children(frame::unseen(look, hidden)).child(room)
 }
 
 /// `picture` in the middle, no larger than it is. `on` gets what holds its pixels.

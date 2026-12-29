@@ -6,6 +6,7 @@ use host::{Host as _, Place, Scene};
 use look::Look;
 use rune::Tx;
 use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
+use types::tracker::{self as tracked, TaskState};
 use types::{Agents, Command, Settings, Ticket, Update, Waits, Waker};
 
 use crate::app::{App, Memory, Tab};
@@ -21,6 +22,8 @@ const LARGE: f32 = 1.4;
 #[derive(Default)]
 pub(crate) struct Recorded {
     pub says: VecDeque<Update>,
+    /// What a test has it say later.
+    pub later: std::rc::Rc<std::cell::RefCell<Vec<Update>>>,
     pub asked: std::rc::Rc<std::cell::RefCell<Vec<Command>>>,
 }
 
@@ -31,7 +34,7 @@ impl Agents for Recorded {
         Ticket(self.asked.borrow().len() as u64)
     }
     fn poll(&mut self) -> Vec<Update> {
-        self.says.drain(..).collect()
+        self.says.drain(..).chain(self.later.borrow_mut().drain(..)).collect()
     }
     fn session_id(&self) -> String {
         "ses_new".into()
@@ -51,6 +54,50 @@ pub(crate) fn recorded() -> Recorded {
 /// A page with this name, when no other one is open.
 pub(crate) fn page(name: &str) -> (String, fn(&str) -> bool) {
     (name.to_owned(), |_| false)
+}
+
+/// A duel of the user with two attempts in these states, and what belongs to it.
+fn duel(states: [TaskState; 2], choice: Option<tracked::Verdict>) -> Vec<tracked::Record> {
+    use tracked::{Author, Content, Duel, Project, ProjectState, Task, sample};
+    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let task = |id: &str, state: TaskState| {
+        let task = Task {
+            project: "project_work".into(),
+            issue: None,
+            goal: "Make the lamp turn once every ten seconds, and stop it when the door is open.".into(),
+            agent: None,
+            model: None,
+            permissions: None,
+            place: types::agents::Place::Folder("/work".into()),
+            check: String::new(),
+            state,
+            session: None,
+            commits: Vec::new(),
+            pull_requests: Vec::new(),
+            position: 1.0,
+        };
+        sample(id, Author::User, 1, Content::Task(Box::new(task)))
+    };
+    let duel = Duel {
+        project: "project_work".into(),
+        task: "task_lamp".into(),
+        attempts: vec!["task_a".into(), "task_b".into()],
+        kind_of_work: "tests".into(),
+        choice,
+    };
+    vec![
+        sample("project_work", Author::User, 1, Content::Project(is)),
+        task("task_lamp", TaskState::Working),
+        task("task_a", states[0]),
+        task("task_b", states[1]),
+        sample("duel_1", Author::User, 1, Content::Duel(duel)),
+    ]
+}
+
+fn with_duel() -> App {
+    let mut app = app(Tab::Home, 1.0);
+    app.heard.records.apply(tracked::Update::All(duel([TaskState::Working, TaskState::NeedsUser], None)));
+    app
 }
 
 fn app(tab: Tab, scale: f32) -> App {
@@ -84,6 +131,7 @@ pub fn scenes() -> Vec<Scene> {
     }
     vec![
         scene!("phone/home", "What waits for the user", USUAL, app(Tab::Home, 1.0)),
+        scene!("phone/duel", "A duel that runs, which is compared on the computer", USUAL, with_duel()),
         scene!("phone/projects", "The projects and the channels of one", USUAL, app(Tab::Projects, 1.0)),
         scene!("phone/chat", "A conversation in which something waits", USUAL, app(Tab::Chat, 1.0)),
         scene!("phone/home-small", "The same on a small phone", SMALL, app(Tab::Home, 1.0)),
@@ -449,6 +497,7 @@ mod tests {
     #[test]
     fn the_words_of_a_conversation_that_was_deleted_go_on_in_a_new_one() {
         let gone = Update::Gone(LIGHTHOUSE_COORDINATOR.into());
+        let name = recordings::store(&recordings::lighthouse()).session(LIGHTHOUSE_COORDINATOR).unwrap().title.clone();
         // While the app is open, and while it was closed: then nobody lists the conversation, and it is asked for.
         let all: Vec<Update> = recorded().says.into();
         let known = all.iter().cloned().chain([gone.clone()]).collect();
@@ -460,9 +509,32 @@ mod tests {
             assert_ne!(app.session(), Some(LIGHTHOUSE_COORDINATOR));
             assert_eq!((app.tab, &*written(&app)), (Tab::Chat, "Oil the hinges"));
             let said = app.chat_trouble(app.session().unwrap());
-            assert!(said.iter().any(|said| said.contains("deleted. This is a new one")), "{said:?}");
+            assert!(said.iter().all(|said| !said.contains("deleted")), "the text box says it: {said:?}");
             assert_eq!(app.problem, None);
+            let words = host::words(&mut drawn(app, USUAL));
+            assert!(words.contains(&format!("These words were in #{name}, which was deleted.")), "{words}");
         }
+    }
+
+    #[test]
+    fn a_comment_that_is_being_written_moves_with_the_words_of_a_deleted_conversation() {
+        let harness = recorded();
+        let later = harness.later.clone();
+        let records = Box::new(tracker::Nowhere::default());
+        let mut app = App::new(Box::new(harness), records, Settings::default(), Box::new(Memory::default()), page("a"));
+        let mut tx = Tx::default();
+        app.poll(0.0, &mut tx);
+        app.go(Place::Session(LIGHTHOUSE_COORDINATOR.into()), &mut tx);
+        let comment = |session: &str, text: &str| serde_json::json!({ "session": session, "path": "lamp.rs", "lines": [1, 2], "text": text });
+        let comments = [comment(LIGHTHOUSE_COORDINATOR, "Brighter"), comment("ses_other", "Stays")];
+        display::copies::take_over(&mut app, serde_json::json!({ "comments": comments })).unwrap();
+        later.borrow_mut().push(Update::Gone(LIGHTHOUSE_COORDINATOR.into()));
+        app.poll(1.0, &mut tx);
+        assert!(written(&app).contains("lamp.rs:1-2: Brighter"), "{}", written(&app));
+        assert_eq!(
+            [LIGHTHOUSE_COORDINATOR, "ses_other"].map(|session| display::forget(&mut app, session).len()),
+            [0, 1]
+        );
     }
 
     /// The harness gives it back just before it says that the conversation is gone.
@@ -612,5 +684,48 @@ mod tests {
         }
         assert!(shown.contains("echo by [hidden] > lamp"), "{shown}");
         assert!(!shown.contains("bittern") && !shown.contains("marsh") && !shown.contains("7.77"), "{shown}");
+    }
+
+    /// Home says of a duel that it runs or waits, and a notification about it goes once it doesn't wait any more. Without the
+    /// tracker nobody knows that.
+    #[test]
+    fn a_duel_stands_on_home_and_its_notifications_go_when_it_is_decided() {
+        use TaskState::{Done, Failed, NeedsUser, Working};
+        use types::tracker::Verdict;
+        for (states, choice, words, waits) in [
+            ([Working, Working], None, Some("works"), &[][..]),
+            ([Working, NeedsUser], None, Some("Attempt B needs you"), &["duel/duel_1/B"]),
+            ([Done, Failed], None, Some("Choose"), &["duel/duel_1"]),
+            ([Done, Failed], Some(Verdict::Tie), None, &[]),
+        ] {
+            let mut harness = recorded();
+            harness.says.push_back(Update::Waits(types::Waits::Known));
+            let kept = Box::new(Memory::default());
+            let mut app = App::new(
+                Box::new(harness),
+                Box::new(tracker::Nowhere::default()),
+                Settings::default(),
+                kept,
+                page("a"),
+            );
+            let mut tx = Tx::default();
+            app.poll(0.0, &mut tx);
+            app.heard.records.offline = None;
+            assert_eq!(app.waiting().unwrap().known, ["request/"], "no record came yet");
+            app.heard.records.apply(types::tracker::Update::All(duel(states, choice)));
+            let all = app.waiting().unwrap();
+            assert_eq!(all.known, ["request/", "duel/"]);
+            let duels: Vec<&String> = all.waits.iter().filter(|name| name.starts_with("duel/")).collect();
+            assert_eq!(duels, waits);
+            app.heard.records.apply(types::tracker::Update::Offline("It stopped.".into()));
+            assert_eq!(app.waiting().unwrap().known, ["request/"]);
+            app.heard.records.offline = None;
+            app.go(Place::Home, &mut tx);
+            let mut drawn = drawn(app, (390.0, 4000.0));
+            let shown = host::words(&mut drawn);
+            assert_eq!(shown.contains("compared and decided on the computer"), words.is_some(), "{shown}");
+            assert!(words.is_none_or(|words| shown.lines().any(|line| line == words)), "{shown}");
+            assert!(drawn.find("task-task_lamp").is_none(), "nobody starts what was given");
+        }
     }
 }

@@ -18,7 +18,8 @@ without a pause, and at once when the user leaves the app. So when the phone end
 The next page takes over what a page left behind that is gone, and never what belongs to one that is open. Each page holds a
 lock of the browser, which ends with it however it ends. An open page looks for the words of others every ten seconds.
 
-When a conversation was deleted, its words go on in a new one, with a line that says so.
+When a conversation was deleted, its words go on in a new one, with a line that says where they were. So does a comment on a
+file that wasn't finished.
 
 ## Known limits
 
@@ -26,7 +27,7 @@ When a conversation was deleted, its words go on in a new one, with a line that 
 
 - When an agent wants to write a file, the window looks whether one is there already. That takes a command on the computer, which a
   phone may not start, so the request says that it isn't known.
-- When a request is answered elsewhere, the app takes its notification away. Chromium forgets a notification when a page asks
+- When a request is answered elsewhere, or a duel doesn't need the user any more, the app takes the notification away. Chromium forgets a notification when a page asks
   for the list of them while it is being shown, and the app asks when a request comes or goes. So a notification that is shown
   at just that moment may stay until the user closes it. The computer sends one four seconds after its request, so this takes
   two requests close together.
