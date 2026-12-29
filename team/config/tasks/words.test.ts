@@ -32,3 +32,8 @@ test("a question to the user stays whole, and says so when it can't", () => {
 	expect(cut).toEndWith("The whole question is in the Worker's conversation.)")
 	expect(question("ż".repeat(8000))).toBe("ż".repeat(8000))
 })
+
+test("every Worker is told not to repeat secrets", () => {
+	const task: Task = { project: "project_1", goal: "x", place: { folder: "/work" }, state: "working", session: "ses_1", position: 1 } as Task
+	for (const parent of [undefined, "ses_2"]) expect(brief({ id: "task_1", task, parent })).toContain("Never repeat a password, a key or another secret there")
+})

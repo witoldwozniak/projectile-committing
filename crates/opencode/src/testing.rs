@@ -98,6 +98,7 @@ fn call_words(what: &What) -> String {
             Place::NewWorktree { of, .. } => format!("start {} in a worktree of {of}", new.session),
         },
         What::Send { session, .. } => format!("send {session}"),
+        What::WhoAnswers { directory } => format!("who answers in {directory}"),
         What::Stop { session, going, mark, .. } => {
             let going = if going.is_empty() { "" } else { " going on" };
             format!("stop {session}{going}{}", if mark.is_some() { " everywhere" } else { "" })
@@ -109,7 +110,7 @@ fn call_words(what: &What) -> String {
             format!("go on {}{model}{again}", go_on.session)
         }
         What::Keep { session, stop, .. } => format!("{} {session}", if *stop { "stop and keep" } else { "keep" }),
-        What::File(files::What::StartTerminal { session, name, command }) => {
+        What::File(files::What::StartTerminal { session, name, command, .. }) => {
             format!("terminal {session} {name}: {}", command.as_deref().unwrap_or_default())
         }
         _ => "other call".to_owned(),

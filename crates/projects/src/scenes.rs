@@ -101,7 +101,17 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
         Scene::new("projects/first", "Nothing was written yet, and there is no project", (900.0, 520.0), first, draw),
         Scene::new("projects/work", "Tasks to start, and reports to ask for", (1300.0, 1300.0), work, draw),
+        Scene::new("projects/many", "Home with 13 projects", (1400.0, 1500.0), many, draw),
+        Scene::new("projects/one", "Home with one project", (1400.0, 900.0), one, draw),
         Scene::new("projects/answer", "A thread whose Worker asked the user something", (1300.0, 500.0), answer, draw),
+        Scene::new("projects/held", "A Worker that is held back after a missed change", (1300.0, 640.0), held, draw),
+        Scene::new(
+            "projects/held-long",
+            "The same with a long goal that nobody agreed to",
+            (640.0, 500.0),
+            held_long,
+            draw,
+        ),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
         Scene::new("projects/away", "Home while the work tracker is away", (1300.0, 700.0), away, draw),
         Scene::new("projects/asked", "A question with its answers, in a note and on Home", WINDOW, asked, draw),
@@ -357,6 +367,94 @@ pub(crate) fn work(look: Look) -> Window {
     stage
 }
 
+/// Those of the sample.
+fn projects() -> Vec<types::Project> {
+    let told = sample::told().into_iter().rev().find_map(|told| match told.update {
+        Update::Projects(projects) => Some(projects),
+        _ => None,
+    });
+    told.expect("the sample names them")
+}
+
+/// The same work with eight more projects, in which little goes on.
+pub(crate) fn many(look: Look) -> Window {
+    let mut stage = work(look);
+    let names = ["Mill", "Bridge", "Bakery", "Forge", "Theater", "Library", "Quarry", "Ferry"];
+    let more = names.map(|name| types::Project {
+        id: format!("prj_{}", name.to_lowercase()),
+        name: name.into(),
+        directory: sample::folder(name),
+        ..Default::default()
+    });
+    let mut all = stage.store.projects.order().to_vec();
+    all.extend(more.iter().map(|project| project.directory.clone()));
+    stage.hear(Update::Projects(projects().into_iter().chain(more).collect()));
+    stage.store.arrange(&all);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// What the user begins with.
+pub(crate) fn one(look: Look) -> Window {
+    let mut stage = work(look);
+    let first: Vec<types::Project> = projects().into_iter().take(1).collect();
+    let ours = |record: &&tracker::Record| {
+        let project = record.content.project().and_then(|id| stage.store.records.get(id));
+        match &project.unwrap_or(record).content {
+            tracker::Content::Project(project) => project.directory == first[0].directory,
+            _ => false,
+        }
+    };
+    let records = stage.store.records.iter().filter(ours).cloned().collect();
+    stage.hear_tracker(tracker::Update::All(records));
+    let sessions = stage.store.sessions().filter(|info| info.directory != first[0].directory);
+    let others: Vec<String> = sessions.map(|info| info.id.clone()).collect();
+    others.into_iter().for_each(|id| stage.hear(Update::Gone(id)));
+    let order = vec![first[0].directory.clone()];
+    stage.store.projects = Default::default();
+    stage.hear(Update::Projects(first));
+    stage.store.arrange(&order);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// The user started it as one that asks first. A change was missed, and it has all rights now.
+pub(crate) fn held(look: Look) -> Window {
+    let mut stage = answer(look);
+    let mut agreed = stage.store.records.get("task_next_0").expect("it is in the sample").clone();
+    let tracker::Content::Task(task) = &mut agreed.content else { unreachable!("it is a task") };
+    task.permissions = Some(PermissionMode::AskFirst);
+    let agreed = asks::parts(task);
+    keep(&mut stage, |kept| _ = kept.agreed.insert("task_next_0".into(), agreed));
+    let mut asks = sample::asks("task_next_0", "ses_player_guide");
+    asks.id = "event_held".into();
+    let tracker::Content::Event(event) = &mut asks.content else { unreachable!("it is an event") };
+    event.asks = Some(tracker::Asks::GoOn);
+    event.why = Some("A change of this task was missed.".into());
+    stage.hear_tracker(tracker::Update::Record(Box::new(asks)));
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// A Coordinator started it with a long goal, and the user never touched it.
+pub(crate) fn held_long(look: Look) -> Window {
+    let mut stage = answer(look);
+    let mut record = stage.store.records.get("task_next_0").expect("it is in the sample").clone();
+    record.revision += 1;
+    let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+    task.goal = [&*task.goal, &["The light has to reach every corner of the room."; 40].join(" ")].join(". ");
+    let mut asks = sample::asks("task_next_0", "ses_player_guide");
+    asks.id = "event_held".into();
+    let tracker::Content::Event(event) = &mut asks.content else { unreachable!("it is an event") };
+    event.asks = Some(tracker::Asks::GoOn);
+    event.why = Some("A change of this task was missed.".into());
+    for record in [record, asks] {
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
 fn away(look: Look) -> Window {
     let mut stage = project(look);
     let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
@@ -389,6 +487,7 @@ fn asked(look: Look) -> Window {
 
 fn unfolded(look: Look) -> Window {
     let mut stage = project(look);
+    beside(&stage, 700.0);
     stage.part.channels_over = Some(stage.place());
     stage
 }
@@ -432,7 +531,7 @@ pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
                 }
             };
             let alone = room < BOTH;
-            let to_display = alone.then_some((|_| {}) as fn(&mut Window));
+            let to_display = alone.then_some((|_, _| {}) as fn(&mut Window, &mut Tx));
             let chat = col().child(heading(s, &session, to_display)).child(empty("The chat")).child(foot);
             let chat = chat.h_full();
             if alone { chat } else { columns(s, room, chat, empty("The display")) }

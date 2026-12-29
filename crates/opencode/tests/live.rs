@@ -177,17 +177,62 @@ fn a_conversation_that_nobody_picked_an_agent_for_says_who_answers() {
     assert_eq!(agent(&live, &thread), None, "a thread isn't led by whoever leads the conversation");
 }
 
-/// Without a permission mode nothing else looks at the settings before the conversation begins.
+/// Without a permission mode nothing else looks at the settings before the conversation begins. The person hears why, until
+/// they did what that says or the reason is gone.
 #[test]
 fn no_agent_is_written_down_while_the_settings_can_not_be_read() {
     let rules = json!({"rules": [{"said": "Hello", "turns": [{"text": "Yes."}], "again": true}]});
-    let files =
-        [(".opencode/agents/lead.md", "---\nmode: primary\n---\nYou lead."), ("opencode.json", "{\"default_agent\": ")];
+    let broken = "{\"default_agent\": ";
+    let files = [(".opencode/agents/lead.md", "---\nmode: primary\n---\nYou lead."), ("opencode.json", broken)];
     let mut live = Live::start(&rules, "project", &files);
-    let session = live.say_first("Hello");
-    live.until("the reply", |live| replies(live, &session).iter().any(|reply| reply.text() == "Yes."));
-    let info = live.ask("GET", &format!("/api/session/{session}"), &Value::Null);
-    assert!(info["data"]["id"] == *session && info["data"]["agent"].is_null(), "{info}");
+    let (file, project) = (live.project.join("opencode.json"), live.folder());
+    let begin = |live: &mut Live, said: &str, agent: Option<&str>| {
+        let prompt = Prompt { agent: agent.map(str::to_owned), ..live.prompt(said) };
+        let session = live.begin(types::agents::Place::Folder(live.folder()), None, None, prompt);
+        live.until("the reply", |live| replies(live, &session).iter().any(|reply| reply.text() == "Yes."));
+        live.ask("GET", &format!("/api/session/{session}"), &Value::Null)["data"].take()
+    };
+    let words = format!("{} can't be read, so it isn't known who answers in {project}.", file.display());
+    let is_told = |live: &Live, session: &str| {
+        live.store.unanswered_in(session, &project, false).iter().any(|why| why.starts_with(&words))
+    };
+    let id = |info: &Value| info["id"].as_str().unwrap().to_owned();
+    let first = begin(&mut live, "Hello", None);
+    assert!(first["agent"].is_null(), "{first}");
+    live.until("the reason", |live| is_told(live, &id(&first)));
+    // One that has its agent needs no notice.
+    let named = begin(&mut live, "Hello, build", Some("build"));
+    assert_eq!(named["agent"], "build");
+    assert!(!is_told(&live, &id(&named)));
+    // A new conversation without one brings it for all that have none.
+    let second = begin(&mut live, "Hello again", None);
+    live.until("the reason again", |live| is_told(live, &id(&second)) && is_told(live, &id(&first)));
+    // The person picks one there. OpenCode doesn't keep the one that answered last, and nothing is unknown any more.
+    let prompt = Prompt { agent: Some("build".into()), ..live.prompt("Hello, build again") };
+    live.send(Command::Send { session: id(&first), prompt, when: When::Now });
+    live.until("its reply", |live| replies(live, &id(&first)).len() == 2);
+    live.until("the end of it", |live| !is_told(live, &id(&first)));
+    assert!(is_told(&live, &id(&second)), "nobody was picked there");
+    // The server notices a changed file by itself, a moment later.
+    std::fs::write(&file, json!({"default_agent": "lead"}).to_string()).unwrap();
+    live.until("the end of the reason", |live| live.store.unanswered(&project).is_none());
+    assert_eq!(begin(&mut live, "Hello, lead", None)["agent"], "lead");
+}
+
+/// The message waits then, and nobody else would say why.
+#[test]
+fn it_is_said_when_every_agent_is_switched_off() {
+    let off = json!({"agents": {"build": {"disabled": true}, "plan": {"disabled": true}}}).to_string();
+    let mut live = Live::start(&json!({"rules": []}), "project", &[("opencode.json", &*off)]);
+    let project = live.folder();
+    let (place, prompt) = (types::agents::Place::Folder(project.clone()), live.prompt("Hello"));
+    live.begin(place, None, None, prompt);
+    let words = format!(
+        "No agent can answer in {project}: all of them are switched off in the settings ({project}/opencode.json)."
+    );
+    live.until("the reason", |live| {
+        live.store.unanswered(&project).is_some_and(|unanswered| unanswered.why[0].starts_with(&words))
+    });
 }
 
 /// Those that were begun before the window named the agent get it with the next message of the person.
@@ -2367,6 +2412,30 @@ fn a_session_has_terminals() {
     assert_eq!(terminal.name, "Tests");
     live.carry_out(Command::EndTerminal { terminal: terminal.id });
     live.until("its end", |live| terminals(live).len() == 1);
+}
+
+/// The server has a conversation only after its first message.
+#[test]
+fn a_conversation_has_terminals_before_its_first_message() {
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let session = live.opencode.session_id();
+    live.send(Command::Open { session: session.clone(), directory: live.folder() });
+    let command = Some("pwd > where.txt".to_owned());
+    live.carry_out(Command::StartTerminal { session: session.clone(), name: "Terminal 1".into(), command });
+    let terminals = |live: &Live| live.store.talk(&session).map(|talk| talk.terminals.clone()).unwrap_or_default();
+    live.until("the terminal", |live| terminals(live).len() == 1);
+    let where_it_runs = live.project.join("where.txt");
+    live.until("the command", |_| std::fs::read_to_string(&where_it_runs).is_ok_and(|words| words.ends_with('\n')));
+    assert_eq!(std::fs::read_to_string(&where_it_runs).unwrap().trim_end(), live.folder());
+    let before = terminals(&live);
+
+    let (place, prompt) = (types::agents::Place::Folder(live.folder()), live.prompt("Hello"));
+    let start = types::agents::Start { session: session.clone(), place, parent: None, permissions: None, prompt };
+    live.send(Command::Start(Box::new(start)));
+    live.until_quiet(&session);
+    live.carry_out(Command::StartTerminal { session: session.clone(), name: "Terminal 2".into(), command: None });
+    live.until("both terminals", |live| terminals(live).len() == 2);
+    assert!(before[0].runs && terminals(&live).contains(&before[0]), "it stays with the conversation");
 }
 
 /// The plugin for tools and project setups, asked as its page asks.

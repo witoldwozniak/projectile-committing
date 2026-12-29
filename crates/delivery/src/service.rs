@@ -1260,7 +1260,8 @@ impl Service {
                 Opens::Home | Opens::Usage => None,
             };
             let (who, what, at) = (Author::Program(NAME.into()), Happened::Failed, self.wall);
-            let event = Event { project, task: None, who, what, text: said.clone(), why: None, leads_to, at };
+            let event =
+                Event { project, task: None, who, what, text: said.clone(), why: None, asks: None, leads_to, at };
             // The same after a kill.
             let id: String = letters::id(record, "").chars().filter(char::is_ascii_alphanumeric).collect();
             self.known().unsaved.insert(format!("event_{id}"), Content::Event(event));

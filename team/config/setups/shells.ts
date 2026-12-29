@@ -76,6 +76,12 @@ export class Shells {
 		return { path, ended: (well) => (well ? later(STARTING_MS) : void forget()) }
 	}
 
+	/** Takes back every path that a text names. When a shell can't be started, OpenCode's error says how it was called, and
+	 * an agent reads that. */
+	takeBack(text: string) {
+		if (text.includes(PREFIX)) for (const one of this.#waiting) if (text.includes(one.path)) this.#waiting.delete(one)
+	}
+
 	/** A small program in the folder `set`. */
 	script(set: string, name: string, script: string) {
 		const path = join(this.folder, set, name)

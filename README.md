@@ -26,7 +26,8 @@ What it does today:
 - **Channels.** Beside the strip are the project's conversations: the one with its coordinator on top, below it the
   threads that it started (OpenCode's subagents), each with what it is up to, then the other conversations. Finished
   threads go out of sight after a day or by a click, and come back when something happens in them. A thread takes its
-  work from the conversation that started it, so it has no text box, but you can answer its requests there.
+  work from the conversation that started it. You can answer its requests there, and it has a text box only while its task
+  waits for an answer from you.
 - **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
   Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
   new one if the conversation is deleted. Finished work folds into one line, and older messages load while you scroll up.
@@ -39,6 +40,9 @@ What it does today:
   the dividers (a double-click centers one), switch to a file's source, and follow a link to another file of the project.
   Chat and canvas swap places with a button or `Ctrl+\`. In a narrow window the list of conversations folds
   behind a button, and a narrower one shows the chat or the canvas, with a button to switch.
+- **Two chats at once.** A thread's card, and "+" on the canvas, open its chat there, beside the conversation that you are in.
+  Both work at the same time: keys go where you clicked, and a request of the thread stands in its own chat, so you can go on
+  writing in the other. A file from a thread that works in a folder of its own opens over the window, from that folder.
 - **Editors.** Documents, sheets, whiteboards, slides, tables of data, designs and 3D builds open on the canvas and can be
   changed there, by you and by an agent at the same time. Each is an ordinary file, and `+` on the canvas makes a new one.
 - **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists

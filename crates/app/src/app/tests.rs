@@ -117,6 +117,27 @@ fn a_click_right_after_switching_to_a_waiting_thread_is_ignored() {
 }
 
 #[test]
+fn why_nobody_is_known_to_answer_stands_in_the_conversations_of_its_folder_only() {
+    let mut app = app();
+    knows(&mut app, session("ses_here", None, "/work", 1));
+    knows(&mut app, session("ses_there", None, "/other", 1));
+    let unanswered = types::agents::Unanswered { why: vec!["Nobody.".into()], ..Default::default() };
+    app.store.apply(types::Update::Unanswered { directory: "/other".into(), unanswered: Some(unanswered) });
+    for (open, said) in [("ses_here", 0), ("ses_there", 1)] {
+        app.open(open, &mut Tx::default());
+        assert_eq!(app.chat_trouble().iter().filter(|words| *words == "Nobody.").count(), said, "{open}");
+    }
+    assert!(!app.trouble().contains(&"Nobody.".to_owned()));
+    // One chat can stand beside another on the display.
+    app.open("ses_here", &mut Tx::default());
+    assert_eq!((app.trouble_in("ses_here").len(), app.trouble_in("ses_there").len()), (0, 1));
+    // It goes with the agent.
+    let led = types::Session { agent: Some("lead".into()), ..app.store.session("ses_there").unwrap().clone() };
+    app.store.apply(types::Update::Session(Box::new(led)));
+    assert!(app.trouble_in("ses_there").is_empty());
+}
+
+#[test]
 fn a_question_nobody_can_answer_here_is_said() {
     let mut app = app();
     assert!(app.chat_trouble().is_empty());
@@ -982,6 +1003,181 @@ fn in_window(app: App, size: (f32, f32)) -> rune::Runtime<App> {
     spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0))
 }
 
+/// It is held back by an approval, which has the text box's place, or it stands above the text box. However long its goal is
+/// and however low the window, its buttons are in sight, and so is what stands below it.
+#[test]
+fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_text_box() {
+    use types::tracker::{Asks, Content, TaskState, Update};
+    /// The approval is this high at least where there is room for it.
+    const WHOLE: f32 = 220.0;
+    let sizes = [(1300.0, 900.0), (900.0, 600.0), (640.0, 600.0), (640.0, 500.0)];
+    let all =
+        [true, false].into_iter().flat_map(|waits| sizes.map(|size| [40, 650, 2000].map(|long| (waits, size, long))));
+    // Here the card has to give way to the approval.
+    let lowest = [380.0, 420.0, 460.0].map(|height| (true, (640.0, height), 2000));
+    for (waits, size, long) in all.flatten().chain(lowest) {
+        let case = format!("{waits} {size:?} {long}");
+        let mut app = app();
+        let (tracker, told) = Told::new();
+        app.tracker = Box::new(tracker);
+        arrive(&mut app, vec![session(ROOT, None, "/work", 1), session(THREAD, Some(ROOT), "/work", 2)]);
+        let mut records = worker_that_asks(TaskState::NeedsUser);
+        for record in &mut records {
+            match &mut record.content {
+                Content::Event(event) => event.asks = Some(Asks::GoOn),
+                Content::Task(task) => task.goal = "lamp ".repeat(long / 5),
+                _ => {}
+            }
+        }
+        told.borrow_mut().news.push(Update::All(records));
+        if waits {
+            event(&mut app, "permission.asked", approval(THREAD));
+        }
+        app.go(Place::Session(THREAD.into()), &mut Tx::default());
+        let mut drawn = in_window(app, size);
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        assert_eq!(host::words(&mut drawn).matches("Go on like that? ").count(), 1, "{case}");
+        let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there: {case}")).0;
+        let whole = |key: &str, high: f32| {
+            let [_, y, _, h] = place(key);
+            assert!(y >= 0.0 && h >= high && y + h <= size.1 + 0.5, "{key} from {y}, {h} high: {case}");
+            (y, y + h)
+        };
+        let field = format!("text-box-{THREAD}");
+        assert_eq!(drawn.find(&field).is_none(), waits, "{case}");
+        let card = whole("waits-task_lamp", 40.0);
+        let below = if waits { whole(&format!("waits-in-{THREAD}"), WHOLE) } else { whole(&field, 24.0) };
+        assert!(card.1 <= below.0 + 0.5, "{card:?} {below:?}: {case}");
+        for button in ["start-task_lamp", "stop-task_lamp"] {
+            let (top, end) = whole(button, 20.0);
+            assert!(card.0 <= top && end <= card.1, "{button}: {case}");
+        }
+        if !waits {
+            let above = place(&format!("above-{THREAD}"));
+            assert!(above[1] <= card.0 + 0.5, "the buttons aren't scrolled away: {above:?} {card:?} {case}");
+        }
+    }
+}
+
+/// The thread's chat can stand on the display, beside the conversation that it belongs to.
+#[test]
+fn the_card_of_a_worker_stands_in_its_chat_on_the_display_too() {
+    use types::tracker::{Asks, Content, TaskState, Update};
+    for waits in [true, false] {
+        let mut app = app();
+        let (tracker, told) = Told::new();
+        app.tracker = Box::new(tracker);
+        arrive(&mut app, vec![session(ROOT, None, "/work", 1), session(THREAD, Some(ROOT), "/work", 2)]);
+        let mut records = worker_that_asks(TaskState::NeedsUser);
+        for record in &mut records {
+            if let Content::Event(event) = &mut record.content {
+                event.asks = Some(Asks::GoOn);
+            }
+        }
+        told.borrow_mut().news.push(Update::All(records));
+        app.go(Place::Session(ROOT.into()), &mut Tx::default());
+        let tab = json!({"id": "1", "item": {"kind": "chat", "session": THREAD}, "by": "user", "shown": 1});
+        let sides = json!([{"open": "1", "tabs": [tab]}]);
+        let canvas = json!({"revision": 1, "next": 2, "sides": sides, "front": 0, "ratio": 0.5});
+        event(&mut app, CHANGED, json!({"session": ROOT, "canvas": canvas}));
+        if waits {
+            event(&mut app, "permission.asked", approval(THREAD));
+        }
+        let mut drawn = in_window(app, (1300.0, 900.0));
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        assert_eq!(drawn.state.chats(), [ROOT, THREAD]);
+        assert_eq!(host::words(&mut drawn).matches("Go on like that? ").count(), 1, "{waits}");
+        let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there: {waits}")).0;
+        let ([left, _, width, _], [card, ..]) = (place("chat"), place("waits-task_lamp"));
+        assert!(card >= left + width, "it stands on the display: {card} {left} {width}");
+        assert_eq!(drawn.find(&format!("text-box-{THREAD}")).is_none(), waits);
+    }
+}
+
+/// A window that gets too narrow for both shows the side that the user types in, and they can go on there.
+#[test]
+fn what_is_typed_while_the_window_gets_narrow_goes_where_the_cursor_was() {
+    let write = |drawn: &mut rune::Runtime<App>, words: &str| {
+        drawn.key(rune::KeyEvent { key: rune::Key::Text(words.into()), mods: rune::Mods::NONE });
+    };
+    let values = |drawn: &mut rune::Runtime<App>| -> Vec<String> {
+        let tree = drawn.accessibility_tree();
+        tree.nodes.iter().filter_map(|(_, node)| node.value().map(str::to_owned)).collect()
+    };
+    let after = |key: &str| {
+        let mut app = app();
+        exists(&mut app);
+        app.page = Page::Talk;
+        // Nothing is open on it, so it offers what can be.
+        let canvas = json!({"revision": 1, "next": 1, "sides": [], "front": 0, "ratio": 0.5});
+        event(&mut app, CHANGED, json!({"session": ROOT, "canvas": canvas}));
+        let mut drawn = in_window(app, (1300.0, 800.0));
+        let frames = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        frames(&mut drawn);
+        host::click(&mut drawn, key);
+        write(&mut drawn, "one");
+        frames(&mut drawn);
+        for width in [700.0, 1300.0, 480.0] {
+            drawn.set_viewport((width, 800.0), 1.0);
+            frames(&mut drawn);
+            write(&mut drawn, "two");
+            frames(&mut drawn);
+        }
+        (values(&mut drawn).contains(&"onetwotwotwo".to_owned()), drawn.state.writing().edit.text.to_string())
+    };
+    assert_eq!(after("display-address"), (true, String::new()));
+    assert_eq!(after("prompt"), (true, "onetwotwotwo".into()));
+}
+
+/// What isn't a text field of ours, such as a web page, a terminal or a table, has the keyboard only as long as Rune takes
+/// it for the same element. Without it, a space pressed a button of the strip.
+#[test]
+fn whatever_has_the_keyboard_keeps_it_when_the_window_changes_its_width() {
+    for key in ["open-files", "open-changes", "prompt"] {
+        let mut app = app();
+        exists(&mut app);
+        app.page = Page::Talk;
+        let canvas = json!({"revision": 1, "next": 1, "sides": [], "front": 0, "ratio": 0.5});
+        event(&mut app, CHANGED, json!({"session": ROOT, "canvas": canvas}));
+        let mut drawn = in_window(app, (1300.0, 800.0));
+        let frames = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        frames(&mut drawn);
+        drawn.update(|_, tx| tx.focus(key, false));
+        frames(&mut drawn);
+        for width in [1300.0, 700.0, 1300.0, 480.0, 1000.0] {
+            drawn.set_viewport((width, 800.0), 1.0);
+            frames(&mut drawn);
+            let mut has = false;
+            drawn.update(|_, tx| has = tx.focus_within(key));
+            assert!(has, "{key} at {width}");
+        }
+    }
+}
+
+/// The button that leads there goes with its side, and a space would press a button of the strip then.
+#[test]
+fn whoever_goes_back_to_the_chat_writes_there() {
+    let mut app = app();
+    exists(&mut app);
+    app.page = Page::Talk;
+    let mut drawn = in_window(app, (700.0, 800.0));
+    let frames = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let space = |drawn: &mut rune::Runtime<App>| {
+        drawn.key(rune::KeyEvent { key: rune::Key::Text(" ".into()), mods: rune::Mods::NONE });
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    frames(&mut drawn);
+    host::click(&mut drawn, "show-display");
+    frames(&mut drawn);
+    let mut has = false;
+    drawn.update(|_, tx| has = tx.focus_within("show-chat"));
+    assert!(has, "the way back has it, and no button of the strip");
+    host::click(&mut drawn, "show-chat");
+    frames(&mut drawn);
+    space(&mut drawn);
+    assert_eq!((drawn.state.page, &*drawn.state.writing().edit.text), (Page::Talk, " "));
+}
+
 /// Whatever stands above the text box scrolls, so that it stays in sight.
 #[test]
 fn the_text_box_stays_in_sight_in_a_low_window() {
@@ -1568,14 +1764,17 @@ fn the_chat_knows_which_files_have_a_tab() {
     use ::conversation::ConversationHost as _;
     let (mut app, _) = asking();
     hear(&mut app, Incoming::Opened);
-    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1), session("ses_other", None, "/work", 2)]);
     let file = |path: &str, lines| Item::File { path: path.into(), lines };
     assert!(!app.has_tab(ROOT, &file("a.md", None)));
     canvas_event(&mut app, 1, "a.md");
     assert!(app.has_tab(ROOT, &file("a.md", None)));
     assert!(app.has_tab(ROOT, &file("a.md", Some((2, 5)))), "at whatever lines");
     assert!(!app.has_tab(ROOT, &file("b.md", None)));
+    assert!(app.has_tab("ses_other", &file("a.md", None)), "its chat can only be beside the display that is on screen");
+    app.open("ses_other", &mut Tx::default());
     assert!(!app.has_tab("ses_other", &file("a.md", None)), "each conversation has a display of its own");
+    app.open(ROOT, &mut Tx::default());
     canvas_event(&mut app, 2, "b.md");
     assert!(!app.has_tab(ROOT, &file("a.md", None)), "it was closed");
 }

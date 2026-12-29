@@ -10,6 +10,7 @@ use types::agents::{Waiting, When};
 use types::{Author, UserMessage};
 
 use crate::authors;
+use crate::calls::Requeue;
 use crate::holes::{Holes, Next};
 use crate::runs::Runs;
 
@@ -18,6 +19,17 @@ struct Posted {
     waiting: Waiting,
     /// The number of the last list that was asked for when the server took it. A later one knows of it.
     taken: Option<u64>,
+}
+
+/// The person changes what waits. For that the adapter takes messages out of the server's queue and puts them back, so a
+/// list without them doesn't say that the agent read them.
+struct Changing {
+    /// What waits when it is done.
+    waiting: Vec<Waiting>,
+    /// How many changes are on their way.
+    on_way: usize,
+    /// The number of the list that was asked for after the last of them. It is right again.
+    settled: Option<u64>,
 }
 
 pub struct Talk {
@@ -35,6 +47,9 @@ pub struct Talk {
     /// Those that the server says wait for the agent.
     waiting: Vec<Waiting>,
     posted: Vec<Posted>,
+    changing: Option<Changing>,
+    /// Those that a change of this window takes out of the queue. The server's word that they are out may come late.
+    taken_out: HashSet<String>,
     /// Messages that were taken back, each with the number of the last list that was asked for before that.
     gone: HashMap<String, u64>,
     /// What the person wrote since the last step back, and no page has named yet.
@@ -84,6 +99,8 @@ impl Talk {
             whole: true,
             waiting: Vec::new(),
             posted: Vec::new(),
+            changing: None,
+            taken_out: HashSet::new(),
             gone: HashMap::new(),
             mine: HashSet::new(),
             delivered: HashSet::new(),
@@ -306,12 +323,50 @@ impl Talk {
         self.asked
     }
 
+    /// The person makes `change` to the messages that wait. It is shown at once.
+    pub fn change(&mut self, change: &Requeue, runs: &Runs) {
+        let mut waiting = self.queue(runs);
+        let place = |waiting: &[Waiting], id: &str| waiting.iter().position(|known| known.message.id == id);
+        let first = match change {
+            Requeue::Text { message, text } => place(&waiting, message).inspect(|at| {
+                waiting[*at].message.text.clone_from(text);
+            }),
+            Requeue::Order(ids) => {
+                let before = waiting.clone();
+                waiting.sort_by_key(|known| ids.iter().position(|id| *id == known.message.id));
+                before.iter().zip(&waiting).position(|(old, new)| old.message.id != new.message.id)
+            }
+        };
+        // All behind the change are taken out too. In the conversation they would look read, with their old text.
+        let out: Vec<String> =
+            waiting.iter().skip(first.unwrap_or(waiting.len())).map(|w| w.message.id.clone()).collect();
+        for id in out {
+            self.mine.remove(&id);
+            self.talk.messages.retain(|message| message.id() != id);
+            self.taken_out.insert(id);
+        }
+        let on_way = self.changing.as_ref().map_or(0, |changing| changing.on_way) + 1;
+        self.changing = Some(Changing { waiting, on_way, settled: None });
+    }
+
+    /// A change of the messages that wait is done, or failed. The next list says what waits.
+    pub fn changed(&mut self) {
+        let next = self.asked + 1;
+        if let Some(changing) = &mut self.changing {
+            changing.on_way = changing.on_way.saturating_sub(1);
+            changing.settled = (changing.on_way == 0).then_some(next);
+        }
+    }
+
     /// The server's list of the messages that wait arrived, asked for with the number `asked`.
     pub fn waits(&mut self, mut waiting: Vec<Waiting>, asked: u64) {
         if asked < self.answered {
             return;
         }
         self.answered = asked;
+        if self.changing.as_ref().is_some_and(|changing| changing.settled.is_some_and(|settled| settled <= asked)) {
+            self.changing = None;
+        }
         self.gone.retain(|_, before| asked <= *before);
         waiting.retain(|waiting| !self.gone.contains_key(&waiting.message.id));
         let listed = |posted: &Posted| waiting.iter().any(|known| known.message.id == posted.waiting.message.id);
@@ -338,7 +393,9 @@ impl Talk {
         let new = self.posted.iter().map(|posted| &posted.waiting);
         let new: Vec<&Waiting> =
             new.filter(|new| !known.iter().any(|known| known.message.id == new.message.id)).collect();
-        let all = known.into_iter().chain(new);
+        let held = self.changing.as_ref().map_or(&[][..], |changing| &changing.waiting);
+        let is_held = |waiting: &&Waiting| held.iter().any(|held| held.message.id == waiting.message.id);
+        let all = held.iter().chain(known.into_iter().chain(new).filter(|waiting| !is_held(waiting)));
         let (now, queued) = all.cloned().partition::<Vec<_>, _>(|waiting| waiting.when == When::Now);
         now.into_iter().chain(queued).collect()
     }
@@ -427,10 +484,16 @@ impl Talk {
         let count = self.talk.messages.len();
         let again = self.talk.apply_caught_from(ty, data, now, &mut self.gapped).1;
         if ty == "session.inbox.cancelled" {
-            // One that is only changed or gets another place comes back, and the agent reads that one.
-            self.taken_back(data["inboxID"].as_str().unwrap_or_default());
+            // One that another window changes or gives another place comes back, and the agent reads that one.
+            let id = data["inboxID"].as_str().unwrap_or_default();
+            if !self.taken_out.remove(id) {
+                self.taken_back(id);
+            }
         }
         if ty == "session.inbox.delivered" {
+            if let (Some(changing), Some(id)) = (&mut self.changing, data["inboxID"].as_str()) {
+                changing.waiting.retain(|waiting| waiting.message.id != id);
+            }
             self.delivered.extend(data["inboxID"].as_str().map(str::to_owned));
         }
         let messages = &self.talk.messages;
@@ -551,6 +614,9 @@ impl Talk {
 
     fn remove(&mut self, id: &str) {
         self.posted.retain(|posted| posted.waiting.message.id != id);
+        if let Some(changing) = &mut self.changing {
+            changing.waiting.retain(|waiting| waiting.message.id != id);
+        }
         self.direct.remove(id);
         self.mine.remove(id);
         self.talk.messages.retain(|message| message.id() != id);
@@ -577,6 +643,8 @@ fn texts(parts: &[Part]) -> impl Iterator<Item = (usize, Cow<'_, str>)> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn talk() -> (Talk, Runs) {
@@ -654,6 +722,74 @@ mod tests {
         assert_eq!(queue(&talk, &runs), ["steered"], "the agent has read the other one");
         talk.waits(vec![waiting("queued", When::Queued)], early);
         assert_eq!(queue(&talk, &runs), ["steered"], "an old list changes nothing");
+    }
+
+    /// The lists and what happens come on different ways, so a list without a message can arrive first, and the word that it
+    /// is out last.
+    #[test]
+    fn a_message_that_the_person_changes_does_not_look_read() {
+        let mut both = talk();
+        say(&mut both, "first");
+        let (mut talk, mut runs) = both;
+        let message = |id: &str| UserMessage { id: id.into(), text: "old".into(), ..UserMessage::default() };
+        let row = |id: &str, text: &str| Waiting {
+            message: UserMessage { text: text.into(), ..message(id) },
+            when: When::Now,
+        };
+        for id in ["a", "b", "c"] {
+            talk.post(message(id), When::Now, &mut runs);
+            talk.sent(id, &mut runs);
+        }
+        let asked = talk.ask();
+        talk.waits(["a", "b", "c"].map(|id| row(id, "old")).into(), asked);
+        let shown = |talk: &Talk, runs: &Runs| -> Vec<(String, String)> {
+            talk.queue(runs).into_iter().map(|waiting| (waiting.message.id, waiting.message.text)).collect()
+        };
+        let is =
+            |rows: &[(&str, &str)]| rows.iter().map(|(id, text)| ((*id).into(), (*text).into())).collect::<Vec<_>>();
+        let said = |talk: &Talk| talk.talk.messages.iter().map(|message| message.id().to_owned()).collect::<Vec<_>>();
+        let out = |talk: &mut Talk, id: &str| talk.event("session.inbox.cancelled", &json!({"inboxID": id}), 0);
+
+        talk.change(&Requeue::Text { message: "b".into(), text: "new".into() }, &runs);
+        let new = is(&[("a", "old"), ("b", "new"), ("c", "old")]);
+        assert_eq!((shown(&talk, &runs), said(&talk)), (new.clone(), vec!["a".into(), "first".into()]));
+        let empty = talk.ask();
+        talk.waits(Vec::new(), empty);
+        out(&mut talk, "b");
+        assert_eq!(shown(&talk, &runs), new, "it is only out to be changed");
+        // A second change before the first is done.
+        talk.change(&Requeue::Order(["a", "c", "b"].map(str::to_owned).into()), &runs);
+        let new = is(&[("a", "old"), ("c", "old"), ("b", "new")]);
+        talk.changed();
+        let empty = talk.ask();
+        talk.waits(Vec::new(), empty);
+        assert_eq!(shown(&talk, &runs), new, "the second one is on its way");
+        // The agent read this one before it was taken out.
+        talk.event("session.inbox.delivered", &json!({"inboxID": "a"}), 0);
+        assert_eq!(shown(&talk, &runs), new[1..]);
+        talk.changed();
+        talk.waits(Vec::new(), empty);
+        assert_eq!(shown(&talk, &runs), new[1..], "that list was asked for before it was done");
+        let last = talk.ask();
+        talk.waits(vec![row("c", "old"), row("b", "new")], last);
+        out(&mut talk, "c");
+        assert_eq!(shown(&talk, &runs), new[1..], "the word that it was out came late");
+        out(&mut talk, "c");
+        assert_eq!(shown(&talk, &runs), new[2..], "now somebody took it back");
+        let last = talk.ask();
+        talk.waits(Vec::new(), last);
+        assert_eq!(shown(&talk, &runs), is(&[]), "the agent read it");
+    }
+
+    #[test]
+    fn a_message_that_is_taken_back_goes_also_while_the_queue_is_changed() {
+        let (mut talk, runs) = talk();
+        let asked = talk.ask();
+        talk.waits(["a", "b"].map(|id| waiting(id, When::Queued)).into(), asked);
+        talk.change(&Requeue::Order(["b", "a"].map(str::to_owned).into()), &runs);
+        assert_eq!(queue(&talk, &runs), ["b", "a"]);
+        talk.forget("a");
+        assert_eq!(queue(&talk, &runs), ["b"]);
     }
 
     fn page(ids: std::ops::Range<u32>) -> Vec<Message> {
