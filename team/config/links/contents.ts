@@ -5,6 +5,7 @@ import { statSync } from "node:fs"
 import { relative, resolve } from "node:path"
 import { last, type Rule } from "../setups/denied.ts"
 import { inside, real, rootsOf, stricter, written } from "./links.ts"
+import type { Match } from "./search.ts"
 
 type Effect = Rule["effect"]
 
@@ -73,44 +74,32 @@ export function renamed(metadata: Record<string, unknown> | undefined, place: Pl
 	return undefined
 }
 
-export interface Match {
-	entry: { path: string }
-	line: number
-	text: string
-	submatches: readonly unknown[]
-}
-
 /** How many lines OpenCode's search gives when nobody says. */
 export const USUAL = 100
-/** So many lines may be in files that are left out before others are missing for them. */
-export const SPARE = 2000
 /** As much text as OpenCode gives an agent at once. */
 const BYTES = 50 * 1024
+/** So many files that were left out are named. */
+const NAMED = 10
 
-/** The result of a search without the files that can't be read freely. The agent is told each time that they were left out, and
- * never whether something was found in them: with that it could guess a password letter by letter. */
-export function shown(matches: readonly Match[], cut: boolean, limit: number | undefined, place: Place) {
-	const judged = new Map<string, boolean>()
-	const free = (path: string) => {
-		if (!judged.has(path)) judged.set(path, reading(path, place) === "allow")
-		return judged.get(path)!
-	}
-	const found = matches.filter(({ entry }) => free(entry.path))
-	const most = limit ?? USUAL
-	const given = found.slice(0, most)
-	const note = `(Not searched: files named ${kept(place.rules).join(", ")}. They can't be read without a question: use \`read\`, or \`grep\` with the file itself as \`path\`, and the user is asked.)`
+/** The result of a search in `root` that left out the files `without`, for the agent. `found` has one line more than it asked for
+ * when there are more. */
+export function shown(found: readonly Match[], limit: number, without: readonly string[], root: string, folder: string) {
+	const given = found.slice(0, limit).map((match) => ({ ...match, entry: { ...match.entry, path: relative(folder, resolve(root, match.entry.path)) } }))
+	const names = [...without].sort().slice(0, NAMED).map((path) => relative(folder, resolve(root, path)))
+	const more = without.length - names.length
+	const note = `(Not searched: ${names.join(", ")}${more > 0 ? `, and ${more} more` : ""}. They can't be read without a question: use \`read\`, or \`grep\` with the file itself as \`path\`, and the user is asked.)`
 	const lines = [given.length === 0 ? "No matches found" : `Found ${given.length} matches`]
-	let bytes = Buffer.byteLength(lines[0]!)
+	let bytes = Buffer.byteLength(lines[0]!) + Buffer.byteLength(note)
 	let [file, count] = ["", 0]
 	for (const { entry, line, text } of given) {
-		const next = [...(entry.path === file ? [] : [...(file ? [""] : []), `${resolve(place.folder, entry.path)}:`]), `  Line ${line}: ${text}`]
+		const next = [...(entry.path === file ? [] : [...(file ? [""] : []), `${resolve(folder, entry.path)}:`]), `  Line ${line}: ${text}`]
 		bytes += next.reduce((sum, one) => sum + Buffer.byteLength(one) + 1, 0)
 		if (bytes > BYTES - 1024) break
 		lines.push(...next)
 		file = entry.path
 		count++
 	}
-	const truncated = cut || count < found.length
+	const truncated = count < found.length
 	if (truncated) lines.push("", `(Results are truncated: showing first ${count} results. Consider using a more specific path or pattern.)`)
 	return { output: given, content: [...lines, "", note].join("\n"), metadata: { matches: given.length, truncated } }
 }

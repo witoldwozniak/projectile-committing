@@ -17,11 +17,14 @@ request count as what it really leads to.
 ## What a search gives back
 
 OpenCode asks about `grep` by the words that are looked for. So in "accept edits" it gave out the lines of an `.env`, while
-`read` is asked about there. `contents.ts` has the rules for `read` hold for what comes out of a search too:
+`read` is asked about there. `contents.ts` has the rules for `read` hold for what comes out of a search too, and for a Worker whose mode was lowered those of
+the lower mode:
 
 - A search in one such file, named as its `path`, is asked about, also through a link.
-- A search in a folder leaves these files out, also when `include` names them, and tells the agent so. It says the same whether
-  something was found in them or not: otherwise an agent could guess a password letter by letter.
+- A search in a folder leaves these files out, also when `include` names them, and tells the agent which. OpenCode's own search
+  runs first, asks what there is to ask, and is the result when there is no such file. Otherwise `search.ts` searches again
+  without opening them, and nothing of the first result is used. So nothing that the agent gets depends on what is in them, not
+  even how much was found: with that it could guess a password letter by letter.
 - Where searching itself is a question, as in "ask first", the user's answer counts for everything it finds.
 - A patch that gives such a file another name is asked about, because it could be read freely under that one.
 
@@ -29,8 +32,8 @@ OpenCode asks about `grep` by the words that are looked for. So in "accept edits
 
 - In "accept edits" an agent may change an `.env` without a question, as the mode says. An edit tells whether the text that it
   replaces is there, so an agent could find out by trying whether the file has a certain text.
-- A search looks at 2,000 lines more than the agent asked for. When more than that are in files that are left out, others may be
-  missing, and the result says that it was cut.
+- The first search does go through these files, so how long a search takes may depend a little on what is in them.
+- With more than 5,000 such files in a folder a search there is refused with the reason.
 - Between the look and the step somebody can change the link. An agent that may run commands could do that, and each command has a
   question of its own in that mode.
 - What a command does itself isn't looked at. In "accept edits" and "ask first" the user is asked about it.

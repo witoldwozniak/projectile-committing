@@ -4,7 +4,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Rule } from "../setups/denied.ts"
 import { rules } from "../tasks/modes.ts"
-import { kept, type Match, moved, reading, renamed, searched, shown } from "./contents.ts"
+import { kept, moved, reading, renamed, searched, shown } from "./contents.ts"
+import type { Match } from "./search.ts"
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-contents-")))
 afterAll(() => rmSync(home, { recursive: true, force: true }))
@@ -45,22 +46,17 @@ test("a search in one file, and a new name for one, count like reading it", () =
 	for (const nothing of [undefined, {}, { files: "x" }, { files: [{}] }]) expect(renamed(nothing, place)).toBeUndefined()
 })
 
-const match = (path: string, line = 1, text = "lamp"): Match => ({ entry: { path }, line, text, submatches: [] })
-test("what is told about a search is the same, whether something is in a kept file or not", () => {
-	const plain = [match("notes"), match("notes", 2), match(".env.example")]
-	const mixed = [...secrets.map((path) => match(path, 1, "secret")), ...plain, match(".env", 9, "secret")]
-	expect(shown(mixed, false, undefined, place)).toEqual(shown(plain, false, undefined, place))
-	expect(shown(secrets.map((path) => match(path)), false, undefined, place)).toEqual(shown([], false, undefined, place))
-	// Also where the agent chose how much it gets.
-	for (const limit of [1, 2, 3, 4]) expect(shown(mixed, false, limit, place)).toEqual(shown(plain, false, limit, place))
-	expect(shown(mixed, false, 3, place).metadata).toEqual({ matches: 3, truncated: false })
-	expect(shown(mixed, false, 2, place).metadata).toEqual({ matches: 2, truncated: true })
-	expect(shown(mixed, false, undefined, place).content).toContain(`${join(folder, "notes")}:\n  Line 1: lamp\n  Line 2: lamp\n`)
-})
-
-test("a long result is cut and says so", () => {
-	const { content, metadata } = shown(Array.from({ length: 100 }, (_, line) => match("notes", line, "x".repeat(2000))), false, undefined, place)
-	expect(Buffer.byteLength(content)).toBeLessThan(50 * 1024)
-	expect(metadata.truncated).toBe(true)
-	expect(content).toContain("Results are truncated")
+const match = (path: string, line = 1, text = "lamp"): Match => ({ entry: { path, type: "file" }, line, offset: 0, text, submatches: [] })
+test("the result names what was left out, and says when it is cut", () => {
+	const found = [match("notes"), match("notes", 2), match("deep/b")]
+	const all = shown(found, 3, [".env"], folder, folder)
+	expect(all.metadata).toEqual({ matches: 3, truncated: false })
+	expect(all.content).toStartWith(`Found 3 matches\n${join(folder, "notes")}:\n  Line 1: lamp\n  Line 2: lamp\n\n${join(folder, "deep/b")}:\n  Line 1: lamp\n\n(Not searched: .env. `)
+	expect(shown(found, 2, [".env"], folder, folder).metadata).toEqual({ matches: 2, truncated: true })
+	// Its paths are from the folder of the conversation.
+	expect(shown([match("b")], 3, ["app.env"], join(folder, "deep"), folder)).toMatchObject({ output: [{ entry: { path: "deep/b" } }], content: expect.stringContaining("(Not searched: deep/app.env. ") })
+	expect(shown([], 3, Array.from({ length: 12 }, (_, at) => `${10 + at}.env`), folder, folder).content).toContain("19.env, and 2 more. ")
+	const long = shown(Array.from({ length: 100 }, (_, line) => match("notes", line, "x".repeat(2000))), 100, [".env"], folder, folder)
+	expect(Buffer.byteLength(long.content)).toBeLessThan(50 * 1024)
+	expect(long.metadata.truncated).toBe(true)
 })
