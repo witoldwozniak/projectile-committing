@@ -346,3 +346,22 @@ test("a winner that is still busy with its attempt goes on only after it has rea
 	await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes("It is open now.")))
 	expect((await heard(coordinator)).join()).not.toContain("Said once more.")
 }, LIMIT)
+
+test("a duel of which not all was written down begins nothing, and is refused after a minute", async () => {
+	if (!world.tracker) return
+	const { id: project, folder } = await world.project("torn")
+	await world.session(folder)
+	const ids = { duel: "duel_torn", task: "task_torn", attempts: ["task_torna", "task_tornb"] }
+	const task = { project, goal: "Half of it", agent: "builder", check: "x", place: { new_worktree: { of: folder } }, state: "working", position: 1 }
+	await world.save(ids.duel, { project, task: ids.task, attempts: ids.attempts, kind_of_work: "tests" })
+	await world.save(ids.task, task)
+	await world.save(ids.attempts[0]!, { ...task, model: HERON })
+	await Bun.sleep(1000)
+	expect(await state(ids.attempts[0]!)).toBe("working")
+	// As if the window had written it a minute ago.
+	const record = world.tracker.records.get(ids.duel)!
+	world.tracker.records.set(ids.duel, { ...record, revision: ++world.tracker.revision, made: { ...record.made, at: Date.now() - 61_000 } })
+	await until("it to be refused", async () => (await world.events(ids.attempts[0])).some(({ why }) => why?.includes("Not all of it was written down")))
+	expect(await state(ids.attempts[0]!)).toBe("failed")
+	expect((await world.sessions()).filter(({ title }) => title?.includes("Half of it"))).toEqual([])
+}, LIMIT)
