@@ -997,12 +997,14 @@ async fn take_away(server: &Server, session: &str, made: Made) -> Option<Heard> 
     if !has_none(server, &others, Instant::now() + guard::QUICK).await {
         return None;
     }
-    // Not by force, so the server refuses when a file was added or changed.
-    let error = server.remove_worktree_force(&project, &directory, false).await.err()?;
-    let why = format!(
-        "The new worktree {directory} wasn't needed, but it is still there: {}.",
-        plain(&error).trim_end_matches('.')
-    );
+    let why = if files::has_no_commit_of_its_own(server, &directory).await {
+        // Not by force, so the server refuses when a file was added or changed.
+        plain(&server.remove_worktree_force(&project, &directory, false).await.err()?)
+    } else {
+        "It may have a commit that is on no branch".to_owned()
+    };
+    let why = why.trim_end_matches('.');
+    let why = format!("The new worktree {directory} wasn't needed, but it is still there: {why}.");
     Some(refused(None, Refusal::Failed(why)))
 }
 
@@ -2086,17 +2088,24 @@ pub(crate) mod tests {
     #[test]
     fn a_new_worktree_has_the_agents_of_its_branch_and_goes_when_it_is_not_used() {
         let (yes, no) = (Some((204, Value::Null)), |why: &str| Some((400, json!({"data": {"message": why}}))));
-        for (agent, others, made, removed, is_sent, goes) in [
-            ("branch", json!([]), true, yes.clone(), true, false),
-            ("nowhere", json!([]), true, yes.clone(), false, true),
-            ("nowhere", json!([]), true, no("It has files."), false, true),
+        for (agent, others, made, commits, removed, is_sent, goes) in [
+            ("branch", json!([]), true, "0\n", yes.clone(), true, false),
+            ("nowhere", json!([]), true, "0\n", yes.clone(), false, true),
+            ("nowhere", json!([]), true, "0\n", no("It has files."), false, true),
+            // A commit that is on no branch would be lost, and when Git says nothing, there may be one.
+            ("nowhere", json!([]), true, "1\n", yes.clone(), false, false),
+            ("nowhere", json!([]), true, "fatal: no", yes.clone(), false, false),
             // Somebody works there already.
-            ("nowhere", json!([{"id": "t"}]), true, yes.clone(), false, false),
+            ("nowhere", json!([{"id": "t"}]), true, "0\n", yes.clone(), false, false),
             // Nobody knows whether the conversation is there.
-            ("branch", json!([]), false, yes, false, false),
+            ("branch", json!([]), false, "0\n", yes, false, false),
         ] {
-            let case = format!("{agent} {others} {made} {removed:?}");
-            let stays = removed.as_ref().is_some_and(|(status, _)| *status == 400);
+            let case = format!("{agent} {others} {made} {commits} {removed:?}");
+            let why = match (commits, &removed) {
+                ("0\n", Some((400, _))) => Some("It has files."),
+                ("0\n", _) => None,
+                _ => Some("It may have a commit that is on no branch."),
+            };
             let (server, asked) = heard_by(move |_, words, body| {
                 let (method, path) = words.split_once(' ').unwrap();
                 let data = match (method, path.split(['?', ' ']).next().unwrap()) {
@@ -2105,6 +2114,12 @@ pub(crate) mod tests {
                         return Some((200, json!({"directory": "/work", "project": project})));
                     }
                     ("POST", "/api/worktree") => json!({"directory": "/new"}),
+                    ("POST", "/api/shell") => {
+                        assert!(path.contains("new"), "{path}");
+                        json!({"id": "sh", "status": "exited"})
+                    }
+                    ("GET", "/api/shell/sh/output") => json!({"output": commits}),
+                    ("DELETE", "/api/shell/sh") => return Some((204, Value::Null)),
                     ("DELETE", "/api/worktree") => {
                         assert_eq!(*body, json!({"projectID": "p", "directory": "/new", "force": false}));
                         return removed.clone();
@@ -2138,8 +2153,8 @@ pub(crate) mod tests {
                 Heard::Update(Update::Problem(why)) => Some(why.as_str()),
                 _ => None,
             });
-            let why = "The new worktree /new wasn't needed, but it is still there: It has files.";
-            assert_eq!(said, stays.then_some(why), "{case}");
+            let why = why.map(|why| format!("The new worktree /new wasn't needed, but it is still there: {why}"));
+            assert_eq!(said, why.as_deref(), "{case}");
         }
     }
 
