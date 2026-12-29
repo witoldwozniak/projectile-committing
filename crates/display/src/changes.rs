@@ -286,17 +286,24 @@ fn moved((before, after): (&str, &str), path: &str, folder: Option<&str>) -> Opt
 /// same words (`unseen` in `crates/approvals/src/approval.rs`).
 fn known(asks: &Approval, path: &str, is_new: bool) -> Vec<String> {
     let to = unseen::spelled(path);
-    let from = asks.moves.iter().filter(|moved| moved.to == path).map(|moved| unseen::spelled(&moved.from));
-    let mut told: Vec<_> =
-        from.map(|from| format!("{from} is moved to {to}. All of its content moves, not only these lines.")).collect();
-    let has = |paths: &[String]| paths.iter().any(|one| one == path);
-    if has(&asks.replaces) {
+    let has = |paths: &[String], path: &str| paths.iter().any(|one| one == path);
+    let maybe_changed = |name: &str| format!("It isn't known whether {name} was changed after the agent asked.");
+    let mut told = Vec::new();
+    let moves: Vec<_> = asks.moves.iter().filter(|moved| moved.to == path).collect();
+    for moved in &moves {
+        let from = unseen::spelled(&moved.from);
+        told.push(format!("{from} is moved to {to}. All of its content moves, not only these lines."));
+        if has(&asks.uncompared, &moved.from) {
+            told.push(maybe_changed(&from));
+        }
+    }
+    if has(&asks.replaces, path) {
         told.push(format!("{to} is there already. Allowing replaces it."));
-    } else if has(&asks.uncompared) {
-        told.push(if is_new || !told.is_empty() {
+    } else if has(&asks.uncompared, path) {
+        told.push(if is_new || !moves.is_empty() {
             format!("It isn't known whether {to} is there already. If it is, allowing replaces it.")
         } else {
-            format!("It isn't known whether {to} was changed after the agent asked.")
+            maybe_changed(&to)
         });
     }
     told
@@ -723,6 +730,10 @@ mod tests {
         let mut new = All::default();
         new.arrived_asked("per_1", "a.md", "@@ -0,0 +1 @@\n+b\n", Some("/work"), Some(&unseen));
         assert_eq!(new.0[&id()].told(), [maybe]);
+        // Of a moved file, the old name says that nobody could compare it.
+        let source = Approval { moves: from("old.txt"), uncompared: vec!["old.txt".into()], ..Approval::default() };
+        let changed = "It isn't known whether old.txt was changed after the agent asked.";
+        assert_eq!(told(heading, source), format!("{moves}|{changed}"));
         // What is sure goes before what isn't.
         let both = Approval { uncompared: replaces.clone(), replaces, ..Approval::default() };
         assert_eq!(told("", both), there);
