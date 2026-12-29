@@ -195,6 +195,7 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
     let left = if s.projects().asks.all { 0 } else { listed.len().saturating_sub(TASKS) };
     let shown = listed.len() - left;
     let rows = listed.into_iter().take(shown).map(|Listed { record, task, words, color, stops, starts, .. }| {
+        let changed = starts.then(|| asks::changed_since(s, record, task)).flatten();
         let leaves = asks::leaves(s, task).filter(|_| words == "stopped");
         let (words, color) = settled::missed(s, &record.id).map_or((words, color), |words| (words, look.waits));
         let row = bits::pressable(look, format!("task-{}", record.id), format!("{}, {words}", task.goal))
@@ -218,6 +219,7 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
             .w_full()
             .child(row)
             .children(starts.then(|| below(asks::gives_line(s, task))))
+            .children(changed.map(|words| below(bits::note(look, words).color(look.waits).wrap_anywhere())))
             .children(leaves.map(|words| below(bits::note(look, words).wrap_anywhere())))
     });
     let more = (left > 0).then(|| {

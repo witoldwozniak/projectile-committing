@@ -1,6 +1,6 @@
 //! What Home asks of agents: a new report of a project, and the start of a task.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use look::{Look, corner, space, text};
 use rune::{El, Tx, col, row, spacer};
@@ -11,7 +11,7 @@ use types::tracker::{
 use types::{Command, Refusal, ShortcutKind, Ticket, Time, Update};
 
 use crate::channels::COORDINATOR;
-use crate::{ProjectsHost, bits, home, settled};
+use crate::{ProjectsHost, bits, home, keep, settled};
 
 /// How long a report is waited for. An agent has to write it, after what it does now.
 const WAITS: Time = 10 * bits::MINUTE;
@@ -34,6 +34,8 @@ pub struct Asks {
     starting: HashMap<Ticket, Starting>,
     /// The tasks that the user stopped, until the tracker has that.
     stopping: Vec<Stopping>,
+    /// Who changed what a task gives after the user had agreed to it, and when, as far as the window saw it.
+    changed: HashMap<String, (Author, Time)>,
     /// When each session that works began to, as far as the window saw it.
     began: HashMap<String, Time>,
     /// All conversations were heard, so whatever begins to work from now on does it now.
@@ -144,10 +146,19 @@ pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &Tracked) {
             }
             asks.stopping.retain(|stop| stop.ticket != Some(*ticket));
         }
-        Tracked::Record(record) => came(s, record),
+        Tracked::Record(record) => {
+            came(s, record);
+            agrees(s, std::slice::from_ref(record));
+        }
         // After the tracker was away, one that came meanwhile is among all.
         Tracked::All(records) => {
             records.iter().for_each(|record| came(s, record));
+            agrees(s, records);
+            // Nobody asks about a task that is gone.
+            let there: HashSet<&String> = records.iter().map(|record| &record.id).collect();
+            if s.projects().kept().agreed.keys().any(|id| !there.contains(id)) {
+                keep(s, |kept| kept.agreed.retain(|id, _| there.contains(id)));
+            }
             let left = left_untrue(s);
             s.projects_mut().asks.untrue.extend(left);
         }
@@ -605,6 +616,67 @@ fn gives(task: &Task) -> Vec<(&'static str, String)> {
     all.into_iter().filter_map(|(name, words)| Some((name, words?))).collect()
 }
 
+/// All that a task says about what its agent does and may do, by the name of each part.
+fn parts(task: &Task) -> BTreeMap<String, String> {
+    let gives = gives(task).into_iter().map(|(name, words)| (name.to_owned(), words));
+    gives.chain([("Goal".to_owned(), task.goal.clone())]).collect()
+}
+
+/// Remembers what the user agreed to: a task that they made or started. The tracker keeps only the last change, and that is
+/// often the plugin's, which notes the session.
+fn agrees<H: ProjectsHost>(s: &mut H, records: &[Record]) {
+    let mut agreed: Vec<(String, BTreeMap<String, String>)> = Vec::new();
+    for record in records {
+        let Content::Task(task) = &record.content else { continue };
+        if record.changed.by == Author::User && matches!(task.state, TaskState::Next | TaskState::Working) {
+            s.projects_mut().asks.changed.remove(&record.id);
+            agreed.push((record.id.clone(), parts(task)));
+        } else if records.len() == 1 && !differs(s, record, task).is_empty() {
+            let by = (record.changed.by.clone(), record.changed.at);
+            // The first one that is different did it.
+            s.projects_mut().asks.changed.entry(record.id.clone()).or_insert(by);
+        }
+    }
+    agreed.retain(|(id, parts)| s.projects().kept().agreed.get(id) != Some(parts));
+    if !agreed.is_empty() {
+        keep(s, |kept| kept.agreed.extend(agreed));
+    }
+}
+
+/// What the task gives now and gave before, for each part that isn't as the user agreed to it.
+fn differs<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Vec<String> {
+    let Some(before) = s.projects().kept().agreed.get(&record.id) else { return Vec::new() };
+    let now = parts(task);
+    // What the user left open is filled in by whoever starts the task. The permissions always say something.
+    let other = before.iter().filter(|(name, words)| now.get(*name) != Some(words));
+    let said = other.map(|(name, words)| {
+        let now = now.get(name).map_or("nothing", String::as_str);
+        format!("{name}: {now} (before: {words})")
+    });
+    said.collect()
+}
+
+/// Says that somebody else changed what the task gives since the user agreed to it.
+pub fn changed_since<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
+    let differs = differs(s, record, task);
+    if differs.is_empty() {
+        return None;
+    }
+    let who = match s.projects().asks.changed.get(&record.id) {
+        Some((by, at)) => format!("{} changed this at {}.", name_of(s, by), bits::when(s.now(), *at)),
+        None => "This was changed since you agreed to it.".into(),
+    };
+    Some(format!("{who} {}", differs.join(". ")))
+}
+
+fn name_of<H: ProjectsHost>(s: &H, author: &Author) -> String {
+    match author {
+        Author::Agent(session) => format!("#{}", s.name(session)),
+        Author::Program(name) => name.clone(),
+        Author::User => "You".into(),
+    }
+}
+
 /// The newest question about the task, with who made that record. The tracker says that, and the event only who did it.
 fn newest<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> Option<(&'a Author, &'a Event)> {
     let asked = s.store().records.iter().filter_map(|other| match &other.content {
@@ -625,12 +697,7 @@ pub fn question<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
 /// What an agent wrote last about why the task waits.
 fn asked<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
     let (by, event) = newest(s, record)?;
-    let by = match by {
-        Author::Agent(session) => format!("#{}", s.name(session)),
-        Author::Program(name) => name.clone(),
-        Author::User => "You".into(),
-    };
-    Some(format!("{by}: {}", event.why.as_ref()?))
+    Some(format!("{}: {}", name_of(s, by), event.why.as_ref()?))
 }
 
 /// A task that waits for the user's word. Everything that they agree to stands beside the button, whole.
@@ -666,6 +733,7 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
                 .child(start(s, record, task)),
         )
         .children(gives)
+        .children(changed_since(s, record, task).map(|words| line("Changed", words, look.waits)))
         .children(asked(s, record).map(|words| line("An agent says", words, look.muted)))
 }
 

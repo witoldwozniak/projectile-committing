@@ -1936,6 +1936,87 @@ fn home_can_list_every_task() {
     assert!(buttons(&drawn) == 12 && drawn.find("all-tasks").is_none());
 }
 
+/// The tracker keeps only the last change of a task, so the window remembers what the user agreed to.
+#[test]
+fn home_says_who_changed_what_the_user_agreed_to() {
+    use tracker::{Author, Record, TaskState, Update as Tracked};
+    use types::agents::PermissionMode;
+    let coordinator = || Author::Agent(LIGHTHOUSE_COORDINATOR.into());
+    let mut stage = worked_on(TaskState::Failed, vec![]);
+    let tells = |s: &mut Window, by: Author, change: &dyn Fn(&mut tracker::Task)| {
+        let mut record = s.store.records.get("task_next_0").unwrap().clone();
+        let tracker::Content::Task(task) = &mut record.content else { panic!("it is a task") };
+        change(task);
+        record.changed.by = by;
+        record.changed.at = s.now;
+        let update = Tracked::Record(Box::new(Record { revision: record.revision + 1, ..record }));
+        s.hear_tracker(update.clone());
+        hear_tracker(s, &update, &mut Tx::default());
+    };
+    let shown = |stage: Window| {
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let said = words(&mut drawn);
+        let said = said.lines().find(|line| line.contains("(before: ")).map(str::to_owned);
+        (said, drawn)
+    };
+    // The user starts it, the plugin fills in what was open, and it fails.
+    tells(&mut stage, Author::User, &|task| {
+        (task.state, task.permissions, task.model) = (TaskState::Working, Some(PermissionMode::AskFirst), None);
+    });
+    let model = types::ModelChoice { provider: "family".into(), id: "small".into(), effort: None };
+    tells(&mut stage, coordinator(), &|task| (task.state, task.model) = (TaskState::Failed, Some(model.clone())));
+    let (said, mut drawn) = shown(stage);
+    assert_eq!(said, None, "nothing was taken back");
+    // The Coordinator raises its rights, and the plugin notes something after that.
+    let at = drawn.state.now;
+    drawn.update(|s, _| tells(s, coordinator(), &|task| task.permissions = Some(PermissionMode::FullAccess)));
+    drawn.state.now += bits::MINUTE;
+    drawn.update(|s, _| tells(s, Author::Program("tasks".into()), &|task| task.commits.push("0123".into())));
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    let wanted = format!("#coordinator changed this at {}. Permissions: Full access", bits::when(at, at));
+    assert!(said.contains(&wanted) && said.contains("(before: It asks before commands and changes)"), "{said}");
+    // A new window remembers what the user agreed to, and doesn't know who changed it.
+    let all: Vec<Record> = drawn.state.store.records.iter().cloned().collect();
+    let mut again = worked_on(TaskState::Failed, vec![]);
+    again.kept.clone_from(&drawn.state.kept);
+    again.part.kept = serde_json::from_value(again.kept[kept::PART].clone()).unwrap();
+    let update = Tracked::All(all);
+    again.hear_tracker(update.clone());
+    hear_tracker(&mut again, &update, &mut Tx::default());
+    let (said, _) = shown(again);
+    assert!(
+        said.is_some_and(|said| said.starts_with("This was changed since you agreed to it. Permissions: Full access"))
+    );
+    // The user starts it as it is now.
+    drawn.update(|s, _| tells(s, Author::User, &|task| task.state = TaskState::Working));
+    drawn.update(|s, _| tells(s, coordinator(), &|task| task.state = TaskState::Failed));
+    settle(&mut drawn);
+    assert!(!words(&mut drawn).contains("(before: "));
+    // An agent lowers them while it works, and the user stops it. Neither is the user's agreement.
+    let later = drawn.state.now + bits::HOUR;
+    drawn.update(move |s, _| s.now = later);
+    let other = || Author::Agent("ses_land".into());
+    drawn.update(|s, _| {
+        tells(s, other(), &|task| {
+            (task.state, task.permissions) = (TaskState::Working, Some(PermissionMode::AcceptEdits))
+        });
+    });
+    drawn.update(|s, _| tells(s, Author::User, &|task| task.state = TaskState::Failed));
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    let wanted = format!("#land changed this at {}. Permissions: It changes files", bits::when(later, later));
+    assert!(said.contains(&wanted) && said.contains("(before: Full access"), "{said}");
+    // What is remembered goes with the task.
+    let left = |s: &Window| s.part.kept.agreed.contains_key("task_next_0");
+    assert!(left(&drawn.state));
+    let without = drawn.state.store.records.iter().filter(|record| record.id != "task_next_0").cloned();
+    let update = Tracked::All(without.collect());
+    drawn.update(|s, tx| hear_tracker(s, &update, tx));
+    assert!(!left(&drawn.state));
+}
+
 /// A wrong click on "Stop" is taken back with one more.
 #[test]
 fn a_task_that_ended_can_be_started_again_for_a_day() {
