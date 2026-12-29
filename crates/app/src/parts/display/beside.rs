@@ -1477,3 +1477,43 @@ fn an_enter_after_a_button_that_goes_sends_no_message() {
         assert_eq!(text(&drawn, HERE), "", "step {step}: they write there again, so it is sent");
     }
 }
+
+/// A duel asks once more where the button of the choice was, while a message stands half written in the text box.
+#[test]
+fn a_choice_in_a_duel_sends_no_message() {
+    use types::tracker::{Author, Content, Duel, Project, ProjectState, Task, Update, sample};
+    let mut drawn = as_it_runs(THERE);
+    let task = |id: &str| {
+        let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
+            "place": {"folder": "/work"}, "check": "", "state": "done", "position": 1.0}))
+        .unwrap();
+        sample(id, Author::User, 1, Content::Task(Box::new(task)))
+    };
+    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let duel = Duel {
+        project: "project_work".into(),
+        task: "task_lamp".into(),
+        attempts: vec!["task_a".into(), "task_b".into()],
+        kind_of_work: "tests".into(),
+        choice: None,
+    };
+    let project = sample("project_work", Author::User, 1, Content::Project(is));
+    let duel = sample("duel_lamp", Author::User, 1, Content::Duel(duel));
+    let records = vec![project, task("task_lamp"), task("task_a"), task("task_b"), duel];
+    drawn.update(|s, _| s.store.records.apply(Update::All(records)));
+    let tab = json!({"id": "1", "item": {"kind": "duel", "duel": "duel_lamp"}, "by": "user", "shown": 2});
+    let canvas = json!({"revision": 2, "next": 2, "sides": [{"open": "1", "tabs": [tab]}], "front": 0, "ratio": 0.5});
+    hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "Half a");
+    // A choice counts only when it could be read.
+    (0..3).for_each(|_| frames(&mut drawn));
+    goes_to(&mut drawn, "duel-tie");
+    for _ in 0..2 {
+        drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+        drawn.key_up(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+        frames(&mut drawn);
+        assert!(drawn.find("duel-sure").is_some(), "it asks, and nobody has said yes");
+    }
+    assert_eq!(text(&drawn, HERE), "Half a");
+}
