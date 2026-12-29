@@ -59,6 +59,8 @@ const RPC = {
 	methods: {
 		let_go: { input: { type: "object", properties: { id: text, runs: text, to: maybe, when: text, why: text, mark: maybe }, required: ["id", "runs", "to", "when", "why", "mark"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		delete_automation: { input: { type: "object", properties: { id: text }, required: ["id"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		take_sign_in: { input: { type: "object", properties: { token: text, agents: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		 look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
 	events: {},
 } as const
@@ -125,6 +127,18 @@ const plugin: Plugin.Plugin = {
 				await ctx.experimental.automation.delete({ automationID: id } as any)
 				await automations.look()
 				return {}
+			},
+			take_sign_in: async (input) => {
+				const { token, agents } = input as unknown as { token: string; agents?: string }
+				secrets.take(token, agents)
+				return {}
+			},
+			check_sign_in: async (_, { error }) => {
+				try {
+					return (await secrets.check()) as any
+				} catch (problem) {
+					throw problem instanceof Problem ? error("refused", hidden(problem.message, hiding()), {}) : problem
+				}
 			},
 			version: async () => ({ version: VERSION }) as any,
 			look: async (_, { error }) => {
@@ -472,9 +486,20 @@ const plugin: Plugin.Plugin = {
 				}
 				told.set(sessionID, now)
 			}
+			/** Tells the user in the timeline, once for each token, that it ends soon. */
+			let toldOf: string | undefined
+			const endsSoon = async (sessionID: string) => {
+				const ends = secrets.endsSoon()
+				if (ends === undefined || ends === toldOf || Object.keys(file.of(home).all.secrets).length === 0) return
+				const project = await tracker.project(sessionID, home)
+				if (!project) return
+				await tracker.asked(sessionID, `event_pass_${ends}`, { project, text: `The agents' sign-in at Proton Pass ends on ${ends}. Renew it on the page "What agents have to work with"`, why: "After that, no command of an agent runs in a project that has secrets.", at: Date.now() })
+				toldOf = ends
+			}
 			keep(await ctx.session.hook("prompt", async ({ sessionID }) => {
 				// A thread begins, or goes on after the server was started again: its secrets are read now.
 				if (!told.has(sessionID)) secrets.forget()
+				void endsSoon(sessionID).catch((problem) => console.error("setups: the user isn't told that the agents' token ends:", problem instanceof Error ? problem.message : problem))
 				await Promise.all([switching(), tell(sessionID)]).catch((problem) => console.error("setups: a thread wasn't told of its setup:", problem))
 			}))
 
@@ -523,6 +548,8 @@ const plugin: Plugin.Plugin = {
 				// The user decides by why each is held back, so that is what holds right now.
 				await automations.look().catch((problem) => problems.push(`Automations of ended tasks can't be looked for: ${problem instanceof Error ? problem.message : problem}`))
 				const { all } = file.of(home)
+				// Before the tools: `pass-cli` is one of them, and shows this sign-in.
+				const pass = await secrets.signIn()
 				// The tools are shown also when a secret can't be read: maybe that is why.
 				const env = { ...process.env, ...ownPass(), ...all.variables }
 				for (const name of SERVER_ONLY) delete (env as Env)[name]
@@ -538,6 +565,7 @@ const plugin: Plugin.Plugin = {
 					servers: [...servers].map(([name, on]) => ({ name, on: all.servers[name] ?? on })),
 					skills: [...skills].map(([id, name]) => ({ id, name, on: all.skills[id] ?? true })),
 					held: (await automations.held(home)).map(({ id, name, kind, runs, to, when, why, mark, goal }) => ({ id, name, kind, runs, to: to ?? null, when, why, mark: mark ?? null, goal: goal ?? null })),
+					pass: { state: pass.state, ends: pass.ends ?? null, soon: secrets.endsSoon() !== undefined, why: pass.why === undefined ? null : hidden(pass.why, hiding()) },
 					problems,
 				}
 			}
