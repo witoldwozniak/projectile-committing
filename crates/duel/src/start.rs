@@ -132,8 +132,20 @@ fn show<H: DuelHost>(s: &mut H, form: Form) {
     s.send(Command::Limits);
 }
 
-fn form<H: DuelHost>(s: &mut H) -> &mut Form {
-    s.duels_mut().start.as_mut().expect("it is drawn only while it is open")
+/// The open form. Two presses can come before the window is drawn again, and the first may have closed it.
+fn change<H: DuelHost>(s: &mut H, change: impl FnOnce(&mut Form)) {
+    if let Some(form) = &mut s.duels_mut().start {
+        change(form);
+    }
+}
+
+/// A text in it, or one that nobody sees when it was closed just now.
+fn text_in<H: DuelHost>(s: &mut H, which: fn(&mut Form) -> &mut TextEdit) -> &mut TextEdit {
+    let state = s.duels_mut();
+    match &mut state.start {
+        Some(form) => which(form),
+        None => &mut state.nowhere,
+    }
 }
 
 /// Why it can't start as it is.
@@ -158,13 +170,13 @@ fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
     }
     let Some(form) = s.duels().start.as_ref().filter(|form| missing(form).is_none()) else { return };
     if s.store().records.offline.is_some() {
-        self::form(s).problem = Some("The tracker isn't there, so nothing was started.".into());
+        change(s, |form| form.problem = Some("The tracker isn't there, so nothing was started.".into()));
         return;
     }
     let records = &s.store().records;
     let Some(project) = records.project_at(&form.home).map(|record| record.id.clone()) else {
         let why = "The tracker doesn't know this project, so nothing was started.";
-        self::form(s).problem = Some(why.into());
+        change(s, |form| form.problem = Some(why.into()));
         return;
     };
     let last = records.of_project(&project).filter_map(|record| match &record.content {
@@ -221,7 +233,7 @@ fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
     // One that was taken back leaves its number behind.
     let revision = s.store().records.removed(&id).unwrap_or(0);
     let ticket = s.save(Change::Save { id: id.clone(), content: duel, revision });
-    self::form(s).problem = None;
+    change(s, |form| form.problem = None);
     s.duels_mut().begins = Some(Begins { ticket, duel: id, home, rest, from });
 }
 
@@ -351,13 +363,13 @@ fn labeled(look: &Look, words: &str, field: El) -> El {
 fn goal<H: DuelHost>(s: &H, form: &Form) -> El {
     let area = TextArea::new(&form.goal).label("What to do").width(None).auto_grow(3, 10);
     let area = area.placeholder("The files that matter, and the limits. The models see nothing else");
-    area.on_edit(|s: &mut H| &mut self::form(s).goal).build(&s.look().kit()).key("duel-goal").w_full()
+    area.on_edit(|s: &mut H| text_in(s, |form| &mut form.goal)).build(&s.look().kit()).key("duel-goal").w_full()
 }
 
 fn check<H: DuelHost>(s: &H, form: &Form) -> El {
     let area = TextArea::new(&form.check).label("When it is done").width(None).auto_grow(1, 5);
     let area = area.placeholder("Such as: the tests pass");
-    area.on_edit(|s: &mut H| &mut self::form(s).check).build(&s.look().kit()).key("duel-check").w_full()
+    area.on_edit(|s: &mut H| text_in(s, |form| &mut form.check)).build(&s.look().kit()).key("duel-check").w_full()
 }
 
 fn kind<H: DuelHost>(s: &H, form: &Form) -> El {
@@ -366,14 +378,14 @@ fn kind<H: DuelHost>(s: &H, form: &Form) -> El {
         .label("Kind of work")
         .placeholder("Another one")
         .width(None)
-        .on_edit(|s: &mut H| &mut self::form(s).kind)
+        .on_edit(|s: &mut H| text_in(s, |form| &mut form.kind))
         .build(&look.kit())
         .key("duel-kind");
     let options = KINDS.map(|kind| {
         let here = form.kind.text.trim().eq_ignore_ascii_case(kind);
         let button = look::button(look, &format!("duel-kind-{kind}"), kind).role("radio").checked(here);
         let button = if here { button.fill(look.selected) } else { button };
-        button.on_press(move |s: &mut H, _: &mut Tx| self::form(s).kind = TextEdit::new(kind))
+        button.on_press(move |s: &mut H, _: &mut Tx| change(s, |form| form.kind = TextEdit::new(kind)))
     });
     let input = row().w(180.0).child(input.w_full());
     row().w_full().flex_wrap().items_center().gap(space::XS).children(options).child(input)
@@ -391,7 +403,7 @@ fn rights<H: DuelHost>(s: &H, form: &Form) -> El {
         let here = form.permissions == mode;
         let button = look::button(look, &format!("duel-mode-{at}"), words).role("radio").checked(here);
         let button = if here { button.fill(look.selected) } else { button };
-        button.on_press(move |s: &mut H, _: &mut Tx| self::form(s).permissions = mode)
+        button.on_press(move |s: &mut H, _: &mut Tx| change(s, |form| form.permissions = mode))
     });
     let options = row().w_full().flex_wrap().gap(space::XS).children(options);
     let from = match &form.place {
@@ -418,7 +430,7 @@ fn models<H: DuelHost>(s: &H, form: &Form) -> El {
         let choice = choice.clone();
         let words = format!("{}/{} isn't there. Take it off", choice.provider, choice.id);
         look::button(look, &format!("duel-gone-{}/{}", choice.provider, choice.id), &words)
-            .on_press(move |s: &mut H, _: &mut Tx| self::form(s).models.retain(|other| *other != choice))
+            .on_press(move |s: &mut H, _: &mut Tx| change(s, |form| form.models.retain(|other| *other != choice)))
     });
     // The favorites first, as in the text box.
     let favorite = |model: &Model| s.settings().favorites.iter().any(|choice| is(model, choice));
@@ -467,7 +479,8 @@ fn pick<H: DuelHost>(s: &H, form: &Form, model: &Model) -> El {
         line.opacity(0.5)
     } else {
         line.hover(look.hover).on_press(move |s: &mut H, _: &mut Tx| {
-            let models = &mut self::form(s).models;
+            let Some(form) = &mut s.duels_mut().start else { return };
+            let models = &mut form.models;
             let same = |other: &ModelChoice| other.provider == toggled.provider && other.id == toggled.id;
             if models.iter().any(same) {
                 models.retain(|other| !same(other));
@@ -486,7 +499,8 @@ fn pick<H: DuelHost>(s: &H, form: &Form, model: &Model) -> El {
         let words = format!("Effort: {}", now.map_or("default", String::as_str));
         let (choice, next) = (choice.clone(), next.cloned());
         look::button(look, &format!("{key}-effort"), &words).on_press(move |s: &mut H, _: &mut Tx| {
-            if let Some(found) = self::form(s).models.iter_mut().find(|other| **other == choice) {
+            let Some(form) = &mut s.duels_mut().start else { return };
+            if let Some(found) = form.models.iter_mut().find(|other| **other == choice) {
                 found.effort.clone_from(&next);
             }
         })

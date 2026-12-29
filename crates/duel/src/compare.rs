@@ -266,10 +266,16 @@ fn changes<H: DuelHost>(s: &H, id: &str) -> El {
                 .child(count(format!("−{less}"), look.failed));
             let (get, get_mut) = (id.to_owned(), id.to_owned());
             let diff = DiffView::new(
-                move |s: &H| here(&s.duels().changes, &get),
-                move |s: &mut H| match s.duels_mut().changes.get_mut(&get_mut) {
+                move |s: &H| match s.duels().changes.get(&get) {
                     Some(Changes::Here(state, _)) => state,
-                    _ => unreachable!("drawn only when it's here"),
+                    _ => &s.duels().no_changes,
+                },
+                move |s: &mut H| {
+                    let state = s.duels_mut();
+                    match state.changes.get_mut(&get_mut) {
+                        Some(Changes::Here(here, _)) => here,
+                        _ => &mut state.no_changes,
+                    }
                 },
             );
             let diff = diff.key(format!("duel-diff-{id}")).build(s, &look.kit()).w_full().h_full();
@@ -278,13 +284,6 @@ fn changes<H: DuelHost>(s: &H, id: &str) -> El {
         Some(Changes::Failed(why)) => middle(&format!("What it changed didn't load. {why}")),
         Some(Changes::Asked) => middle("Reading what it changed."),
         None => middle("What it changed isn't there any more."),
-    }
-}
-
-fn here<'a>(changes: &'a std::collections::HashMap<String, Changes>, id: &str) -> &'a rune_kit::diff::DiffState {
-    match changes.get(id) {
-        Some(Changes::Here(state, _)) => state,
-        _ => unreachable!("drawn only when it's here"),
     }
 }
 

@@ -587,3 +587,22 @@ fn a_refusal_that_comes_before_the_other_windows_record_says_the_same() {
     look(&mut drawn);
     assert!(words(&mut drawn).contains("It was started already, maybe in another window."));
 }
+
+#[test]
+fn a_second_press_before_the_next_frame_finds_nothing_and_ends_nothing() {
+    for key in ["duel-model-meadow/reed-4", "duel-mode-1", "duel-kind-tests", "duel-begin", "duel-goal"] {
+        let mut window = empty(Look::dark());
+        suggest(&mut window);
+        start::from_suggestion(&mut window, "duel_bell");
+        let mut drawn = draw(window, SIZE, page);
+        read(&mut drawn);
+        for key in ["duel-cancel", key] {
+            let (x, y) = drawn.find(key).unwrap_or_else(|| panic!("{key} is drawn"));
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+        }
+        drawn.key(rune::KeyEvent { key: rune::Key::Text("x".into()), mods: rune::Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(saved(&drawn.state), [], "{key}");
+    }
+}

@@ -37,6 +37,8 @@ pub use table::words as won;
 #[derive(Default)]
 pub struct State {
     start: Option<start::Form>,
+    /// What is typed into a dialog that was closed just before.
+    nowhere: TextEdit,
     begins: Option<start::Begins>,
     /// The duels that the user took back before the tracker had answered, by what it answers.
     dropped: HashMap<Ticket, String>,
@@ -44,6 +46,8 @@ pub struct State {
     opens: Option<(String, String)>,
     /// What changed in the folder of each attempt, by its task.
     changes: HashMap<String, Changes>,
+    /// Stands in for changes that went away before the window was drawn again.
+    no_changes: DiffState,
     asked: HashMap<Ticket, Asked>,
     /// What the user is about to choose, by the duel.
     chooses: HashMap<String, Verdict>,
