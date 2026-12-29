@@ -2,7 +2,7 @@
 
 use opencode::testing::{Asked, Incoming, approval, session};
 use rune::{AppSpec, Env, Key, KeyEvent, Mods, Runtime};
-use serde_json::json;
+use serde_json::{Value, json};
 use types::tracker::TaskState;
 
 use super::*;
@@ -492,4 +492,275 @@ fn a_comment_in_a_thread_goes_where_it_can_be_sent() {
     press(&mut drawn, Key::Enter);
     let sent = asked.take(&drawn.state.agents);
     assert!(sent.contains(&format!("send {HERE}")), "{sent:?}");
+}
+
+/// In a window with room for one, the user goes to the display and types there. More room brings the chat back.
+#[test]
+fn a_window_that_gets_wider_leaves_the_keyboard_where_the_user_is() {
+    let (mut drawn, _) = window_of(THERE, "/work", (700.0, 900.0));
+    drawn.state.projects.canvas_first = false;
+    frame(&mut drawn);
+    click(&mut drawn, &in_text_box(HERE));
+    write(&mut drawn, "for the chat");
+    let canvas = json!({"revision": 9, "next": 2, "sides": [], "front": 0, "ratio": 0.5});
+    event(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    drawn.state.projects.canvas_first = true;
+    frame(&mut drawn);
+    click(&mut drawn, "display-address");
+    write(&mut drawn, "lamps");
+    drawn.set_viewport((1400.0, 900.0), 1.0);
+    frame(&mut drawn);
+    frame(&mut drawn);
+    write(&mut drawn, ".org");
+    assert_eq!(text(&drawn, HERE), "for the chat");
+    assert!(host::words(&mut drawn).contains("lamps.org"));
+}
+
+/// Whatever comes when: a request stands in one chat, no click counts too soon, and keys go only to the chat that the user
+/// is in. `RUNS` says how often, and `FROM` with which seed it begins.
+#[test]
+fn two_chats_hold_whatever_comes_when() {
+    let number = |name: &str, or: u64| std::env::var(name).map_or(or, |it| it.parse().expect("a number"));
+    let first = number("FROM", 1);
+    for seed in first..first + number("RUNS", 2) {
+        Trial::new(seed).run();
+    }
+}
+
+const ALL: [&str; 3] = [HERE, THERE, THREAD];
+
+struct Trial {
+    seed: u64,
+    dice: u64,
+    drawn: Runtime<App>,
+    asked: Asked,
+    revision: u64,
+    /// The sessions with a request that nobody answered.
+    waits: Vec<&'static str>,
+    /// The chat that the user clicked into last, for as long as it is on screen.
+    user: Option<&'static str>,
+    /// Each card on screen by its chat and whoever asks, and whether it could be read for long enough.
+    cards: HashMap<(&'static str, &'static str), bool>,
+    log: Vec<String>,
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            println!("seed {}\n{}", self.seed, self.log[self.log.len().saturating_sub(25)..].join("\n"));
+        }
+    }
+}
+
+impl Trial {
+    fn new(seed: u64) -> Trial {
+        let (mut drawn, asked) = window(THREAD, "/work");
+        for id in ALL {
+            event(&mut drawn, id, "session.execution.started", json!({}));
+        }
+        let dice = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let (waits, cards, log) = (Vec::new(), HashMap::new(), Vec::new());
+        Trial { seed, dice, drawn, asked, revision: 10, waits, user: None, cards, log }
+    }
+
+    fn below(&mut self, most: usize) -> usize {
+        self.dice ^= self.dice << 13;
+        self.dice ^= self.dice >> 7;
+        self.dice ^= self.dice << 17;
+        usize::try_from(self.dice % most as u64).unwrap()
+    }
+
+    fn one<T: Copy>(&mut self, of: &[T]) -> T {
+        of[self.below(of.len())]
+    }
+
+    fn texts(&self) -> [String; 3] {
+        ALL.map(|id| self.drawn.state.text_box.state.draft(id).map(|draft| draft.edit.text.clone()).unwrap_or_default())
+    }
+
+    /// The path of the button that allows what `who` asks, in `chat`.
+    fn button(&self, chat: &str, who: &str) -> Option<String> {
+        if !self.drawn.state.chats().iter().any(|one| one == chat) {
+            return None;
+        }
+        let (foot, once) = (format!("{}/", crate::view::foot_key(chat)), format!("once-per_{who}"));
+        self.drawn.elements().into_iter().map(|one| one.path).find(|path| path.contains(&foot) && path.ends_with(&once))
+    }
+
+    fn frame(&mut self, seconds: f64) {
+        let now = self.drawn.state.frame.0 + seconds;
+        self.drawn.update(|s, tx| _ = s.poll(now, tx));
+        self.drawn.frame(seconds);
+        for chat in ALL {
+            for who in ALL {
+                if self.button(chat, who).is_some() {
+                    self.cards.entry((chat, who)).or_insert(false);
+                } else {
+                    self.cards.remove(&(chat, who));
+                }
+            }
+        }
+        let chats = self.drawn.state.chats();
+        self.user = self.user.filter(|user| chats.iter().any(|chat| chat == user));
+    }
+
+    fn run(&mut self) {
+        for step in 0..70 {
+            let before = self.texts();
+            let typed = self.step(step);
+            for _ in 0..=self.below(9) {
+                let seconds = self.one(&[0.05, 0.1, 0.3]);
+                self.frame(seconds);
+            }
+            // One that has only just appeared is measured first, and until then, for a moment, a request can stand in both.
+            (0..10).for_each(|_| self.frame(0.05));
+            if self.below(3) == 0 {
+                self.log.push("   half a second passes".into());
+                self.drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+                self.cards.values_mut().for_each(|old| *old = true);
+            }
+            self.check(&before, typed);
+        }
+    }
+
+    /// Does something. Returns whether that was typing.
+    fn step(&mut self, step: usize) -> bool {
+        self.asked.take(&self.drawn.state.agents);
+        let main = self.drawn.state.here().to_owned();
+        match self.below(16) {
+            0..=2 => {
+                let chat = self.one(&[Some(THERE), Some(THREAD), Some(THREAD), Some(HERE), None]);
+                self.log.push(format!("{step}: the display of {main} shows {chat:?}"));
+                self.revision += 1;
+                let item =
+                    |chat| json!({"id": "1", "item": {"kind": "chat", "session": chat}, "by": "user", "shown": 1});
+                let side = |chat| json!({"open": "1", "tabs": [item(chat)]});
+                let sides: Vec<Value> = chat.into_iter().map(side).collect();
+                let canvas = json!({"revision": self.revision, "next": 2, "sides": sides, "front": 0, "ratio": 0.5});
+                let data = json!({"session": main, "canvas": canvas, "sessionID": main});
+                self.drawn.state.agents.hear_event("rpc.command-center.canvas.changed", &data);
+            }
+            3 => {
+                let sizes = [(1400.0, 900.0), (700.0, 700.0), (1400.0, 280.0), (1400.0, 420.0), (1100.0, 600.0)];
+                let size = self.one(&sizes);
+                self.log.push(format!("{step}: the window is {size:?}"));
+                self.drawn.set_viewport(size, 1.0);
+            }
+            4 => {
+                self.log.push(format!("{step}: chat and display change places"));
+                self.drawn.state.projects.canvas_first ^= true;
+            }
+            5 => {
+                let page = if self.drawn.state.page == Page::Talk { Page::Start } else { Page::Talk };
+                self.log.push(format!("{step}: {page:?}"));
+                self.drawn.state.page = page;
+            }
+            6 | 7 => {
+                let who = self.one(&[HERE, THERE, THREAD, THREAD]);
+                if self.waits.contains(&who) {
+                    self.answered(step, who);
+                } else {
+                    self.log.push(format!("{step}: {who} asks"));
+                    self.waits.push(who);
+                    let mut request = approval(who);
+                    request["sessionID"] = who.into();
+                    self.drawn.state.agents.hear_event("permission.asked", &request);
+                }
+            }
+            8 => {
+                let to = self.one(&ALL);
+                self.log.push(format!("{step}: the main chat is {to}"));
+                self.drawn.update(|s, tx| {
+                    s.page = Page::Talk;
+                    s.open(to, tx);
+                });
+                self.user = Some(to);
+            }
+            9 | 10 => {
+                let to = self.one(&ALL);
+                if self.drawn.find(&in_text_box(to)).is_some() {
+                    self.log.push(format!("{step}: a click into the text box of {to}"));
+                    host::click(&mut self.drawn, &in_text_box(to));
+                    self.user = Some(to);
+                }
+            }
+            11 | 12 => {
+                self.log.push(format!("{step}: types, in {:?}", self.user));
+                let key = KeyEvent { key: Key::Text(format!("w{step} ")), mods: Mods::default() };
+                self.drawn.key(key.clone());
+                self.drawn.key_up(key);
+                return true;
+            }
+            13 | 14 => self.allow(step),
+            _ => self.escape(step),
+        }
+        false
+    }
+
+    fn answered(&mut self, step: usize, who: &'static str) {
+        self.log.push(format!("{step}: {who} has its answer"));
+        self.waits.retain(|one| *one != who);
+        let data = json!({"requestID": format!("per_{who}"), "sessionID": who});
+        self.drawn.state.agents.hear_event("permission.replied", &data);
+    }
+
+    fn allow(&mut self, step: usize) {
+        let cards: Vec<_> = ALL.into_iter().flat_map(|chat| ALL.map(|who| (chat, who))).collect();
+        let cards: Vec<_> = cards.into_iter().filter(|card| self.cards.contains_key(card)).collect();
+        if cards.is_empty() {
+            return;
+        }
+        let (chat, who) = self.one(&cards);
+        let Some(path) = self.button(chat, who) else { return };
+        let old = self.cards[&(chat, who)];
+        self.log.push(format!("{step}: allows {who} in {chat}, there for long: {old}"));
+        let request = format!("per_{who}");
+        let was = self.drawn.state.store.answering(&request);
+        let [x, y, width, height] = self.drawn.elements().into_iter().find(|one| one.path == path).unwrap().rect;
+        let (x, y) = (x + width / 2.0, y + height / 2.0);
+        self.drawn.pointer_move(x, y);
+        self.drawn.pointer_down(x, y);
+        self.drawn.pointer_up(x, y);
+        self.user = Some(chat);
+        self.frame(0.0);
+        let answer = format!("answer {who}");
+        let answers = self.asked.take(&self.drawn.state.agents).iter().filter(|asked| **asked == answer).count();
+        assert!(answers <= 1, "it is answered twice");
+        assert!(answers == 0 || !was, "it was answered before");
+        assert!(answers == 0 || old, "nobody could read it yet");
+        if answers == 1 && self.below(2) == 0 {
+            self.answered(step, who);
+        }
+    }
+
+    fn escape(&mut self, step: usize) {
+        self.log.push(format!("{step}: Escape, in {:?}", self.user));
+        let key = KeyEvent { key: Key::Escape, mods: Mods::default() };
+        self.drawn.key(key.clone());
+        self.drawn.key_up(key);
+        self.frame(0.02);
+        let stops: Vec<String> = self.asked.take(&self.drawn.state.agents);
+        let stops: Vec<&str> =
+            stops.iter().filter_map(|asked| asked.strip_prefix("stop ")?.split(' ').next()).collect();
+        // A click on a card that was just going leaves the keyboard nowhere. Then it is the main chat's.
+        let main = self.drawn.state.here();
+        assert!(stops.iter().all(|stops| self.user == Some(*stops) || *stops == main), "{stops:?} stop");
+    }
+
+    fn check(&self, before: &[String; 3], typed: bool) {
+        let (s, chats) = (&self.drawn.state, self.drawn.state.chats());
+        for (id, (before, after)) in ALL.into_iter().zip(before.iter().zip(self.texts())) {
+            let focused = s.text_box.state.draft(id).is_some_and(|draft| draft.edit.focused);
+            let shown = chats.iter().any(|chat| chat == id);
+            // The main chat of a narrow window keeps the keyboard while the display is shown.
+            assert!(!focused || shown || id == s.here(), "{id} isn't on screen and has the keyboard");
+            assert!(*before == after || typed, "the text of {id} changed by itself");
+            assert!(*before == after || self.user.is_none_or(|user| user == id), "typed in {id}");
+        }
+        for who in &self.waits {
+            let stands: Vec<&str> = ALL.into_iter().filter(|chat| self.cards.contains_key(&(*chat, *who))).collect();
+            // In a very low window it stands in both on purpose.
+            assert!(stands.len() <= 1 || self.drawn.viewport().1 < 600.0, "{who} asks in {stands:?}");
+        }
+    }
 }

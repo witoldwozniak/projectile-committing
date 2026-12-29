@@ -255,7 +255,20 @@ pub fn columns(s: &App, p: &Pal, room: f32, chat: impl Fn(bool) -> El, display: 
         return chat(true);
     }
     let heading = ::projects::alone(s, s.here(), |s: &mut App| s.projects.canvas_first = false);
-    let display = display().grow(1.0).min_h(0.0);
+    // Whoever goes on here has left the text box of the chat, which would take the keyboard once there is room for it again.
+    let leaves = |s: &mut App, within: bool, _: &mut Tx| {
+        let here = s.here().to_owned();
+        if let Some(draft) = s.text_box.state.draft_mut(&here).filter(|_| within) {
+            draft.edit.focused = false;
+        }
+    };
+    let display = col()
+        .key("display-alone")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .on_focus_within_change(leaves)
+        .child(display().grow(1.0).min_h(0.0));
     col().key("talk").child(heading).child(display).children(troubles(s, p, s.chat_trouble()))
 }
 
