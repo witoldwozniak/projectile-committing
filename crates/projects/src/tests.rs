@@ -3975,55 +3975,6 @@ fn an_attempt_has_no_row_no_stop_and_no_new_start_among_the_tasks() {
     }
 }
 
-/// The strip and the phone say the same.
-#[test]
-fn how_much_waits_is_said_as_a_least_while_nobody_knows_all_of_it() {
-    let says = |waits: usize, knows: types::Waits| {
-        let mut stage: Window = host::Stage::new(State::default(), Look::dark(), &[], Place::Home);
-        stage.store.arrange(&["/work/lamp".into()]);
-        stage.store.waits = knows;
-        crate::hear_tracker(&mut stage, &tracker::Update::All(Vec::new()), &mut Tx::default());
-        stage.drafts = (0..waits)
-            .map(|nth| types::Draft {
-                session: format!("ses_{nth}"),
-                directory: "/work/lamp".into(),
-                words: Some("Red".into()),
-                unsent: false,
-                was_in: Some(types::Deleted::default()),
-                replaces: true,
-            })
-            .collect();
-        assert_eq!((crate::waiting(&stage), crate::waiting_unsure(&stage)), (waits, knows != types::Waits::Known));
-        crate::waiting_words(&stage)
-    };
-    use types::Waits::{Known, Unknown, Unsure};
-    assert_eq!([says(0, Known), says(1, Known)], [None, Some("1 waits for you".into())]);
-    assert_eq!(says(2, Known).unwrap(), "2 wait for you");
-    for knows in [Unknown, Unsure] {
-        assert_eq!(says(0, knows).unwrap(), "something may wait for you");
-        assert_eq!(
-            [says(1, knows).unwrap(), says(2, knows).unwrap()],
-            ["1 or more wait for you", "2 or more wait for you"]
-        );
-    }
-}
-
-#[test]
-fn a_question_that_is_asked_on_home_only_lies_over_nothing_and_can_be_answered() {
-    let mut stage = start(Look::dark());
-    let before = crate::waiting(&stage);
-    let note = crate::scenes::question();
-    crate::ask_on_home(&mut stage, note.clone());
-    crate::ask_on_home(&mut stage, note.clone());
-    assert_eq!((notes::on_screen(&stage).count(), crate::waiting(&stage)), (0, before + 1));
-    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
-    settle(&mut drawn);
-    let answer = &note.choices[0];
-    click(&mut drawn, &format!("home-{}-{}", answer.id, note.key));
-    let chosen = crate::chosen_in_notes(&mut drawn.state);
-    assert_eq!((&*chosen[0].key, &*chosen[0].choice, chosen.len()), (&*note.key, &*answer.id, 1));
-}
-
 /// Nobody ever starts what was given to several, so under "Tasks" it would stand as "nobody started it".
 #[test]
 fn what_was_given_to_a_duel_stands_only_under_duels() {
@@ -4160,4 +4111,53 @@ fn the_usual_check_of_an_attempt_is_no_change_and_any_other_is() {
         let said = said_of(&stage);
         assert_eq!(said.contains("Check: "), changed, "{what}: {said}");
     }
+}
+
+/// The strip and the phone say the same.
+#[test]
+fn how_much_waits_is_said_as_a_least_while_nobody_knows_all_of_it() {
+    let says = |waits: usize, knows: types::Waits| {
+        let mut stage: Window = host::Stage::new(State::default(), Look::dark(), &[], Place::Home);
+        stage.store.arrange(&["/work/lamp".into()]);
+        stage.store.waits = knows;
+        crate::hear_tracker(&mut stage, &tracker::Update::All(Vec::new()), &mut Tx::default());
+        stage.drafts = (0..waits)
+            .map(|nth| types::Draft {
+                session: format!("ses_{nth}"),
+                directory: "/work/lamp".into(),
+                words: Some("Red".into()),
+                unsent: false,
+                was_in: Some(types::Deleted::default()),
+                replaces: true,
+            })
+            .collect();
+        assert_eq!((crate::waiting(&stage), crate::waiting_unsure(&stage)), (waits, knows != types::Waits::Known));
+        crate::waiting_words(&stage)
+    };
+    use types::Waits::{Known, Unknown, Unsure};
+    assert_eq!([says(0, Known), says(1, Known)], [None, Some("1 waits for you".into())]);
+    assert_eq!(says(2, Known).unwrap(), "2 wait for you");
+    for knows in [Unknown, Unsure] {
+        assert_eq!(says(0, knows).unwrap(), "something may wait for you");
+        assert_eq!(
+            [says(1, knows).unwrap(), says(2, knows).unwrap()],
+            ["1 or more wait for you", "2 or more wait for you"]
+        );
+    }
+}
+
+#[test]
+fn a_question_that_is_asked_on_home_only_lies_over_nothing_and_can_be_answered() {
+    let mut stage = start(Look::dark());
+    let before = crate::waiting(&stage);
+    let note = crate::scenes::question();
+    crate::ask_on_home(&mut stage, note.clone());
+    crate::ask_on_home(&mut stage, note.clone());
+    assert_eq!((notes::on_screen(&stage).count(), crate::waiting(&stage)), (0, before + 1));
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let answer = &note.choices[0];
+    click(&mut drawn, &format!("home-{}-{}", answer.id, note.key));
+    let chosen = crate::chosen_in_notes(&mut drawn.state);
+    assert_eq!((&*chosen[0].key, &*chosen[0].choice, chosen.len()), (&*note.key, &*answer.id, 1));
 }
