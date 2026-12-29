@@ -37,16 +37,20 @@ A view that only reads is done with that. One that changes the file:
 - **Saves the file itself.** The display never writes a file that `draws` names, and has no button for its source, so only
   one of the two brings changes together.
 
-An editor that does everything with its file, from reading it to saying why it can't be opened, has four other methods, and
+An editor that does everything with its file, from reading it to saying why it can't be opened, has five other methods, and
 they come before `draws`. The display then doesn't read the file, so an editor stays on screen with what the user typed also
 when its file is deleted:
 
-- `edits(path)` says that there is one for files with this name.
+- `edits(file)` says that there is one for it.
 - `edit(file)` is called before each frame while the file is on screen, and opens it.
 - `editor(session, file, over)` draws it. `over`: in the dialog.
 - `left(directory)` names the files with something unsaved that no tab shows. "+" lists them first.
+- `go_to(file, lines)` has it scroll to lines that somebody named, once for each time that they are named.
 
 All editors of `crates/editors` are connected like that, in `crates/app/src/parts/display/editors.rs`.
+
+`other(file)` gives a button for the bar above a file that another editor can open too, such as a list in JSON as a table.
+`notice(session)` is what another part has to tell the user below what is open, such as what went to the trash.
 
 An editor that is a web page, served by its part on this computer, is drawn with `display::own_page(s, address, title)`:
 
@@ -99,7 +103,8 @@ Somebody decides by what they read there (`changes.rs`, `Item::Asked`), so nothi
   and it is kept with the change after the answer. When the harness couldn't look, or the request is gone before its change
   arrives, only the name in the heading is there to go by.
 
-The card that asks opens it in the dialog, which needs no plugin, and says the same as this view in the same words.
+The card that asks opens it in the dialog, which needs no plugin, and says the same as this view in the same words. One
+thing stands only on the card: that a file was changed after the agent asked, so that a "yes" did nothing yet.
 
 One limit: OpenCode takes the indentation that all lines of a part share away before it asks, so a part can stand further
 to the left here than in the file.

@@ -359,6 +359,11 @@ impl Opencode {
         }
     }
 
+    /// Whether the server runs on the computer of the window, so that both see the same folders.
+    pub fn is_here(&self) -> bool {
+        self.computer.is_some()
+    }
+
     /// Asks `computer` for what only a computer can tell.
     pub fn on_computer(mut self, computer: Arc<dyn Computer>) -> Opencode {
         self.computer = Some(computer);
@@ -498,6 +503,7 @@ impl Opencode {
                 self.link().setups.send(question).expect("the client for setups stopped");
             }
             Command::Usage { of, from, to } => self.call(Some(ticket), What::Usage { of, from, to }),
+            Command::Compose { prompt, model } => self.call(Some(ticket), What::Compose { prompt, model }),
             Command::Limits => self.call(Some(ticket), What::Limits),
             Command::Versions => self.call(Some(ticket), What::Versions),
             Command::Find { directory, words } => self.file(ticket, files::What::Find { directory, words }),

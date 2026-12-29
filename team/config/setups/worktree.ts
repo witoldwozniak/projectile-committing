@@ -3,7 +3,9 @@
 // and after are the same to it (packages/core/src/worktree/git.ts there).
 
 import { realpath } from "node:fs/promises"
+import { basename, dirname } from "node:path"
 import type { Plugin } from "@opencode/plugin"
+import { rescue } from "../canvas/trash.ts"
 import { made, names } from "./made.ts"
 import { type Env, type Ran, run } from "./run.ts"
 import { Problem } from "./setup.ts"
@@ -43,6 +45,8 @@ export function worktrees(around: Around): Definition {
 			} catch (problem) {
 				if (!force) throw problem
 			}
+			// What the user made on the display outlives it all the same. A bare repository has no folder for that.
+			if (force && basename(common) === ".git") await rescue(directory, dirname(common))
 			await git(common, signal, "worktree", "remove", ...(force ? ["--force"] : []), directory)
 		},
 		async list(directory, { signal }) {
