@@ -55,8 +55,12 @@ pub enum Stopped {
     Unreadable(Vec<String>),
     /// The person stopped it while it was on its way.
     ByPerson,
-    /// The server doesn't have this agent. These files switch it off.
-    Agent(String, Vec<String>),
+    /// The server doesn't have this agent. These files switch it off, or can't be read and may describe it.
+    Agent {
+        agent: String,
+        off: Vec<String>,
+        unreadable: Vec<String>,
+    },
     /// The server doesn't have this model now.
     Model(String),
     /// The server didn't get done with loading the folder.
@@ -84,13 +88,18 @@ impl Stopped {
                 files.join(" and ")
             )),
             Stopped::ByPerson => Refusal::Failed(STOPPED.into()),
-            Stopped::Agent(agent, files) => {
-                let why = if files.is_empty() {
-                    "isn't there".into()
+            Stopped::Agent { agent, off, unreadable } => {
+                let files = |files: &[String]| files.join(" and ");
+                let (why, how) = if !off.is_empty() {
+                    (format!("is switched off ({})", files(off)), "Pick another one, or switch it on")
+                } else if !unreadable.is_empty() {
+                    (
+                        format!("isn't there, and {} can't be read", files(unreadable)),
+                        "Pick another one, or mend the file",
+                    )
                 } else {
-                    format!("is switched off ({})", files.join(" and "))
+                    ("isn't there".to_owned(), "Pick another one")
                 };
-                let how = if files.is_empty() { "Pick another one" } else { "Pick another one, or switch it on" };
                 Refusal::Failed(format!("Nobody would answer: the agent \"{agent}\" {why}. {how}."))
             }
             Stopped::Model(model) => Refusal::Failed(format!("OpenCode doesn't have {model} at the moment.")),
@@ -158,6 +167,13 @@ impl Shared {
     /// With somebody to tell something to while a call goes on.
     pub fn telling(aside: impl Fn(Heard) + Send + Sync + 'static) -> Shared {
         Shared { aside: Some(Box::new(aside)), ..Shared::default() }
+    }
+
+    /// Tells the window `heard` before the call is done.
+    pub fn say(&self, heard: Heard) {
+        if let Some(tell) = &self.aside {
+            tell(heard);
+        }
     }
 
     /// The number of a look that begins now. What a later one brings is newer: every change is followed by another look.
@@ -264,9 +280,7 @@ impl<'a> Loading<'a> {
     }
 
     fn tell(&self, loads: bool) {
-        if let Some(tell) = &self.shared.aside {
-            tell(Heard::Loads { directory: self.directory.to_owned(), loads });
-        }
+        self.shared.say(Heard::Loads { directory: self.directory.to_owned(), loads });
     }
 }
 
@@ -488,7 +502,10 @@ pub async fn is_there(
             // For a moment they are gone too while the server takes new settings.
             Some(_) if missing.get_or_insert_with(Instant::now).elapsed() >= UNSETTLED => {
                 let settings = get("config").await.unwrap_or_default();
-                return Err(Stopped::Agent(agent.to_owned(), permissions::switching_off(&settings, Some(agent))));
+                let off = permissions::switching_off(&settings, Some(agent));
+                let mut questions = Questions::until(Instant::now() + QUICK);
+                let unreadable = all_left_out(server, directory, &settings, &mut questions).await.unwrap_or_default();
+                return Err(Stopped::Agent { agent: agent.to_owned(), off, unreadable });
             }
             Some(_) => {}
         }
@@ -986,8 +1003,13 @@ mod tests {
                 }
             }
         }
-        let gone = Stopped::Agent("lead".into(), Vec::new());
-        assert_eq!(gone.why().words(), "Nobody would answer: the agent \"lead\" isn't there. Pick another one.");
+        for (unreadable, words) in [
+            (Vec::new(), "isn't there. Pick another one."),
+            (vec!["/a.json".into()], "isn't there, and /a.json can't be read. Pick another one, or mend the file."),
+        ] {
+            let gone = Stopped::Agent { agent: "lead".into(), off: Vec::new(), unreadable };
+            assert_eq!(gone.why().words(), format!("Nobody would answer: the agent \"lead\" {words}"));
+        }
     }
 
     #[test]

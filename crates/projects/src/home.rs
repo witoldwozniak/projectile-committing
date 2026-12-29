@@ -48,9 +48,7 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     let without = asks::without_record(s).map(|words| bits::note(look, words).wrap());
     let projects: Vec<El> = cards(s).into_iter().chain(without).collect();
     let mut all = if first {
-        let unsure = asks::unsure(s).map(|words| bits::note(look, words).wrap());
-        let steps = first::steps(s, provider).into_iter().chain(unsure).collect();
-        vec![section("first", "First steps", steps)]
+        vec![section("first", "First steps", first::steps(s, provider))]
     } else {
         vec![section("waits", "Waits for you", waits(s))]
     };
@@ -74,6 +72,8 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
         all.push(section("projects", "Projects", projects));
     }
     all.extend(filled(after));
+    // It comes and goes in the first seconds, and moves nothing down here.
+    all.extend(asks::unsure(s).filter(|_| first).map(|words| bits::note(look, words).wrap()));
     timeline::watch(s, bits::page(look, "home", all))
 }
 
@@ -134,6 +134,8 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
                 .child(rune::text(sum.words()).font(text::SMALL).color(color).truncate()),
         )
         .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Project(folder.clone()), tx));
+    // What is heard in the first seconds can still move the cards of a new user.
+    let head = if first::begins(s) { head.press_on_down() } else { head };
     let card = card(look).key(format!("card-{home}")).role("group").min_w(0.0).padding(space::XS);
     if s.store().projects.order().len() > MANY {
         return card.child(head);

@@ -18,6 +18,7 @@ use types::{Agents, Blind, Colors, Command, Item, Request, Session, Settings, St
 use crate::closing;
 use crate::crash;
 use crate::kept::Kept;
+use crate::keyboard::{self, Keyboard};
 use crate::launch::{Conversation, Launch};
 use crate::parts::{
     approvals, conversation, display, overview, pointing, projects, text_box as text_box_part, tools, voice,
@@ -77,8 +78,11 @@ pub struct App {
     pub view: ViewState,
     pub text_box: text_box_part::Part,
     pub approvals: approvals::Part,
+    pub keyboard: Keyboard,
     pub projects: projects::Part,
     pub overview: ::overview::State,
+    /// How much larger everything is drawn than the desktop says otherwise.
+    pub larger: f32,
     pub display: display::Part,
     pub pointing: pointing::Part,
     pub tools: tools::Part,
@@ -167,8 +171,10 @@ impl App {
             view: ViewState::default(),
             text_box: text_box_part::Part::default(),
             approvals: approvals::Part::default(),
+            keyboard: Keyboard::default(),
             projects: projects::Part::default(),
             overview: ::overview::State::default(),
+            larger: 1.0,
             display: display::Part::default(),
             duels: ::duel::State::default(),
             pointing: pointing::Part::default(),
@@ -348,12 +354,15 @@ impl App {
         changed |= closing::poll(self, tx);
         // Before the text box, which it gives words to.
         changed |= voice::poll(self, tx);
-        changed | approvals::poll(self, tx) | conversation::poll(self, tx) | text_box_part::poll(self, tx)
+        let (cards, swapped) = approvals::poll(self, tx);
+        changed |= cards | conversation::poll(self, tx) | text_box_part::poll(self, tx);
+        // Last, because each of them can give the keyboard to something.
+        changed | keyboard::poll(self, &swapped, tx)
     }
 
     /// A key that nothing with the focus took, and no menu. What isn't on screen doesn't get it.
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if voice::key(self, ev, tx) {
+        if voice::key(self, ev, tx) || keyboard::key(self, ev) {
             return true;
         }
         let talks = self.page == Page::Talk;
@@ -370,10 +379,7 @@ impl App {
     /// Takes in what the harness and the tracker said, and lets each part act on it. Returns whether there was anything.
     fn listen(&mut self, tx: &mut Tx) -> bool {
         self.take_in();
-        std::mem::take(&mut self.gone).iter().for_each(|session| self.deleted(session));
-        let news = std::mem::take(&mut self.news);
-        let mut changed = !news.is_empty();
-        news.iter().for_each(|update| self.hear(update, tx));
+        let mut changed = self.hear_news(tx);
         let heard = self.tracker.poll().into_iter().map(|update| self.blind.hear_tracker(update));
         let (told, said): (Vec<_>, Vec<_>) = heard.unzip();
         // The parts hear of it before the next frame.
@@ -398,6 +404,28 @@ impl App {
             ::tools::hear_tracker(self, &update, tx);
             ::duel::hear_tracker(self, &update);
         }
+        changed
+    }
+
+    /// Lets each part act on what the harness said. Returns whether there was anything.
+    fn hear_news(&mut self, tx: &mut Tx) -> bool {
+        let news = std::mem::take(&mut self.news);
+        let changed = !news.is_empty();
+        for update in &news {
+            // Messages that nobody read come back just before this, and move with the rest.
+            if let Update::Gone(session) = update
+                && self.gone.contains(session)
+            {
+                self.gone.retain(|gone| gone != session);
+                self.deleted(session);
+            }
+            self.hear(update, tx);
+        }
+        // Closing the window heard the news of these already. That of any other came in just now, and is heard next time.
+        let is_next = |session: &str| self.news.iter().any(|news| *news == Update::Gone(session.to_owned()));
+        let left: Vec<String> = self.gone.iter().filter(|session| !is_next(session)).cloned().collect();
+        self.gone.retain(|session| !left.contains(session));
+        left.iter().for_each(|session| self.deleted(session));
         changed
     }
 
@@ -734,7 +762,8 @@ impl App {
             self.ask(Command::LookUp { session: self.open.clone() });
         }
         self.moved(tx);
-        if !approvals::focus(self, tx) && writes {
+        let here = self.talks_in().to_owned();
+        if !keyboard::to_card(self, &here, tx) && writes {
             text_box::focus(&self.open, tx);
         }
     }

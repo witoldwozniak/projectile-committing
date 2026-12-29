@@ -75,6 +75,8 @@ export function change(ticket, method, id, body, tell) {
     } catch { tell(ticket, 0, ''); }
   });
 }
+export function page_name() { return globalThis.phonePage.name; }
+export function is_page_open(name) { return globalThis.phonePage.isOpen(name); }
 export function base() { return new URL('.', location.href).href; }
 "#)]
 extern "C" {
@@ -84,6 +86,8 @@ extern "C" {
     fn waits(ids: &str);
     fn address() -> String;
     fn base() -> String;
+    fn page_name() -> String;
+    fn is_page_open(name: &str) -> bool;
     fn listen(tell: &Closure<Happened>);
     fn limits(tell: JsValue);
     fn colors(tell: JsValue);
@@ -238,7 +242,8 @@ pub fn start(settings: &str, scale: f32) -> Result<(), String> {
     // Tickets that JavaScript can't hold exactly are never reached from here.
     let (tickets, answers) = (1 << 40, channel());
     let harness = Harness { opencode: Opencode::new(server), tickets, waker: None, answers };
-    let mut app = App::new(Box::new(harness), Box::new(tracker), settings, Box::new(Browser));
+    let page = (page_name(), is_page_open as fn(&str) -> bool);
+    let mut app = App::new(Box::new(harness), Box::new(tracker), settings, Box::new(Browser), page);
     let (tell, told) = channel();
     app.colors_from(Box::new(Computer(tell, told)));
     app.enlarge(scale);

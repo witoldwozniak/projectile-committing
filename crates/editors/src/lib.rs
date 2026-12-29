@@ -49,7 +49,7 @@ pub use new::{FOLDER, buttons, make};
 pub use scenes::scenes;
 #[cfg(not(target_arch = "wasm32"))]
 pub use server::Clip;
-pub use temporary::notice;
+pub use temporary::{is_new, notice};
 
 /// Every editor there is.
 pub const EDITORS: &[&dyn Editor] = &[
@@ -190,6 +190,8 @@ pub struct State {
     copies: copies::Copies,
     /// What was open in pages that are gone, until the user lets go of it.
     found: Vec<words::Found>,
+    /// Where new files are that were kept, until another one is opened under the old name.
+    moved: BTreeMap<(String, String), String>,
     /// Some of it wasn't compared with the files yet.
     unsettled: bool,
     /// Some of it may still stand in what the window keeps, though it is saved.
@@ -345,6 +347,8 @@ fn clipboard<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
 pub fn open<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx) {
     let Some(editor) = editor(path).or(also(path)) else { panic!("no editor for {path}: ask editor() first") };
     let place = (directory.to_owned(), path.to_owned());
+    // Another file has the name of one that was moved.
+    s.editors_mut().moved.remove(&place);
     if s.editors().files.get(&place).is_some_and(|file| !file.is_closing()) {
         return;
     }

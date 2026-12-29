@@ -1016,6 +1016,46 @@ fn what_was_sent_stays_out_of_the_text_box() {
     assert!(!given_back(&stage));
 }
 
+/// The harness says that the answer got through before it says that the question is over.
+#[test]
+fn what_got_through_stays_out_of_the_text_box() {
+    let (mut stage, request) = typing("A candle");
+    send(&mut stage, &request);
+    let ticket = *stage.part.sent.keys().next().expect("it was sent");
+    told(&mut stage, Update::Done(ticket));
+    told(&mut stage, Update::Answered(request));
+    assert!(!given_back(&stage));
+}
+
+/// The card shows the next question before the harness says anything about the first.
+#[test]
+fn an_answer_is_known_while_another_question_waits() {
+    for refused in [false, true] {
+        let (mut stage, request) = typing("A candle");
+        let mut second = stage.store.request(&request).expect("it waits").clone();
+        second.id = "second".into();
+        stage.hear(Update::Asked(second));
+        poll(&mut stage, &mut Tx::default());
+        send(&mut stage, &request);
+        let ticket = *stage.part.sent.keys().next().expect("it was sent");
+        if refused {
+            // Somebody else was faster.
+            told(&mut stage, Update::Answered(request));
+            told(&mut stage, Update::Refused { ticket, why: types::Refusal::Failed("gone".into()) });
+        } else {
+            told(&mut stage, Update::Done(ticket));
+            told(&mut stage, Update::Answered(request));
+        }
+        assert_eq!(given_back(&stage), refused);
+        assert!(stage.store.request("second").is_some());
+        // What is typed for the second is its own.
+        stage.part.choice("second", "q1").expect("it waits").write_for_test("A lamp");
+        told(&mut stage, Update::Answered("second".into()));
+        let lamp = Insert::Text("Pictures: A lamp".into());
+        assert!(stage.done.contains(&Done::Inserted(LIGHTHOUSE_COORDINATOR.into(), lamp)), "it was answered elsewhere");
+    }
+}
+
 #[test]
 fn a_refused_answer_is_not_lost() {
     let refused = |stage: &Window| Update::Refused {

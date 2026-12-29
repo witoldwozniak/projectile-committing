@@ -264,7 +264,7 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `open` | `session`, `tab` | `display/open.json` |
 | `close` | `session`, `tab` | `display/close.json` |
 | `resize` | `session`, `ratio` | `display/resize.json` |
-| `typing` | `session`, `path`, `until` | `display/typing.json` |
+| `typing` | `session`, `path` or `tab`, `until` | `display/typing.json`, `display/typing-tab.json` |
 | `beside` | `path` | `display/beside.json` |
 | `keep` | `session`, `path` | `display/keep.json` |
 | `trash` | nothing | `display/trash.json` |
@@ -272,8 +272,8 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `back` | `session`, `id` | `display/back.json` |
 
 Each but the last five answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
-examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `close`. After every
-change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
+examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `typing-tab`,
+`close`. After every change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
 an older answer never undoes a newer event.
 
 A display has at most two `sides`, from left to right, and `ratio` is the left one's share of the width. Each has tabs, of
@@ -286,8 +286,9 @@ A tab of the kind `asked` has what a request that waits for the user would chang
 request, and agents can't. The plugin keeps only the two names, and the window asks the adapter for the change.
 
 `typing` says until when the user works on a file, in milliseconds since 1970 and at most ten minutes ahead. Until then
-agents can't change that file with their file tools, cover its tab or close it. The window says so again while it goes on,
-and a time that has passed ends it. The plugin forgets it when the server restarts.
+agents can't change that file with their file tools, cover its tab or close it. For anything else that they type in, such as
+a chat or a terminal, it names the `tab` in place of the `path`, and agents can't cover or close that one. The window says
+so again while it goes on, and a time that has passed ends it. The plugin forgets it when the server restarts.
 
 `beside` hands out a file for a web page of the project, as `data` in base64. An agent may have written the page, so it gets
 only what is in the project once every link is followed, up to 32 MB, and only what a page without scripts can show: pages,
@@ -343,6 +344,9 @@ What agents really find on the computer is told by the plugin that holds them to
 window calls `POST /api/rpc/projectile-committing.setups/look?location[directory]={folder}` with an empty `input`
 (`setups/look.json`). `held` are the automations that are held back, and `mark` names the end or limit of the task that
 they are held back for. The method `let_go` takes the `id` of one back with its `runs`, `to`, `when`, `why` and `mark`
-as they were shown, and refuses when one is another by now. `problems` are sentences for the user about what doesn't
-work now. A setup with a mistake in it is refused with its reason. `version` (`setups/version.json`) says that a server
-has the plugin at all. The first call for a folder can be answered with `rpc.unavailable` while the plugin starts there.
+as they were shown, and refuses when one is another by now. `pass` is the agents' sign-in at Proton Pass: `state` is
+`works`, `no_program`, `missing`, `refused` or `ended`, and `soon` says that its token ends within a week. The method
+`check_sign_in` takes the token that the user has saved by now, and answers like `pass`, or refuses with what is wrong.
+`problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is refused with its
+reason. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
+answered with `rpc.unavailable` while the plugin starts there.

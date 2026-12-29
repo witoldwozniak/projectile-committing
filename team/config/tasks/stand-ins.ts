@@ -9,7 +9,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
-import { testPort } from "../../test-port.ts"
+import { mustRun, onFreePort, testPort } from "../../test-port.ts"
 import { type Author, type Kept, newId, type Task } from "./tracker.ts"
 import { quoted } from "./words.ts"
 
@@ -53,6 +53,8 @@ export class Tracker {
 	away = false
 	/** Called before a change is saved, to do something in between. With `false` the change never arrives. */
 	before: ((id: string, fields: any) => boolean | void) | undefined
+	/** Called when something is about to be listed, to do something in between. */
+	listing: (() => void) | undefined
 	/** Whoever lists something waits for this. */
 	#unseen: Promise<void> | undefined
 	readonly #server: Bun.Server<undefined>
@@ -129,6 +131,7 @@ export class Tracker {
 			const { kind, skip = 0, limit = 100, revision, fields, id: record } = params.arguments
 			if (params.name === "list") {
 				await this.#unseen
+				this.listing?.()
 				// What it is now, and not when it was asked for.
 				const all = [...this.records.values()]
 				const found = all.filter((one) => !kind || one.kind === kind)
@@ -293,9 +296,23 @@ export class World {
 		return { PATH: `${join(this.home, "bin")}:${process.env.PATH}`, HOME: this.home, TMPDIR: join(this.home, "tmp") }
 	}
 
-	async serve() {
-		this.#port ||= await testPort()
-		this.#url = `http://127.0.0.1:${this.#port}`
+	/** On the same port as before, unless somebody took it while the server was gone. */
+	serve() {
+		let last = this.#port
+		return onFreePort(
+			(port) => this.#serveOn(port),
+			async () => {
+				if (last === 0 && REAL.delivery && this.#delivery) throw new Error(`Delivery knows the server at port ${this.#port}, which somebody else has now.`)
+				const port = last || (await testPort())
+				last = 0
+				return port
+			},
+		)
+	}
+
+	async #serveOn(port: number) {
+		this.#port = port
+		this.#url = `http://127.0.0.1:${port}`
 		const log = Bun.file(join(this.home, "server.log"))
 		const provider = (name: string) => ({
 			name,
@@ -303,7 +320,7 @@ export class World {
 			settings: { baseURL: this.#model.url, apiKey: "none" },
 			models: { standin: { name: "Stand-in", variants: ["low", "high"].map((id) => ({ id, settings: { reasoningEffort: id } })) }, other: { name: "Other stand-in" }, "heron-2": { name: "Heron 2" }, "wagtail-3": { name: "Wagtail 3" }, "reed-4": { name: "Reed 4" } },
 		})
-		this.#server = Bun.spawn([join(CONFIG, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--print-logs", "--port", String(this.#port)], {
+		this.#server = Bun.spawn([join(CONFIG, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--print-logs", "--port", String(port)], {
 			cwd: this.home,
 			env: {
 				...this.#env,
@@ -320,6 +337,7 @@ export class World {
 			stderr: log,
 		})
 		await until("the server", async () => {
+			mustRun(this.#server!, port, () => this.log())
 			const plugins = (await this.call("GET", "plugin").catch(() => undefined))?.data ?? []
 			const failed = plugins.find((one: any) => one.state.status === "failed")
 			if (failed) throw new Error(`A plugin doesn't load: ${failed.id} ${failed.state.error}`)
@@ -346,6 +364,10 @@ export class World {
 		return true
 	}
 
+
+	get port() {
+		return this.#port
+	}
 
 	get gone() {
 		return this.#server!.exitCode !== null || this.#server!.signalCode !== null

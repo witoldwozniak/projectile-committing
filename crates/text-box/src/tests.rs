@@ -2236,6 +2236,26 @@ fn a_window_leaves_the_drafts_of_another_alone_while_that_is_open() {
     assert_eq!(kept.keys().collect::<Vec<_>>(), ["ses_lighthouse three"]);
 }
 
+#[test]
+fn why_a_message_was_not_sent_is_still_said_in_the_next_window() {
+    let mut drawn = on(window(Look::dark(), SESSION));
+    type_in(&mut drawn, "hello");
+    press(&mut drawn, Key::Enter);
+    let (message, why) = (sent(&drawn).0.id, types::Refusal::Failed("No room.".into()));
+    hear(
+        &mut drawn,
+        Update::NotSent { session: SESSION.into(), message, text: "hello".into(), files: Vec::new(), why },
+    );
+    crate::save(&mut drawn.state);
+    let mut next = window(Look::dark(), SESSION);
+    next.kept = drawn.state.kept.clone();
+    next.part = std::mem::take(&mut next.part).in_window("next".into(), |_| false);
+    let mut next = on(next);
+    poll(&mut next);
+    let draft = draft(&next);
+    assert_eq!((&*draft.edit.text, draft.problem.as_deref()), ("hello", Some("Your message wasn't sent: No room.")));
+}
+
 /// Another version of the program may have written it.
 #[test]
 fn one_draft_that_can_not_be_read_does_not_take_the_others_along() {
@@ -2677,6 +2697,32 @@ fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
     };
     hear(&mut stage, Vec::new());
     let mut drawn = on(stage);
+    // While the server starts, its first list can be empty.
+    let later = |drawn: &mut Drawn, seconds: f64| {
+        drawn.state.clock += seconds;
+        drawn.update(|s, tx| _ = crate::poll(s, tx));
+        drawn.frame(0.1);
+    };
+    later(&mut drawn, 0.0);
+    later(&mut drawn, 1.5);
+    assert!(!words(&mut drawn).contains("no model provider is connected"));
+    // Whoever wants to send something is told at once.
+    let mut sends = with(Look::dark(), SESSION, "Light the harbor.");
+    hear(&mut sends, Vec::new());
+    let mut sends = on(sends);
+    press(&mut sends, Key::Enter);
+    assert!(words(&mut sends).contains("no model provider is connected") && text(&sends) == "Light the harbor.");
+    later(&mut sends, 0.0);
+    assert!(words(&mut sends).contains("no model provider is connected"));
+    later(&mut drawn, 1.0);
+    assert!(words(&mut drawn).contains("no model provider is connected"));
+    // They were there, and are gone for a moment.
+    drawn.update(|s, _| hear(s, known.models.clone()));
+    later(&mut drawn, 1.0);
+    drawn.update(|s, _| hear(s, Vec::new()));
+    later(&mut drawn, 1.0);
+    assert!(!words(&mut drawn).contains("no model provider is connected"));
+    later(&mut drawn, 2.5);
     let shown = words(&mut drawn);
     assert!(shown.contains("no model provider is connected") && shown.contains("start.ts connect"), "{shown}");
     press(&mut drawn, Key::Enter);

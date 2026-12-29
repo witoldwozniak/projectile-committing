@@ -3,8 +3,9 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use opencode::Opencode;
@@ -31,6 +32,28 @@ pub struct Upstream {
 }
 
 /// What the program knows about OpenCode, for all of its threads.
+/// Lets the program end only when it isn't between sending a notification and writing that down. Otherwise the phone would
+/// get it again after the next start. After a crash in that moment it does.
+#[derive(Default)]
+pub struct Sending {
+    now: Mutex<()>,
+    ends: AtomicBool,
+}
+
+impl Sending {
+    /// `None`: the program ends, and nothing more is sent.
+    fn begin(&self) -> Option<MutexGuard<'_, ()>> {
+        let sends = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        (!self.ends.load(Ordering::SeqCst)).then_some(sends)
+    }
+
+    /// Waits until the one that is being sent is written down. No other one begins after it.
+    pub fn end(&self) {
+        self.ends.store(true, Ordering::SeqCst);
+        drop(self.now.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+}
+
 pub struct Harness {
     upstream: RwLock<Upstream>,
     folders: RwLock<HashSet<String>>,
@@ -159,6 +182,7 @@ impl Harness {
         notes: Notes,
         chosen: Chosen,
         records: ::tracker::Connection,
+        sending: Arc<Sending>,
     ) -> Result<Arc<Harness>, String> {
         let (upstream, opencode) = find()?;
         let harness = Arc::new(Harness {
@@ -178,6 +202,7 @@ impl Harness {
             sender,
             notes,
             chosen,
+            sending,
         };
         std::thread::Builder::new()
             .name("listener".into())
@@ -199,6 +224,7 @@ struct Listener {
     sender: Arc<Sender>,
     notes: Notes,
     chosen: Chosen,
+    sending: Arc<Sending>,
 }
 
 fn connect(opencode: &mut Opencode) -> Receiver<()> {
@@ -311,7 +337,13 @@ impl Listener {
         let own = |phone: &crate::phones::Phone| phones().newer(phone).into_iter().map(paired).collect();
         let addresses: Vec<_> = listening.iter().map(|phone| (push(phone).endpoint, own(phone))).collect();
         let due = self.notes.due(&self.store, &self.chosen.settings, &addresses, now())?;
+        let mut gone = HashSet::new();
         for Due { phone: address, note } in due {
+            if gone.contains(&address) {
+                continue;
+            }
+            // Until the answer is written down.
+            let Some(_sends) = self.sending.begin() else { return Ok(()) };
             let phone = listening.iter().find(|phone| push(phone).endpoint == address).expect("it is one of them");
             let topic = topic(&note.about);
             let sent = self.sender.send(&push(phone), &topic, &note.message(), now());
@@ -321,6 +353,7 @@ impl Listener {
                 Err(Failure::Gone) => {
                     eprintln!("{} doesn't take notifications any more.", phone.name);
                     phones().subscribe(phone, None)?;
+                    gone.insert(due.phone);
                 }
                 Err(Failure::Other(problem)) => {
                     let again = if self.notes.failed(&due, now())? { "It is tried again." } else { "It is given up." };
@@ -363,6 +396,7 @@ mod tests {
             phones: Arc::new(Mutex::new(Phones::read(folder).unwrap())),
             sender: Arc::new(Sender::new(folder, None).unwrap()),
             notes: Notes::read(folder).unwrap(),
+            sending: Arc::default(),
             chosen: Chosen::read(&folder.join("settings.json")).unwrap(),
         }
     }

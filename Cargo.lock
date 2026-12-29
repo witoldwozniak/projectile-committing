@@ -1996,6 +1996,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "opencode",
  "ring",
  "rustix",

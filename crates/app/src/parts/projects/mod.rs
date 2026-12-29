@@ -246,7 +246,8 @@ pub fn taskbar(s: &App, _: &Pal) -> El {
 pub fn home(s: &App, p: &Pal, places: Places) -> El {
     let places = Places { provider: ::text_box::without_provider(s, s.here()), ..places };
     let page = ::projects::view_page(s, places).grow(1.0).min_h(0.0);
-    col().key("start").children(troubles(s, p, s.trouble())).child(page)
+    // Below the page: what goes wrong is said in the first seconds too, and would push away what the user is about to click.
+    col().key("start").child(page).children(troubles(s, p, s.trouble()))
 }
 
 /// The chat and the display, or one of them when `room` is too narrow for both. `chat` is told whether it stands alone.

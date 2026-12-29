@@ -42,3 +42,4 @@ session-view.workspace = true
 [dev-dependencies]
 base64 = "0.23"
 opencode = { workspace = true, features = ["testing"] }
+pdf = { workspace = true, features = ["testing"] }

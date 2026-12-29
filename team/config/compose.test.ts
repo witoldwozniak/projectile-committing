@@ -3,11 +3,11 @@
 // the team's agents have, so a plugin or a setting that gave it a tool would be noticed.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule, type StandIn, standIn } from "../../dev/model.ts"
-import { testPort } from "../test-port.ts"
+import { mustRun, onFreePort } from "../test-port.ts"
 
 const headers = { authorization: `Basic ${btoa("opencode:test")}`, "content-type": "application/json" }
 /** What stands for every tool that writes, runs, sends, starts, merges or opens something, with a call that would. */
@@ -65,7 +65,12 @@ beforeAll(async () => {
 			return answer({ content: [{ type: "text", text: "{}" }] })
 		},
 	})
-	port = await testPort()
+	await onFreePort(serve)
+}, 40_000)
+
+async function serve(on: number) {
+	port = on
+	const log = join(home, "server.log")
 	server = Bun.spawn([join(import.meta.dir, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--port", String(port)], {
 		cwd: home,
 		env: {
@@ -84,10 +89,14 @@ beforeAll(async () => {
 			}),
 		},
 		stdout: "ignore",
-		stderr: "ignore",
+		stderr: Bun.file(log),
 	})
-	await until("the server", async () => (await call("GET", "agent")).data?.some((agent: { id: string }) => agent.id === "coordinator"))
-}, 40_000)
+	const has = async () => (await call("GET", "agent")).data?.some((agent: { id: string }) => agent.id === "coordinator")
+	for (const end = Date.now() + 30_000; !(await has().catch(() => false)); await Bun.sleep(100)) {
+		mustRun(server, port, () => readFileSync(log, "utf8"))
+		if (Date.now() > end) throw new Error("Waited too long for the server")
+	}
+}
 
 afterAll(async () => {
 	server?.kill()
