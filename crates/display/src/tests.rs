@@ -2138,3 +2138,23 @@ fn a_page_that_opened_on_a_display_that_is_empty_again_asks_for_nothing() {
     hear(&mut stage, &Update::Display { ticket, session: ROOT.into(), answer }, &mut Tx::default());
     assert!(stage.part.canvases.get(ROOT).is_some_and(|canvas| canvas.sides.is_empty()));
 }
+
+#[test]
+fn a_page_that_this_computer_refuses_says_why_and_can_be_tried_again() {
+    let mut stage = one(Look::dark(), a("docs/page.html"));
+    stage.part.web.refuse();
+    // It was open, and opens anew with what is in the file now.
+    let file = Attachment { data: Some(kind::base64(b"<p>Hello")), ..Attachment::default() };
+    stage.part.files.arrived(&id("docs/page.html"), &file, "2", false, std::sync::Arc::new(|| {}));
+    let mut page = drawn(stage, LONE);
+    then(&mut page, |_, _| {});
+    let says = words(&mut page);
+    assert!(says.contains("This page can't be shown") && says.contains("Too many open files"), "{says}");
+    // It is tried again, and refused again.
+    click(&mut page, "web-again");
+    then(&mut page, |_, _| {});
+    assert!(words(&mut page).contains("This page can't be shown"));
+    // No longer. Nothing opens it here, because that would start a browser.
+    click(&mut page, "web-again");
+    assert!(words(&mut page).contains("Opening the page"));
+}

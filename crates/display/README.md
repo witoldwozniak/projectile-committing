@@ -132,6 +132,8 @@ read, has it then. In another window such a tab says that it was opened elsewher
   programs can't use it without its password.
 - The plugin hands out the files (`team/config/canvas/beside.ts`): only what is in the project once every link is followed,
   only what a page without scripts can show, and nothing that looks like a secret or that the rules of an agent deny to read.
+- When this computer gives the proxy no port or no thread, the page isn't shown. Its place says why, and "Try again" asks
+  once more.
 - **One thing goes around the proxy:** the browser looks up the names of WebRTC's TURN servers itself, whatever its settings
   say, and a name can carry what a script has read. A name server that wrote down what it was asked showed it. The engine
   removes the switch that could stop it (`host-resolver-rules`) and can't be started with others. So no script runs in a

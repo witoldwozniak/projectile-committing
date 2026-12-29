@@ -49,6 +49,11 @@ pub struct Web {
     beside: HashMap<Ticket, Beside>,
     /// The browser can't run here, so links open in the user's own. It is known once a page was opened.
     failed: bool,
+    /// The pages of the project that are on screen and didn't open, because this computer refused them a port or a thread,
+    /// and why.
+    shut: HashMap<Id, String>,
+    #[cfg(test)]
+    refuses: bool,
     /// The user is asked where to save a file. There is one such window at a time.
     saves: bool,
     /// Stands where the page's picture would, in scenes: they have no browser.
@@ -128,6 +133,21 @@ impl Web {
         self.failed = true;
     }
 
+    /// From now on, this computer gives pages of the project no port.
+    #[cfg(test)]
+    pub fn refuse(&mut self) {
+        self.refuses = true;
+    }
+
+    /// Where all that a page of the project asks for goes.
+    fn gate(&self, may: May, waker: &Waker) -> std::io::Result<Gate> {
+        #[cfg(test)]
+        if self.refuses {
+            return Err(std::io::Error::other("Too many open files"));
+        }
+        Gate::new(may, waker.clone())
+    }
+
     /// The plugin answered. Returns whether it was about a file for a page.
     pub fn brought(&mut self, ticket: Ticket, answer: &Result<Value, DisplayRefusal>) -> bool {
         let words = match answer {
@@ -173,6 +193,7 @@ impl Web {
     /// The user chose what the page `id` may do. It opens anew.
     pub fn choose(&mut self, id: Id, may: May) {
         self.may.insert(id.clone(), may);
+        self.shut.remove(&id);
         self.close(&Page::File(id));
     }
 
@@ -287,7 +308,8 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
     let waker = s.waker();
     let mut changed = false;
     for (page, web) in &visible {
-        if !s.display().web.pages.contains_key(page) {
+        let is_shut = matches!(page, Page::File(id) if s.display().web.shut.contains_key(id));
+        if !s.display().web.pages.contains_key(page) && !is_shut {
             open(s, page, web.as_ref(), &waker);
             changed = true;
         }
@@ -306,11 +328,14 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
     }
     let gone = gone(s);
     let web = &mut s.display_mut().web;
+    // One that comes back to the screen is tried again.
+    web.shut.retain(|id, _| visible.iter().any(|(page, _)| matches!(page, Page::File(one) if one == id)));
     for page in gone {
         web.close(&page);
         changed = true;
     }
-    let host = web.host.as_mut().expect("a page is open");
+    // Nothing opened yet when this computer refused the first page.
+    let Some(host) = &mut web.host else { return changed };
     let shown: Vec<u64> = visible.iter().filter_map(|(page, _)| web.pages.get(page)).map(|open| open.id).collect();
     if host.visible_tabs() != shown {
         host.set_visible_tabs(&shown);
@@ -337,6 +362,16 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
         Page::File(file) => web.may(file, files.page(file).map_or("", |(text, _)| text)),
         Page::Tab(..) | Page::Own(_) => May::RunScripts,
     };
+    let mut gate = None;
+    if let Page::File(file) = page {
+        match web.gate(may, waker) {
+            Ok(made) => gate = Some(made),
+            Err(why) => {
+                web.shut.insert(file.clone(), why.to_string());
+                return;
+            }
+        }
+    }
     let host = web.host.get_or_insert_with(|| {
         // Without this it would share its folder, and so the sign-ins, with OpenCode's own app.
         if let Some(home) = rune::dirs::AppDirs::new(HOME) {
@@ -355,7 +390,7 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
             host.open_tab_with_context(address, Vec::new(), context(*profile), false, *profile == Profile::Agents)
         }
         (Page::File(file), None) => {
-            let made = Gate::new(may, waker.clone()).expect("this computer can be listened on");
+            let made = gate.take().expect("it was just made");
             let proxy = RemoteProxyConfig {
                 host: "127.0.0.1".to_owned(),
                 port: made.port(),
@@ -433,6 +468,10 @@ fn hand_out<H: DisplayHost>(s: &mut H) -> bool {
                     }
                 }
                 Asks::File(path, reply) => wanted.push(Beside { page: id.clone(), path, reply }),
+                Asks::Unanswered(why) => {
+                    changed = true;
+                    open.without = Some(format!("This computer couldn't answer all that the page asked for: {why}"));
+                }
                 Asks::Out(host) => {
                     let words = Some(format!("The page wanted something from {host}. {ALONE}"));
                     changed |= open.without != words;
@@ -833,6 +872,15 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
     let web = &s.display().web;
     if let Some(picture) = &web.stand_in {
         return col().w_full().h_full().pixels_fit(picture.pixels(), rune::SurfaceFit::Fill);
+    }
+    if let Page::File(id) = page
+        && let Some(why) = web.shut.get(id)
+    {
+        let id = id.clone();
+        let again = look::button(look, "web-again", "Try again")
+            .on_press(move |s: &mut H, _: &mut Tx| _ = s.display_mut().web.shut.remove(&id));
+        let words = format!("This computer refused what the page needs to run: {why}");
+        return frame::note(look, "This page can't be shown", &words).child(again);
     }
     let (Some(host), Some(open)) = (&web.host, web.pages.get(page)) else {
         return frame::note(look, "Opening the page…", "");
