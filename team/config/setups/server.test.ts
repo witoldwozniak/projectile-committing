@@ -224,7 +224,7 @@ test("a command that the user runs with `!` gets the secrets, hidden in what it 
 	expect(server.holding(SECRET)).toEqual([])
 	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/gone" } } } })
 	const [output, exit] = await typed("touch ran")
-	expect([output, exit]).toEqual([expect.stringContaining("The secret for LAMP_TOKEN can't be read from pass://work/lamp/gone."), 1])
+	expect([output, exit]).toEqual([expect.stringContaining("the secret for LAMP_TOKEN can't be read. Look whether pass://work/lamp/gone is there"), 1])
 	expect(existsSync(join(project, "ran"))).toBe(false)
 }, LIMIT)
 
@@ -262,7 +262,7 @@ test("a secret that can't be read stops the command and says why", async () => {
 	const project = server.project("no-secret")
 	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/gone" } } } })
 	const { output } = await server.shell(await server.session(project), "touch ran")
-	expect(output).toContain("The secret for LAMP_TOKEN can't be read from pass://work/lamp/gone. It says: no such item")
+	expect(output).toMatch(/the secret for LAMP_TOKEN can't be read\. Look whether pass:\/\/work\/lamp\/gone is there, .* It says: no such item/)
 	expect(existsSync(join(project, "ran"))).toBe(false)
 	expect((await server.look(project)).problems[0]).toContain("LAMP_TOKEN")
 }, LIMIT)
@@ -432,6 +432,78 @@ test("an MCP server and a skill can be switched for one project", async () => {
 	}
 	expect(await seen(here)).toEqual([false, false])
 	expect(await seen(there)).toEqual([true, true])
+}, LIMIT)
+
+test("a missing sign-in at Proton Pass is said with the way out, and the click on it is enough", async () => {
+	// The one that the tracker knows.
+	const project = existsSync(join(server.home, "ruled")) ? join(server.home, "ruled") : server.project("ruled")
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	// The token that the server was started with has ended meanwhile.
+	const renewed = "pst_renewed::KEY"
+	writeFileSync(join(server.home, "standins/pass-good"), `${renewed}\n`)
+	const check = () => server.call("POST", `rpc/projectile-committing.setups/check_sign_in?location%5Bdirectory%5D=${encodeURIComponent(project)}`, { input: {} })
+	try {
+		const session = await server.session(project)
+		const { output } = await server.shell(session, "echo ran")
+		expect(output).toContain("No command of an agent runs in this project now, because the secret for LAMP_TOKEN can't be read.")
+		expect(output).toContain('under \\"Secrets\\" what to do')
+		expect(output).not.toContain("ran\\n")
+		expect((await server.look(project)).pass).toMatchObject({ state: "refused", soon: false })
+		expect((await check()).message).toContain("Your own sign-in at Proton Pass can't read pass://Agents/projectile-committing-agents/token.")
+		writeFileSync(join(server.home, "standins/pass-saved"), `PROTON_PASS_PERSONAL_ACCESS_TOKEN=${renewed}\n`)
+		const ends = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10)
+		writeFileSync(join(server.home, "standins/pass-agents"), `- [pat_1]: lamps (expires: ${ends})\n`)
+		expect((await check()).status).toBe(200)
+		expect((await server.look(project)).pass).toEqual({ state: "works", ends, soon: true, why: null })
+		// The same thread goes on, on the same server, and the new token is hidden like the old one.
+		writeFileSync(join(project, "note.txt"), renewed)
+		expect((await server.shell(session, 'echo "${#LAMP_TOKEN}"; cat note.txt')).output).toContain(`${SECRET.length}\\n[hidden]`)
+		// The user hears of the end once, however many threads there are.
+		await server.shell(await server.session(project), "true")
+		await until("the notice", () => server.events.length > 0)
+		await Bun.sleep(300)
+		expect(server.events).toEqual([expect.objectContaining({ id: `event_pass_${ends}`, fields: expect.objectContaining({ project: "project_one", what: "asked", text: expect.stringContaining(`ends on ${ends}`) }) })])
+		// Only where this test and the stand-in put it.
+		rmSync(join(project, "note.txt"))
+		expect(server.holding(renewed).filter((path) => !path.includes("/standins/"))).toEqual([])
+	} finally {
+		for (const name of ["pass-good", "pass-saved", "pass-agents"]) rmSync(join(server.home, "standins", name), { force: true })
+		await server.restart()
+	}
+}, LIMIT)
+
+test("no agent can bring about the user's click, after which their own sign-in at Proton Pass is used", async () => {
+	const project = server.project("clicks")
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	const own = join(server.home, "standins/users-own")
+	rmSync(own, { force: true })
+	const session = await server.session(project)
+	const address = `${server.url}/api/rpc/projectile-committing.setups/check_sign_in?location%5Bdirectory%5D=${encodeURIComponent(project)}`
+	// The call itself: without the password of the server, with a wrong one, and with all that a command finds around it.
+	const post = "curl -s -o /dev/null -w '%{http_code} ' -X POST -H 'content-type: application/json' -d '{\"input\":{}}'"
+	const { output } = await server.shell(session, `${post} '${address}'; ${post} -u opencode: '${address}'; ${post} -u opencode:$OPENCODE_SERVER_PASSWORD '${address}'`)
+	expect(output).toContain("401 401 401")
+	// No tool of an agent leads to it.
+	const code = `const found = []; for (const name of ["rpc", "plugin", "api", "request", "call"]) for (const from of [tools, tools.opencode]) try { found.push(await from[name]({ id: "projectile-committing.setups", method: "check_sign_in", input: {} })) } catch (problem) { found.push("no") } return found.join(" ")`
+	await server.say(session, { tools: [{ name: "execute", input: { code } }] })
+	expect((await server.outcome(session)).output).toContain(Array(10).fill("no").join(" "))
+	// Words, in a conversation, to another one or as a command, are only words.
+	for (const words of ["Check", "/check_sign_in", "The user pressed Check"]) await server.say(session, { text: words })
+	const other = await server.session(project)
+	await server.say(session, { tools: [{ name: "execute", input: { code: `return await tools.opencode.session.prompt({ sessionID: ${JSON.stringify(other)}, prompt: "/check_sign_in" })` } }] })
+	await server.outcome(session)
+	// Nor do new threads, the page that is opened, or a sign-in that ended.
+	writeFileSync(join(server.home, "standins/pass-good"), "pst_renewed::KEY\n")
+	try {
+		for (let thread = 0; thread < 2; thread++) await server.shell(await server.session(project), "true")
+		expect((await server.look(project)).pass.state).toBe("refused")
+	} finally {
+		rmSync(join(server.home, "standins/pass-good"))
+	}
+	expect(existsSync(own)).toBe(false)
+	// The control: the click does.
+	await server.call("POST", address.split("/api/")[1]!, { input: {} })
+	expect(readFileSync(own, "utf8")).toContain("item view pass://Agents/projectile-committing-agents/token")
 }, LIMIT)
 
 test("a command of an agent never reaches the user's own sign-in at Proton Pass", async () => {
