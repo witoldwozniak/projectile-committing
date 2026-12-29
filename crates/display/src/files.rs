@@ -530,8 +530,14 @@ pub fn key(tab: Option<&str>, path: &str) -> String {
 pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) -> El {
     let look: &Look = s.look();
     let files = &s.display().files;
-    let Some(known) = files.known.get(id) else { return col() };
     let key = key(tab, &id.1);
+    let folder = id.1.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let folder = rune::text(folder.to_owned()).font(text::SMALL).color(look.muted).truncate().grow(1.0).min_w(0.0);
+    if s.edits(&id.1) {
+        let editor = col().w_full().grow(1.0).min_h(0.0).child(s.editor(session, id, tab.is_none()));
+        return col().key(key).w_full().h_full().child(frame::bar(look).child(folder)).child(editor);
+    }
+    let Some(known) = files.known.get(id) else { return col() };
     let content = match (&known.problem, &known.content) {
         (Some(why), _) => frame::note(look, "The file didn't load", why),
         (None, None) => frame::note(look, "Reading the file…", ""),
@@ -555,7 +561,6 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
             }
         },
     };
-    let folder = id.1.rsplit_once('/').map_or("", |(folder, _)| folder);
     let words = known.content.as_ref().and_then(|content| content.text.as_ref());
     let toggle = known
         .content
@@ -578,7 +583,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
         rune::text(words).key("page-alone").font(text::SMALL).color(look.muted).truncate().min_w(0.0)
     });
     let bar = frame::bar(look)
-        .child(rune::text(folder.to_owned()).font(text::SMALL).color(look.muted).truncate().grow(1.0).min_w(0.0))
+        .child(folder)
         .children(alone)
         .children(words.and_then(|words| state(s, words)))
         .children(toggle);

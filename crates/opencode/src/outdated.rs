@@ -4,6 +4,7 @@
 //! The change that it shows has only a few lines around each place. So the files are read when the request is first heard of,
 //! and once more right before it is allowed. When the window came later, those lines are all there is to compare with as well.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
@@ -24,14 +25,16 @@ enum Held {
     Nothing,
     /// A name for the content.
     Content(String),
-    /// The server doesn't show it: it is outside the session's folder, for example, or too large.
-    Unseen,
+    /// Something that the server doesn't show: it is outside the session's folder, for example, or too large.
+    Hidden,
+    /// Nobody can tell whether anything is there.
+    Unknown,
 }
 
 /// A file that a request would write to or take away, as it is now.
 #[derive(Clone, Debug, PartialEq)]
 struct Now {
-    /// The path in the change. A file that is moved stands there with its new one.
+    /// The path in the change, or where a moved file is now.
     name: String,
     /// Where it is, from the session's folder.
     path: String,
@@ -49,13 +52,18 @@ impl Now {
         match self.held {
             Held::Content(_) => true,
             Held::Nothing => self.is_new,
-            Held::Unseen => false,
+            Held::Hidden | Held::Unknown => false,
         }
     }
 
     /// Whether something would be replaced without the change saying so. A file without anything in it is as good as none.
     fn is_replaced(&self) -> bool {
-        self.is_new && matches!(&self.held, Held::Content(name) if *name != version(&[]))
+        self.is_new
+            && match &self.held {
+                Held::Content(name) => *name != version(&[]),
+                Held::Hidden => true,
+                Held::Nothing | Held::Unknown => false,
+            }
     }
 }
 
@@ -103,8 +111,11 @@ impl Asked {
         told.get(request).is_some_and(|told| files.iter().all(|(path, held)| told.get(path) == Some(held)))
     }
 
-    fn tell(&self, request: &str, files: BTreeMap<String, Held>) {
-        self.told.lock().expect("nobody panics while holding it").insert(request.to_owned(), files);
+    /// Returns whether the person was told of other changes before.
+    fn tell(&self, request: &str, files: BTreeMap<String, Held>) -> bool {
+        let mut told = self.told.lock().expect("nobody panics while holding it");
+        let before = told.insert(request.to_owned(), files);
+        before.is_some_and(|before| Some(&before) != told.get(request))
     }
 
     pub fn forget(&self, request: &str) {
@@ -158,9 +169,9 @@ pub async fn check(
     let changed = changed(server, asked, session, row).await.map_err(|e| refusal(&e))?;
     let held: BTreeMap<String, Held> = changed.iter().map(|now| (now.path.clone(), now.held.clone())).collect();
     if !changed.is_empty() && !(*answer == Answer::Anyway && asked.is_told(request, &held)) {
-        asked.tell(request, held);
+        let again = if asked.tell(request, held) { "changed again" } else { "changed" };
         let files = names(changed);
-        let why = format!("{} changed since the agent asked. Allowing would undo that change.", were(&files));
+        let why = format!("{} {again} since the agent asked. Allowing would undo that change.", were(&files));
         return Err(Refusal::Outdated { why, files });
     }
     if *answer == Answer::Always { check_others(server, asked, session, request).await } else { Ok(()) }
@@ -207,10 +218,11 @@ fn names(files: Vec<Now>) -> Vec<String> {
 async fn changed(server: &Server, asked: &Asked, session: &str, row: &Value) -> Result<Vec<Now>, WireError> {
     let mut files = look(server, session, row).await?.files;
     let first = asked.first(row["id"].as_str().unwrap_or_default()).map(|(first, _)| first);
+    // What a change replaces without saying so was said with the request, when that was looked at.
+    let is_expected = |now: &Now| now.fits || (first.is_some() && now.is_replaced());
     files.retain(|now| match first.as_ref().and_then(|first| Some((first.files.get(&now.path)?, first.in_time))) {
-        // What a change replaces without saying so was said with the request.
-        Some((held, in_time)) => *held != now.held || !(in_time || now.fits || now.is_replaced()),
-        None => !now.fits,
+        Some((held, in_time)) => *held != now.held || !(in_time || is_expected(now)),
+        None => !is_expected(now),
     });
     Ok(files)
 }
@@ -238,6 +250,8 @@ async fn look(server: &Server, session: &str, row: &Value) -> Result<Looked, Wir
         let to = inside(directory, &name);
         let from = patch.as_deref().and_then(heading).map_or_else(|| to.clone(), |from| inside(directory, from));
         let is_own = own.contains(&from);
+        // Where a file is that is moved, and not where it isn't yet.
+        let shown = if from == to { name.clone() } else { from.clone() };
         if from != to {
             looked.moves.push(Moved { from: from.clone(), to: name.clone() });
             if !own.contains(&to) {
@@ -249,15 +263,15 @@ async fn look(server: &Server, session: &str, row: &Value) -> Result<Looked, Wir
             (None, _) => looked.unknown.push(name),
             (Some(_), _) if is_own => {}
             (Some(patch), Some((_, _, patches))) => patches.push(patch),
-            (Some(patch), None) => parts.push((name, from, vec![patch])),
+            (Some(patch), None) => parts.push((shown, from, vec![patch])),
         }
     }
     for (name, path, patches) in parts {
         let is_new = patches.first().is_some_and(|patch| patch.contains("\n@@ -0,0 ") || patch.starts_with("@@ -0,0 "));
         let (held, bytes) = read(server, directory, &path).await?;
-        let mut now = Now { name, path, held, is_new, fits: true };
-        now.fits = !now.is_seen() || fits(bytes.as_deref(), &patches);
-        looked.files.push(now);
+        // OpenCode doesn't show everything that is there, and a change that starts from a file says that there is one.
+        let fits = !matches!(held, Held::Content(_)) || fits(bytes.as_deref(), &patches);
+        looked.files.push(Now { name, path, held, is_new, fits });
     }
     for (name, path) in targets {
         // On some computers a new name that differs only in its capitals is the same file.
@@ -267,20 +281,29 @@ async fn look(server: &Server, session: &str, row: &Value) -> Result<Looked, Wir
             looked.files.push(Now { name, path, held, is_new: true, fits });
         }
     }
+    // The server says "there is no such file" of a link that leads out of the folder, too, and OpenCode would write there.
+    let mut unseen: Vec<&mut Now> =
+        looked.files.iter_mut().filter(|now| now.is_new && !matches!(now.held, Held::Content(_))).collect();
+    let paths: Vec<&str> = unseen.iter().map(|now| &*now.path).collect();
+    let there = files::exist(server, directory, &paths).await?;
+    for (now, there) in unseen.iter_mut().zip(there) {
+        now.held = there.map_or(Held::Unknown, |there| if there { Held::Hidden } else { Held::Nothing });
+        now.fits = there != Some(true);
+    }
     Ok(looked)
 }
 
 /// What is at `path` of `directory`, with its bytes.
 async fn read(server: &Server, directory: &str, path: &str) -> Result<(Held, Option<Vec<u8>>), WireError> {
     if path.starts_with('/') {
-        return Ok((Held::Unseen, None));
+        return Ok((Held::Hidden, None));
     }
     match content(server, directory, path).await {
         Ok(Some(bytes)) => Ok((Held::Content(version(&bytes)), Some(bytes))),
         Ok(None) => Ok((Held::Nothing, None)),
         // Otherwise nobody could ever allow it.
         Err(error) if matches!(error.kind, WireKind::Status { .. } | WireKind::TooLarge { .. }) => {
-            Ok((Held::Unseen, None))
+            Ok((Held::Hidden, None))
         }
         Err(error) => Err(error),
     }
@@ -299,56 +322,79 @@ fn inside(directory: &str, path: &str) -> String {
     below.map(str::to_owned).unwrap_or(path)
 }
 
-/// Whether `bytes` have the lines that `patches` start from, one patch after the other.
+/// Whether `bytes` have the lines that `patches` start from, one patch after the other. It works on the text as it is: a
+/// list of the lines of a large file needs many times its memory.
 fn fits(bytes: Option<&[u8]>, patches: &[String]) -> bool {
     // OpenCode doesn't change what isn't text, so there is nothing to look for.
     let Ok(text) = std::str::from_utf8(bytes.unwrap_or_default()) else { return true };
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut lines = lines(text);
+    let mut text = Cow::Borrowed(text.strip_prefix('\u{feff}').unwrap_or(text));
     for patch in patches {
-        match patched(&lines, patch) {
-            Some(next) => lines = next,
+        match patched(&text, patch) {
+            Some(next) => text = Cow::Owned(next),
             None => return false,
         }
     }
     true
 }
 
-fn lines(text: &str) -> Vec<&str> {
-    if text.is_empty() { Vec::new() } else { text.strip_suffix('\n').unwrap_or(text).split('\n').collect() }
+/// Takes the first `count` lines off `text`, with what ends them. The last one of a file may have no end.
+fn lines<'a>(text: &mut &'a str, count: usize) -> Option<&'a str> {
+    let Some(before) = count.checked_sub(1) else { return Some("") };
+    let end = match text.match_indices('\n').nth(before) {
+        Some((end, _)) => end + 1,
+        None if text.lines().count() == count => text.len(),
+        None => return None,
+    };
+    let (taken, rest) = text.split_at(end);
+    *text = rest;
+    Some(taken)
 }
 
-/// `lines` with the `patch` in them. `None`: it starts from others.
-fn patched<'a>(lines: &[&'a str], patch: &'a str) -> Option<Vec<&'a str>> {
-    let mut all: Vec<&str> = Vec::new();
-    let mut at = 0;
+/// Ends the last line of `text`.
+fn end(text: &mut String) {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+}
+
+/// `text` with the `patch` in it, where every line has an end. `None`: it starts from others.
+fn patched(text: &str, patch: &str) -> Option<String> {
+    let mut all = String::with_capacity(text.len() + patch.len());
+    // What comes after the first `at` lines.
+    let (mut rest, mut at) = (text, 0);
     let mut is_inside = false;
     for line in patch.lines_with_returns() {
         if let Some(place) = line.strip_prefix("@@ -") {
             let (start, count) = place.split_once(' ')?.0.split_once(',').unwrap_or((place.split_once(' ')?.0, "1"));
             let (start, count): (usize, usize) = (start.parse().ok()?, count.parse().ok()?);
             // A change from an empty file replaces all of it.
-            if (start, count) == (0, 0) && !lines.is_empty() {
+            if (start, count) == (0, 0) && !text.is_empty() {
                 return None;
             }
             let begin = if count == 0 { start } else { start.checked_sub(1)? };
-            all.extend(lines.get(at..begin)?);
+            let kept = lines(&mut rest, begin.checked_sub(at)?)?;
+            all.push_str(kept);
+            end(&mut all);
             at = begin;
             is_inside = true;
         } else if !is_inside || line.starts_with('\\') {
         } else if let Some(new) = line.strip_prefix('+') {
-            all.push(new);
+            all.extend([new, "\n"]);
         } else {
             let old = line.strip_prefix([' ', '-']).unwrap_or(line);
+            let now = lines(&mut rest, 1)?;
             // OpenCode's `patch` leaves out what the lines have in common at their beginning.
-            if lines.get(at).is_none_or(|line| line.trim_start() != old.trim_start()) {
+            if now.trim_end_matches('\n').trim_start() != old.trim_start() {
                 return None;
             }
-            all.extend(line.starts_with(' ').then_some(lines[at]));
+            if line.starts_with(' ') {
+                all.push_str(now);
+                end(&mut all);
+            }
             at += 1;
         }
     }
-    all.extend(&lines[at..]);
+    all.push_str(rest);
     Some(all)
 }
 
@@ -396,6 +442,10 @@ mod tests {
         assert!(does("one", &[patch]) && does("\u{feff}one", &[patch]));
         let new = "--- a\n+++ a\n@@ -0,0 +1,2 @@\n+one\n+two\n";
         assert!(does("", &[new]) && fits(None, &[new.to_owned()]) && !does("somebody else's\n", &[new]));
+        // The last line has no end, and more comes after it.
+        let more = "@@ -2,0 +3,1 @@\n+three\n";
+        let then = "@@ -2,2 +2,1 @@\n-two\n three\n";
+        assert!(does("one\ntwo", &[more, then]) && does("one\ntwo\n", &[more, then]) && !does("one\n", &[more]));
         assert!(does("anything", &["Index: a\n--- a\n+++ a\n"]), "it changes nothing");
         assert!(fits(Some(&[0xff, 0xfe]), &[new.to_owned()]), "no text");
     }

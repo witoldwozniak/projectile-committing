@@ -1460,6 +1460,107 @@ fn two_windows_go_on_once_when_a_limit_renews() {
     assert_eq!(live.store.session(&session).unwrap().outcome, Some(Outcome::Succeeded));
 }
 
+/// Work that goes on waits for a model that isn't there yet. The person's "no" counts then, wherever they say it.
+#[test]
+fn a_no_holds_for_everything_that_is_about_to_go_on_in_any_window() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Why {
+        Later,
+        Asked,
+        Restart,
+    }
+    let pause = |live: &mut Live, other: &mut opencode::Opencode, millis| {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(millis);
+        while std::time::Instant::now() < end {
+            live.listen();
+            other.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let limit = json!({"fail": {"status": 429, "message": "Usage limit reached"}});
+    // The last ones: nobody says no, so the test itself would notice; and the switch is turned off instead of a stop.
+    for (why, stops, switch) in [
+        (Why::Later, true, false),
+        (Why::Asked, true, false),
+        (Why::Restart, true, false),
+        (Why::Later, false, false),
+        (Why::Restart, false, false),
+        (Why::Restart, false, true),
+    ] {
+        let work = if why == Why::Restart { slow(30) } else { limit.clone() };
+        let mut live = start(&answers(&[("Work", work), ("interrupted", json!({"text": "It goes on."}))]));
+        let model = |live: &Live, is_there: bool| {
+            let models = if is_there { json!({"extra": {"name": "Extra"}}) } else { json!({}) };
+            let settings = json!({"providers": {"standin": {"models": models}}}).to_string();
+            std::fs::write(live.project.join("opencode.json"), settings).unwrap();
+        };
+        let has_model = |live: &Live| {
+            let models = live.ask("GET", "/api/model", &Value::Null);
+            models["data"].as_array().is_some_and(|all| all.iter().any(|model| model["id"] == "extra"))
+        };
+        model(&live, true);
+        live.until("the model", has_model);
+        let mut other = live.another_window();
+        // With the switch, the other window would go on for good reason.
+        let both = why == Why::Restart && !switch;
+        other.send(Command::GoOnAfterRestart(both));
+        live.carry_out(Command::GoOnAfterRestart(why == Why::Restart));
+        let extra = types::ModelChoice { provider: "standin".into(), id: "extra".into(), effort: None };
+        let prompt = Prompt { model: Some(extra), ..live.prompt("Work") };
+        let session = live.begin(types::agents::Place::Folder(live.folder()), None, None, prompt);
+        if why == Why::Restart {
+            until_text(&mut live, &session);
+            live.stop_server();
+            live.until("the loss", |live| {
+                other.poll();
+                live.store.offline.is_some()
+            });
+            model(&live, false);
+            live.start_server();
+        } else {
+            live.until("the limit", |live| live.store.session(&session).is_some_and(|info| info.halted.is_some()));
+            live.until_quiet(&session);
+            model(&live, false);
+            live.until("no model", |live| !has_model(live));
+            pause(&mut live, &mut other, 300);
+            if why == Why::Later {
+                let at = live.store.session(&session).unwrap().idle.unwrap() + 3000;
+                live.carry_out(Command::GoOn { session: session.clone(), model: None, at: Some(at) });
+                pause(&mut live, &mut other, 3000);
+            } else {
+                other.send(Command::GoOn { session: session.clone(), model: None, at: None });
+            }
+        }
+        if why == Why::Restart {
+            live.until("the run that was cut off", |live| {
+                other.poll();
+                live.store.session(&session).is_some_and(|info| info.halted.is_some())
+            });
+        }
+        pause(&mut live, &mut other, 1500);
+        if stops {
+            live.carry_out(Command::Stop { session: session.clone() });
+        }
+        if switch {
+            live.carry_out(Command::GoOnAfterRestart(false));
+        }
+        pause(&mut live, &mut other, 300);
+        model(&live, true);
+        live.until("the model", has_model);
+        pause(&mut live, &mut other, 4000);
+        let messages = live.ask("GET", &format!("/api/session/{session}/message"), &Value::Null).to_string();
+        assert_eq!(messages.contains("It goes on."), !(stops || switch), "{why:?} {stops} {switch}");
+        if stops {
+            // The person can want it again.
+            live.carry_out(Command::GoOn { session: session.clone(), model: None, at: None });
+            live.until("the end of the work", |live| {
+                other.poll();
+                said(live, &session).last().is_some_and(|last| last == "It goes on.")
+            });
+        }
+    }
+}
+
 #[test]
 fn two_windows_go_on_with_the_same_work_once() {
     let on = json!({"text": "It goes on, and it takes its time with that.", "pace": 300});
@@ -1589,6 +1690,11 @@ fn a_change_is_not_allowed_silently_when_the_file_was_changed_since() {
         assert!(!live.store.answering(&request), "{tool}");
         std::fs::write(&file, by_hand.replace("Line 31\n", "And more\n")).unwrap();
         assert!(!answer(&mut live, types::Answer::Anyway), "{tool}: nobody was told of that");
+        let why = live.told.iter().rev().find_map(|told| match &told.update {
+            Update::Refused { why, .. } => Some(why.words().to_owned()),
+            _ => None,
+        });
+        assert!(why.unwrap().contains("changed again"), "{tool}");
         assert!(std::fs::read_to_string(&file).unwrap().contains("And more"), "{tool}");
         assert!(answer(&mut live, types::Answer::Anyway), "{tool}");
         until_said(&mut live, &session, "Done.");
@@ -1676,7 +1782,7 @@ fn a_patch_of_indented_code_and_a_moved_file_is_compared_with_what_it_starts_fro
     assert_eq!(once(&mut live, &request), ["src/b.rs"]);
     std::fs::remove_file(live.project.join("src/b.rs")).unwrap();
     std::fs::write(live.project.join("src/a.rs"), format!("{code}// By hand\n")).unwrap();
-    assert_eq!(once(&mut live, &request), ["src/b.rs"], "the change knows it by this name");
+    assert_eq!(once(&mut live, &request), ["src/a.rs"], "nothing is in the other place yet");
     assert_eq!(to(&live), None);
 
     // A file that the patch calls new is there already.
@@ -1735,6 +1841,71 @@ fn a_change_that_nobody_disturbed_is_allowed_at_once() {
         assert_eq!(live.answer(ticket), Update::Done(ticket), "{case}");
         until_said(&mut live, &session, "Done.");
         assert_eq!(std::fs::read_to_string(live.project.join(file)).unwrap(), text, "{case}");
+    }
+}
+
+/// The server says of a link that leads out of the folder, and of a file there, that there is none. OpenCode writes to it.
+#[test]
+fn what_a_new_file_would_replace_outside_the_folder_is_said() {
+    let patch = |parts: &str| json!({"patchText": format!("*** Begin Patch\n{parts}*** End Patch")});
+    let add = |path: &str| patch(&format!("*** Add File: {path}\n+New\n"));
+    let moved = "*** Update File: a.md\n*** Move to: link.md\n@@\n-Old\n+New\n";
+    // The change, the file that it names, and whether something is there.
+    let cases = [
+        ("patch", add("link.md"), "link.md", true),
+        ("patch", add("folder/there.md"), "folder/there.md", true),
+        ("patch", add("../outside/there.md"), "../outside/there.md", true),
+        ("patch", patch(moved), "link.md", true),
+        ("patch", add("nowhere.md"), "nowhere.md", true),
+        ("patch", add("it's $(new).md"), "it's $(new).md", false),
+        ("patch", add("folder/new.md"), "folder/new.md", false),
+        ("write", json!({"path": "../outside/new.md", "content": "New\n"}), "../outside/new.md", false),
+    ];
+    for (tool, input, name, is_there) in cases {
+        let case = input.to_string();
+        let model = if tool == "patch" { "gpt-standin" } else { "standin" };
+        let rules = json!({"rules": [
+            {"said": "Do it", "turns": [{"tools": [{"name": tool, "input": input}]}, {"text": "Done."}]},
+        ]});
+        let settings = json!({
+            "permissions": [
+                {"action": "edit", "resource": "*", "effect": "ask"},
+                {"action": "external_directory", "resource": "*", "effect": "allow"},
+            ],
+            "model": format!("standin/{model}"), "providers": {"standin": {"models": {"gpt-standin": {"name": "Gpt"}}}},
+        });
+        let mut live = Live::start(&rules, "project", &[("a.md", "Old\n"), ("opencode.json", &settings.to_string())]);
+        let outside = live.project.join("../outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("there.md"), "Mine\n").unwrap();
+        std::os::unix::fs::symlink("../outside/there.md", live.project.join("link.md")).unwrap();
+        std::os::unix::fs::symlink("../outside", live.project.join("folder")).unwrap();
+        // What is written to it ends up where it leads.
+        std::os::unix::fs::symlink("../outside/none.md", live.project.join("nowhere.md")).unwrap();
+        let session = live.say_first("Do it");
+        live.until("the approval", |live| !live.store.requests().is_empty());
+        let request = live.store.requests()[0].clone();
+        let Ask::Approval(approval) = request.ask else { panic!("a question") };
+        // One outside of the project can have its whole path.
+        let above = live.project.parent().unwrap().to_str().unwrap().to_owned();
+        let whole = name.replacen("..", &above, 1);
+        let shown = if approval.step.unwrap().changes[0].path == whole { &whole } else { name };
+        let named = if is_there { vec![shown.to_owned()] } else { Vec::new() };
+        assert_eq!((&approval.replaces, &approval.uncompared), (&named, &named), "{case}");
+        if !is_there {
+            // Somebody puts something there while the agent waits.
+            std::fs::write(live.project.join(name), "Mine\n").unwrap();
+            let ticket = live.send(Command::Answer { request: request.id.clone(), answer: types::Answer::Once });
+            let answer = live.answer(ticket);
+            assert!(
+                matches!(&answer, Update::Refused { why: Refusal::Outdated { files, .. }, .. } if files == &[shown]),
+                "{case}: {answer:?}"
+            );
+        }
+        let answer = if is_there { types::Answer::Once } else { types::Answer::Anyway };
+        live.carry_out(Command::Answer { request: request.id, answer });
+        until_said(&mut live, &session, "Done.");
+        assert_eq!(std::fs::read_to_string(live.project.join(name)).unwrap(), "New\n", "{case}: so it has to be said");
     }
 }
 
@@ -1957,6 +2128,36 @@ fn files_are_found_read_written_and_watched() {
     use types::ChangeKind::{Added, Modified};
     assert_eq!(found, [("docs/a b.md", Modified, 1, 1), ("new/one.md", Added, 1, 0)]);
     assert!(changes[0].patch.as_ref().unwrap().contains("-Old\n+Newer"));
+}
+
+#[test]
+fn a_large_file_can_always_be_read_and_changed_again() {
+    let mut live = Live::start(&json!({"rules": []}), "project", &[("notes.md", "# Notes\n")]);
+    let (directory, path) = (live.folder(), "large.txt".to_owned());
+    let write = |live: &mut Live, size: usize, from: Option<String>| {
+        let (directory, path, text) = (directory.clone(), path.clone(), "x".repeat(size));
+        let ticket = live.send(Command::Write { directory, path, text, from });
+        live.answer(ticket)
+    };
+    // OpenCode's client stops at 16 MB when nobody says otherwise.
+    let mut from = None;
+    for size in [17 << 20, 18 << 20] {
+        let Update::Written { version, .. } = write(&mut live, size, from) else {
+            panic!("{size} bytes weren't written")
+        };
+        from = Some(version);
+    }
+    let Update::Refused { why: Refusal::Failed(why), .. } = write(&mut live, (64 << 20) + 1, from.clone()) else {
+        panic!("it couldn't have been read again")
+    };
+    assert!(why.contains("65 MB") && !why.contains("/api/"), "{why}");
+    let ticket = live.send(Command::Read { directory: live.folder(), path: path.clone() });
+    assert!(matches!(live.answer(ticket), Update::File { version, .. } if Some(&version) == from.as_ref()));
+
+    std::fs::write(live.project.join(&path), "x".repeat((64 << 20) + 1)).unwrap();
+    let ticket = live.send(Command::Read { directory: live.folder(), path });
+    let Update::Refused { why, .. } = live.answer(ticket) else { panic!("it is too large") };
+    assert_eq!(why.words(), "large.txt is larger than 64 MB.");
 }
 
 #[cfg(unix)]

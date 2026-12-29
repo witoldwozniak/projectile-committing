@@ -164,7 +164,10 @@ export class Server {
 			const plugin = plugins?.data?.find((one: { id: string }) => one.id === "projectile-committing.setups")
 			if (plugin?.state.status === "failed") throw new Error(`The plugin doesn't load: ${plugin.state.error}`)
 			return plugin?.state.status === "active"
-		}, 30_000)
+		}, 30_000).catch((problem) => {
+			const end = (file: string) => readFileSync(join(this.home, file), "utf8").slice(-3000)
+			throw new Error(`${problem.message}. It says:\n${end("server-errors.log")}\n${end("server.log")}`)
+		})
 	}
 
 	async stop() {

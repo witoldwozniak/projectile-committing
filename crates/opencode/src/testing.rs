@@ -98,9 +98,11 @@ fn call_words(what: &What) -> String {
             Place::NewWorktree { of, .. } => format!("start {} in a worktree of {of}", new.session),
         },
         What::Send { session, .. } => format!("send {session}"),
-        What::Stop { session, going, .. } => {
-            format!("stop {session}{}", if going.is_empty() { "" } else { " going on" })
+        What::Stop { session, going, mark, .. } => {
+            let going = if going.is_empty() { "" } else { " going on" };
+            format!("stop {session}{going}{}", if *mark { " everywhere" } else { "" })
         }
+        What::Forget { session, .. } => format!("forget {session}"),
         What::GoOn(go_on) => {
             let model = go_on.model.as_ref().map(|model| format!(" with {}", model.id)).unwrap_or_default();
             let again = if go_on.failed > 0 { format!(" after {}", go_on.failed) } else { String::new() };
