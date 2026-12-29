@@ -497,7 +497,7 @@ mod tests {
     }
 
     const MENU: &str = "menu-ses_harbor";
-    const OPENS: [Opens; 14] = [
+    const OPENS: [Opens; 15] = [
         (MENU, message_menu),
         (MENU, |drawn| {
             message_menu(drawn);
@@ -556,6 +556,21 @@ mod tests {
                 drawn.core_mut().answer_after_presented(id, rune::PresentedOutcome::Presented(None));
             }
             run(drawn, 60);
+        }),
+        ("over", |drawn| {
+            drawn.update(|s, _| {
+                let data = Some(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+                        .into(),
+                );
+                let files = vec![types::Attachment { name: "plan.png".into(), mime: "image/png".into(), data }];
+                let plan = UserMessage { id: "msg_901".into(), created: Some(2), files, ..Default::default() };
+                s.store.apply(Update::Message { session: HERE.into(), message: Box::new(Message::User(plan)) });
+            });
+            run(drawn, 60);
+            host::click(drawn, "picture-msg_901--0");
+            run(drawn, 60);
+            assert!(drawn.find("picture").is_some(), "its content came with the message");
         }),
         ("leads-to-ses_harbor", |drawn| {
             drawn.update(|s, _| {

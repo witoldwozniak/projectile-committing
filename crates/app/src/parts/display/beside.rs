@@ -581,6 +581,39 @@ fn its_messages_are_read_when_it_comes_to_the_front_and_it_says_when_it_is_gone(
     assert!(drawn.state.chats().is_empty());
 }
 
+/// A tab outlives the chat that its picture came from, also into the next window.
+#[test]
+fn a_picture_of_a_chat_that_is_not_open_has_its_messages_read() {
+    let (mut drawn, asked) = window(HERE, "/work");
+    let opens = |drawn: &Runtime<App>| {
+        let went = asked.take(&drawn.state.agents);
+        went.iter().filter(|asked| asked.contains(THREAD)).count()
+    };
+    let item = json!({"kind": "picture", "session": THREAD, "message": "msg_plan", "at": 0});
+    let sides = json!([{"open": "1", "tabs": [{"id": "1", "item": item, "by": "user", "shown": 2}]}]);
+    canvas(&mut drawn, 2, sides.clone());
+    assert!(host::words(&mut drawn).contains("still loading"));
+    assert!(opens(&drawn) > 0, "nobody else reads that thread");
+    frame(&mut drawn);
+    assert_eq!(opens(&drawn), 0, "it is asked for once");
+    let data = Some("PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI4IiBoZWlnaHQ9IjgiLz4=".into());
+    let file = types::Attachment { name: "Plan.svg".into(), mime: "image/svg+xml".into(), data };
+    let message = types::UserMessage { id: "msg_plan".into(), files: vec![file], ..Default::default() };
+    let messages = vec![types::Message::User(message)];
+    let failed = types::Update::MessagesFailed { session: THREAD.into(), why: "The pier is closed.".into() };
+    drawn.update(|s, _| s.store.apply(failed));
+    frame(&mut drawn);
+    assert!(host::words(&mut drawn).contains("The pier is closed."));
+    drawn.update(|s, _| s.store.apply(types::Update::Messages { session: THREAD.into(), messages, older: false }));
+    frame(&mut drawn);
+    let words = host::words(&mut drawn);
+    assert!(words.contains("Plan.svg") && !words.contains("can't be"), "{words}");
+    drawn.state.agents.hear_event("session.deleted", &json!({"sessionID": THREAD}));
+    canvas(&mut drawn, 3, json!([]));
+    canvas(&mut drawn, 4, sides);
+    assert!(host::words(&mut drawn).contains("was deleted"));
+}
+
 /// The Worker in the thread `session` has a task, which is in this state now. The first `revision` is 1.
 fn has_task(drawn: &mut Runtime<App>, session: &str, state: TaskState, revision: u64) {
     use types::tracker::{Author, Content, Project, ProjectState, Record, Task, Update, sample};
