@@ -831,3 +831,27 @@ test("a Worker whose server ended just after its conversation was made is known 
 		await fake.stop()
 	}
 })
+
+test("a look that began before a task was added forgets nothing about it", async () => {
+	const fake = pretend("added", () => 0)
+	const { records } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const { tracker } = fake.manager
+		const older = await tracker.tasks()
+		const { revision } = (records.save("user", TASK, 0, { project: PROJECT, goal: "x", check: "x", position: 1, state: "next", permissions: "ask_first", place: { folder } }) as any).record
+		// Somebody else reads it first.
+		await fake.manager.list(folder)
+		const tasks = tracker.tasks.bind(tracker)
+		tracker.tasks = async () => {
+			tracker.tasks = tasks
+			return older
+		}
+		await fake.manager.look()
+		records.save({ agent: COORDINATOR }, TASK, revision, { ...records.records.get(TASK)!.fields, permissions: "full_access" })
+		await fake.manager.look()
+		expect([...records.records.values()].filter(({ kind }) => kind === "event").map(({ fields }: any) => fields.text)).toEqual(["Gives more than you said: x"])
+	} finally {
+		await fake.stop()
+	}
+})

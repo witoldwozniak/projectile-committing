@@ -2,6 +2,7 @@
 // behind `>` on every line, so nobody can write a line that looks like this program's. Delivery does the same with what
 // agents write to each other (crates/delivery/src/letters.rs).
 
+import type { Raise } from "./raised.ts"
 import type { Kept, Project, Task } from "./tracker.ts"
 
 /** Where a reader may begin a new line, or see the text in another order than it is. */
@@ -55,6 +56,15 @@ export function changed(now: Task, before: Task | undefined): string {
 	const differs = parts(now).filter(([name, says]) => old.get(name) !== says)
 	if (differs.length === 0) return `Somebody changed this task, and it may say something else than what you last wrote. ${all(now)}`
 	return `An agent may have changed this task since the last change of yours that was seen here. ${differs.map(([name, says]) => `The ${name} is now ${says}, and was ${old.get(name)}.`).join(" ")} The rest is as it was then.`
+}
+
+/** Which parts of a task somebody gave more of than the user had said. */
+export function raised({ was, now, missed }: Raise, by: string): string {
+	const says = (rights: Raise["now"]) => new Map(parts({ goal: "", place: { folder: "" }, ...rights } as Task))
+	const [before, after] = [says(was), says(now)]
+	const names = { agent: "role", permissions: "permission mode", place: "place" }
+	const each = Object.keys(now).map((what) => names[what as keyof typeof names]).map((name) => `The ${name} is now ${after.get(name)}, and ${missed ? `was ${before.get(name)} when you last changed it here` : `you had said ${before.get(name)}`}.`)
+	return `${each.join(" ")} ${missed ? "A change in between wasn't seen, so it may have been you or an agent." : `The change was by ${by}.`}`
 }
 
 export const FROM = "From: the program that runs tasks, not the user"
