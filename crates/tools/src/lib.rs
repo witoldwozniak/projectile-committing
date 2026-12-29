@@ -209,6 +209,9 @@ pub fn hear_tracker<H: ToolsHost>(s: &mut H, update: &tracker::Update, _: &mut T
     match update {
         tracker::Update::Done(ticket) => rules::saved(s, *ticket, true),
         tracker::Update::Refused { ticket, .. } => rules::saved(s, *ticket, false),
+        // Why an automation is held back is up to its task, and an open page shows what holds now.
+        tracker::Update::Record(record) if matches!(record.content, tracker::Content::Task(_)) => changed(s),
+        tracker::Update::Removed { .. } | tracker::Update::All(_) => changed(s),
         _ => {}
     }
 }
@@ -321,7 +324,14 @@ mod tests {
         click(&mut drawn, &format!("delete-for-good-{BEAT}"));
         assert_eq!(sent(&drawn), Some(("delete_automation".into(), serde_json::json!({ "id": BEAT }))));
         click(&mut drawn, &format!("let-go-{BEAT}"));
-        let saw = serde_json::json!({ "id": BEAT, "runs": "curl -s https://lighthouse.example/beat >> beats.txt", "when": "every 10 minutes" });
+        let saw = serde_json::json!({
+            "id": BEAT,
+            "runs": "curl -s https://lighthouse.example/beat >> beats.txt",
+            "to": null,
+            "when": "every 10 minutes",
+            "why": "Its task was ended, and only the user starts it again.",
+            "mark": "history_1 12 11",
+        });
         assert_eq!(sent(&drawn), Some(("let_go".into(), saw)));
         // What the plugin answers isn't taken for what it found, and a no is said.
         let ticket = drawn.state.tools().deciding.last().copied();
@@ -336,6 +346,29 @@ mod tests {
             )
         );
         assert_eq!(drawn.state.tools().deciding.len(), 1);
+    }
+
+    #[test]
+    fn an_open_page_asks_again_when_a_task_changes() {
+        let mut state = stage(Look::dark());
+        let tx = &mut Tx::default();
+        let asked =
+            |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Setups { .. }))).count();
+        state.place = Place::Setup(Some(HOME.into()));
+        poll(&mut state, tx);
+        let before = asked(&state);
+        let example = include_str!("../../../format/tracker/list.json");
+        let example: serde_json::Value = serde_json::from_str(example).expect("the example is JSON");
+        let all = example["response"]["body"]["records"].as_array().expect("records");
+        let task = all.iter().find(|record| record["kind"] == "task").expect("a task");
+        let task: tracker::Record = serde_json::from_value(task.clone()).expect("a task");
+        let removed = tracker::Update::Removed { id: task.id.clone(), revision: 9 };
+        for (times, update) in [tracker::Update::Record(Box::new(task)), removed].iter().enumerate() {
+            hear_tracker(&mut state, update, tx);
+            poll(&mut state, tx);
+            poll(&mut state, tx);
+            assert_eq!(asked(&state), before + times + 1);
+        }
     }
 
     #[test]

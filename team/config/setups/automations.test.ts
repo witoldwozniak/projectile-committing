@@ -1,7 +1,7 @@
 // When an automation is held back, and when it goes on.
 
 import { beforeEach, expect, test } from "bun:test"
-import { type Automation, Automations, HELD, type Held, type Rights, type Standing } from "./automations.ts"
+import { type Automation, Automations, HELD, type Held, type Rights, type Saw, type Standing } from "./automations.ts"
 
 const automation = (about: Partial<Automation> = {}): Automation => ({ id: "aut_1", name: "Beat", projectID: "one", sessionID: "ses_worker", directory: "/one", trigger: { type: "every", every: "1 minute" }, action: { type: "shell", command: "echo x" }, status: "active", runCount: 3, ...about })
 const standing = (now: Standing["now"]): Standing => ({ task: "task_1", session: "ses_worker", goal: "Light the lamps", now, mark: now, why: `It says ${now}.` })
@@ -30,6 +30,8 @@ const make = () =>
 		home: "/one",
 		tell: async (held) => (told.push(held), true),
 	})
+/** What the page shows of the first one, once it asked. */
+const page = async (): Promise<Saw> => (await one.look(), (await one.held())[0]!)
 beforeEach(() => {
 	kept = new Map()
 	all = [automation()]
@@ -131,7 +133,7 @@ test("two that look at the same moment, as in two folders, hold back one and the
 test("the user lets it go on until the task ends the next time", async () => {
 	tasks.ses_worker = standing("ended")
 	await one.look()
-	expect(await one.letGo("aut_1", { runs: "echo x", when: "every 1 minute" })).toBeUndefined()
+	expect(await one.letGo("aut_1", await page())).toBeUndefined()
 	await one.look()
 	expect(await one.refused(all[0]!)).toBeUndefined()
 	expect([await one.held(), told.length]).toEqual([[], 1])
@@ -144,17 +146,16 @@ test("the user lets it go on until the task ends the next time", async () => {
 })
 
 test("what the user lets go on counts for that end or limit of the task alone", async () => {
-	const saw = { runs: "echo x", when: "every 1 minute" }
 	const says = (now: Standing["now"], mark: string) => (tasks.ses_worker = { ...standing(now), mark })
 	says("less", "accept_edits")
 	await one.look()
-	expect(await one.letGo("aut_1", saw)).toBeUndefined()
+	expect(await one.letGo("aut_1", await page())).toBeUndefined()
 	expect(await one.refused(all[0]!)).toBeUndefined()
 	// Nobody looks in between, and it says the same words.
 	for (const [now, mark] of [["less", "ask_first"], ["ended", "stopped at 4"], ["ended", "stopped at 9"]] as const) {
 		says(now, mark)
 		expect([mark, await one.refused(all[0]!)]).toEqual([mark, expect.stringContaining("held back")])
-		expect(await one.letGo("aut_1", saw)).toBeUndefined()
+		expect(await one.letGo("aut_1", await page())).toBeUndefined()
 		expect([mark, await one.refused(all[0]!)]).toEqual([mark, undefined])
 	}
 	// Nor does it cover what is taken away in the conversation after that.
@@ -162,76 +163,95 @@ test("what the user lets go on counts for that end or limit of the task alone", 
 	rights = { ses_worker: [[rule("allow")], []] }
 	says("ended", "stopped at 12")
 	await one.look()
-	expect(await one.letGo("aut_1", saw)).toBeUndefined()
+	expect(await one.letGo("aut_1", await page())).toBeUndefined()
 	expect(await one.refused(all[0]!)).toBeUndefined()
 	rights = { ses_worker: [[rule("allow")], [rule("ask")]] }
 	expect(await one.refused(all[0]!)).toContain("held back")
 })
 
 test("where it isn't known which end it was, nothing is let go, but one of a task that was removed is", async () => {
-	const saw = { runs: "echo x", when: "every 1 minute" }
 	const { mark: _, ...unmarked } = standing("ended")
 	tasks.ses_worker = unmarked
 	await one.look()
-	expect(await one.letGo("aut_1", saw)).toContain("isn't known when")
+	expect(await one.letGo("aut_1", await page())).toContain("isn't known when")
 	expect(await one.refused(all[0]!)).toContain("held back")
 	const { goal: __, ...removed } = unmarked
 	tasks.ses_worker = removed
-	expect(await one.letGo("aut_1", saw)).toBeUndefined()
+	expect(await one.letGo("aut_1", await page())).toBeUndefined()
 	expect(await one.refused(all[0]!)).toBeUndefined()
 })
 
-test("a stop that is written down in two steps is one end", async () => {
+test("the page shows why it is held back now, also when that was written down in two steps", async () => {
 	tasks.ses_worker = { ...standing("ended"), mark: "the event" }
 	expect(await one.refused(all[0]!)).toContain("held back")
 	tasks.ses_worker = { ...standing("ended"), mark: "and the task", why: "It says so." }
 	await one.look()
 	expect(told.map(({ why }) => why)).toEqual(["It says so."])
-	expect(await one.letGo("aut_1", { runs: "echo x", when: "every 1 minute" })).toBeUndefined()
-	expect(await one.refused(all[0]!)).toBeUndefined()
+	tasks.ses_worker = { ...standing("ended"), mark: "later", why: "It says more." }
+	expect(await page()).toMatchObject({ why: "It says more.", mark: "later" })
+	expect(told.length).toBe(1)
 })
 
-test("the user isn't taken at their word for a task that ended after they looked, or when nobody can tell", async () => {
-	const saw = { runs: "echo x", when: "every 1 minute" }
+test("a yes counts only for what the page showed, whatever the plugin has found since", async () => {
+	const changes: [string, () => unknown, string][] = [
+		["the reason", () => (tasks.ses_worker = standing("ended")), "Its task was changed since"],
+		["another end with the same words", () => (tasks.ses_worker = { ...standing("ended"), mark: "another" }), "Its task was changed since"],
+		["what it runs", () => (all = [automation({ action: { type: "shell", command: "rm -rf lamps" } })]), "was changed since it was shown"],
+		["when it runs", () => (all = [automation({ ...all[0], trigger: { type: "every", every: "1 second" } })]), "was changed since it was shown"],
+		["where a prompt goes", () => (all = [automation({ action: { type: "prompt", prompt: "rm -rf lamps", to: { session: "ses_1" } } })]), "was changed since it was shown"],
+		["another conversation", () => (all = [automation({ action: { type: "prompt", prompt: "rm -rf lamps", to: { session: "ses_2" } } })]), "was changed since it was shown"],
+	]
 	tasks.ses_worker = standing("less")
-	await one.look()
+	for (const looks of [false, true])
+		for (const [what, change, why] of looks ? changes.slice(1) : changes) {
+			if (looks) [all, tasks.ses_worker] = [[automation()], standing("ended")]
+			const saw = await page()
+			change()
+			// The plugin may have noticed by itself, and the page doesn't know yet.
+			if (looks) await one.look()
+			expect([what, looks, await one.letGo("aut_1", saw)]).toEqual([what, looks, expect.stringContaining(why)])
+			expect([what, looks, await one.refused(all[0]!)]).toEqual([what, looks, expect.stringContaining("held back")])
+		}
+	expect(await one.letGo("aut_1", await page())).toBeUndefined()
+	expect(await one.refused(all[0]!)).toBeUndefined()
+	// And one that is changed after that is held back again.
+	expect(await one.refused(automation({ action: { type: "shell", command: "echo y" } }))).toContain("held back")
+	expect(await one.letGo("aut_9", await page())).toContain("isn't there any more")
+})
+
+test("nor when the task goes on with less, or nobody can tell", async () => {
 	tasks.ses_worker = standing("ended")
-	expect(await one.letGo("aut_1", saw)).toContain("changed since")
-	expect((await one.held())[0]!.why).toBe("It says ended.")
-	// Another end with the same words.
-	tasks.ses_worker = { ...standing("ended"), mark: "another" }
-	expect(await one.letGo("aut_1", saw)).toContain("changed since")
-	// The task goes on, but with less.
 	rights = { ses_worker: [[{ action: "*", resource: "*", effect: "allow" }], []] }
 	await one.made("aut_1", "ses_worker")
+	const saw = await page()
 	rights = { ses_worker: [[{ action: "*", resource: "*", effect: "ask" }], []] }
-	tasks.ses_worker = standing("runs")
+	// Rights that were taken away in a conversation don't turn the task, so only the reason is another.
+	tasks.ses_worker = { ...standing("runs"), mark: saw.mark! }
 	expect(await one.letGo("aut_1", saw)).toContain("changed since")
 	expect((await one.held())[0]!.why).toContain("was taken away since it made this")
+	const less = await page()
 	tasks.ses_worker = standing("unknown")
-	expect(await one.letGo("aut_1", saw)).toContain("can't be told")
+	expect(await one.letGo("aut_1", less)).toContain("can't be told")
 	expect(await one.refused(all[0]!)).toContain("held back")
-	tasks.ses_worker = standing("ended")
-	expect(await one.letGo("aut_1", saw)).toContain("changed since")
-	expect(await one.letGo("aut_1", saw)).toBeUndefined()
-	expect(await one.refused(all[0]!)).toBeUndefined()
 })
 
-test("what the user lets go on is what they saw", async () => {
+test("what the user lets go on in the very moment of a look stays let go", async () => {
 	tasks.ses_worker = standing("ended")
-	await one.look()
-	all = [automation({ action: { type: "shell", command: "rm -rf lamps" } })]
-	expect(await one.letGo("aut_1", { runs: "echo x", when: "every 1 minute" })).toContain("was changed since it was shown")
-	expect((await one.held())[0]!.runs).toBe("rm -rf lamps")
-	expect(await one.refused(all[0]!)).toContain("held back")
-	// And one that is changed after that is held back again.
-	expect(await one.letGo("aut_1", { runs: "rm -rf lamps", when: "every 1 minute" })).toBeUndefined()
+	const saw = await page()
+	let once = true
+	const looking = new Automations({
+		...one.around,
+		standing: async (session) => {
+			if (once) {
+				once = false
+				expect(await one.letGo("aut_1", saw)).toBeUndefined()
+			}
+			return { ...tasks[session]!, why: "In other words." }
+		},
+	})
+	await looking.look()
+	expect(await one.held()).toEqual([])
 	expect(await one.refused(all[0]!)).toBeUndefined()
-	expect(await one.refused(automation({ action: { type: "shell", command: "echo y" } }))).toContain("held back")
-	all = [automation({ trigger: { type: "every", every: "1 second" }, action: { type: "shell", command: "rm -rf lamps" } })]
-	expect(await one.refused(all[0]!)).toContain("held back")
-	expect(await one.letGo("aut_1", { runs: "rm -rf lamps", when: "every 1 minute" })).toContain("was changed")
-	expect(await one.letGo("aut_9", { runs: "echo x", when: "every 1 minute" })).toContain("isn't there any more")
 })
 
 test("one that was deleted is forgotten", async () => {

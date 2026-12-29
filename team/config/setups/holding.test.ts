@@ -35,7 +35,7 @@ afterAll(() => server?.stop())
 /** What the task of each Worker says. */
 const says: Record<string, object> = {}
 function stands(session: string, now: string) {
-	says[session] = { task: `task_${session}`, session, goal: "Light the lamps", now, why: `The task is ${now}.` }
+	says[session] = { task: `task_${session}`, session, goal: "Light the lamps", now, mark: now, why: `The task is ${now}.` }
 	writeFileSync(at("tasks.json"), JSON.stringify(says))
 }
 const told = () => readFileSync(at("told.txt"), "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as { home: string; id: string; text: string })
@@ -118,12 +118,13 @@ test("a command, a script and a prompt run as long as the task does, and not aft
 	const { held } = await server.look(project)
 	expect(held.map(({ name }: { name: string }) => name).sort()).toEqual(["Child", "Code", "Prompt", "Shell"])
 	const one = held.find(({ name }: { name: string }) => name === "Shell")
-	expect(one).toEqual({ id: shell, name: "Shell", kind: "shell", runs: `echo x >> ${beats}`, to: null, when: "every 1 minute", why: "The task is ended.", goal: "Light the lamps" })
+	expect(one).toEqual({ id: shell, name: "Shell", kind: "shell", runs: `echo x >> ${beats}`, to: null, when: "every 1 minute", why: "The task is ended.", mark: "ended", goal: "Light the lamps" })
+	const { name: _, kind: __, goal: ___, ...saw } = one
 	expect(about.length).toBe(told().filter(({ home }) => home === project).length)
 
 	// Only the user lets it go on, as they saw it, or deletes it.
-	expect(await page(project, "let_go", { id: shell, runs: "echo y", when: one.when })).toMatchObject({ message: expect.stringContaining("was changed since it was shown") })
-	expect((await page(project, "let_go", { id: shell, runs: one.runs, when: one.when })).status).toBe(200)
+	expect(await page(project, "let_go", { ...saw, runs: "echo y" })).toMatchObject({ message: expect.stringContaining("was changed since it was shown") })
+	expect((await page(project, "let_go", saw)).status).toBe(200)
 	expect([(await run(shell)).lastOutcome, lines(beats)]).toEqual(["fired", 2])
 	expect((await page(project, "delete_automation", { id: own })).message).toContain("isn't there any more")
 	expect((await page(project, "delete_automation", { id: child })).status).toBe(200)

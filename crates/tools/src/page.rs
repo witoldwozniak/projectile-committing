@@ -196,7 +196,7 @@ impl<H: ToolsHost> Page<'_, H> {
                 let asks = words("This can't be taken back.".into(), text::SMALL, look.waits).nowrap();
                 row().items_center().gap(space::S).child(asks).child(delete).child(keep)
             } else {
-                let (home, saw) = (home.clone(), json!({ "id": id, "runs": one.runs, "when": one.when }));
+                let (home, saw) = (home.clone(), json!({ "id": id, "runs": one.runs, "to": one.to, "when": one.when, "why": one.why, "mark": one.mark }));
                 let go = small_button(look, &format!("let-go-{id}"), "Let it go on")
                     .on_press(move |s: &mut H, _: &mut Tx| decide(s, &home, "let_go", saw.clone()));
                 let key = format!("delete-automation-{id}");

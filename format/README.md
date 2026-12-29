@@ -330,6 +330,8 @@ file, and the user is asked what counts.
 
 What agents really find on the computer is told by the plugin that holds them to the setup (`team/config/setups`). The
 window calls `POST /api/rpc/projectile-committing.setups/look?location[directory]={folder}` with an empty `input`
-(`setups/look.json`). `problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is
-refused with its reason. `version` (`setups/version.json`)
-says that a server has the plugin at all. The first call for a folder can be answered with `rpc.unavailable` while the plugin starts there.
+(`setups/look.json`). `held` are the automations that are held back, and `mark` names the end or limit of the task that
+they are held back for. The method `let_go` takes the `id` of one back with its `runs`, `to`, `when`, `why` and `mark`
+as they were shown, and refuses when one is another by now. `problems` are sentences for the user about what doesn't
+work now. A setup with a mistake in it is refused with its reason. `version` (`setups/version.json`) says that a server
+has the plugin at all. The first call for a folder can be answered with `rpc.unavailable` while the plugin starts there.

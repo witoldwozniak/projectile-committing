@@ -144,6 +144,7 @@
           "to": null,
           "when": "every 10 minutes",
           "why": "Its task was ended, and only the user starts it again.",
+          "mark": "history_1 12 11",
           "goal": "Light the lamps at dusk"
         },
         {
@@ -153,7 +154,8 @@
           "runs": "Look whether a storm is coming, and say so.",
           "to": null,
           "when": "by the schedule 0 6 * * *",
-          "why": "Its permission mode was changed after its Worker began.",
+          "why": "Its task was removed.",
+          "mark": null,
           "goal": null
         }
       ],

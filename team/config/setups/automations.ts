@@ -63,6 +63,9 @@ export interface Held {
 	at: number
 }
 
+/** What the page showed of one that is held back. */
+export type Saw = Pick<Held, "runs" | "when" | "to" | "why" | "mark">
+
 /** The rules of a thread's agent, and its own. */
 export type Rights = [readonly Rule[], readonly Rule[]]
 
@@ -94,8 +97,6 @@ const STARTED = "started-by:"
 const RIGHTS = "rights:"
 const TOLD = "told:"
 const TIMES = "times:"
-/** How long after the end of a task more of that end may still be written down. */
-const SETTLES_MS = 10_000
 
 export const NOT_NOW = "This automation didn't run, because it can't be told whether the task that it was made for still allows it. Its next run asks again."
 
@@ -188,20 +189,25 @@ export class Automations {
 				await this.#forget(held.id)
 				continue
 			}
-			if (Date.now() - held.at < SETTLES_MS) held = await this.#settle(all.find(({ id }) => id === held.id)!, held)
+			const automation = all.find(({ id }) => id === held.id)!
+			held = await this.#renew(automation, held, await this.#now(automation))
 			if ((await this.around.storage.get(`${TOLD}${held.id}`)) !== held.time) {
 				if (await this.around.tell(held)) await this.around.storage.set(`${TOLD}${held.id}`, held.time)
 			}
 		}
 	}
 
-	/** A stop is written down in two steps, and one that was held back between them names the first. */
-	async #settle(automation: Automation, held: Held): Promise<Held> {
-		const standing = await this.#now(automation)
-		if (!standing || standing.now === "runs" || standing.now === "unknown" || (standing.why === held.why && standing.mark === held.mark)) return held
-		const settled = { ...held, why: standing.why, mark: standing.mark }
-		await this.around.storage.set(`${HELD}${held.id}`, settled)
-		return settled
+	/** What the page shows of one that is held back is what it runs now, and why it is held back now. */
+	async #renew(automation: Automation, held: Held, standing: Standing | undefined): Promise<Held> {
+		const about = standing && standing.now !== "runs" && standing.now !== "unknown" ? { why: standing.why, mark: standing.mark } : {}
+		const is = { to: undefined, ...shown(automation), ...about }
+		if (Object.entries(is).every(([name, value]) => held[name as keyof Held] === value)) return held
+		const { storage } = this.around
+		// The user may have let it go on meanwhile, or a run was noted.
+		const kept = (await storage.get(`${HELD}${held.id}`)) as Held | undefined
+		if (!kept) return held
+		await storage.set(`${HELD}${held.id}`, { ...kept, ...is })
+		return { ...kept, ...is }
 	}
 
 	async held(home?: string): Promise<Held[]> {
@@ -214,24 +220,17 @@ export class Automations {
 		}
 	}
 
-	/** The user lets one go on. It counts for what they saw: when that or its task was changed since, it stays held back. */
-	async letGo(id: string, saw: Pick<Held, "runs" | "when">): Promise<string | undefined> {
+	/** The user lets one go on. It counts for what the page showed them: when that is something else by now, it stays held back. */
+	async letGo(id: string, saw: Saw): Promise<string | undefined> {
 		const held = (await this.around.storage.get(`${HELD}${id}`)) as Held | undefined
 		const now = (await this.around.list()).find((one) => one.id === id)
 		if (!held || !now) return "This automation isn't there any more, or it goes on already."
-		const is = shown(now)
-		if (saw.runs !== is.runs || saw.when !== is.when || held.to !== is.to) {
-			await this.around.storage.set(`${HELD}${id}`, { ...held, ...is })
-			return "This automation was changed since it was shown. Look at what it runs now."
-		}
-		// The user of a task that goes on again lets go what isn't held for it any more.
 		const standing = await this.#now(now)
 		if (standing?.now === "unknown") return "It can't be told what its task says now, so it stays held back. Try again in a moment."
 		if (standing && standing.now !== "runs" && !known(standing)) return "It isn't known when its task ended or was limited, so it stays held back. Delete it, or start the task again."
-		if (standing && standing.now !== "runs" && (standing.why !== held.why || standing.mark !== held.mark)) {
-			await this.around.storage.set(`${HELD}${id}`, { ...held, why: standing.why, mark: standing.mark })
-			return "Its task was changed since this was shown. Look at why it is held back now."
-		}
+		const is = await this.#renew(now, held, standing)
+		if (saw.runs !== is.runs || saw.when !== is.when || saw.to !== is.to) return "This automation was changed since it was shown. Look at what it runs now."
+		if (saw.why !== is.why || saw.mark !== is.mark) return "Its task was changed since this was shown. Look at why it is held back now."
 		// From here on it is measured by what its Worker may do now.
 		if (now.sessionID !== undefined) await this.made(id, now.sessionID)
 		// First what lets it run, so that a crash in between leaves it held back.

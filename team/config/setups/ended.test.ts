@@ -112,7 +112,13 @@ test("nor after the Worker ended it, the user put it back, removed it, gave it t
 test("what the user lets go on is held back again at the next limit and the next end, also when all of it is quick", async () => {
 	const { folder, beats, task, automation } = await working("again", slow)
 	const rpc = (method: string, input: object) => world.call("POST", `rpc/projectile-committing.setups/${method}?location%5Bdirectory%5D=${encodeURIComponent(folder)}`, { input })
-	const saw = { id: automation, runs: `echo x >> ${beats}`, when: "every 1 minute" }
+	/** The page as it is right after it asked, and a click on it. */
+	const page = async () => {
+		const found = (await rpc("look", {})).output?.held
+		const { id, runs, to, when, why, mark } = found?.find(({ id }: { id: string }) => id === automation) ?? expect.unreachable(JSON.stringify(found))
+		return { id, runs, to, when, why, mark }
+	}
+	let before: object | undefined
 	const steps: Record<string, () => Promise<unknown>> = {
 		"accept_edits": () => change(task, { permissions: "accept_edits" }),
 		"ask_first": () => change(task, { permissions: "ask_first" }),
@@ -127,7 +133,10 @@ test("what the user lets go on is held back again at the next limit and the next
 		await step()
 		await run(automation)
 		expect([name, lines(beats)]).toEqual([name, ran])
-		const answer = await rpc("let_go", saw)
+		// The page of the step before says yes to something else.
+		if (before) expect([name, await rpc("let_go", before)]).toEqual([name, expect.objectContaining({ message: expect.stringContaining("changed since") })])
+		before = await page()
+		const answer = await rpc("let_go", before)
 		await run(automation)
 		expect([name, lines(beats), answer]).toEqual([name, ++ran, expect.anything()])
 	}

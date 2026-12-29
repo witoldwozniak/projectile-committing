@@ -64,8 +64,9 @@ stopped at the first thing that it does:
 
 A run that is going when the task ends goes to its end. OpenCode's own pause doesn't end it either.
 
-The user lets go on what they saw: what runs, and for which end or limit of the task. When either was changed since, it stays
-held back and is shown again. So it counts until the task goes on, ends or gives something else the next time, or until something
+The user lets go on what the page showed them: what runs, when, and why it is held back, for which end or limit of the task. The
+click sends all of that back, and when any of it is another by now, the automation stays held back and the page shows the new
+one. An open page asks again whenever a task changes. So it counts until the task goes on, ends or gives something else the next time, or until something
 is taken away in the conversation.
 
 ## A sign-in for agents at Proton Pass

@@ -6,7 +6,7 @@ import { afterAll, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { type Automation, Automations, forAutomations } from "../setups/automations.ts"
+import { type Automation, Automations, forAutomations, type Held } from "../setups/automations.ts"
 import type { Pass } from "./harness.ts"
 import { Manager } from "./manager.ts"
 import { type Mode, MODE, MODES } from "./modes.ts"
@@ -176,13 +176,25 @@ async function round(seed: number) {
 		tell: async () => true,
 	})
 
+	/** What the page shows, and since which turn. The user may click on it much later. */
+	let page: { held: Held[]; at: number } = { held: [], at: 0 }
+	const opens = async () => {
+		const at = turns
+		await automations.look()
+		const held = await automations.held()
+		// Something came meanwhile, so nobody can say which turn it shows. The page asks again then.
+		page = at === turns ? { held, at } : { held: [], at }
+	}
+
 	const steps: Record<string, () => Promise<unknown> | unknown> = {
+		userOpensThePage: opens,
 		userLetsGo: async () => {
-			const held = await automations.held()
-			if (held.length === 0) return "nothing"
-			const { id, runs, when } = one(held)
-			const at = turns
-			const why = await automations.letGo(id, { runs, when })
+			// Mostly it is up to date.
+			if (pick(3) > 0) await opens()
+			if (page.held.length === 0) return "nothing"
+			const { id, ...saw } = one(page.held)
+			const { at } = page
+			const why = await automations.letGo(id, saw)
 			if (!why) agreed.set(id, at)
 			return why ?? id
 		},

@@ -89,6 +89,8 @@ pub struct Held {
     pub to: Option<String>,
     pub when: String,
     pub why: String,
+    /// For which end or limit of the task. The plugin gets it back when the user lets the automation go on.
+    pub mark: Option<String>,
     /// Of the task. `None`: it was removed.
     pub goal: Option<String>,
 }

@@ -52,11 +52,12 @@ type Registration = Awaited<ReturnType<Plugin.Context["tool"]["transform"]>>
 
 const answer = { type: "object" } as const
 const text = { type: "string" } as const
+const maybe = { anyOf: [text, { type: "null" }] } as const
 /** Only the window can call these: they need the server's password. */
 const RPC = {
 	id: ID,
 	methods: {
-		let_go: { input: { type: "object", properties: { id: text, runs: text, when: text }, required: ["id", "runs", "when"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		let_go: { input: { type: "object", properties: { id: text, runs: text, to: maybe, when: text, why: text, mark: maybe }, required: ["id", "runs", "to", "when", "why", "mark"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		delete_automation: { input: { type: "object", properties: { id: text }, required: ["id"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		 look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
 	events: {},
@@ -112,8 +113,8 @@ const plugin: Plugin.Plugin = {
 		let answers: { look(): Promise<object> } | undefined
 		await ctx.rpc.register(RPC, {
 			let_go: async (input, { error }) => {
-				const { id, runs, when } = input as unknown as { id: string; runs: string; when: string }
-				const why = await automations.letGo(id, { runs, when })
+				const { id, runs, to, when, why: held, mark } = input as unknown as { id: string; runs: string; to: string | null; when: string; why: string; mark: string | null }
+				const why = await automations.letGo(id, { runs, to: to ?? undefined, when, why: held, mark: mark ?? undefined })
 				if (why) throw error("refused", why, {})
 				return {}
 			},
@@ -519,6 +520,8 @@ const plugin: Plugin.Plugin = {
 					if (!(problem instanceof Problem)) throw problem
 					problems.push(problem.message)
 				}
+				// The user decides by why each is held back, so that is what holds right now.
+				await automations.look().catch((problem) => problems.push(`Automations of ended tasks can't be looked for: ${problem instanceof Error ? problem.message : problem}`))
 				const { all } = file.of(home)
 				// The tools are shown also when a secret can't be read: maybe that is why.
 				const env = { ...process.env, ...ownPass(), ...all.variables }
@@ -534,7 +537,7 @@ const plugin: Plugin.Plugin = {
 					commands: commands.map(({ name, about, run, from }) => ({ name, about, run: run.replace(/ "\$@"$/, ""), from })),
 					servers: [...servers].map(([name, on]) => ({ name, on: all.servers[name] ?? on })),
 					skills: [...skills].map(([id, name]) => ({ id, name, on: all.skills[id] ?? true })),
-					held: (await automations.held(home)).map(({ id, name, kind, runs, to, when, why, goal }) => ({ id, name, kind, runs, to: to ?? null, when, why, goal: goal ?? null })),
+					held: (await automations.held(home)).map(({ id, name, kind, runs, to, when, why, mark, goal }) => ({ id, name, kind, runs, to: to ?? null, when, why, mark: mark ?? null, goal: goal ?? null })),
 					problems,
 				}
 			}
