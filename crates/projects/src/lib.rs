@@ -172,6 +172,11 @@ pub trait ProjectsHost: Host {
     }
 }
 
+/// How much waits for the user: as many as Home lists.
+pub fn waiting<H: ProjectsHost>(s: &H) -> usize {
+    waits::all(s).len()
+}
+
 /// The conversation that stands on top of the channels of the project in the folder `home`, and the others below it.
 pub fn conversations<H: ProjectsHost>(s: &H, home: &str) -> (Option<String>, Vec<String>) {
     let found = channels::channels(s, home);

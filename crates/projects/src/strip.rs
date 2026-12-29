@@ -81,7 +81,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         .radius(corner::PROJECT)
         .fill(if at_home { look.accent } else { look.raised })
         .child(bits::glyph(look, &bits::HOME, 18.0).color(look.text));
-    let all = waits::all(s).len();
+    let all = crate::waiting(s);
     let unsure = waits::unsure(s);
     let says = match (all, unsure) {
         (0, false) => "Home".to_owned(),

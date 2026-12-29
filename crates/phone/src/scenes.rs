@@ -21,6 +21,8 @@ const LARGE: f32 = 1.4;
 #[derive(Default)]
 pub(crate) struct Recorded {
     pub says: VecDeque<Update>,
+    /// What a test has it say later.
+    pub later: std::rc::Rc<std::cell::RefCell<Vec<Update>>>,
     pub asked: std::rc::Rc<std::cell::RefCell<Vec<Command>>>,
 }
 
@@ -31,7 +33,7 @@ impl Agents for Recorded {
         Ticket(self.asked.borrow().len() as u64)
     }
     fn poll(&mut self) -> Vec<Update> {
-        self.says.drain(..).collect()
+        self.says.drain(..).chain(self.later.borrow_mut().drain(..)).collect()
     }
     fn session_id(&self) -> String {
         "ses_new".into()
@@ -449,6 +451,7 @@ mod tests {
     #[test]
     fn the_words_of_a_conversation_that_was_deleted_go_on_in_a_new_one() {
         let gone = Update::Gone(LIGHTHOUSE_COORDINATOR.into());
+        let name = recordings::store(&recordings::lighthouse()).session(LIGHTHOUSE_COORDINATOR).unwrap().title.clone();
         // While the app is open, and while it was closed: then nobody lists the conversation, and it is asked for.
         let all: Vec<Update> = recorded().says.into();
         let known = all.iter().cloned().chain([gone.clone()]).collect();
@@ -460,9 +463,32 @@ mod tests {
             assert_ne!(app.session(), Some(LIGHTHOUSE_COORDINATOR));
             assert_eq!((app.tab, &*written(&app)), (Tab::Chat, "Oil the hinges"));
             let said = app.chat_trouble(app.session().unwrap());
-            assert!(said.iter().any(|said| said.contains("deleted. This is a new one")), "{said:?}");
+            assert!(said.iter().all(|said| !said.contains("deleted")), "the text box says it: {said:?}");
             assert_eq!(app.problem, None);
+            let words = host::words(&mut drawn(app, USUAL));
+            assert!(words.contains(&format!("These words were in #{name}, which was deleted.")), "{words}");
         }
+    }
+
+    #[test]
+    fn a_comment_that_is_being_written_moves_with_the_words_of_a_deleted_conversation() {
+        let harness = recorded();
+        let later = harness.later.clone();
+        let records = Box::new(tracker::Nowhere::default());
+        let mut app = App::new(Box::new(harness), records, Settings::default(), Box::new(Memory::default()), page("a"));
+        let mut tx = Tx::default();
+        app.poll(0.0, &mut tx);
+        app.go(Place::Session(LIGHTHOUSE_COORDINATOR.into()), &mut tx);
+        let comment = |session: &str, text: &str| serde_json::json!({ "session": session, "path": "lamp.rs", "lines": [1, 2], "text": text });
+        let comments = [comment(LIGHTHOUSE_COORDINATOR, "Brighter"), comment("ses_other", "Stays")];
+        display::copies::take_over(&mut app, serde_json::json!({ "comments": comments })).unwrap();
+        later.borrow_mut().push(Update::Gone(LIGHTHOUSE_COORDINATOR.into()));
+        app.poll(1.0, &mut tx);
+        assert!(written(&app).contains("lamp.rs:1-2: Brighter"), "{}", written(&app));
+        assert_eq!(
+            [LIGHTHOUSE_COORDINATOR, "ses_other"].map(|session| display::forget(&mut app, session).len()),
+            [0, 1]
+        );
     }
 
     /// The harness gives it back just before it says that the conversation is gone.
