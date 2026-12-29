@@ -318,6 +318,65 @@ mod tests {
         assert_eq!(app.problem.as_deref(), Some("This was answered already."));
     }
 
+    /// A window that has these colors, how often it was asked, and whether it still has to answer.
+    #[derive(Default)]
+    struct Given {
+        colors: std::collections::BTreeMap<String, u8>,
+        asked: u32,
+        answers: bool,
+    }
+
+    #[derive(Clone, Default)]
+    struct Gives(std::rc::Rc<std::cell::RefCell<Given>>);
+
+    impl crate::app::Window for Gives {
+        fn ask_for_colors(&mut self, _: rune::Waker) {
+            let mut all = self.0.borrow_mut();
+            (all.asked, all.answers) = (all.asked + 1, true);
+        }
+        fn colors(&mut self) -> Option<std::collections::BTreeMap<String, u8>> {
+            let mut all = self.0.borrow_mut();
+            std::mem::take(&mut all.answers).then(|| all.colors.clone())
+        }
+    }
+
+    #[test]
+    fn a_project_has_the_color_that_the_window_gave_it() {
+        let window = Gives::default();
+        let mut app = App::new(
+            Box::new(recorded()),
+            Box::new(tracker::Nowhere::default()),
+            Settings::default(),
+            Box::new(Memory::default()),
+        );
+        app.colors_from(Box::new(window.clone()));
+        let asked = || window.0.borrow().asked;
+        let strip = |app: &App| app.kept(projects::kept::PART).unwrap().clone();
+        let mut tx = Tx::default();
+        app.poll(0.0, &mut tx);
+        let (own, homes) = (strip(&app), app.store().projects.order().to_vec());
+        let home = homes.iter().find(|home| own["colors"][&**home].is_u64()).expect("the phone gave it one").clone();
+        let other = (own["colors"][&home].as_u64().unwrap() as u8 + 1) % 8;
+        assert_eq!(asked(), 1);
+        // The window hears of a new project at the same time as the phone, and has no color for it yet.
+        app.poll(1.0, &mut tx);
+        assert_eq!((strip(&app), asked()), (own.clone(), 1), "the phone's own stays");
+        window.0.borrow_mut().colors.insert(home.clone(), other);
+        app.poll(4.0, &mut tx);
+        assert_eq!(asked(), 1);
+        app.poll(6.0, &mut tx);
+        assert_eq!(asked(), 2);
+        assert!(app.poll(7.0, &mut tx));
+        let mut wanted = own;
+        wanted["colors"][&home] = other.into();
+        assert_eq!(strip(&app), wanted, "nothing else changed");
+        // It isn't asked for ever about one that has none.
+        app.poll(60.0, &mut tx);
+        app.poll(120.0, &mut tx);
+        assert_eq!(asked(), 2);
+        assert_eq!(app.problem, None);
+    }
+
     #[test]
     fn nothing_is_sent_for_what_is_only_remembered() {
         let store = recordings::store(&recordings::lighthouse());

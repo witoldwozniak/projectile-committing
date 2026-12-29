@@ -2,7 +2,7 @@
 // through a stand-in for the user's own server, under a path of its own.
 
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Locator, Page } from "playwright"
 import { World, touch, until, words } from "./world.ts"
@@ -416,6 +416,34 @@ test("code is drawn in colors", async () => {
 	await code.waitFor({ state: "attached" })
 	const purple = ([red, green, blue]: Color) => blue > 180 && red > 150 && green < 170
 	await until("colors", async () => (await pixels(code, purple)) > 10)
+	await context.close()
+})
+
+test("a project gets the color that it has on the computer, without a new start", async () => {
+	await world.say("Hello")
+	const { page, context } = await world.paired()
+	await touch(page, "tab", /Projects/)
+	const project = page.locator("[data-rune-a11y]").getByRole("button", { name: /^lighthouse: \d|^lighthouse$/ }).first()
+	const near = (wanted: Color) => (is: Color) => is.every((part, at) => Math.abs(part - wanted[at]!) < 4)
+	// `tints` in `crates/look`. The window's file has them by their places from 0.
+	const TINTS = [0x5b67c7, 0x4c8a5c, 0xa9557b, 0x6f62b8, 0x3d82ae, 0x96713a, 0x3f8786, 0xa85c48].map((all): Color => [all >> 16, (all >> 8) & 255, all & 255])
+	const has = async () => {
+		for (const [at, tint] of TINTS.entries()) if ((await pixels(project, near(tint))) > 500) return at
+	}
+	const own = await until("a color", async () => (await has())?.toString())
+	const other = (Number(own) + 3) % TINTS.length
+	const folder = join(world.home, ".config/projectile-committing")
+	mkdirSync(folder, { recursive: true })
+	writeFileSync(join(folder, "window.json"), JSON.stringify({ projects: { colors: { [world.project]: other } } }))
+	// The phone asks when it connects again.
+	await world.front.stop()
+	await Bun.sleep(500)
+	world.front.start()
+	await until("the computer's color", async () => (await has()) === other)
+	await page.reload()
+	await touch(page, "tab", /Projects/)
+	await until("the same color after a new start", async () => (await has()) === other)
+	rmSync(join(folder, "window.json"))
 	await context.close()
 })
 

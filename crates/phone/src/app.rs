@@ -41,6 +41,14 @@ impl Keeper for Memory {
     }
 }
 
+/// The window on the computer, which gives each project its color. People find a project by it, so the phone shows the same.
+pub trait Window {
+    /// Asks for the colors. `waker` is called when they are there, and never when they can't be had.
+    fn ask_for_colors(&mut self, waker: Waker);
+    /// What came since: the place of each color in [`Look::tints`], by the project's folder.
+    fn colors(&mut self) -> Option<BTreeMap<String, u8>>;
+}
+
 /// Under which names the app keeps things.
 const KNOWN: &str = "known";
 const PARTS: &str = "parts";
@@ -48,6 +56,8 @@ const PARTS: &str = "parts";
 const KEEP_EVERY: f64 = 10.0;
 /// How long to wait for the harness to tell of a place, in seconds. A phone that was just unlocked is behind.
 const AHEAD: f64 = 10.0;
+/// How long to wait before asking again for the color of a project that the window has only just heard of, in seconds.
+const GIVES: f64 = 5.0;
 /// How often a note that says how long ago something was is drawn again.
 const MINUTE: Duration = Duration::from_secs(30);
 
@@ -65,6 +75,9 @@ pub struct App {
     agents: Box<dyn Agents>,
     tracker: Box<dyn Tracker>,
     keeper: Box<dyn Keeper>,
+    window: Option<Box<dyn Window>>,
+    /// When to ask it for the colors, and whether to ask once more when one is missing.
+    colors: (Option<f64>, bool),
     /// What both said since the app was opened.
     heard: Store,
     /// What the phone knew before that, shown until the computer has told everything again.
@@ -131,6 +144,8 @@ impl App {
             agents,
             tracker,
             keeper,
+            window: None,
+            colors: (None, false),
             heard: Store::default(),
             before: known.map(Known::store),
             last,
@@ -168,6 +183,11 @@ impl App {
         self.scale = scale.clamp(1.0, 2.0);
     }
 
+    /// Without it, the phone gives the projects colors of its own.
+    pub fn colors_from(&mut self, window: Box<dyn Window>) {
+        self.window = Some(window);
+    }
+
     pub fn connect(&mut self, waker: Waker) {
         self.agents.connect(waker.clone());
         self.tracker.connect(waker.clone());
@@ -197,6 +217,8 @@ impl App {
             changed = true;
         }
         changed |= projects::poll(self, tx) | display::poll(self, tx);
+        // After the projects have read what was kept, so that this isn't taken for all of it.
+        changed |= self.take_colors(tx);
         if changed {
             // They tell whether the server can start tasks and write reports. Home offers both without a conversation.
             projects::need_catalogs(self).into_iter().for_each(|directory| self.offer(directory));
@@ -263,6 +285,49 @@ impl App {
         changed
     }
 
+    /// Asks for the colors of the projects when it's time, and takes them in. Returns whether one changed.
+    fn take_colors(&mut self, tx: &mut Tx) -> bool {
+        let Some(window) = &mut self.window else { return false };
+        let came = window.colors();
+        if let Some(colors) = &came {
+            let projects = &self.heard.projects;
+            let missing = |home: &String| {
+                !colors.contains_key(home) && projects.at(home).is_none_or(|project| project.color.is_none())
+            };
+            if std::mem::take(&mut self.colors.1) && projects.order().iter().any(missing) {
+                self.colors.0 = Some(self.clock + GIVES);
+            }
+        }
+        match self.colors.0 {
+            Some(at) if at <= self.clock => {
+                self.colors.0 = None;
+                window.ask_for_colors(self.waker.clone().unwrap_or_else(|| std::sync::Arc::new(|| {})));
+            }
+            Some(at) => tx.wake_after(Duration::from_secs_f64(at - self.clock)),
+            None => {}
+        }
+        let Some(given) = came.filter(|colors| !colors.is_empty()) else { return false };
+        let taken = text_box::TextBoxHost::take(self, projects::kept::PART, |strip| {
+            let colors = strip.entry("colors").or_insert_with(|| Value::Object(Map::new()));
+            let Value::Object(colors) = colors else { return false };
+            let mut changed = false;
+            for (home, color) in given {
+                changed |= colors.insert(home, color.into()) != Some(color.into());
+            }
+            changed
+        });
+        match taken {
+            Ok(true) => projects::refresh(self),
+            Ok(false) => return false,
+            Err(problem) => self.say(problem),
+        }
+        true
+    }
+
+    fn ask_for_colors(&mut self) {
+        self.colors = (Some(self.clock), true);
+    }
+
     fn take_in(&mut self) {
         for update in self.agents.poll() {
             // The time of the last word, not of the note that there are no more.
@@ -286,6 +351,7 @@ impl App {
         match update {
             Update::Connected => {
                 self.connected = true;
+                self.ask_for_colors();
                 self.catalogs.clear();
                 if let Some(open) = self.open.clone() {
                     self.offer(self.directory(&open));
@@ -293,7 +359,10 @@ impl App {
             }
             Update::Problem(problem) => self.say(problem.clone()),
             Update::Refused { why, .. } => self.say(why.words().to_owned()),
-            Update::Projects(_) => self.heard.arrange(&[]),
+            Update::Projects(_) => {
+                self.ask_for_colors();
+                self.heard.arrange(&[]);
+            }
             Update::AllSessions => {
                 self.listed = true;
                 self.heard.arrange(&[]);
