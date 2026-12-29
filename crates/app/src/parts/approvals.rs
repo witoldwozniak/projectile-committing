@@ -148,6 +148,7 @@ mod tests {
             directory: "/work".into(),
             conversation,
             start: false,
+            by_chance: false,
             kept,
         });
         app.attach(std::sync::Arc::new(|| {}));

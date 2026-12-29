@@ -6,6 +6,7 @@ mod closing;
 mod crash;
 mod kept;
 mod launch;
+mod missing;
 mod notice;
 mod parts;
 mod right_click;

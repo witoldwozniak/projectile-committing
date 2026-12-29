@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use look::Look;
-use rune::{AppSpec, Cx, El, Env, Runtime, Tx};
+use rune::{AppSpec, Cx, El, Env, KeyEvent, Runtime, Tx};
 use serde_json::Value;
 use types::recordings::{self, Told};
 use types::{Command, Draft, Item, Settings, Store, Ticket, Time, Update, tracker};
@@ -141,6 +141,35 @@ pub fn draw<S: 'static>(state: S, size: (f32, f32), view: fn(&S, &mut Cx<S>) -> 
     let mut drawn = spec.with_state(state).headless_runtime(size, Env::new(true, 1.0));
     drawn.frame(0.0);
     drawn
+}
+
+/// Something that is drawn without a window, whatever state is behind it.
+pub trait Drawn {
+    /// The middle of everything with a key, and that key.
+    fn places(&self) -> Vec<(f32, f32, String)>;
+    /// Presses and lets go, and draws nothing.
+    fn press(&mut self, x: f32, y: f32);
+    /// The next frame takes it in.
+    fn key(&mut self, event: KeyEvent);
+    fn frame(&mut self, seconds: f64);
+}
+
+impl<S: 'static> Drawn for Runtime<S> {
+    fn places(&self) -> Vec<(f32, f32, String)> {
+        let middle = |[x, y, wide, high]: [f32; 4]| (x + wide / 2.0, y + high / 2.0);
+        let place = |(key, (x, y))| (x, y, key);
+        self.elements().into_iter().filter_map(|one| Some(place((one.key?, middle(one.rect))))).collect()
+    }
+    fn press(&mut self, x: f32, y: f32) {
+        self.pointer_down(x, y);
+        self.pointer_up(x, y);
+    }
+    fn key(&mut self, event: KeyEvent) {
+        Runtime::key(self, event);
+    }
+    fn frame(&mut self, seconds: f64) {
+        Runtime::frame(self, seconds);
+    }
 }
 
 /// Clicks in the middle of the element with the key `key`, and draws again.

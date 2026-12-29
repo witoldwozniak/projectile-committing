@@ -153,6 +153,11 @@ pub trait DisplayHost: Host {
     #[cfg(not(target_arch = "wasm32"))]
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String>;
 
+    /// Whether the user can change files here.
+    fn writes(&self) -> bool {
+        true
+    }
+
     /// Whether another part has a view for files with this name, such as a PDF or a document. It comes before the views
     /// here, and saves the file itself.
     fn draws(&self, _path: &str) -> bool {

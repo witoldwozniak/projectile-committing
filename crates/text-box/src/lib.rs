@@ -48,7 +48,8 @@ pub use choice::now as choice;
 pub use draft::{Draft, Picked, Unsent};
 pub use keep::{Broken, restore, save};
 pub use menu::{Kind, open};
-pub use provider::Connects;
+pub use provider::{Connects, view as without_provider};
+pub use queue::left;
 pub use scenes::scenes;
 pub use submit::{goes_with, send};
 pub use written::{Attached, Chip, Written};
@@ -325,22 +326,32 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .child(area(s, draft))
         .child(picked(s, draft))
         .child(buttons(s, draft));
+    let above: Vec<El> = copy(s, session)
+        .into_iter()
+        .chain(queue::unsent(s, session))
+        .chain(queue::view(s, session))
+        .chain(provider::view(s, session))
+        .chain(s.answers_to(session))
+        .collect();
+    // In a low window it scrolls, and what is written stays in sight. What stands nearest to it is seen first.
+    let above = (!above.is_empty()).then(|| {
+        let list = col().key(format!("above-{session}")).w_full().gap(space::XS).shrink().min_h(0.0);
+        list.scroll(rune::ScrollSpec::stick_bottom()).children(above.into_iter().map(|part| part.shrink_by(0.0)))
+    });
     col()
         .key(format!("writing-{session}"))
         .w_full()
+        .shrink()
+        .min_h(0.0)
         .padding(space::S)
         .gap(space::XS)
         .fill(look.chat)
         .on_escape(|s: &mut H, tx: &mut Tx| submit::escape(s, tx))
         .escape_band(LAST)
-        .children(copy(s, session))
-        .children(queue::unsent(s, session))
-        .children(queue::view(s, session))
-        .children(provider::view(s, session))
-        .children(s.answers_to(session))
+        .children(above)
         .children(menu)
-        .child(field)
-        .children(below(s, draft))
+        .child(field.shrink_by(0.0))
+        .children(below(s, draft).map(|below| below.shrink_by(0.0)))
 }
 
 /// The copy that the user asked for before they went elsewhere.

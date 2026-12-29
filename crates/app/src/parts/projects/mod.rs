@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use look::space;
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::{Popup, PopupHost};
 use opencode_ui::style::HEADER_H;
@@ -24,7 +25,7 @@ use crate::view::{button, troubles};
 
 #[cfg(test)]
 pub use ::projects::{going_on, working};
-pub use ::projects::{is_ours, page as start_page, shows_itself, thread_foot, turn_to};
+pub use ::projects::{is_ours, page as start_page, shows_itself, turn_to};
 
 /// The width of everything beside the chat and the display.
 pub const BAR: f32 = projects::SIDE;
@@ -63,6 +64,9 @@ impl ProjectsHost for App {
     }
     fn focused(&self) -> bool {
         self.focused
+    }
+    fn listed(&self) -> bool {
+        self.lists == (true, true)
     }
     fn same_folders(&self) -> bool {
         self.agents.is_here()
@@ -241,6 +245,7 @@ pub fn taskbar(s: &App, _: &Pal) -> El {
 
 /// Home, or the page for usage or settings, under what went wrong.
 pub fn home(s: &App, p: &Pal, places: Places) -> El {
+    let places = Places { provider: ::text_box::without_provider(s, s.here()), ..places };
     let page = ::projects::view_page(s, places).grow(1.0).min_h(0.0);
     col().key("start").children(troubles(s, p, s.trouble())).child(page)
 }
@@ -273,6 +278,12 @@ pub fn shows_display(s: &App, room: f32) -> bool {
 pub fn heading(s: &App, _: &Pal, alone: bool) -> El {
     let to_display: fn(&mut App) = |s| s.projects.canvas_first = true;
     ::projects::heading(s, s.here(), alone.then_some(to_display))
+}
+
+/// What stands under a thread that has no text box: what was written there and not sent, and where its work comes from.
+pub fn thread_foot(s: &App, session: &str) -> El {
+    let left = text_box::left(s, session).map(|left| col().w_full().px(space::S).pt(space::S).child(left));
+    col().w_full().children(left).child(::projects::thread_foot(s, session))
 }
 
 impl PopupHost for App {

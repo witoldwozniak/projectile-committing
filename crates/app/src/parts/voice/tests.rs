@@ -61,6 +61,7 @@ fn window(program: PathBuf) -> (Runtime<App>, Asked) {
 fn window_of(program: PathBuf, size: (f32, f32)) -> (Runtime<App>, Asked) {
     let (agents, commands) = opencode::testing::opencode();
     let mut app = App::new(Launch {
+        by_chance: false,
         agents,
         tracker: Box::new(::tracker::Nowhere::default()),
         directory: "/work".into(),
