@@ -50,7 +50,7 @@ export function real(path: string): string | undefined {
 	return at
 }
 
-const inside = (folder: string, path: string) => {
+export const inside = (folder: string, path: string) => {
 	const way = relative(folder, path)
 	return way === "" || (way !== ".." && !way.startsWith(`..${sep}`) && !isAbsolute(way))
 }
@@ -62,6 +62,12 @@ const isFolder = (path: string) => {
 		return false
 	}
 }
+
+/** The absolute path of one as a request names it. */
+export const written = (folder: string, path: string) => resolve(folder, path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path)
+
+/** The folders that count as the project. One that isn't in a repository has the whole disk as its project, which says nothing. */
+export const rootsOf = (folder: string, project: string) => [folder, project].filter((root) => root !== parse(root).root)
 
 export interface Step {
 	action: string
@@ -76,16 +82,16 @@ export interface Step {
 
 /** What the rules say about the real places of a step, and why. Nothing when no link changes where it leads. */
 export function reaches({ action, paths, folder, project, rules }: Step): { effect: Effect; why: string } | undefined {
-	const roots = [folder, project].filter((root) => root !== parse(root).root)
+	const roots = rootsOf(folder, project)
 	const real_roots = roots.map((root) => real(root))
 	const effect = (of: string, resource: string): Effect => last(rules, of, resource)?.effect ?? "ask"
 	let found: { effect: Effect; why: string } | undefined
 	for (const path of paths) {
-		const written = resolve(folder, path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path)
-		const to = real(written)
-		const at = roots.findIndex((root) => inside(root, written))
+		const named = written(folder, path)
+		const to = real(named)
+		const at = roots.findIndex((root) => inside(root, named))
 		// The project's own folder may be behind a link, which the user chose.
-		const plain = at < 0 ? written : real_roots[at] && join(real_roots[at], relative(roots[at]!, written))
+		const plain = at < 0 ? named : real_roots[at] && join(real_roots[at], relative(roots[at]!, named))
 		if (to !== undefined && to === plain) continue
 		const says = [
 			to === undefined ? effect("external_directory", "*") : "allow",
