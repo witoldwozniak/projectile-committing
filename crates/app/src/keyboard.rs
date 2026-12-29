@@ -34,6 +34,8 @@ pub struct Keyboard {
     last: Option<(String, bool)>,
     /// The last that they did was a click: whether that was under the messages of a chat.
     clicked: Option<bool>,
+    /// The parts of the window in which they clicked last, by their keys, the smallest one last.
+    clicked_in: Vec<String>,
     /// They pressed a button, and it is gone. The first letter goes into the message of this chat, and nothing else does.
     waits_for_a_letter: Option<String>,
     /// So many frames the field of an answer was looked for since then.
@@ -79,6 +81,9 @@ pub fn heard(window: El) -> El {
             s.keyboard.acts.set(true);
             let in_foot = s.chats().iter().any(|chat| tx.is_hovered(&foot_key(chat)));
             (s.keyboard.clicked, s.keyboard.presses, s.keyboard.looks) = (Some(in_foot), None, None);
+            // What had the keyboard before says nothing about where they are now. A quick click is over before the next look.
+            s.keyboard.last = None;
+            s.keyboard.clicked_in = parts(s).into_iter().filter(|part| tx.is_hovered(part)).collect();
             (s.keyboard.moved, s.keyboard.pressed, s.keyboard.waits_for_a_letter) = (None, None, None);
         })
         .on_key_preview(|s: &mut App, pressed, tx: &mut Tx| {
@@ -156,12 +161,28 @@ fn hits_enter_again(s: &mut App, pressed: &KeyEvent, tx: &Tx) -> bool {
 /// Tab after a button that is gone goes on in what the button stood in. Rune begins at the top of the window then.
 fn goes_on_from(s: &mut App, pressed: &KeyEvent, tx: &mut Tx) -> bool {
     let gone = s.keyboard.waits_for_a_letter.is_some() && tx.focused_path().is_none();
-    let Some((path, _)) = s.keyboard.last.as_ref().filter(|_| gone && pressed.key == Key::Tab) else { return false };
-    let (within, _) = path.rsplit_once('/').unwrap_or_default();
-    let keys = within.split('/').filter(|part| !part.starts_with('#') || part.starts_with("#!")).map(key_of).collect();
+    if !gone || pressed.key != Key::Tab {
+        return false;
+    }
+    let keys: Vec<String> = match &s.keyboard.last {
+        Some((path, _)) => {
+            let (within, _) = path.rsplit_once('/').unwrap_or_default();
+            let has_key = |part: &&str| !part.starts_with('#') || part.starts_with("#!");
+            within.split('/').filter(has_key).map(key_of).collect()
+        }
+        None => s.keyboard.clicked_in.clone(),
+    };
+    // Never to what stands below the messages: the next Enter there could send a message.
+    let keys = keys.into_iter().take_while(|key| !key.starts_with(&foot_key(""))).collect();
     s.keyboard.looks = Some((keys, pressed.mods.shift));
     look_on(s, tx);
     true
+}
+
+/// The parts of the window that a click can be in, by their keys, the larger ones first.
+fn parts(s: &App) -> Vec<String> {
+    let columns = ::projects::COLUMNS.map(str::to_owned).into_iter();
+    columns.chain(::display::parts(s)).collect()
 }
 
 /// Asks for the next button in the nearest thing that is still there. Whether there is one shows with the next frame.

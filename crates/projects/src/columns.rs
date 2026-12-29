@@ -20,6 +20,8 @@ const STEP: f32 = 0.02;
 
 const CHAT: (&str, &str, &str) = ("chat-column", "main", "Chat");
 const DISPLAY: (&str, &str, &str) = ("display-column", "complementary", "Display");
+/// The keys of both.
+pub const COLUMNS: [&str; 2] = [CHAT.0, DISPLAY.0];
 
 fn column<H: ProjectsHost>(s: &H, (key, role, says): (&str, &'static str, &str), content: El) -> El {
     let column = col().key(key.to_owned()).role(role).label(says.to_owned()).h_full().min_w(0.0).fill(s.look().chat);
