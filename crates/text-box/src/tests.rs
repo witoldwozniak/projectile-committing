@@ -2049,6 +2049,24 @@ fn the_arrows_bring_back_earlier_messages() {
     assert_eq!(text(&drawn), "two\nlines!", "a changed one is a draft like any other");
 }
 
+/// The agent gets the id, and the user reads the name, also in the queue.
+#[test]
+fn a_waiting_message_that_names_a_thread_is_read_and_changed_by_its_name() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    let mut waiting = drawn.state.store.talk(HARBOR).unwrap().waiting.clone();
+    let named = waiting.iter_mut().find(|waits| waits.message.id == "msg_3").expect("it waits");
+    named.message.text = "Ask #first-room (session ses_first_room) first.".into();
+    hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting });
+    let all = host::words(&mut drawn);
+    assert!(all.contains("Ask #first-room first.") && !all.contains("ses_first_room"), "{all}");
+    settle(&mut drawn);
+    drawn.frame(1.0);
+    click(&mut drawn, "change-ses_harbor-msg_3");
+    let written = draft(&drawn).written();
+    assert_eq!(written.text, "Ask #first-room first.");
+    assert_eq!(written.chips, [(4, 15, Chip::Thread("ses_first_room".into()))]);
+}
+
 /// It went out with its id, for the agent.
 #[test]
 fn a_thread_in_an_earlier_message_is_a_chip_again() {
