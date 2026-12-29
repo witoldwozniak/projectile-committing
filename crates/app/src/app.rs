@@ -10,7 +10,6 @@ use look::Look;
 use opencode::Opencode;
 use rune::{KeyEvent, Tx, Waker};
 use serde_json::Value;
-use session_view::ViewState;
 use text_box::{Draft, Known};
 use types::tracker::Tracker;
 use types::{
@@ -84,7 +83,6 @@ pub struct App {
     /// What each part keeps.
     pub conversation: conversation::Part,
     /// Belongs to [`Self::conversation`], but OpenCode's macro looks for it here.
-    pub view: ViewState,
     pub text_box: text_box_part::Part,
     pub approvals: approvals::Part,
     pub keyboard: Keyboard,
@@ -118,6 +116,8 @@ pub struct App {
     opened: Vec<String>,
     /// The last thing that went wrong outside a conversation.
     pub problem: Option<String>,
+    /// Something was said that may not be drawn yet.
+    said: bool,
     pub missing: crate::missing::Part,
     /// The person can see the window. The system says so when it changes.
     pub focused: bool,
@@ -179,7 +179,6 @@ impl App {
             tools: tools::Part::new(launch.kept.folder()),
             kept: launch.kept,
             conversation: conversation::Part::default(),
-            view: ViewState::default(),
             text_box: text_box_part::Part::default(),
             approvals: approvals::Part::default(),
             keyboard: Keyboard::default(),
@@ -203,6 +202,7 @@ impl App {
             by_chance: launch.by_chance,
             opened: Vec::new(),
             problem,
+            said: false,
             focused: false,
             lists: (false, false),
             gone: Vec::new(),
@@ -342,7 +342,6 @@ impl App {
     }
 
     pub fn attach(&mut self, waker: Waker) {
-        self.view.setup(waker.clone(), false);
         self.projects.attach(&waker);
         self.waker = Some(waker);
     }
@@ -369,7 +368,9 @@ impl App {
         let (cards, swapped) = approvals::poll(self, tx);
         changed |= cards | conversation::poll(self, tx) | text_box_part::poll(self, tx);
         // Last, because each of them can give the keyboard to something.
-        changed | keyboard::poll(self, &swapped, tx)
+        changed |= keyboard::poll(self, &swapped, tx);
+        // No part has to remember that it said something.
+        changed | std::mem::take(&mut self.said)
     }
 
     /// A key that nothing with the focus took, and no menu. What isn't on screen doesn't get it.
@@ -920,7 +921,6 @@ impl App {
 
     /// Something else is under the pointer now, so a click on its way isn't meant for it.
     fn moved(&mut self, tx: &mut Tx) {
-        opencode_ui::popup::dismiss(self, tx);
         if self.page != Page::Talk || !self.writes() {
             tx.blur();
         }
@@ -1164,6 +1164,7 @@ impl Host for App {
     }
     fn say(&mut self, problem: String) {
         self.problem = Some(problem);
+        self.said = true;
     }
 }
 

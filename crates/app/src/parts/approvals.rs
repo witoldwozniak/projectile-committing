@@ -2,7 +2,6 @@
 
 use approvals::{ApprovalsHost, OnScreen, Polled, State};
 use host::Host as _;
-use opencode_ui::popup;
 use rune::{El, Key, KeyEvent, Mods, Tx};
 use types::{Ask, Questions, Request, Update, tracker};
 
@@ -102,9 +101,6 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> (bool, Vec<String>) {
     // What lies over it hides it, as when the window is behind another.
     let focused = s.focused && !covered(s);
     let Polled { changed, swapped } = ::approvals::poll(s, OnScreen { sessions, focused }, tx);
-    if !swapped.is_empty() {
-        popup::dismiss(s, tx);
-    }
     (changed || !swapped.is_empty(), swapped)
 }
 
@@ -132,11 +128,6 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Whether something stands in the text box's place in `session`.
 pub fn waits(s: &App, session: &str) -> bool {
     card(s, session).is_some()
-}
-
-/// The request to answer first in `session`.
-pub fn first<'a>(s: &'a App, session: &str) -> Option<&'a Request> {
-    approvals::waiting(s, session, s.directory_of(session).unwrap_or_default()).first().copied()
 }
 
 /// What waits in `session`, in the place of its text box.

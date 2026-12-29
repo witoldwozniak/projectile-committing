@@ -4,8 +4,5 @@
   { "crate": "opencode", "uses": "terminal", "stays": "Opens terminals and hands them to the display" },
   { "crate": "display", "uses": "browser-pane", "stays": "Behind a wrapper" },
   { "crate": "display", "uses": "terminal", "stays": "Behind a wrapper" },
-  { "crate": "text-box", "uses": "hex-client", "stays": "Behind a wrapper" },
-  { "crate": "projectile-committing", "uses": "session-view", "until": ["Conversation", "Text box"] },
-  { "crate": "projectile-committing", "uses": "opencode-ui", "until": ["Conversation", "Text box", "Approvals and questions", "Display"] },
-  { "crate": "projectile-committing", "uses": "opencode-kit", "until": ["Conversation", "Text box", "Display"] }
+  { "crate": "text-box", "uses": "hex-client", "stays": "Behind a wrapper" }
 ]

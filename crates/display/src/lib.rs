@@ -794,9 +794,9 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         items.iter().any(is)
     });
     reveal(s, &seen, tx);
-    files::save(s, tx);
+    let saves = files::save(s, tx);
     left(s);
-    unmarked | beyond(s, tx) | files::aim(s, &seen, tx) | web::poll(s, &seen, tx) | term::poll(s, &seen, tx)
+    saves | unmarked | beyond(s, tx) | files::aim(s, &seen, tx) | web::poll(s, &seen, tx) | term::poll(s, &seen, tx)
 }
 
 /// A new tab is taken for one out of sight only when this many frames didn't show it: the first one never does.
