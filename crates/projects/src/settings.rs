@@ -369,7 +369,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     });
     let projects = section("Projects", projects.collect());
     let versions = section("Versions", versions(s, &models));
-    bits::page(look, "settings", vec![looks, writing, told, works, projects, versions])
+    let more = s.more_settings().into_iter().map(|(words, content)| section(words, vec![content]));
+    let all = [looks, writing, told].into_iter().chain(more).chain([works, projects, versions]);
+    bits::page(look, "settings", all.collect())
 }
 
 /// The model that is kept as `provider/id`.

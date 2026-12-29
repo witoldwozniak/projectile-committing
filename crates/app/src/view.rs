@@ -12,7 +12,7 @@ use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
 use crate::closing;
-use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box, tools};
+use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box, tools, voice};
 use crate::right_click;
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
@@ -33,8 +33,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     s.display.hidden.set(true);
     // Nothing else is to be seen then, so nobody can point at the display either.
     if let Some(page) = display::presented(s) {
-        return row().key("window").w_full().h_full().child(page).children(closing::layer(s));
+        return row()
+            .key("window")
+            .w_full()
+            .h_full()
+            .child(page)
+            .children(closing::layer(s))
+            .children(voice::sign(s, false, true));
     }
+    let room = cx.window_size().0 - projects::BAR;
     let page = match s.page {
         Page::Start => {
             let places =
@@ -45,30 +52,34 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             let said = troubles(s, p, s.trouble());
             rune::col().key("setup").child(tools::view(s).grow(1.0).min_h(0.0)).children(said)
         }
-        Page::Talk => {
-            let room = cx.window_size().0 - projects::BAR;
-            projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s))
-        }
+        Page::Talk => projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s)),
     };
+    let page = page.w_full().grow(1.0).min_h(0.0);
+    let bar = s.page == Page::Talk && voice::is_on(s) && projects::shows_chat(s, room);
+    let line = voice::line(s, bar);
     let (overlays, popup, closing) = (session_view::overlays(s, p, cx), popup::view(s, p), closing::layer(s));
     let (width, height) = cx.window_size();
+    let duel = ::duel::layer(s);
     let covered = !overlays.is_empty()
+        || duel.is_some()
         || !popup.is_empty()
         || closing.is_some()
         || s.right_click.is_some()
         || ::projects::covers(s);
     s.display.window.set(Some([width, height]));
     s.display.hidden.set(s.display.hidden.get() || covered);
+    let dialog = display::layer(s);
+    let sign = voice::sign(s, bar, covered || dialog.is_some() || ::conversation::covers(s));
     row()
         .key("window")
         .w_full()
         .h_full()
         .fill(p.bg_deep)
         .child(projects::taskbar(s, p))
-        .child(page.grow(1.0).min_w(0.0).h_full().fill(p.bg_base))
+        .child(rune::col().grow(1.0).min_w(0.0).h_full().fill(p.bg_base).children(line).child(page))
         .children(overlays)
-        .children(display::layer(s))
-        .children(::duel::layer(s))
+        .children(dialog)
+        .children(duel)
         .children(popup)
         .children(closing)
         .child(
@@ -78,6 +89,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         )
         // Last, because a text field on that layer has such a menu too.
         .children(right_click::layer(s))
+        .children(sign)
 }
 
 /// What is still drawn with OpenCode's pieces, in the colors of the app. The desktop may prefer light ones, and the app
@@ -97,14 +109,17 @@ pub fn colors(look: &Look) -> Pal {
 /// The open conversation or thread, with the text box under it, or the request that waits in its place. `alone`: there is
 /// no room for the canvas beside it.
 fn chat(s: &App, p: &Pal, alone: bool) -> El {
-    let foot = approvals::request(s, p)
-        .unwrap_or_else(|| if s.writes() { text_box::view(s) } else { projects::thread_foot(s, p) });
+    // What waits stands above the bar of a thread that is switched to voice, because the microphone stays open.
+    let request = approvals::request(s, p);
+    let write = || if s.writes() { text_box::view(s) } else { projects::thread_foot(s, p) };
+    let foot = voice::view(s).or_else(|| request.is_none().then(write));
     rune::col()
         .key("chat")
         .child(conversation::view(s, p, s.here(), projects::heading(s, p, alone)))
         .children(troubles(s, p, s.chat_trouble()))
         .children(pointing::view(s))
-        .child(foot)
+        .children(request)
+        .children(foot)
 }
 
 /// What went wrong, one line each. Only what doesn't mend by itself can be closed.

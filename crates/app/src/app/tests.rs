@@ -2069,6 +2069,23 @@ fn a_page_that_presents_has_the_window_until_it_ends_or_is_closed() {
 }
 
 #[test]
+fn a_page_that_presents_does_not_hide_that_the_window_listens() {
+    use ::editors::EditorsHost;
+    let (mut app, _) = shows("a.excalidraw");
+    // {"type":"excalidraw","elements":[]}
+    arrives(&mut app, "eyJ0eXBlIjoiZXhjYWxpZHJhdyIsImVsZW1lbnRzIjpbXX0=");
+    let tx = &mut Tx::default();
+    app.voice.instead = Some("/there/is/none".into());
+    voice_view::switch(&mut app, ROOT, tx);
+    voice_view::hear_voice(&mut app, voice_wire::Tell::Microphone { open: true }, tx);
+    assert!(app.present(&("/work".to_owned(), "a.excalidraw".to_owned()), true, tx));
+    let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+    assert!(drawn.find("presents").is_some() && drawn.find("voice-sign").is_some());
+    host::click(&mut drawn, "voice-sign-off");
+    assert_eq!(drawn.state.voice.state.session(), None, "one click ends it, also here");
+}
+
+#[test]
 fn a_list_in_json_opens_as_a_table_and_as_text_again() {
     let (app, _) = shows("a.json");
     let file = ("/work".to_owned(), "a.json".to_owned());
