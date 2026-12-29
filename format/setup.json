@@ -1,7 +1,7 @@
 {
   "asks": {
     "check": { "ask": "check" },
-    "do": { "ask": "do", "id": "git", "given": { "name": "Ada", "email": "ada@example.com" }, "shown": "It is saved in Git's settings for all that you do on this computer." },
+    "do": { "ask": "do", "id": "git", "given": { "name": "Ada", "email": "ada@example.com" }, "shown": "It is saved for the team alone. Git's own settings stay as they are." },
     "server": { "ask": "server", "url": "http://127.0.0.1:4097", "password": "a password" }
   },
   "tells": {
@@ -26,7 +26,7 @@
           "state": "missing",
           "says": "Git doesn't know your name and email address yet.",
           "button": "Save",
-          "shows": "It is saved in Git's settings for all that you do on this computer.",
+          "shows": "It is saved for the team alone. Git's own settings stay as they are.",
           "fields": [
             { "id": "name", "label": "Name", "value": "" },
             { "id": "email", "label": "Email address", "value": "" }

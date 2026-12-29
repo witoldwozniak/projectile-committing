@@ -126,11 +126,11 @@ test("Git's name and address are saved, and what can't be one isn't", async () =
 		expect(await click(at, "git", given as Record<string, string>)).toStartWith("Write ")
 	// Git leaves nothing of it in a commit.
 	expect(await click(at, "git", { name: '"\'"', email: "a@b" })).toContain("disallowed characters")
-	expect(settings()).toBe("")
+	expect(existsSync(at.home)).toBe(false)
 	const name = `Ada "Żółw" \\ $(x); #1`
 	expect(await click(at, "git", { name: ` ${name} `, email: " ada@example.com " })).toBeUndefined()
 	expect((await rowOf(at, "git")).fields!.map(({ value }) => value)).toEqual([name, "ada@example.com"])
-	expect(existsSync(join(home, "data"))).toBe(false)
+	expect(settings()).toBe("")
 	expect(await rowOf(having([]).at, "git")).toMatchObject({ state: "unknown", says: "Git has to be installed first." })
 })
 
@@ -143,21 +143,18 @@ test("a name from a file that Git's settings include is known", async () => {
 test("saving a name never changes who the user's own commits are by", async () => {
 	const work = join(home, "work")
 	mkdirSync(work)
-	mkdirSync(join(home, "data"))
 	const before = `[includeIf "gitdir:${work}/"]\n\tpath = ${join(home, "employer")}\n`
 	writeFileSync(join(home, "employer"), "[user]\n\tname = W\n\temail = w@work.example\n")
 	const { at } = having(USES, { settings: before })
 	Bun.spawnSync(["git", "init", "-q", work])
 	const who = async () => (await at.run(["git", "-C", work, "var", "GIT_AUTHOR_IDENT"])).out.split(">")[0]
 	expect(await who()).toBe("W <w@work.example")
-	expect((await rowOf(at, "git")).shows).toContain("for the team alone")
 	expect(await click(at, "git", { name: "Ada", email: "ada@example.com" })).toBeUndefined()
 	expect([await who(), settings()]).toEqual(["W <w@work.example", before])
 	expect(await author(at)).toEqual({ name: "Ada", email: "ada@example.com" })
-	// Once the settings include nothing any more, both say the same after a change.
-	writeFileSync(join(home, ".gitconfig"), "")
-	expect(await click(at, "git", { name: "Ben", email: "ben@example.com" })).toBeUndefined()
-	expect([(await author(at)).name, settings().includes("name = Ben")]).toEqual(["Ben", true])
+	// What was saved for the team counts before what Git learns later.
+	writeFileSync(join(home, ".gitconfig"), ADA.replace("Ada", "Ben"))
+	expect((await author(at)).name).toBe("Ada")
 })
 
 test("a row that can't be checked says why, hides no other and blocks nothing", async () => {
@@ -212,12 +209,12 @@ test("a step goes on to its end when the window is gone", async () => {
 	// Git is slow here, and by the time it saves the address nobody reads any more.
 	writeFileSync(join(home, "bin/git"), `#!/bin/sh\nsleep 0.2\nexec ${Bun.which("git")} "$@"\n`)
 	chmodSync(join(home, "bin/git"), 0o755)
-	const script = `echo '{"ask":"check"}'; echo '{"ask":"do","id":"git","given":{"name":"Ada","email":"ada@example.com"},"shown":"It is saved in Git\'\\\'\'s settings for all that you do on this computer."}'`
+	const script = `echo '{"ask":"check"}'; echo '{"ask":"do","id":"git","given":{"name":"Ada","email":"ada@example.com"},"shown":"It is saved for the team alone. Git\'\\\'\'s own settings stay as they are."}'`
 	const child = Bun.spawn(["sh", "-c", `{ ${script}; } | "$0" "$1" | head -c 1 > /dev/null; exit 0`, process.execPath, join(import.meta.dir, "run.ts")], {
 		env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home },
 	})
 	await child.exited
-	expect(readFileSync(join(home, ".gitconfig"), "utf8")).toContain("email = ada@example.com")
+	expect(readFileSync(join(home, ".local/share/projectile-committing/author"), "utf8")).toContain("email = ada@example.com")
 })
 
 test("it answers each line in order and ends with its input", async () => {
@@ -230,5 +227,5 @@ test("it answers each line in order and ends with its input", async () => {
 	expect(ended).toEqual({ tell: "ended", id: "git" })
 	expect(git(refused)).toEqual(git(second))
 	expect(problem).toEqual(example.tells.ended)
-	expect(readFileSync(join(home, ".gitconfig"), "utf8")).toContain("name = Ada")
+	expect([readFileSync(join(home, ".local/share/projectile-committing/author"), "utf8"), settings()]).toEqual([expect.stringContaining("name = Ada"), ""])
 })

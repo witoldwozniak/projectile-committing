@@ -4,7 +4,7 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { join } from "node:path"
-import { marked, temporary } from "./config/setups/ours.ts"
+import { marked, PLAIN, temporary } from "./config/setups/ours.ts"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, ended, send, works, type Request, type Work } from "./control.ts"
 import { HOME as home, moveOldHome, narrow, OLD_HOME, ownTemporary } from "./home.ts"
@@ -123,7 +123,7 @@ async function connect() {
 }
 
 /** What says to a window what setting up needs, and does it (`setup/run.ts`). */
-const setup = JSON.stringify([process.execPath, join(import.meta.dir, "setup/run.ts")])
+const setup = JSON.stringify([process.execPath, ...PLAIN, join(import.meta.dir, "setup/run.ts")])
 
 /** Starts the server for the team, or for connecting a provider. `signal` ends what the start is doing, and `before` is done
  * right before the server starts. */

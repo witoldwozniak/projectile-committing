@@ -10,6 +10,7 @@
 import { closeSync, constants, createReadStream, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { PLAIN } from "./ours.ts"
 import { HIDDEN, shapes } from "./run.ts"
 import { type Handed, PIPE } from "./shells.ts"
 
@@ -38,7 +39,7 @@ async function main() {
 	const quiet = Promise.withResolvers<void>()
 	/** Written behind the last word of the shell, so that the filter knows that all before it was passed on. */
 	const end = `projectile-committing-end-${crypto.randomUUID()}`
-	const filter = Bun.spawn([process.execPath, import.meta.path, FILTER], {
+	const filter = Bun.spawn([process.execPath, ...PLAIN, import.meta.path, FILTER], {
 		env: { ...process.env, PROJECTILE_COMMITTING_END: end },
 		stdio: [Buffer.from(JSON.stringify([...Object.values(secrets), ...hide])), "inherit", "inherit", out.read, errors.read],
 		ipc: () => quiet.resolve(),

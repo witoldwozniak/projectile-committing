@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlink
 import { open } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join } from "node:path"
+import { PLAIN } from "./ours.ts"
 
 /** What a shell gets. */
 export interface Handed {
@@ -66,7 +67,7 @@ export class Shells {
 	 * Only the path exactly as it is written here gets anything. `ended` has to be called when the call ended or was refused. */
 	announce(shell: string, about: Announced, handed: Omit<Handed, "shell">): { path: string; ended: (well: boolean) => void } {
 		const mask = join(import.meta.dir, "mask.ts")
-		const script = this.script("shell", basename(shell), `BUN_BE_BUN=1 PROJECTILE_COMMITTING_SOCKET=${quoted(this.#serving())} ${CALLED}="$0" exec ${quoted(process.execPath)} ${quoted(mask)} "$@"`)
+		const script = this.script("shell", basename(shell), `BUN_BE_BUN=1 PROJECTILE_COMMITTING_SOCKET=${quoted(this.#serving())} ${CALLED}="$0" exec ${[process.execPath, ...PLAIN, mask].map(quoted).join(" ")} "$@"`)
 		const path = keyed(script)
 		const waiting = { ...about, path, cwd: realpathSync(about.cwd), handed: { shell: Bun.which(shell) ?? shell, ...handed } }
 		this.#waiting.add(waiting)

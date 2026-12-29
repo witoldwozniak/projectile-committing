@@ -33,8 +33,11 @@ const model = standIn({ rules, title: "The lamps" })
 const answers = (said: string, ...turns: Turn[]) => rules.unshift({ said, turns })
 const use = (name: string, input: object): Turn => ({ tools: [{ name, input }] })
 
+/** Who the commits of this script are by. The settings of Git there don't say it. */
+const NOBODY = { GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "test@example.com", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "test@example.com" }
+
 function git(cwd: string, ...words: string[]) {
-	const { exitCode, stdout, stderr } = Bun.spawnSync(["git", ...words], { cwd, env: { PATH: process.env.PATH, HOME: home } })
+	const { exitCode, stdout, stderr } = Bun.spawnSync(["git", ...words], { cwd, env: { PATH: process.env.PATH, HOME: home, ...NOBODY } })
 	if (exitCode !== 0) throw new Error(`git ${words.join(" ")}: ${stderr}`)
 	return stdout.toString().trim()
 }
@@ -88,7 +91,7 @@ function prepare() {
 	writeFileSync(join(project, "lamp.txt"), "The lamp of the harbor.\nIt is lit at dusk.\nbrightness = 10\n")
 	git(project, "init", "-q")
 	git(project, "add", "-A")
-	git(project, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "Begin")
+	git(project, "commit", "-qm", "Begin")
 	git(home, "clone", "-q", "--bare", project, "lamps.git")
 	git(project, "remote", "add", "origin", "https://github.com/own/lamps.git")
 	git(project, "update-ref", "refs/remotes/origin/main", "HEAD")
