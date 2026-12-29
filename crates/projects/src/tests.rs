@@ -854,6 +854,29 @@ fn a_window_in_which_nobody_works_is_still() {
     assert!((0..60).all(|_| !drawn.frame(1.0 / 60.0)));
 }
 
+/// Larger text on a phone is the same page in less room: 229 is a small phone with text of 1.4 times the size.
+#[test]
+fn what_a_card_asks_is_whole_on_a_phone() {
+    let at = |width: f32| {
+        let mut drawn = host::draw(crate::scenes::held_on_home(Look::dark()), (width, 2000.0), crate::scenes::page);
+        settle(&mut drawn);
+        let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} at {width}")).0;
+        ["asks", "stop-task_next_0", "start-task_next_0"].map(place)
+    };
+    let [asks, ..] = at(1300.0);
+    for width in [600.0, 375.0, 320.0, 268.0, 229.0] {
+        let [here, stop, start] = at(width);
+        assert_eq!(here[2..], asks[2..], "the question is cut or broken at {width}");
+        let ends = |[x, _, w, _]: [f32; 4]| x + w;
+        assert!(ends(here).max(ends(stop)).max(ends(start)) <= width, "{width}: {here:?} {stop:?} {start:?}");
+        let is_beside = stop[1] < here[1] + here[3];
+        assert!(
+            is_beside == (width >= 375.0) || width == 320.0,
+            "the buttons go below it for want of room, at {width}"
+        );
+    }
+}
+
 #[test]
 fn a_finger_can_hit_everything_that_can_be_pressed() {
     let look = || Look::dark().for_touch();
