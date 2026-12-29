@@ -230,7 +230,7 @@ fn goes_on_from(s: &mut App, pressed: &KeyEvent, tx: &mut Tx) -> bool {
 /// The parts of the window that a click can be in, by their keys, the larger ones first.
 fn parts(s: &App) -> Vec<String> {
     // Pages without a chat have a key of their own each. The window is there when nothing else is any more.
-    let pages = ["window", "setup", "accounts"].into_iter().filter(|_| s.page != Page::Talk);
+    let pages = ["window", "setup", "set-up", "accounts"].into_iter().filter(|_| s.page != Page::Talk);
     let columns = pages.chain(::projects::COLUMNS).map(str::to_owned);
     columns.chain(::display::parts(s)).collect()
 }

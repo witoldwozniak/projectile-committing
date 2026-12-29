@@ -440,7 +440,16 @@ pub fn view<H: ToolsHost>(s: &H) -> El {
         .fill(look.chat)
         .child(head)
         .child(look::line_across(look))
-        .child(col().key("accounts-scroll").grow(1.0).min_h(0.0).w_full().scroll(ScrollSpec::default()).child(inside))
+        .child(
+            col()
+                .key("accounts-scroll")
+                .grow(1.0)
+                .min_h(0.0)
+                .w_full()
+                .scroll(ScrollSpec::default())
+                .scroll_margin(look.row)
+                .child(inside),
+        )
 }
 
 /// What somebody who helps needs to know, to read before it is copied.
