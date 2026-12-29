@@ -384,7 +384,7 @@ fn nothing_sticks_out_of_a_narrow_column() {
 #[test]
 fn everything_to_press_is_large_enough_for_a_finger() {
     let mut small = std::collections::BTreeSet::new();
-    let mut pressed = 0;
+    let (mut pressed, mut quotes) = (0, 0);
     for (name, make) in made() {
         let mut s = make(Look::dark().for_touch());
         s.part.room_mut(ROOM).pointed = Some("m01".into());
@@ -399,6 +399,7 @@ fn everything_to_press_is_large_enough_for_a_finger() {
                 continue;
             }
             pressed += 1;
+            quotes += usize::from(key.starts_with("answers-"));
             let [x, _, w, h] = element.rect;
             assert!(x >= -0.5 && x + w <= 360.5, "{name}: {key} sticks out: {:?}", element.rect);
             if h < 43.9 {
@@ -406,7 +407,7 @@ fn everything_to_press_is_large_enough_for_a_finger() {
             }
         }
     }
-    assert!(pressed > 50, "{pressed}");
+    assert!(pressed > 50 && quotes > 0, "{pressed}, {quotes}");
     assert!(small.is_empty(), "{small:#?}");
 }
 
@@ -1846,6 +1847,19 @@ fn a_finished_turn_folds_and_can_be_caught_halfway() {
     click(&mut drawn, "Finish");
     run(&mut drawn, 1);
     assert!(high(&drawn) < 1.0, "with less motion it is folded at once");
+}
+
+#[test]
+fn a_turn_keeps_its_row_from_the_first_step_to_the_end() {
+    let mut drawn = drawn_as(moves(Look::dark()), (760.0, 620.0), stage);
+    drawn.enable_key_warnings();
+    for name in ["Send", "Work", "Finish"] {
+        click(&mut drawn, name);
+        for _ in 0..30 {
+            drawn.frame(FRAME);
+            assert_eq!(drawn.key_warnings().unwrap(), [] as [String; 0], "{name}");
+        }
+    }
 }
 
 #[test]
