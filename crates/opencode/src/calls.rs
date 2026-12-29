@@ -1040,13 +1040,27 @@ async fn create(
     match first.await {
         Ok(info) => Ok((parse_session(&info["data"]), looked, answers)),
         Err(stopped) => {
-            // Nothing was said in it. When the answer got lost, the message may be there, so it stays.
-            if !matches!(&stopped, Stopped::Wire(error) if !never_arrived(error)) {
+            // When the answer got lost, the message may be there, so it stays.
+            let is_lost = matches!(&stopped, Stopped::Wire(error) if !never_arrived(error));
+            if !is_lost && is_empty(server, &session).await {
                 server.delete_session(&session).await.ok();
             }
             Err(stopped)
         }
     }
+}
+
+/// Whether certainly nothing was written in `session`. Every window sees it before its first message is there, so somebody
+/// can have written in it from another one.
+async fn is_empty(server: &Server, session: &str) -> bool {
+    let end = Instant::now() + guard::QUICK;
+    for rest in ["/inbox", "/message?limit=1"] {
+        let rows = guard::quick(server, "GET", &at(session, rest), None, end).await;
+        if !rows.is_some_and(|rows| rows["data"].as_array().is_some_and(Vec::is_empty)) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Sends what the user wrote, with a mark that says so. A shortcut has no place for one.
@@ -1856,6 +1870,47 @@ pub(crate) mod tests {
                 }
             }
             assert_eq!(*bodies.lock().unwrap(), [json!("lead")], "{case}");
+        }
+    }
+
+    /// It is there for every window before its first message is, and somebody can write in it from another one.
+    #[test]
+    fn a_conversation_whose_first_message_fails_goes_only_when_it_is_empty() {
+        let (one, none) = (json!([row("a")]), json!([]));
+        for (messages, inbox, goes) in [
+            (Some(none.clone()), Some(none.clone()), true),
+            (Some(one.clone()), Some(none.clone()), false),
+            (Some(none.clone()), Some(one), false),
+            // Nobody knows.
+            (None, Some(none.clone()), false),
+            (Some(none), None, false),
+        ] {
+            let case = format!("{messages:?} {inbox:?}");
+            let (server, asked) = played(move |_, words| {
+                let rows = |rows: &Option<Value>| {
+                    Some(rows.as_ref().map_or((500, Value::Null), |rows| (200, json!({"data": rows}))))
+                };
+                match words.split(['?', ' ']).nth(1).unwrap() {
+                    "/api/session/s/prompt" => Some((400, json!({"message": "No."}))),
+                    "/api/session/s/message" => rows(&messages),
+                    "/api/session/s/inbox" => rows(&inbox),
+                    "/api/session" | "/api/session/s" => {
+                        Some((200, json!({"data": {"id": "s", "location": {"directory": "/work"}}})))
+                    }
+                    "/api/model/default" => Some((200, json!({"data": {"id": "m"}}))),
+                    "/api/agent" => Some((200, json!({"data": [{"id": "careful", "mode": "primary"}]}))),
+                    _ => careful(words),
+                }
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
+            let place = Place::Folder("/work".into());
+            let new = New { session: "s".into(), place, parent: None, permissions: None, prompt };
+            calls(Call { ticket: None, what: What::Start(Box::new(new)) });
+            let told = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert!(matches!(told, Heard::Incoming(Incoming::SendFailed { .. })), "{case}");
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.iter().any(|words| words.starts_with("DELETE")), goes, "{case} {asked:?}");
         }
     }
 

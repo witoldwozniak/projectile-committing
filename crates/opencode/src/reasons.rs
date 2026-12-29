@@ -91,7 +91,7 @@ fn of_server(message: &str) -> &str {
         return "The agent has read this message already, or it was taken back";
     }
     if message.starts_with("Session not found") {
-        return "OpenCode doesn't have this conversation any more";
+        return "OpenCode doesn't have this conversation";
     }
     match message.rsplit_once(": ") {
         Some((words, last)) if is_id(last) => words,
@@ -166,7 +166,7 @@ pub mod tests {
             "OpenCode has no project in this folder. Write the first message in it on the computer."
         );
         assert_eq!(plain_text(&refused.to_string()), words(refused));
-        assert_eq!(words(&all()[13]), "OpenCode doesn't have this conversation any more");
+        assert_eq!(words(&all()[13]), "OpenCode doesn't have this conversation");
         assert_eq!(words(&all()[14]), "The agent has read this message already, or it was taken back");
         assert_eq!(words(&all()[15]), "Permission request not found");
         assert_eq!(words(&WireError::from("One step wasn't done")), "One step wasn't done");

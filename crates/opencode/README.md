@@ -147,6 +147,10 @@ What to know about the rest:
 - **A message to an agent that isn't there**, or that the settings switch off, comes back with that reason. OpenCode
   would take it, and nobody would answer. When the server doesn't say for sure that the agent is missing, the message
   goes.
+- **"OpenCode doesn't have this conversation"** (`Session not found`) has two causes, as far as a search with three windows
+  and thousands of commands found: another window acts on a conversation in the moment before it is created, or on one
+  whose first message was stopped, because the adapter takes an empty conversation away again. It stays when somebody
+  wrote in it meanwhile. No conversation that was there when it was asked for was ever "not found".
 - **A reason** says what happened and what to do, without the method, the address or the status of a call
   (`reasons.rs`). Those go to the terminal. When the server gives a sentence of its own, that sentence is the reason.
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass.
