@@ -255,8 +255,12 @@ test("new work of a task that was taken back can be taken back by itself", async
 	const again = ++number
 	const command = `git fetch -q origin && git switch -q -c change-${again} origin/main && echo blue > paint.txt && git add -A && git commit -q -m "Paint it better" --trailer "Role: builder" --trailer "Session: $OPENCODE_SESSION_ID" && git push -q origin change-${again}`
 	world.answer("Paint it better", { tools: [{ name: "shell", input: { command, description: "Change it" } }] }, done(again))
-	await world.use(coordinator, "task_go_on", { task: id, text: "Paint it better" })
-	await until("the new work", async () => (await state(id)) === "done")
+	expect(await world.use(coordinator, "task_go_on", { task: id, text: "Paint it better" })).toContain("goes on with the task")
+	await until("the new work", async () => (await state(id)) === "done").catch(async (problem) => {
+		// It failed once on GitHub, and nothing told why.
+		const { fields } = await world.task(id)
+		throw new Error(`${problem.message}, but it is ${JSON.stringify([fields, (await world.active()).includes(fields.session!), await world.events(id), (await world.messages(fields.session!)).slice(-4)])}`)
+	})
 	open(again, "Paint it better", `change-${again}`)
 	await reviewed(again, world.git(join(world.home, "lamps.git"), "rev-parse", `change-${again}`))
 	await world.use(coordinator, "merge_pull", { pull: again })
