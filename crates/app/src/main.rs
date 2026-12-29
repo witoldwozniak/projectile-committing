@@ -5,6 +5,7 @@ mod app;
 mod closing;
 mod crash;
 mod kept;
+mod keyboard;
 mod larger;
 mod launch;
 mod missing;

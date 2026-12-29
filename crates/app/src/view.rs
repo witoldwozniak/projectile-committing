@@ -11,6 +11,7 @@ use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
 use crate::closing;
+use crate::keyboard;
 use crate::larger;
 use crate::missing;
 use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box, tools, voice};
@@ -20,6 +21,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if s.settings().less_motion {
         cx.reduced_motion(true);
     }
+    // Only `keyboard.rs` decides where the keyboard goes when what had it is gone.
+    cx.no_focus_rescue();
+    s.keyboard.draws();
     // Enter presses the button that has the keyboard, as Space does.
     cx.press_on_return();
     projects::less_motion(s, cx.is_reduced_motion());
@@ -38,7 +42,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Nothing else is to be seen then, so nobody can point at the display either.
     if let Some(page) = display::presented(s) {
         s.display.alone.set(true);
-        return row()
+        return keyboard::heard(row())
             .key("window")
             .w_full()
             .h_full()
@@ -77,7 +81,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     s.display.hidden.set(s.display.hidden.get() || covered);
     let dialog = display::layer(s);
     let sign = voice::sign(s, bar, covered || dialog.is_some() || ::conversation::covers(s));
-    row()
+    keyboard::heard(row())
         .key("window")
         // Only the root hears a paste that no text field takes.
         .on_paste(|s: &mut App, words, tx: &mut Tx| approvals::paste(s, words, tx))
@@ -156,13 +160,7 @@ pub fn chat_beside(s: &App, session: &str) -> El {
     }
     let there = session.to_owned();
     measured(chat, session)
-        .on_focus_within_change(move |s: &mut App, within, _: &mut Tx| {
-            if within {
-                s.display.keyboard = Some(there.clone());
-            } else if s.display.keyboard.as_ref() == Some(&there) {
-                s.display.keyboard = None;
-            }
-        })
+        .on_focus_within_change(move |s: &mut App, within, tx: &mut Tx| keyboard::in_chat_beside(s, &there, within, tx))
         .child(conversation::view(s, p, session, None))
         .children(said(p, s.trouble_in(session)))
         .child(foot(s, session))

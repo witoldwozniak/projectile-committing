@@ -18,6 +18,7 @@ use types::{Agents, Blind, Colors, Command, Item, Request, Session, Settings, St
 use crate::closing;
 use crate::crash;
 use crate::kept::Kept;
+use crate::keyboard::{self, Keyboard};
 use crate::launch::{Conversation, Launch};
 use crate::parts::{
     approvals, conversation, display, overview, pointing, projects, text_box as text_box_part, tools, voice,
@@ -77,6 +78,7 @@ pub struct App {
     pub view: ViewState,
     pub text_box: text_box_part::Part,
     pub approvals: approvals::Part,
+    pub keyboard: Keyboard,
     pub projects: projects::Part,
     pub overview: ::overview::State,
     /// How much larger everything is drawn than the desktop says otherwise.
@@ -169,6 +171,7 @@ impl App {
             view: ViewState::default(),
             text_box: text_box_part::Part::default(),
             approvals: approvals::Part::default(),
+            keyboard: Keyboard::default(),
             projects: projects::Part::default(),
             overview: ::overview::State::default(),
             larger: 1.0,
@@ -351,12 +354,15 @@ impl App {
         changed |= closing::poll(self, tx);
         // Before the text box, which it gives words to.
         changed |= voice::poll(self, tx);
-        changed | approvals::poll(self, tx) | conversation::poll(self, tx) | text_box_part::poll(self, tx)
+        let (cards, swapped) = approvals::poll(self, tx);
+        changed |= cards | conversation::poll(self, tx) | text_box_part::poll(self, tx);
+        // Last, because each of them can give the keyboard to something.
+        changed | keyboard::poll(self, &swapped, tx)
     }
 
     /// A key that nothing with the focus took, and no menu. What isn't on screen doesn't get it.
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if voice::key(self, ev, tx) {
+        if voice::key(self, ev, tx) || keyboard::key(self, ev) {
             return true;
         }
         let talks = self.page == Page::Talk;
@@ -738,7 +744,7 @@ impl App {
         }
         self.moved(tx);
         let here = self.talks_in().to_owned();
-        if !approvals::focus(self, &here, tx) && writes {
+        if !keyboard::to_card(self, &here, tx) && writes {
             text_box::focus(&self.open, tx);
         }
     }
