@@ -172,7 +172,7 @@ cd team && bun run check
 |---|---|
 | `crates/` | The app, with a crate for each part. [crates/README.md](crates/README.md) says how they fit together and whose they are |
 | `format/` | How the window, the tools of agents and the tracker talk to each other, with [examples](format/README.md) that all sides test against |
-| `team/` | The [team](team/README.md) of agents, the start script and the canvas's plugin |
+| `team/` | The [team](team/README.md) of agents, the start script and the display's plugin |
 | `dev/` | A [stand-in for a model](dev/README.md), which does what a script says |
 | `docs/` | The plan and the decisions |
 
