@@ -436,7 +436,7 @@ struct Used {
 
 /// Opens one window, and uses it.
 fn use_window(seed: u64) {
-    let home = std::env::temp_dir().join(format!("window-{seed}"));
+    let home = std::env::temp_dir().join(format!("window-{}-{seed}", std::process::id()));
     let mut used = Used::new(seed, &home);
     for _ in 0..STEPS {
         used.step();

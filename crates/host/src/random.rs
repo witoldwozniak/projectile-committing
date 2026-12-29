@@ -98,7 +98,8 @@ pub fn apart(name: &str) -> bool {
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
     // A short name: the browser puts a socket into the home, or into `/tmp` when its path gets too long.
     let home = std::env::temp_dir().join(format!("random-{}-{count}", std::process::id()));
-    std::fs::create_dir_all(&home).expect("a folder for the other process");
+    // It is deleted in the end, so it has to be a new one.
+    std::fs::create_dir(&home).expect("a new folder for the other process");
     let mut other = Command::new(std::env::current_exe().expect("this program has a path"));
     other.args(["--exact", name, "--include-ignored", "--nocapture"]).env_clear().env(APART, "1");
     other.envs([SECONDS, FROM].into_iter().filter_map(|name| Some((name, std::env::var_os(name)?))));
@@ -121,7 +122,8 @@ pub fn apart(name: &str) -> bool {
     false
 }
 
-/// Ends this process when the one that started it is gone, or when it takes far too long.
+/// Ends this process when the one that started it is gone, or when it takes far too long. It leaves its home behind then, and
+/// must never clear it away: whoever starts this process by hand has their own home there.
 fn end_in_time() {
     let set = std::env::var(SECONDS).ok().and_then(|seconds| seconds.parse().ok()).unwrap_or(0);
     let limit = LIMIT + Duration::from_secs(set);
@@ -132,8 +134,36 @@ fn end_in_time() {
     });
     std::thread::spawn(|| {
         std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).ok();
-        // Nobody else clears it away any more.
-        std::env::var_os("HOME").map(std::fs::remove_dir_all);
+        eprintln!("The process that started this one is gone.");
         std::process::exit(1);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The other process of the test below. By itself it does nothing.
+    #[test]
+    fn goes_on_until_its_input_ends() {
+        if std::env::var_os(APART).is_some() && apart("") {
+            std::thread::sleep(Duration::from_secs(30));
+        }
+    }
+
+    /// Somebody can start it by hand, with the home folder that is really theirs.
+    #[test]
+    fn the_other_process_deletes_nothing_when_it_ends() {
+        let home = std::env::temp_dir().join(format!("random-home-{}", std::process::id()));
+        std::fs::create_dir(&home).unwrap();
+        std::fs::write(home.join("mine"), "words").unwrap();
+        let mut other = Command::new(std::env::current_exe().unwrap());
+        other.args(["--exact", "random::tests::goes_on_until_its_input_ends", "--nocapture"]);
+        other.env(APART, "1").envs(["HOME", "TMPDIR"].map(|name| (name, &home)));
+        let ended = other.stdin(Stdio::null()).output().unwrap();
+        assert!(!ended.status.success());
+        assert!(String::from_utf8_lossy(&ended.stderr).contains("is gone"), "{ended:?}");
+        assert_eq!(std::fs::read_to_string(home.join("mine")).unwrap(), "words");
+        std::fs::remove_dir_all(home).unwrap();
+    }
 }
