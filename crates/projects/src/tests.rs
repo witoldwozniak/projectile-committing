@@ -7,7 +7,7 @@ use types::Command;
 use types::recordings::LIGHTHOUSE_COORDINATOR;
 
 use super::*;
-use crate::kept::{Dragged, Item};
+use crate::kept::{Dragged, Item, Target};
 use crate::sample::{self, folder};
 use crate::scenes::{Window, draw, project, start, usage};
 
@@ -430,7 +430,10 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     // What waits comes first, and later it is as ever.
     let mut stage = begin();
     stage.store.waits = types::Waits::Unsure;
-    assert!(words(&mut self::drawn(stage)).contains("Something else may wait"));
+    let mut drawn = self::drawn(stage);
+    assert!(words(&mut drawn).contains("Something else may wait"));
+    assert!(drawn.find("home/projects").is_none(), "no heading over nothing");
+    assert!(self::drawn(start(Look::dark())).find("home/projects").is_some());
     assert!(!words(&mut self::drawn(start(Look::dark()))).contains("First steps"));
 }
 
@@ -452,7 +455,10 @@ fn a_folder_with_everything_in_it_opens_only_when_the_user_means_it() {
     for typed in [home.clone(), format!("{home}/../{name}/"), "~".into(), "~/".into()] {
         assert!(enter(&typed).contains("This is your home folder"), "{typed}");
     }
-    assert!(enter("/").contains("Your home folder is in there"));
+    // Such as /home, and what is above that.
+    for above in std::path::Path::new(&home).ancestors().skip(1) {
+        assert!(enter(above.to_str().unwrap()).contains("Your home folder is in there"), "{above:?}");
+    }
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert_eq!(drawn.state.done, [Done::Went(Place::New("/".into()))]);
 }
@@ -800,6 +806,102 @@ fn a_finger_can_hit_everything_that_can_be_pressed() {
             );
         }
         assert!(found > 5, "{found} on {place:?}");
+    }
+}
+
+#[test]
+fn a_narrow_window_folds_the_channels_behind_a_button() {
+    let wide = drawn(project(Look::dark()));
+    assert!(wide.find("channels").is_some() && wide.find("show-channels").is_none());
+    for size in [(900.0, 700.0), (700.0, 700.0)] {
+        let mut drawn = drawn_in(project(Look::dark()), size);
+        let before = drawn.state.place();
+        assert!(drawn.find("channels").is_none() && !covers(&drawn.state), "{size:?}");
+        let press = |drawn: &mut Runtime<Window>, key: &str| {
+            click(drawn, key);
+            (0..60).for_each(|_| {
+                drawn.frame(1.0 / 60.0);
+            });
+        };
+        press(&mut drawn, "show-channels");
+        assert!(drawn.find("channels").is_some() && covers(&drawn.state), "{size:?}");
+        drawn.key(KeyEvent { key: Key::Escape, mods: Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+        assert!(!covers(&drawn.state), "Escape folds them");
+        // Whoever chooses the open one wants to see it, as with another one.
+        for chosen in [LIGHTHOUSE_COORDINATOR, "ses_first_room"] {
+            press(&mut drawn, "show-channels");
+            press(&mut drawn, &format!("channel-{chosen}"));
+            assert!(drawn.find("channels").is_none(), "{chosen} at {size:?}");
+        }
+        assert_ne!(drawn.state.place(), before);
+    }
+}
+
+/// The projects of the strip from top to bottom, with their colors.
+fn strip_colors(s: &Window) -> Vec<(String, rune::Color)> {
+    let shown = s.part.kept().shown(s.store.projects.order());
+    let homes = shown.into_iter().flat_map(Item::projects);
+    homes.map(|home| (home.clone(), icons::color(s, &home))).collect()
+}
+
+#[test]
+fn a_project_gets_a_color_that_its_neighbors_do_not_have_and_keeps_it() {
+    let mut stage = project(Look::dark());
+    // More than there are colors, so some names get the same, and one color that somebody chose.
+    let mut homes: Vec<String> = (0..40).map(|at| format!("/many/p{at}")).collect();
+    let chosen = homes.iter().enumerate().filter(|(at, _)| at % 7 == 3).map(|(at, home)| types::Project {
+        id: at.to_string(),
+        name: format!("p{at}"),
+        directory: home.clone(),
+        color: Some("pink".into()),
+        picture: None,
+    });
+    stage.store.projects.listed(chosen.collect());
+    stage.store.arrange(&homes);
+    let twice = |stage: &Window, colors: &[(String, rune::Color)]| {
+        let named = |home: &str| stage.look.tint(stage.store.projects.name(home)).fill;
+        let same = colors.windows(2).filter(|two| two[0].1 == two[1].1).count();
+        (same, colors.windows(2).any(|two| named(&two[0].0) == named(&two[1].0)))
+    };
+    // As in the first window of a new user.
+    keep(&mut stage, |kept| (kept.colors, kept.colored) = (Default::default(), true));
+    icons::give_colors(&mut stage);
+    let before = strip_colors(&stage);
+    assert_eq!(twice(&stage, &before), (0, true), "their names alone would do that");
+
+    // Moved by the user, or put in another order by the server, with a new one among them.
+    let known = stage.store.projects.order().to_vec();
+    let to = Target::between(&stage.part.kept().shown(&known), 1);
+    strip::land(&mut stage, &Dragged::Project("/many/p20".into()), &to);
+    homes.reverse();
+    homes.insert(7, "/many/new".into());
+    stage.store.projects = types::Projects::default();
+    stage.store.projects.listed(Vec::new());
+    stage.store.arrange(&homes);
+    icons::give_colors(&mut stage);
+    let after = strip_colors(&stage);
+    // Without the ones that somebody had chosen a color for, which the server doesn't say any more.
+    for (home, color) in before.iter().filter(|(_, color)| *color != stage.look.tints[2].fill) {
+        assert!(after.contains(&(home.clone(), *color)), "{home}");
+    }
+    let new = after.iter().position(|(home, _)| home == "/many/new").unwrap();
+    let beside = [new.checked_sub(1).map(|at| after[at].1), after.get(new + 1).map(|one| one.1)];
+    assert!(!beside.contains(&Some(after[new].1)));
+}
+
+#[test]
+fn projects_from_before_colors_were_kept_keep_theirs() {
+    let mut stage = project(Look::dark());
+    let homes: Vec<String> = (0..40).map(|at| format!("/many/p{at}")).collect();
+    stage.store.arrange(&homes);
+    // What an earlier version kept.
+    keep(&mut stage, |kept| (kept.colors, kept.colored) = Default::default());
+    icons::give_colors(&mut stage);
+    for home in stage.store.projects.order() {
+        let named = stage.look.tint(stage.store.projects.name(home)).fill;
+        let has = stage.store.projects.at(home).is_some_and(|project| project.color.is_some());
+        assert!(has || icons::color(&stage, home) == named, "{home}");
     }
 }
 
