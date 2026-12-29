@@ -326,3 +326,23 @@ test("all begin with the commit that was checked out at the start, also when som
 	expect(world.git(folder, "rev-parse", "HEAD")).not.toBe(base)
 	for (const id of attempts) expect(world.git((await world.info(await sessionOf(id))).location.directory, "rev-parse", "HEAD")).toBe(base)
 }, LIMIT)
+
+test("a winner that is still busy with its attempt goes on only after it has read that it was chosen", async () => {
+	const { id: project, folder } = await world.project("busy")
+	const coordinator = await world.session(folder)
+	const goal = "Talk on"
+	attempt("heron-2", goal, end("done", "Lit."), { ...end("done", "Said once more."), wait: 4000 })
+	attempt("wagtail-3", goal, end("done", "Lit too."))
+	world.answer("chose yours", end("done", "It is open now."))
+	const { duel, task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL])
+	await until("the choice to be due", async () => (await state(task)) === "needs_user")
+	const winner = await sessionOf(attempts[0]!)
+	expect(await world.active()).toContain(winner)
+	await world.choose(duel, { winner: attempts[0]! })
+	await until("its result", async () => (await heard(winner)).some((text) => text.includes("chose yours")) && (await state(attempts[0]!)) === "done", 30_000)
+	await world.idle(winner)
+	// The Coordinator gets the result of the work that followed, and nothing of what was said for the comparison.
+	await world.say(coordinator)
+	await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes("It is open now.")))
+	expect((await heard(coordinator)).join()).not.toContain("Said once more.")
+}, LIMIT)

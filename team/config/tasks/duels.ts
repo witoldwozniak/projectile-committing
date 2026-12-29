@@ -30,6 +30,8 @@ const GIT_MS = 60_000
 const LOOK_MS = 60_000
 /** The longest time that OpenCode lets a command run (`CODEMODE_MAX_TIMEOUT_MS` in its tool/plugin/shell.ts). */
 const COMMAND_MS = 2 * 60 * 60_000
+/** So long an attempt that was chosen may go on with what it was doing. */
+const TALKS_MS = 60_000
 /** So long the window may take to write all of a duel down. */
 const WRITTEN_MS = 60_000
 
@@ -391,11 +393,19 @@ export class Duels {
 					{ save: { as, id: idOf("event", id, "chosen"), fields: { project: fields.project, task: known.task, who: { agent: as }, what: "decided", text: `${said}: ${goal}`, why: "The user chose", at: changed.at } } },
 				]),
 			)
+		let busy = false
 		if (winner)
 			await this.around.one(`task:${winner}`, async () => {
 				const now = await this.around.task(winner)
 				const session = now?.fields.session
 				if (!now || !session || now.fields.state !== "done" || (await storage.get(`won:${winner}`))) return
+				const worker = await harness.session(session)
+				if (worker && this.around.works(worker)) {
+					// It still says something about its attempt. If its task worked again now, that could end it before it has read
+					// that it was chosen. The next look goes on from here, and nobody waits for it for ever.
+					if (Date.now() - changed.at > TALKS_MS) await harness.stop(session)
+					return (busy = true)
+				}
 				await this.around.do(winner, [
 					{ keep: { key: `question:${winner}`, value: "" } },
 					{ keep: { key: `nudged:${winner}`, value: "0" } },
@@ -404,6 +414,7 @@ export class Duels {
 					{ keep: { key: `won:${winner}`, value: "yes" } },
 				])
 			})
+		if (busy) return
 		if (parent) await harness.tell(parent, this.around.message(changed.at, id, "chosen"), chosen(goal, said, winner), "The user chose in a duel", false)
 		await this.#keep({ ...known, stage: "over" })
 	}
