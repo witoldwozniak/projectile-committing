@@ -342,6 +342,56 @@ fn the_note_never_says_less_than_what_the_phone_may_do() {
 }
 
 #[test]
+fn a_no_is_written_down_before_it_is_sent_and_sent_also_when_it_cannot_be() {
+    let mut world = World::new(Settings::default());
+    world.window(1, true, &[]);
+    paired(&mut world);
+    chooses(&mut world, "keep");
+    world.hear(Heard::Phones(keep(), Err(silent())));
+    chooses(&mut world, "remove");
+    assert_eq!(asked(&world.done()), [&keep(), &remove()]);
+    assert!(world.written_when_asked().contains("\"removes\""), "a kill now must not bring the yes back");
+
+    let mut world = World::new(Settings::default());
+    world.window(1, true, &[]);
+    paired(&mut world);
+    chooses(&mut world, "keep");
+    let room = full(&world);
+    chooses(&mut world, "remove");
+    world.done();
+    world.hear(Heard::Phones(keep(), Ok(true)));
+    let did = world.done();
+    assert_eq!(asked(&did), [&remove()]);
+    assert!(
+        last_words(&did).contains("can't be written down") && last_words(&did).contains(ALL),
+        "{}",
+        last_words(&did)
+    );
+    room();
+}
+
+#[test]
+fn while_an_answer_is_on_its_way_the_windows_say_what_the_phone_may_do() {
+    let mut world = World::new(Settings::default());
+    world.window(1, true, &[]);
+    paired(&mut world);
+    world.done();
+    chooses(&mut world, "keep");
+    let did = world.done();
+    assert!(last_words(&did).contains(MAYBE) && last_words(&did).contains("on its way"), "{}", last_words(&did));
+    assert!(did.contains(&Did::Closed(KEY.into())), "the desktop doesn't ask any more");
+    assert!(shown(&did).is_empty(), "nor does it blink for an answer that takes a moment");
+    chooses(&mut world, "remove");
+    world.hear(Heard::Phones(keep(), Ok(true)));
+    assert!(last_words(&world.done()).contains(ALL));
+    // A window that opens during a later try hears why the last one didn't work.
+    world.hear(Heard::Phones(remove(), Err(silent())));
+    world.pass(policy::SAVE_AGAIN);
+    world.window(2, false, &[]);
+    assert!(notes(&world.done(), 2)[0].text.contains("doesn't answer"));
+}
+
+#[test]
 fn the_same_trouble_is_told_once_and_again_after_an_answer() {
     let mut world = World::new(Settings::default());
     world.window(1, true, &[]);

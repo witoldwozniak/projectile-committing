@@ -227,6 +227,8 @@ pub(crate) struct Menu {
     pub session: String,
     pub message: String,
     pub kind: Kind,
+    /// Where it was opened with the other mouse button. The others open out of the bar over the message.
+    pub at: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -605,7 +607,7 @@ pub fn hear_tracker<H: ConversationHost>(s: &mut H, update: &tracker::Update, _:
                     edit.into_iter().for_each(|edit| edit.saving = false);
                 }
                 Some(Saving::Note { session, message }) if state.menu.is_none() => {
-                    state.menu = Some(Menu { session, message, kind: Kind::Forward });
+                    state.menu = Some(Menu { session, message, kind: Kind::Forward, at: None });
                 }
                 // Without a clear answer it may still turn up.
                 Some(Saving::Reply { record }) if !matches!(why, Refusal::Unsure(_)) => {
@@ -780,8 +782,14 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
         changed = true;
     }
     let gone = |since: &mut f64| clock - *since > SETTLED;
+    let moving = room.closing.len() + room.fresh.len();
     room.closing.retain(|_, since| !gone(since));
     room.fresh.retain(|_, since| !gone(since));
+    let left = room.closing.len() + room.fresh.len();
+    changed |= left < moving;
+    if left > 0 {
+        tx.wake_after(std::time::Duration::from_secs_f64(SETTLED + 0.1));
+    }
     let fly = room.flying.len();
     room.flying.retain(|_, since| clock - *since <= FLIGHT);
     changed |= room.flying.len() != fly;

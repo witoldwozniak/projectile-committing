@@ -423,6 +423,31 @@ mod tests {
         assert_eq!(drawn.state.done.last(), Some(&Done::Saved(Change::Remove { id: "rule_new".into(), revision: 1 })));
     }
 
+    /// It was typed before the field was gone from the screen, and comes after.
+    #[test]
+    fn a_letter_that_comes_too_late_goes_into_no_rule() {
+        // The next frame takes the letter in, and `change` happens before that.
+        let letter_then = |drawn: &mut Runtime<Window>, change: fn(&mut Window)| {
+            drawn.key(rune::KeyEvent { key: rune::Key::Text("q".into()), mods: rune::Mods::NONE });
+            change(&mut drawn.state);
+            drawn.frame(1.0 / 60.0);
+        };
+        let words = |drawn: &Runtime<Window>| drawn.state.tools().rewriting.as_ref().unwrap().1.text.clone();
+        let open = || {
+            let mut drawn = page(project);
+            click(&mut drawn, "rewrite-rule_new");
+            click(&mut drawn, "words-rule_new");
+            drawn
+        };
+        let mut drawn = open();
+        let before = words(&drawn);
+        letter_then(&mut drawn, |_| ());
+        assert_ne!(words(&drawn), before, "the field has the keyboard");
+        letter_then(&mut drawn, |s| s.tools_mut().rewriting = Some(("rule_other".into(), TextEdit::new("Mine."))));
+        assert_eq!(words(&drawn), "Mine.", "another rule is being changed");
+        letter_then(&mut open(), |s| s.tools_mut().rewriting = None);
+    }
+
     /// Every rule that was saved, by its id.
     fn states(drawn: &Runtime<Window>) -> Vec<(String, RuleState)> {
         let changes = drawn.state.done.iter().map(|done| match done {
