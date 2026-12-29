@@ -13,6 +13,8 @@ export type Item =
 	| { kind: "duel"; duel: string }
 	/** What a request that waits for the user would change in a file. Only the user opens it. */
 	| { kind: "asked"; request: string; path: string }
+	/** The file number `at` of a message, or of a step in it, which is a picture. Only the user opens it. */
+	| { kind: "picture"; session: string; message: string; step?: string; at: number }
 
 export type Who = "agent" | "user"
 
@@ -155,6 +157,8 @@ function name(item: Item): string {
 			return "a duel that the user judges"
 		case "asked":
 			return `a change to ${JSON.stringify(item.path)} that was asked for`
+		case "picture":
+			return "a picture out of a message"
 	}
 }
 

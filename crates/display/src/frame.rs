@@ -3,7 +3,7 @@
 
 use look::{Look, corner, motion, size, space, text};
 use rune::memo::layout_size;
-use rune::{El, Tx, col, el, row};
+use rune::{El, Key, KeyEvent, Mods, Tx, col, el, row};
 use rune_core::time::Instant;
 use rune_kit::{MinApplies, SplitAxis, SplitPane, TextInput};
 use rune_theme_opencode::icons;
@@ -11,7 +11,10 @@ use types::agents::Since;
 use types::{Command, Item};
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
-use crate::{DisplayHost, State, changes, files, folder, shown, term, web};
+use crate::{DisplayHost, State, attached, changes, files, folder, shown, term, web};
+
+/// The key of the field for the address of a web page.
+pub const ADDRESS: &str = "display-address";
 
 /// The least width in which two things stand beside each other.
 const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
@@ -119,6 +122,18 @@ pub fn warning(look: &Look, words: &str) -> El {
 /// The key of the tabs of a side.
 pub fn strip_key(session: &str, at: usize) -> String {
     format!("tabs-{session}-{at}")
+}
+
+/// The keys of the parts of the display that is on screen: the tabs of each side, and what is in front there.
+pub fn parts<H: DisplayHost>(s: &H) -> Vec<String> {
+    let Some(session) = s.here() else { return Vec::new() };
+    let state = s.display();
+    let Some(canvas) = state.canvases.get(&session) else { return Vec::new() };
+    let fronts = fronts(state, canvas, &session).into_iter();
+    let parts = fronts
+        .enumerate()
+        .flat_map(|(at, tab)| [strip_key(&session, at), shown::place_key(&format!("{session}/{}", tab.id))]);
+    parts.collect()
 }
 
 /// Tabs, and under them what is in front.
@@ -312,6 +327,7 @@ fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item)
         Item::Terminal { name } => term::view(s, session, name),
         Item::Chat { session } => s.chat(session),
         Item::Duel { duel } => s.duel(duel),
+        Item::Picture { .. } => attached::view(s, item),
         Item::Asked { request, path } => changes::view(s, session, &changes::Id::Asked(request.clone(), path.clone())),
     };
     shown::placed::<H>(content, shown::key(session, tab))
@@ -337,6 +353,7 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
         Item::Terminal { name } => name.clone(),
         Item::Chat { session } => format!("# {}", s.name(session)),
         Item::Duel { .. } => "Duel".to_owned(),
+        Item::Picture { .. } => attached::title(s.store(), item),
         Item::Asked { path, .. } => last(path),
     }
 }
@@ -409,7 +426,7 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
                 crate::show(s, &session, page, host::Beside::Tab, tx);
             })
             .build(&look.kit())
-            .key("display-address")
+            .key(ADDRESS)
     };
     col()
         .key("display-sheet")
@@ -451,6 +468,7 @@ pub fn layer<H: DisplayHost>(s: &H) -> Option<El> {
         .pr(space::S)
         .fill(look.side)
         .child(rune::text(title(s, session, item)).font(text::HEADING).color(look.text).truncate().grow(1.0).min_w(0.0))
+        .children(attached::others(s, item))
         .children(has_tabs.then_some(move_there))
         .child(close.on_press(|s: &mut H, _: &mut Tx| crate::close_dialog(s)));
     let dialog = col()
@@ -459,6 +477,11 @@ pub fn layer<H: DisplayHost>(s: &H) -> Option<El> {
         .label(title(s, session, item))
         .modal(true, |s: &mut H| {
             crate::close_over(s);
+        })
+        .on_key(|s: &mut H, ev: &KeyEvent, _: &mut Tx| match ev.key {
+            Key::Left if ev.mods == Mods::NONE => attached::turn(s, true),
+            Key::Right if ev.mods == Mods::NONE => attached::turn(s, false),
+            _ => false,
         })
         .w_full()
         .h_full()

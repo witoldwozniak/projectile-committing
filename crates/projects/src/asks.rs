@@ -63,6 +63,8 @@ pub struct Asks {
     pub all_reports: bool,
     /// Whether the end of what scrolls in a thread is in sight, for each that didn't fit.
     ends: HashMap<String, bool>,
+    /// The tasks on whose card all is shown that an agent says about it.
+    unfolded: HashSet<String>,
     /// The conversations that waiting tasks name and the window didn't know, which the server was asked for.
     looked_up: HashSet<String>,
     /// The conversations in which a Worker waits for the user's answer. The channels ask for each of theirs, so it is looked
@@ -900,6 +902,12 @@ pub fn goes_on<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     })
 }
 
+/// The sessions of the Workers whose card for that is shown.
+pub fn held<H: ProjectsHost>(s: &H) -> Vec<&str> {
+    let held = waiting(s).into_iter().filter(|(.., waits)| *waits == Waits::GoOn);
+    held.filter_map(|(_, task, _)| task.session.as_deref()).collect()
+}
+
 /// The card for that, when the Worker in `session` is the one. It gives way to what stands below it, down to its buttons.
 pub fn go_on<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     let held = waiting(s)
@@ -985,7 +993,7 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
     let changed = unknown.or_else(|| changed_since(s, record, task).map(|words| line("Changed", words, look.waits)));
     // It begins with what the user mustn't miss. A goal can be long, and an agent wrote it.
     let first = rights.into_iter().chain(changed).chain([goal]);
-    let said = asked(s, record, task).map(|words| line("An agent says", words, look.muted));
+    let said = asked(s, record, task).map(|words| said(s, &record.id, words));
     let all = col().w_full().shrink_by(0.0).gap(space::XS).children(first).children(gives).children(said);
     let all = if in_thread { scrolls(s, format!("gives-{}", record.id), all) } else { all };
     col()
@@ -1011,6 +1019,33 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
         )
         .children(missed)
         .child(all)
+}
+
+/// What an agent says about it, folded to one line: most of it says again what the rows above say for sure.
+fn said<H: ProjectsHost>(s: &H, id: &str, words: String) -> El {
+    let look = s.look();
+    let open = s.projects().asks.unfolded.contains(id);
+    let name = bits::note(look, "An agent says").w(84.0).shrink_by(0.0);
+    let text = rune::text(if open { words.clone() } else { bits::flat(&words) });
+    let text = text.font(text::SMALL).color(look.muted).grow(1.0).min_w(0.0);
+    let text = if open { text.wrap_anywhere() } else { text.truncate() };
+    let key = format!("said-{id}");
+    let turns = id.to_owned();
+    let help = if open { "Show one line of it" } else { "Show all of it" };
+    bits::pressable(look, key, format!("An agent says {words}"))
+        .help(help)
+        .w_full()
+        .gap(space::S)
+        .items_baseline()
+        .child(name)
+        .child(text)
+        .child(bits::note(look, if open { "Less" } else { "More" }).shrink_by(0.0))
+        .on_press(move |s: &mut H, _: &mut Tx| {
+            let unfolded = &mut s.projects_mut().asks.unfolded;
+            if !unfolded.remove(&turns) {
+                unfolded.insert(turns.clone());
+            }
+        })
 }
 
 /// `what` with a line under it that says so while not all of it is in sight.

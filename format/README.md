@@ -290,6 +290,10 @@ there already brings its tab forward. With `beside`, a new tab goes to the other
 A tab of the kind `asked` has what a request that waits for the user would change in a file. The window opens it from the
 request, and agents can't. The plugin keeps only the two names, and the window asks the adapter for the change.
 
+A tab of the kind `picture` has a picture that came with a message, or out of a `step` of it, where `at` is its number among
+the files there, from 0. Agents can't open one either. The plugin keeps only these names, and the window has the picture from
+the message.
+
 `typing` says until when the user works on a file, in milliseconds since 1970 and at most ten minutes ahead. Until then
 agents can't change that file with their file tools, cover its tab or close it. For anything else that they type in, such as
 a chat or a terminal, it names the `tab` in place of the `path`, and agents can't cover or close that one. The window says

@@ -18,9 +18,10 @@ import { granted, type Mode, MODE, modeOf, MODES, rules } from "./modes.ts"
 import type { Policy } from "./policy.ts"
 import { configFolder } from "../setups/setup.ts"
 import { refused } from "../setups/threads.ts"
+import { agreed, type Given, given, type Raise, rank, type Rights, RIGHTS, same } from "./raised.ts"
 import { type Author, Conflict, idOf, isUser, type Kept, Later, newId, type Project, Refused, type State, type Task, Tracker, Unreachable } from "./tracker.ts"
 import { look as lookAtUndo, type Look, madeIn, undo } from "./undo.ts"
-import { abroad, added, answered, brief, changed, crossed, goesOn, happened, held, interrupted, line, noticed, nudge, prepared, question, removed, report, result, settled, unanswered, undoing } from "./words.ts"
+import { abroad, added, answered, brief, changed, crossed, goesOn, happened, held, interrupted, line, noticed, nudge, prepared, question, raised, removed, report, result, settled, unanswered, undoing } from "./words.ts"
 
 /** How long GitHub may take for an answer. */
 const GITHUB_MS = 30_000
@@ -56,8 +57,6 @@ interface Seen {
 }
 
 /** What a Worker keeps from its beginning to its end. */
-type Rights = Pick<Task, "agent" | "permissions" | "place">
-const RIGHTS = ["agent", "permissions", "place"] as const
 
 /** The changes of a task since its Worker began. */
 interface Followed {
@@ -253,7 +252,10 @@ export class Manager {
 
 	constructor(readonly tracker = new Tracker()) {
 		this.duels = new Duels(this.#forDuels())
-		this.tracker.saw = (task) => this.#follow(task)
+		this.tracker.saw = (task) => {
+			this.#follow(task)
+			this.#give(task.id, given(this.#given.get(task.id), task, this.tracker.history, this.#begins.get(task.id)?.session))
+		}
 	}
 
 	readonly #contexts = new Set<Plugin.Context>()
@@ -280,6 +282,9 @@ export class Manager {
 	 * change count as missed. */
 	#followed = new Map<string, Followed>()
 	#unwritten = new Set<string>()
+	/** What the user said that each task gives, and who gave it more. */
+	readonly #given = new Map<string, Given>()
+	readonly #ungiven = new Set<string>()
 	/** The Workers that are just being named in their tasks. */
 	readonly #begins = new Map<string, Beginning>()
 	#policy!: Policy
@@ -526,6 +531,8 @@ export class Manager {
 			return false
 		}
 		await this.#note("theirs", record)
+		const gives = this.#given.get(record.id)
+		if (gives) this.#give(record.id, agreed(gives, record))
 		return true
 	}
 
@@ -779,7 +786,45 @@ export class Manager {
 		await this.#writeFollowed()
 	}
 
+	#give(id: string, now: Given) {
+		if (this.#given.get(id) === now) return
+		this.#given.set(id, now)
+		this.#ungiven.add(id)
+	}
+
+	/** Puts into the timeline who gave a task more than the user had said. */
+	async #tellRaises(tasks: Kept<Task>[]) {
+		for (const { id, fields } of tasks) {
+			const { raises = [] } = this.#given.get(id) ?? {}
+			if (raises.length === 0) continue
+			const home = (await this.tracker.all<Project>("project")).find((one) => one.id === fields.project)?.fields.directory
+			// Never in the name of what the record says, because an agent can write anything there.
+			const as = (await this.#makes()).get(id)?.session ?? (home && (await this.harness.coordinator(home))?.id) ?? "tasks"
+			await this.#do(id, raises.map((raise) => {
+				const { by, missed, revision } = raise
+				const text = `${missed ? "Gives something else, and it isn't known who changed it" : "Gives more than you said"}: ${line(fields.goal)}`
+				return event(as, { project: fields.project, task: id, who: !missed && typeof by === "object" && "agent" in by ? by.agent : as, what: "decided", text, why: raised(raise, who(by)) }, id, revision, "raised")
+			}))
+			// Others may have come meanwhile.
+			const now = this.#given.get(id)
+			if (now) this.#give(id, { ...now, raises: now.raises.filter((raise) => !raises.includes(raise)) })
+		}
+		const there = new Set(tasks.map(({ id }) => id))
+		for (const id of [...this.#given.keys()].filter((id) => !there.has(id))) {
+			// Added after these were read.
+			if (await this.#task(id)) continue
+			this.#given.delete(id)
+			this.#ungiven.delete(id)
+			await this.#storage.remove(`given:${id}`)
+		}
+		await this.#writeFollowed()
+	}
+
 	async #writeFollowed() {
+		for (const id of [...this.#ungiven]) {
+			this.#ungiven.delete(id)
+			await this.#storage.set(`given:${id}`, this.#given.get(id) as any)
+		}
 		for (const id of [...this.#unwritten]) {
 			this.#unwritten.delete(id)
 			await this.#storage.set(`followed:${id}`, this.#followed.get(id) as any)
@@ -804,7 +849,7 @@ export class Manager {
 			const { now, why } = found
 			// Whoever wrote last is only a claim, which any agent with a shell can make. It gets no more than a question.
 			if (now === "ended") return { effect: this.#spoken.has(session) || this.#spoken.has(found.session) ? "ask" : "deny", why: `${why} Its Worker does nothing more by itself. End your turn.` }
-			if (now === "less") return { effect: "ask", why: `${why} So you are asked before each step. To end that, stop the task and start it again.` }
+			if (now === "less") return { effect: "ask", why: `${why} So you are asked before each step. To end that, ${why === MISSED ? "use “Go on like that” where it is offered, or " : ""}stop the task and start it again.` }
 			if (Date.now() > end) return { effect: "ask", why: `So you are asked before each step, until it is known whether you took something away from this task: ${why}` }
 		}
 	}
@@ -1161,10 +1206,12 @@ export class Manager {
 		if (!this.#made) {
 			const all = await this.#stored<Made>("made:")
 			const followed = await this.#entries("followed:")
+			const gave = await this.#entries("given:")
 			const plans = await this.#stored<Plan>("start:")
 			// Before anything is read: its save may have arrived without an answer.
 			if (!this.#made) for (const plan of plans) if (!plan.saved) this.#begins.set(plan.task, beginningOf(plan))
 			if (!this.#made) for (const { key, value } of followed) this.#followed.set(key.slice("followed:".length), value as Followed)
+			if (!this.#made) for (const { key, value } of gave) this.#given.set(key.slice("given:".length), value as Given)
 			this.#made ??= new Map(all.map((made) => [made.task, made]))
 		}
 		return this.#made
@@ -1460,7 +1507,8 @@ export class Manager {
 			// With another model, for example, another Worker has to begin. An attempt in a duel is only asked about step by step: its question
 			// would name the model, so it isn't told, and the user can't agree to what they weren't shown.
 			if (!(await this.duels.isSilent(now.id)) && this.#paused.get(session)?.size && typeof begun === "string" && onlyWords(begun, now.fields) && (await this.#mayRun(now, undefined, "same")) === MISSED) {
-				const why = `${this.#asking(now, await this.#differs(now, MISSED))} If you want it like this, the Worker can go on.`
+				// The window shows beside it what the task gives.
+				const why = `${this.#asking(now, MISSED)} If you want it like this, the Worker can go on.`
 				return {
 					steps: [
 						event(session, { project: now.fields.project, task: now.id, who: session, what: "asked", asks: "go_on", text: `Go on like that? ${line(now.fields.goal)}`, why, leads_to: { session } }, now.id, now.revision, "go on"),
@@ -1756,6 +1804,7 @@ export class Manager {
 			const said = await this.#words()
 			for (const record of tasks) await this.#look(record, said.get(record.id))
 			await this.#lookForRemoved(tasks)
+			await this.#tellRaises(tasks)
 			await this.#lookAtHeld()
 			if (Date.now() - this.#checked >= this.#policy.check_every_seconds * SECOND) {
 				await this.#askWhatMerged()
@@ -2211,18 +2260,11 @@ const beginningOf = ({ task, revision, fields }: Plan): Beginning => ({ task, se
 /** One that waits for the user is open like one that is worked on. */
 const phaseOf = ({ state }: Pick<Task, "state">) => (state === "needs_user" ? "working" : state)
 const rightsOf = ({ agent, permissions, place }: Rights): Rights => ({ agent, ...(permissions && { permissions }), place })
-/** Whether two values say the same, whatever the order of their parts. */
-const same = (a: unknown, b: unknown): boolean =>
-	a === b || (typeof a === "object" && typeof b === "object" && a !== null && b !== null && [...new Set([...Object.keys(a), ...Object.keys(b)])].every((key) => same((a as any)[key], (b as any)[key])))
-
 /** What a Worker began with, out of `beginning`. */
 function begunWith(begun: string): Rights {
 	const [, agent, , permissions, place] = JSON.parse(begun)
 	return { agent: agent ?? undefined, permissions: permissions ?? undefined, place }
 }
-
-/** How much a mode allows. Without one the settings hold, which may allow more than "ask first" and less than the others. */
-const rank = (mode: Mode | undefined) => (mode === undefined ? 0.5 : MODES.indexOf(mode))
 
 /** Whether a Worker that began with `had` would keep something that `now` doesn't give any more. */
 const takesAway = (what: keyof Rights, had: Rights, now: Rights) => (what === "permissions" ? rank(had.permissions) > rank(now.permissions) : !same(had[what], now[what]))

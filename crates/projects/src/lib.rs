@@ -38,7 +38,7 @@ pub use asks::{
     wanted as wanted_reports, without_record,
 };
 pub use channels::view as channels;
-pub use columns::{BOTH, alone, heading, one, swap, typing_in_display, view as columns};
+pub use columns::{BOTH, COLUMNS, alone, heading, is_in_display, one, swap, typing_in_display, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, Offered, open as open_finder};
 pub use icons::{found as found_icon, icon};
@@ -170,6 +170,11 @@ pub trait ProjectsHost: Host {
     fn more_settings(&self) -> Vec<(&'static str, El)> {
         Vec::new()
     }
+}
+
+/// How much waits for the user: as many as Home lists.
+pub fn waiting<H: ProjectsHost>(s: &H) -> usize {
+    waits::all(s).len()
 }
 
 /// The conversation that stands on top of the channels of the project in the folder `home`, and the others below it.

@@ -168,6 +168,13 @@ pub struct Attachment {
     pub data: Option<String>,
 }
 
+impl Attachment {
+    /// Whether it opens as [`crate::Item::Picture`].
+    pub fn is_picture(&self) -> bool {
+        self.mime.starts_with("image/")
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Failure {
     /// The harness's own name for it, such as `provider.free-limit`.

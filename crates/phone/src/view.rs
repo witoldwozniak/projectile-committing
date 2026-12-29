@@ -84,7 +84,7 @@ fn notes(s: &App) -> Vec<El> {
 
 fn tabs(s: &App) -> El {
     let look = &s.look;
-    let waiting = s.store().requests().len();
+    let waiting = projects::waiting(s);
     // A reply in the open conversation is on screen, or one touch away.
     let news = s.store().all_conversations().iter().any(|session| {
         matches!(s.state(&session.id), State::NewReply | State::Failed) && s.session() != Some(&session.id)

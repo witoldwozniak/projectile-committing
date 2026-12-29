@@ -15,7 +15,9 @@ use serde_json::{Map, Value};
 use text_box::Draft;
 use types::agents::When;
 use types::tracker::{self, Tracker};
-use types::{Agents, Colors, Command, Item, Prompt, Refusal, Settings, State, Store, Ticket, Time, Update, Waits};
+use types::{
+    Agents, Colors, Command, Deleted, Item, Prompt, Refusal, Settings, State, Store, Ticket, Time, Update, Waits,
+};
 
 use crate::known::Known;
 use crate::link;
@@ -129,8 +131,8 @@ pub struct App {
     kept: (f64, bool),
     refused: u64,
     news: Vec<Update>,
-    /// Sessions with words of the user that were deleted, until the words are somewhere else.
-    gone: Vec<String>,
+    /// Sessions with words of the user that were deleted, until the words are somewhere else, and what was known of them.
+    gone: Vec<(String, Option<text_box::Known>)>,
     waker: Option<Waker>,
 }
 
@@ -283,10 +285,10 @@ impl App {
         for update in &news {
             // Messages that nobody read come back just before this, and move with the rest.
             if let Update::Gone(session) = update
-                && let Some(at) = self.gone.iter().position(|gone| gone == session)
+                && let Some(at) = self.gone.iter().position(|(gone, _)| gone == session)
             {
-                self.gone.remove(at);
-                self.move_words(session);
+                let (_, known) = self.gone.remove(at);
+                self.move_words(session, known, tx);
             }
             if !projects::shows_itself(self, update) {
                 self.hear(update);
@@ -325,6 +327,9 @@ impl App {
             approvals::hear_tracker(self, &update, tx);
             projects::hear_tracker(self, &update, tx);
             display::hear_tracker(self, &update, tx);
+        }
+        if changed {
+            self.note_known();
         }
         self.kept.1 |= changed;
         changed
@@ -385,8 +390,10 @@ impl App {
                 if self.open.as_ref() == Some(session) && !was_there && !self.heard.is_gone(session) {
                     continue;
                 }
-                if was_there && self.text_box.draft(session).is_some() {
-                    self.gone.push(session.clone());
+                let commented = display::commented(self).iter().any(|(commented, _)| commented == session);
+                if (was_there && self.text_box.draft(session).is_some()) || commented {
+                    // The store lets go of it.
+                    self.gone.push((session.clone(), self.known(session)));
                 }
             }
             self.blind.hear(update).into_iter().for_each(|update| self.know(update));
@@ -413,14 +420,57 @@ impl App {
         before || begun || self.heard.session(session).is_some()
     }
 
+    /// What has to be known of `session` for the time when it is gone.
+    fn known(&self, session: &str) -> Option<text_box::Known> {
+        let stores = std::iter::once(&self.heard).chain(&self.before);
+        let Some((store, info)) = stores.filter_map(|store| Some((store, store.session(session)?))).next() else {
+            return self.text_box.draft(session).and_then(Draft::known).cloned();
+        };
+        let title = Some(info.title.trim().to_owned()).filter(|title| !title.is_empty());
+        let home = store.home(session).unwrap_or(&info.directory);
+        // A conversation can work in a folder of its project. A thread's worktree goes with its task.
+        let stays = info.parent.is_none() && store.projects.around(&info.directory) == home;
+        let folder = if stays { info.directory.clone() } else { home.to_owned() };
+        Some(text_box::Known { name: title, folder })
+    }
+
+    /// Has the drafts keep that, because a conversation can be deleted while the phone is off.
+    fn note_known(&mut self) {
+        // Until the projects are known, a worktree looks like one.
+        if !self.listed || self.heard.projects.order().is_empty() {
+            return;
+        }
+        let begun = self.text_box.drafts().filter(|draft| draft.has_begun() || !draft.is_empty());
+        let sessions: Vec<String> = begun.map(|draft| draft.session.clone()).collect();
+        for session in sessions.iter().filter(|session| self.heard.session(session).is_some()) {
+            let known = self.known(session).expect("the store has it");
+            self.text_box.draft_mut(session).expect("it was just there").know(known);
+        }
+    }
+
     /// Moves what the user wrote in `session`, and nobody received, into a new conversation, because the harness no longer
     /// has that one. That goes on in its place when it is open.
-    fn move_words(&mut self, session: &str) {
+    fn move_words(&mut self, session: &str, known: Option<text_box::Known>, tx: &mut Tx) {
+        let own = self.text_box.draft(session).map(|draft| draft.directory.clone());
+        let commented = || display::commented(self).into_iter().find(|(commented, _)| commented == session)?.1;
+        let folder = known.as_ref().map(|known| known.folder.clone()).or(own).or_else(commented);
+        let comments = display::forget(self, session);
+        if !comments.is_empty() {
+            self.problem = self.problem.take().and_then(|problem| display::still_unfinished(self, problem));
+        }
+        for comment in comments {
+            if self.text_box.draft(session).is_none() {
+                let folder = folder.clone().unwrap_or_default();
+                self.text_box.insert(Draft::new(session.to_owned(), folder));
+            }
+            text_box::insert(self, session, comment, tx);
+        }
         let Some(draft) = self.text_box.draft(session) else { return };
-        let mut moved = draft.moved_to(self.agents.session_id(), draft.directory.clone(), None);
+        // One whose first message was refused never began for the user. Why it was refused is told, and nothing else.
+        let was = (!draft.never_began()).then(|| Deleted { name: known.and_then(|known| known.name) });
+        let folder = folder.unwrap_or_else(|| draft.directory.clone());
+        let moved = draft.moved_to(self.agents.session_id(), folder, was);
         if !moved.is_empty() {
-            let words = "The conversation was deleted. This is a new one. What you wrote and didn't send is here.";
-            moved.notice = Some(words.into());
             let (new, directory) = (moved.session.clone(), moved.directory.clone());
             self.text_box.insert(moved);
             self.begin(new.clone(), directory);
