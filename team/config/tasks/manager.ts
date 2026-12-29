@@ -665,6 +665,9 @@ export class Manager {
 			if ((await this.harness.home(plan.directory!)) !== plan.home) throw new Error(`${plan.directory} belongs to another project.`)
 			const agent = await this.harness.agent(plan.directory!, plan.fields.agent!)
 			await this.#passes(await still(), key)
+			// Before the conversation is there: when the server ends in between, nothing would hold back whoever goes on in it.
+			const worker: Worker = { task: plan.task, project, directory: plan.directory!, alone: "new_worktree" in plan.fields.place }
+			await this.#storage.set(`worker:${session}`, worker as any)
 			await this.harness.create({
 				id: session,
 				directory: plan.directory!,
@@ -686,8 +689,6 @@ export class Manager {
 			await this.#storage.remove(key)
 			throw new NotStarted(`The task ${plan.task} couldn't be started, and counts as failed. ${why}`)
 		}
-		const worker: Worker = { task: plan.task, project, directory: plan.directory!, alone: "new_worktree" in plan.fields.place }
-		await this.#storage.set(`worker:${session}`, worker as any)
 		const text = plan.attempt ? briefForAttempt(plan.task, plan.fields, branchOf(session)) : brief({ id: plan.task, task: plan.fields, from: plan.starter, parent: plan.parent, prepared: plan.prepared, added: plan.added })
 		await this.#do(plan.task, [
 			...(plan.undo ? [{ keep: { key: `undoes:${plan.task}`, value: { of: plan.undo.of, commits: plan.undo.look.commits } } }] : []),
@@ -813,8 +814,10 @@ export class Manager {
 		const worker = await this.#workerOf(session)
 		if (!worker) return undefined
 		try {
-			const over = await this.#isOver(worker.session, worker.task)
+			// Both are asked about the same reading. Otherwise another Worker may get the task in between, and this one would be measured
+			// by what that one may do.
 			const record = await this.#task(worker.task)
+			const over = await this.#isOver(worker.session, record)
 			if (!record) return { ...worker, now: "ended", why: REMOVED }
 			const followed = this.#followed.get(worker.task)
 			const mark = followed?.turned !== undefined && `${followed.history} ${followed.turned} ${(await this.#word(worker.task))?.revision ?? 0}`
@@ -823,7 +826,7 @@ export class Manager {
 			const pass = await this.#mayRun(record, undefined, "same")
 			if (pass instanceof Pass) return { ...about, now: "runs", why: "" }
 			// The user may have stopped it since the first look, and an agent's change on top of that looks like a missed one.
-			const since = await this.#isOver(worker.session, worker.task)
+			const since = await this.#isOver(worker.session, await this.#task(worker.task))
 			return since ? { ...about, now: "ended", why: since } : { ...about, now: "less", why: pass }
 		} catch (problem) {
 			if (!(problem instanceof Unreachable)) throw problem
@@ -831,13 +834,12 @@ export class Manager {
 		}
 	}
 
-	/** Why the Worker `session` has nothing to do for `task` any more. */
-	async #isOver(session: string, task: string): Promise<string | undefined> {
-		const record = await this.#task(task)
+	/** Why the Worker `session` has nothing to do for a task any more, by what that says in `record`. */
+	async #isOver(session: string, record: Kept<Task> | undefined): Promise<string | undefined> {
 		if (!record) return REMOVED
 		if (record.fields.session !== session) return "Another Worker has its task now."
 		if (await this.#ended(record)) return "Its task was ended, and only the user starts it again."
-		return record.fields.state === "next" || this.#followed.get(task)?.back ? BACK : undefined
+		return record.fields.state === "next" || this.#followed.get(record.id)?.back ? BACK : undefined
 	}
 
 	/** The Worker that a session is, or that it works for as a subagent. */
