@@ -823,7 +823,12 @@ mod tests {
             }
             if quicker {
                 says(&mut s, HALF, true);
-                answers(&mut s, &here, Some(types::agents::Refusal::Changed("It has been read.".into())));
+                let why = types::agents::Refusal::Changed("It has been read.".into());
+                let ticket = s.part.state.messages[&here].ticket().expect("it was asked");
+                let refused = |ticket| Update::Refused { ticket, why: why.clone() };
+                assert!(crate::shows_itself(&s, &refused(ticket)), "it is no error, because the words go on");
+                answers(&mut s, &here, Some(why.clone()));
+                assert!(!crate::shows_itself(&s, &refused(ticket)), "it is answered");
                 assert_eq!((sent(&s), changes(&s).len()), (vec![], 1), "it waits until that shows");
             }
             reads(&mut s, &here, &id);
