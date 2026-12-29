@@ -4004,3 +4004,19 @@ fn how_much_waits_is_said_as_a_least_while_nobody_knows_all_of_it() {
         );
     }
 }
+
+#[test]
+fn a_question_that_is_asked_on_home_only_lies_over_nothing_and_can_be_answered() {
+    let mut stage = start(Look::dark());
+    let before = crate::waiting(&stage);
+    let note = crate::scenes::question();
+    crate::ask_on_home(&mut stage, note.clone());
+    crate::ask_on_home(&mut stage, note.clone());
+    assert_eq!((notes::on_screen(&stage).count(), crate::waiting(&stage)), (0, before + 1));
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let answer = &note.choices[0];
+    click(&mut drawn, &format!("home-{}-{}", answer.id, note.key));
+    let chosen = crate::chosen_in_notes(&mut drawn.state);
+    assert_eq!((&*chosen[0].key, &*chosen[0].choice, chosen.len()), (&*note.key, &*answer.id, 1));
+}

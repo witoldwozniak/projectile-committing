@@ -44,8 +44,8 @@ pub use finder::{Mode, Offered, open as open_finder};
 pub use icons::{found as found_icon, icon};
 pub use kept::PART;
 pub use notes::{
-    Choice, Chosen, Note, asks as asks_in_a_note, choose, chosen as chosen_in_notes, not_passed_on, questions,
-    questions_gone, show as show_note, take_back as take_back_note,
+    Choice, Chosen, Note, ask_on_home, asks as asks_in_a_note, choose, chosen as chosen_in_notes, not_passed_on,
+    questions, questions_gone, show as show_note, take_back as take_back_note,
 };
 pub use scenes::scenes;
 pub use settings::{delivered as delivered_versions, delivers, rest};
