@@ -31,6 +31,7 @@
   ],
   "less_motion": true,
   "colors": "lighter",
+  "size": 125,
   "stay_awake": false,
   "go_on": false,
   "look_for_updates": false,

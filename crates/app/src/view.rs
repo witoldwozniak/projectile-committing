@@ -23,8 +23,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Enter presses the button that has the keyboard, as Space does.
     cx.press_on_return();
     projects::less_motion(s, cx.is_reduced_motion());
-    let (larger, [width, height]) = larger::draw(cx, s.larger);
-    opencode_ui::scroller::set_device_scale(cx.env().scale * larger);
+    let (larger, [width, height]) = larger::draw(cx, s.settings().size, s.larger);
+    opencode_ui::scroller::set_device_scale(cx.env().scale);
     s.display.larger.set(larger);
     let look = s.look();
     let p = &colors(look);
@@ -315,11 +315,23 @@ mod tests {
         plain.set_system_text_scale(1.6);
         settle(&mut plain);
         assert!(!both(&plain) && (within(&plain) - 750.0).abs() < 1.0, "{}", within(&plain));
+        // What still fits stays: 1500 points are 1200 of these, as much as before.
+        let mut wide = drawn_in((1500.0, 875.0), Page::Talk, Colors::Dark, true);
+        wide.set_system_text_scale(1.25);
+        settle(&mut wide);
+        assert!(both(&wide) && wide.find("show-channels").is_none());
+        assert_eq!(wide.state.display.window.get(), Some([1200.0, 700.0]));
         // The font of Plasma does the same.
         plain.set_system_text_scale(1.0);
         plain.update(|s, _| s.larger = 1.6);
         settle(&mut plain);
         assert!(!both(&plain) && (within(&plain) - 750.0).abs() < 1.0, "{}", within(&plain));
+        // The user's own choice comes before both. One that somebody wrote into the file has limits.
+        for (size, within_it) in [(100, true), (150, false), (1000, false), (0, true)] {
+            plain.update(|s, _| s.change_settings(Settings { size: Some(size), ..s.settings().clone() }));
+            settle(&mut plain);
+            assert_eq!(both(&plain), within_it, "{size}");
+        }
     }
 
     /// Every color on screen, with where it is.

@@ -48,7 +48,7 @@ fn on_key(_: &mut Notice, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn view(s: &Notice, cx: &mut Cx<Notice>) -> El {
-    larger::draw(cx, s.larger);
+    larger::draw(cx, None, s.larger);
     let p = &colors(&Look::dark());
     let message = readable(p, text(s.message.clone()).font(BODY).color(p.text).wrap_anywhere()).key("message");
     let close =

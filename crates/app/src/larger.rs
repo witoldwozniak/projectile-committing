@@ -37,13 +37,15 @@ fn by_font(settings: &str) -> Option<f32> {
     READABLE.contains(&size).then_some(size / USUAL)
 }
 
-/// Draws everything larger by `more` than the desktop asks for. Returns by how much that is, and how large the window is in
-/// the points that it has then: the larger they are, the less fits.
-pub fn draw<S>(cx: &mut Cx<S>, more: f32) -> (f32, [f32; 2]) {
-    let larger = (cx.system_text_scale() * more).clamp(LEAST, MOST);
+/// Draws everything in the size that the user `chose`, in percent. Without one it is by `more` larger than the desktop asks
+/// for. Returns by how much that is, and how large the window is in the points that it has then: the larger they are, the
+/// less fits.
+pub fn draw<S>(cx: &mut Cx<S>, chose: Option<u16>, more: f32) -> (f32, [f32; 2]) {
+    let larger = chose.map_or_else(|| cx.system_text_scale() * more, |percent| f32::from(percent) / 100.0);
+    let larger = larger.clamp(LEAST, MOST);
     cx.zoom(larger);
-    let (width, height) = cx.window_size();
-    (larger, [width / larger, height / larger])
+    // Rune counts it in these points already. Right after a change it still has the old ones, and then the view is built again.
+    (larger, cx.window_size().into())
 }
 
 #[cfg(test)]
