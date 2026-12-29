@@ -644,9 +644,16 @@ impl Writer {
         // An answer that nobody gets any more goes to where the conversation goes on, or is told where there is none.
         for waits in gone {
             let field = At::Field(format!("own-{}-k", waits.id));
-            let home = if root == session { new.first() } else { Some(&root) };
-            let kept = home.and_then(|home| self.app().text_box.state.draft(home)).map(|draft| draft.unarrived_text());
-            let kept = kept.unwrap_or_default();
+            // With a message that they had begun in the thread, it goes into the new conversation.
+            let written = |home: &&String| {
+                self.app().text_box.state.draft(home).map(|draft| draft.unarrived_text()).unwrap_or_default()
+            };
+            let holds = |home: &&String| {
+                self.letters.iter().any(|(letter, at)| *at == field && written(home).contains(*letter))
+            };
+            let homes = new.first().into_iter().chain((root != session).then_some(&root));
+            let home = homes.into_iter().find(holds);
+            let kept = home.as_ref().map(written).unwrap_or_default();
             let told = self.app().problem.clone().unwrap_or_default();
             let mine: Vec<char> =
                 self.letters.iter().filter(|(_, at)| **at == field).map(|(letter, _)| *letter).collect();
