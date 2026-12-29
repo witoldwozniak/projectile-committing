@@ -70,6 +70,8 @@ pub fn view<H: SetupHost>(s: &H) -> El {
         .h_full()
         .fill(look.chat)
         .scroll(ScrollSpec::default())
+        // A field that Tab goes to shows whole, not only its line.
+        .scroll_margin(look.row)
         .child(col().w_full().items_center().child(content))
 }
 

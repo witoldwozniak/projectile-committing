@@ -186,8 +186,8 @@ impl SetupHost for App {
 }
 
 pub fn poll(s: &mut App) -> bool {
-    // Nobody sees any more that a secret stands there.
-    let forgot = s.page != Page::SetUp && s.setting_up.state.forget();
+    // Nobody sees any more that a secret stands there, or where the keyboard was.
+    let forgot = s.page != Page::SetUp && s.setting_up.state.leave();
     let changed = hear(s, |s| &mut s.setting_up) | crate::no_github::poll(s) | forgot;
     // Nobody needs it once the page is closed.
     if s.page != Page::SetUp && !s.setting_up.state.is_busy() {
