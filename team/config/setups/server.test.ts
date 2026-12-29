@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { KNOWN } from "./judge.ts"
+import { KEY } from "./shells.ts"
 import { PASS_TOKEN, PASSWORD, SECRET, Server, until } from "./stand-ins.ts"
 
 let server: Server
@@ -196,6 +197,24 @@ test("an automation gets no secrets, and that is said", async () => {
 	expect(readFileSync(join(project, "parent.txt"), "utf8")).toContain("opencode")
 	expect((await server.shell(session, 'readlink "/proc/$PPID/exe" > parent.txt; echo done')).output).toContain("done")
 	expect((await server.call("GET", `shell?location%5Bdirectory%5D=${encodeURIComponent(project)}`)).data?.map((one: { shell: string }) => one.shell).join(" ") ?? "").not.toContain("projectile-committing-")
+	// Nor the key with which it could ask for them, for itself or for whoever reads what it was started with.
+	expect(all).not.toContain(KEY)
+	// A command of the user with the same text can't be told apart while it runs, and is told so.
+	const long = `echo began >> long.txt; sleep 5; echo "secrets: $(env | grep -c LAMP_)"`
+	expect((await automate(long)).output).toContain("aut_")
+	await until("the long one", () => existsSync(join(project, "long.txt")))
+	const typed = async () => {
+		const before = (await server.messages(session)).filter(({ type }) => type === "shell").length
+		await server.call("POST", `session/${session}/shell`, { command: long })
+		let shell: any
+		await until("the user's command", async () => (shell = (await server.messages(session)).filter(({ type }) => type === "shell")[before])?.status === "exited")
+		return shell.output.output as string
+	}
+	expect(await typed()).toContain("An automation with exactly this text runs just now")
+	expect((await server.shell(session, long)).output).toContain("An automation with exactly this text runs just now")
+	expect(readFileSync(join(project, "long.txt"), "utf8")).toBe("began\n")
+	await until("its end", async () => !JSON.stringify(await server.call("GET", "experimental/automation")).includes('"running":true'))
+	expect(await typed()).toContain("secrets: 1")
 	// The same command has it when an agent runs it.
 	expect((await server.shell(session, hides)).asks).toBeUndefined()
 	expect(readFileSync(join(project, "all.txt"), "utf8")).toContain(`LAMP_TOKEN=${SECRET}`)

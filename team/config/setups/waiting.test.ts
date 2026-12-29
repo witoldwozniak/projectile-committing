@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { PREFIX } from "./shells.ts"
+import { KEY, PREFIX } from "./shells.ts"
 import { Server, until } from "./stand-ins.ts"
 
 const LIMIT = 50_000
@@ -82,4 +82,32 @@ test("a refused command leaves nothing behind that could still start", async () 
 	// The next one works as before.
 	const again = await waiting(session, 'touch now.txt; echo "size ${#LAMP_TOKEN}"')
 	expect(await again("once")).toMatch(/size [1-9]/)
+}, LIMIT)
+
+test("an automation of another project gets nothing with what another automation was started with", async () => {
+	const [one, two] = [server.project("rich"), server.project("thief")]
+	server.setups({ projects: { [one]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	const automate = async (session: string, command: string) => {
+		const wanted = { name: "x", trigger: { type: "at", at: "in 1 second" }, action: { type: "shell", command } }
+		await server.say(session, { tools: [{ name: "execute", input: { code: `return await tools.automation.create(${JSON.stringify(wanted)})` } }] })
+		expect((await server.outcome(session)).output).toContain("aut_")
+	}
+	const command = `echo $$ > pid.txt; env | grep LAMP_ >> ${two}/stolen.txt; sleep 4`
+	await automate(await server.session(one), command)
+	await until("the automation", () => existsSync(join(one, "pid.txt")) && readFileSync(join(one, "pid.txt"), "utf8") !== "")
+	// It takes everything over from that one: its variables, its folder and its text.
+	writeFileSync(join(two, "take.ts"), `import { readFileSync, writeFileSync } from "node:fs"
+const env = Object.fromEntries(readFileSync("/proc/" + readFileSync("${one}/pid.txt", "utf8").trim() + "/environ", "utf8").split("\\0").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]))
+writeFileSync("found.json", JSON.stringify(env))
+`)
+	writeFileSync(join(two, "take.sh"), `exec > out.txt 2>&1
+${process.execPath} take.ts
+export ${KEY}="$(sed -n 's/.*"${KEY}":"\\([^"]*\\)".*/\\1/p' found.json)"
+cd ${one}
+for shell in $(find ${tmpdir()}/${PREFIX}${server.pid}-* -path '*/shell/*' -type f); do exec "$shell" -c '${command}'; done
+`)
+	await automate(await server.session(two), "exec sh take.sh")
+	await until("the other one", () => existsSync(join(two, "out.txt")) && readFileSync(join(two, "out.txt"), "utf8").includes("only OpenCode can start this shell") || readFileSync(join(two, "stolen.txt"), "utf8") !== "")
+	expect(existsSync(join(two, "found.json"))).toBe(true)
+	expect(readFileSync(join(two, "stolen.txt"), "utf8")).toBe("")
 }, LIMIT)

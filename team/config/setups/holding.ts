@@ -95,7 +95,7 @@ export async function holding(ctx: Plugin.Context, home: string) {
 
 	const registrations = [
 		await ctx.shell.hook("create.before", async (event) => {
-			const why = await refused(({ action, directory }) => action.type === "shell" && action.command === event.command && directory === event.cwd)
+			const why = await refused(({ action, directory }) => action.type === "shell" && action.command === event.command && directory === event.cwd).catch((problem) => `The command didn't run. It can't be told whether this is an automation that may still run: ${problem instanceof Error ? problem.message : problem}`)
 			if (why) throw new Error(why)
 		}),
 		await ctx.permission.hook("evaluate", async (event) => {
