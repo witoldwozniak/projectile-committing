@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use look::space;
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::{Popup, PopupHost};
 use opencode_ui::style::HEADER_H;
@@ -270,9 +271,10 @@ pub fn heading(s: &App, _: &Pal, alone: bool) -> El {
     ::projects::heading(s, s.here(), alone.then_some(to_display))
 }
 
-/// What stands under a thread: the request that waits there, or where its work comes from.
-pub fn thread_foot(s: &App, p: &Pal) -> El {
-    super::approvals::request(s, p).unwrap_or_else(|| ::projects::thread_foot(s, s.here()))
+/// What stands under a thread that has no text box: what was written there and not sent, and where its work comes from.
+pub fn thread_foot(s: &App) -> El {
+    let left = text_box::left(s, s.here()).map(|left| col().w_full().px(space::S).pt(space::S).child(left));
+    col().w_full().children(left).child(::projects::thread_foot(s, s.here()))
 }
 
 impl PopupHost for App {
