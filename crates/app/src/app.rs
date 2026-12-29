@@ -410,6 +410,7 @@ impl App {
                 if projects::shows_itself(self, update)
                     || overview::shows_itself(self, update)
                     || conversation::shows_itself(self, update)
+                    || approvals::shows_itself(self, update)
                     || display::shows_itself(self, update) => {}
             Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
             Update::Projects(_) => {

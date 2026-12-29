@@ -37,6 +37,8 @@ What it does today:
   code shows at the lines the agent names, and a file that changes on disk changes on screen. You can close a pane, drag
   the dividers (a double-click centers one), switch to a file's source, and follow a link to another file of the project.
   Chat and canvas swap places with a button or `Ctrl+\`. A narrow window shows one of them, with a button to switch.
+- **Editors.** Documents, sheets, whiteboards, slides, tables of data, designs and 3D builds open on the canvas and can be
+  changed there, by you and by an agent at the same time. Each is an ordinary file, and `+` on the canvas makes a new one.
 - **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists
   the app's commands with what each does. Ctrl+S puts a draft aside for later, and the up arrow brings back earlier
   messages. What you wrote and didn't send is still there after the window was closed or crashed. The microphone
@@ -114,7 +116,7 @@ plugin's folder in the server's `opencode.json`:
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
 - A new conversation starts with OpenCode's default model, unless the settings name another.
-- The display has no editors for documents yet, and pictures inside a Markdown file show only their description.
+- Pictures inside a Markdown file show only their description.
 - A PDF can be read, searched and copied from, and not changed. One that needs a password isn't opened, and the text
   of a scan isn't recognized.
 - Each PDF is read in a process of its own. Only on Linux is that process limited in its memory and shut in, without
@@ -129,11 +131,15 @@ plugin's folder in the server's `opencode.json`:
   type a secret into such a page.
 - A pane of code starts at its first line again after you looked at another conversation.
 - `/task` and `/remind`, and all that is kept with a message, such as reactions, reply threads and corrections, need the
-  [tracker](tracker/README.md). Nothing starts it yet, so without starting it yourself they are refused.
-- A message that waits until the agent is done can't bring another model, agent or permission mode. It is refused and
-  comes back.
+  [tracker](tracker/README.md). The team's start brings it. A window that is started without the team has none.
 - "Always allow" on an approval saves a wider rule than the command it shows, for the whole project. The card shows the
   rule, and doesn't offer it when it isn't known what the rule covers or what will run.
+- An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a
+  command, such as a `cd`, or a formatter changes the file after it was written, the card doesn't say so.
+- What an agent runs, runs as you. A command that you allow can read what you can read, also the password of the app's own
+  server while it runs, and with it do what you can do in the app. The rules and questions keep an agent from the
+  ordinary ways to do that, and not a program that hides what it does. Only a computer, a user account or a container of
+  its own stops that.
 - A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to
   exist here too.
 - An OpenCode server much newer or older than the pinned code may answer in a way this app doesn't understand. Tried

@@ -46,7 +46,8 @@ Every command is carried out. What the server can't do is refused with a reason:
 What to know about the rest:
 
 - **Messages** come in pages of 80. Whether there are older ones is exact, apart from a conversation whose length is a
-  multiple of 80: its last page is empty. After a lost connection with more than 80 new ones, the older pages are
+  multiple of 80: its last page is empty. They stand in the server's order, which isn't always that of their times: a
+  reply that takes long to begin has an earlier time than what came before it. After a lost connection with more than 80 new ones, the older pages are
   dropped and can be read again.
 - **A reply that is opened while it's written** grows on at once. OpenCode's pieces of text don't say where they belong,
   so the adapter asks for the messages once more after the first piece and joins both (`holes.rs`). Its thoughts show
@@ -95,11 +96,13 @@ What to know about the rest:
   allows the other changes that wait in the same folder too, so their files are compared as well, and when one differs
   nothing is allowed (`Refusal::Changed`, with its name).
 - **What that comparison can't tell** stands in `Approval::uncompared`: files that the server doesn't show, because they
-  are outside the session's folder, behind a link that leads out of it, or larger than 64 MB (`files::LARGEST`), and every file of a request
-  that is older than the window. Of those, a change by hand is noticed only near the places that the agent changes,
-  because OpenCode shows no more of the file, and of `patch` without the beginning that its lines have in common. Nothing
-  is compared for what is allowed without a question (full access, a saved "always"), and between the last look and the
-  writing there is a moment that nobody watches.
+  are outside the session's folder, behind a link that leads out of it, or larger than 64 MB (`files::LARGEST`), and
+  every file of a request that is older than the window. A change of more than 32 MB is one of those: OpenCode's client
+  doesn't take its event in, loses the connection over it, and finds the request in the list afterward. Of those, a
+  change by hand is noticed only near the places that the agent changes, because OpenCode shows no more of the file, and
+  of `patch` without the beginning that its lines have in common. Nothing is compared for what is allowed without a
+  question (full access, a saved "always"), and between the last look and the writing there is a moment that nobody
+  watches.
 - **What a patch does without showing it:** of a moved file OpenCode names only the new path (`Approval::moves` has both),
   and a file that it calls new, or moves another one to, can exist already. Allowing replaces that, so
   `Approval::replaces` names it. OpenCode says "there is no such file" also of a link that leads out of the folder and of
@@ -111,7 +114,9 @@ What to know about the rest:
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and
   add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes
-  back as `NotSent` with its files.
+  back as `NotSent` with its files. When that stops halfway, the command is refused with `Unsure`; any other refusal
+  means that nothing was changed. A message that was taken back, here or in another window, goes from the conversation
+  when the server says so.
 - **`Stop`** ends the run and nothing else starts. A message that the server didn't confirm yet is taken back and comes
   back as `NotSent`, unless the agent has read it: then it stands in the conversation, and the run it began is stopped.
   OpenCode's own app goes on with messages for the running turn. `GoOn` then sends the first message that waits, or,
@@ -197,7 +202,8 @@ What to know about the rest:
 - **A "no" holds in every window.** `Stop` leaves its moment in the session's note, unless the agent just works. Whoever is
   about to tell the agent to go on, for whichever reason, reads the note as the last thing before that, and sends nothing
   when the person stopped it meanwhile, when its time was taken off, or when the note can't be read. No window writes back
-  what another one took off. `GoOnAfterRestart(false)` stops what waits after a restart in the window that got it. The
+  what another one took off. "Go on" that the person asks for sends when every stop that is in the note then was known in
+  that window as they asked. `GoOnAfterRestart(false)` stops what waits after a restart in the window that got it. The
   server has no way to write only when nothing changed: a stop within the few milliseconds between that look and the
   message can come too late for the look, and then it stops the run only if the message arrives before it does.
 
@@ -213,6 +219,9 @@ before it sends anything.
 - **Once it has loaded the folder**, a message waits up to three seconds for a model and is sent all the same: then the
   server says best what is missing. Work that goes on waits up to ten seconds, and is refused after that. When the
   options of a plugin change, the server has no model for 20 to 40 milliseconds.
+- **The window's own plugins** aren't there before that either. A call to one waits while the server loads the folder
+  (each folder has a line of its own), and three seconds longer, because a plugin that has to be installed first comes
+  later. Only then it is said to be missing.
 
 ### A text without a session
 
