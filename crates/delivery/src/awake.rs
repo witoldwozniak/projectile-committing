@@ -5,6 +5,8 @@ use std::process::{ChildStdin, Command, Stdio};
 use std::sync::Arc;
 use std::thread;
 
+use crate::harness;
+
 pub trait Awake {
     /// Whether the computer has to stay awake from now on. It is told only when that changes.
     fn stay(&mut self, awake: bool);
@@ -42,7 +44,7 @@ impl Awake for Inhibit {
 fn hold(command: &[&str], tell: Arc<dyn Fn(Option<String>) + Send + Sync>) -> Option<ChildStdin> {
     let (program, args) = command.split_first().expect("a program");
     let mut held = Command::new(program);
-    held.args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    held.args(args).env_remove(harness::PASSWORD).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     let mut held = match held.spawn() {
         Ok(held) => held,
         Err(problem) => {

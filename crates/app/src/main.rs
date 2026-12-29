@@ -8,6 +8,7 @@ mod launch;
 mod notice;
 mod parts;
 mod right_click;
+mod team;
 mod unsaved;
 mod view;
 
@@ -60,7 +61,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let app = App::new(launch);
+    let mut app = App::new(launch);
+    app.opened_by(team::Team::new(), team::says());
     let spec = AppSpec {
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
