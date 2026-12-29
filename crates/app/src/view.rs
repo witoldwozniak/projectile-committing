@@ -12,6 +12,7 @@ use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
 use crate::closing;
+use crate::missing;
 use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box, tools, voice};
 use crate::right_click;
 
@@ -107,7 +108,7 @@ pub fn colors(look: &Look) -> Pal {
 fn chat(s: &App, p: &Pal, alone: bool) -> El {
     // What waits stands above the bar of a thread that is switched to voice, because the microphone stays open.
     let request = approvals::request(s, p);
-    let write = || if s.writes() { text_box::view(s) } else { projects::thread_foot(s, p) };
+    let write = || if s.writes() { text_box::view(s) } else { projects::thread_foot(s) };
     let foot = voice::view(s).or_else(|| request.is_none().then(write));
     rune::col()
         .key("chat")
@@ -130,7 +131,9 @@ pub fn troubles(s: &App, p: &Pal, said: Vec<String>) -> Vec<El> {
             .role("alert")
             .child(text(words).selectable(true).font(UI).color(p.muted).wrap_anywhere().shrink().min_w(0.0))
     };
-    let mut lines: Vec<El> = said.into_iter().map(line).collect();
+    // When the team ended, everything else that is wrong comes from that.
+    let missing = missing::view(s).filter(|_| !s.team_ended());
+    let mut lines: Vec<El> = missing.into_iter().chain(said.into_iter().map(line)).collect();
     if let Some(problem) = &s.problem {
         let close = icon_button(p, "close-problem", "Close this message", &icons::CLOSE_SMALL)
             .on_press(|s: &mut App, _: &mut Tx| s.problem = None);
@@ -178,6 +181,7 @@ mod tests {
             directory: "/work".into(),
             conversation: Conversation::New("ses_new".into()),
             start: false,
+            by_chance: false,
             kept: Kept::read(crate::kept::tests::nowhere()).unwrap(),
         });
         app.attach(std::sync::Arc::new(|| {}));

@@ -102,6 +102,13 @@ pub trait Host: Sized + 'static {
     }
 }
 
+/// Whether the home folder of the person is in `folder`, or is it.
+pub fn holds_home(folder: &std::path::Path) -> bool {
+    // On some systems the home folder's usual name is a link.
+    let homes = std::env::home_dir().into_iter().flat_map(|home| [home.canonicalize().ok(), Some(home)]);
+    homes.flatten().any(|home| !home.as_os_str().is_empty() && home.starts_with(folder))
+}
+
 /// Somewhere in the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Place {

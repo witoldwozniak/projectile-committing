@@ -217,7 +217,7 @@ cd team && bun install && bun run install-app
 This builds the window and starts nothing. The first build also downloads Zig and Ghostty for the terminal. It needs the
 internet and takes 10 to 30 minutes (9 minutes for a debug build with 4 processor cores), later ones a few. Then open
 **Projectile Committing** from the app menu, open the project, and write "Hello" to have a conversation. The display is
-the large area on the left. If it says "This server has no display", the server runs without the plugin of the team.
+the large area on the left. If it says "Nothing can show here", the server runs without the plugin of the team.
 
 1. **A web page.** Press "+", write `https://en.wikipedia.org` under "Address of a web page", press Enter. The first time it
    says "Getting the browser…" for 139 MB. Then the page is there, sharp, and scrolls smoothly.

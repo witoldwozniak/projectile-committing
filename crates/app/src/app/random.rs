@@ -471,6 +471,7 @@ impl Used {
             directory: path.clone(),
             conversation: Conversation::Open("ses_a".into()),
             start: false,
+            by_chance: false,
             kept: Kept::read(home.join("kept")).unwrap(),
         });
         app.attach(Arc::new(|| {}));
