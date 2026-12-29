@@ -456,7 +456,7 @@ impl Writer {
                 let session = self.used.dice.of(&SESSIONS);
                 let ty = self.used.dice.of(&["session.execution.started", "session.execution.succeeded"]);
                 if waits(Known::LastLetterInAThread) && self.writes == Some(At::Draft("ses_c".into())) {
-                    self.frame();
+                    return;
                 }
                 if self.app().store.session(session).is_some() {
                     self.event(session, ty, json!({}));
@@ -579,6 +579,7 @@ impl Writer {
         let astray = At::Astray(Some(session.clone()));
         let follows = At::Astray(new.first().cloned());
         self.letters.values_mut().filter(|at| **at == astray).for_each(|at| *at = follows.clone());
+        self.writes.iter_mut().filter(|at| **at == astray).for_each(|at| *at = follows.clone());
         // An answer that nobody gets any more goes to where the conversation goes on, or is told where there is none.
         for waits in gone {
             let field = At::Field(format!("own-{}-k", waits.id));
