@@ -28,6 +28,8 @@ struct Changing {
     waiting: Vec<Waiting>,
     /// How many changes are on their way.
     on_way: usize,
+    /// Whether one of them took a message out.
+    touched: bool,
     /// The number of the list that was asked for after the last of them. It is right again.
     settled: Option<u64>,
 }
@@ -345,16 +347,22 @@ impl Talk {
             self.talk.messages.retain(|message| message.id() != id);
             self.taken_out.insert(id);
         }
-        let on_way = self.changing.as_ref().map_or(0, |changing| changing.on_way) + 1;
-        self.changing = Some(Changing { waiting, on_way, settled: None });
+        let (on_way, touched) = self.changing.as_ref().map_or((0, false), |before| (before.on_way, before.touched));
+        self.changing = Some(Changing { waiting, on_way: on_way + 1, touched, settled: None });
     }
 
-    /// A change of the messages that wait is done, or failed. The next list says what waits.
-    pub fn changed(&mut self) {
+    /// A change of the messages that wait is done, or failed. The next list says what waits. `touched`: some of them were
+    /// taken out for it. When none was, all is as before, and nobody has to say so.
+    pub fn changed(&mut self, touched: bool) {
         let next = self.asked + 1;
         if let Some(changing) = &mut self.changing {
             changing.on_way = changing.on_way.saturating_sub(1);
             changing.settled = (changing.on_way == 0).then_some(next);
+            if changing.on_way == 0 && !touched && !changing.touched {
+                self.changing = None;
+            } else {
+                changing.touched |= touched;
+            }
         }
     }
 
@@ -760,14 +768,14 @@ mod tests {
         // A second change before the first is done.
         talk.change(&Requeue::Order(["a", "c", "b"].map(str::to_owned).into()), &runs);
         let new = is(&[("a", "old"), ("c", "old"), ("b", "new")]);
-        talk.changed();
+        talk.changed(true);
         let empty = talk.ask();
         talk.waits(Vec::new(), empty);
         assert_eq!(shown(&talk, &runs), new, "the second one is on its way");
         // The agent read this one before it was taken out.
         talk.event("session.inbox.delivered", &json!({"inboxID": "a"}), 0);
         assert_eq!(shown(&talk, &runs), new[1..]);
-        talk.changed();
+        talk.changed(true);
         talk.waits(Vec::new(), empty);
         assert_eq!(shown(&talk, &runs), new[1..], "that list was asked for before it was done");
         let last = talk.ask();
@@ -790,6 +798,38 @@ mod tests {
         assert_eq!(queue(&talk, &runs), ["b", "a"]);
         talk.forget("a");
         assert_eq!(queue(&talk, &runs), ["b"]);
+    }
+
+    /// The server is down, so no list comes that could say it.
+    #[test]
+    fn a_change_that_was_not_made_shows_the_old_text_again() {
+        let (mut talk, runs) = talk();
+        let asked = talk.ask();
+        let row = |id: &str| Waiting {
+            message: UserMessage { text: "old".into(), ..waiting(id, When::Queued).message },
+            when: When::Queued,
+        };
+        talk.waits(["a", "b"].map(row).into(), asked);
+        let texts = |talk: &Talk| talk.queue(&runs).into_iter().map(|w| w.message.text).collect::<Vec<_>>();
+        let change = |text: &str| Requeue::Text { message: "a".into(), text: text.into() };
+        talk.change(&change("new"), &runs);
+        talk.changed(false);
+        assert_eq!(texts(&talk), ["old", "old"]);
+        // The second of two may still be made.
+        talk.change(&change("new"), &runs);
+        talk.change(&change("newer"), &runs);
+        talk.changed(false);
+        assert_eq!(texts(&talk), ["newer", "old"]);
+        talk.changed(true);
+        assert_eq!(texts(&talk), ["newer", "old"], "until the list says so");
+        // The first was made and the second wasn't: what is true now only the list knows.
+        let asked = talk.ask();
+        talk.waits(["a", "b"].map(row).into(), asked);
+        talk.change(&change("made"), &runs);
+        talk.change(&change("refused"), &runs);
+        talk.changed(true);
+        talk.changed(false);
+        assert_eq!(texts(&talk), ["refused", "old"]);
     }
 
     fn page(ids: std::ops::Range<u32>) -> Vec<Message> {
