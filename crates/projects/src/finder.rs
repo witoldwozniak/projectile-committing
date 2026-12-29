@@ -40,7 +40,7 @@ pub struct Finder {
     /// The session that was open, which its commands are about.
     here: Option<String>,
     /// Why the folder can't be opened.
-    problem: Option<&'static str>,
+    problem: Option<String>,
     index: Index,
     /// What fits the words in `searched`.
     found: Vec<Found>,
@@ -457,11 +457,14 @@ fn pick<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
         };
         match folder.and_then(name) {
             Ok(folder) => run(s, Act::Go(Place::New(folder)), tx),
-            Err(problem) => {
-                // It would stand behind the finder.
-                s.projects_mut().finder = None;
-                s.say(problem);
-            }
+            // Where the path can still be typed.
+            Err(problem) => match &mut s.projects_mut().finder {
+                Some(finder) if finder.mode == Mode::Folder => {
+                    finder.problem = Some(problem);
+                    tx.focus("finder-field", false);
+                }
+                _ => s.say(problem),
+            },
         }
     });
 }
@@ -476,7 +479,7 @@ fn enter<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
             let folder = if query.len() > 1 { query.trim_end_matches('/') } else { &query };
             run(s, Act::Go(Place::New(folder.to_owned())), tx);
         } else if let Some(finder) = &mut s.projects_mut().finder {
-            finder.problem = Some("Write the whole path, such as /home/me/project.");
+            finder.problem = Some("Write the whole path, such as /home/me/project.".into());
         }
         return;
     }
@@ -576,7 +579,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         let act = found.act.clone();
         rows.push(row.on_press(move |s: &mut H, tx: &mut Tx| run(s, act.clone(), tx)));
     }
-    let hint = match (finder.mode, finder.problem) {
+    let hint = match (finder.mode, finder.problem.as_deref()) {
         (_, Some(problem)) => Some(problem),
         (Mode::Folder, None) => Some("Enter starts a conversation there."),
         (Mode::Search, None) if query.trim().is_empty() => Some(OPENED),

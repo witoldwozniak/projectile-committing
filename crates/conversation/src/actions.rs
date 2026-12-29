@@ -379,7 +379,7 @@ fn menu_id(on: &On, kind: Kind) -> String {
 
 // The menus
 
-/// The menu that is open in `session`, with what closes it behind it.
+/// The menu that is open in `session`.
 pub(crate) fn menu<H: ConversationHost>(s: &H, session: &str, kit: &Arc<Kit>) -> Vec<El> {
     let Some(menu) = s.conversation().menu.as_ref().filter(|menu| menu.session == session) else { return Vec::new() };
     let look = s.look();
@@ -391,10 +391,6 @@ pub(crate) fn menu<H: ConversationHost>(s: &H, session: &str, kit: &Arc<Kit>) ->
         Kind::Remind => reminds(s, &on),
         Kind::Rewind => rewinds(s, &on),
     };
-    let behind = el()
-        .key(format!("menu-behind-{session}"))
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .on_press(|s: &mut H, _: &mut Tx| close(s));
     let place = col().key(format!("menu-{session}")).role("menu");
     let place = match menu.at {
         Some([x, y]) => place.anchored_rect([x, y, 0.0, 0.0], Side::Bottom, Align::Start, 0.0),
@@ -414,9 +410,11 @@ pub(crate) fn menu<H: ConversationHost>(s: &H, session: &str, kit: &Arc<Kit>) ->
         .border(size::LINE, look.line)
         .shadow(6.0, 20.0, rune::Color::BLACK.alpha(0.4))
         .transition(motion::arrive())
-        .on_escape(|s: &mut H, _: &mut Tx| close(s))
+        // Only a modal one gets Escape before the text box, where it would stop the agent.
+        .focus_group()
+        .modal(true, close::<H>)
         .children(items);
-    vec![behind, menu]
+    vec![menu]
 }
 
 fn title(look: &Look, words: &str) -> El {

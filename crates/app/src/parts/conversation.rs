@@ -195,6 +195,33 @@ mod tests {
         top(drawn, &format!("text-box-{HERE}/prompt")).expect("there is a text box")
     }
 
+    /// The cursor stays in the text box, where Escape stops the agent.
+    #[test]
+    fn escape_closes_the_menu_of_a_message_and_leaves_the_agent_at_work() {
+        let (mut drawn, asked) = window(2, false);
+        host::click(&mut drawn, &format!("send-{HERE}"));
+        drawn.update(|s, _| {
+            s.agents.hear_event("session.execution.started", &json!({ "sessionID": HERE }));
+        });
+        run(&mut drawn, 60);
+        assert!(drawn.state.store.works(HERE) && drawn.state.writing().edit.focused);
+        asked.take(&drawn.state.agents);
+        let ([x, y, _, h], _) = drawn.presented("message-msg_001").expect("the message is drawn");
+        drawn.secondary_down(x + 8.0, y + h / 2.0);
+        drawn.secondary_up(x + 8.0, y + h / 2.0);
+        run(&mut drawn, 60);
+        let menu = format!("menu-{HERE}");
+        let open = |drawn: &Runtime<App>| {
+            drawn.elements().iter().any(|element| !element.exiting && element.key.as_deref() == Some(&menu))
+        };
+        assert!(open(&drawn));
+        drawn.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+        run(&mut drawn, 60);
+        assert!(!open(&drawn), "it is closed");
+        assert_eq!(asked.take(&drawn.state.agents), [] as [String; 0], "nobody asked to stop");
+        assert!(drawn.state.writing().edit.focused, "the cursor is back in the text box");
+    }
+
     /// What Rune warns about can be a defect that nobody sees, such as a view that stays as it was.
     #[test]
     fn the_pointer_on_its_way_through_the_window_makes_no_warnings() {

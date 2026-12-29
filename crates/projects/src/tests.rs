@@ -352,8 +352,17 @@ fn a_folder_that_is_picked_opens_under_its_own_name() {
     };
     assert_eq!(picked(&[None]), [], "it was closed again");
     assert_eq!(picked(&[None, Some(link)]), [Done::Went(Place::New(folder))]);
-    let gone = picked(&[Some(home.join("gone"))]);
-    assert!(matches!(&gone[..], [Done::Said(why)] if why.contains("gone can't be opened")), "{gone:?}");
+
+    let mut drawn = drawn(project(Look::dark()));
+    click(&mut drawn, "add-project");
+    drawn.update(|s, _| finder::write(s, "/work/typed"));
+    drawn.frame(0.1);
+    click(&mut drawn, "pick-folder");
+    drawn.resolve_file_dialog(Some(home.join("gone"))).unwrap();
+    drawn.frame(0.1);
+    assert!(words(&mut drawn).contains("gone can't be opened"));
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert_eq!(drawn.state.done, [Done::Went(Place::New("/work/typed".into()))], "what was typed is still there");
     std::fs::remove_dir_all(home).unwrap();
 }
 

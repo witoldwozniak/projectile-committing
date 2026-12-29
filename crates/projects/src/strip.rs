@@ -384,9 +384,10 @@ fn target_at(spots: &[Item], y: f32, what: &Dragged) -> Target {
             // Nothing is above the first one to aim at, so half of it means "before it".
             _ if inside < if at == 0 { SLOT / 2.0 } else { EDGE } => Target::between(spots, at),
             Item::Project(home) if home == dragged => half,
-            Item::Project(_) if inside > SLOT - EDGE => Target::between(spots, at + 1),
+            // Half of the first one is taken, so the edge of the next one has to do for "after it".
+            Item::Project(_) if at > 0 && inside > SLOT - EDGE => Target::between(spots, at + 1),
             Item::Project(home) => Target::With(home.clone()),
-            Item::Folder(folder) if !folder.open && inside > SLOT - EDGE => Target::between(spots, at + 1),
+            Item::Folder(folder) if at > 0 && !folder.open && inside > SLOT - EDGE => Target::between(spots, at + 1),
             Item::Folder(folder) if inside < SLOT => Target::within(folder, folder.projects.len()),
             Item::Folder(folder) => Target::within(folder, ((inside - SLOT) / SLOT).round() as usize),
         };
@@ -410,7 +411,8 @@ mod tests {
         assert_eq!(at(0.1), Target::between(&spots, 0));
         assert_eq!(at(0.45), Target::between(&spots, 0), "the first one can be aimed at from afar");
         assert_eq!(at(0.55), Target::With("a".into()));
-        assert_eq!(at(0.9), Target::between(&spots, 1));
+        assert_eq!(at(0.95), Target::With("a".into()), "all of its lower half groups");
+        assert_eq!(at(1.1), Target::between(&spots, 1));
         assert_eq!(at(1.5), inside(1, 2), "on the open folder itself");
         assert_eq!(at(2.2), inside(1, 0));
         assert_eq!(at(3.1), inside(1, 1));
