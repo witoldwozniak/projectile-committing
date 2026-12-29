@@ -86,8 +86,12 @@ pub fn presented(s: &App) -> Option<El> {
     Some(col().key("presents").w_full().h_full().child(s.page("", address)))
 }
 
-/// While a page has the whole screen, every key is for it, also when nobody clicked it yet.
+/// While a page has the whole screen, every key is for it, also when nobody clicked it yet. Only what the window asks
+/// before it closes stands over the page.
 pub fn presenting(s: &mut App, pressed: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if s.closing.is_some() {
+        return false;
+    }
     let editors = &mut s.display.editors;
     let Some((file, asked)) = &mut editors.presents else { return false };
     let ends = pressed.key == rune::Key::Escape;
