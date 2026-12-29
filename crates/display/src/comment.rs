@@ -12,7 +12,7 @@ pub struct Writing {
     pub session: String,
     pub path: String,
     pub lines: (u32, u32),
-    words: TextEdit,
+    pub words: TextEdit,
 }
 
 /// Begins a comment on `lines`. One that has no words yet moves there.
@@ -51,10 +51,7 @@ pub fn bar<H: DisplayHost>(s: &H, session: &str, path: Option<&str>) -> Option<E
         .label("Comment")
         .rows(2)
         .placeholder("Comment for the agent")
-        .on_edit(|s: &mut H| match &mut s.display_mut().comment {
-            Some(comment) => &mut comment.words,
-            None => unreachable!("the field is there only with a comment"),
-        })
+        .on_edit_opt(|s: &mut H| s.display_mut().comment.as_mut().map(|comment| &mut comment.words))
         .on_submit(|s: &mut H, tx: &mut Tx| add(s, tx))
         .on_key(|s: &mut H, ev: &KeyEvent, _: &mut Tx| {
             ev.key == rune::Key::Escape && s.display_mut().comment.take().is_some()

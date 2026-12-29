@@ -7,7 +7,7 @@ use look::{Look, space, text, unseen};
 use rune::{El, Tx, col, row};
 use rune_kit::diff::{DiffRowKind, DiffRowMeta, DiffState, DiffView, LineKind, LineRange, parse};
 use types::agents::Since;
-use types::{Change, ChangeKind, Command, Item};
+use types::{Approval, Change, ChangeKind, Command, Item};
 
 use crate::{Asked, DisplayHost, comment, frame, kind, request};
 
@@ -19,8 +19,9 @@ pub enum Id {
     Asked(String, String),
 }
 
+/// The second one is for whatever still asks for changes that are gone. It has no files.
 #[derive(Default)]
-pub struct All(HashMap<Id, Changes>);
+pub struct All(HashMap<Id, Changes>, DiffState);
 
 #[derive(Default)]
 struct Changes {
@@ -99,13 +100,27 @@ impl All {
     }
 
     /// The whole of what a request would change. It comes as a patch alone.
-    /// `folder` is where the session that asks works.
-    pub fn arrived_asked(&mut self, request: &str, path: &str, patch: &str, folder: Option<&str>) {
+    /// `folder` is where the session that asks works. `asks` is `None` when the request is gone already.
+    pub fn arrived_asked(
+        &mut self,
+        request: &str,
+        path: &str,
+        patch: &str,
+        folder: Option<&str>,
+        asks: Option<&Approval>,
+    ) {
         let id = Id::Asked(request.to_owned(), path.to_owned());
         let Parts { parts, mut notes, names, all } = parts(patch);
-        for (before, after) in &names {
-            let told = moved((before, after), path, folder);
-            notes.extend(told.filter(|told| !notes.contains(told)));
+        let is_new = parts.first().is_some_and(|part| of_patch(path, part).change == ChangeKind::Added);
+        let known = asks.map(|asks| known(asks, path, is_new)).unwrap_or_default();
+        let is_moved = asks.is_some_and(|asks| asks.moves.iter().any(|moved| moved.to == path));
+        // A heading is worth a guess only as long as nobody knows.
+        let headings = names.iter().filter(|_| !is_moved);
+        let guessed = headings.filter_map(|(before, after)| moved((before, after), path, folder));
+        for told in guessed.chain(known) {
+            if !notes.contains(&told) {
+                notes.push(told);
+            }
         }
         if parts.is_empty() && !names.is_empty() {
             notes.push("None of its lines changes.".to_owned());
@@ -142,12 +157,14 @@ impl All {
         self.0.get(id).filter(|changes| changes.here.is_some()).map(|changes| changes.counts)
     }
 
+    /// Rune also asks for it after it's gone: the pointer leaves a line only once the line isn't drawn any more. Then it gets
+    /// one without files, where nothing happens.
     fn state(&self, id: &Id) -> &DiffState {
-        self.0.get(id).and_then(|changes| changes.here.as_ref()).expect("drawn only when it's here")
+        self.0.get(id).and_then(|changes| changes.here.as_ref()).unwrap_or(&self.1)
     }
 
     fn state_mut(&mut self, id: &Id) -> &mut DiffState {
-        self.0.get_mut(id).and_then(|changes| changes.here.as_mut()).expect("drawn only when it's here")
+        self.0.get_mut(id).and_then(|changes| changes.here.as_mut()).unwrap_or(&mut self.1)
     }
 }
 
@@ -263,6 +280,33 @@ fn moved((before, after): (&str, &str), path: &str, folder: Option<&str>) -> Opt
              that is there."
         )
     })
+}
+
+/// What the harness found out about the change of `path` that its lines don't say. The card that asks says the same in the
+/// same words (`unseen` in `crates/approvals/src/approval.rs`).
+fn known(asks: &Approval, path: &str, is_new: bool) -> Vec<String> {
+    let to = unseen::spelled(path);
+    let has = |paths: &[String], path: &str| paths.iter().any(|one| one == path);
+    let maybe_changed = |name: &str| format!("It isn't known whether {name} was changed after the agent asked.");
+    let mut told = Vec::new();
+    let moves: Vec<_> = asks.moves.iter().filter(|moved| moved.to == path).collect();
+    for moved in &moves {
+        let from = unseen::spelled(&moved.from);
+        told.push(format!("{from} is moved to {to}. All of its content moves, not only these lines."));
+        if has(&asks.uncompared, &moved.from) {
+            told.push(maybe_changed(&from));
+        }
+    }
+    if has(&asks.replaces, path) {
+        told.push(format!("{to} is there already. Allowing replaces it."));
+    } else if has(&asks.uncompared, path) {
+        told.push(if is_new || !moves.is_empty() {
+            format!("It isn't known whether {to} is there already. If it is, allowing replaces it.")
+        } else {
+            maybe_changed(&to)
+        });
+    }
+    told
 }
 
 /// Says when lines end in another way afterward. The lines themselves look the same.
@@ -493,7 +537,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
                 Id::Asked(request, path) => format!("asked-{request}-{path}"),
             })
             .on_comment(move |s: &mut H, lines: LineRange, tx: &mut Tx| {
-                let file = &s.display().changes.state(&commented).files()[lines.file];
+                let Some(file) = s.display().changes.state(&commented).files().get(lines.file) else { return };
                 let path = file.new_path.as_ref().or(file.old_path.as_ref()).cloned().unwrap_or_default();
                 comment::begin(s, &session, &path, (lines.start.line, lines.end.line), tx);
             })
@@ -523,6 +567,8 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
 
 #[cfg(test)]
 mod tests {
+    use types::Moved;
+
     use super::*;
 
     #[test]
@@ -568,7 +614,7 @@ mod tests {
 
     fn asked(patch: &str) -> All {
         let mut all = All::default();
-        all.arrived_asked("per_1", "a.md", patch, Some("/work"));
+        all.arrived_asked("per_1", "a.md", patch, Some("/work"), None);
         all
     }
 
@@ -641,7 +687,7 @@ mod tests {
         let other = "--- /work/x/a.md\n+++ /work/x/a.md\n";
         assert!(told(other).contains("names /work/x/a.md"), "{}", told(other));
         let mut unknown = All::default();
-        unknown.arrived_asked("per_1", "a.md", &format!("--- /work/a.md\n+++ /work/a.md\n{one}"), None);
+        unknown.arrived_asked("per_1", "a.md", &format!("--- /work/a.md\n+++ /work/a.md\n{one}"), None, None);
         assert!(unknown.0[&id()].told()[0].contains("names /work/a.md"));
         // Only the name changes, and it is said once.
         let all = asked(&format!("{real}{real}"));
@@ -652,6 +698,52 @@ mod tests {
         assert!(asked("@@ -1 +1 @@\n-a\r\n+a\n").0[&id()].told()[0].contains("end in another way"));
         assert!(asked("@@ -1 +1 @@\n-a\r\n+b\r\n").0[&id()].told().is_empty());
         assert!(asked("@@ -1 +1,2 @@\n a\n+b\r\n").0[&id()].told()[0].contains("end in another way"));
+    }
+
+    #[test]
+    fn what_the_harness_found_out_is_told_in_place_of_a_guess() {
+        let one = "@@ -1 +1 @@\n-a\n+b\n";
+        let from = |from: &str| vec![Moved { from: from.into(), to: "a.md".into() }];
+        let told = |heading: &str, asks: Approval| {
+            let mut all = All::default();
+            all.arrived_asked("per_1", "a.md", &format!("{heading}{one}"), Some("/work"), Some(&asks));
+            all.0[&id()].told().join("|")
+        };
+        let heading = "--- /work/old.txt\n+++ /work/old.txt\n";
+        let moves = "old.txt is moved to a.md. All of its content moves, not only these lines.";
+        let (there, maybe) = (
+            "a.md is there already. Allowing replaces it.",
+            "It isn't known whether a.md is there already. If it is, allowing replaces it.",
+        );
+        // Only what is true of this one, and a sure move without a word of what may be there.
+        assert_eq!(told(heading, Approval { moves: from("old.txt"), ..Approval::default() }), moves);
+        let replaces = vec!["a.md".to_owned()];
+        let both =
+            told(heading, Approval { moves: from("old.txt"), replaces: replaces.clone(), ..Approval::default() });
+        assert!(both.starts_with(&format!("{moves}|{there}")), "{both}");
+        let unseen = Approval { moves: from("old.txt"), uncompared: replaces.clone(), ..Approval::default() };
+        assert!(told(heading, unseen).starts_with(&format!("{moves}|{maybe}")));
+        // A file that the change calls new, although one is there.
+        assert!(told("", Approval { replaces: replaces.clone(), ..Approval::default() }).starts_with(there));
+        let unseen = Approval { uncompared: replaces.clone(), ..Approval::default() };
+        assert_eq!(told("", unseen.clone()), "It isn't known whether a.md was changed after the agent asked.");
+        let mut new = All::default();
+        new.arrived_asked("per_1", "a.md", "@@ -0,0 +1 @@\n+b\n", Some("/work"), Some(&unseen));
+        assert_eq!(new.0[&id()].told(), [maybe]);
+        // Of a moved file, the old name says that nobody could compare it.
+        let source = Approval { moves: from("old.txt"), uncompared: vec!["old.txt".into()], ..Approval::default() };
+        let changed = "It isn't known whether old.txt was changed after the agent asked.";
+        assert_eq!(told(heading, source), format!("{moves}|{changed}"));
+        // What is sure goes before what isn't.
+        let both = Approval { uncompared: replaces.clone(), replaces, ..Approval::default() };
+        assert_eq!(told("", both), there);
+        // Other files of the same request.
+        let elsewhere = vec![Moved { from: "a.md".into(), to: "b.md".into() }];
+        assert_eq!(told("", Approval { moves: elsewhere, replaces: vec!["b.md".into()], ..Approval::default() }), "");
+        // The harness couldn't look: the heading is all there is.
+        assert!(told(heading, Approval::default()).contains("/work/old.txt goes away"));
+        let odd = Approval { moves: from("\u{202e}x"), ..Approval::default() };
+        assert!(told("", odd).starts_with("⟨U+202E⟩x is moved to a.md"));
     }
 
     #[test]

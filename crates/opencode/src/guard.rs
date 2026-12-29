@@ -33,7 +33,7 @@ const NAMES: [&str; 2] = ["opencode.json", "opencode.jsonc"];
 const TRIES: usize = 30;
 const TRY_AGAIN: Duration = Duration::from_millis(200);
 /// How long a server may take to load a folder. A slow computer needs several seconds after a start of the server.
-const STARTING: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
+pub const STARTING: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
 /// After this the person hears what their message waits for.
 const NOTICED: Duration = Duration::from_secs(1);
 /// A file that is being saved can be read a moment later.
@@ -525,15 +525,14 @@ pub async fn adopt(server: &Server, shared: &Shared, session: &str, since: Insta
 /// also for the threads that an agent starts, and while no window is open. `None`: the server didn't say.
 pub async fn holds(server: &Server, directory: &str) -> Option<bool> {
     let path = format!("/api/rpc/{}/version{}", display::SETUPS, location_query(Some(directory)));
-    let started = Instant::now();
+    let mut patience = display::Patience::default();
     loop {
         match server.write("POST", &path, Some(json!({"input": {}}))).await {
             Ok(_) => return Some(true),
             Err(error) if display::is_unavailable(&error) => {
-                if started.elapsed() >= display::LOADING {
+                if !patience.wait(server, directory).await {
                     return Some(false);
                 }
-                sleep_async(display::AGAIN).await;
             }
             Err(_) => return None,
         }
