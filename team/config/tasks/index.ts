@@ -24,6 +24,14 @@ const words = (problem: unknown) => (problem instanceof Error ? problem.message 
 /** Marks a message that the user has to approve. */
 const ASKS = "projectile-committing-asks"
 
+/** Holds what a tool that asks for nothing is about to do, for the user. */
+const STEP = "projectile-committing-step"
+
+/** Tools that ask for a permission before they do anything. `execute` only calls others, each of which comes by here. */
+const ASK_THEMSELVES = new Set(["shell", "write", "edit", "patch", "read", "glob", "grep", "webfetch", "websearch", "skill", "subagent", "execute"])
+/** Tools that only tell or show the user something, or end the task. */
+const HARMLESS = /^(question|task_end|task_list|note_decision|message_react|canvas_(show|close|look))$/
+
 /** As many tasks are listed, the open ones first. */
 const LISTED = 60
 
@@ -61,6 +69,40 @@ const plugin: Plugin.Plugin = {
 			event.effect = "ask"
 			event.message = `${event.metadata.from} wants to write this to ${event.resources[0]}, which may do more:\n${event.metadata.message}`
 		})
+
+		/** What the user has allowed Workers that are held back: the session, the message with the call, and the tool. The ids of calls
+		 * aren't enough: some models count them from the start in each conversation. */
+		const approvedCalls = new Set<string>()
+		// Whoever woke a Worker, what counts is what it does then. `manager.holds` decides that for all of them.
+		const holds = (sessionID: string) => manager.holds(sessionID).catch((problem) => ({ effect: "ask" as const, why: `It isn't known whether this Worker may still go on, so you are asked: ${words(problem)}` }))
+		await ctx.permission.hook("evaluate", async (event) => {
+			// The mode that allows the least lets an agent ask the user something, too.
+			if (event.effect === "deny" || event.action === "question") return
+			if (event.source && approvedCalls.has(`${event.sessionID} ${event.source.messageID} ${event.action}`)) return
+			const held = await holds(event.sessionID)
+			if (!held) return
+			event.effect = held.effect
+			event.message = [held.why, event.metadata?.[STEP], event.message].filter(Boolean).join("\n")
+		})
+		// Many tools ask for no permission in any mode, such as those that start another thread, which would get the rights that this
+		// one began with. So whatever isn't known to ask by itself, or to be harmless, is asked about here.
+		await ctx.tool.hook("execute.before", async ({ tool, sessionID, agent, messageID, id, input }) => {
+			const held = await holds(sessionID)
+			if (!held) return
+			if (held.effect === "deny") throw new Error(held.why)
+			if (ASK_THEMSELVES.has(tool) || HARMLESS.test(tool)) return
+			await ctx.permission.assert({
+				sessionID,
+				agent,
+				source: { type: "tool", messageID, id },
+				action: tool,
+				resources: ["*"],
+				metadata: { [STEP]: `It wants to use ${tool} with ${JSON.stringify(input)?.slice(0, 2000)}` },
+			} as Parameters<typeof ctx.permission.assert>[0])
+			// Not a second time when the tool asks after all.
+			approvedCalls.add(`${sessionID} ${messageID} ${tool}`)
+		})
+		await ctx.tool.hook("execute.after", ({ sessionID, messageID, tool }) => void approvedCalls.delete(`${sessionID} ${messageID} ${tool}`))
 
 		await ctx.tool.transform((tools) => {
 			const add = (name: string, description: string, properties: object, required: string[], execute: (input: any, context: any) => Promise<string>) =>
@@ -260,7 +302,9 @@ const plugin: Plugin.Plugin = {
 		const told = new Map<string, string>()
 		await ctx.session.hook("prompt", async ({ sessionID, metadata }) => {
 			// Not what this plugin or another agent says.
-			if (metadata?.sessionOrigin === undefined && (metadata?.[BY] === undefined || metadata[BY] === "user")) await manager.spoke(sessionID).catch((problem) => console.error("tasks: an answer of the user wasn't seen:", words(problem)))
+			const user = metadata?.sessionOrigin === undefined && (metadata?.[BY] === undefined || metadata[BY] === "user")
+			manager.heardFrom(sessionID, user)
+			if (user) await manager.spoke(sessionID).catch((problem) => console.error("tasks: an answer of the user wasn't seen:", words(problem)))
 			try {
 				const now = instructions()
 				if (told.get(sessionID) === now) return
