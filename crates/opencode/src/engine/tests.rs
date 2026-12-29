@@ -1115,7 +1115,7 @@ fn a_change_that_was_refused_gives_way_to_what_the_server_says() {
     assert_eq!(shown(&mut window, &mut code), ["a", "b", "c"]);
     code.send(Command::Order { session: ROOT.into(), messages: ["c", "b", "a"].map(str::to_owned).into() });
     assert_eq!(shown(&mut window, &mut code), ["c", "b", "a"], "it shows at once");
-    code.hear_call(Heard::Requeued { session: ROOT.into() });
+    code.hear_call(Heard::Requeued { session: ROOT.into(), touched: true });
     list(&mut code, &["a", "c"]);
     assert_eq!(shown(&mut window, &mut code), ["a", "c"]);
 }

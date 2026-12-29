@@ -1299,9 +1299,9 @@ impl Opencode {
                 Ok(messages) => self.take_older(session, messages),
                 Err(error) => self.refuse(ticket, calls::refusal(&error)),
             },
-            Heard::Requeued { session } => {
+            Heard::Requeued { session, touched } => {
                 if let Some(talk) = self.talks.get_mut(&session) {
-                    talk.changed();
+                    talk.changed(touched);
                     self.read_queue(&session);
                 }
             }
