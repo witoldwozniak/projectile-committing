@@ -556,6 +556,18 @@ fn text_that_streams_on_after_a_lost_connection_waits_for_the_whole() {
 }
 
 #[test]
+fn a_server_with_another_password_is_said_in_plain_words() {
+    let mut code = new();
+    let mut error = refused();
+    error.kind = crate::testing::WireKind::Status { status: 401, tag: None, message: Some("Authentication".into()) };
+    code.hear(Incoming::StreamDown(error));
+    let news = code.poll();
+    let why = news.iter().find_map(|update| if let Update::Offline(why) = update { Some(why) } else { None });
+    let why = why.expect("it is said");
+    assert!(why.ends_with("because it was started with another password.") && !why.contains("401"), "{why}");
+}
+
+#[test]
 fn a_text_that_grows_is_told_piece_by_piece() {
     let (mut code, mut window) = (new(), Window::default());
     step(&mut code, "msg_2");
