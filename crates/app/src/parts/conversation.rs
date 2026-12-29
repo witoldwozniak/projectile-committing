@@ -168,6 +168,48 @@ mod tests {
         assert!(drawn.state.writing().edit.focused, "the cursor is back in the text box");
     }
 
+    /// Whoever only looked at it goes on writing. By the keyboard they come back to where they were, on the file.
+    #[test]
+    fn after_a_file_was_looked_at_the_letters_go_where_they_went_before() {
+        let look = |by_key: bool, close: fn(&mut Runtime<App>)| {
+            let (mut drawn, _asked) = window(2, false);
+            drawn.window_focus(true);
+            drawn.update(|s, _| {
+                let data = Some("bGFtcA==".into());
+                let files = vec![types::Attachment { name: "lamp.txt".into(), mime: "text/plain".into(), data }];
+                let says = UserMessage { id: "msg_901".into(), created: Some(2), files, ..Default::default() };
+                s.store.apply(Update::Message { session: HERE.into(), message: Box::new(Message::User(says)) });
+            });
+            run(&mut drawn, 60);
+            host::click(&mut drawn, &format!("text-box-{HERE}/prompt"));
+            run(&mut drawn, 5);
+            assert!(drawn.state.writing().edit.focused, "they write");
+            let chip = "attached-msg_901--0";
+            if by_key {
+                drawn.update(move |_, tx| tx.focus(chip, true));
+                run(&mut drawn, 5);
+                drawn.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE });
+                drawn.key_up(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE });
+            } else {
+                host::click(&mut drawn, chip);
+            }
+            run(&mut drawn, 60);
+            assert!(drawn.state.display.state.has_dialog(), "it is open");
+            close(&mut drawn);
+            run(&mut drawn, 60);
+            assert!(!drawn.state.display.state.has_dialog(), "it is closed");
+            drawn.key(rune::KeyEvent { key: rune::Key::Text("x".into()), mods: rune::Mods::NONE });
+            run(&mut drawn, 5);
+            drawn.state.writing().edit.text.contains('x')
+        };
+        let escape = |drawn: &mut Runtime<App>| {
+            drawn.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+        };
+        assert!(look(false, escape), "after Escape");
+        assert!(look(false, |drawn| host::click(drawn, "over-close")), "after the cross");
+        assert!(!look(true, escape), "the file has the keyboard again");
+    }
+
     /// What Rune warns about can be a defect that nobody sees, such as a view that stays as it was.
     #[test]
     fn the_pointer_on_its_way_through_the_window_makes_no_warnings() {

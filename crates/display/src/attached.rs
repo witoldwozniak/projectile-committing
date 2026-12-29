@@ -243,7 +243,7 @@ pub fn view<H: DisplayHost>(s: &H, item: &Item) -> El {
     let look: &Look = s.look();
     let picture = match s.display().attached.known.get(item) {
         None => return col(),
-        Some(Err(why)) => return frame::note(look, "The file can't be shown", why),
+        Some(Err(why)) => return failed(s, item, why),
         Some(Ok(Content::Broken(why))) => return frame::note(look, "The file can't be shown", why),
         Some(Ok(Content::Pdf(bytes))) => return pdf(s, item, bytes),
         Some(Ok(Content::Text(edit))) => return words::<H>(look, &title(s.store(), item), item, edit),
@@ -253,6 +253,20 @@ pub fn view<H: DisplayHost>(s: &H, item: &Item) -> El {
         return frame::note(look, "The picture can't be read", &why.to_string());
     }
     shown(picture, |shown| shown)
+}
+
+/// Says why it isn't here, and asks again for messages that didn't load.
+fn failed<H: DisplayHost>(s: &H, item: &Item, why: &str) -> El {
+    let look: &Look = s.look();
+    let Item::Attached { session, .. } = item else { unreachable!("only an attached file is drawn") };
+    let note = frame::note(look, "The file can't be shown", why);
+    let lost = s.store().talk(session).is_some_and(|talk| !talk.loaded && talk.problem.is_some());
+    let session = session.clone();
+    note.children(lost.then(|| {
+        look::button(look, "attached-again", "Try again").on_press(move |s: &mut H, _: &mut Tx| {
+            s.send(Command::Reload { session: session.clone() });
+        })
+    }))
 }
 
 /// Another part draws it, as it does with a file of the project.

@@ -379,6 +379,17 @@ pub(crate) fn several(look: Look) -> Window {
     stage
 }
 
+fn lost(look: Look) -> Window {
+    let mut stage = guide(look);
+    let away = types::Session { id: "ses_away".into(), directory: "/work/lighthouse".into(), ..Default::default() };
+    stage.store.apply(Update::Session(Box::new(away)));
+    stage.store.apply(Update::MessagesFailed { session: "ses_away".into(), why: "The server didn't answer.".into() });
+    let item = Item::Attached { session: "ses_away".into(), message: "msg_plan".into(), step: None, at: 0 };
+    crate::show(&mut stage, ROOT, item, host::Beside::Over, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
 /// Nobody can write in it.
 fn notes(look: Look) -> Window {
     let text = "# How bright each lamp is, in candelas\n[lamps]\nfirst = 1200\npier = 300\n\n[turns]\nseconds = 7.5\n";
@@ -497,6 +508,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/table", "A table", ONE, |look| one(look, a("docs/rooms.csv")), draw),
         Scene::new("display/picture", "A picture", ONE, picture, draw),
         Scene::new("display/attached", "One of the pictures that came with a message", TWO, several, draw),
+        Scene::new("display/attached-lost", "The messages that it is in didn't load", TWO, lost, draw),
         Scene::new("display/attached-text", "Text that came with a message", TWO, notes, draw),
         Scene::new("display/folder", "The files of the project", ONE, folder, draw),
         Scene::new(

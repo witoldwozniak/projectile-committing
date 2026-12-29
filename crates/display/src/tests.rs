@@ -788,7 +788,7 @@ fn text_of_a_message_is_read_and_not_changed_and_a_pdf_goes_to_its_view() {
 
 /// What was asked for before that may never come.
 #[test]
-fn a_new_connection_asks_again_for_the_messages_of_an_attached_file() {
+fn the_messages_of_an_attached_file_are_asked_for_again_after_a_new_connection_or_by_hand() {
     let mut stage = shows(Look::dark(), &[]);
     let info = types::Session { id: "ses_away".into(), directory: "/work/lighthouse".into(), ..Default::default() };
     stage.store.apply(Update::Session(Box::new(info)));
@@ -803,6 +803,17 @@ fn a_new_connection_asks_again_for_the_messages_of_an_attached_file() {
     assert_eq!(asks(&mut stage), 1);
     hear(&mut stage, &Update::Connected, &mut Tx::default());
     assert_eq!(asks(&mut stage), 2);
+    let mut page = drawn(stage, (1240.0, 760.0));
+    assert!(page.find("attached-again").is_none(), "it is still loading");
+    page.update(|s, tx| {
+        s.store.apply(Update::MessagesFailed { session: "ses_away".into(), why: "The pier is closed.".into() });
+        poll(s, tx);
+    });
+    page.frame(1.0 / 60.0);
+    assert!(words(&mut page).contains("The pier is closed."));
+    click(&mut page, "attached-again");
+    let again = Command::Reload { session: "ses_away".into() };
+    assert_eq!(page.state.done.last(), Some(&Done::Sent(again)));
 }
 
 /// It is read in the background, mostly after the view was drawn without it. Nothing else may come that draws it again.

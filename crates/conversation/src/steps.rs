@@ -254,6 +254,9 @@ pub(crate) fn files<H: ConversationHost>(
         chip.role("button")
             .label(format!("Show {name}"))
             .focusable(true)
+            // Whoever clicks only looks, and goes on writing where they were.
+            .keyboard_focus_only()
+            .preserve_focus_on_press(true)
             .hover(look.selected)
             .press_scale(motion::PRESSED)
             .focus_ring(2.0, 0.0, look.accent)
