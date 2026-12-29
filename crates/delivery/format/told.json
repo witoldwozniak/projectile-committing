@@ -30,5 +30,6 @@
   { "rests": true },
   { "versions": { "programs": [{ "program": "OpenCode", "installed": "2.6.7", "newest": "2.6.8" }], "models": [] } },
   { "limits": [{ "provider": "standin", "name": "Stand-in", "limits": [{ "name": "Week", "percent": 91.0, "used_up": false }] }] },
-  { "problems": ["The tracker stopped and is started again."] }
+  { "problems": ["The tracker stopped and is started again."] },
+  { "wrong": [{ "about": "tracker", "words": "The tracker stopped and is started again." }] }
 ]

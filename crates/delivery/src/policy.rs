@@ -41,6 +41,9 @@ pub const BODY: usize = 200;
 /// The same for the title of a conversation.
 pub const TITLE: usize = 80;
 
+/// How often every window gets a sign of life. It gives up on this program after three times as long (`windows.rs`).
+pub const ALIVE: Time = 10 * SECOND;
+
 /// How long the tracker may be out of reach before the user is told. It takes a moment to start, and is asked every second.
 pub const OUT_OF_REACH: Time = 2 * SECOND;
 
