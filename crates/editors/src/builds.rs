@@ -16,7 +16,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::replace::{real, replace, stamp};
+use crate::replace::{read_whole, real, replace, stamp};
 use crate::{Answers, Asset, Editor};
 
 mod versions;
@@ -68,7 +68,11 @@ impl Answers for Build {
     }
     fn answer(&mut self, ask: Value) -> Result<Value, String> {
         let ask = serde_json::from_value(ask).map_err(|odd| odd.to_string())?;
-        Build::answer(self, &ask)
+        match ask {
+            Ask::Open | Ask::Picture { .. } => read_whole(&self.path.clone(), || Build::answer(self, &ask)),
+            // What is changed is what the user saw, or nothing.
+            Ask::Change { .. } | Ask::Undo { .. } => Build::answer(self, &ask),
+        }
     }
 }
 
@@ -378,7 +382,7 @@ impl Build {
         if let Ask::Undo { .. } = ask {
             self.undo(&now).map_err(fresh)?;
             // It is done, whatever comes of looking at it.
-            let shown = self.answer(&Ask::Open);
+            let shown = read_whole(&self.path.clone(), || self.answer(&Ask::Open));
             return shown
                 .map_err(|why| fresh(format!("Your last change was taken back, but the build can't be shown: {why}")));
         }

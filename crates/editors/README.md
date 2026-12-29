@@ -96,6 +96,8 @@ files on this computer. `src/replace.rs` is the only place that writes, and it
   goes back into its own row, and when that isn't clear any more, into none.
 
 Two changes at once are therefore not brought together there: the later one is refused, and the user sends it again.
+A program that saves slowly leaves half a file for a moment. So when a file can't be read right after somebody wrote to it,
+it is read again once it rests for a second, and only then is it called broken (`read_whole` in `src/replace.rs`).
 CSV and JSON can be changed up to 8 MB. Data can't undo a change yet.
 
 A database is opened for reading only, without trusting what it defines, and no file is made beside it. One that a crash
