@@ -175,6 +175,15 @@ mod tests {
     }
 
     #[test]
+    fn a_menu_opens_over_the_app() {
+        let mut drawn = drawn(app(Tab::Projects, 1.0), SMALL);
+        assert!(!host::words(&mut drawn).contains("New conversation"));
+        host::click(&mut drawn, "project-menu");
+        run(&mut drawn, 5);
+        assert!(host::words(&mut drawn).contains("New conversation"), "{}", host::words(&mut drawn));
+    }
+
+    #[test]
     fn a_touch_that_wakes_the_phone_answers_nothing() {
         use approvals::ApprovalsHost as _;
         let recorded = recorded();

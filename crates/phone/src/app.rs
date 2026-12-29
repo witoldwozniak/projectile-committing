@@ -779,6 +779,10 @@ impl projects::ProjectsHost for App {
     fn focused(&self) -> bool {
         self.visible
     }
+    fn same_folders(&self) -> bool {
+        // The folders are the computer's, and the phone can't pick one of those.
+        false
+    }
     fn written_in(&self, home: &str) -> Vec<&str> {
         let new = |draft: &&Draft| self.store().session(&draft.session).is_none() && draft.summary().words.is_some();
         let here = |draft: &&Draft| self.store().projects.around(&draft.directory) == home;

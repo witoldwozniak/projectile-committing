@@ -36,7 +36,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(notes(s))
         .child(page.grow(1.0).min_h(0.0).w_full())
         .child(look::line_across(look))
-        .child(tabs(s).pb(bottom));
+        .child(tabs(s).pb(bottom))
+        // Menus, the search and small notes hang on it.
+        .child(
+            rune::el()
+                .key(projects::LAYER)
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .overlay_target(projects::LAYER),
+        );
     // What stands over the app keeps clear of the notch and the round corners too.
     let over = display::layer(s)
         .map(|over| col().key("over-app").pin(Some(top), Some(right), Some(bottom), Some(left)).child(over));
