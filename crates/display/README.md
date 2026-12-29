@@ -103,7 +103,8 @@ Somebody decides by what they read there (`changes.rs`, `Item::Asked`), so nothi
   and it is kept with the change after the answer. When the harness couldn't look, or the request is gone before its change
   arrives, only the name in the heading is there to go by.
 
-The card that asks opens it in the dialog, which needs no plugin, and says the same as this view in the same words.
+The card that asks opens it in the dialog, which needs no plugin, and says the same as this view in the same words. One
+thing stands only on the card: that a file was changed after the agent asked, so that a "yes" did nothing yet.
 
 One limit: OpenCode takes the indentation that all lines of a part share away before it asks, so a part can stand further
 to the left here than in the file.

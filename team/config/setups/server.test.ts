@@ -122,8 +122,10 @@ test("a secret reaches the command and nothing else", async () => {
 	const session = await server.session(project)
 	// It is there, whole, and whatever prints it shows something else in its place, also in two pieces.
 	const { output } = await server.shell(session, 'echo "${#LAMP_TOKEN} $LAMP_TOKEN"; printf "%s" "${LAMP_TOKEN%more}"; sleep 0.1; echo more; env | grep LAMP >&2; ps axww')
-	expect(output).toContain(`${SECRET.length} [hidden]`)
-	expect(output).toMatch(/\[hidden\]\\n\[hidden\]\\n.*LAMP_TOKEN=\[hidden\]|LAMP_TOKEN=\[hidden\].*\[hidden\]\\n\[hidden\]/s)
+	// The error output comes through a pipe of its own, so its line can stand before, between or behind the other two.
+	const wrong = "LAMP_TOKEN=[hidden]\\n"
+	expect(output).toContain(wrong)
+	expect(output.replace(wrong, "")).toContain(`${SECRET.length} [hidden]\\n[hidden]\\n`)
 	const failed = await server.shell(session, "echo $LAMP_TOKEN; exit 3")
 	expect(failed.output).toContain("[hidden]")
 	expect(failed.output).toContain('"exit":3')

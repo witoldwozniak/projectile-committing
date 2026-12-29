@@ -2129,46 +2129,75 @@ fn a_change_goes_away_under_the_pointer() {
     }
 }
 
+/// Presses `key` and has `act` happen before the window handles it, so that it still goes to what was drawn.
+fn too_late(page: &mut Runtime<Window>, key: rune::Key, act: impl FnOnce(&mut Window)) {
+    page.key(KeyEvent { key, mods: rune::Mods::NONE });
+    act(&mut page.state);
+    page.frame(1.0 / 60.0);
+    then(page, |_, _| {});
+}
+
 #[test]
 fn what_the_user_writes_in_goes_away_under_their_hands() {
-    let gone = |id: files::Id| {
-        move |s: &mut Window| s.part.files.unread(&id, &Refusal::Failed("There is no such file.".into()))
+    let gone = |s: &mut Window, path: &str| {
+        s.part.files.unread(&id(path), &Refusal::Failed("There is no such file.".into()));
     };
-    let types =
-        |page: &mut Runtime<Window>| page.key(KeyEvent { key: rune::Key::Text("x".into()), mods: rune::Mods::NONE });
-    // A letter, a click and the wheel are on their way while the file goes.
-    let mut page = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
-    page.pointer_down(300.0, 300.0);
-    page.pointer_up(300.0, 300.0);
-    page.frame(1.0 / 60.0);
+    let letter = || rune::Key::Text("x".into());
+    let types = |page: &mut Runtime<Window>| {
+        page.key(KeyEvent { key: letter(), mods: rune::Mods::NONE });
+        page.frame(1.0 / 60.0);
+    };
+    let in_the_editor = || {
+        let mut page = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+        page.pointer_down(300.0, 300.0);
+        page.pointer_up(300.0, 300.0);
+        page.frame(1.0 / 60.0);
+        page
+    };
+    let mut page = in_the_editor();
     types(&mut page);
-    page.frame(1.0 / 60.0);
     let text = page.state.part.files.page(&id("src/lamp.rs")).expect("it is here").0.to_owned();
     assert!(text.contains('x'), "the text has the keyboard");
-    types(&mut page);
-    page.pointer_down(300.0, 340.0);
-    then(&mut page, |s, _| gone(id("src/lamp.rs"))(s));
-    page.pointer_up(300.0, 340.0);
-    then(&mut page, |s, _| empties(s));
+    // One without unsaved text, which would stay.
+    let mut page = in_the_editor();
+    too_late(&mut page, letter(), |s| gone(s, "src/lamp.rs"));
     // A table.
     let mut page = drawn(one(Look::dark(), a("docs/rooms.csv")), LONE);
-    point_at(&mut page, "The watch room");
     let (right, bottom, _) = edges(&page, "The watch room");
     page.pointer_down(right as f32 - 4.0, bottom as f32 - 4.0);
-    page.key(KeyEvent { key: rune::Key::Down, mods: rune::Mods::NONE });
-    then(&mut page, |s, _| gone(id("docs/rooms.csv"))(s));
     page.pointer_up(right as f32 - 4.0, bottom as f32 - 4.0);
-    then(&mut page, |s, _| empties(s));
+    page.frame(1.0 / 60.0);
+    too_late(&mut page, rune::Key::Down, |s| gone(s, "docs/rooms.csv"));
     // A comment.
     let mut stage = one(Look::dark(), a("src/lamp.rs"));
     comment::begin(&mut stage, ROOT, "src/lamp.rs", (1, 1), &mut Tx::default());
     let mut page = drawn(stage, LONE);
     click(&mut page, "comment-words");
     types(&mut page);
-    page.frame(1.0 / 60.0);
     assert_eq!(page.state.part.comment.as_ref().map(|comment| &*comment.words.text), Some("x"));
+    too_late(&mut page, letter(), |s| s.part.comment = None);
+    // The address of a page.
+    let mut stage = one(Look::dark(), Item::Web { address: "https://example.org/".into(), profile: Profile::Agents });
+    stage.part.web.stand_in(PAGE.as_bytes());
+    let mut page = drawn(stage, LONE);
+    click(&mut page, "address-0");
+    page.key(KeyEvent { key: letter(), mods: rune::Mods::NONE });
+    assert!(page.state.part.web.let_go(), "the address has the keyboard");
+    (0..4).for_each(|_| _ = page.frame(1.0 / 60.0));
+    // Escape and a letter right after it, before the window draws again.
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    comment::begin(&mut stage, ROOT, "src/lamp.rs", (1, 1), &mut Tx::default());
+    let mut page = drawn(stage, LONE);
+    click(&mut page, "comment-words");
+    page.key(KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
     types(&mut page);
-    then(&mut page, |s, _| s.part.comment = None);
+    assert!(page.state.part.comment.is_none());
+}
+
+#[test]
+fn a_change_that_is_gone_has_no_files() {
+    let (mut all, id) = (changes::All::default(), changes::Id::Asked("per_gone".into(), "a.md".into()));
+    assert!(all.state(&id).files().is_empty() && all.state_mut(&id).files().is_empty());
 }
 
 #[test]

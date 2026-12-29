@@ -213,7 +213,7 @@ fn a_call_that_did_not_load_is_not_said_to_be_all() {
     for wanted in ["something may be missing", "ls docs", "Thread's folder", "also what is missing above"] {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
-    assert!(!words.contains("Starts in") && !words.contains("Only what stands above"), "{words}");
+    assert!(!words.contains("Starts in") && !words.contains("What stands above"), "{words}");
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn a_call_that_was_changed_is_not_taken_at_its_word() {
     for wanted in ["OpenCode will run this", "The agent's call:", "What OpenCode will run, this one time"] {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
-    assert!(!words.contains("Only what stands above"), "{words}");
+    assert!(!words.contains("What stands above"), "{words}");
     let at = |line: &str| words.lines().position(|known| known == line).unwrap_or_else(|| panic!("no {line}: {words}"));
     assert!(at("rm -rf docs") < at("ls docs"), "what will run comes first: {words}");
     assert!(drawn.find(&format!("always-{}", first(&drawn.state))).is_none());
@@ -263,17 +263,17 @@ fn what_nobody_can_tell_for_sure_is_said_and_the_whole_call_stands_there() {
     for wanted in ["This app can't tell for sure what of this will run", "What OpenCode reads in it, this one time"] {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
-    assert!(!words.contains("OpenCode will run") && !words.contains("Only what stands above"), "{words}");
+    assert!(!words.contains("OpenCode will run") && !words.contains("What stands above"), "{words}");
     let request = drawn.state.store.requests()[0].clone();
     let Ask::Approval(approval) = &request.ask else { panic!("it is an approval") };
     // All of the call and of what the harness reads in it stands there as large as a command does elsewhere.
     let large = |lines: Vec<super::super::approval::Line>| {
         lines.into_iter().filter_map(|line| line.told().map(str::to_owned)).collect::<Vec<_>>().join("\n")
     };
-    let shown = large(super::super::approval::lines(approval, approval.fits()));
+    let shown = large(super::super::approval::lines(approval, approval.fits(), &Outdated::default()));
     assert!(approval.resources.iter().all(|resource| shown.contains(resource)), "{shown}");
     let Ask::Approval(changed) = changed(Look::dark()).store.requests()[0].ask.clone() else { panic!("an approval") };
-    let shown = large(super::super::approval::lines(&changed, changed.fits()));
+    let shown = large(super::super::approval::lines(&changed, changed.fits(), &Outdated::default()));
     assert!(shown.contains("rm -rf docs") && shown.lines().any(|line| line == "ls docs"), "{shown}");
     assert!(drawn.find(&format!("always-{}", request.id)).is_none());
     assert!(drawn.find(&format!("once-{}", request.id)).is_some());
@@ -458,7 +458,7 @@ fn a_file_shows_what_would_change() {
     let words = host::words(&mut drawn(file(Look::dark())));
     assert!(words.contains("Changes: docs/guide.md (+1 -1)") && words.contains("+Bring a small lamp."), "{words}");
     assert!(!words.contains("newString"), "the change says it already");
-    assert!(words.contains("+++ docs/guide.md") && !words.contains("Index:") && !words.contains("==="), "{words}");
+    assert!(!words.contains("+++") && !words.contains("Index:") && !words.contains("==="), "{words}");
     assert!(words.contains("Every use of edit, whatever it is given"));
 }
 
@@ -1205,17 +1205,383 @@ fn a_change_that_is_only_partly_there_cannot_be_allowed_unawares() {
         ] {
             assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
         }
-        assert!(!words.contains("in all") && !words.contains("Only what stands above"), "{words}");
+        assert!(!words.contains("in all") && !words.contains("What stands above"), "{words}");
         let request = first(&drawn.state);
         assert!(drawn.find(&format!("always-{request}")).is_none());
-        assert!(words.lines().any(|line| line == "More below, scroll to read it · 5003 lines here"), "{words}");
+        assert!(words.lines().any(|line| line == "More below, scroll to read it · 5001 lines here"), "{words}");
         // The button says it too, all of it in the card.
         let once = format!("once-{request}");
         assert!(words.lines().any(|line| line == "Allow all, also what isn't shown"), "{words}");
         let ([x, _, w, _], _) = drawn.presented(&once).unwrap();
         assert!(x >= 0.0 && x + w <= width, "{x} and {w} in {width}");
+        assert_eq!(color_of(&drawn, &once), Some(drawn.state.look.raised), "nothing invites to press it");
         host::click(&mut drawn, &once);
         assert_eq!(answered(&drawn), [(request, Answer::Once)]);
+    }
+}
+
+#[test]
+fn a_change_that_stands_there_whole_has_a_main_button() {
+    let drawn = drawn(file(Look::dark()));
+    let look = &drawn.state.look;
+    let request = first(&drawn.state);
+    assert_eq!(color_of(&drawn, &format!("once-{request}")), Some(look.accent));
+    assert_eq!(color_of(&drawn, &format!("reject-{request}")), Some(look.raised));
+}
+
+/// What `key` is filled with.
+fn color_of(drawn: &Runtime<Window>, key: &str) -> Option<rune::Color> {
+    let all = drawn.elements();
+    all.iter().find(|one| one.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}")).effective_fill
+}
+
+fn changed_by_patch(change: Change, written: &str) -> Window {
+    approval_as(Look::dark(), |approval| {
+        approval.action = "edit".into();
+        approval.resources = vec![change.path.clone()];
+        let input = json!({"patchText": written});
+        approval.step =
+            Some(Box::new(Step { tool: "patch".into(), input, changes: vec![change.clone()], ..Step::default() }));
+    })
+}
+
+fn change(path: &str, patch: &str) -> Change {
+    Change { path: path.into(), change: ChangeKind::Modified, added: 1, removed: 1, patch: Some(patch.into()) }
+}
+
+#[test]
+fn what_happens_to_other_files_is_told_above_the_change() {
+    let mut stage = moved(Look::dark());
+    let mut request = stage.store.requests()[0].clone();
+    let Ask::Approval(approval) = &mut request.ask else { panic!("an approval") };
+    approval.uncompared = vec!["/etc/lamps".into()];
+    stage.hear(Update::Asked(request));
+    let words = host::words(&mut drawn(ready(stage)));
+    let at =
+        |wanted: &str| words.lines().position(|line| line == wanted).unwrap_or_else(|| panic!("{wanted}: {words}"));
+    for says in [
+        "docs/guide.py is moved to docs/rooms/guide.py. All of its content moves, not only these lines.",
+        "docs/rooms/guide.py is there already. Allowing replaces it.",
+        "It isn't known whether /etc/lamps was changed after the agent asked.",
+    ] {
+        assert!(at(says) < at("Changes: docs/rooms/guide.py (+1 -1)"), "{words}");
+    }
+}
+
+#[test]
+fn a_change_that_would_undo_another_can_only_be_allowed_knowingly() {
+    let mut drawn = in_front(ready(file(Look::dark())), (760.0, 700.0), draw);
+    let request = first(&drawn.state);
+    let key = |what: &str| format!("{what}-{request}");
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &key("once"));
+    assert_eq!(answered(&drawn), [(request.clone(), Answer::Once)]);
+    // Somebody changed the file in the meantime, so the harness didn't do it.
+    let ticket = *drawn.state.part.sent.keys().next().expect("an answer is on its way");
+    let files = vec!["docs/guide.md".to_owned()];
+    let refused = Update::Refused { ticket, why: Refusal::Outdated { why: "It was changed.".into(), files } };
+    // The adapter says first that the answer didn't get through, and then why.
+    drawn.update(|s, tx| {
+        let failed = Update::Answering { request: request.clone(), sent: false };
+        for update in [failed, refused.clone()] {
+            assert_eq!(crate::shows_itself(s, &update), update == refused);
+            s.hear(update.clone());
+            crate::hear(s, &update, tx);
+        }
+    });
+    show(&mut drawn);
+    let words = host::words(&mut drawn);
+    for wanted in [
+        "docs/guide.md was changed after the agent asked, so nothing was done yet. Allowing undoes that change.",
+        "What stands above. It undoes what changed in docs/guide.md since",
+        "This card changed: more is known now. Read it again.",
+        "Not offered here: a file was changed after the agent asked",
+    ] {
+        assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
+    }
+    assert!(drawn.find(&key("always")).is_none());
+    // The button in the same place means something else now, so a second click has to wait.
+    host::click(&mut drawn, &key("once"));
+    assert_eq!(answered(&drawn).len(), 1);
+    drawn.pointer_move(1.0, 1.0);
+    settle(&mut drawn);
+    assert_eq!(color_of(&drawn, &key("once")), Some(drawn.state.look.raised), "nothing invites to press it");
+    drawn.state.part.pass(TOO_SOON);
+    host::click(&mut drawn, &key("once"));
+    assert_eq!(answered(&drawn)[1..], [(request.clone(), Answer::Anyway)]);
+}
+
+#[test]
+fn the_agent_can_be_told_to_look_again() {
+    for size in [(760.0, 700.0), (320.0, 700.0)] {
+        let mut drawn = in_front(outdated(Look::dark()), size, draw);
+        let again = format!("again-{}", first(&drawn.state));
+        let ([x, _, w, _], _) = drawn.presented(&again).unwrap();
+        assert!(x >= 0.0 && x + w <= size.0, "{x} and {w} in {}", size.0);
+        host::click(&mut drawn, &again);
+        let words = "docs/guide.md changed since you read it. Read it again before you change it.";
+        assert_eq!(answered(&drawn), [(first(&drawn.state), Answer::RejectWith(words.into()))]);
+    }
+}
+
+#[test]
+fn the_rest_of_a_large_change_can_be_opened() {
+    let mut drawn = in_front(cut(Look::dark()), (760.0, 700.0), draw);
+    let request = first(&drawn.state);
+    host::click(&mut drawn, &format!("whole-docs/rooms.md-{request}"));
+    let item = types::Item::Asked { request, path: "docs/rooms.md".into() };
+    assert_eq!(drawn.state.done, [Done::Showed(item, host::Beside::Over)]);
+}
+
+/// The harness also names a file when it shortened only what the agent wrote, and the change itself is whole.
+#[test]
+fn a_change_that_is_whole_after_all_is_shown_as_whole() {
+    let mut stage = file(Look::dark());
+    let mut request = stage.store.requests()[0].clone();
+    let Ask::Approval(approval) = &mut request.ask else { panic!("an approval") };
+    approval.cut = vec!["docs/guide.md".into()];
+    stage.hear(Update::Asked(request.clone()));
+    let mut drawn = drawn(ready(stage));
+    let words = host::words(&mut drawn);
+    assert!(!words.contains("Only the first") && words.contains("What stands above, this one time"), "{words}");
+    assert!(drawn.find(&format!("always-{}", request.id)).is_some());
+}
+
+#[test]
+fn a_change_that_nobody_can_see_is_told() {
+    let says = "In guide.md only spaces, tabs or the ends of lines change.";
+    for (lines, end) in [
+        ("-a\r\n+a\n", "-a⟨1 CR⟩"),
+        ("-a\n+a   \n", "+a⟨3 spaces⟩"),
+        ("-a\n+a \t\r\n", "+a⟨1 space, 1 tab, 1 CR⟩"),
+        ("-a\n-b\n+\ta\n+\tb\n+\t\n", "+⟨1 tab⟩"),
+    ] {
+        let patch = format!("--- guide.md\n+++ guide.md\n@@ -1,2 +1,2 @@\n{lines}");
+        let words = host::words(&mut drawn(changed_by_patch(change("guide.md", &patch), "")));
+        assert!(words.contains(says) && words.lines().any(|line| line == end), "{lines:?}: {words}");
+    }
+    let words = host::words(&mut drawn(file(Look::dark())));
+    assert!(!words.contains("only spaces") && !words.contains("is moved") && !words.contains("indentation"), "{words}");
+}
+
+/// What a card about an approval has to judge by, line by line.
+fn judged_by(stage: &Window) -> Vec<String> {
+    use crate::approval::{Evidence, Line};
+    let Ask::Approval(approval) = &stage.store.requests()[0].ask else { panic!("an approval") };
+    let words = |line: &Line| match line {
+        Line::Says(says) => says.to_string(),
+        Line::Note(says) => (*says).to_owned(),
+        Line::Message(words) | Line::Code(words) | Line::Small(words) | Line::Open(words) => words.clone(),
+    };
+    let outdated = stage.part.outdated.get(&first(stage)).cloned().unwrap_or_default();
+    let evidence = Evidence::new(approval, approval.fits(), &outdated);
+    evidence.lines().flat_map(|line| words(line).lines().map(str::to_owned).collect::<Vec<_>>()).collect()
+}
+
+fn change_approval(stage: &mut Window, change: impl Fn(&mut Approval)) {
+    let mut request = stage.store.requests()[0].clone();
+    let Ask::Approval(approval) = &mut request.ask else { panic!("an approval") };
+    change(approval);
+    stage.hear(Update::Asked(request));
+    poll(stage, &mut Tx::default());
+}
+
+/// An approval of a patch, as OpenCode asks for it. Each part has the path, the change that is shown and the agent's lines.
+fn patched(parts: &[(&str, &str, &str)], end: &str) -> Window {
+    approval_as(Look::dark(), |approval| {
+        let changes = parts.iter().map(|(path, lines, _)| {
+            let count = |sign: char| lines.lines().filter(|line| line.starts_with(sign)).count() as u32;
+            let patch =
+                Some(format!("Index: /w/{path}\n=====\n--- /w/{path}\n+++ /w/{path}\n@@ -1,9 +1,9 @@\n{lines}"));
+            Change { path: (*path).into(), change: ChangeKind::Modified, added: count('+'), removed: count('-'), patch }
+        });
+        let written: String =
+            parts.iter().map(|(path, _, lines)| format!("*** Update File: {path}\n@@\n{lines}")).collect();
+        let input = json!({"patchText": format!("*** Begin Patch\n{written}{end}")});
+        approval.action = "edit".into();
+        let changes = changes.collect();
+        approval.step = Some(Box::new(Step { tool: "patch".into(), input, changes, ..Step::default() }));
+    })
+}
+
+#[test]
+fn indentation_that_the_harness_leaves_out_stands_there() {
+    const END: &str = "*** End Patch";
+    let shown = " if lamp:\n-    off()\n+    on()\n";
+    let deep = "     if lamp:\n-        off()\n+        on()\n";
+    let words = |parts: &[(&str, &str, &str)], end: &str| judged_by(&patched(parts, end)).join("\n");
+    let left_out = words(&[("a.py", shown, deep)], END);
+    let at = |wanted: &str| left_out.lines().position(|line| line == wanted).unwrap_or_else(|| panic!("{left_out}"));
+    let says = at("OpenCode leaves out some of the indentation here. The patch itself stands below.");
+    assert!(says < at("+    on()") && at("+    on()") < at("+        on()"), "{left_out}");
+    // The same line without it, in another file or in this one, hides nothing.
+    let other = ("b.py", "+    on()\n", "+    on()\n");
+    let twice = format!("{deep}@@\n-    on()\n+    on()\n");
+    for parts in [[("a.py", shown, deep), other], [other, ("a.py", shown, &twice)]] {
+        assert!(words(&parts, END).contains("leaves out some of the indentation"), "{parts:?}");
+    }
+    // OpenCode takes a line that starts with `+++` for the head of a file, and leaves it as it is.
+    let headlike = words(&[("a.py", " if lamp:\n+++0\n+    on()\n", "     if lamp:\n+++0\n+        on()\n")], END);
+    assert!(headlike.contains("leaves out some of the indentation"), "{headlike}");
+    // It leaves it only where the agent wrote it without indentation. Otherwise it is a line like any other.
+    let deep = "-        i++;\n+        ++i;\n";
+    let counted = words(&[("a.c", "-i++;\n+++i;\n", deep)], END);
+    assert!(counted.contains("leaves out some of the indentation"), "{counted}");
+    // It can have been either of the two, so it's said.
+    let either = words(&[("a.c", "-i++;\n+++i;\n", &format!("{deep}+++i;\n"))], END);
+    assert!(either.contains("leaves out some of the indentation"), "{either}");
+    // And it proves nothing against what another line shows.
+    let shown = " if lamp:\n+++i\n+    on()\n";
+    let beside = words(&[("a.py", shown, "     if lamp:\n+++i\n+  ++i\n+        on()\n")], END);
+    assert!(beside.contains("leaves out some of the indentation"), "{beside}");
+    let flat = words(&[("a.c", "-i++;\n+++i;\n", "-i++;\n+++i;\n")], END);
+    assert!(!flat.contains("indentation"), "{flat}");
+    // A line that isn't in the patch at all: nobody can tell.
+    let unknown = words(&[("a.py", "+    on()\n", "+off()\n")], END);
+    assert!(unknown.contains("may leave out some of the indentation"), "{unknown}");
+    let whole = words(&[("a.py", shown, shown), other], END);
+    assert!(!whole.contains("indentation"), "{whole}");
+    // Of a very long patch only the beginning comes here. What is there can be compared, and the last part can't.
+    let mut stage = patched(&[("a.py", shown, shown), ("b.py", "+    on()\n+    off()\n", "+    on()\n")], "");
+    change_approval(&mut stage, |approval| approval.input_cut = true);
+    let begun = judged_by(&stage).join("\n");
+    assert!(
+        begun.contains("may leave out some of the indentation") && begun.contains("The beginning of the patch"),
+        "{begun}"
+    );
+    // What there is of the last part proves nothing: the same line can follow without the indentation.
+    let mut stage = patched(&[("a.py", "+    on()\n", "+        on()\n")], "");
+    change_approval(&mut stage, |approval| approval.input_cut = true);
+    let begun = judged_by(&stage).join("\n");
+    assert!(begun.contains("may leave out some of the indentation"), "{begun}");
+}
+
+/// OpenCode calls a file new also when it is there, and names one that a patch changes by its full path.
+#[test]
+fn a_file_that_is_there_is_not_called_new() {
+    let words = |replaces: Vec<String>| {
+        judged_by(&approval_as(Look::dark(), |approval| {
+            let patch = "Index: /w/keep.txt\n===\n--- /w/keep.txt\n+++ /w/keep.txt\n@@ -0,0 +1,1 @@\n+new\n";
+            let change = Change { change: ChangeKind::Added, removed: 0, ..change("keep.txt", patch) };
+            approval.replaces = replaces.clone();
+            approval.step = Some(Box::new(Step { tool: "patch".into(), changes: vec![change], ..Step::default() }));
+        }))
+    };
+    let there = words(vec!["keep.txt".into()]);
+    assert_eq!(there[..2], ["keep.txt is there already. Allowing replaces it.", "Replaces: keep.txt (+1 -0)"]);
+    assert_eq!(words(Vec::new())[..2], ["New file: keep.txt (+1 -0)", "@@ -0,0 +1,1 @@"]);
+}
+
+#[test]
+fn blanks_that_change_are_counted() {
+    let shown = |lines: &str| {
+        let patch = format!("--- a\n+++ a\n@@ -1,1 +1,1 @@\n{lines}");
+        let words = judged_by(&changed_by_patch(change("a", &patch), ""));
+        words.into_iter().filter(|line| line.starts_with(['+', '-']) && !line.contains(" a")).collect::<Vec<_>>()
+    };
+    // Beside another change, too.
+    assert_eq!(shown("-\tx = 1\n-y\n+    x = 1\n+z\n"), ["-⟨1 tab⟩x = 1", "-y", "+⟨4 spaces⟩x = 1", "+z"]);
+    assert_eq!(shown("-x  =1\n+x =1\n"), ["-x⟨2 spaces⟩=1", "+x =1"]);
+    // Nothing is odd about indentation that goes on, or about a line that only moves.
+    assert_eq!(shown("-    x\n+    y\n"), ["-    x", "+    y"]);
+    assert_eq!(shown("-    x\n+y\n+    x\n"), ["-    x", "+y", "+    x"]);
+}
+
+/// Two files are there only in part, and one is whole.
+#[test]
+fn where_a_change_breaks_off_is_said_at_that_place() {
+    let mut stage = patched(&[("a.md", "+1\n+2\n", ""), ("b.md", "+3\n", ""), ("c.md", "+4\n", "")], "");
+    let mut request = stage.store.requests()[0].clone();
+    let Ask::Approval(approval) = &mut request.ask else { panic!("an approval") };
+    approval.cut = vec!["a.md".into(), "c.md".into(), "b.md".into()];
+    let step = approval.step.as_mut().unwrap();
+    (step.changes[0].added, step.changes[2].added) = (9000, 9000);
+    step.input = json!({});
+    stage.hear(Update::Asked(request));
+    let words = judged_by(&stage).join("\n");
+    let at =
+        |wanted: &str| words.lines().position(|line| line == wanted).unwrap_or_else(|| panic!("{wanted}: {words}"));
+    let breaks = |path: &str| at(&format!("Here the change to {path} breaks off. The rest of it isn't shown."));
+    assert!(at("+2") < breaks("a.md") && breaks("a.md") < at("Changes: b.md (+1 -0)"), "{words}");
+    assert!(at("+4") < breaks("c.md") && !words.contains("the change to b.md"), "{words}");
+}
+
+/// Rune shortens long lines in some places, and what doesn't wrap goes out of sight on the right.
+#[test]
+fn a_long_line_wraps_to_its_end() {
+    for command in
+        ["abcdefghi ".repeat(700), "abcdefghij".repeat(700), format!("echo new{};rm -rf docs", " ".repeat(200))]
+    {
+        let stage = approval_as(Look::dark(), |approval| {
+            shell(approval, json!({"command": command}));
+            approval.resources = vec![command.clone()];
+        });
+        let drawn = drawn(stage);
+        let all = drawn.elements();
+        let text = all.iter().find(|one| one.text.as_deref() == Some(&*command)).expect("it is there");
+        let [_, _, wide, high] = text.rect;
+        // A letter of this font is as wide as every other one.
+        let lines = if command.starts_with("echo") { 2.0 } else { (7000.0 * 7.8 / wide).floor() };
+        assert!(wide <= SIZE.0 && high >= lines * text::CODE.line_px(), "{high} high for {lines} lines");
+    }
+}
+
+/// Many large files in one approval.
+fn many(look: Look) -> Window {
+    approval_as(look, |approval| {
+        let change = |file: usize| {
+            let lines: String = (0..2000).map(|line| format!("+{line} of file {file}\n")).collect();
+            let (path, patch) = (format!("docs/{file}.md"), Some(lines));
+            Change { path, change: ChangeKind::Added, added: 2000, removed: 0, patch }
+        };
+        approval.action = "edit".into();
+        let changes = (0..40).map(change).collect();
+        approval.step = Some(Box::new(Step { tool: "edit".into(), changes, ..Step::default() }));
+    })
+}
+
+#[test]
+fn of_very_much_only_what_is_near_is_drawn_and_all_can_be_scrolled_to() {
+    let mut drawn = in_front(many(Look::dark()), SIZE, draw);
+    let lines =
+        |drawn: &mut Runtime<Window>| host::words(drawn).lines().filter(|line| line.contains(" of file ")).count();
+    let request = first(&drawn.state);
+    let words = host::words(&mut drawn);
+    assert!(
+        words.contains("New file: docs/0.md (+2000 -0)") && words.contains("More below, scroll to read it"),
+        "{words}"
+    );
+    // 40 heads, and 40 times 2,000 lines.
+    assert!(words.contains("80040 lines in all"), "{words}");
+    assert!(lines(&mut drawn) < 1000, "{} of 80,000 lines are drawn", lines(&mut drawn));
+    let area = format!("commands-{request}");
+    let buttons = drawn.find(&format!("once-{request}"));
+    let (x, y) = drawn.find(&area).unwrap();
+    // Heights that aren't known are guessed, so the end moves while it comes nearer.
+    for _ in 0..20 {
+        drawn.wheel(x, y, -1e6);
+        drawn.frame(FRAME);
+    }
+    let words = host::words(&mut drawn);
+    assert!(words.contains("1999 of file 39") && words.contains("The end · 80040 lines in all"), "{words}");
+    assert!(lines(&mut drawn) < 1000, "{} of 80,000 lines are drawn", lines(&mut drawn));
+    assert_eq!(drawn.find(&format!("once-{request}")), buttons, "no button moved");
+}
+
+/// Cut into pieces, it is the same text.
+#[test]
+fn nothing_is_lost_between_two_pieces() {
+    use crate::approval::{Evidence, Line};
+    for lines in [201, 250, 251, 1000] {
+        let text: String = (0..lines).map(|line| format!("+{line}\n")).collect();
+        let text = format!("{text}\n\nend");
+        let long = approval_as(Look::dark(), |approval| shell(approval, json!({"command": text})));
+        let Ask::Approval(approval) = &long.store.requests()[0].ask else { panic!("an approval") };
+        let shown = Evidence::new(approval, types::Fits::Yes, &Outdated::default());
+        let pieces: Vec<&str> =
+            shown.lines().filter(|line| matches!(line, Line::Code(_))).filter_map(Line::told).collect();
+        assert!(pieces.len() > 4 && pieces.iter().all(|piece| piece.split('\n').count() <= 50), "{}", pieces.len());
+        assert_eq!(pieces.join("\n"), text);
     }
 }
 
@@ -1226,4 +1592,253 @@ fn whatever_is_only_partly_there_is_named() {
     let words = host::words(&mut drawn);
     assert!(words.contains("Only the beginning of what is written to lamp"), "{words}");
     assert!(!words.contains('\u{202e}'), "nothing hidden: {words}");
+}
+
+/// What the agent wrote can come here without its end. That matters only when no change says the same.
+#[test]
+fn what_is_missing_of_the_agents_words_is_told_when_nothing_else_says_it() {
+    let says = "Only the beginning of what the agent gives to the tool stands here.";
+    let mut stage = file(Look::dark());
+    change_approval(&mut stage, |approval| approval.input_cut = true);
+    let words = host::words(&mut drawn(stage));
+    assert!(!words.contains(says) && words.contains("What stands above, this one time"), "{words}");
+    let mut stage = file(Look::dark());
+    change_approval(&mut stage, |approval| {
+        approval.input_cut = true;
+        approval.step.as_mut().unwrap().changes.clear();
+    });
+    let mut drawn = drawn(stage);
+    let words = host::words(&mut drawn);
+    let request = first(&drawn.state);
+    assert!(words.contains(says) && words.lines().any(|line| line == "Allow all, also what isn't shown"), "{words}");
+    assert!(drawn.find(&format!("always-{request}")).is_none());
+}
+
+/// "Always" would also allow another change that waits, whose file was changed by hand.
+#[test]
+fn when_always_is_refused_the_window_says_why_and_once_still_works() {
+    let mut drawn = drawn(file(Look::dark()));
+    let request = first(&drawn.state);
+    host::click(&mut drawn, &format!("always-{request}"));
+    let ticket = *drawn.state.part.sent.keys().next().expect("an answer is on its way");
+    let refused = Update::Refused { ticket, why: Refusal::Changed("Allow this one once.".into()) };
+    drawn.update(|s, tx| {
+        for update in [Update::Answering { request: request.clone(), sent: false }, refused.clone()] {
+            assert!(!crate::shows_itself(s, &update));
+            s.hear(update.clone());
+            crate::hear(s, &update, tx);
+        }
+    });
+    show(&mut drawn);
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &format!("once-{request}"));
+    assert_eq!(answered(&drawn), [(request.clone(), Answer::Always), (request, Answer::Once)]);
+}
+
+/// The files are the same as before, but not what is in them, and the harness counts that as told.
+#[test]
+fn a_file_that_changes_once_more_is_told_once_more() {
+    let mut drawn = in_front(outdated(Look::dark()), (760.0, 700.0), draw);
+    let request = first(&drawn.state);
+    let once = format!("once-{request}");
+    host::click(&mut drawn, &once);
+    assert_eq!(answered(&drawn), [(request, Answer::Anyway)]);
+    drawn.update(|s, _| refuse(s, &["docs/guide.md"]));
+    drawn.state.part.shown_for(Duration::ZERO);
+    drawn.frame(FRAME);
+    let words = host::words(&mut drawn);
+    assert!(words.contains("docs/guide.md was changed once more, so again nothing was done."), "{words}");
+    host::click(&mut drawn, &once);
+    assert_eq!(answered(&drawn).len(), 1, "this click was meant for what stood there before");
+    drawn.state.part.pass(TOO_SOON);
+    host::click(&mut drawn, &once);
+    assert_eq!(answered(&drawn).len(), 2);
+}
+
+/// The same without a frame that a test asks for: the card itself has to notice.
+#[test]
+fn a_second_refusal_starts_the_time_for_reading_anew() {
+    let mut stage = outdated(Look::dark());
+    let request = first(&stage);
+    let session = LIGHTHOUSE_COORDINATOR;
+    assert!(stage.part.settled_in(session));
+    let ticket = Ticket(7);
+    stage.part.sent.insert(ticket, Sent { request, typed: None, failed: true });
+    let files = vec!["docs/guide.md".to_owned()];
+    let why = Refusal::Outdated { why: "It was changed.".into(), files };
+    crate::hear(&mut stage, &Update::Refused { ticket, why }, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    assert!(!stage.part.settled_in(session));
+}
+
+/// Outside of the project nobody can look, and OpenCode calls a file new also when it is there.
+#[test]
+fn a_file_that_may_be_there_is_not_called_new() {
+    let path = "/etc/lamps";
+    let told = |change_kind: ChangeKind, moves: Vec<types::Moved>| {
+        judged_by(&approval_as(Look::dark(), |approval| {
+            let patch = "--- /etc/lamps\n+++ /etc/lamps\n@@ -0,0 +1,1 @@\n+new\n";
+            let change = Change { change: change_kind, removed: 0, ..change(path, patch) };
+            approval.uncompared = vec![path.into()];
+            approval.moves = moves.clone();
+            approval.step = Some(Box::new(Step { tool: "patch".into(), changes: vec![change], ..Step::default() }));
+        }))
+        .join("\n")
+    };
+    let says = "It isn't known whether /etc/lamps is there already. If it is, allowing replaces it.";
+    let added = told(ChangeKind::Added, Vec::new());
+    assert!(added.contains(says) && added.contains("Writes: /etc/lamps") && !added.contains("New file"), "{added}");
+    let moved = told(ChangeKind::Modified, vec![types::Moved { from: "lamps".into(), to: path.into() }]);
+    assert!(moved.contains(says) && moved.contains("lamps is moved to /etc/lamps."), "{moved}");
+    assert!(!told(ChangeKind::Modified, Vec::new()).contains(says));
+}
+
+/// The phone enlarges all of a view, so a card on a screen of 320 with letters 1.6 times as large has only 200 to stand in.
+#[test]
+fn nothing_runs_out_of_a_card_on_a_phone_with_large_letters() {
+    let outdated_and_cut = |look| {
+        let mut stage = cut(look);
+        refuse(&mut stage, &["docs/rooms.md"]);
+        stage
+    };
+    let stages: [(&str, &dyn Fn(Look) -> Window); 18] = [
+        ("approval", &approval),
+        ("long", &long),
+        ("missing", &missing),
+        ("elsewhere", &elsewhere),
+        ("changed", &changed),
+        ("unsure", &unsure),
+        ("anew", &anew),
+        ("file", &file),
+        ("cut", &cut),
+        ("moved", &moved),
+        ("outdated", &outdated),
+        ("outdated and cut", &outdated_and_cut),
+        ("automation", &automation),
+        ("one answer", &one_answer),
+        ("several answers", &several_answers),
+        ("two", &two),
+        ("used up", &used_up),
+        ("used up, each", &used_up_each),
+    ];
+    let mut out = std::collections::BTreeSet::new();
+    for (name, stage) in stages {
+        for (width, height) in [320.0, 375.0, 430.0].into_iter().flat_map(|wide| [(wide, 667.0), (wide, 1400.0)]) {
+            for scale in [1.0, 1.6] {
+                let (wide, high) = (width / scale, height / scale);
+                let drawn = in_window(stage(Look::dark().for_touch()), (wide, high));
+                let elements = drawn.elements();
+                let of_card = |path: &str| path.contains("waits-in-");
+                let edge = wide - look::space::S;
+                for one in elements.iter().filter(|one| of_card(&one.path)) {
+                    let [x, _, w, h] = one.rect;
+                    // A text on one line can be wider than the place that it has.
+                    let w = one.text_size.filter(|_| !one.truncate).map_or(w, |[text, _]| w.max(text));
+                    let inner = if one.text.is_some() || one.role == "button" { look::space::M } else { 0.0 };
+                    let to = if one.path.contains("request-") { edge - inner } else { wide };
+                    let what = one.text.clone().or(one.label.clone()).or(one.key.clone());
+                    // Whose choice it is, and which tool it is about.
+                    if one.text_cut && !what.as_deref().is_some_and(|what| what.starts_with("Next")) {
+                        out.insert(format!("{name} at {width}, {scale}: {what:?} is cut"));
+                    }
+                    if x < -0.5 || x + w > to + 0.5 {
+                        out.insert(format!("{name} at {width}, {scale}: {what:?} ends at {} of {to}", x + w));
+                    }
+                    let around = one.path.rsplit_once('/').map(|(path, _)| path);
+                    let around = elements.iter().find(|other| Some(&*other.path) == around);
+                    if let Some(around) = around.filter(|around| around.role == "button") {
+                        let [_, y, _, room] = around.rect;
+                        if one.rect[1] < y - 0.5 || one.rect[1] + h > y + room + 0.5 {
+                            out.insert(format!("{name} at {width}, {scale}: {what:?} is higher than its button"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(out.is_empty(), "{out:#?}");
+}
+
+/// What scrolls gives way before the line that says who wants to use what.
+#[test]
+fn the_name_of_the_tool_is_in_sight_on_a_phone_with_large_letters() {
+    let drawn = in_window(long(Look::dark().for_touch()), (375.0 / 1.6, 900.0 / 1.6));
+    let all = drawn.elements();
+    let tool = all.iter().find(|one| one.text.as_deref() == Some("shell")).expect("it is named");
+    assert!(tool.visible[3] >= tool.rect[3] - 1.0, "{:?} of {:?}", tool.visible, tool.rect);
+}
+
+/// The harness names all files that aren't as they were, and not which of them changed since the last answer.
+#[test]
+fn no_file_is_said_to_have_changed_once_more_when_nobody_knows() {
+    let mut stage = outdated(Look::dark());
+    refuse(&mut stage, &["docs/guide.md", "docs/map.md"]);
+    let words = judged_by(&stage).join("\n");
+    assert!(words.contains("The files changed once more, so again nothing was done."), "{words}");
+    for path in ["docs/guide.md", "docs/map.md"] {
+        let says = format!("{path} was changed after the agent asked. Allowing undoes that change.");
+        assert!(words.contains(&says) && !words.contains(&format!("{path} was changed once more")), "{words}");
+    }
+    // One of the two is as it was again. The other one didn't have to change for that.
+    refuse(&mut stage, &["docs/map.md"]);
+    let words = judged_by(&stage).join("\n");
+    assert!(!words.contains("docs/map.md was changed once more"), "{words}");
+}
+
+#[test]
+fn what_would_be_replaced_is_said_before_what_isnt_known_about_it() {
+    let words = judged_by(&approval_as(Look::dark(), |approval| {
+        approval.uncompared = vec!["/etc/lamps".into()];
+        approval.replaces = vec!["/etc/lamps".into()];
+    }));
+    let at = |wanted: &str| words.iter().position(|line| line == wanted).unwrap_or_else(|| panic!("{words:?}"));
+    let replaces = at("/etc/lamps is there already. Allowing replaces it.");
+    assert!(replaces < at("It isn't known whether /etc/lamps was changed after the agent asked."), "{words:?}");
+}
+
+/// What OpenCode does to the lines of a change before it shows them: `trimDiff` in its `tool/plugin/patch.ts`.
+fn trimmed(lines: &[String]) -> Vec<String> {
+    let takes = |line: &String| !line.starts_with("---") && !line.starts_with("+++");
+    let blanks = |line: &String| line[1..].len() - line[1..].trim_start().len();
+    let words = lines.iter().filter(|line| takes(line) && !line[1..].trim().is_empty());
+    let shared = words.map(blanks).min().unwrap_or(0);
+    let trim = |line: &String| match takes(line) {
+        true => format!("{}{}", &line[..1], line[1..].get(shared..).unwrap_or_default()),
+        false => line.clone(),
+    };
+    lines.iter().map(trim).collect()
+}
+
+/// Whatever a change looks like: when an added line has more in front of it than the card shows, the card says so.
+#[test]
+fn less_indentation_than_the_agent_wrote_is_always_said() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    // xorshift64
+    let mut below = |most: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % most) as usize
+    };
+    let (mut left_out, mut whole) = (0, 0);
+    for _ in 0..5_000 {
+        let (least, last) = (below(3) * 4, below(5));
+        let line = |_| {
+            let sign = ["+", "+", "-", " "][below(4)];
+            let depth = if below(4) == 0 { 0 } else { least + below(3) * 2 };
+            let words = ["on()", "off()", "++i;", "++0", "--i;", "+ 1", "- 1", "", " "][below(9)];
+            format!("{sign}{}{words}", " ".repeat(depth))
+        };
+        let written: Vec<String> = (0..=last).map(line).collect();
+        let shown = trimmed(&written);
+        let hides = written.iter().zip(&shown).any(|(written, shown)| written.starts_with('+') && written != shown);
+        let text = |lines: &[String]| lines.iter().map(|line| format!("{line}\n")).collect::<String>();
+        let part = ("a.c", &*text(&shown), &*text(&written));
+        let words = judged_by(&patched(&[part], "*** End Patch")).join("\n");
+        let says = words.contains("leaves out some of the indentation");
+        assert!(says || !hides, "{written:#?}\nis shown as {shown:#?}\nand the card says\n{words}");
+        left_out += usize::from(hides);
+        whole += usize::from(!says);
+    }
+    assert!(left_out > 500 && whole > 500, "{left_out} with less, {whole} where nothing was said");
 }

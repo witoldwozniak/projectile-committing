@@ -34,6 +34,19 @@ pub fn button(look: &Look, key: &str, words: &str) -> El {
         .child(rune::text(words.to_owned()).font(text::BODY).color(look.text).nowrap())
 }
 
+/// The same for words that a narrow place can't hold in one line, as on a phone with large letters: they wrap, and the
+/// button grows with them.
+pub fn wrapping_button(look: &Look, key: &str, words: &str) -> El {
+    let label = rune::text(words.to_owned()).font(text::BODY).color(look.text);
+    pressable(look, key, words)
+        .min_h(look.row)
+        .max_w_full()
+        .px(space::M)
+        .py(space::XS)
+        .fill(look.raised)
+        .child(label.wrap().align(rune::Align::Center).min_w(0.0).shrink())
+}
+
 /// A button with a picture on it. `says` is what it does, for the tooltip and for a screen reader. Add `on_press`.
 pub fn icon_button(look: &Look, key: &str, says: &str, glyph: &'static Icon) -> El {
     pressable(look, key, says)

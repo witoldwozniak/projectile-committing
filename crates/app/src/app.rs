@@ -218,7 +218,7 @@ impl App {
                 told
             }
         };
-        if let Some(told) = told.filter(|_| !projects::records::says_itself(self, update)) {
+        if let Some(told) = told.filter(|_| !projects::says_itself(self, update)) {
             self.problem = Some(told);
         }
     }
@@ -406,6 +406,7 @@ impl App {
             Update::Refused { .. }
                 if projects::shows_itself(self, update)
                     || conversation::shows_itself(self, update)
+                    || approvals::shows_itself(self, update)
                     || display::shows_itself(self, update) => {}
             Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
             Update::Projects(_) => {

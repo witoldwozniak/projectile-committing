@@ -77,10 +77,35 @@ speaks like that recording of its own. No voice is copied from a person.
   read back, so only the screen can send them. An approval is never given by voice. When it isn't clear when they began, the
   recording is cleaned once more and searched for their voice.
 
+## When a turn is over
+
+1. After 0.2 seconds of silence, Smart Turn listens whether the sentence sounds finished. If so, it is written down after
+   0.6 seconds, otherwise after the longest pause, which is 3 seconds with the usual patience.
+2. A text that surely stops in the middle of a sentence gets that longest pause too, by its last word in
+   **`unfinished.json`**, such as "i" or "because". In doubt it is finished, so that nobody waits who has said everything.
+3. Who goes on within 5 seconds after their words were sent, before anything was said, goes on with that message
+   (`voice-view/src/joining.rs`). As long as the agent hasn't read it, it becomes one message. Once the agent has read it,
+   both the agent and the chat are told that the next message belongs to it. "Do not delete the branch." and "Only the old
+   recordings in it." must not arrive apart, so the second waits until it is known what became of the first, and the bar
+   says so. If the first came back, or nothing was heard of it for 5 seconds, the second goes into the text box. Whoever
+   holds a key decides themselves where a message ends.
+
+Measured with sentences of two synthetic voices and Hex, with a pause of 1.5 seconds at many places, also inside words:
+
+| | Pauses | Taken for the end by the sound | Still two messages after the last word was read | Recognized as going on |
+|---|---|---|---|---|
+| Polish | 164 | 65 | 47 | 47 |
+| English | 76 | 28 | 28 | 28 |
+
+So the joining does most of the work. Of 80 real ends, 48 of them short everyday sentences, 66 went out after 0.7 seconds.
+The other 14 took 3 seconds, because Smart Turn didn't hear that they were finished. The words delayed none. Of 2.2 million
+sentences from [Tatoeba](https://tatoeba.org) they would delay 1 in 1,400 in Polish and 1 in 3,900 in English, mostly such
+that end with "...".
+
 ## When something doesn't answer
 
 - `llama-server` is started again when it died or when nothing came of a sentence for much
-  longer than a slow computer needs, which is 15 to 60 seconds. The sentence goes on where
+  longer than a slow computer needs, which is 30 to 80 seconds. The sentence goes on where
   it was. "Quiet" doesn't wait for it.
 - Voices are closed 5 minutes after the last conversation.
 - A voice that leaves out a part of a sentence is noticed by its length, and the user is told.
