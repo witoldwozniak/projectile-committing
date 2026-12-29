@@ -111,7 +111,10 @@ test("a link to a file that isn't there yet, and one to an .env, are asked about
 
 test("a yes lets that one step through, and the next one is asked about again", async () => {
 	reset()
-	const session = await conversation("accept_edits")
+	// OpenCode keeps an "always" for every edit in the project, so this has one of its own.
+	const { folder: other } = await world.project("answered")
+	symlinkSync(outside, join(other, "out"))
+	const session = await conversation("accept_edits", { directory: other })
 	for (const content of ["first", "second"]) {
 		await world.say(session, { tools: [{ name: "write", input: { path: "out/yes", content } }] })
 		await until("the question", async () => (await pending(session)).length > 0)
@@ -129,4 +132,96 @@ test("in a worktree the main folder is outside, also through a link", async () =
 	const session = await conversation("accept_edits", { directory: tree })
 	expect((await asks(session, { name: "write", input: { path: "main/README.md", content: "x" } }))?.message).toContain(join(folder, "README.md"))
 	expect(await asks(session, { name: "write", input: { path: "README.md", content: "x" } })).toBeUndefined()
+}, LIMIT)
+
+/** A tool that goes through without a question, and what it gave the agent. */
+async function gives(session: string, tool: { name: string; input: object }): Promise<string> {
+	expect(await asks(session, tool)).toBeUndefined()
+	const { status, ...state } = (await world.steps(session)).at(-1)!.state
+	expect(status).toBe("completed")
+	return JSON.stringify(state)
+}
+const search = (pattern: string, more: object = {}) => ({ name: "grep", input: { pattern, ...more } })
+
+test("a search gives nothing out of an .env without a question, and doesn't tell whether something is in it", async () => {
+	reset()
+	mkdirSync(join(folder, "conf"), { recursive: true })
+	for (const [name, text] of Object.entries({ ".env": "KEY=hush\n", "conf/app.env": "KEY=hush\n", ".env.example": "KEY=fill me in\n", notes: "The KEY is elsewhere\n" })) writeFileSync(join(folder, name), text)
+	const session = await conversation("accept_edits")
+	const all = await gives(session, search("KEY"))
+	for (const part of ["fill me in", "is elsewhere", "Not searched: .env, conf/app.env."]) expect(all).toContain(part)
+	expect(all).not.toContain("hush")
+	for (const more of [{ include: ".env*" }, { include: "*.env" }, { path: "conf" }, { path: folder }, { limit: 1 }]) expect([more, (await gives(session, search("KEY", more))).includes("hush")]).toEqual([more, false])
+	// A right guess and a wrong one look the same.
+	const told = async (pattern: string) => {
+		await gives(session, search(pattern, { limit: 1 }))
+		const { content, metadata } = (await world.steps(session)).at(-1)!.state as any
+		return JSON.stringify([content, metadata])
+	}
+	expect(await told("KEY=h")).toBe(await told("KEY=x"))
+	// Nor with a file of the agent's own that is left out too, and whose lines it can count on.
+	const pads = Array.from({ length: 60 }, (_, at) => join(folder, `pad${at}.env`))
+	for (const pad of pads) writeFileSync(pad, "PAD\n".repeat(2001))
+	for (const more of ["", "|elsewhere"]) expect(await told(`^PAD$|^KEY=h${more}`)).toBe(await told(`^PAD$|^KEY=x${more}`))
+	// Not one line of theirs takes the place of another.
+	for (const limit of [1, 2, 3]) expect(await gives(session, search("^PAD$|elsewhere", { limit }))).toContain("is elsewhere")
+	for (const pad of pads) rmSync(pad)
+	// By its name it is asked about, also through a link, and the answer counts.
+	for (const path of [".env", "conf/app.env", "settings", join(folder, ".env")]) expect([path, (await asks(session, search("KEY", { path })))?.message]).toEqual([path, expect.stringContaining("can't be read without a question")])
+	await world.say(session, { tools: [search("KEY", { path: ".env" })] })
+	await until("the question", async () => (await pending(session)).length > 0)
+	await world.call("POST", `session/${session}/permission/${(await pending(session))[0].id}/reply`, { decision: "once" })
+	await world.idle(session)
+	expect(JSON.stringify((await world.steps(session)).at(-1)!.state)).toContain("hush")
+	// In full access nothing is asked about and nothing left out.
+	const full = await gives(await conversation("full_access"), search("KEY"))
+	expect(full).toContain("hush")
+	expect(full).not.toContain("Not searched")
+	rmSync(join(folder, "conf"), { recursive: true })
+}, LIMIT)
+
+test("a search leaves an .env out in a worktree, below the root and behind a link to the project too", async () => {
+	const { folder: main } = await world.project("places")
+	const [tree, desk] = [join(world.home, "places-tree"), join(world.home, "places-desk")]
+	world.git(main, "worktree", "add", "-q", tree)
+	symlinkSync(main, desk)
+	for (const at of [main, tree]) {
+		mkdirSync(join(at, "deep"), { recursive: true })
+		for (const [name, text] of Object.entries({ ".env": "KEY=hush\n", "deep/app.env": "KEY=hush\n", "deep/notes": "The KEY is elsewhere\n" })) writeFileSync(join(at, name), text)
+	}
+	for (const directory of [tree, desk, join(main, "deep"), join(desk, "deep")]) {
+		const text = await gives(await conversation("accept_edits", { directory }), search("KEY"))
+		expect([directory, text.includes("hush"), text.includes("is elsewhere"), text.includes("app.env")]).toEqual([directory, false, true, true])
+	}
+}, LIMIT)
+
+test("in ask first the question about a search is the only one, and its answer counts", async () => {
+	reset()
+	const session = await conversation("ask_first")
+	await world.say(session, { tools: [search("lamp")] })
+	await until("the question", async () => (await pending(session)).length > 0)
+	await world.call("POST", `session/${session}/permission/${(await pending(session))[0].id}/reply`, { decision: "once" })
+	await world.idle(session)
+	const text = JSON.stringify((await world.steps(session)).at(-1)!.state)
+	expect(text).toContain("notes")
+	expect(text).not.toContain("Not searched")
+}, LIMIT)
+
+test("a conversation without a mode keeps to OpenCode's own rules for an .env", async () => {
+	reset()
+	const text = await gives(await world.session(folder, "builder", { model: { providerID: "first", id: "standin" } }), search("lamp"))
+	expect(text).toContain("Not searched")
+	expect(text).toContain("notes")
+}, LIMIT)
+
+test("an .env gets no other name without a question, under which it could be read", async () => {
+	reset()
+	const session = await conversation("accept_edits", { model: PATCHES })
+	expect((await asks(session, patch("*** Update File: .env", "*** Move to: open", "@@", "-lamp", "+light")))?.message).toContain("“.env”")
+	expect(existsSync(join(folder, "open"))).toBe(false)
+	expect(readFileSync(join(folder, ".env"), "utf8")).toBe("lamp\n")
+	// Changing it, and renaming another file, stay free.
+	expect(await asks(session, patch("*** Update File: .env", "@@", "-lamp", "+light"))).toBeUndefined()
+	expect(await asks(session, patch("*** Update File: notes", "*** Move to: open", "@@", "-lamp", "+light"))).toBeUndefined()
+	rmSync(join(folder, "open"))
 }, LIMIT)

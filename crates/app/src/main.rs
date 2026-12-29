@@ -9,6 +9,7 @@ mod keyboard;
 mod larger;
 mod launch;
 mod missing;
+mod no_github;
 mod notice;
 mod parts;
 mod right_click;
@@ -76,6 +77,7 @@ fn main() -> ExitCode {
     let mut app = App::new(launch);
     app.larger = larger::by_plasma();
     app.opened_by(team::Team::new(), team::says());
+    app.no_github = no_github::says();
     let spec = AppSpec {
         fonts: look::FONTS,
         families: look::FAMILIES,

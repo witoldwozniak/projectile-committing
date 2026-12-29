@@ -152,6 +152,7 @@ fn in_look_of(mut app: App, look: Look) -> App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::{GO_ON, Outcome, Question, STOP};
     use projects::ProjectsHost as _;
     use rune::A11yAuditOptions;
 
@@ -402,6 +403,19 @@ mod tests {
         colors: std::collections::BTreeMap<String, u8>,
         asked: u32,
         answers: bool,
+        /// What the program that delivers asks, how often it was looked for, and whether that brings anything.
+        questions: Vec<Question>,
+        looked: u32,
+        there: bool,
+        /// What the user answered, and what comes back for it.
+        said: Vec<(String, String)>,
+        answered: Vec<(String, Outcome)>,
+    }
+
+    fn question(id: &str) -> Question {
+        let text = "\"Harbor\" and \"Lighthouse\" started each other 20 times within an hour.".into();
+        let title = "Agents write to each other a lot".into();
+        Question { id: id.into(), title, text, session: LIGHTHOUSE_COORDINATOR.into() }
     }
 
     #[derive(Clone, Default)]
@@ -416,6 +430,86 @@ mod tests {
             let mut all = self.0.borrow_mut();
             std::mem::take(&mut all.answers).then(|| all.colors.clone())
         }
+        fn ask_for_questions(&mut self, _: rune::Waker) {
+            self.0.borrow_mut().looked += 1;
+        }
+        fn questions(&mut self) -> Option<Option<Vec<Question>>> {
+            let all = self.0.borrow();
+            Some(all.there.then(|| all.questions.clone()))
+        }
+        fn answer(&mut self, id: &str, answer: &str, _: rune::Waker) {
+            self.0.borrow_mut().said.push((id.into(), answer.into()));
+        }
+        fn answered(&mut self) -> Vec<(String, Outcome)> {
+            std::mem::take(&mut self.0.borrow_mut().answered)
+        }
+    }
+
+    /// The question whether agents that write to each other a lot go on stands on Home until somebody answered it, and an
+    /// answer that didn't get through can be given again.
+    #[test]
+    fn a_question_of_the_program_that_delivers_is_answered_on_home() {
+        let window = Gives::default();
+        let (mut app, _) = hears(vec![Update::Connected, Update::Waits(Waits::Known)], Memory::default());
+        app.hear_from(Box::new(window.clone()));
+        let mut tx = Tx::default();
+        app.poll(0.0, &mut tx);
+        assert_eq!(app.waiting().unwrap().known, ["request/"], "nobody knows what it asks");
+        (window.0.borrow_mut().there, window.0.borrow_mut().questions) = (true, vec![question("q1"), question("q2")]);
+        app.poll(0.1, &mut tx);
+        let names = |app: &App| {
+            let all = app.waiting().unwrap();
+            assert_eq!((all.known, all.all), (vec!["request/", "talk/"], all.waits.len()));
+            all.waits
+        };
+        assert_eq!(names(&app), ["talk/q1", "talk/q2"]);
+        // The user picks an answer, and the next lists still have the question while it is on its way.
+        projects::choose(&mut app, "q1", GO_ON);
+        projects::choose(&mut app, "q1", STOP);
+        app.poll(0.2, &mut tx);
+        app.poll(0.3, &mut tx);
+        projects::choose(&mut app, "q1", STOP);
+        app.poll(0.4, &mut tx);
+        assert_eq!(window.0.borrow().said, [("q1".into(), GO_ON.into())], "the first answer counts");
+        // It didn't get through.
+        window.0.borrow_mut().answered = vec![("q1".into(), Outcome::Failed("It isn't there.".into()))];
+        app.poll(0.5, &mut tx);
+        assert_eq!((app.problem.take().as_deref(), names(&app).len()), (Some("It isn't there."), 2));
+        projects::choose(&mut app, "q1", STOP);
+        app.poll(0.6, &mut tx);
+        assert_eq!(window.0.borrow().said.last(), Some(&("q1".into(), STOP.into())));
+        // Now it did, and a list from before that doesn't bring it back.
+        window.0.borrow_mut().answered = vec![("q1".into(), Outcome::Heard)];
+        app.poll(0.7, &mut tx);
+        app.poll(0.8, &mut tx);
+        assert_eq!((names(&app), app.problem.take()), (vec!["talk/q2".to_owned()], None));
+        // The other one was answered on the computer, just before the user did here.
+        window.0.borrow_mut().answered = vec![("q2".into(), Outcome::Late)];
+        app.poll(0.9, &mut tx);
+        assert_eq!((names(&app).len(), app.problem.take().as_deref()), (0, Some("This was answered already.")));
+        // One that is answered there while nobody touches it here goes without a word.
+        window.0.borrow_mut().questions = vec![question("q3")];
+        app.poll(1.0, &mut tx);
+        assert_eq!(names(&app), ["talk/q3"]);
+        window.0.borrow_mut().questions.clear();
+        app.poll(1.1, &mut tx);
+        assert_eq!((names(&app).len(), app.problem.take()), (0, None));
+    }
+
+    #[test]
+    fn questions_are_looked_for_while_the_app_is_open_only() {
+        let window = Gives::default();
+        let (mut app, _) = hears(vec![Update::Connected], Memory::default());
+        app.hear_from(Box::new(window.clone()));
+        let looked = |app: &mut App, now: f64| {
+            app.poll(now, &mut Tx::default());
+            window.0.borrow().looked
+        };
+        assert_eq!([0.0, 5.0, 9.9, 10.0, 15.0].map(|now| looked(&mut app, now)), [1, 1, 1, 2, 2]);
+        app.see(false);
+        assert_eq!(looked(&mut app, 60.0), 2);
+        app.see(true);
+        assert_eq!(looked(&mut app, 61.0), 3, "whoever comes back sees at once what waits");
     }
 
     #[test]
@@ -428,7 +522,7 @@ mod tests {
             Box::new(Memory::default()),
             page("a"),
         );
-        app.colors_from(Box::new(window.clone()));
+        app.hear_from(Box::new(window.clone()));
         let asked = || window.0.borrow().asked;
         let strip = |app: &App| app.kept(projects::kept::PART).unwrap().clone();
         let mut tx = Tx::default();
@@ -783,8 +877,8 @@ mod tests {
         let week = || {
             types::Halt::UsedUp(types::UsedUp { provider: "Family".into(), limit: Some("Week".into()), renews: None })
         };
-        const HELD: &str =
-            "A change of this task was missed, so it isn't known whether you took something away from it.";
+        let held: serde_json::Value = serde_json::from_str(include_str!("../../../format/held.json")).unwrap();
+        let held = held["begins"].as_str().unwrap();
 
         type Change<'a> = Box<dyn Fn(&mut App) + 'a>;
         let kinds: Vec<(&str, Change, usize, &str)> = vec![
@@ -815,7 +909,7 @@ mod tests {
                 "a Worker that is held back, with the approval that its card stands for",
                 Box::new(|app| {
                     task(app, "task_held", Some(WORKER), Some(Asks::GoOn), "This task gives everything.");
-                    hears(app, request("per_held", WORKER, HELD));
+                    hears(app, request("per_held", WORKER, held));
                 }),
                 1,
                 "This task gives everything.",
@@ -831,6 +925,17 @@ mod tests {
                 }),
                 1,
                 "Paint it blue.",
+            ),
+            (
+                "a question of the program that delivers",
+                Box::new(|app| {
+                    let window = Gives::default();
+                    (window.0.borrow_mut().there, window.0.borrow_mut().questions) = (true, vec![question("q1")]);
+                    app.hear_from(Box::new(window));
+                    app.poll(0.1, &mut Tx::default());
+                }),
+                1,
+                "started each other 20 times",
             ),
             (
                 "a duel in which the user chooses",
@@ -896,5 +1001,26 @@ mod tests {
         kinds.iter().for_each(|(_, change, ..)| change(&mut app));
         let says: Vec<&str> = kinds.iter().map(|(.., says)| *says).collect();
         check(app, kinds.iter().map(|(_, _, number, _)| number).sum(), &says, "all of it");
+    }
+
+    /// While nobody knows all that waits, the tab says so in the words of the window.
+    #[test]
+    fn the_tab_says_that_something_may_wait_while_nobody_knows() {
+        let tab = |waits: Waits, asks: bool| {
+            let told = [Update::Connected, Update::Projects(Vec::new()), Update::AllSessions, Update::Waits(waits)];
+            let asked = asks.then(|| Update::Asked(recordings::approval()));
+            let (mut app, _) = hears(told.into_iter().chain(asked).collect(), Memory::default());
+            app.poll(0.0, &mut Tx::default());
+            app.heard.records.offline = None;
+            app.heard.records.apply(tracked::Update::All(vec![duel([TaskState::Working; 2], None).swap_remove(0)]));
+            let words = host::words(&mut drawn(app, SMALL));
+            words.lines().rfind(|line| line.starts_with("Home")).unwrap().to_owned()
+        };
+        assert_eq!(tab(Waits::Known, false), "Home");
+        assert_eq!(tab(Waits::Known, true), "Home, 1 waits for you");
+        for waits in [Waits::Unknown, Waits::Unsure] {
+            assert_eq!(tab(waits, false), "Home, something may wait for you");
+            assert_eq!(tab(waits, true), "Home, 1 or more wait for you");
+        }
     }
 }

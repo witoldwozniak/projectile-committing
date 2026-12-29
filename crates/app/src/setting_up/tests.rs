@@ -108,6 +108,23 @@ fn a_step_goes_on_when_the_window_is_closed() {
     until("the program ends by itself", || folder.join("ended").exists());
 }
 
+/// It writes more than a pipe holds, and nobody reads it in the window any more.
+#[test]
+fn a_step_that_writes_much_goes_on_when_the_window_is_closed() {
+    let many = r#"touch "$home/began"; until [ -e "$home/closed" ]; do sleep 0.01; done
+       i=0; while [ $i -lt 20000 ]; do echo '{"tell":"wrote","id":"git","line":"Installing: lamp"}'; i=$((i+1)); done
+       touch "$home/through""#;
+    let (command, folder) = program(many);
+    let mut drawn = alone(command);
+    shows(&mut drawn, "Missing");
+    host::click(&mut drawn, "setup-do-git");
+    until("it began", || folder.join("began").exists());
+    drop(drawn);
+    std::fs::write(folder.join("closed"), "").unwrap();
+    until("the step is through", || folder.join("through").exists());
+    until("the program ends by itself", || folder.join("ended").exists());
+}
+
 #[test]
 fn a_program_that_ends_is_said_and_started_again() {
     let (command, _) = program("exit 3");
@@ -166,4 +183,29 @@ fn a_window_without_a_team_says_why_it_cannot_look() {
     assert!(app.setting_up.program.is_none());
     let mut drawn = host::draw(app, (900.0, 700.0), crate::view::view);
     assert!(host::words(&mut drawn).contains("Open the app from its icon"));
+}
+
+#[test]
+fn the_program_hears_where_the_server_is_over_its_input_alone() {
+    let (command, folder) = program("tr '\\0' '\\n' < /proc/$$/cmdline > \"$home/called\"; env > \"$home/env\"");
+    let mut drawn = alone(command.clone());
+    until("the first question", || asked_of(&folder).contains("check"));
+    assert!(!asked_of(&folder).contains("server"), "there is no team yet");
+    drawn.update(|s, _| {
+        s.part.program = None;
+        let server = Ask::Server { url: "http://127.0.0.1:1".into(), password: Typed("lampoil".into()) };
+        assert!(!format!("{server:?}").contains("lampoil"));
+        let step = Ask::Do { id: "git".into(), given: Default::default(), shown: None };
+        ask(s, |s| &mut s.part, s.waker.clone(), Some(server.clone()), &Ask::Check);
+        ask(s, |s| &mut s.part, s.waker.clone(), Some(server), &step);
+    });
+    until("the step", || folder.join("env").exists() && asked_of(&folder).contains(r#""do""#));
+    let asked = asked_of(&folder);
+    // After what the window before asked.
+    let lines: Vec<_> = asked.lines().skip_while(|line| !line.contains("server")).collect();
+    assert_eq!(lines.len(), 3, "it is said once: {asked}");
+    assert!(lines[0].contains(r#""server""#) && lines[0].contains("lampoil") && lines[1].contains("check"), "{asked}");
+    for file in ["called", "env"] {
+        assert!(!std::fs::read_to_string(folder.join(file)).unwrap().contains("lampoil"), "{file}");
+    }
 }

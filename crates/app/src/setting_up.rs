@@ -10,7 +10,7 @@ use std::thread;
 use host::{Host as _, Place};
 use look::{Look, space, text};
 use rune::{AppSpec, ColorScheme, Cx, El, Tx, Waker, col, row};
-use setup::{Ask, SetupHost, State, Tell};
+use setup::{Ask, SetupHost, State, Tell, Typed};
 
 use crate::app::{App, NAME, Page};
 use crate::larger::Small;
@@ -53,10 +53,11 @@ impl Program {
                 let tell = line.map_err(|why| why.to_string());
                 let tell =
                     tell.and_then(|line| serde_json::from_str(&line).map_err(|_| "a line that isn't known".into()));
-                if send.send(tell.map_err(|why| format!("What looks at this computer said {why}."))).is_err() {
-                    break;
+                // Once the window is closed nobody hears it. It is still read to the end: a program that can't write any more
+                // ends, and this one can be in the middle of an installation.
+                if send.send(tell.map_err(|why| format!("What looks at this computer said {why}."))).is_ok() {
+                    waker();
                 }
-                waker();
             }
             let ended = child.wait().map_or_else(|why| why.to_string(), |status| status.to_string());
             send.send(Err(format!("What looks at this computer has ended ({ended}). \"Check again\" starts it anew.")))
@@ -84,6 +85,10 @@ pub struct Part {
 }
 
 impl Part {
+    pub fn is_there(&self, row: &str) -> bool {
+        self.state.is_there(row)
+    }
+
     fn command(&self) -> Result<String, String> {
         #[cfg(test)]
         if let Some(instead) = &self.instead {
@@ -96,13 +101,23 @@ impl Part {
     }
 }
 
-/// Starts the program if it doesn't run, and hands it `ask`.
-fn ask<H: SetupHost>(s: &mut H, part: fn(&mut H) -> &mut Part, waker: Option<Waker>, ask: &Ask) {
+/// The team's server, for the rows about the team. The program gets its password over its input, because everybody on the
+/// computer can see how a program was called, and whatever it starts would get its variables.
+fn server() -> Option<Ask> {
+    let url = std::env::var("OPENCODE_SERVER_URL").ok().filter(|url| !url.is_empty())?;
+    Some(Ask::Server { url, password: Typed(opencode::password()?.to_owned()) })
+}
+
+/// Starts the program if it doesn't run, and hands it `ask`. One that starts hears of the `server` first.
+fn ask<H: SetupHost>(s: &mut H, part: fn(&mut H) -> &mut Part, waker: Option<Waker>, server: Option<Ask>, ask: &Ask) {
     let own = part(s);
     let sent = match &mut own.program {
         Some(program) => program.ask(ask),
         None => own.command().and_then(|command| {
             let mut program = Program::start(&command, waker.ok_or("The window isn't ready yet.")?)?;
+            if let Some(server) = &server {
+                program.ask(server)?;
+            }
             program.ask(ask)?;
             own.program = Some(program);
             Ok(())
@@ -149,12 +164,24 @@ impl SetupHost for App {
     }
     fn ask_setup(&mut self, what: Ask) {
         let waker = self.waker.clone();
-        ask(self, |s| &mut s.setting_up, waker, &what);
+        ask(self, |s| &mut s.setting_up, waker, server(), &what);
+    }
+    fn has_terminal(&self) -> bool {
+        true
+    }
+    fn run(&mut self, command: &str, tx: &mut Tx) {
+        let by_hand = format!("run `{command}` in a terminal of your own");
+        tools::ToolsHost::terminal(self, tools::Run { name: "Set up".into(), command: command.into(), by_hand }, tx);
+    }
+    fn say(&mut self, why: String) {
+        host::Host::say(self, why);
     }
 }
 
 pub fn poll(s: &mut App) -> bool {
-    let changed = hear(s, |s| &mut s.setting_up);
+    // Nobody sees any more that a secret stands there.
+    let forgot = s.page != Page::SetUp && s.setting_up.state.forget();
+    let changed = hear(s, |s| &mut s.setting_up) | crate::no_github::poll(s) | forgot;
     // Nobody needs it once the page is closed.
     if s.page != Page::SetUp && !s.setting_up.state.is_busy() {
         s.setting_up.program = None;
@@ -199,7 +226,10 @@ impl SetupHost for Window {
     }
     fn ask_setup(&mut self, what: Ask) {
         let waker = self.waker.clone();
-        ask(self, |s| &mut s.part, waker, &what);
+        ask(self, |s| &mut s.part, waker, None, &what);
+    }
+    fn say(&mut self, why: String) {
+        setup::breaks(self, why);
     }
     fn starts(&self) -> bool {
         true

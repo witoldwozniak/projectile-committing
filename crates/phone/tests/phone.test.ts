@@ -43,7 +43,7 @@ test("a phone is paired, sees what waits and answers it", async () => {
 	await page.getByText("Say on the computer that this device is yours").waitFor()
 	await world.keep()
 	await world.opened(page)
-	await says(page, "Home, 1 wait for you")
+	await says(page, "Home, 1 waits for you")
 	await touch(page, "button", /made-by-agent/)
 	await says(page, "wants to use")
 	// What was touched before the card stood still isn't meant for it.
@@ -409,10 +409,37 @@ test("an answer is followed while it is written, and the agent is stopped", asyn
 test("what was answered on the computer goes away on the phone", async () => {
 	const { page, context } = await world.paired()
 	const session = await world.say("run")
-	await says(page, "Home, 1 wait for you")
+	await says(page, "Home, 1 waits for you")
 	const [request] = await requests(session)
 	await world.opencode("POST", `/api/session/${session}/permission/${request!.id}/reply`, { decision: "once" })
-	await until("nothing to wait", async () => !(await words(page)).includes("wait for you\n") && !(await words(page)).includes("1 wait for you"))
+	await until("nothing to wait", async () => !(await words(page)).includes("1 waits for you"))
+	await context.close()
+})
+
+test("agents that write to each other a lot go on once the user says so on the phone, and the window can answer too", async () => {
+	const { page, context } = await world.paired()
+	const session = await world.say("Hello")
+	const question = (key: string, text: string) => ({ key, kind: "question", title: "Agents write to each other a lot", text, opens: { session }, choices: [{ id: "go_on", label: "Let them go on" }, { id: "stop", label: "Stop" }] })
+	const [one, two] = [question("talk between ses_a ses_b", "Harbor and Lighthouse started each other 20 times."), question("talk from ses_c", "Harbor started other agents 60 times.")]
+	world.delivery.ask({ ...question("phone 0123", "It waits."), title: "Is this device yours?", choices: [{ id: "remove", label: "Remove it" }, { id: "keep", label: "It's mine" }] })
+	world.delivery.ask(one)
+	await says(page, "Home, 1 waits for you", 20_000)
+	await says(page, one.text)
+	expect(await words(page)).not.toContain("Is this device yours?")
+	expect(await page.locator("[data-rune-a11y]").getByRole("button", { name: "Let them go on" }).count()).toBe(1)
+	if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-asks.png` })
+	await Bun.sleep(600)
+	await touch(page, "button", "Let them go on")
+	await until("the answer", () => world.delivery.chose.length > 0)
+	expect(world.delivery.chose).toEqual([{ key: one.key, choice: "go_on" }])
+	await until("nothing to wait", async () => !(await words(page)).includes(one.text))
+
+	world.delivery.ask(two)
+	await says(page, two.text, 20_000)
+	world.delivery.settle(two.key)
+	await until("it gone", async () => !(await words(page)).includes(two.text), 20_000)
+	expect(world.delivery.chose.length).toBe(1)
+	world.delivery.settle("phone 0123")
 	await context.close()
 })
 
@@ -420,7 +447,7 @@ test("the number on Home is how much stands there, and the app's icon has the sa
 	const { page, context } = await world.paired()
 	await page.evaluate(() => (navigator.setAppBadge = async (number) => void document.documentElement.setAttribute("data-badge", `${number}`)))
 	const counted = async (number: number) => {
-		await says(page, number > 0 ? `Home, ${number} wait for you` : "Nothing.")
+		await says(page, number > 0 ? `Home, ${number} wait${number === 1 ? "s" : ""} for you` : "Nothing.")
 		await until(`${number} on the icon`, async () => (await page.locator("html").getAttribute("data-badge")) === `${number}`)
 	}
 	const asks = await world.say("run")
@@ -461,7 +488,7 @@ test("a notification leads to what waits, and goes once that was answered elsewh
 	const session = await world.say("run")
 	const [request] = await until("the request", async () => ((await requests(session)).length > 0 ? requests(session) : undefined))
 	// The computer sends one only after four seconds, and then an open app has heard of it.
-	await says(page, "Home, 1 wait for you")
+	await says(page, "Home, 1 waits for you")
 	await until("the worker", () => page.evaluate(() => navigator.serviceWorker.controller !== null))
 	const browser = await context.newCDPSession(page)
 	const worker = new Promise<string>((found) => browser.on("ServiceWorker.workerRegistrationUpdated", ({ registrations }) => registrations[0] && found(registrations[0].registrationId)))

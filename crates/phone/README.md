@@ -15,6 +15,9 @@ How to set it up, what keeps others out and how to work on it is in
 The number on "Home" is how much its list has, and so is the one on the app's icon. Both come from `projects::waiting`, with which
 the window counts too. The icon keeps its last number while the app is closed, or can't know what waits.
 
+Whether agents that write to each other a lot go on is asked there too. The app looks for that question every ten seconds while it
+is open, and at once when the user comes back to it.
+
 ## What was written and not sent
 
 It stays in the browser, by page. It is written down one second after the last letter, every ten seconds while somebody types
@@ -28,8 +31,6 @@ file that wasn't finished.
 
 ## Known limits
 
-- The program that delivers asks its questions in the windows only, such as whether agents that write to each other a lot go on.
-  They are neither in the list on the phone nor in its number.
 - Files with a message that wasn't sent are kept up to 2 MB together. Larger ones have to be added again, and the app names them.
 
 - When an agent wants to write a file, the window looks whether one is there already. That takes a command on the computer, which a
