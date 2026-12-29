@@ -55,14 +55,14 @@ impl New {
     }
 }
 
-/// Buttons for "+", one for each kind of file, that make a new one on the display of `session`.
+/// Buttons for "+", one for each kind of file, that make a new one on the display of `session`, and the one for the trash.
 pub fn buttons<H: EditorsHost>(s: &H, session: &str, directory: &str) -> Vec<El> {
     let button = |editor: &&'static dyn Editor| {
         let (editor, session, directory) = (*editor, session.to_owned(), directory.to_owned());
         look::button(s.look(), &format!("new-{}", editor.name().replace(' ', "-")), &format!("New {}", editor.name()))
             .on_press(move |s: &mut H, _: &mut Tx| make(s, &session, &directory, editor))
     };
-    EDITORS.iter().map(button).collect()
+    EDITORS.iter().map(button).chain(crate::temporary::trash(s, session, directory)).collect()
 }
 
 /// Makes a new file for `editor` in `directory`, and shows it on the display of `session` once it is there.
