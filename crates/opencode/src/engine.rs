@@ -493,7 +493,10 @@ impl Opencode {
             Command::Rewrite { session, message, text } => {
                 self.requeue(ticket, session, Requeue::Text { message, text });
             }
-            Command::Withdraw { session, message } => self.call(Some(ticket), What::Withdraw { session, message }),
+            Command::Withdraw { session, message } => {
+                self.is_out(&session, &message);
+                self.call(Some(ticket), What::Withdraw { session, message })
+            }
             Command::Stop { session } => {
                 let is_known = self.halts.details.contains_key(&session);
                 self.forget_later(&session);
@@ -554,6 +557,7 @@ impl Opencode {
             Command::RanWith { session, at } => self.call(Some(ticket), What::RanWith { session, at }),
             Command::Limits => self.call(Some(ticket), What::Limits),
             Command::Versions => self.call(Some(ticket), What::Versions),
+            Command::Accounts(ask) => self.call(Some(ticket), What::Accounts(ask)),
             Command::Find { directory, words } => self.file(ticket, files::What::Find { directory, words }),
             Command::List { directory, path } => self.file(ticket, files::What::List { directory, path }),
             Command::AskedChange { request, path } => match self.requests.get(&request) {
@@ -1369,6 +1373,7 @@ impl Opencode {
                     self.rests.insert(id, rest);
                 }
             }
+            Heard::Unread { left } => self.learn_unread(left),
             Heard::Failure { session, provider, failure } => self.learn_failure(&session, provider, failure),
             Heard::Resumed { session } => self.resumed(&session),
             Heard::WentOn { session, id, failed, asked_for } => self.went_on(&session, &id, failed, asked_for),
@@ -1577,8 +1582,12 @@ impl Opencode {
                 if matches!(ty, "agent.updated" | "config.updated") && self.link.is_some() {
                     self.guard_all(data["eventLocation"]["directory"].as_str());
                 }
+                if ty == "integration.updated" {
+                    self.news.push(Update::AccountsChanged);
+                }
                 self.readers.iter().for_each(|(directory, reader)| reader.request(&self.server, directory));
             }
+            "credential.updated" | "credential.switched" => self.news.push(Update::AccountsChanged),
             "project.updated" => self.read_list(List::Projects),
             display::CHANGED => {
                 let session = data["session"].as_str().unwrap_or_default().to_owned();
@@ -1600,6 +1609,9 @@ impl Opencode {
     }
 
     fn take_session_event(&mut self, session: &str, ty: &str, data: &Value) {
+        if let ("session.inbox.cancelled" | "session.inbox.delivered", Some(message)) = (ty, data["inboxID"].as_str()) {
+            self.is_out(session, message);
+        }
         match ty {
             "session.inbox.enqueued" | "session.inbox.cancelled" | "session.inbox.delivery.changed" => {
                 if let (Some(talk), Some(id), "session.inbox.enqueued") =

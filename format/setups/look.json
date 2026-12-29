@@ -163,7 +163,8 @@
         "state": "works",
         "ends": "2027-03-29",
         "soon": false,
-        "why": null
+        "why": null,
+        "opens": ["pass://agents/maps"]
       },
       "problems": []
     }

@@ -10,14 +10,16 @@
 import { closeSync, constants, createReadStream, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { PLAIN } from "./ours.ts"
 import { HIDDEN, shapes } from "./run.ts"
-import { type Handed, PIPE } from "./shells.ts"
+import { FOLDER, given, type Handed, PIPE } from "./shells.ts"
 
 const FILTER = "--filter"
 
-const { PROJECTILE_COMMITTING_SOCKET: socket, PROJECTILE_COMMITTING_END: end, PROJECTILE_COMMITTING_CALLED: _, ...rest } = process.env
-const env: Record<string, string | undefined> = rest
-delete env.BUN_BE_BUN
+const { PROJECTILE_COMMITTING_SOCKET: socket, PROJECTILE_COMMITTING_END: end, [FOLDER]: folder } = process.env
+const OURS = ["BUN_BE_BUN", "PROJECTILE_COMMITTING_SOCKET", "PROJECTILE_COMMITTING_END", "PROJECTILE_COMMITTING_CALLED", FOLDER]
+/** What the command gets: nothing of ours, and what is meant for it alone under its own name. */
+const env = given(Object.fromEntries(Object.entries(process.env).filter(([name]) => !OURS.includes(name))))
 const instead = Buffer.from(HIDDEN)
 
 if (process.argv[2] === FILTER && end) await filter(Buffer.from(end), (await Bun.stdin.json()) as string[])
@@ -33,12 +35,16 @@ async function fetched(): Promise<Handed> {
 }
 
 async function main() {
+	if (!folder) throw new Error("mask: the folder of the command isn't known")
+	// Not before everything is loaded (`shells.ts`). The plugin gives the secrets only to a process in the command's folder.
+	process.chdir(folder)
 	const { shell, secrets, hide } = await fetched()
 	const [out, errors] = [pipe(), pipe()]
 	const quiet = Promise.withResolvers<void>()
 	/** Written behind the last word of the shell, so that the filter knows that all before it was passed on. */
 	const end = `projectile-committing-end-${crypto.randomUUID()}`
-	const filter = Bun.spawn([process.execPath, import.meta.path, FILTER], {
+	const filter = Bun.spawn([process.execPath, ...PLAIN, import.meta.path, FILTER], {
+		cwd: "/",
 		env: { ...process.env, PROJECTILE_COMMITTING_END: end },
 		stdio: [Buffer.from(JSON.stringify([...Object.values(secrets), ...hide])), "inherit", "inherit", out.read, errors.read],
 		ipc: () => quiet.resolve(),
@@ -65,7 +71,7 @@ function pipe() {
 	const folder = mkdtempSync(join(tmpdir(), PIPE))
 	try {
 		const path = join(folder, "pipe")
-		if (Bun.spawnSync(["mkfifo", "-m", "600", path]).exitCode !== 0) throw new Error("mask: no pipe can be made for the output")
+		if (Bun.spawnSync(["/usr/bin/mkfifo", "-m", "600", path]).exitCode !== 0) throw new Error("mask: no pipe can be made for the output")
 		// Opened for both first, because one end alone waits for the other.
 		const both = openSync(path, "r+")
 		const ends = { read: openSync(path, constants.O_RDONLY), write: openSync(path, constants.O_WRONLY) }

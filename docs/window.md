@@ -45,6 +45,8 @@ become in the [plan](plan.md).
   line under the thread says so.
 - **Size.** Everything in the window is as large as the text on your desktop: by the text size of GNOME, and on KDE Plasma by the
   size of the general font, which counts from the next start of the window. You can also pick a size in the settings.
+- **Set up.** What the app needs from this computer stands on a page of its own, with a button for what is missing. It opens by itself
+  when the team can't start without it, and otherwise from the settings or the palette ([more](../crates/setup/README.md)).
 - **Editors.** Documents, sheets, whiteboards, slides, tables of data, designs and 3D builds open on the display and can be
   changed there, by you and by an agent at the same time. Each is an ordinary file, and `+` on the display makes a new one.
 - **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists

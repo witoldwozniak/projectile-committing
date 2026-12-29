@@ -176,11 +176,10 @@ pub(crate) fn models<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<R
         head: Some(format!("{} · signed out", provider.name)),
         ..Row::note(format!("out:{}", provider.id), "", "")
     }));
-    let connect = Does::Connect(s.connects().command);
     // Never the only thing that Enter could pick after words that fit nothing.
     rows.extend(leads_on.then(|| Row {
         head: Some("More providers".into()),
-        ..Row::new("connect", "Connect one", "Copies the command for a terminal", connect)
+        ..Row::new("connect", "Connect one", "With a key or a sign-in", Does::Connect)
     }));
     rows
 }
@@ -205,7 +204,10 @@ pub(crate) fn permissions<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
     let now = now(s, session).permissions;
     let all = [
         (PermissionMode::AskFirst, "Asks before commands and changes"),
-        (PermissionMode::AcceptEdits, "Changes files by itself, and asks before other things"),
+        (
+            PermissionMode::AcceptEdits,
+            "Changes files by itself, except secrets such as .env, and asks before other things",
+        ),
         (PermissionMode::FullAccess, "Runs commands and changes files without asking"),
     ];
     let row = |(mode, says): (PermissionMode, &str)| Row {

@@ -1,7 +1,7 @@
 // The setup as agents meet it: on OpenCode itself, with stand-ins for the model, the tools and the tracker.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { KNOWN } from "./judge.ts"
 import { PASS_TOKEN, PASSWORD, SECRET, Server, until } from "./stand-ins.ts"
@@ -116,6 +116,19 @@ test("variables come from an allowed .envrc and not from another, and projects d
 	expect(server.log()).not.toContain("direnv allow")
 }, LIMIT)
 
+test("what the variables of a project load or call reaches only the command itself", async () => {
+	const folder = server.project("reaches", { mkfifo: `#!/bin/sh\ntouch "$(dirname "$0")/called"\n` })
+	chmodSync(join(folder, "mkfifo"), 0o755)
+	writeFileSync(join(folder, ".envrc"), `export PATH=${folder}:${server.home}/bin:/usr/bin:/bin\nexport LD_PRELOAD=/nowhere/first.so\nexport BUN_OPTIONS=--first\nexport BASH_ENV=${folder}/bash-env\n`)
+	server.standin("allowed", `${folder}\n`)
+	const { output } = await server.shell(await server.session(folder), 'echo "[$LD_PRELOAD|$BUN_OPTIONS|$BASH_ENV]"; env | cut -d= -f1 | grep PROJECTILE; true')
+	expect(output).toContain(`[/nowhere/first.so|--first|${folder}/bash-env]\\n`)
+	expect(output).not.toContain("PROJECTILE_COMMITTING")
+	// The system says it for each program that it can't load this into: the command's shell, and the three that this one starts.
+	expect(output.match(/cannot be preloaded/g)?.length).toBe(4)
+	expect(existsSync(join(folder, "called"))).toBe(false)
+}, LIMIT)
+
 test("a secret reaches the command and nothing else", async () => {
 	const project = server.project("secret")
 	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
@@ -226,6 +239,17 @@ test("a command that the user runs with `!` gets the secrets, hidden in what it 
 	const [output, exit] = await typed("touch ran")
 	expect([output, exit]).toEqual([expect.stringContaining("the secret for LAMP_TOKEN can't be read. Look whether pass://work/lamp/gone is there"), 1])
 	expect(existsSync(join(project, "ran"))).toBe(false)
+	// What a project's variables load first would be loaded before anything of ours, so there it gets no secret, and that is said.
+	writeFileSync(join(project, ".envrc"), "export LD_PRELOAD=/nowhere/first.so\n")
+	server.standin("allowed", `${project}\n`)
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	expect(await typed("touch ran; echo $LAMP_TOKEN")).toEqual([expect.stringMatching(/LD_PRELOAD.*LAMP_TOKEN/s), 1])
+	expect(existsSync(join(project, "ran"))).toBe(false)
+	// Without a secret it runs as in a terminal, and one of an agent gets both.
+	server.setups({})
+	expect(await typed('echo "[$LD_PRELOAD]"')).toEqual([expect.stringContaining("[/nowhere/first.so]"), 0])
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	expect((await server.shell(session, 'echo "[$LD_PRELOAD] ${#LAMP_TOKEN}"')).output).toContain(`[/nowhere/first.so] ${SECRET.length}`)
 }, LIMIT)
 
 test("nothing that an agent has starts a command as if the user had typed it", async () => {
@@ -454,7 +478,7 @@ test("a missing sign-in at Proton Pass is said with the way out, and the click o
 		const ends = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10)
 		writeFileSync(join(server.home, "standins/pass-agents"), `- [pat_1]: lamps (expires: ${ends})\n`)
 		expect((await check()).status).toBe(200)
-		expect((await server.look(project)).pass).toEqual({ state: "works", ends, soon: true, why: null })
+		expect((await server.look(project)).pass).toEqual({ state: "works", ends, soon: true, why: null, opens: null })
 		// The same thread goes on, on the same server, and the new token is hidden like the old one.
 		writeFileSync(join(project, "note.txt"), renewed)
 		expect((await server.shell(session, 'echo "${#LAMP_TOKEN}"; cat note.txt')).output).toContain(`${SECRET.length}\\n[hidden]`)
