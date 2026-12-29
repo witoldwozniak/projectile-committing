@@ -141,8 +141,7 @@ fn far(mode: PermissionMode) -> u8 {
 
 /// The rights of the project's Coordinator, when it has some of its own.
 fn coordinator<H: DuelHost>(s: &H, home: &str) -> Option<PermissionMode> {
-    let talks = s.store().conversations(home);
-    talks.into_iter().find(|session| session.agent.as_deref() == Some("coordinator"))?.permissions
+    s.store().coordinator(home)?.permissions
 }
 
 fn show<H: DuelHost>(s: &mut H, form: Form) {

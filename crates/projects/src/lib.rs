@@ -172,6 +172,12 @@ pub trait ProjectsHost: Host {
     }
 }
 
+/// The conversation that stands on top of the channels of the project in the folder `home`, and the others below it.
+pub fn conversations<H: ProjectsHost>(s: &H, home: &str) -> (Option<String>, Vec<String>) {
+    let found = channels::channels(s, home);
+    (found.main, found.others)
+}
+
 /// Changes what is kept for the next window.
 fn keep<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Kept)) {
     if s.projects().read == Some(Err(())) {

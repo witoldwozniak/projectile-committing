@@ -10,7 +10,6 @@ use types::tracker::{
 };
 use types::{Command, Refusal, ShortcutKind, Ticket, Time, Update};
 
-use crate::channels::COORDINATOR;
 use crate::{ProjectsHost, bits, home, keep, settled, waits};
 
 /// How long a report is waited for. An agent has to write it, after what it does now.
@@ -355,11 +354,9 @@ pub fn home_of<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> Option<&'a str
     }
 }
 
-/// The latest conversation of the project with its Coordinator.
+/// The conversation of the project with its Coordinator.
 pub fn coordinator<'a, H: ProjectsHost>(s: &'a H, home: &str) -> Option<&'a str> {
-    let all = s.store().conversations(home).into_iter();
-    let theirs = all.filter(|info| info.agent.as_deref() == Some(COORDINATOR));
-    theirs.max_by_key(|info| (info.created, &info.id)).map(|info| &*info.id)
+    s.store().coordinator(home).map(|info| &*info.id)
 }
 
 /// The projects that can be asked for a report, by their folders. The tracker has to know them, to keep one.

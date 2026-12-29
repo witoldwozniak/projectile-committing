@@ -21,9 +21,8 @@ impl DuelHost for App {
         let item = Item::Duel { duel: duel.to_owned() };
         if self.page != Page::Talk {
             // It belongs beside the conversation in which its project is talked about.
-            let talks = self.store.conversations(home);
-            let coordinator = talks.iter().find(|session| session.agent.as_deref() == Some("coordinator"));
-            let Some(session) = coordinator.or(talks.first()).map(|session| session.id.clone()) else {
+            let first = || self.store.conversations(home).into_iter().next();
+            let Some(session) = self.store.coordinator(home).or_else(first).map(|session| session.id.clone()) else {
                 // The project has none, and a dialog needs none.
                 return self.show(item, Beside::Over, tx);
             };
@@ -231,6 +230,39 @@ mod tests {
             press(&mut drawn, Key::Text("finished".into()));
             assert_eq!(drawn.state.text_box.state.draft(HERE).unwrap().edit.text, "Not finished", "{how}");
             assert_eq!(sent(&drawn), [""; 0], "{how}");
+        }
+    }
+
+    /// Nothing is sent, and what they write next still belongs to the answer.
+    #[test]
+    fn enter_in_an_answer_that_cannot_be_sent_leaves_the_keyboard_and_the_words_there() {
+        for (words, is_known) in [("", true), ("  ", true), ("blue ", false)] {
+            let (mut drawn, asked) = window("needs_user");
+            if !is_known {
+                let strange = records("needs_user").into_iter().find(|record| record.id == "task_a").unwrap();
+                let Content::Task(task) = strange.content else { panic!() };
+                let content = Content::Task(Box::new(Task { session: Some("ses_nobody_knows".into()), ..*task }));
+                let strange = Record { revision: strange.revision + 1, content, ..strange };
+                drawn.update(move |s, _| s.store.records.apply(Update::Record(Box::new(strange))));
+                frames(&mut drawn);
+            }
+            press(&mut drawn, Key::Text("Not finished".into()));
+            host::click(&mut drawn, "duel-answer-task_a");
+            frames(&mut drawn);
+            if !words.is_empty() {
+                press(&mut drawn, Key::Text(words.into()));
+            }
+            press(&mut drawn, Key::Enter);
+            press(&mut drawn, Key::Text("red".into()));
+            assert_eq!(drawn.state.text_box.state.draft(HERE).unwrap().edit.text, "Not finished", "{words:?}");
+            let tree = drawn.accessibility_tree();
+            let answer = format!("{words}red");
+            assert!(tree.nodes.iter().any(|(_, node)| node.value() == Some(&*answer)), "{words:?}");
+            press(&mut drawn, Key::Enter);
+            let sent = asked.take(&drawn.state.agents).into_iter().filter(|asked| asked.starts_with("send"));
+            let expected: &[&str] = if is_known { &["send ses_task_a"] } else { &[] };
+            assert_eq!(sent.collect::<Vec<_>>(), expected, "{words:?}");
+            assert_eq!(drawn.state.problem.is_some_and(|why| why.contains("wasn't sent")), !is_known, "{words:?}");
         }
     }
 }

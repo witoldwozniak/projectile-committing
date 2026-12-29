@@ -15,6 +15,11 @@ of one exchange, and the tests of every side read the same files: `crates/types/
 | Window and the program that delivers to agents | A file with the settings | [The settings](#the-settings) |
 | Window and the program that serves the phone | The same, and the colors of the projects in another | [The settings](#the-settings) |
 
+Which conversation of a project is the one with its Coordinator, the window, the program that delivers and the tasks' plugin
+each find out by themselves, and `coordinator.json` has the rule for all: the one with that role in the project's own
+folder that was started last, without threads and archived ones. `coordinators` are the answers, each after the one before
+was deleted.
+
 Times are milliseconds since the start of 1970. Names are in `snake_case`. A field that isn't there and one that is
 `null` mean the same, except in an edit, where `null` as the text means that the message was deleted. A reader skips
 fields it doesn't know.
