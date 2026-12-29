@@ -207,7 +207,7 @@ fn elsewhere(look: Look) -> Window {
     tell(&mut s, setup(true));
     let session = session(&s);
     switch(&mut s, &session, &mut Tx::default());
-    tell(&mut s, Tell::Elsewhere { name: "Rooms".into() });
+    tell(&mut s, Tell::Elsewhere { name: "Rooms".into(), dictates: false });
     s
 }
 
@@ -859,9 +859,22 @@ mod tests {
         click(&mut drawn, &format!("voice-again-{here}"));
         assert!(matches!(drawn.state.part.asked.last(), Some(Ask::Listen { pressed: true, take: true, .. })));
         tell(&mut drawn.state, Tell::State { state: Now::Listening });
-        tell(&mut drawn.state, Tell::Moved);
+        tell(&mut drawn.state, Tell::Moved { dictates: false });
         assert_eq!(drawn.state.part.state.session(), None);
         assert!(matches!(drawn.state.done.last(), Some(Done::Said(why)) if why.contains("Another window listens now")));
+    }
+
+    #[test]
+    fn a_dictation_in_another_window_is_never_taken_the_microphone() {
+        let mut drawn = drawn(elsewhere(Look::dark()));
+        drawn.update(|s, _| tell(s, Tell::Elsewhere { name: String::new(), dictates: true }));
+        drawn.frame(0.1);
+        let here = session(&drawn.state);
+        assert!(words(&mut drawn).contains("You dictate in another window"));
+        click(&mut drawn, &format!("voice-again-{here}"));
+        assert!(matches!(drawn.state.part.asked.last(), Some(Ask::Listen { take: false, .. })));
+        tell(&mut drawn.state, Tell::Moved { dictates: true });
+        assert!(matches!(drawn.state.done.last(), Some(Done::Said(why)) if why.contains("You dictate")));
     }
 
     #[test]

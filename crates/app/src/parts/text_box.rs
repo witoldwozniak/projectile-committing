@@ -30,11 +30,21 @@ impl TextBoxHost for App {
     fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
         self.kept.take(part, change)
     }
+    fn answers_to(&self, session: &str) -> Option<El> {
+        ::projects::asked_here(self, session)
+    }
+    fn only_answers(&self, session: &str) -> bool {
+        self.store.family.parent(session).is_some()
+    }
     fn beside_microphone(&self, session: &str) -> Option<El> {
-        Some(voice_view::button(self, session))
+        // The answer to a Worker is written.
+        (!self.only_answers(session)).then(|| voice_view::button(self, session))
     }
     fn no_dictation(&self) -> Option<String> {
         super::voice::no_dictation(self)
+    }
+    fn before_dictation(&self) -> Option<text_box::dictation::First> {
+        Some(super::voice::before_dictation(self))
     }
     fn sent(&mut self, session: &str, message: &str, from_field: bool, _: &mut Tx) {
         self.arrange();

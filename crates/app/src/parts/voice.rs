@@ -1,7 +1,10 @@
 //! The "Voice" part in the window: the program that listens and speaks, and where its bar, its button, its sign and its
 //! settings are. What they look like is in `crates/voice-view`, and the program in `crates/voice`.
 
+use std::any::Any;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use delivery::windows::Said;
 use host::Host as _;
@@ -10,6 +13,7 @@ use rune::{El, KeyEvent, Tx, col, row};
 use text_box::dictation;
 use types::{Prompt, Update};
 use voice_view::{State, VoiceHost};
+use voice_wire::one::{self, Only, Taken, Who};
 use voice_wire::{Ask, Program, State as Now, Tell};
 
 use crate::app::{App, Page};
@@ -29,6 +33,7 @@ pub struct Part {
     problem: Option<String>,
     /// Whether the program that delivers knows that somebody talks.
     talks: bool,
+    dictates: Dictates,
     /// The thread that was switched to voice in the last frame.
     was: Option<String>,
 }
@@ -83,9 +88,13 @@ impl VoiceHost for App {
         &mut self.voice.state
     }
     fn ask_voice(&mut self, ask: Ask) {
-        // Only one of the two listens. What was dictated so far stays in its text box.
-        if matches!(ask, Ask::Listen { .. } | Ask::Hold { down: true }) && dictation::goes_on(self) {
-            dictation::leave(self);
+        if matches!(ask, Ask::Listen { .. }) {
+            // Only one of the two listens. What was dictated so far stays in its text box.
+            if dictation::goes_on(self) {
+                dictation::leave(self);
+            }
+            // Also from one that was thrown away before, which Hex may still be busy with.
+            self.voice.dictates.end();
         }
         if self.voice.program.is_none() {
             if goes_on(&ask) {
@@ -255,6 +264,75 @@ pub fn no_dictation(s: &App) -> Option<String> {
         )),
         None => state.microphone_is_on().then(|| "The microphone is being closed. Try again in a moment.".into()),
     }
+}
+
+/// The lock for the dictations of this window. Hex can take long to end one that was thrown away, and the next one or voice
+/// must not wait for that: nobody hears that one any more.
+#[derive(Clone, Default)]
+pub struct Dictates(Arc<Own>);
+
+#[derive(Default)]
+struct Own {
+    /// Held by whoever takes the lock, which can wait for another window. So only a thread beside the window waits for this.
+    takes: Mutex<()>,
+    held: Mutex<Weak<Mutex<Option<Only>>>>,
+    /// How often this window switched to voice.
+    ends: AtomicU64,
+}
+
+impl Dictates {
+    /// Voice listens in this window now, and no dictation from before keeps it from that.
+    fn end(&self) {
+        self.0.ends.fetch_add(1, Ordering::SeqCst);
+        if let Some(held) = lock(&self.0.held).upgrade() {
+            lock(&held).take();
+        }
+    }
+
+    /// Has voice in every other window stop before somebody dictates here. What is dictated would otherwise go to its agent.
+    fn first(&self, path: PathBuf) -> dictation::First {
+        let (own, ends) = (self.0.clone(), self.0.ends.load(Ordering::SeqCst));
+        Arc::new(move || {
+            let _alone = lock(&own.takes);
+            let is_over = || own.ends.load(Ordering::SeqCst) != ends;
+            // Nobody hears why.
+            let over = || Err("This window switched to voice.".to_owned());
+            if is_over() {
+                return over();
+            }
+            let before = lock(&own.held).upgrade().filter(|held| lock(held).is_some());
+            if let Some(held) = before {
+                return Ok(Box::new(held) as Box<dyn Any>);
+            }
+            let only = match one::take(&path, &Who::Dictation, one::PATIENCE, |_| {})? {
+                Taken::Here(only) => only,
+                Taken::Elsewhere(Who::Dictation) => return Err("You dictate in another window already.".into()),
+                Taken::Elsewhere(Who::Voice(name)) => {
+                    let with = if name.is_empty() { String::new() } else { format!(" with “{name}”") };
+                    return Err(format!(
+                        "Voice is on in the window{with}, and doesn't stop. Switch it off there to dictate."
+                    ));
+                }
+            };
+            let held = Arc::new(Mutex::new(Some(only)));
+            let mut now = lock(&own.held);
+            // It is asked while that is locked, so that `end` either came before or finds what is held.
+            if is_over() {
+                return over();
+            }
+            *now = Arc::downgrade(&held);
+            Ok(Box::new(held))
+        })
+    }
+}
+
+/// A thread that panicked with it leaves nothing half done in there.
+fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn before_dictation(s: &App) -> dictation::First {
+    s.voice.dictates.first(one::beside(&s.kept.folder().join("voice.json")))
 }
 
 /// For the settings page.

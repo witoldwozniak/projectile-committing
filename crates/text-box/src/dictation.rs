@@ -1,14 +1,17 @@
 //! Dictation. [Hex](https://anoma.ly/hex/) listens and turns speech into words, on the user's computer. Only this file
 //! knows it: the text box knows [`Ears`], and tests give it their own.
 
+use std::any::Any;
+use std::sync::Arc;
+
 use rune::Waker;
 
 use crate::{TextBoxHost, is_there, keyboard};
 
 /// Whatever turns speech into words.
 pub trait Ears {
-    /// Starts to listen. `wake` is called from any thread when [`Self::heard`] has something.
-    fn listen(&mut self, wake: Waker);
+    /// Starts to listen, once `first` is through. `wake` is called from any thread when [`Self::heard`] has something.
+    fn listen(&mut self, first: Option<First>, wake: Waker);
     /// Stops listening. The rest of the words comes as [`Heard::All`].
     fn finish(&mut self);
     /// Stops listening and forgets what was said.
@@ -16,6 +19,10 @@ pub trait Ears {
     /// What came since the last call, in order.
     fn heard(&mut self) -> Vec<Heard>;
 }
+
+/// What has to be done before the microphone is opened, and can take a while. So it runs beside the window. What it returns
+/// is held until nobody listens any more, and an error is why nobody may.
+pub type First = Arc<dyn Fn() -> Result<Box<dyn Any>, String> + Send + Sync>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Heard {
@@ -63,8 +70,15 @@ pub fn toggle<H: TextBoxHost>(s: &mut H, session: &str) {
     let at = draft.edit.range().1;
     let (session, words) = (session.to_owned(), String::new());
     state.listening = Some(Listening { session, at, words, ready: false, ending: false });
-    let wake = s.waker();
-    s.text_box_mut().ears.listen(wake);
+    let (first, wake) = (s.before_dictation(), s.waker());
+    s.text_box_mut().ears.listen(first, wake);
+}
+
+/// Stops listening for the text box of `session`, which isn't drawn any more. What was said stays in it.
+pub fn finish<H: TextBoxHost>(s: &mut H, session: &str) {
+    if s.text_box().listening.as_ref().is_some_and(|listening| listening.session == session) {
+        toggle(s, session);
+    }
 }
 
 /// Stops listening, and takes the words back out.
@@ -177,7 +191,7 @@ struct Nobody(bool);
 
 #[cfg(target_arch = "wasm32")]
 impl Ears for Nobody {
-    fn listen(&mut self, wake: Waker) {
+    fn listen(&mut self, _: Option<First>, wake: Waker) {
         self.0 = true;
         wake();
     }
@@ -203,7 +217,7 @@ mod hex {
 
     use hex_client::Cmd;
 
-    use super::{Ears, Heard, Waker};
+    use super::{Ears, First, Heard, Waker};
 
     /// One dictation at a time, each on a thread of its own.
     #[derive(Default)]
@@ -219,7 +233,7 @@ mod hex {
     }
 
     impl Ears for Hex {
-        fn listen(&mut self, wake: Waker) {
+        fn listen(&mut self, first: Option<First>, wake: Waker) {
             let (heard, hears) = mpsc::channel();
             let (tells, told) = mpsc::channel();
             self.going = Some((tells, hears));
@@ -228,7 +242,7 @@ mod hex {
                 return wake();
             };
             let file = hex_client::discovery(&folder);
-            let work = move || dictate(&file, &folder, &told, &heard, &wake);
+            let work = move || dictate(first, &file, &folder, &told, &heard, &wake);
             std::thread::Builder::new().name("dictation".into()).spawn(work).expect("the system has a thread left");
         }
 
@@ -247,7 +261,23 @@ mod hex {
         }
     }
 
-    pub(super) fn dictate(file: &Path, folder: &Path, told: &Receiver<Cmd>, heard: &Sender<Heard>, wake: &Waker) {
+    pub(super) fn dictate(
+        first: Option<First>,
+        file: &Path,
+        folder: &Path,
+        told: &Receiver<Cmd>,
+        heard: &Sender<Heard>,
+        wake: &Waker,
+    ) {
+        // Held to the end of this function, when nothing is recorded any more.
+        let _held = match first.map(|first| first()).transpose() {
+            Ok(held) => held,
+            Err(why) => {
+                // Nobody hears it after `discard`.
+                _ = heard.send(Heard::Failed(why));
+                return wake();
+            }
+        };
         hex_client::dictate(file, folder, "Projectile Committing", told, &mut |said| {
             // Nobody hears it after `discard`.
             _ = heard.send(match said {
@@ -302,6 +332,15 @@ mod tests {
         what
     }
 
+    /// What is held while something is recorded. It says when it is let go of.
+    struct Held(mpsc::Sender<()>);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.send(()).unwrap();
+        }
+    }
+
     #[test]
     fn hexs_words_arrive_as_they_are_spoken() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -320,12 +359,17 @@ mod tests {
         let (heard, hears) = mpsc::channel();
         let at = folder.clone();
         let wake: Waker = std::sync::Arc::new(|| {});
-        std::thread::spawn(move || hex::dictate(&file, &at, &told, &heard, &wake));
+        let (ends, ended) = mpsc::channel();
+        let first: First = Arc::new(move || Ok(Box::new(Held(ends.clone()))));
+        let work = std::thread::spawn(move || hex::dictate(Some(first), &file, &at, &told, &heard, &wake));
         let next = || hears.recv_timeout(std::time::Duration::from_secs(10)).expect("Hex says something");
         assert_eq!(next(), Heard::Ready);
         assert_eq!(next(), Heard::SoFar("Light the lamb".into()));
+        assert!(ended.try_recv().is_err(), "it is held while something is recorded");
         tells.send(hex_client::Cmd::Stop).unwrap();
         assert_eq!(next(), Heard::All("Light the lamp.".into()));
+        work.join().unwrap();
+        ended.try_recv().expect("nothing is recorded any more");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -335,7 +379,19 @@ mod tests {
         let (_tells, told) = mpsc::channel();
         let (heard, hears) = mpsc::channel();
         let wake: Waker = std::sync::Arc::new(|| {});
-        hex::dictate(&folder.join("local-api.json"), &folder, &told, &heard, &wake);
+        hex::dictate(None, &folder.join("local-api.json"), &folder, &told, &heard, &wake);
         assert_eq!(hears.recv().unwrap(), Heard::Failed("Hex isn't running. Start it to dictate.".into()));
+    }
+
+    #[test]
+    fn nothing_is_recorded_when_somebody_else_keeps_the_microphone() {
+        let folder = std::env::temp_dir().join("there is no hex here");
+        let (_tells, told) = mpsc::channel();
+        let (heard, hears) = mpsc::channel();
+        let wake: Waker = Arc::new(|| {});
+        let first: First = Arc::new(|| Err("Voice is on elsewhere.".into()));
+        hex::dictate(Some(first), &folder.join("local-api.json"), &folder, &told, &heard, &wake);
+        // Hex wasn't even looked for.
+        assert_eq!(hears.try_iter().collect::<Vec<_>>(), [Heard::Failed("Voice is on elsewhere.".into())]);
     }
 }
