@@ -170,8 +170,15 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
     changed
 }
 
+const SCREEN: &str = "terminal-";
+
 fn key(id: &str) -> String {
-    format!("terminal-{id}")
+    format!("{SCREEN}{id}")
+}
+
+/// Whether Rune's path of an element leads to the screen of a terminal.
+pub fn leads_here(path: &str) -> bool {
+    path.rsplit('/').next().is_some_and(|part| part.trim_start_matches("#!").starts_with(SCREEN))
 }
 
 pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {

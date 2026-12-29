@@ -369,6 +369,12 @@ fn the_search_finds_messages_channels_and_what_happened() {
     assert!(!found(&stage, "write a guide").contains(&before));
     stage.hear_tracker(edit(None));
     assert!(found(&stage, "paint the boat").is_empty());
+    // The agent gets the id of a thread, and the user reads its name.
+    stage.hear_tracker(edit(Some("Ask #first-room (session ses_first_room) to paint")));
+    assert_eq!(found(&stage, "first-room to paint"), ["Ask #first-room to paint"]);
+    stage.place = Place::Home;
+    let home = words(&mut self::drawn(stage));
+    assert!(home.contains("Ask #first-room to paint") && !home.contains("ses_first_room"), "{home}");
 }
 
 #[test]

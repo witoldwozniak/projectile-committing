@@ -71,9 +71,16 @@ impl<'a> Card<'a> {
     }
 }
 
+const KEY: &str = "request-";
+
 /// The key of the card about `id`.
 pub fn key(id: &str) -> String {
-    format!("request-{id}")
+    format!("{KEY}{id}")
+}
+
+/// Whether Rune's path of an element leads to a card, or into one. A key with a slash has a mark in front there.
+pub fn leads_here(path: &str) -> bool {
+    path.split('/').any(|part| part.trim_start_matches("#!").starts_with(KEY))
 }
 
 /// The dot in front of who waits. It nods twice when the card appears.

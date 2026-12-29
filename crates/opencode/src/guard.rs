@@ -18,10 +18,10 @@ use types::agents::{PermissionMode, Refusal};
 use crate::authors;
 use crate::calls::{Heard, refusal};
 use crate::display;
-use crate::engine::plain;
 use crate::going_back::Lost;
 use crate::outdated;
 use crate::permissions;
+use crate::reasons::plain;
 use crate::server::encode;
 
 /// The part of OpenCode that puts the settings into its agents. Before it stands on the list of plugins, the server
@@ -55,6 +55,8 @@ pub enum Stopped {
     Unreadable(Vec<String>),
     /// The person stopped it while it was on its way.
     ByPerson,
+    /// The server doesn't have this agent. These files switch it off.
+    Agent(String, Vec<String>),
     /// The server doesn't have this model now.
     Model(String),
     /// The server didn't get done with loading the folder.
@@ -74,13 +76,23 @@ impl Stopped {
         match self {
             Stopped::Wire(error) => refusal(error),
             Stopped::Rules(why) => Refusal::Failed(format!(
-                "Nothing was started, because what the settings forbid the agent isn't known for sure: {why}."
+                "Nothing was started, because what the settings forbid the agent isn't known for sure: {}.",
+                why.trim_end_matches('.')
             )),
             Stopped::Unreadable(files) => Refusal::Failed(format!(
                 "Full access has to wait: {} can't be read, so what it forbids isn't known.",
                 files.join(" and ")
             )),
             Stopped::ByPerson => Refusal::Failed(STOPPED.into()),
+            Stopped::Agent(agent, files) => {
+                let why = if files.is_empty() {
+                    "isn't there".into()
+                } else {
+                    format!("is switched off ({})", files.join(" and "))
+                };
+                let how = if files.is_empty() { "Pick another one" } else { "Pick another one, or switch it on" };
+                Refusal::Failed(format!("Nobody would answer: the agent \"{agent}\" {why}. {how}."))
+            }
             Stopped::Model(model) => Refusal::Failed(format!("OpenCode doesn't have {model} at the moment.")),
             Stopped::Starting => {
                 Refusal::Failed("OpenCode is still starting after half a minute. Try again in a moment.".into())
@@ -91,7 +103,9 @@ impl Stopped {
     /// The same for the session `title`, which wasn't told anything: only its rules couldn't be brought up to date.
     pub fn why_not_new(&self, title: &str, works: bool) -> String {
         let why = match self {
-            Stopped::Rules(why) => format!("what the settings forbid now isn't known for sure: {why}."),
+            Stopped::Rules(why) => {
+                format!("what the settings forbid now isn't known for sure: {}.", why.trim_end_matches('.'))
+            }
             other => other.why().words().to_owned(),
         };
         if works {
@@ -123,6 +137,8 @@ pub struct Shared {
     known: Mutex<HashMap<Place, Vec<Value>>>,
     /// Messages on their way that the person stopped, also those that tell an agent to go on.
     stopped: Mutex<HashSet<String>>,
+    /// Sessions whose agent the person stopped, until they want it to work again. What waits must not wake it.
+    halted: Mutex<HashSet<String>>,
     /// Tells the window something while a call goes on.
     aside: Option<Box<dyn Fn(Heard) + Send + Sync>>,
     /// What the person was told last that a step back or forward would overwrite, by session, with the message to go back
@@ -173,6 +189,18 @@ impl Shared {
     /// It is wanted again.
     pub fn begin(&self, message: &str) {
         hold(&self.stopped).remove(message);
+    }
+
+    pub fn halt(&self, session: &str) {
+        hold(&self.halted).insert(session.to_owned());
+    }
+
+    pub fn wake(&self, session: &str) {
+        hold(&self.halted).remove(session);
+    }
+
+    pub fn is_halted(&self, session: &str) -> bool {
+        hold(&self.halted).contains(session)
     }
 
     pub fn is_stopped(&self, message: &str) -> bool {
@@ -429,9 +457,46 @@ async fn told(server: &Server, directory: &str, questions: &mut Questions<'_>) -
         Untold::Unsettled(if is_anybody {
             Answers::Unfit
         } else {
-            Answers::Nobody(permissions::switching_off(&settings))
+            Answers::Nobody(permissions::switching_off(&settings, None))
         })
     })
+}
+
+/// Refuses `message` when the server doesn't have the `agent` that is to answer it: it would take the message, and nobody
+/// would answer. When the server doesn't say so for sure, the message goes.
+pub async fn is_there(
+    server: &Server,
+    shared: &Shared,
+    directory: &str,
+    agent: &str,
+    message: &str,
+) -> Result<(), Stopped> {
+    let mut loading = Loading::new(shared, directory, Some(message));
+    let query = location_query(Some(directory));
+    let get =
+        async |what: &str| quick(server, "GET", &format!("/api/{what}{query}"), None, Instant::now() + QUICK).await;
+    let mut missing: Option<Instant> = None;
+    loop {
+        let Some(agents) = get("agent").await else { return Ok(()) };
+        let Some(agents) = agents["data"].as_array() else { return Ok(()) };
+        if agents.iter().any(|known| known["id"] == *agent) {
+            return Ok(());
+        }
+        match get("plugin").await {
+            None => return Ok(()),
+            Some(plugins) if loads(&plugins) => missing = None,
+            // For a moment they are gone too while the server takes new settings.
+            Some(_) if missing.get_or_insert_with(Instant::now).elapsed() >= UNSETTLED => {
+                let settings = get("config").await.unwrap_or_default();
+                return Err(Stopped::Agent(agent.to_owned(), permissions::switching_off(&settings, Some(agent))));
+            }
+            Some(_) => {}
+        }
+        match loading.wait().await {
+            Err(Stopped::Starting) => return Ok(()),
+            waited => waited?,
+        }
+    }
 }
 
 /// Who would answer now in `directory`, where that wasn't known a moment ago.
@@ -881,6 +946,48 @@ mod tests {
             let now = opencode_kit::async_task::block_on_fast(who_answers_now(&server, "/work"));
             assert_eq!(now, told);
         }
+    }
+
+    #[test]
+    fn a_message_is_refused_only_when_its_agent_is_missing_for_sure() {
+        let others = || (200, json!({"data": [{"id": "build", "mode": "primary"}]}));
+        let off = |id: &str| json!({"path": format!("/{id}.json"), "info": {"agents": {id: {"disabled": true}}}});
+        let settings = json!([off("lead"), off("other")]);
+        // How often the agent is missing at first, what else goes wrong, and whether the message is refused.
+        for (missing, wrong, refused) in [
+            (0, None, false),
+            (2, None, false),
+            (usize::MAX, None, true),
+            (usize::MAX, Some(("/api/agent", (500, Value::Null))), false),
+            (usize::MAX, Some(("/api/plugin", (500, Value::Null))), false),
+            (usize::MAX, Some(("/api/plugin", (200, json!({"data": []})))), false),
+        ] {
+            let case = format!("{missing} {wrong:?}");
+            // One that still loads is waited for, and nothing else for long.
+            let loads = matches!(&wrong, Some((_, (200, _))));
+            let (asked, settings) = (AtomicUsize::new(0), settings.clone());
+            let server = led(move |path| match (&wrong, path) {
+                (Some((what, answer)), path) if *what == path => Some(answer.clone()),
+                (_, "/api/agent") if asked.fetch_add(1, Ordering::Relaxed) < missing => Some(others()),
+                (_, "/api/config") => Some((200, settings.clone())),
+                _ => None,
+            });
+            let shared = Shared::default();
+            let began = Instant::now();
+            let there = opencode_kit::async_task::block_on_fast(is_there(&server, &shared, "/work", "lead", "m"));
+            assert!(loads || began.elapsed() < UNSETTLED * 2, "{case} {:?}", began.elapsed());
+            match there {
+                Ok(()) => assert!(!refused, "{case}"),
+                Err(stopped) => {
+                    assert!(refused, "{case}");
+                    let words = "Nobody would answer: the agent \"lead\" is switched off (/lead.json). \
+                                 Pick another one, or switch it on.";
+                    assert_eq!(stopped.why().words(), words);
+                }
+            }
+        }
+        let gone = Stopped::Agent("lead".into(), Vec::new());
+        assert_eq!(gone.why().words(), "Nobody would answer: the agent \"lead\" isn't there. Pick another one.");
     }
 
     #[test]

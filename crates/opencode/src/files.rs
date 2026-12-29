@@ -14,6 +14,7 @@ use types::{Attachment, Change, ChangeKind, Ticket};
 
 use crate::calls::{Heard, refusal, refused};
 use crate::guard::{Shared, is_no_file};
+use crate::reasons::{note, plain};
 use crate::server::encode;
 
 /// How many files a search brings.
@@ -259,6 +260,24 @@ pub(crate) fn version(bytes: &[u8]) -> String {
 /// OpenCode's client sends the bytes of a file only as an upload, to a name in the server's folder for those. The name may
 /// lead out of it, which the server allows: it writes to any path.
 ///
+/// Why the server didn't take a file, by the client's words for it.
+fn not_taken(said: &str) -> String {
+    let status = said.strip_prefix("Upload failed with status ").and_then(|status| status.parse().ok());
+    let kind = match status {
+        Some(status) => WireKind::Status { status, tag: None, message: None },
+        None if said.contains("timed out") => WireKind::TimedOut,
+        // A call before the upload has the usual form.
+        None => match WireError::parse(said) {
+            Some(error) => return plain(&error),
+            None => {
+                note(said);
+                return "OpenCode didn't take it".to_owned();
+            }
+        },
+    };
+    plain(&WireError::new("POST", "/api/fs/upload", kind))
+}
+
 /// The inner error is why the server didn't say that it wrote the file.
 async fn write(server: &Server, directory: &str, path: &str, bytes: &[u8]) -> Result<Result<(), String>, Refusal> {
     if !directory.starts_with('/') || path.split('/').any(|part| part == "..") || path.starts_with('/') {
@@ -277,11 +296,15 @@ async fn write(server: &Server, directory: &str, path: &str, bytes: &[u8]) -> Re
             // The client hands on the server's status, and nothing else it said.
             let why = match error {
                 UploadError::Aborted => "the upload was stopped".to_owned(),
-                UploadError::Unauthorized(status) => format!("the server refused the sign-in ({status})"),
-                UploadError::Redirected(status) => {
-                    format!("something between here and the server answered in its place ({status})")
+                UploadError::Unauthorized(status) => {
+                    note(&format!("an upload was refused with {status}"));
+                    "OpenCode refused the sign-in".to_owned()
                 }
-                UploadError::Failed(why) => *why,
+                UploadError::Redirected(status) => {
+                    note(&format!("an upload was answered with {status}"));
+                    "something between here and OpenCode answered in its place".to_owned()
+                }
+                UploadError::Failed(why) => not_taken(&why),
             };
             return Ok(Err(why));
         }
@@ -446,6 +469,19 @@ fn terminal_refusal(error: &WireError) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_that_was_not_taken_has_a_reason_without_the_clients_words() {
+        for (said, why) in [
+            ("Upload failed with status 500", "Something went wrong in OpenCode. Try again in a moment"),
+            ("Upload failed with status 413", "This is too large for OpenCode"),
+            ("Upload timed out waiting for server response", "OpenCode didn't answer in time"),
+            ("Upload failed", "OpenCode didn't take it"),
+            ("GET /api/info: connection failed: Connection refused (os error 111)", "OpenCode isn't running"),
+        ] {
+            assert_eq!(not_taken(said), why);
+        }
+    }
 
     #[test]
     fn different_contents_have_different_versions() {

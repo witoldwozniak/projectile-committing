@@ -262,6 +262,11 @@ fn named(by: &UsedUpBy) -> String {
     [&*used_up::id(by.used_up)].into_iter().chain(sessions).collect::<Vec<_>>().join(" ")
 }
 
+/// Whether Rune's path of an element leads to a card, or to something on one.
+pub fn is_card(path: &str) -> bool {
+    card::leads_here(path)
+}
+
 /// The key of the card that stands there, to give it the keyboard.
 pub fn card<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<String> {
     let first = waiting(s, session, directory).first().map(|request| request.id.clone());
@@ -454,10 +459,9 @@ pub fn shows_itself<H: ApprovalsHost>(s: &H, update: &Update) -> bool {
 /// Takes in what the store doesn't keep, such as an answer that was refused.
 pub fn hear<H: ApprovalsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     match update {
-        Update::Done(ticket) => {
-            s.approvals_mut().going.remove(ticket);
-            s.approvals_mut().sent.remove(ticket);
-        }
+        // An answer that got through stays in `sent`: only then is it known to be ours when the request is over, which the
+        // harness says after this.
+        Update::Done(ticket) => _ = s.approvals_mut().going.remove(ticket),
         // The window says why. An approval that still waits can be answered again, and so can a question.
         Update::Refused { ticket, why } => {
             s.approvals_mut().going.remove(ticket);

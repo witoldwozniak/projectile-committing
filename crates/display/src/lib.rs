@@ -305,6 +305,11 @@ fn measured<H: DisplayHost>(el: El, key: String) -> El {
     })
 }
 
+/// Whether words go to the element at Rune's path `path`, although it is no text field: a page of the browser or a terminal.
+pub fn takes_words(path: &str) -> bool {
+    web::leads_here(path) || term::leads_here(path)
+}
+
 /// The sessions whose chat is in front on the display that is on screen.
 pub fn chats<H: DisplayHost>(s: &H) -> Vec<String> {
     let chat = |seen: Seen| match seen.item {

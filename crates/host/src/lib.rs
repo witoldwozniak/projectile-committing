@@ -74,7 +74,8 @@ pub trait Host: Sized + 'static {
     /// Shows something on the display of the open session.
     fn show(&mut self, item: Item, how: Beside, tx: &mut Tx);
 
-    /// Puts something into the text box of `session`, behind what is there.
+    /// Puts something into the text box of `session`, behind what is there. A thread mostly has none: then it goes to the
+    /// conversation above it, with the thread's name in front.
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx);
 
     /// Follows a link in something that an agent wrote in `session`. Only the web, mail and files of the project are
