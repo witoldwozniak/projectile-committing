@@ -2069,6 +2069,8 @@ fn a_change_goes_away_under_the_pointer() {
         assert!(is_gone(&page.state).is_none());
         let mut page = over();
         then(&mut page, |s, tx| hear(s, &Update::Answered("per_first_lamp".into()), tx));
+        page.wheel(300.0, 300.0, 1_000_000.0);
+        (0..60).for_each(|_| _ = page.frame(1.0 / 60.0));
         point_at(&mut page, line);
         then(&mut page, |s, _| close_dialog(s));
         assert!(is_gone(&page.state).is_none());
