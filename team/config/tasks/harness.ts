@@ -75,7 +75,11 @@ export class Pass {
 
 export class Harness {
 	/** The plugin runs once in each folder, and any of these can be asked about all. */
-	constructor(readonly ctx: () => Plugin.Context) {}
+	constructor(
+		readonly ctx: () => Plugin.Context,
+		/** The one that runs in a folder. Only that one reaches the requests for approvals there. */
+		readonly ctxIn: (directory: string) => Plugin.Context | undefined,
+	) {}
 
 	/** OpenCode's name for the project of each folder. Only the plugin that runs there is told. */
 	readonly projects = new Map<string, string>()
@@ -169,6 +173,19 @@ export class Harness {
 	 * agent reads it in its next run. */
 	async tell(sessionID: string, id: string, text: string, label: string, pass?: Pass) {
 		await within("a message", this.ctx().session.synthetic({ sessionID, id, text, description: label, resume: pass !== undefined, metadata: { [BY]: { program: PROGRAM } } } as any))
+	}
+
+	/** Sends back a step that waits for an approval, and the agent reads why. */
+	async again(sessionID: string, requestID: string, message: string) {
+		try {
+			const directory = (await this.session(sessionID))?.location.directory
+			const there = directory === undefined ? undefined : this.ctxIn(directory)
+			if (!there) throw new Error(`The plugin for tasks doesn't run in ${directory ?? "the folder of that conversation"}, so a step there still waits for an approval.`)
+			await within("an answer to a request", there.permission.reply({ sessionID, requestID, decision: "reject", message } as any))
+		} catch (problem) {
+			// The user was faster.
+			if (!isGone(problem)) throw problem
+		}
 	}
 
 	async stop(sessionID: string) {

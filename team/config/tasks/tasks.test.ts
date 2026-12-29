@@ -2,7 +2,7 @@
 // and Delivery.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync } from "node:fs"
+import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { type Mode, rules } from "./modes.ts"
 import { TALK_BETWEEN_TWO, until, World } from "./stand-ins.ts"
@@ -118,7 +118,7 @@ test("a task ends as failed, or as waiting for the user, and the Coordinator can
 	await until("the question", async () => (await heard(coordinator)).some((text) => text.includes("> Which door is it for?")))
 	expect(await state(id)).toBe("needs_user")
 	const asked = (await events(id, 2)).at(-1)
-	expect([asked.what, asked.text, asked.why]).toEqual(["asked", `Find the key: ${question}`, undefined])
+	expect([asked.what, asked.text, asked.why, asked.asks]).toEqual(["asked", `Find the key: ${question}`, undefined, "answer"])
 	expect(JSON.stringify((await world.steps(worker))[0].state)).toContain("The question is empty")
 	world.answer("It is the red door", end("failed", "There is no key."))
 	await world.use(coordinator, "task_go_on", { task: id, text: "It is the red door" })
@@ -784,4 +784,39 @@ test("a letter that lay unread when OpenCode ended is read after the restart", a
 	await world.serve()
 	await until("the letter to be read", async () => (await heard(coordinator)).some((text) => text.includes("The task is done.")), 40_000)
 	expect(await waits()).toBe(0)
+}, LIMIT)
+
+test("after a missed change one word of the user has the Worker go on, in the same conversation", async () => {
+	const { folder } = await world.project("clicked")
+	const coordinator = await world.session(folder, "coordinator", { metadata: { "projectile-committing-mode": "full_access" }, permissions: rules("full_access", await world.rulesOf(folder, "coordinator")) })
+	const [gate, file] = [join(folder, "gate"), join(folder, "did")]
+	const shell = (command: string) => ({ tools: [{ name: "shell", input: { command, description: "Work" } }] })
+	const steps = [shell(`until [ -e ${gate} ]; do sleep 0.1; done`), shell(`touch ${file}`), shell(`touch ${file}`), done("Clicked.")]
+	for (const goal of ["Click once", "Click with care"]) world.work(goal, ...steps)
+	const id = await started(coordinator, { goal: "Click once", where: "folder" })
+	const worker = await sessionOf(id)
+	await until("its first step", async () => (await world.steps(worker))[0]?.state.status === "running")
+	// Faster than anybody looks, so that some of these go by unseen.
+	for (let position = 11; position < 16; position++) {
+		const { fields, revision } = await world.task(id)
+		await world.save(id, { ...fields, position, goal: "Click with care" }, revision)
+	}
+	writeFileSync(gate, "")
+	await until("the question", async () => (await state(id)) === "needs_user")
+	const asked = (await world.records("event")).filter(({ fields }) => fields.task === id && fields.what === "asked").at(-1)!
+	expect(asked.fields).toMatchObject({ asks: "go_on", leads_to: { session: worker } })
+	// The window goes by this, because any agent could write such an event.
+	expect(asked.made.by).toEqual({ agent: worker })
+	expect(existsSync(file)).toBe(false)
+	const { fields, revision } = await world.task(id)
+	await world.start(id, { ...fields }, revision)
+	await until("it to be done", async () => (await state(id)) === "done")
+	expect(existsSync(file)).toBe(true)
+	expect(await sessionOf(id)).toBe(worker)
+	// With what the card named, which is what it began with, and without another question.
+	expect(fields.permissions).toBe("full_access")
+	expect((await world.info(worker))!.metadata!["projectile-committing-mode"]).toBe("full_access")
+	expect((await world.call("GET", `session/${worker}/permission`)).data).toEqual([])
+	expect((await heard(worker)).find((text) => text.includes("The user has you go on"))).toContain("> Click with care")
+	expect((await world.events(id)).map(({ what }) => what).slice(-4)).toEqual(["asked", "started", "started", "finished"])
 }, LIMIT)
