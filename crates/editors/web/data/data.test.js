@@ -237,7 +237,7 @@ test("what is typed reaches the picked cell, wherever the table was scrolled to"
 });
 
 /** A file of `count` rows that all look the same, so that a value in the wrong row isn't refused. Its rows come late. */
-function slow(count, wait) {
+function slow(count, wait, changes = () => 0) {
   const rows = [...Array(count)].map(() => ["7", "7"]);
   const cells = (row) => row.map((one) => (one === "" ? "null" : { number: one }));
   let version = 1;
@@ -252,6 +252,7 @@ function slow(count, wait) {
       await sleep(wait());
       return answer;
     }
+    await sleep(changes());
     if (what.stamp !== String(version)) throw new Error("Somebody else changed it.");
     const { set, remove_row: gone } = what.change;
     if (gone) rows.splice(gone.row, 1);
@@ -282,11 +283,35 @@ test("a column of numbers that is typed before its rows are here goes where it w
   await shut();
 });
 
-test("whatever keys are pressed, and however late the rows come, each value goes into its own cell", async () => {
+test("a value that goes back to what the page still shows is saved too", async () => {
+  for (const [wanted, ...keys] of [
+    [["7", "7"], "9", "9", "8", "Enter", "ArrowUp", "7", "Enter"],
+    [["7", "7"], "ArrowRight", "9", "9", "8", "Tab", "7", "Enter"],
+    [["7", "7"], "9", "Enter", "ArrowUp", "Delete", "7", "Enter"],
+    [["", "7"], "Delete", "9", "Enter", "ArrowUp", "Delete"],
+    // A field that is only opened and closed changes nothing, whatever it shows.
+    [["9", "7"], "9", "Enter", "ArrowUp", "Enter", "Enter"],
+  ]) {
+    for (const wait of [0, 150]) {
+      const file = slow(20, () => 0, () => wait);
+      const { page, calls, shut } = await open("data", undefined, { answer: file.answer, size: { width: 500, height: 400 } });
+      await cell(page, 1, 0).click();
+      for (const key of keys) await page.keyboard.press(key);
+      await page.evaluate(() => editor.finish());
+      expect([keys, wait, file.rows[1], await calls("say")]).toEqual([keys, wait, wanted, []]);
+      expect(file.rows.filter((_, at) => at !== 1).flat().every((one) => one === "7")).toBe(true);
+      await shut();
+    }
+  }
+});
+
+// With `few` values and cells, they are often changed back while the change before is still on its way.
+for (const few of [false, true]) test(`whatever keys are pressed, and however late the rows come, each value goes into its own cell${few ? ", also with few values" : ""}`, async () => {
   for (let seed = 1; seed <= 8; seed++) {
-    let state = seed * 7919;
-    const random = (below) => (state = (state * 48271) % 2147483647) % below;
-    const file = slow(2000, () => random(4) * 60);
+    // The keys are the same each time, whenever the page asks for something.
+    const chance = (state) => (below) => (state = (state * 48271) % 2147483647) % below;
+    const [random, late] = [chance(seed * 7919), chance(seed * 104729)];
+    const file = slow(2000, () => late(4) * 60, () => (few ? late(3) * 40 : 0));
     const { page, calls, shut } = await open("data", undefined, { answer: file.answer, size: { width: 500, height: 400 } });
     await cell(page, 1, 0).click();
     const jump = (await page.locator(".table").evaluate((table) => Math.floor((table.clientHeight - 28) / 28))) - 1;
@@ -306,7 +331,7 @@ test("whatever keys are pressed, and however late the rows come, each value goes
     for (let at = 0; at < 60; at++) {
       const kind = random(10);
       if (kind < 4) {
-        const digit = String(random(10));
+        const digit = String(few ? 7 + random(2) : random(10));
         await press(digit);
         field = { words: field && !field.all ? field.words + digit : digit, changed: true };
       } else if (kind === 4 && field) {
@@ -323,13 +348,13 @@ test("whatever keys are pressed, and however late the rows come, each value goes
         commit();
         go(0, column + 1);
       } else if (kind === 7 && !field) {
-        const [key, by] = [["PageDown", jump], ["PageUp", -jump], ["ArrowDown", 1], ["ArrowUp", -1]][random(4)];
+        const [key, by] = [["ArrowDown", 1], ["ArrowUp", -1], ["PageDown", jump], ["PageUp", -jump]][random(few ? 2 : 4)];
         // Above the first row are the names of the columns.
         if (row + by < 0) continue;
         await press(key);
         go(by, column);
       } else if (kind === 8 && !field) {
-        const end = random(2);
+        const end = !few && random(2);
         await press(end ? "Control+End" : "Home");
         if (end) row = 1999;
         else column = 0;

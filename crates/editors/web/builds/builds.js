@@ -272,6 +272,8 @@ export function builds(root, port) {
       let object = before;
       while (renamed.has(object)) object = renamed.get(object);
       try {
+        // It has this name by now.
+        if (what.name === object) return pick(picked);
         take(await port.ask({ ask: "change", change: { object, ...what }, stamp }));
         renamed.delete(what.name);
         if (what.name) renamed.set(object, what.name);
@@ -332,8 +334,9 @@ export function builds(root, port) {
 
   form.name.onchange = () => {
     const name = form.name.value.trim();
-    if (!name || name === picked) return fill(true);
-    if (objects.some((one) => one.name === name)) {
+    // While a change is on its way, this can be the way back.
+    if (!name || (name === picked && !saving)) return fill(true);
+    if (name !== picked && objects.some((one) => one.name === name)) {
       port.say(`There is another object called "${name}".`);
       return fill(true);
     }

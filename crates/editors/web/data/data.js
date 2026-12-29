@@ -329,7 +329,7 @@ export function data(root, port) {
         port.say(to === "" ? problem.message : `${problem.message} You wrote: ${to}`);
         return undefined;
       }
-      return wordsOf(at.cell) === to ? undefined : make();
+      return make();
     }, at.stamp, comes && at.seen);
   }
 
@@ -372,7 +372,8 @@ export function data(root, port) {
       spot.classList.remove("typed");
       port.typing?.(false);
       table.focus({ preventScroll: true });
-      if (keep && (at.cell === undefined ? touched : text !== wordsOf(at.cell))) put(at, text);
+      // Whether it differs from what is there can only be said once the changes before it are done.
+      if (keep && touched) put(at, text);
       if (late) place();
       else paint();
     };
@@ -439,6 +440,7 @@ export function data(root, port) {
           const there = await port.ask({ ask: "rows", table: open.table, first: now, count: 1 });
           if (there.stamp === from) what.set.was = there.rows[0][what.set.column];
         }
+        if (what.set && wordsOf(what.set.was) === what.set.to) return;
         const answer = await port.ask({ ask: "change", change: what, stamp: from });
         if (answer.stamp !== from) ours.set(from, { to: answer.stamp, gone: what.remove_row?.row, set: what.set });
       } catch (problem) {
@@ -666,7 +668,7 @@ export function data(root, port) {
     } else if (event.key === "Delete" || event.key === "Backspace") {
       if (!open.changes || picked.row < 0) return;
       const at = here();
-      if (at.cell === undefined || (wordsOf(at.cell) !== "" && kindOf(at.cell) !== "odd")) put(at, "", false);
+      if (at.cell === undefined || kindOf(at.cell) !== "odd") put(at, "", false);
     } else if (event.key.length === 1 && !control && !event.altKey) {
       event.preventDefault();
       begin(event.key);
