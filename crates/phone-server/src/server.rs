@@ -268,6 +268,14 @@ impl Server {
                 let settings: Option<types::Settings> = kept_settings(&self.settings)?;
                 Ok(said(&serde_json::to_value(settings.unwrap_or_default()).expect("all keys are text")))
             }
+            ("GET", "/phone/colors") => {
+                let mut colors = files::colors(&self.settings).map_err(|problem| {
+                    eprintln!("{problem} The phone gives the projects colors of its own.");
+                    no(StatusCode::INTERNAL_SERVER_ERROR, "The colors of the projects can't be read on the computer.")
+                })?;
+                colors.retain(|folder, _| self.harness.knows(folder));
+                Ok(said(&json!(colors)))
+            }
             ("GET", "/phone/limits") => {
                 let harness = self.harness.clone();
                 let limits = tokio::task::spawn_blocking(move || harness.limits()).await.expect("it doesn't panic");

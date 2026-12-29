@@ -2,6 +2,7 @@
 //! it.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use opencode::Opencode;
@@ -10,7 +11,7 @@ use serde::Deserialize;
 use types::{Agents, Command, Plan, Refusal, Settings, Ticket, Update, Waker};
 use wasm_bindgen::prelude::{Closure, JsValue, wasm_bindgen};
 
-use crate::app::{App, Keeper};
+use crate::app::{App, Keeper, Window};
 use crate::records::{Fetcher, Heard, Records};
 use crate::view::view;
 
@@ -59,6 +60,12 @@ export async function limits(tell) {
     tell(answer.ok ? await answer.text() : '');
   } catch { tell(''); }
 }
+export async function colors(tell) {
+  try {
+    const answer = await fetch('phone/colors', { cache: 'no-store' });
+    tell(answer.ok ? await answer.text() : '');
+  } catch { tell(''); }
+}
 let before = Promise.resolve();
 export function change(ticket, method, id, body, tell) {
   before = before.then(async () => {
@@ -79,6 +86,7 @@ extern "C" {
     fn base() -> String;
     fn listen(tell: &Closure<Happened>);
     fn limits(tell: JsValue);
+    fn colors(tell: JsValue);
     fn change(ticket: f64, method: &str, id: &str, body: &str, tell: &Closure<Answered>);
 }
 
@@ -95,6 +103,26 @@ impl Keeper for Browser {
     }
     fn write(&mut self, name: &str, text: &str) -> Result<(), String> {
         keep(name, text).then_some(()).ok_or_else(|| "The phone has no room to keep this.".to_owned())
+    }
+}
+
+/// The window on the computer, as far as the phone's server tells of it.
+struct Computer(Sender<BTreeMap<String, u8>>, Receiver<BTreeMap<String, u8>>);
+
+impl Window for Computer {
+    fn ask_for_colors(&mut self, waker: Waker) {
+        let answers = self.0.clone();
+        colors(Closure::once_into_js(move |text: String| {
+            // The server says in its log why there are none. The phone's own colors do as well.
+            if let Ok(colors) = serde_json::from_str(&text) {
+                answers.send(colors).unwrap_or(());
+                waker();
+            }
+        }));
+    }
+
+    fn colors(&mut self) -> Option<BTreeMap<String, u8>> {
+        self.1.try_iter().last()
     }
 }
 
@@ -211,6 +239,8 @@ pub fn start(settings: &str, scale: f32) -> Result<(), String> {
     let (tickets, answers) = (1 << 40, channel());
     let harness = Harness { opencode: Opencode::new(server), tickets, waker: None, answers };
     let mut app = App::new(Box::new(harness), Box::new(tracker), settings, Box::new(Browser));
+    let (tell, told) = channel();
+    app.colors_from(Box::new(Computer(tell, told)));
     app.enlarge(scale);
     app.follow_address(&address());
     let spec = AppSpec {
