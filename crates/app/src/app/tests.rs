@@ -2332,6 +2332,39 @@ fn a_window_that_closes_leaves_what_was_typed_in_one_place_only() {
     assert_eq!((last.problem.clone(), edited(&mut last, "a.md").text()), (None, "one\ntwo\nthree\n"));
 }
 
+/// A file of an editor, and one of the display itself.
+#[test]
+fn what_was_typed_in_a_deleted_file_is_there_after_a_crash_and_makes_no_file() {
+    let gone = |app: &mut App, asked: &Asked| {
+        asked.take(&app.agents);
+        let why = types::Refusal::NoFile { why: "There is no such file.".into(), path: "a.md".into() };
+        answer_all(app, |ticket| Update::Refused { ticket, why: why.clone() });
+        app.poll(9.0, &mut Tx::default());
+        let asks = asked.take(&app.agents);
+        // Reading and writing are both called this.
+        assert!(!asks.contains(&"other call".to_owned()), "nothing is written: {asks:?}");
+    };
+    let folder = crate::kept::tests::nowhere();
+    let left = json!([{"directory": "/work", "path": "a.rs", "text": "code", "base": "", "version": "1"}]);
+    let words = json!({"text": "words", "base": "", "version": "1", "unsure": null, "torn": null}).to_string();
+    let mut before = Kept::read(folder.clone()).unwrap();
+    before.keep(::display::PART, json!({"unsaved": left, "pages": {}})).unwrap();
+    before.keep(::editors::UNSAVED, json!([{"directory": "/work", "path": "a.md", "left": words}])).unwrap();
+    for _ in 0..3 {
+        let (agents, asked) = opencode::testing::opencode();
+        let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
+        let (conversation, kept) = (Conversation::New(ROOT.into()), Kept::read(folder.clone()).unwrap());
+        let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+        app.attach(std::sync::Arc::new(|| {}));
+        hear(&mut app, Incoming::Opened);
+        app.poll(0.0, &mut Tx::default());
+        gone(&mut app, &asked);
+        assert_eq!(edited(&mut app, "a.md").text(), "words");
+        within(&mut app, 10.0, |_| copied(&folder, "\"words\"") && copied(&folder, "\"code\""));
+        crash(app);
+    }
+}
+
 #[test]
 fn an_open_window_keeps_its_text_to_itself() {
     let (mut first, folder) = typed_in("a.md", "one\nfirst\n");
