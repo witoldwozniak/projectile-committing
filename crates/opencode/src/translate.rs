@@ -268,9 +268,17 @@ fn reply(assistant: &theirs::Assistant) -> Reply {
     }
 }
 
+/// The reason of a failure. OpenCode's own words for a missing provider only name the session.
+fn in_our_words(message: &str) -> String {
+    if message.starts_with("No model is available for session") {
+        return "No model could answer, because no model provider is connected.".into();
+    }
+    message.to_owned()
+}
+
 fn failure(error: &theirs::StepError, provider: &str, at: Time) -> Failure {
     let used_up = halts::used_up(error, provider, at);
-    Failure { kind: error.kind.clone(), message: error.message.clone(), used_up }
+    Failure { kind: error.kind.clone(), message: in_our_words(&error.message), used_up }
 }
 
 fn part(part: &theirs::Part) -> Part {
@@ -458,6 +466,12 @@ fn model_in(value: &Value) -> Option<ModelChoice> {
 mod tests {
     use super::*;
     use opencode_kit::model::{parse_form, parse_permission, parse_project, parse_session};
+
+    #[test]
+    fn a_missing_provider_is_said_without_the_name_of_the_session() {
+        assert!(in_our_words("No model is available for session ses_abc").contains("no model provider is connected"));
+        assert_eq!(in_our_words("Overloaded"), "Overloaded");
+    }
 
     #[test]
     fn an_approval_says_what_is_there_only_in_part() {
