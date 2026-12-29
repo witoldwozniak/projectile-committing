@@ -2531,11 +2531,14 @@ pub(crate) mod tests {
         for slow in ["DELETE", "POST"] {
             let resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
             let kept = resumed.clone();
+            // Not by what it was asked: that can't be read while an answer takes its time.
+            let (reached, is_reached) = channel();
             let (server, asked) = heard_by(move |_, words, body| {
                 if words.starts_with("POST") && words.contains("/prompt") {
                     kept.lock().unwrap().push(body["resume"].clone());
                 }
                 if words.starts_with(slow) && !words.contains("/interrupt") {
+                    reached.send(()).ok();
                     std::thread::sleep(Duration::from_millis(300));
                 }
                 let rows = if words.contains("/inbox") { json!([row("a"), row("b")]) } else { json!({}) };
@@ -2544,9 +2547,7 @@ pub(crate) mod tests {
             let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
             let change = Requeue::Order(vec!["b".into(), "a".into()]);
             calls(Call { ticket: Some(Ticket(1)), what: What::Requeue { session: "s".into(), change, runs: true } });
-            while !asked.lock().unwrap().iter().any(|asked| asked.starts_with(slow)) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            is_reached.recv_timeout(Duration::from_secs(20)).unwrap();
             let what = What::Stop { session: "s".into(), on_way: Vec::new(), going: Vec::new(), mark: None };
             calls(Call { ticket: Some(Ticket(2)), what });
             let mut done = 0;
