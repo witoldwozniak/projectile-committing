@@ -194,8 +194,6 @@ export class Manager {
 	readonly #seen = new Map<string, string>()
 	#made: Map<string, Made> | undefined
 	#said: { of?: unknown; words: Map<string, Word> } = { words: new Map() }
-	/** What each task gave when it was last looked at. */
-	readonly #gives = new Map<string, string>()
 	/** The last revision at which each task was seen open. */
 	readonly #open = new Map<string, { revision: number; history: string }>()
 	/** Merges that a call waits for right now. */
@@ -1307,16 +1305,15 @@ export class Manager {
 		const { state, session, project } = record.fields
 		await this.#sawOpen(record)
 		const pressed = await this.#pressed(record, word)
-		if (!pressed) await this.#sawGiven(record)
 		if (session && (word?.stopped || state === "failed" || state === "done" || state === "next")) await this.#lookAtEnd(record, word)
 		const meddled = made !== undefined && raw.fields.session !== made.session && !this.#locks.has(`task:${raw.id}`) && !(await this.#storage.get(`start:${raw.id}`))
 		// When the user changed it since, what they want comes first.
 		if (meddled && (!isUser(raw.changed.by) || (await this.#storage.get(`state:${raw.id}`)) === state || (await this.#storage.get(`stop:${raw.id}`)) === "told")) return this.#nameWorker(raw, made)
 		// Nothing starts until they say so themselves, whoever changed it since.
 		if (word?.stopped) return this.#putRight(record, word)
-		// A stop that only the record said, or whose event was taken back, was seen all the same.
 		// Something is just done about it, so the next look decides.
 		if (pressed && this.#locks.has(`task:${record.id}`)) return
+		// A stop that only the record said, or whose event was taken back, was seen all the same.
 		if (!pressed && (state === "working" || state === "needs_user") && !isUser(record.changed.by) && (await this.#storage.get(`stop:${record.id}`)) === "told" && !(await this.#storage.get(`start:${record.id}`))) return this.#putRight(record, { revision: 0, at: 0, stopped: "failed" })
 		if (!isUser(record.changed.by) && !pressed) return
 		if (await this.#isTheirs(record)) {
@@ -1332,10 +1329,11 @@ export class Manager {
 			const worker = await this.harness.session(session)
 			if (worker && works(worker)) await this.harness.stop(session)
 		}
-		// They pressed "Start" for something else than what stands there now.
-		if (pressed && (await this.#storage.get(`gives:${record.id}`)) !== beginning(record.fields)) {
+		// What they saw can't be read any more. An agent may have put back what they had just taken away, so nothing that was known
+		// before can tell it either.
+		if (pressed) {
 			const folder = await home()
-			return folder === undefined ? undefined : this.#shows(record, folder, `It was changed by ${who(record.changed.by)} just when you started it, so nothing was started.`)
+			return folder === undefined ? undefined : this.#shows(record, folder, `But ${who(record.changed.by)} changed it just when you started it, so nothing was started.`)
 		}
 		if (again && state === "working" && (await this.#storage.get(`begun:${record.id}`)) === beginning(record.fields) && (await this.harness.session(session))) return this.#again(record)
 		if (state === "working" && (!session || again)) {
@@ -1366,14 +1364,6 @@ export class Manager {
 		if (!word || word.stopped || fields.state !== "working" || isUser(changed.by) || revision < word.revision) return false
 		if ((await this.#storage.get(`start:${id}`)) || (await this.#storage.get(`heard:${id}`)) === this.#mark(word)) return false
 		return Boolean(await this.#storage.get(`stop:${id}`)) || (await this.#storage.get(`state:${id}`)) !== "working"
-	}
-
-	/** Notes what a task gives, to know later whether it is still what the user saw. */
-	async #sawGiven({ id, fields }: Kept<Task>) {
-		const gives = beginning(fields)
-		if (this.#gives.get(id) === gives) return
-		await this.#storage.set(`gives:${id}`, gives)
-		this.#gives.set(id, gives)
 	}
 
 	/** Names an event of the user. After a backup the same number is another one. */
