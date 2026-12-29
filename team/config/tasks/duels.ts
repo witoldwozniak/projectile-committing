@@ -102,6 +102,8 @@ export interface Around {
 	one<T>(task: string, work: () => Promise<T>): Promise<T>
 	/** Writes the steps down, then does them. */
 	do(about: string, steps: any[]): Promise<boolean>
+	/** Whether the user ended the task or put it back, whatever an agent wrote into it since. */
+	endedByUser(task: Kept<Task>): Promise<boolean>
 	works(session: Session): boolean
 	message(at: number, ...words: (string | number)[]): string
 	home(project: string): Promise<string | undefined>
@@ -284,7 +286,10 @@ export class Duels {
 		// A new worktree has a limit of its own.
 		for (const [nth, task] of tasks.entries()) if (task && !starting[nth]) await this.#endWhenQuiet(task)
 		const isOver = (at: number) => !starting[at] && (!tasks[at] || ["done", "failed", "next"].includes(tasks[at]!.fields.state))
-		if (known.stage === "waits") return
+		if (known.stage === "waits") {
+			if (given.fields.state !== "needs_user" && !isUser(given.changed.by)) await this.#shows(known.task, as, "needs_user")
+			return
+		}
 		if (known.attempts.every((_, at) => isOver(at))) {
 			// All at once and at the same time, so that nobody sees which one was the fastest.
 			const at = Date.now()
@@ -301,7 +306,7 @@ export class Duels {
 			const text = `${done === 0 ? "No attempt has a result" : `${done} of ${known.attempts.length} attempts have a result`}, and you choose: ${goal}`
 			await this.around.one(`task:${known.task}`, () =>
 				this.around.do(known.task, [
-					{ change: { as, task: known.task, set: { state: "needs_user" } } },
+					{ change: { as, task: known.task, yields: true, set: { state: "needs_user" } } },
 					{ save: { as, id: idOf("event", known.id, "waits"), fields: { project: fields.project, task: known.task, who: { agent: as }, what: "asked", text, at } } },
 				]),
 			)
@@ -324,7 +329,7 @@ export class Duels {
 		}
 		const asked = needs.join(", ")
 		const state = needs.length > 0 ? "needs_user" : "working"
-		if (given.fields.state !== state) await this.around.one(`task:${known.task}`, () => this.around.do(known.task, [{ change: { as, task: known.task, set: { state } } }]))
+		if (given.fields.state !== state) await this.#shows(known.task, as, state)
 		if ((known.asked ?? "") !== asked) await this.#keep({ ...known, asked })
 	}
 
@@ -385,6 +390,11 @@ export class Duels {
 			}
 	}
 
+	/** Gives what was given to several the state of its duel, unless the user ended it. */
+	async #shows(task: string, as: string, state: "working" | "needs_user") {
+		await this.around.one(`task:${task}`, () => this.around.do(task, [{ change: { as, task, yields: true, set: { state } } }]))
+	}
+
 	/** Ends an attempt that nobody goes on with. Its worktree stays for some time. */
 	async #endLoser({ id }: Known, task: string, as: string, at: number) {
 		const { harness, storage } = this.around
@@ -406,7 +416,7 @@ export class Duels {
 		if (known.stage !== "runs" && known.stage !== "waits") return false
 		if (!(await this.around.tracker.all<Duel>("duel")).some(({ id }) => id === known.id)) return true
 		const given = await this.around.task(known.task)
-		return !given || (isUser(given.changed.by) && ["next", "done", "failed"].includes(given.fields.state))
+		return !given || (await this.around.endedByUser(given))
 	}
 
 	/** Why the attempt that a session belongs to does nothing more by itself: what the user started is over. */
@@ -451,7 +461,7 @@ export class Duels {
 		if (given)
 			await this.around.one(`task:${known.task}`, () =>
 				this.around.do(known.task, [
-					{ change: { as, task: known.task, set: { state: choice === "none" ? "failed" : "done" } } },
+					{ change: { as, task: known.task, yields: true, set: { state: choice === "none" ? "failed" : "done" } } },
 					{ save: { as, id: idOf("event", id, "chosen"), fields: { project: fields.project, task: known.task, who: { agent: as }, what: "decided", text: `${said}: ${goal}`, why: "The user chose", at: changed.at } } },
 				]),
 			)

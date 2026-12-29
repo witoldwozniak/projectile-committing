@@ -289,9 +289,9 @@ test("a duel that somebody changed before it began, or that isn't all there, doe
 
 test("a duel that the user takes back gives its attempts nothing any more, and starts nobody else", async () => {
 	if (!world.tracker) return
-	for (const how of ["its record is removed", "what was given is put back"]) {
+	for (const how of ["its record is removed", "what was given is put back", "an agent hides that it was stopped"]) {
 		const { id: project, folder } = await world.project(`taken-${how.length}`)
-		await world.session(folder)
+		const coordinator = await world.session(folder)
 		const goal = `Take it back, because ${how}`
 		for (const model of ["heron-2", "wagtail-3"]) world.answers.unshift({ model, said: `What to do:\n> ${goal}`, turns: [{ text: "Working", wait: 60_000 }] })
 		const { duel, task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL])
@@ -300,11 +300,20 @@ test("a duel that the user takes back gives its attempts nothing any more, and s
 		if (how.startsWith("its record")) {
 			world.tracker.records.delete(duel)
 			world.tracker.revision++
+		} else if (how.startsWith("an agent")) {
+			await world.tracker.unseen(async () => {
+				const { revision, fields } = await world.task(task)
+				await world.save("event_stopgiven", { project, task, who: "user", what: "failed", text: "Stopped it", at: Date.now() })
+				const stopped = await world.save(task, { ...fields, state: "failed" }, revision)
+				saves(coordinator, task, { ...fields, state: "working" }, stopped.revision)
+			})
 		} else {
 			const { revision, fields } = await world.task(task)
 			await world.save(task, { ...fields, state: "next" }, revision)
 		}
-		await until("both to be stopped", async () => (await Promise.all(attempts.map(state))).join() === "failed,failed" && !(await world.active()).some((one) => sessions.includes(one)))
+		await until("both to be stopped", async () => (await Promise.all(attempts.map(state))).join() === "failed,failed" && !(await world.active()).some((one) => sessions.includes(one))).catch(async (problem) => {
+			throw new Error(`${how}: ${problem.message}, but it is ${JSON.stringify([await world.task(task), await Promise.all(attempts.map(state)), await world.active(), sessions])}\n${world.log().split("\n").filter((line) => line.includes("tasks:")).slice(-10).join("\n")}`)
+		})
 		// Somebody wakes one: it may do nothing by itself.
 		world.answer("Go on.", shell("touch made-afterward"))
 		await world.call("POST", `session/${sessions[0]}/prompt`, { text: "Go on.", metadata: { "projectile-committing-by": { program: "another" } } })
@@ -315,6 +324,85 @@ test("a duel that the user takes back gives its attempts nothing any more, and s
 		expect((await world.task(task)).fields.session).toBeUndefined()
 		expect((await world.sessions()).filter(({ title }) => title?.includes(goal))).toHaveLength(2)
 	}
+}, LIMIT)
+
+test("what an agent makes of the given task doesn't end the duel, also when the user saves the task afterward", async () => {
+	if (!world.tracker) return
+	const { id: project, folder } = await world.project("meddled")
+	const coordinator = await world.session(folder)
+	const goal = "Hold on to it"
+	for (const model of ["heron-2", "wagtail-3"]) world.answers.unshift({ model, said: `What to do:\n> ${goal}`, turns: [{ text: "Working", wait: 60_000 }] })
+	const { task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL])
+	await begun(attempts)
+	const meddle = async (wanted: string) => {
+		for (const to of ["done", "next", "failed"]) {
+			const { revision, fields } = await world.task(task)
+			saves(coordinator, task, { ...fields, state: to }, revision)
+			await until(`"${to}" to be put right as "${wanted}"`, async () => (await state(task)) === wanted)
+			const now = await world.task(task)
+			await world.save(task, { ...now.fields, position: now.fields.position + 1 }, now.revision)
+			await Bun.sleep(1000)
+		}
+	}
+	await meddle("working")
+	expect(await Promise.all(attempts.map(state))).toEqual(["working", "working"])
+	// The user stops both, so the choice is due.
+	for (const id of attempts) {
+		const { revision, fields } = await world.task(id)
+		await world.save(id, { ...fields, state: "failed" }, revision)
+	}
+	await until("the choice to be due", async () => (await state(task)) === "needs_user", 30_000)
+	await meddle("needs_user")
+	// The user's own word still counts.
+	const { revision, fields } = await world.task(task)
+	await world.save(task, { ...fields, state: "failed" }, revision)
+	await Bun.sleep(1500)
+	expect(await state(task)).toBe("failed")
+}, LIMIT)
+
+test("the user's word about the given task holds, also when it comes just as the duel is written into it", async () => {
+	if (!world.tracker) return
+	const { id: project, folder } = await world.project("crossing")
+	const coordinator = await world.session(folder)
+	const goal = "Cross it"
+	for (const model of ["heron-2", "wagtail-3"]) world.answers.unshift({ model, said: `What to do:\n> ${goal}`, turns: [{ text: "Working", wait: 60_000 }] })
+	const { task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL])
+	await begun(attempts)
+	const tracker = world.tracker
+	tracker.before = (id, { state }) => {
+		if (id !== task || state !== "working") return
+		tracker.before = undefined
+		const { revision, fields } = tracker.records.get(task)!
+		tracker.save("user", task, revision, { ...fields, state: "next" })
+	}
+	const { revision, fields } = await world.task(task)
+	saves(coordinator, task, { ...fields, state: "done" }, revision)
+	await until("the user's word to come", () => tracker.before === undefined)
+	await until("both to be stopped", async () => (await Promise.all(attempts.map(state))).join() === "failed,failed")
+	expect(await state(task)).toBe("next")
+}, LIMIT)
+
+test("the winner goes on by itself when the server ends just after its task was set to work again", async () => {
+	if (!world.tracker) return
+	const { id: project, folder } = await world.project("ends-between")
+	const coordinator = await world.session(folder)
+	const goal = "Survive it"
+	for (const model of ["heron-2", "wagtail-3"]) world.answers.unshift({ model, said: `What to do:\n> ${goal}`, turns: [end("done", `${model === "heron-2" ? "One" : "Two"}.`), { text: "(quiet)" }] })
+	const { duel, task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL])
+	await until("the choice to be due", async () => (await state(task)) === "needs_user", 30_000)
+	const winner = await sessionOf(attempts[1]!)
+	// Only then all that follows the choice is done in one go.
+	await until("the winner to be quiet", async () => !(await world.active()).includes(winner))
+	// Then it isn't the user's word any more, and only what the program remembers of each change says that nothing was taken away.
+	const { revision, fields } = await world.task(attempts[1]!)
+	saves(coordinator, attempts[1]!, { ...fields, check: "It is bright" }, revision)
+	await Bun.sleep(1000)
+	world.answer("chose yours", end("done", "Open."))
+	const again = await world.killAt(true, (id, { state }) => id === attempts[1] && state === "working")
+	await world.choose(duel, { winner: attempts[1]! })
+	await again()
+	await until("the winner to end again", async () => (await world.events(attempts[1]!)).some(({ text }) => text.includes("Open.")), 40_000)
+	expect((await world.events(attempts[1]!)).filter(({ what }) => what === "asked")).toEqual([])
 }, LIMIT)
 
 test("an attempt that wasn't chosen does nothing more by itself, and one that somebody puts back holds up nobody", async () => {

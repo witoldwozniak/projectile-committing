@@ -174,8 +174,8 @@ interface Plan {
 
 type Step =
 	| { save: { as: string; id: string; fields: object } }
-	/** Changes a task, whatever else was changed in it. */
-	| { change: { as: string; task: string; session?: string; set?: Partial<Task>; add?: { commits: string[]; pull_requests: string[] } } }
+	/** Changes a task, whatever else was changed in it. With `yields` only the user's word ends it, and not what an agent made of it. */
+	| { change: { as: string; task: string; session?: string; yields?: true; set?: Partial<Task>; add?: { commits: string[]; pull_requests: string[] } } }
 	| { tell: { session: string; id: string; text: string; label: string; wake: boolean } }
 	| { keep: { key: string; value: string | Waiting | Undoes | Seen | { summary: string; check?: string; at: number } } }
 
@@ -329,6 +329,7 @@ export class Manager {
 			stored: <T>(prefix: string) => manager.#stored<T>(prefix),
 			one: <T>(key: string, work: () => Promise<T>) => manager.#one(key, work),
 			do: (about: string, steps: Step[]) => manager.#do(about, steps),
+			endedByUser: (task: Kept<Task>) => manager.#endedByUser(task),
 			works,
 			message,
 			home: async (project: string) => (await manager.tracker.all<Project>("project")).find(({ id }) => id === project)?.fields.directory,
@@ -981,11 +982,11 @@ export class Manager {
 				if (!(problem instanceof Conflict)) throw problem
 			}
 		} else {
-			const { as, task, session, set, add } = step.change
+			const { as, task, session, yields, set, add } = step.change
 			for (;;) {
 				const now = await this.#task(task)
 				if (!now) return false
-				const ended = await this.#ended(now)
+				const ended = yields ? await this.#endedByUser(now) : await this.#ended(now)
 				await this.#sawOpen(now)
 				if (session && now.fields.session !== session) return false
 				const fields: Task = { ...now.fields, ...set }
@@ -997,6 +998,9 @@ export class Manager {
 				}
 				// The user's word is newer.
 				if (set?.state && ended) return false
+				// Otherwise the change before this one would count as missed, when the server ends just after this save.
+				this.#follow(now)
+				await this.#writeFollowed()
 				if (set?.state) await this.#storage.set(`saving:${task}`, { as, from: now.revision, state: set.state, history: this.tracker.history } satisfies Saving as any)
 				try {
 					const saved = await this.tracker.save(as, task, now.revision, fields)
@@ -1051,6 +1055,11 @@ export class Manager {
 		}
 		await this.#storage.set(`stop:${id}`, "new")
 		return true
+	}
+
+	/** Whether the user ended the task or put it back, whatever an agent wrote into it since. */
+	async #endedByUser({ id, fields, changed }: Kept<Task>): Promise<boolean> {
+		return (isUser(changed.by) && ["next", "done", "failed"].includes(fields.state)) || (await this.#word(id))?.stopped !== undefined
 	}
 
 	async #word(task: string): Promise<Word | undefined> {
