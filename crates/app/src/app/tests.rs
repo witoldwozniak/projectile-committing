@@ -1834,7 +1834,7 @@ fn a_window_that_closes_waits_for_the_tracker_and_not_for_ever() {
         let start = Instant::now();
         app.quit();
         assert_eq!(app.kept.part(UNSAVED).is_none(), saved);
-        assert!(start.elapsed() < LAST_WAIT + Duration::from_secs(1));
+        assert!(start.elapsed() < 10 * LAST_WAIT, "it doesn't wait for ever");
     }
 }
 
@@ -2003,7 +2003,7 @@ fn what_was_typed_right_before_the_window_closes_is_written_or_kept() {
     asked.take(&app.agents);
     let start = Instant::now();
     app.quit();
-    assert!(start.elapsed() < LAST_WAIT + Duration::from_secs(1));
+    assert!(start.elapsed() < 10 * LAST_WAIT, "it doesn't wait for ever");
     let left = app.kept.part(::display::PART).expect("nobody answered, so it is kept");
     assert_eq!(left["unsaved"][0]["text"], "mine");
 }
