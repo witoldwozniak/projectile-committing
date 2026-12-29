@@ -17,17 +17,15 @@ const TWO_SIDES: f32 = 2.0 * look::size::BESIDE + look::size::LINE;
 const WORD: usize = 5;
 
 /// Faults that are known and not mended yet. Whoever writes keeps away from what brings each of them out, so that the test
-/// finds others. No rule makes an exception for one. Each waits for the test of this name, in `display/beside.rs` unless it says where: take it
+/// finds others. No rule makes an exception for one. Each waits for the test of this name in `display/beside.rs`: take it
 /// out here when that is there and passes.
 #[derive(Clone, Copy, PartialEq)]
 enum Known {
     /// `letters_are_not_lost_when_a_thread_on_the_display_goes_on`: nothing has the keyboard after that.
     ThreadOnTheDisplayGoesOn,
-    /// `a_key_has_no_hole_when_the_services_are_refused_meanwhile`, in `app/tests.rs`: its last letters go with the list.
-    KeyGoesWithTheList,
 }
 
-const KNOWN: &[Known] = &[Known::ThreadOnTheDisplayGoesOn, Known::KeyGoesWithTheList];
+const KNOWN: &[Known] = &[Known::ThreadOnTheDisplayGoesOn];
 
 /// Whether `fault` isn't mended yet.
 fn waits(fault: Known) -> bool {
@@ -86,6 +84,8 @@ struct Writer {
     before: Option<String>,
     /// They went to a card, typed nothing there yet, and wrote elsewhere before. The cursor may still go back there.
     looks: bool,
+    /// The conversation whose text box went away under them last. What they typed before the next picture can still get there.
+    left: Option<String>,
     /// They typed something since they saw where the cursor is.
     wrote: bool,
     going: Vec<Going>,
@@ -190,6 +190,7 @@ fn write_in_a_window(seed: u64) -> Did {
         writes: Some(At::Draft("ses_a".into())),
         before: None,
         looks: false,
+        left: None,
         wrote: false,
         going: Vec::new(),
         unread: Vec::new(),
@@ -206,7 +207,7 @@ fn write_in_a_window(seed: u64) -> Did {
     writer.used.drawn.poll = Some(poll);
     NEWS.take();
     writer.settle();
-    writer.writes = writer.keyboard();
+    writer.writes = writer.sees_the_cursor();
     for _ in 0..LONG {
         writer.step();
     }
@@ -285,6 +286,17 @@ impl Writer {
         {
             let to = At::Field(key);
             return self.letters.values_mut().filter(|at| **at == At::Adrift).for_each(|at| *at = to.clone());
+        }
+        // The first of them came while that field still showed, and stay in the message that they were typed in.
+        if let Some(stays) = found.iter().position(|(session, _)| self.left.as_ref() == Some(session))
+            && let [_, _] = &found[..]
+            && format!("{}{}", found[stays].1, found[1 - stays].1) == adrift
+        {
+            for (session, letters) in &found {
+                self.puts(letters, At::Draft(session.clone()));
+            }
+            self.did.adrift += adrift.chars().count();
+            return;
         }
         // A thread can have no text box, and then there is no message that they could go to.
         let nowhere = found.is_empty() && !self.app().writes_in(self.app().here());
@@ -446,6 +458,8 @@ impl Writer {
                 if self.app().store.session(&session).is_none() && self.app().directory_of(&session).is_none() {
                     return;
                 }
+                // They see what the last news changed first: words for a thread can go on in another chat once it is open.
+                self.frame();
                 self.say(format!("opens {session}"));
                 self.used.drawn.update(|app, tx| app.open(&session, tx));
                 self.finds_the_keyboard();
@@ -612,6 +626,14 @@ impl Writer {
     // What comes from outside
 
     fn news(&mut self) {
+        let before = self.writes.clone();
+        self.something_comes();
+        if let (Some(At::Draft(session)), Some(At::Adrift)) = (before, &self.writes) {
+            self.left = Some(session);
+        }
+    }
+
+    fn something_comes(&mut self) {
         if self.looks {
             // They haven't begun, so they see where the cursor is after this.
             self.writes = None;

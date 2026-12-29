@@ -116,7 +116,8 @@ rules hold:
 
 - A letter is in the message, the answer or the field that it was typed in, once, and in no other conversation.
 - When that field goes away under whoever types, what they type next stands in the message of the chat that got the
-  keyboard, whole and in order. No key of the same run of typing sends it.
+  keyboard, whole and in order. Only the letters that came before the window was drawn without it can still be in the message
+  that they were typed in. No key of the same run of typing sends it.
 - No button gets the keyboard while somebody writes.
 - A message goes to the conversation that it was written in, once, and only when somebody pressed Enter there. What an
   agent has read never comes back as a draft. What nobody read moves with the rest when its conversation is deleted.

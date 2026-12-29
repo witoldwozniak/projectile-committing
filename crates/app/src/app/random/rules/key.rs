@@ -23,6 +23,8 @@ pub struct Accounts {
     gives: Option<(String, String)>,
     /// What the window asked for on the page and has no answer to.
     asked: VecDeque<(Ticket, Ask)>,
+    /// The page knows the services. It keeps them when the server can't say it again.
+    listed: bool,
     /// The server couldn't say which services there are, so the page has no field until it can.
     fails: bool,
 }
@@ -206,18 +208,15 @@ impl Writer {
             return self.hears(Update::AccountsChanged);
         };
         let refuses = self.used.dice.one_in(4);
-        // Neither before nor behind the refusal does a letter come in the same moment.
-        let apart = refuses && waits(Known::KeyGoesWithTheList);
-        if apart {
-            self.frame();
-        }
         self.say(format!("the server answers {ask:?}, and refuses it: {refuses}"));
         match &ask {
             // The page takes only the answer to what it asked last.
             Ask::Look if self.accounts.asked.iter().any(|(_, later)| matches!(later, Ask::Look)) => {}
             Ask::Look => {
-                self.accounts.fails = refuses;
-                if refuses && self.writes.as_ref().is_some_and(|at| *at == At::Field("find-service".into())) {
+                self.accounts.listed |= !refuses;
+                self.accounts.fails = !self.accounts.listed;
+                if self.accounts.fails && self.writes.as_ref().is_some_and(|at| *at == At::Field("find-service".into()))
+                {
                     self.writes = None;
                 }
             }
@@ -231,9 +230,6 @@ impl Writer {
             Ask::Look => Update::Accounts { ticket, told: Told::Services(services()) },
             _ => Update::Done(ticket),
         });
-        if apart {
-            self.frame();
-        }
     }
 
     pub fn check_the_key(&self) {
