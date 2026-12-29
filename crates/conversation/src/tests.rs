@@ -384,7 +384,7 @@ fn nothing_sticks_out_of_a_narrow_column() {
 #[test]
 fn everything_to_press_is_large_enough_for_a_finger() {
     let mut small = std::collections::BTreeSet::new();
-    let mut pressed = 0;
+    let (mut pressed, mut quotes) = (0, 0);
     for (name, make) in made() {
         let mut s = make(Look::dark().for_touch());
         s.part.room_mut(ROOM).pointed = Some("m01".into());
@@ -399,6 +399,7 @@ fn everything_to_press_is_large_enough_for_a_finger() {
                 continue;
             }
             pressed += 1;
+            quotes += usize::from(key.starts_with("answers-"));
             let [x, _, w, h] = element.rect;
             assert!(x >= -0.5 && x + w <= 360.5, "{name}: {key} sticks out: {:?}", element.rect);
             if h < 43.9 {
@@ -406,7 +407,7 @@ fn everything_to_press_is_large_enough_for_a_finger() {
             }
         }
     }
-    assert!(pressed > 50, "{pressed}");
+    assert!(pressed > 50 && quotes > 0, "{pressed}, {quotes}");
     assert!(small.is_empty(), "{small:#?}");
 }
 
@@ -561,7 +562,7 @@ fn only_whoever_said_something_can_correct_it() {
 fn the_menu_of_an_agents_message_has_all_but_edit_and_delete() {
     let menu = |message: &str| {
         let mut s = chat(Look::dark());
-        crate::actions::open_all(&mut s, &On::new(ROOM, message));
+        crate::actions::open_all(&mut s, &On::new(ROOM, message), None);
         let mut drawn = open(s);
         run(&mut drawn, 60);
         let all = ["react", "reply", "forward", "bookmark", "remind", "copy", "rewind", "edit", "delete"];
@@ -1197,7 +1198,7 @@ fn a_menu_stays_open_when_the_next_reply_begins() {
     let mut s = with(Look::dark(), messages, Vec::new());
     s.hear(Update::Works { session: ROOM.into(), works: true });
     poll(&mut s, &mut Tx::default());
-    crate::actions::open_all(&mut s, &On::new(ROOM, "m2"));
+    crate::actions::open_all(&mut s, &On::new(ROOM, "m2"), None);
     let mut drawn = open(s);
     run(&mut drawn, 60);
     assert!(has(&drawn, "do-react-m2"));
@@ -1258,6 +1259,33 @@ fn all_of_m08() -> Runtime<Window> {
     drawn.secondary_up(x + 20.0, y + 40.0);
     run(&mut drawn, 60);
     drawn
+}
+
+#[test]
+fn a_right_click_opens_the_menu_at_the_pointer_and_the_next_menu_stays_there() {
+    let ([x, y, ..], _) = scene("conversation/chat").presented("message-m08").unwrap();
+    let mut drawn = all_of_m08();
+    let place = |drawn: &Runtime<Window>| {
+        let ([x, y, ..], _) = drawn.presented(&format!("menu-{ROOM}")).expect("it is open");
+        (x, y)
+    };
+    let at = place(&drawn);
+    assert!((at.0 - x - 20.0).abs() < 1.0, "{at:?}, and the message is at {x}, {y}");
+    click(&mut drawn, "do-remind-m08");
+    run(&mut drawn, 60);
+    assert_eq!(place(&drawn).0, at.0);
+}
+
+#[test]
+fn a_menu_opened_at_the_edge_stays_in_the_chat() {
+    let mut stage = chat(Look::dark());
+    let (width, height) = SIZE;
+    crate::actions::open_all(&mut stage, &On::new(ROOM, "m08"), Some([width - 4.0, height - 4.0]));
+    let mut drawn = open(stage);
+    run(&mut drawn, 60);
+    let ([x, y, w, h], _) = drawn.presented(&format!("menu-{ROOM}")).expect("it is open");
+    assert!(x >= 0.0 && y >= 0.0 && x + w <= width && y + h <= height, "{x}, {y}, {w}, {h}");
+    assert!(w > 200.0 && h > 100.0, "all of it: {w}, {h}");
 }
 
 fn touch(drawn: &mut Runtime<Window>, x: f32, y: f32, held: usize) {
@@ -1345,7 +1373,7 @@ fn rewinding_asks_about_the_files_and_gives_the_words_back() {
 
     // After an answer, only what follows goes.
     let mut s = chat(Look::dark());
-    crate::actions::open_all(&mut s, &On::new(ROOM, "m09"));
+    crate::actions::open_all(&mut s, &On::new(ROOM, "m09"), None);
     let mut drawn = open(s);
     run(&mut drawn, 60);
     click(&mut drawn, "do-rewind-m09");
@@ -1529,18 +1557,26 @@ fn a_click_that_was_meant_for_something_else_answers_nothing() {
 }
 
 #[test]
-fn escape_belongs_to_the_question_only_when_the_keyboard_is_there() {
-    let mut drawn = asked(&["src/map.rs"], &[]);
+fn escape_leaves_the_files_once_the_question_could_be_read() {
     let there = |drawn: &Runtime<Window>| drawn.state.part.room(ROOM).asks.is_some();
-    drawn.key(key(Key::Escape, Mods::NONE));
-    drawn.frame(FRAME);
-    assert!(there(&drawn));
-    drawn.update(|_, tx| tx.focus(format!("overwrite-{ROOM}"), true));
-    drawn.frame(FRAME);
-    drawn.key(key(Key::Escape, Mods::NONE));
-    drawn.frame(FRAME);
-    assert!(!there(&drawn));
-    assert_eq!(drawn.state.done, [back(true, false)]);
+    let escape = |drawn: &mut Runtime<Window>| {
+        drawn.key(key(Key::Escape, Mods::NONE));
+        drawn.frame(FRAME);
+    };
+    let mut drawn = just_asked(&["src/map.rs"], &[]);
+    escape(&mut drawn);
+    assert!(there(&drawn), "it was meant for something else");
+    // Wherever the keyboard is.
+    for on_a_button in [false, true] {
+        let mut drawn = asked(&["src/map.rs"], &[]);
+        if on_a_button {
+            drawn.update(|_, tx| tx.focus(format!("overwrite-{ROOM}"), true));
+            drawn.frame(FRAME);
+        }
+        escape(&mut drawn);
+        assert!(!there(&drawn), "{on_a_button}");
+        assert_eq!(drawn.state.done, [back(true, false)]);
+    }
 }
 
 #[test]
@@ -1821,6 +1857,35 @@ fn a_finished_turn_folds_and_can_be_caught_halfway() {
     assert!(high(&drawn) < 1.0, "with less motion it is folded at once");
 }
 
+#[test]
+fn a_turn_keeps_its_row_from_the_first_step_to_the_end() {
+    let mut drawn = drawn_as(moves(Look::dark()), (760.0, 620.0), stage);
+    drawn.enable_key_warnings();
+    for name in ["Send", "Work", "Finish"] {
+        click(&mut drawn, name);
+        for _ in 0..30 {
+            drawn.frame(FRAME);
+            assert_eq!(drawn.key_warnings().unwrap(), [] as [String; 0], "{name}");
+        }
+    }
+}
+
+#[test]
+fn what_folded_is_gone_without_waiting_for_the_next_change() {
+    let steps = |drawn: &Runtime<Window>| {
+        let inside = |element: &&rune::ElementInfo| element.path.contains("/work-turn-m03/");
+        drawn.elements().iter().filter(inside).count()
+    };
+    let mut drawn = moving(false);
+    assert!(steps(&drawn) > 0);
+    click(&mut drawn, "Finish");
+    run(&mut drawn, 60);
+    drawn.state.clock += 2.0;
+    drawn.update(|s, tx| assert!(poll(s, tx), "the window is told to draw"));
+    run(&mut drawn, 1);
+    assert_eq!(steps(&drawn), 0);
+}
+
 /// The chat with a display on its right, which has the tabs that the window keeps under [`TABS`].
 fn beside_the_display(s: &Window, cx: &mut rune::Cx<Window>) -> rune::El {
     let tabs = s.kept.get(TABS).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -2043,4 +2108,44 @@ fn a_flight_is_over_after_a_moment() {
         assert!(poll(s, tx), "it is drawn again");
     });
     assert!(!flies(&drawn));
+}
+
+/// A message takes Enter for its menu, but only when it has the keyboard itself.
+#[test]
+fn enter_presses_the_button_inside_a_message() {
+    let on = |key: &'static str| {
+        let mut drawn = scene("conversation/chat");
+        drawn.update(move |s, tx| {
+            // The window comes here, which closes every menu.
+            poll(s, tx);
+            tx.focus(key, true);
+        });
+        drawn.frame(FRAME);
+        assert_eq!(drawn.presented_focus_key(), Some(key));
+        enter(&mut drawn, Mods::NONE);
+        drawn.update(|s, tx| {
+            poll(s, tx);
+        });
+        drawn
+    };
+    let menu = |drawn: &Runtime<Window>| drawn.state.part.menu.is_some();
+    let drawn = on("reaction-👍-m01");
+    assert!(!menu(&drawn) && matches!(drawn.state.done[..], [Done::Saved(_)]), "{:?}", drawn.state.done);
+    let drawn = on("answers-m08");
+    let to = drawn.state.part.room(ROOM).flash.clone().map(|(message, _)| message);
+    assert_eq!((menu(&drawn), to.as_deref()), (false, Some("m08")));
+    assert!(menu(&on("message-m01")));
+}
+
+#[test]
+fn a_click_beside_the_chat_closes_the_menu() {
+    let makes = made();
+    let (_, make) = makes.iter().find(|(name, _)| *name == "conversation/menu").unwrap();
+    let mut drawn = drawn_as(make(Look::dark()), (1060.0, 900.0), beside_the_display);
+    run(&mut drawn, 60);
+    let ([x, y, w, _], _) = drawn.presented("display").unwrap();
+    drawn.pointer_down(x + w / 2.0, y + 300.0);
+    drawn.pointer_up(x + w / 2.0, y + 300.0);
+    drawn.frame(FRAME);
+    assert!(drawn.state.part.menu.is_none());
 }

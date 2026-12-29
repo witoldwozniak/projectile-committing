@@ -15,8 +15,11 @@ use voice_wire::{Ask, Choices, Files, Heard, LISTENED_TO, READ_AGAIN, Tell, Voic
 
 mod bar;
 mod follow;
+mod joining;
 mod scenes;
 mod settings;
+#[cfg(feature = "live")]
+pub mod testing;
 
 pub use bar::{button, sign, view};
 pub use follow::Followed;
@@ -36,7 +39,9 @@ pub struct State {
     count: u64,
     /// The new conversations that were started with the user's first words, with what they said there next, until the
     /// harness knows them. There can be several, because the user can go from one to another.
-    starting: BTreeMap<String, Vec<(String, Option<Heard>)>>,
+    starting: BTreeMap<String, Vec<Said>>,
+    /// What was sent by voice last, in case the user goes on with it.
+    messages: joining::Messages,
     /// Nobody knows whether the screen is locked, so it listens only once the user asks for it.
     unsure: bool,
     now: voice_wire::State,
@@ -59,6 +64,15 @@ pub struct State {
     /// What is about to be downloaded, once its license was seen.
     agreeing: Option<String>,
     installing: Option<(String, u64, u64)>,
+}
+
+/// Something for the agent.
+#[derive(Clone, Debug)]
+struct Said {
+    text: String,
+    heard: Option<Heard>,
+    /// It goes on with what was sent before.
+    follows: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -172,6 +186,7 @@ fn tell_agent<H: VoiceHost>(s: &mut H, session: &str, text: &str, label: &str) {
 
 /// Takes in what the program `voice` tells.
 pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
+    restore(s, tx);
     match tell {
         Tell::Setup { choices, listening, voices } => {
             let was_ready = s.voice().setup.as_ref().is_some_and(Setup::is_ready);
@@ -191,9 +206,9 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
         Tell::State { state } => {
             s.voice_mut().now = state;
         }
-        Tell::Turn { to, text, heard, check } => turn(s, &to, text, heard, check, tx),
+        Tell::Turn { to, text, heard, check, follows } => turn(s, &to, Said { text, heard, follows }, check, tx),
         Tell::Microphone { open } => s.voice_mut().microphone = open,
-        Tell::Checked { send: true } => send_checked(s),
+        Tell::Checked { send: true } => send_checked(s, tx),
         Tell::Checked { send: false } => put_away(s, tx),
         Tell::Interrupted { heard } => s.voice_mut().heard = Some(heard),
         Tell::WentOn => s.voice_mut().heard = None,
@@ -216,35 +231,35 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
 }
 
 /// The user has said something: it goes to the agent like a message that was typed, also into its running work.
-fn turn<H: VoiceHost>(s: &mut H, to: &str, text: String, heard: Option<Heard>, check: bool, tx: &mut Tx) {
+fn turn<H: VoiceHost>(s: &mut H, to: &str, said: Said, check: bool, tx: &mut Tx) {
     let (_, session) = to.split_once(' ').expect("the program gives back what it was given");
     if s.voice().listening.as_deref() != Some(to) {
         // Voice was switched off meanwhile, or the thread was left. The user decides whether it is still meant.
-        return keep(s, session, text, tx);
+        return keep(s, session, said.text, tx);
     }
     let voice = s.voice_mut();
-    voice.said.clone_from(&text);
-    voice.heard.clone_from(&heard);
+    voice.said.clone_from(&said.text);
+    voice.heard.clone_from(&said.heard);
     // Whatever they say next, what they had to look at is not forgotten.
     put_away(s, tx);
     if check {
         // The answer was cut off all the same, and what they send later says nothing of it.
-        if let Some(heard) = &heard {
+        if let Some(heard) = &said.heard {
             tell_agent(s, session, &heard.note(), "Talked over the answer");
         }
-        return hold_back(s, Some((session.to_owned(), text)));
+        return hold_back(s, Some((session.to_owned(), said.text)));
     }
-    deliver(s, session, text, heard);
+    deliver(s, session, said, tx);
 }
 
 /// Sends what was said to the agent.
-fn deliver<H: VoiceHost>(s: &mut H, session: &str, text: String, heard: Option<Heard>) {
+fn deliver<H: VoiceHost>(s: &mut H, session: &str, said: Said, tx: &mut Tx) {
     if s.store().session(session).is_some() {
-        send(s, session, text, heard);
+        send(s, session, said, tx);
     } else if let Some(later) = s.voice_mut().starting.get_mut(session) {
-        later.push((text, heard));
+        later.push(said);
     } else {
-        start(s, session, text);
+        start(s, session, said.text);
     }
 }
 
@@ -252,17 +267,29 @@ fn deliver<H: VoiceHost>(s: &mut H, session: &str, text: String, heard: Option<H
 const KEPT: &str = "voice";
 
 fn hold_back<H: VoiceHost>(s: &mut H, words: Option<(String, String)>) {
-    s.keep(KEPT, serde_json::to_value(&words).expect("two texts can be written"));
     s.voice_mut().check = words;
+    save(s);
+}
+
+/// Keeps all that was said and is neither with the agent nor in a text box.
+fn save<H: VoiceHost>(s: &mut H) {
+    let voice = s.voice();
+    let on_its_way = voice.messages.iter().filter_map(|(session, sent)| Some((session.clone(), sent.words()?)));
+    let words: Vec<(String, String)> = voice.check.iter().cloned().chain(on_its_way).collect();
+    let words = serde_json::to_value(&words).expect("texts can be written");
+    // Every call writes a file.
+    if s.kept(KEPT).map_or(words != serde_json::json!([]), |kept| *kept != words) {
+        s.keep(KEPT, words);
+    }
 }
 
 /// The user has seen or heard the words that waited, and wants them sent.
-fn send_checked<H: VoiceHost>(s: &mut H) {
+fn send_checked<H: VoiceHost>(s: &mut H, tx: &mut Tx) {
     if let Some((session, text)) = s.voice_mut().check.take() {
         hold_back(s, None);
         s.voice_mut().said.clone_from(&text);
         // How much they had heard of the answer was told at once.
-        deliver(s, &session, text, None);
+        deliver(s, &session, Said { text, heard: None, follows: false }, tx);
     }
 }
 
@@ -300,19 +327,32 @@ fn insert<H: VoiceHost>(s: &mut H, session: &str, text: String, tx: &mut Tx) {
     s.insert(session, Insert::Text(text), tx);
 }
 
-fn send<H: VoiceHost>(s: &mut H, session: &str, text: String, heard: Option<Heard>) {
+fn send<H: VoiceHost>(s: &mut H, session: &str, said: Said, tx: &mut Tx) {
     if !std::mem::replace(&mut s.voice_mut().agent_knows, true) {
         tell_agent(s, session, LISTENED_TO, "Voice is on");
     }
-    send_words(s, session, text, heard);
+    send_words(s, session, said, tx);
 }
 
-fn send_words<H: VoiceHost>(s: &mut H, session: &str, text: String, heard: Option<Heard>) {
-    if let Some(heard) = &heard {
+fn send_words<H: VoiceHost>(s: &mut H, session: &str, said: Said, tx: &mut Tx) {
+    if let Some(heard) = &said.heard {
         tell_agent(s, session, &heard.note(), "Talked over the answer");
     }
+    // Something that is still on its way may not be overtaken.
+    if said.follows || s.voice().messages.get(session).is_some_and(joining::Sent::is_open) {
+        return joining::go_on(s, session, said.text, tx);
+    }
+    send_message(s, session, said.text);
+}
+
+fn send_message<H: VoiceHost>(s: &mut H, session: &str, text: String) {
     let prompt = Prompt { id: s.message_id(), text, ..Prompt::default() };
+    remember(s, session, &prompt);
     s.send(Command::Send { session: session.to_owned(), prompt, when: When::Now });
+}
+
+fn remember<H: VoiceHost>(s: &mut H, session: &str, prompt: &Prompt) {
+    s.voice_mut().messages.insert(session.to_owned(), joining::Sent::new(prompt.id.clone()));
 }
 
 /// The first words of a new conversation. There is none yet that the agent could be told anything in, so it stands in
@@ -325,6 +365,7 @@ fn start<H: VoiceHost>(s: &mut H, session: &str, text: String) {
     voice.agent_knows = true;
     voice.starting.insert(session.to_owned(), Vec::new());
     let prompt = Prompt { id: s.message_id(), text: format!("{LISTENED_TO}\n\n{text}"), ..Prompt::default() };
+    remember(s, session, &prompt);
     s.send(Command::Start(Box::new(Start {
         session: session.to_owned(),
         place: types::agents::Place::Folder(draft.directory),
@@ -335,7 +376,12 @@ fn start<H: VoiceHost>(s: &mut H, session: &str, text: String) {
 }
 
 /// Takes in what the store doesn't keep.
+///
+/// It needs every update of the adapter, once the store has it. What the user says after a pause is sent only when
+/// `Update::Sent` came for the message before, and goes into the text box otherwise. The tickets in `Update::Done` and
+/// `Update::Refused` are those that `Host::send` gave.
 pub fn hear<H: VoiceHost>(s: &mut H, update: &Update, tx: &mut Tx) {
+    joining::hear(s, update, tx);
     let Update::NotSent { session, .. } = update else { return };
     let is_open = s.voice().session.as_ref() == Some(session);
     if is_open {
@@ -347,7 +393,7 @@ pub fn hear<H: VoiceHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         if is_open {
             s.voice_mut().agent_knows = false;
         }
-        for (text, _) in later {
+        for Said { text, .. } in later {
             keep(s, session, text, tx);
         }
     }
@@ -356,18 +402,19 @@ pub fn hear<H: VoiceHost>(s: &mut H, update: &Update, tx: &mut Tx) {
 /// Takes in what the tracker says. Nothing of it is about the voice.
 pub fn hear_tracker<H: VoiceHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
 
-/// Runs before each frame. Returns whether something changed that is drawn.
-pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) -> bool {
+/// What an earlier window kept goes into the text boxes. Once, before this one keeps anything itself.
+fn restore<H: VoiceHost>(s: &mut H, tx: &mut Tx) {
     if !std::mem::replace(&mut s.voice_mut().restored, true)
         && let Some(left) = s.kept(KEPT).cloned()
     {
         match serde_json::from_value(left.clone()) {
-            Ok(words) => {
-                s.voice_mut().check = words;
-                put_away(s, tx);
+            Ok(all) => {
+                let all: Vec<(String, String)> = all;
+                save(s);
+                all.into_iter().for_each(|(session, text)| keep(s, &session, text, tx));
             }
             Err(why) => {
-                s.keep(KEPT, serde_json::Value::Null);
+                save(s);
                 s.say(format!("Something you said wasn't sent, and it can't be read any more ({why}): {left}"));
             }
         }
@@ -377,18 +424,28 @@ pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) -> bool {
     for session in started {
         let later = s.voice_mut().starting.remove(&session).expect("it was just there");
         if s.store().is_gone(&session) {
-            later.into_iter().for_each(|(text, _)| keep(s, &session, text, tx));
+            later.into_iter().for_each(|said| keep(s, &session, said.text, tx));
             continue;
         }
         // Its first message said already that it is listened to, whatever is known in the thread that is open now.
-        for (text, heard) in later {
-            send_words(s, &session, text, heard);
+        for said in later {
+            send_words(s, &session, said, tx);
         }
         if s.voice().session.as_ref() != Some(&session) {
             tell_agent(s, &session, READ_AGAIN, "Voice is off");
         }
     }
-    let Some(session) = s.voice().session.clone() else { return false };
+}
+
+/// Runs before each frame, whether a thread is switched to voice or not. Returns whether something changed that is drawn,
+/// or something that was said still waits, so that the window is drawn again.
+///
+/// `Host::keep` holds what was said and is neither with the agent nor in a text box. The first `poll` of the next window
+/// puts it into the text boxes.
+pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) -> bool {
+    restore(s, tx);
+    let waits = joining::poll(s, tx);
+    let Some(session) = s.voice().session.clone() else { return waits };
     if s.store().is_gone(&session) {
         s.voice_mut().agent_knows = false;
         stop(s, &session, tx);
@@ -400,7 +457,7 @@ pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) -> bool {
     for ask in asks {
         s.ask_voice(ask);
     }
-    false
+    waits
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

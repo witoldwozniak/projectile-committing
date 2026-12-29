@@ -13,8 +13,9 @@ use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use types::{Plan, Versions};
+use types::{Plan, Time, Versions};
 
+use crate::harness;
 use crate::notices::{Notice, Opens};
 
 /// The socket in the data folder.
@@ -37,6 +38,9 @@ pub enum Said {
     Talks(bool),
     /// The user chose one of a note's `choices`.
     Chose { key: String, choice: String },
+    /// A phone was paired. The program for phones says it, again and again until it reads [`Told::Paired`]. `id` names the
+    /// pairing and is never used again.
+    Paired { id: String, name: String, at: Time },
 }
 
 /// What it is told.
@@ -58,6 +62,8 @@ pub enum Told {
     /// What was found the last time it was looked for.
     Versions(Versions),
     Limits(Vec<Plan>),
+    /// The pairing with this id is kept, and the user will be asked. Only the one that said it is told.
+    Paired(String),
     /// What is wrong with this program now, in words for the user. Empty when all is well.
     Problems(Vec<String>),
     /// The same, with what each is about. It comes right after them: a window from before it knows only the words.
@@ -150,10 +156,7 @@ impl Windows for Listener {
             Starter::Team(control) => ask_team(control, token)
                 .map_err(|problem| format!("The team didn't open a window ({}): {problem}", control.display())),
             Starter::Program => {
-                let mut window = std::process::Command::new("projectile-committing");
-                if let Some(token) = token {
-                    window.env("XDG_ACTIVATION_TOKEN", token);
-                }
+                let mut window = window(token, opencode::password());
                 let window = window.stdin(std::process::Stdio::null()).spawn();
                 let mut window =
                     window.map_err(|problem| format!("`projectile-committing` doesn't start: {problem}"))?;
@@ -162,6 +165,14 @@ impl Windows for Listener {
             }
         }
     }
+}
+
+/// A window. This program took the server's password out of its own variables, so the window gets it by name.
+fn window(token: Option<&str>, password: Option<&str>) -> std::process::Command {
+    let mut window = std::process::Command::new("projectile-committing");
+    let more = [("XDG_ACTIVATION_TOKEN", token), (harness::PASSWORD, password)];
+    window.envs(more.into_iter().filter_map(|(name, value)| Some((name, value?))));
+    window
 }
 
 fn ask_team(control: &Path, token: Option<&str>) -> io::Result<()> {
@@ -306,6 +317,14 @@ mod tests {
     const LONG: Duration = Duration::from_secs(10);
 
     #[test]
+    fn a_window_gets_the_password_of_the_server() {
+        let window = super::window(None, Some("secret"));
+        let given: Vec<_> = window.get_envs().collect();
+        assert_eq!(given, [("OPENCODE_SERVER_PASSWORD".as_ref(), Some("secret".as_ref()))]);
+        assert_eq!(super::window(None, None).get_envs().count(), 0);
+    }
+
+    #[test]
     fn a_window_is_heard_told_and_missed() {
         let folder = nowhere();
         let (news, heard) = channel();
@@ -385,8 +404,8 @@ mod tests {
             }
             lines.len()
         }
-        assert_eq!(same::<Said>(include_str!("../format/said.json")), 3);
-        assert_eq!(same::<Told>(include_str!("../format/told.json")), 9);
+        assert_eq!(same::<Said>(include_str!("../format/said.json")), 4);
+        assert_eq!(same::<Told>(include_str!("../format/told.json")), 10);
         let newer: Problem = serde_json::from_str(r#"{"about": "weather", "words": "Rain"}"#).unwrap();
         assert_eq!(newer.about, About::Other);
     }

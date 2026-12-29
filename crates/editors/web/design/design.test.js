@@ -37,6 +37,15 @@ test("a text is changed where it is, and the page doesn't jump", async () => {
   await inside.locator("button", { hasText: "Watered" }).waitFor();
   expect(await place()).toBe(before);
   expect(await saved()).toEqual([PAGE.replace("Done", "Watered")]);
+  await page.click("[data-do=undo]");
+  await inside.locator("button", { hasText: "Done" }).waitFor();
+  await inside.locator("body").press("Control+Shift+z");
+  await inside.locator("button", { hasText: "Watered" }).waitFor();
+  await page.click("[data-do=undo]");
+  await inside.locator("button", { hasText: "Done" }).waitFor();
+  await page.keyboard.press("Control+y");
+  await inside.locator("button", { hasText: "Watered" }).waitFor();
+  expect((await saved()).length).toBe(5);
   // The change of an agent is shown, and can't be taken back from here.
   await page.evaluate((text) => editor.show(text), PAGE.replace("Fern", "Moss"));
   await inside.locator("h2", { hasText: "Moss" }).waitFor();

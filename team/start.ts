@@ -1,7 +1,7 @@
 // Starts the team: an OpenCode server of its own, with the roles and tools in ./config, and the window on it.
 // How to set it up and use it is in README.md.
 
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, send, type Request } from "./control.ts"
@@ -39,6 +39,8 @@ const DESKTOP = "--desktop"
 const desktop = process.argv.includes(DESKTOP)
 /** From the app menu, the team ends when it's had no window and no work for this long. The tests don't wait as long. */
 const QUIET_MS = Number(process.env.PROJECTILE_COMMITTING_QUIET_MS ?? 15_000)
+/** How long the server may leave open whether agents work, before the user is told. The tests don't wait as long. */
+const SILENT_MS = Number(process.env.PROJECTILE_COMMITTING_SILENT_MS ?? 60_000)
 /** How long Proton Pass may take from the app menu, where nobody sees it wait. It may ask to unlock the wallet. */
 const PASS_MS = 120_000
 /** How long the server may take for an answer while it starts. */
@@ -294,24 +296,32 @@ class Team {
 	/** Stops a team without a window when its agents and the commands they left running are done, because nothing on the
 	 * screen shows that it runs. */
 	async #untilQuiet(password: string) {
-		const working = async () => {
+		/** Nothing when the server doesn't say. */
+		const working = async (): Promise<boolean | undefined> => {
 			try {
 				// First the commands: one that ends in between wakes its agent.
 				const commands = await ask<unknown[]>("shell", password, AbortSignal.timeout(ANSWER_MS))
 				const agents = await ask<Record<string, unknown>>("session/active", password, AbortSignal.timeout(ANSWER_MS))
 				return commands.length > 0 || Object.keys(agents).length > 0
 			} catch (problem) {
-				// They may work, so the team stays. When the server is gone, the team ends for that reason.
 				console.error(`Whether the agents work can't be read: ${(problem as Error).message}`)
-				return true
 			}
 		}
 		if (await working()) await notify("The team keeps working", "Open Projectile Committing again to see it.")
-		let since = Date.now()
+		/** Since when the agents rest, and since when the server doesn't say whether they do. */
+		let rest = Date.now()
+		let silent: number | undefined
+		let told = false
 		while (this.#windows.size === 0) {
-			if (Date.now() - since >= QUIET_MS) return this.stop()
+			if (Date.now() - rest >= QUIET_MS) return this.stop()
 			await Bun.sleep(1000)
-			if (await working()) since = Date.now()
+			const works = await working()
+			// They may work, so the team stays. When the server is gone, the team ends for that reason.
+			if (works !== false) rest = Date.now()
+			silent = works === undefined ? (silent ?? Date.now()) : undefined
+			if (silent === undefined || told || Date.now() - silent < SILENT_MS || this.#windows.size > 0) continue
+			told = true
+			await notify("The team's server doesn't answer", "So it isn't known whether agents still work, and the team keeps running. Open Projectile Committing to look, or stop the team with `bun start stop` in its folder.", "--urgency=critical")
 		}
 	}
 }
@@ -319,8 +329,9 @@ class Team {
 /** A file for what a window writes, such as why it crashed. Those of the last windows stay, and those of windows that are
  * open, also when their team is gone. */
 function windowLog() {
-	const folder = join(home, "logs")
-	mkdirSync(folder, { recursive: true, mode: 0o700 })
+	mkdirSync(join(home, "logs"), { recursive: true, mode: 0o700 })
+	// As the system names it, also when the home folder is reached through a link.
+	const folder = realpathSync(join(home, "logs"))
 	const before = readdirSync(folder).filter((name) => name.startsWith("window-")).sort()
 	const old = before.slice(0, -(WINDOW_LOGS - 1)).map((name) => join(folder, name))
 	if (old.length > 0) {

@@ -171,7 +171,17 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .child(rune::spacer())
         .children(over.map(|over| row().key("beside").shrink_by(0.0).pr(space::XS).child(over)));
     let empty = tabs.is_empty();
-    let sheet = (empty || s.display().plus.get(session) == Some(&at)).then(|| sheet(s, session));
+    let sheet = (empty || s.display().plus.get(session) == Some(&at)).then(|| {
+        let (sheet, session) = (sheet(s, session), session.to_owned());
+        // Without a tab there is nothing under it to go back to.
+        if empty {
+            sheet
+        } else {
+            sheet.on_escape(move |s: &mut H, _: &mut Tx| {
+                s.display_mut().plus.remove(&session);
+            })
+        }
+    });
     let content = match front {
         Some(tab) => content(s, session, Some(&tab.id), &tab.item),
         None => note(look, "Nothing here yet", "You and the agent can open files, pages and more here while you talk."),
@@ -182,6 +192,7 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .child(strip)
         .child(look::line_across(look))
         .child(col().w_full().h(0.0).grow(1.0).min_h(0.0).child(content))
+        .children((at == 0).then(|| s.notice(session)).flatten())
         .children(sheet)
 }
 

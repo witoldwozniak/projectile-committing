@@ -225,14 +225,12 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
     let stays = session.to_owned();
     let close = move |s: &mut H, _: &mut Tx| s.conversation_mut().room_mut(&stays).asks = None;
     let stays = session.to_owned();
-    let leave = choice("leave-files", "Leave everything as it is", "", look.muted).on_press({
-        let close = close.clone();
-        move |s: &mut H, tx: &mut Tx| {
-            if state::can_answer(s, &stays) {
-                close(s, tx);
-            }
+    let leaves = move |s: &mut H, tx: &mut Tx| {
+        if state::can_answer(s, &stays) {
+            close(s, tx);
         }
-    });
+    };
+    let leave = choice("leave-files", "Leave everything as it is", "", look.muted).on_press(leaves.clone());
     let step = |step: Step| {
         move |s: &mut H, _: &mut Tx| {
             if state::can_answer(s, &step.session) {
@@ -268,14 +266,7 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
         .fill(look.raised)
         .border(size::LINE, look.selected)
         .transition(motion::arrive())
-        // Only when the keyboard is in it. The person may be writing in the text box, and Escape is for that then.
-        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
-            let leaves = ev.key == rune::Key::Escape && ev.mods == rune::Mods::NONE;
-            if leaves {
-                close(s, tx);
-            }
-            leaves
-        });
+        .on_escape(leaves);
     el().w_full().px(space::L).py(space::S).child(panel.w_full().child(head(title)).child(choices).child(files))
 }
 
@@ -432,7 +423,8 @@ fn framed<H: ConversationHost>(
     let framed = col().w_full().px(frame.side).py(6.0).children(above).child(row).hover(look.hover);
     match id {
         Some(id) => touched(s, d, format!("message-{key}"), (id, also), framed),
-        None => framed.key(format!("message-{key}")),
+        // In the same box, so that the row stays the same one when its first reply comes.
+        None => col().w_full().child(framed).key(format!("message-{key}")),
     }
 }
 
@@ -447,14 +439,16 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
     let bar = shows.then(|| actions::bar(s, &on, d.page.marks.get(id)));
     let flash = room.flash.as_ref().is_some_and(|(message, _)| message == id || also.contains(&message.as_str()));
     let (over, enter, right, tapped) = (on.clone(), on.clone(), on.clone(), on.clone());
+    let focused = key.clone();
     let block = if flash { block.fill(s.look().accent.alpha(0.22)) } else { block };
     // On words, a right click and holding a finger select one and open their own menu, which leads on to this one.
     let words = on.clone();
     let block = block.selection_menu(
         |_: &H, _, menu| menu.separator().item(PopupItem::new(MORE, "More for this message")),
-        move |s: &mut H, picked, _, _: &mut Tx| {
+        move |s: &mut H, picked, from, _: &mut Tx| {
             if picked == MORE {
-                actions::open_all(s, &words);
+                let at = from.point();
+                actions::open_all(s, &words, Some([at.x, at.y]));
             }
         },
     );
@@ -474,14 +468,16 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
                 pointed.take_if(|known| *known == over.0.message);
             }
         })
-        .on_key(move |s: &mut H, ev: &KeyEvent, _: &mut Tx| {
-            let opens = ev.key == rune::Key::Enter && ev.mods == rune::Mods::NONE;
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
+            // A button inside it has its own Enter.
+            let here = tx.focused() == Some(&*focused);
+            let opens = here && ev.key == rune::Key::Enter && ev.mods == rune::Mods::NONE;
             if opens {
-                actions::open_all(s, &enter);
+                actions::open_all(s, &enter, None);
             }
             opens
         })
-        .on_secondary_press(move |s: &mut H, _, _: &mut Tx| actions::open_all(s, &right))
+        .on_secondary_press(move |s: &mut H, at, _: &mut Tx| actions::open_all(s, &right, Some([at.x, at.y])))
         // A finger has no place over a message without touching it, so a tap shows the bar. Holding still selects text.
         .on_press(move |s: &mut H, _: &mut Tx| {
             s.conversation_mut().room_mut(&tapped.0.session).pointed = Some(tapped.0.message.clone());
@@ -854,6 +850,8 @@ fn answered<H: ConversationHost>(s: &H, d: &Drawing, frame: &Frame, on: &str) ->
     row()
         .key(format!("answers-{on}"))
         .role("link")
+        .focusable(true)
+        .focus_ring(2.0, 0.0, look.accent)
         .min_h(dense(look, 0.0))
         .w_full()
         .gap(space::S)

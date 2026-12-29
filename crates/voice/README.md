@@ -77,10 +77,54 @@ speaks like that recording of its own. No voice is copied from a person.
   read back, so only the screen can send them. An approval is never given by voice. When it isn't clear when they began, the
   recording is cleaned once more and searched for their voice.
 
+## When a turn is over
+
+1. After 0.2 seconds of silence, Smart Turn listens whether the sentence sounds finished. If so, it is written down after
+   0.6 seconds. If the model is unsure, that happens after 1.8 seconds, and if it hears that more will come, after the
+   longest pause. That is 3 seconds with the usual patience. Somebody who talked for less than 2.5 seconds may have given an
+   answer such as "Not yet." or "Nie trzeba.", which often doesn't sound finished. So that is written down after 0.6
+   seconds in any case, and sent if it stands in **`finished.json`**. If it is empty, it was a cough, and the voice goes on.
+
+   A wait is shorter only for what does no harm when more was to come. What gives leave, such as "Yes" or "Go ahead", can
+   be followed by "but not the last one". So it is never in that list, and unless it sounds finished, it waits for the
+   longest pause. **`leave.json`** has the words that such a text begins with. While "Should I send it?" is open, that is
+   true of every yes, and a no counts at once.
+2. A text that surely stops in the middle of a sentence gets that longest pause too, by its last word in
+   **`unfinished.json`**, such as "i" or "because". In doubt it is finished, so that nobody waits who has said everything.
+3. Who goes on within 5 seconds after their words were sent, before anything was said, goes on with that message
+   (`voice-view/src/joining.rs`). As long as the agent hasn't read it, it becomes one message. Once the agent has read it,
+   both the agent and the chat are told that the next message belongs to it. "Do not delete the branch." and "Only the old
+   recordings in it." must not arrive apart, so the second waits until it is known what became of the first, and the bar
+   says so. If the first came back, or nothing was heard of it for 5 seconds, the second goes into the text box. Whoever
+   holds a key decides themselves where a message ends.
+
+Measured with sentences of two synthetic voices and Hex, with a pause of 1.5 seconds at many places, also inside words:
+
+| | Pauses | Taken for the end by the sound | Still two messages after the last word was read | Recognized as going on |
+|---|---|---|---|---|
+| Polish | 164 | 65 | 47 | 47 |
+| English | 76 | 28 | 28 | 28 |
+
+So the joining does most of the work. None of 80 real ends was delayed by the words. Of 2.2 million sentences from
+[Tatoeba](https://tatoeba.org) they would delay 1 in 1,400 in Polish and 1 in 3,900 in English, mostly such that end with
+"...".
+
+How long somebody waits who has finished, with 180 other sentences from Tatoeba, spoken by the same two voices. Nothing was
+chosen by looking at them:
+
+| | Sent after 0.6 s | after 1.8 s | after 3 s |
+|---|---|---|---|
+| Without the 1.8 seconds and the lists | 157 | – | 23 |
+| With them | 157 | 16 | 7 |
+
+Of the 47 answers in the list, 9 waited for 3 seconds without it, and none does with it. A pause to think that is shorter
+than 1.8 seconds isn't cut off more often. Of 240 pauses in the middle of a sentence, 54 end the turn after 1.8 seconds
+instead of 3, and what follows is joined.
+
 ## When something doesn't answer
 
 - `llama-server` is started again when it died or when nothing came of a sentence for much
-  longer than a slow computer needs, which is 15 to 60 seconds. The sentence goes on where
+  longer than a slow computer needs, which is 30 to 80 seconds. The sentence goes on where
   it was. "Quiet" doesn't wait for it.
 - Voices are closed 5 minutes after the last conversation.
 - A voice that leaves out a part of a sentence is noticed by its length, and the user is told.
@@ -167,6 +211,7 @@ voice has already is copied and not downloaded again.
 
 ```sh
 cargo test -p voice -p voice-wire        # without models, in seconds
+cargo test -p voice-view --features live --test live   # the joining, with a real OpenCode server: bun, and `bun install` in team/
 cargo test -p voice --features models --release --test conversation -- --test-threads 1   # 0.5 GB of models
 cargo test -p voice --features models --release --test models -- --test-threads 1         # 8 GB, every voice
 ```

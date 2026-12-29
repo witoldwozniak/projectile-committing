@@ -86,7 +86,8 @@ pub(crate) fn recorded(look: Look) -> Window {
     Stage::new(State::default(), look, &recordings::lighthouse(), place)
 }
 
-pub(crate) fn draw(s: &Window, _: &mut Cx<Window>) -> El {
+pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
+    cx.press_on_return();
     let Place::Session(session) = &s.place else { unreachable!("a scene shows a session") };
     col().w_full().h_full().child(view(s, session))
 }
@@ -482,7 +483,7 @@ pub(crate) fn overwrites(look: Look) -> Window {
 
 fn menu(look: Look) -> Window {
     let mut s = chat(look);
-    open_all(&mut s, &On::new(ROOM, "m08"));
+    open_all(&mut s, &On::new(ROOM, "m08"), None);
     s
 }
 

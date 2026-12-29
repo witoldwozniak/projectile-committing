@@ -133,6 +133,12 @@ impl Web {
         self.failed = true;
     }
 
+    /// Lets go of all pages, as when their tabs are closed. Returns whether the user types an address in one.
+    #[cfg(test)]
+    pub fn let_go(&mut self) -> bool {
+        self.pages.drain().any(|(_, open)| open.typing)
+    }
+
     /// From now on, this computer gives pages of the project no port.
     #[cfg(test)]
     pub fn refuse(&mut self) {
@@ -854,6 +860,15 @@ pub fn own_page<H: DisplayHost>(s: &H, address: &str, title: &str) -> El {
     });
     let said = tab.and_then(|tab| dialog(s, tab));
     col().w_full().h_full().role("region").label(title.to_owned()).children(said).child(area)
+}
+
+/// Hands a key to the page at `address`, wherever the focus is. Returns whether the page is there for it.
+pub fn own_key<H: DisplayHost>(s: &mut H, address: &str, pressed: &KeyEvent, tx: &mut Tx) -> bool {
+    let web = &mut s.display_mut().web;
+    let page = Page::Own(address.to_owned());
+    let (Some(host), Some(open)) = (&mut web.host, web.pages.get(&page)) else { return false };
+    let key = for_the_page(pressed);
+    host.embed_key(open.id, key.as_ref().unwrap_or(pressed), true, tx) == EmbedKeyOutcome::Handled
 }
 
 /// What a page says with `alert`, `confirm` or `prompt`. The page stands still until it's answered.

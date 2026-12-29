@@ -54,8 +54,19 @@ impl DisplayHost for Window {
     }
     /// An editor that does everything with its file.
     #[cfg(test)]
-    fn edits(&self, path: &str) -> bool {
+    fn edits(&self, (_, path): &Id) -> bool {
         path.ends_with(".reef")
+    }
+    #[cfg(test)]
+    fn go_to(&mut self, file: &Id, (first, last): (u32, u32)) -> bool {
+        // The first time it isn't read yet.
+        let tried = host::Done::Said(format!("{} is asked for lines", file.1));
+        if !self.done.contains(&tried) {
+            self.done.push(tried);
+            return false;
+        }
+        self.done.push(host::Done::Said(format!("{} goes to {first} to {last}", file.1)));
+        true
     }
     #[cfg(test)]
     fn edit(&mut self, file: &Id, _: &mut Tx) {

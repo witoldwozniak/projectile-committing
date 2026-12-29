@@ -280,6 +280,22 @@ fn a_task_and_its_session_are_told_of_together() {
 }
 
 #[test]
+fn what_the_user_did_is_no_news_to_them() {
+    let mut world = World::new(everything());
+    with_task(&mut world);
+    for (revision, what) in (3..).zip([Happened::Failed, Happened::Finished, Happened::Merged]) {
+        let now = world.now;
+        // The tracker enters who made it, so an agent can't hide a failure that way.
+        let mut event = event(revision, what, Some("task_1"), now);
+        event.made.by = Author::User;
+        world.record(event);
+        world.pass(1000);
+        let did = world.done();
+        assert_eq!((titles(&did).len(), sounds(&did).len()), (0, 0), "{what:?}");
+    }
+}
+
+#[test]
 fn old_events_and_those_for_the_timeline_are_not_news() {
     let mut world = World::new(everything());
     world.record(project());

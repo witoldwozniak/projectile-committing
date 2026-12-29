@@ -150,7 +150,8 @@ pub enum Command {
         session: String,
         messages: Vec<String>,
     },
-    /// Changes a message that waits.
+    /// Changes a message that waits. [`Refusal::Unsure`]: it can be changed all the same, or gone, and then
+    /// [`Update::NotSent`] brought it back before this. Any other refusal: nothing was done.
     Rewrite {
         session: String,
         message: String,
@@ -186,6 +187,22 @@ pub enum Command {
     Answer {
         request: String,
         answer: Answer,
+    },
+
+    /// Has a model write one text from `prompt` alone: without a session, without anything that was said before, and without
+    /// tools. Nothing of it is stored. Answered by [`Update::Composed`].
+    Compose {
+        prompt: String,
+        /// `None`: the one that the harness takes by itself.
+        model: Option<ModelChoice>,
+    },
+
+    /// Asks with which model `session` wrote the last reply that began no later than `at`. That is a time on the clock of the
+    /// computer that the harness runs on, such as one of a message, or one of the tracker, which runs beside it. The
+    /// window's own clock can be another one. Answered by [`Update::RanWith`], or refused when it couldn't be found out.
+    RanWith {
+        session: String,
+        at: Time,
     },
 
     // Changing sessions
@@ -494,6 +511,18 @@ pub enum Update {
     Context {
         session: String,
         context: Context,
+    },
+
+    /// What the model wrote for the command `ticket`.
+    Composed {
+        ticket: Ticket,
+        text: String,
+    },
+
+    /// The answer to [`Command::RanWith`]. `None`: there is no such reply, or it names no model.
+    RanWith {
+        ticket: Ticket,
+        model: Option<ModelChoice>,
     },
 
     // Requests

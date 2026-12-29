@@ -4,6 +4,7 @@
 //! What changes a session goes out in the order it was asked for, one after the other for each session. Everything else
 //! goes at once.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -15,12 +16,13 @@ use opencode_kit::async_task::{AsyncQueue, async_queue, sleep_async, spawn_async
 use opencode_kit::client::{Incoming, Prepared, Prompt as TheirPrompt, SESSION_INDEX_PATH, Server};
 use opencode_kit::integration::location_query;
 use opencode_kit::model::{self as theirs, Delivery, Message, ModelRef, StepError, parse_messages, parse_session};
+use opencode_kit::plain_error::plain_error;
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
 use rune_core::time::Instant;
 use serde_json::{Value, json};
 use types::agents::{PermissionMode, Place, Refusal, Terminal, Update, Waiting};
-use types::{Answer, Attachment, Author, Context, Ticket, Time, UsageOf, UserMessage};
+use types::{Answer, Attachment, Author, Context, ModelChoice, Ticket, Time, UsageOf, UserMessage};
 
 use crate::approvals::{self, Rest};
 use crate::authors;
@@ -134,6 +136,16 @@ pub(crate) enum What {
     },
     Limits,
     Versions,
+    /// A text by a model that has neither a session nor tools.
+    Compose {
+        prompt: String,
+        model: Option<ModelChoice>,
+    },
+    /// The model of the last reply that began no later than `at`.
+    RanWith {
+        session: String,
+        at: Time,
+    },
 
     // Changing
     /// The person's answer to `request`. `directory` is where a question of no session was asked.
@@ -178,12 +190,12 @@ pub(crate) enum What {
         wake: bool,
     },
     /// `on_way` are messages that the server may not have yet. They are taken back. `going` are those that tell it to go on.
-    /// `mark`: another window may be about to tell it that, so the session has to say that the person doesn't want it.
+    /// `mark`: another window may be about to tell it that, so the session has to say when the person didn't want it.
     Stop {
         session: String,
         on_way: Vec<UserMessage>,
         going: Vec<String>,
-        mark: bool,
+        mark: Option<Time>,
     },
     /// The session doesn't go on later with the message `id` any more.
     Forget {
@@ -265,8 +277,9 @@ pub(crate) struct GoOn {
 
 /// Why a session is told to go on.
 pub(crate) enum Why {
-    /// The person said so this moment.
-    Asked,
+    /// The person said so. These stops were known then, so they don't count any more. `None`: the window knew nothing of the
+    /// session, and those count that come after the call begins.
+    Asked { over: Option<Vec<Time>> },
     /// Its time has come. It was tried since then.
     Later { tried: Time },
     /// A restart cut it off. The note is kept in it from now on.
@@ -559,6 +572,14 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             Ok(versions) => Heard::Update(Update::Versions(versions)),
             Err(why) => refused(ticket, Refusal::Failed(why)),
         }],
+        What::RanWith { session, at } => vec![match usage::ran_with(server, &session, at).await {
+            Ok(model) => Heard::Update(Update::RanWith { ticket: asked_by(), model }),
+            Err(error) => refused(ticket, refusal(&error)),
+        }],
+        What::Compose { prompt, model } => vec![match compose(server, &prompt, model.as_ref()).await {
+            Ok(text) => Heard::Update(Update::Composed { ticket: asked_by(), text }),
+            Err(why) => refused(ticket, why),
+        }],
 
         What::Answer { session, request, directory, answer, changes } => {
             let decision = translate::decision(&answer);
@@ -635,11 +656,14 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         }
         What::Stop { session, on_way, going, mark } => {
             // Before the run is ended: who tells it to go on from now on has to know.
-            let marked = if mark { mark_stopped(server, &session).await } else { Ok(()) };
+            let marked = match mark {
+                Some(at) => mark_stopped(server, &session, at).await,
+                None => Ok(()),
+            };
             let mut heard = stop(server, ticket, session.clone(), on_way, going).await;
-            let marked = match marked {
-                Ok(()) if mark => stays_marked(server, &session).await,
-                marked => marked,
+            let marked = match (marked, mark) {
+                (Ok(()), Some(at)) => stays_marked(server, &session, at).await,
+                (marked, _) => marked,
             };
             // One that isn't there yet has nothing to go on with.
             if let Err(error) = marked.or_else(|error| if error.is_session_not_found() { Ok(()) } else { Err(error) }) {
@@ -704,6 +728,59 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
     }
 }
 
+// Writing without a session
+
+const COMPOSE: &str = "/api/experimental/generate/text";
+/// How long a model may write. OpenCode itself tries a provider again for about a minute and a half.
+const COMPOSES: Duration = Duration::from_secs(150);
+/// How far apart it is asked again while it knows no model.
+const NO_MODEL: Duration = Duration::from_secs(1);
+
+/// OpenCode offers the model no tools here, drops a call of one that it makes anyway, and stores nothing.
+async fn compose(server: &Server, prompt: &str, model: Option<&ModelChoice>) -> Result<String, Refusal> {
+    let mut body = json!({"prompt": prompt});
+    if let Some(model) = model {
+        body["model"] = translate::model_body(&translate::their_model(model));
+    }
+    let started = Instant::now();
+    loop {
+        let answer = server.plugin_request("POST", COMPOSE, Some(body.clone()), None, &[], Some(COMPOSES)).await;
+        let (status, answer, _) = answer.map_err(|why| Refusal::Unsure(plain_error(&why)))?;
+        match composed(status, answer.unwrap_or_default()) {
+            // It knows no model until it has loaded its own settings, which this call has it do. In which folder they are, it
+            // doesn't say, so nobody can ask whether it is done (`guard::is_loading`).
+            Err(NotComposed::NoModel(_)) if started.elapsed() < guard::STARTING => sleep_async(NO_MODEL).await,
+            Err(NotComposed::NoModel(why) | NotComposed::Failed(why)) => return Err(Refusal::Failed(why)),
+            Err(NotComposed::NoSuchCall) => {
+                return Err(Refusal::NotSupported(
+                    "This OpenCode server can't have a model write a text by itself.".into(),
+                ));
+            }
+            Ok(text) => return Ok(text),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum NotComposed {
+    /// The server has no such address: it is another version.
+    NoSuchCall,
+    NoModel(String),
+    Failed(String),
+}
+
+fn composed(status: u16, mut answer: Value) -> Result<String, NotComposed> {
+    if let (200, Value::String(text)) = (status, answer["data"]["text"].take()) {
+        return Ok(text);
+    }
+    let said = answer["message"].as_str().map_or_else(|| format!("The server answered {status}."), str::to_owned);
+    Err(match (status, answer["_tag"].as_str()) {
+        (404, Some("ModelNotFoundError")) | (503, Some("ServiceUnavailableError")) => NotComposed::NoModel(said),
+        (404 | 405, _) => NotComposed::NoSuchCall,
+        _ => NotComposed::Failed(said),
+    })
+}
+
 // Reading
 
 async fn fullness(server: &Server, session: String) -> Heard {
@@ -740,7 +817,13 @@ async fn messages(server: &Server, path: &str) -> Result<Messages, WireError> {
     let authors = authors.filter(|(_, author)| !author.is_unknown()).collect();
     // The server names a next page behind the last one too.
     let older = page["cursor"]["next"].as_str().filter(|_| rows.len() >= PAGE).map(str::to_owned);
-    Ok(Messages { list: parse_messages(&page), authors, older })
+    // The client sorts them by time. The server doesn't: a reply that takes long to begin has an earlier time than what
+    // comes before it. Its pages begin with the newest.
+    let places: HashMap<&str, usize> =
+        rows.iter().enumerate().filter_map(|(at, row)| Some((row["id"].as_str()?, at))).collect();
+    let mut list = parse_messages(&page);
+    list.sort_by_key(|message| Reverse(places.get(message.id()).copied()));
+    Ok(Messages { list, authors, older })
 }
 
 async fn inbox(server: &Server, session: &str) -> Result<Vec<Value>, WireError> {
@@ -1043,28 +1126,26 @@ fn only_wire(result: Result<(), Stopped>) -> Result<(), WireError> {
     }
 }
 
-/// `note` of the session `info`, or a new one, once the person doesn't want it to go on.
-fn stopped(info: &Value, note: Option<Note>) -> Note {
+/// `note` of the session `info`, or a new one, once the person didn't want it to go on `at` that moment.
+fn stopped(info: &Value, note: Option<Note>, at: Time) -> Note {
     let busy = parse_session(info).busy.get().unwrap_or(0);
     let note = note.unwrap_or_else(|| Note { made: now().max(busy + 1), ..Note::default() });
-    // Never the same as before, so that one that waits notices.
-    let stopped = Some(now().max(note.stopped.unwrap_or(0) + 1));
-    Note { later: None, stopped, ..note }
+    Note { later: None, stopped: Some(at), ..note }
 }
 
 /// Whichever window is about to tell `session` to go on, the person doesn't want that.
-async fn mark_stopped(server: &Server, session: &str) -> Result<(), WireError> {
-    only_wire(change_note(server, session, |info, note| Ok(Some(stopped(info, note)))).await)
+async fn mark_stopped(server: &Server, session: &str, moment: Time) -> Result<(), WireError> {
+    only_wire(change_note(server, session, |info, note| Ok(Some(stopped(info, note, moment)))).await)
 }
 
 /// Another window that wrote at the same moment may have written over the mark.
-async fn stays_marked(server: &Server, session: &str) -> Result<(), WireError> {
+async fn stays_marked(server: &Server, session: &str, moment: Time) -> Result<(), WireError> {
     sleep_async(WRITTEN).await;
     let info = server.get(&at(session, "")).await?["data"].take();
     // One that a run made old needs none: that run began before the stop, or somebody wants it.
     let is_gone = Note::of(&info).is_none() || Note::valid(&info).is_some_and(|note| note.stopped.is_none());
     if is_gone {
-        mark_stopped(server, session).await?;
+        mark_stopped(server, session, moment).await?;
     }
     Ok(())
 }
@@ -1072,7 +1153,7 @@ async fn stays_marked(server: &Server, session: &str) -> Result<(), WireError> {
 async fn forget(server: &Server, session: &str, id: &str) -> Result<(), WireError> {
     let forget = |info: &Value, note: Option<Note>| {
         let note = note.filter(|note| note.later.as_ref().is_some_and(|later| later.id == id));
-        Ok(note.map(|note| stopped(info, Some(note))))
+        Ok(note.map(|note| stopped(info, Some(note), now())))
     };
     only_wire(change_note(server, session, forget).await)
 }
@@ -1081,8 +1162,9 @@ async fn forget(server: &Server, session: &str, id: &str) -> Result<(), WireErro
 /// as this began.
 fn is_wanted(go_on: &GoOn, note: Option<&Note>, before: Option<Time>) -> bool {
     let stopped = note.and_then(|note| note.stopped);
-    match go_on.why {
-        Why::Asked => stopped == before,
+    match &go_on.why {
+        Why::Asked { over: Some(over) } => stopped.is_none_or(|stopped| over.contains(&stopped)),
+        Why::Asked { over: None } => stopped.is_none() || stopped == before,
         Why::Later { .. } => note.and_then(|note| note.later.as_ref()).is_some_and(|later| later.id == go_on.id),
         Why::Restart(_) => stopped.is_none(),
     }
@@ -1112,7 +1194,7 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
             return Err(Stopped::ByPerson);
         }
         Ok(match (why, note) {
-            (Why::Asked, _) => None,
+            (Why::Asked { .. }, _) => None,
             (Why::Restart(new), _) => Some(Note::clone(new)),
             (Why::Later { tried }, Some(mut note)) => {
                 let later = note.later.as_mut().filter(|later| later.tried.is_none());
@@ -1239,7 +1321,12 @@ async fn requeue(server: &Server, ticket: Option<Ticket>, session: String, chang
             failed = Some(error);
         }
     }
-    heard.extend(done(ticket, failed.map_or(Ok(()), Err)));
+    heard.push(match failed {
+        None => return heard.into_iter().chain(done::<()>(ticket, Ok(()))).collect(),
+        // Some of them are changed or in another place by now.
+        Some(error) if !out.is_empty() => refused(ticket, Refusal::Unsure(plain(&error))),
+        Some(error) => refused(ticket, refusal(&error)),
+    });
     heard
 }
 
@@ -1324,8 +1411,25 @@ fn prompt_again(row: &Value, runs: bool) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// What a server of version 2.6.7 answered, and one that doesn't have the call.
+    #[test]
+    fn a_server_that_can_write_no_text_is_told_from_one_that_failed() {
+        assert_eq!(composed(200, json!({"data": {"text": "It stands."}})), Ok("It stands.".into()));
+        let unknown =
+            json!({"_tag": "ModelNotFoundError", "providerID": "a", "modelID": "b", "message": "Model not found: a/b"});
+        assert_eq!(composed(404, unknown), Err(NotComposed::NoModel("Model not found: a/b".into())));
+        let none = json!({"_tag": "ServiceUnavailableError", "message": "No model specified"});
+        assert_eq!(composed(503, none), Err(NotComposed::NoModel("No model specified".into())));
+        for (status, answer) in [(404, Value::Null), (404, json!({"_tag": "NotFound"})), (405, Value::Null)] {
+            assert_eq!(composed(status, answer), Err(NotComposed::NoSuchCall));
+        }
+        let limit = json!({"_tag": "ProviderRequestError", "reason": "rate_limit", "message": "Usage limit reached", "status": 429});
+        assert_eq!(composed(502, limit), Err(NotComposed::Failed("Usage limit reached".into())));
+        assert_eq!(composed(200, json!({"data": {}})), Err(NotComposed::Failed("The server answered 200.".into())));
+    }
 
     fn row(id: &str) -> Value {
         json!({"id": id, "type": "user", "delivery": "queue", "payload": {"text": id}})
@@ -1357,7 +1461,7 @@ mod tests {
 
     /// A server that answers each request with what `answer` says about its first line, or breaks off. Returns what it was
     /// asked.
-    fn played(
+    pub(crate) fn played(
         answer: impl Fn(usize, &str) -> Option<(u16, Value)> + Send + 'static,
     ) -> (Server, Arc<std::sync::Mutex<Vec<String>>>) {
         heard_by(move |count, words, _| answer(count, words))
@@ -1584,7 +1688,7 @@ mod tests {
                 id: "m".into(),
                 model: other,
                 waiting: None,
-                why: Why::Asked,
+                why: Why::Asked { over: None },
                 failed: 2,
             };
             calls(Call { ticket: None, what: What::GoOn(Box::new(go_on)) });
@@ -1689,7 +1793,7 @@ mod tests {
             id: "m".into(),
             model: None,
             waiting: None,
-            why: Why::Asked,
+            why: Why::Asked { over: None },
             failed: 0,
         };
         calls(Call { ticket: Some(Ticket(1)), what: What::GoOn(Box::new(go_on)) });
@@ -1697,7 +1801,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let (session, on_way, going) = ("s".into(), Vec::new(), vec!["m".into()]);
-        calls(Call { ticket: Some(Ticket(2)), what: What::Stop { session, on_way, going, mark: false } });
+        calls(Call { ticket: Some(Ticket(2)), what: What::Stop { session, on_way, going, mark: None } });
         is_there.store(true, std::sync::atomic::Ordering::Relaxed);
         let mut answers = Vec::new();
         while answers.len() < 2 {
@@ -1711,6 +1815,84 @@ mod tests {
         assert_eq!(answers, [Update::Refused { ticket: Ticket(1), why }, Update::Done(Ticket(2))]);
         let asked = asked.lock().unwrap();
         assert!(!asked.iter().any(|asked| asked.contains("/synthetic")), "{asked:?}");
+    }
+
+    /// A session `s` that says what was written into it last, except that `loses` of the first writes are gone. Returns what
+    /// it was asked, too.
+    fn remembering(note: Value, loses: usize) -> (Server, Arc<std::sync::Mutex<Vec<String>>>) {
+        let metadata = std::sync::Mutex::new((json!({crate::halts::NOTE: note}), 0));
+        heard_by(move |_, words, body| {
+            let path = words.split(' ').nth(1).unwrap().split('?').next().unwrap();
+            let mut metadata = metadata.lock().unwrap();
+            if words.starts_with("PATCH") && body["metadata"].is_object() {
+                metadata.1 += 1;
+                if metadata.1 > loses {
+                    metadata.0 = body["metadata"].clone();
+                }
+            }
+            let data = match path {
+                "/api/session/s/message/m" => {
+                    return Some((404, json!({"_tag": "MessageNotFoundError", "message": ""})));
+                }
+                "/api/session/s" => json!({"id": "s", "location": {"directory": "/work"}, "metadata": metadata.0}),
+                "/api/model/default" => json!({"id": "m"}),
+                _ => json!([]),
+            };
+            Some((200, json!({"data": data})))
+        })
+    }
+
+    #[test]
+    fn a_stop_that_another_window_wrote_over_is_written_again() {
+        for (loses, writes) in [(0, 1), (1, 2)] {
+            let restart = json!({"session": "s", "made": 5, "restart": true});
+            let (server, asked) = remembering(restart, loses);
+            let (mut calls, heard) = connect(server.clone(), None, Arc::new(|| {}));
+            let (session, on_way, going) = ("s".into(), Vec::new(), Vec::new());
+            calls(Call { ticket: Some(Ticket(1)), what: What::Stop { session, on_way, going, mark: Some(77) } });
+            let told = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert!(matches!(told, Heard::Update(Update::Done(Ticket(1)))));
+            assert_eq!(asked.lock().unwrap().iter().filter(|asked| asked.starts_with("PATCH")).count(), writes);
+            let info = opencode_kit::async_task::block_on_fast(server.get("/api/session/s")).unwrap();
+            assert_eq!(Note::of(&info["data"]).unwrap().stopped, Some(77));
+        }
+    }
+
+    /// What the session's note says, why it is told to go on, and whether it is.
+    #[test]
+    fn nothing_is_sent_or_written_once_another_window_said_no() {
+        let note = |more: Value| {
+            let mut note = json!({"session": "s", "made": 5, "restart": true});
+            note.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            note
+        };
+        let (stopped, later) = (json!({"stopped": 50}), json!({"later": {"at": 9, "id": "m"}}));
+        let other = json!({"later": {"at": 9, "id": "another"}});
+        let restart = || Why::Restart(Box::new(Note { made: 6, restart: true, ..Note::default() }));
+        for (says, why, goes) in [
+            (json!({}), restart(), true),
+            (stopped.clone(), restart(), false),
+            (later, Why::Later { tried: 8 }, true),
+            (json!({}), Why::Later { tried: 8 }, false),
+            (other, Why::Later { tried: 8 }, false),
+            // Whoever asks for it after a stop wants it. One that came before the stop, and only waited, is over.
+            (stopped.clone(), Why::Asked { over: Some(vec![50]) }, true),
+            (stopped.clone(), Why::Asked { over: Some(vec![40]) }, false),
+            (stopped.clone(), Why::Asked { over: Some(Vec::new()) }, false),
+            (stopped, Why::Asked { over: None }, true),
+            (json!({}), Why::Asked { over: Some(vec![40]) }, true),
+        ] {
+            let (server, asked) = remembering(note(says.clone()), 0);
+            let writes = goes && !matches!(why, Why::Asked { .. });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let (session, id) = ("s".into(), "m".into());
+            let go_on = GoOn { session, stop: false, id, model: None, waiting: None, why, failed: 0 };
+            calls(Call { ticket: None, what: What::GoOn(Box::new(go_on)) });
+            while !matches!(heard.recv_timeout(Duration::from_secs(20)).unwrap(), Heard::WentOn { .. }) {}
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.iter().any(|asked| asked.contains("/synthetic")), goes, "{says} {asked:?}");
+            assert_eq!(asked.iter().any(|asked| asked.starts_with("PATCH")), writes, "{says} {asked:?}");
+        }
     }
 
     /// A server that just started has neither plugins nor models. How long that takes depends on the computer.
@@ -1746,8 +1928,7 @@ mod tests {
                 assert!(matches!(next(), Heard::Loads { directory, loads: true } if directory == "/work"));
                 if stops {
                     let message = UserMessage { id: "m".into(), ..UserMessage::default() };
-                    let what =
-                        What::Stop { session: "s".into(), on_way: vec![message], going: Vec::new(), mark: false };
+                    let what = What::Stop { session: "s".into(), on_way: vec![message], going: Vec::new(), mark: None };
                     calls(Call { ticket: None, what });
                 }
                 assert!(matches!(next(), Heard::Loads { directory, loads: false } if directory == "/work"));
@@ -1988,7 +2169,24 @@ mod tests {
         let Update::NotSent { message, text, files, .. } = &told[0] else { panic!("{told:?}") };
         let file = Attachment { name: "a.txt".into(), mime: "text/plain".into(), data: Some("aGk=".into()) };
         assert_eq!((message.as_str(), text.as_str(), &files[..]), ("a", "a", &[file][..]));
-        assert!(matches!(told[1], Update::Refused { .. }), "{told:?}");
+        assert!(matches!(told[1], Update::Refused { why: Refusal::Unsure(_), .. }), "{told:?}");
+    }
+
+    /// Only a refusal that isn't `Unsure` means that nothing was done.
+    #[test]
+    fn a_change_that_stopped_halfway_is_not_called_undone() {
+        // The new order takes out b and then a. The server refuses one of them.
+        for (refuses, changed) in [("/b", false), ("/a", true)] {
+            let (server, asked) = played(move |_, words| match words {
+                "GET /api/session/s/inbox" => Some((200, json!({"data": [row("a"), row("b")]}))),
+                _ if words.starts_with("DELETE") && words.ends_with(refuses) => Some((400, json!({"message": "No."}))),
+                _ => Some((200, json!({"data": {}}))),
+            });
+            let told = reorder(server);
+            let [Update::Refused { why, .. }] = &told[..] else { panic!("{told:?}") };
+            assert_eq!(matches!(why, Refusal::Unsure(_)), changed, "{why:?}");
+            assert_eq!(asked.lock().unwrap().iter().any(|asked| asked.starts_with("POST")), changed);
+        }
     }
 
     #[test]

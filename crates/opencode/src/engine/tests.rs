@@ -568,6 +568,26 @@ fn a_server_with_another_password_is_said_in_plain_words() {
 }
 
 #[test]
+fn a_server_that_stays_away_is_said_once() {
+    let offline = |code: &mut Opencode| -> usize {
+        code.poll().iter().filter(|update| matches!(update, Update::Offline(_))).count()
+    };
+    let mut code = new();
+    code.hear(Incoming::StreamDown(refused()));
+    assert_eq!(offline(&mut code), 1);
+    code.hear(Incoming::StreamDown(refused()));
+    assert!(code.poll().is_empty(), "each try to connect again would draw the window");
+    let mut other = refused();
+    other.kind = crate::testing::WireKind::Status { status: 401, tag: None, message: None };
+    code.hear(Incoming::StreamDown(other));
+    assert_eq!(offline(&mut code), 1, "another reason is news");
+    code.hear(Incoming::Reconnected);
+    code.poll();
+    code.hear(Incoming::StreamDown(refused()));
+    assert_eq!(offline(&mut code), 1, "it was there in between");
+}
+
+#[test]
 fn a_text_that_grows_is_told_piece_by_piece() {
     let (mut code, mut window) = (new(), Window::default());
     step(&mut code, "msg_2");
@@ -859,6 +879,46 @@ fn what_the_server_puts_before_a_message_stands_before_it_while_it_is_on_its_way
         assert_eq!(kinds.len(), 4, "{by_event} {is_taken}: {kinds:?}");
         assert!(kinds[1].starts_with("The model is"), "{by_event} {is_taken}: {kinds:?}");
         assert_eq!((kinds[0], kinds[2], kinds[3]), ("msg_1", "Go", "the reply"), "{by_event} {is_taken}");
+    }
+}
+
+/// Whoever took it back, in whichever window.
+#[test]
+fn a_message_that_was_taken_back_goes_from_the_conversation() {
+    // It is heard, or it happened while the connection was gone. The last one still waits, and one that the server took only
+    // after it was asked can be missing in both answers.
+    for (heard, waits, late) in
+        [(true, false, false), (false, false, false), (false, true, false), (false, false, true)]
+    {
+        let (mut code, mut window) = (new(), Window::default());
+        exists(&mut code);
+        code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) });
+        event(&mut code, "session.execution.started", json!({}));
+        let prompt = Prompt { id: code.message_id(), text: "Go".into(), ..Prompt::default() };
+        let id = prompt.id.clone();
+        code.send(Command::Send { session: ROOT.into(), prompt, when: When::Now });
+        let accept = |code: &mut Opencode| code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+        if !late {
+            accept(&mut code);
+        }
+        window.hear(&mut code);
+        let asked = code.talks.get_mut(ROOT).unwrap().ask();
+        if late {
+            accept(&mut code);
+        }
+        if heard {
+            event(&mut code, "session.inbox.cancelled", json!({"inboxID": id}));
+        }
+        let message = types::UserMessage { id: id.clone(), text: "Go".into(), ..types::UserMessage::default() };
+        let waiting = if waits { vec![Waiting { message, when: When::Now }] } else { Vec::new() };
+        code.hear_call(Heard::Page { session: ROOT.into(), asked, messages: page_of(Vec::new(), None) });
+        code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(waiting) });
+        // The run ends, so nothing hides what is in the conversation.
+        event(&mut code, "session.execution.succeeded", json!({}));
+        let talk = window.hear(&mut code).talk(ROOT).unwrap();
+        let there = talk.messages.iter().any(|message| message.id() == id)
+            || talk.waiting.iter().any(|waiting| waiting.message.id == id);
+        assert_eq!(there, waits || late, "{heard} {waits} {late}");
     }
 }
 

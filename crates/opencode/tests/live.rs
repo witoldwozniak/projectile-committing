@@ -4,7 +4,10 @@
 use opencode::testing::live::Live;
 use serde_json::{Value, json};
 use types::agents::{DisplayRefusal, When};
-use types::{Agents, Answer, Ask, Command, Message, Outcome, Prompt, QuestionKind, Refusal, Reply, StepState, Update};
+use types::{
+    Agents, Answer, Ask, Command, Message, ModelChoice, Outcome, Prompt, QuestionKind, Refusal, Reply, StepState,
+    Update,
+};
 
 fn turns(said: &str, turns: Value) -> Value {
     json!({"title": "A chat", "rules": [{"said": said, "turns": turns}]})
@@ -1794,6 +1797,77 @@ fn a_patch_of_indented_code_and_a_moved_file_is_compared_with_what_it_starts_fro
     assert_eq!(to(&live).as_deref(), Some("New\n"), "so it has to be said");
 }
 
+/// The second message brings another model, and the agent hasn't answered the first one yet.
+#[test]
+fn quick_messages_stand_in_the_order_of_the_server_with_their_replies() {
+    let script = answers(&[("M1", json!({"text": "One.", "wait": 800})), ("M2", json!({"text": "Two."}))]);
+    let mut live = start(&script);
+    let session = live.say_first("M1");
+    let sent = std::time::Instant::now();
+    live.until("a moment", |_| sent.elapsed() > std::time::Duration::from_millis(300));
+    let other = types::ModelChoice { provider: "standin".into(), id: "other".into(), effort: None };
+    let prompt = Prompt { model: Some(other), ..live.prompt("M2") };
+    live.send(Command::Send { session: session.clone(), prompt, when: When::Now });
+    let order = |live: &Live| -> Vec<String> {
+        let messages = live.store.talk(&session).map(|talk| talk.messages.clone()).unwrap_or_default();
+        let words = messages.iter().map(|message| match message {
+            Message::User(message) => message.text.clone(),
+            Message::Notice(notice) => notice.text.clone(),
+            Message::Reply(reply) => reply.text(),
+            other => format!("{other:?}"),
+        });
+        words.collect()
+    };
+    live.until("both replies", |live| {
+        order(live).iter().filter(|text| text.ends_with("e.") || *text == "Two.").count() == 2
+    });
+    live.until_quiet(&session);
+    let here = order(&live);
+    live.new_window();
+    let directory = live.folder();
+    live.send(Command::Open { session: session.clone(), directory });
+    live.until("the messages", |live| order(live).len() == here.len());
+    assert_eq!(here, order(&live));
+    let place = |text: &str| here.iter().position(|one| one == text).unwrap();
+    assert!(place("M1") < place("One.") && place("One.") < place("M2") && place("M2") < place("Two."), "{here:?}");
+}
+
+/// The agent hasn't read it yet, whenever that is.
+#[test]
+fn a_message_that_was_taken_back_goes_in_every_window() {
+    let mut live = start(&answers(&[("Work", slow(8))]));
+    let mut other = live.another_window();
+    let mut there = types::Store::default();
+    let session = live.say_first("Work");
+    until_text(&mut live, &session);
+    let directory = live.folder();
+    other.send(Command::Open { session: session.clone(), directory });
+    live.until("the conversation in the other window", |_| {
+        other.poll().into_iter().for_each(|update| there.apply(update));
+        there.talk(&session).is_some_and(|talk| !talk.messages.is_empty())
+    });
+    for (n, wait) in [0, 20, 300].into_iter().enumerate() {
+        let message = live.say(&session, &format!("Also {n}"), When::Now);
+        let sent = std::time::Instant::now();
+        live.until("a moment", |live| {
+            let is_taken =
+                live.told.iter().any(|told| matches!(&told.update, Update::Sent { message: id, .. } if *id == message));
+            is_taken && sent.elapsed() > std::time::Duration::from_millis(wait)
+        });
+        live.carry_out(Command::Withdraw { session: session.clone(), message });
+    }
+    live.until_quiet(&session);
+    live.until("the end in the other window", |_| {
+        other.poll().into_iter().for_each(|update| there.apply(update));
+        there.session(&session).is_some_and(|info| info.outcome.is_some())
+    });
+    for store in [&live.store, &there] {
+        let talk = store.talk(&session).unwrap();
+        let of_user = talk.messages.iter().filter(|message| matches!(message, Message::User(_)));
+        assert_eq!((of_user.count(), talk.waiting.len()), (1, 0), "{:#?}", talk.messages);
+    }
+}
+
 /// Nobody touched a file, so nothing may be called changed, whatever the change looks like.
 #[test]
 fn a_change_that_nobody_disturbed_is_allowed_at_once() {
@@ -2262,4 +2336,64 @@ fn a_new_file_is_only_made_where_there_is_none() {
     let again = live.send(write("gone", "notes.md"));
     assert!(matches!(live.answer(again), Update::Refused { why: Refusal::Changed(_), .. }));
     assert_eq!(std::fs::read_to_string(format!("{directory}/AGENTS.md")).unwrap(), "## Rules\n");
+}
+
+#[test]
+fn a_text_is_written_without_a_session_and_without_tools() {
+    let hacked = json!([{"name": "shell", "input": {"command": "touch made-by-a-model"}}]);
+    let script = json!({"title": "A chat", "rules": [
+        {"model": "other", "said": "Sum up", "turns": [{"think": "What?", "text": "The other one."}]},
+        {"said": "Sum up", "turns": [{"text": "All is well."}]},
+        {"said": "Do it", "turns": [{"text": "I do it.", "tools": hacked}]},
+        {"said": "Too much", "turns": [{"fail": {"status": 429, "message": "Usage limit reached"}}]},
+    ]});
+    let mut live = start(&script);
+    let mut write = |prompt: &str, model: Option<ModelChoice>| {
+        let ticket = live.send(Command::Compose { prompt: prompt.into(), model });
+        match live.answer(ticket) {
+            Update::Composed { text, .. } => Ok(text),
+            Update::Refused { why, .. } => Err(why),
+            other => panic!("{other:?}"),
+        }
+    };
+    let model = |id: &str| Some(ModelChoice { provider: "standin".into(), id: id.into(), effort: None });
+    // The first call of all: the server hasn't loaded its settings yet.
+    assert_eq!(write("Sum up", model("other")), Ok("The other one.".into()));
+    assert_eq!(write("Sum up", None), Ok("All is well.".into()));
+    assert_eq!(write("Do it", model("standin")), Ok("I do it.".into()));
+    assert_eq!(write("Too much", model("standin")), Err(Refusal::Failed("Usage limit reached".into())));
+    assert!(matches!(write("Sum up", model("nobody")), Err(Refusal::Failed(why)) if why.contains("nobody")));
+    assert!(!live.project.join("made-by-a-model").exists());
+    assert_eq!(live.ask("GET", "/api/session?limit=10", &Value::Null)["data"], json!([]), "nothing is kept");
+    assert_eq!(live.store.requests(), []);
+}
+
+#[test]
+fn the_model_of_each_reply_is_known_also_after_a_change() {
+    let script =
+        json!({"title": "A chat", "rules": [{"said": "Hello", "turns": [{"text": "One."}, {"text": "Two."}]}]});
+    let mut live = start(&script);
+    let model = |id: &str| Some(ModelChoice { provider: "standin".into(), id: id.into(), effort: None });
+    let place = types::agents::Place::Folder(live.folder());
+    let first = Prompt { model: model("standin"), ..live.prompt("Hello") };
+    let session = live.begin(place, None, None, first);
+    live.until_quiet(&session);
+    let second = Prompt { model: model("other"), ..live.prompt("Hello again") };
+    live.send(Command::Send { session: session.clone(), prompt: second, when: When::Now });
+    live.until("the second reply", |live| replies(live, &session).len() == 2 && !live.store.works(&session));
+    let began: Vec<_> = replies(&live, &session).iter().map(|reply| reply.created).collect();
+    let mut ran = |session: &str, at| {
+        let ticket = live.send(Command::RanWith { session: session.into(), at });
+        live.answer(ticket)
+    };
+    let mut known = |at| match ran(&session, at) {
+        Update::RanWith { model, .. } => model.map(|model| model.id),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(known(began[0] - 1), None, "before the first one");
+    assert_eq!(known(began[0]).as_deref(), Some("standin"));
+    assert_eq!(known(began[1] - 1).as_deref(), Some("standin"));
+    assert_eq!(known(began[1]).as_deref(), Some("other"));
+    // Nobody could be asked, which isn't the same as no reply.
+    assert!(matches!(ran("ses_nobody", began[1]), Update::Refused { .. }));
 }

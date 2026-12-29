@@ -24,6 +24,12 @@ pub struct Policy {
     /// After so much silence the model is asked whether the sentence is finished, and from this on it is.
     pub judged_after: f32,
     pub finished: f32,
+    /// Between this and that the model doesn't know.
+    pub unsure: f32,
+    /// Who has talked no longer than this may have given an answer from `finished.json`, which is looked up early.
+    pub short_answer: f32,
+    /// Who begins again so soon after their turn goes on with what they said.
+    pub goes_on: f32,
     pub longest_turn: f32,
     pub patience: Pauses,
     pub between_sentences: f32,
@@ -61,6 +67,8 @@ pub struct Pauses {
 pub struct Pause {
     /// A finished sentence ends the turn after this.
     pub pause: f32,
+    /// One that may be finished does after this.
+    pub unsure: f32,
     /// Any silence does after this.
     pub longest: f32,
 }
