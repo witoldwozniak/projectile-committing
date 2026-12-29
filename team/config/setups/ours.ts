@@ -81,3 +81,6 @@ export const serverOnly = () => opening().filter((name) => name !== GITHUB)
 
 /** The values, to hide them. */
 export const values = () => opening().map((name) => process.env[name]).filter((value) => value !== undefined)
+
+/** For each start of Bun by the app, so that it takes no settings from anywhere. It also has to start outside of a project. */
+export const PLAIN = ["--config=/dev/null", "--env-file=/dev/null"]

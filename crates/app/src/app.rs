@@ -43,6 +43,8 @@ pub enum Page {
     Talk,
     /// What agents have to work with.
     Setup,
+    /// The accounts at services with models.
+    Accounts,
 }
 
 /// For what goes wrong when there is no window any more to say it in. Whoever listened may be gone too, and `eprintln!`
@@ -747,6 +749,12 @@ impl App {
         self.bring(id, tx);
     }
 
+    /// A new conversation in the project in the folder `home`, or one that nothing was sent from yet, by the id it will have.
+    pub fn new_in(&mut self, home: &str) -> String {
+        let blank = self.blank(|draft| self.home_of(draft) == home);
+        blank.unwrap_or_else(|| self.start_draft(home.to_owned()))
+    }
+
     /// Makes room for a new conversation. Returns the id it will have.
     fn start_draft(&mut self, directory: String) -> String {
         let id = self.agents.session_id();
@@ -813,6 +821,14 @@ impl App {
         self.page = Page::Setup;
         self.tools.home = home;
         self.writing_mut().edit.focused = false;
+        self.moved(tx);
+    }
+
+    /// Shows the accounts at services with models, with a way in at `service`.
+    fn open_accounts(&mut self, service: Option<&str>, tx: &mut Tx) {
+        self.page = Page::Accounts;
+        self.writing_mut().edit.focused = false;
+        ::tools::accounts::open(self, service);
         self.moved(tx);
     }
 
@@ -962,6 +978,7 @@ impl App {
         match self.page {
             Page::Start => NAME.to_owned(),
             Page::Setup => format!("What agents have to work with - {NAME}"),
+            Page::Accounts => format!("Accounts - {NAME}"),
             Page::Talk => format!("{} - {NAME}", self.store.projects.name(self.home())),
         }
     }
@@ -1117,6 +1134,7 @@ impl Host for App {
             Page::Start => projects::start_page(self),
             Page::Talk => Place::Session(self.open.clone()),
             Page::Setup => Place::Setup(self.tools.home.clone()),
+            Page::Accounts => Place::Accounts(None),
         }
     }
     fn settings(&self) -> &Settings {
@@ -1174,6 +1192,7 @@ impl Host for App {
             }
             Place::Request(request) => self.open_request(&request, tx),
             Place::Setup(home) => self.open_setup(home, tx),
+            Place::Accounts(service) => self.open_accounts(service.as_deref(), tx),
         }
     }
     fn show(&mut self, item: Item, how: Beside, tx: &mut Tx) {

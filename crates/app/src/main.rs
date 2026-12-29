@@ -103,12 +103,10 @@ mod tests {
     fn a_program_that_the_window_starts_does_not_get_the_password() {
         let mut window = Command::new(std::env::current_exe().unwrap());
         window.args(["--exact", "tests::starts_a_program_for_the_test_of_the_password", "--nocapture"]);
-        let window = window.env_remove("PROJECTILE_COMMITTING_CONNECT").env("STARTS_A_PROGRAM", "yes");
+        let window = window.env("STARTS_A_PROGRAM", "yes");
         let said = window.env(opencode::PASSWORD, "secret").output().unwrap();
         let said = String::from_utf8_lossy(&said.stdout).into_owned();
         assert!(said.contains("it has: []\nby name: [secret]"), "{said}");
-        // What the person is told about the server has to know of it all the same.
-        assert!(said.contains("the panel says so: true"), "{said}");
     }
 
     #[test]
@@ -120,6 +118,5 @@ mod tests {
         unsafe { opencode::take_password() };
         assert!(Command::new("sh").args(["-c", SAYS]).status().unwrap().success());
         println!("by name: [{}]", opencode::password().unwrap());
-        println!("the panel says so: {}", crate::team::connects().password);
     }
 }

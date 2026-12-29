@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlink
 import { open } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join } from "node:path"
+import { PLAIN } from "./ours.ts"
 
 /** What a shell gets. */
 export interface Handed {
@@ -40,6 +41,11 @@ export const PREFIX = "projectile-committing-shells-"
 export const PIPE = "projectile-committing-pipe-"
 /** The variable in which the script hands on how it was called. */
 const CALLED = "PROJECTILE_COMMITTING_CALLED"
+/** Where the command runs. */
+export const FOLDER = "PROJECTILE_COMMITTING_FOLDER"
+/** Variables for Bun that are meant for the command only. `mask.ts` finds them under a name that begins with `KEPT`. */
+export const BUNS = ["BUN_OPTIONS", "BUN_INSPECT_PRELOAD"]
+export const KEPT = "PROJECTILE_COMMITTING_KEPT_"
 /** After its call ended well, a command that runs in the background may still be starting. */
 const STARTING_MS = 30_000
 /** A command that nobody has to say yes to starts at once. */
@@ -66,7 +72,12 @@ export class Shells {
 	 * Only the path exactly as it is written here gets anything. `ended` has to be called when the call ended or was refused. */
 	announce(shell: string, about: Announced, handed: Omit<Handed, "shell">): { path: string; ended: (well: boolean) => void } {
 		const mask = join(import.meta.dir, "mask.ts")
-		const script = this.script("shell", basename(shell), `BUN_BE_BUN=1 PROJECTILE_COMMITTING_SOCKET=${quoted(this.#serving())} ${CALLED}="$0" exec ${quoted(process.execPath)} ${quoted(mask)} "$@"`)
+		// It starts in the root folder, and goes to the command's once all of it is loaded. `env` leaves `PWD` as it is.
+		// After its first variable `env` takes no option any more.
+		const without = BUNS.map((name) => `--unset=${name}`).join(" ")
+		const kept = BUNS.map((name) => `${KEPT}${name}="$${name}"`).join(" ")
+		const bun = [process.execPath, ...PLAIN, mask].map(quoted).join(" ")
+		const script = this.script("shell", basename(shell), `exec /usr/bin/env --chdir=/ ${without} ${kept} ${FOLDER}="$(pwd -P)" BUN_BE_BUN=1 PROJECTILE_COMMITTING_SOCKET=${quoted(this.#serving())} ${CALLED}="$0" ${bun} "$@"`)
 		const path = keyed(script)
 		const waiting = { ...about, path, cwd: realpathSync(about.cwd), handed: { shell: Bun.which(shell) ?? shell, ...handed } }
 		this.#waiting.add(waiting)

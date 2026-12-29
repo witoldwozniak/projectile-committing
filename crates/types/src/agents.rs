@@ -263,6 +263,10 @@ pub enum Command {
     /// Looks for new versions ([`Update::Versions`]).
     Versions,
 
+    /// Something about the accounts at the services with models ([`crate::accounts`]). Answered by [`Update::Accounts`], or
+    /// by [`Update::Done`] when there is nothing to tell. No agent, plugin or phone can send it.
+    Accounts(crate::accounts::Ask),
+
     /// Asks the display's own plugin, which keeps what each session shows. The adapter passes `input` and the answer on
     /// without looking inside: their format is in format/README.md. Answered by [`Update::Display`].
     Display {
@@ -558,6 +562,14 @@ pub enum Update {
         ticket: Ticket,
         spent: Vec<Spent>,
     },
+
+    /// The answer to a [`Command::Accounts`].
+    Accounts {
+        ticket: Ticket,
+        told: crate::accounts::Told,
+    },
+    /// Somebody signed in or out, maybe in another window.
+    AccountsChanged,
 
     // Answers to questions
     Catalog {
