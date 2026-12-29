@@ -177,6 +177,22 @@ pub fn waiting<H: ProjectsHost>(s: &H) -> usize {
     waits::all(s).len()
 }
 
+/// Whether more may wait that nobody told of, so that the number is a least.
+pub fn waiting_unsure<H: ProjectsHost>(s: &H) -> bool {
+    waits::unsure(s)
+}
+
+/// Both in words, such as "2 or more wait for you". `None`: nothing waits, and that is sure.
+pub fn waiting_words<H: ProjectsHost>(s: &H) -> Option<String> {
+    match (waiting(s), waiting_unsure(s)) {
+        (0, false) => None,
+        (0, true) => Some("something may wait for you".to_owned()),
+        (1, false) => Some("1 waits for you".to_owned()),
+        (n, false) => Some(format!("{n} wait for you")),
+        (n, true) => Some(format!("{n} or more wait for you")),
+    }
+}
+
 /// The conversation that stands on top of the channels of the project in the folder `home`, and the others below it.
 pub fn conversations<H: ProjectsHost>(s: &H, home: &str) -> (Option<String>, Vec<String>) {
     let found = channels::channels(s, home);

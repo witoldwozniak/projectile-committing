@@ -3930,3 +3930,36 @@ fn an_attempt_has_no_row_no_stop_and_no_new_start_among_the_tasks() {
         assert_eq!(with(user(), winner, state), bare, "the winner is a task like any other: {state:?}");
     }
 }
+
+/// The strip and the phone say the same.
+#[test]
+fn how_much_waits_is_said_as_a_least_while_nobody_knows_all_of_it() {
+    let says = |waits: usize, knows: types::Waits| {
+        let mut stage: Window = host::Stage::new(State::default(), Look::dark(), &[], Place::Home);
+        stage.store.arrange(&["/work/lamp".into()]);
+        stage.store.waits = knows;
+        crate::hear_tracker(&mut stage, &tracker::Update::All(Vec::new()), &mut Tx::default());
+        stage.drafts = (0..waits)
+            .map(|nth| types::Draft {
+                session: format!("ses_{nth}"),
+                directory: "/work/lamp".into(),
+                words: Some("Red".into()),
+                unsent: false,
+                was_in: Some(types::Deleted::default()),
+                replaces: true,
+            })
+            .collect();
+        assert_eq!((crate::waiting(&stage), crate::waiting_unsure(&stage)), (waits, knows != types::Waits::Known));
+        crate::waiting_words(&stage)
+    };
+    use types::Waits::{Known, Unknown, Unsure};
+    assert_eq!([says(0, Known), says(1, Known)], [None, Some("1 waits for you".into())]);
+    assert_eq!(says(2, Known).unwrap(), "2 wait for you");
+    for knows in [Unknown, Unsure] {
+        assert_eq!(says(0, knows).unwrap(), "something may wait for you");
+        assert_eq!(
+            [says(1, knows).unwrap(), says(2, knows).unwrap()],
+            ["1 or more wait for you", "2 or more wait for you"]
+        );
+    }
+}
