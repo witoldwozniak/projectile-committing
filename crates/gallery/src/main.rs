@@ -121,14 +121,17 @@ mod tests {
         }
     }
 
-    /// Uses the scene `scene` for a while. Several clicks and keys come before a frame, so that one can take away what the
+    /// Uses the scene `scene` for a while, the `round`th time. What it does depends on these two only, so that another scene
+    /// that is added changes nothing about it. Several clicks and keys come before a frame, so that one can take away what the
     /// next one is meant for.
-    fn try_out(scene: &Scene, seed: u64) {
+    fn try_out(scene: &Scene, round: u64) {
+        let of_name = scene.name.bytes().fold(0u64, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte.into()));
+        let seed = of_name.wrapping_add(round);
         let named = [Key::Escape, Key::Escape, Key::Enter, Key::Enter, Key::Tab, Key::Backspace, Key::Delete];
         let arrows = [Key::Up, Key::Down, Key::Left, Key::Right];
         let letters = ["x", "q", " ", "/", "@"].map(|letter| Key::Text(letter.into()));
         let keys: Vec<Key> = named.into_iter().chain(arrows).chain(letters).collect();
-        let (mut dice, log) = (Dice::new(seed), Log::new(format!("{} with the number {seed}", scene.name)));
+        let (mut dice, log) = (Dice::new(seed), Log::new(format!("{} in round {round}", scene.name)));
         let mut drawn = scene.draw(Look::dark());
         drawn.frame(1.0);
         for _ in 0..FRAMES {
@@ -161,7 +164,10 @@ mod tests {
             scenes.retain(|scene| !scene.name.starts_with("pdf/"));
             let count = scenes.len() as u64;
             let tried = numbers(ROUNDS * count, nth, side_by_side());
-            println!("{} tries", tried.map(|seed| try_out(&scenes[(seed % count) as usize], seed)).count());
+            println!(
+                "{} tries",
+                tried.map(|number| try_out(&scenes[(number % count) as usize], number / count)).count()
+            );
         };
         std::thread::scope(|threads| (0..side_by_side()).for_each(|nth| _ = threads.spawn(move || work(nth))));
     }
