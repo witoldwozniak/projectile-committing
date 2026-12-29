@@ -10,7 +10,6 @@ use look::Look;
 use opencode::Opencode;
 use rune::{KeyEvent, Tx, Waker};
 use serde_json::Value;
-use session_view::ViewState;
 use text_box::Draft;
 use types::tracker::Tracker;
 use types::{Agents, Blind, Colors, Command, Item, Request, Session, Settings, State, Store, Ticket, Time, Update};
@@ -75,7 +74,6 @@ pub struct App {
     /// What each part keeps.
     pub conversation: conversation::Part,
     /// Belongs to [`Self::conversation`], but OpenCode's macro looks for it here.
-    pub view: ViewState,
     pub text_box: text_box_part::Part,
     pub approvals: approvals::Part,
     pub keyboard: Keyboard,
@@ -170,7 +168,6 @@ impl App {
             tools: tools::Part::new(launch.kept.folder()),
             kept: launch.kept,
             conversation: conversation::Part::default(),
-            view: ViewState::default(),
             text_box: text_box_part::Part::default(),
             approvals: approvals::Part::default(),
             keyboard: Keyboard::default(),
@@ -333,7 +330,6 @@ impl App {
     }
 
     pub fn attach(&mut self, waker: Waker) {
-        self.view.setup(waker.clone(), false);
         self.projects.attach(&waker);
         self.waker = Some(waker);
     }
@@ -827,7 +823,6 @@ impl App {
 
     /// Something else is under the pointer now, so a click on its way isn't meant for it.
     fn moved(&mut self, tx: &mut Tx) {
-        opencode_ui::popup::dismiss(self, tx);
         if self.page != Page::Talk || !self.writes() {
             tx.blur();
         }
