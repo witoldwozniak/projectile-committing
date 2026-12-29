@@ -2856,6 +2856,55 @@ fn a_message_that_waits_with_files_says_so() {
     assert!(drawn.find("waits-ses_harbor-msg_9").is_some());
 }
 
+const ELSEWHERE: &str = "ses_elsewhere";
+
+/// The chat of the harbor, that of the lighthouse beside it as on the display, and a field of somebody else.
+fn two_chats(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
+    let edit = &s.part.draft(ELSEWHERE).unwrap().edit;
+    let field = rune::text_input(edit, look::text::BODY)
+        .key("elsewhere")
+        .size(100.0, 30.0)
+        .on_edit(|s: &mut Window| &mut s.part.draft_mut(ELSEWHERE).unwrap().edit);
+    let chat = |session: &str| rune::col().w(400.0).child(crate::view(s, session));
+    rune::row().w_full().h_full().child(chat(HARBOR)).child(chat(SESSION)).child(field)
+}
+
+#[test]
+fn escape_stops_the_agent_of_the_text_box_that_has_the_keyboard() {
+    let both = || {
+        let mut stage = window(Look::dark(), HARBOR);
+        for session in [SESSION, ELSEWHERE] {
+            stage.part.insert(Draft::new(session.into(), "/work".into()));
+        }
+        let mut drawn = draw(stage, (1000.0, 700.0), two_chats);
+        for session in [HARBOR, SESSION] {
+            hear(&mut drawn, Update::Works { session: session.into(), works: true });
+        }
+        drawn
+    };
+    let stops = |drawn: &Drawn| {
+        let asked = asked(drawn).into_iter();
+        asked.filter(|ask| matches!(ask, Ask::Stop { .. })).collect::<Vec<_>>()
+    };
+    let stop = |session: &str| vec![Ask::Stop { session: session.into() }];
+    for session in [HARBOR, SESSION] {
+        let mut drawn = both();
+        click(&mut drawn, &format!("text-box-{session}/prompt"));
+        press(&mut drawn, Key::Escape);
+        assert_eq!(stops(&drawn), stop(session));
+    }
+    // Without the keyboard in either, it is for the conversation.
+    let mut drawn = both();
+    press(&mut drawn, Key::Escape);
+    assert_eq!(stops(&drawn), stop(HARBOR));
+    // A field elsewhere only lets go of the keyboard.
+    let mut drawn = both();
+    click(&mut drawn, "elsewhere");
+    assert_eq!(drawn.presented_focus_key(), Some("elsewhere"));
+    press(&mut drawn, Key::Escape);
+    assert_eq!((stops(&drawn), drawn.presented_focus_key()), (Vec::new(), None));
+}
+
 /// Nothing is chosen in a list where nothing fits.
 #[test]
 fn the_keys_do_nothing_in_a_list_without_entries() {

@@ -10,7 +10,8 @@ use crate::draft::{CHANGES, Draft, Picked, Stands};
 use crate::menu::{self, Kind, Typed};
 use crate::written::{Chip, Written};
 use crate::{
-    Asked, TextBoxHost, aside, choice, dictation, files, focus, has_begun, is_there, keep, keyboard, provider, ready,
+    Asked, PROMPT, TextBoxHost, aside, choice, dictation, files, focus, has_begun, is_there, keep, keyboard, provider,
+    ready,
 };
 
 /// What Enter does with a message in `session` now. `other` is for Ctrl and Enter.
@@ -399,12 +400,17 @@ pub(crate) fn preview<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, t
     if draft.edit.is_composing() {
         return false;
     }
+    let plain = !(ev.mods.cmd || ev.mods.alt || ev.mods.shift || ev.mods.ctrl);
+    if ev.key == Key::Escape && plain {
+        // Whatever is open on top of the window gets it first, and then [`escape`].
+        return false;
+    }
     if menu::key(s, session, ev, tx) || shortcut(s, session, ev, tx) {
         return true;
     }
     let draft = s.text_box().draft(session).expect("checked above");
     let (start, end) = (draft.edit.range() == (0, 0), draft.edit.range().1 == draft.edit.text.len());
-    let (empty, plain) = (draft.box_is_empty(), !(ev.mods.cmd || ev.mods.alt || ev.mods.shift || ev.mods.ctrl));
+    let empty = draft.box_is_empty();
     match ev.key {
         // The text can't be changed meanwhile, so the text area would leave Enter alone.
         Key::Enter if draft.listens => {
@@ -425,21 +431,34 @@ pub(crate) fn preview<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, t
             start_change(s, session, &id, tx);
             true
         }
-        Key::Escape if plain => {
-            if draft.listens {
-                dictation::discard(s);
-                return true;
-            }
-            if stop_change(s, session) {
-                return true;
-            }
-            if empty {
-                stop(s, session);
-            }
-            // The text area would let go of the keyboard.
-            true
-        }
         _ => false,
+    }
+}
+
+/// Escape, when nothing is open on top that it closes. There can be two text boxes: it is for the one with the keyboard,
+/// and otherwise for the conversation. The agent is only stopped when nothing smaller is left to leave.
+pub(crate) fn escape<H: TextBoxHost>(s: &mut H, tx: &mut Tx) {
+    let sessions = s.text_box().drafts().map(|draft| draft.session.clone());
+    let inside = sessions.into_iter().find(|session| tx.focus_within(&format!("text-box-{session}")));
+    let writes = inside.as_ref().is_some_and(|session| tx.focus_within(&format!("text-box-{session}/{PROMPT}")));
+    if tx.text_focused() && !writes {
+        // A field elsewhere in the window: it lets go of the keyboard, as it does without a text box.
+        return tx.blur();
+    }
+    let place = match s.place() {
+        host::Place::Session(session) => Some(session),
+        _ => None,
+    };
+    let Some(session) = inside.or(place).filter(|session| is_there(s, session)) else { return };
+    let draft = s.text_box().draft(&session).expect("checked above");
+    let (empty, listens) = (draft.box_is_empty(), draft.listens);
+    let list = menu::key(s, &session, &KeyEvent { key: Key::Escape, mods: rune::Mods::NONE }, tx);
+    if list {
+        // It is closed now.
+    } else if listens {
+        dictation::discard(s);
+    } else if !stop_change(s, &session) && (empty || !writes) {
+        stop(s, &session);
     }
 }
 
