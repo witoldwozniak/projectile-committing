@@ -100,8 +100,8 @@ fn check<H: VoiceHost>(look: &Look, session: &str, text: &str) -> El {
         .gap(space::S)
         .child(words.scroll(ScrollSpec::default()))
         .child(change.on_press(|s: &mut H, tx: &mut Tx| change_checked(s, tx)))
-        .child(send.on_press(|s: &mut H, _: &mut Tx| {
-            send_checked(s);
+        .child(send.on_press(|s: &mut H, tx: &mut Tx| {
+            send_checked(s, tx);
             s.ask_voice(Ask::Settled);
         }))
 }

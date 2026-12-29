@@ -715,101 +715,219 @@ mod tests {
         assert!(drawn.find("voice-get-zonos").is_some() && !words(&mut drawn).contains("Downloading"));
     }
 
-    /// Sends "Run the tests." by voice, and then goes on after a pause. `waits`: what waits for the agent by then.
-    fn goes_on(waits: Option<&str>) -> Window {
-        let mut s = on(Look::dark());
-        let id = session(&s);
-        let turn = |s: &Window, text: &str, follows| Tell::Turn {
-            to: listening(s),
-            text: text.into(),
-            heard: None,
-            check: false,
-            follows,
-        };
-        let first = turn(&s, "Run the tests.", false);
-        tell(&mut s, first);
-        let Some(Done::Sent(Command::Send { prompt, .. })) = s.done.last() else { panic!("nothing was sent") };
-        if let Some(text) = waits {
-            let message = types::UserMessage { id: prompt.id.clone(), text: text.into(), ..Default::default() };
-            let waiting = vec![types::agents::Waiting { message, when: types::agents::When::Now }];
-            s.hear(Update::Queue { session: id, waiting });
-        }
-        s.done.clear();
-        let next = turn(&s, "And the linter.", true);
-        tell(&mut s, next);
-        s
+    fn says(s: &mut Window, text: &str, follows: bool) {
+        let to = listening(s);
+        tell(s, Tell::Turn { to, text: text.into(), heard: None, check: false, follows });
     }
 
-    fn changed(s: &Window) -> Vec<&str> {
+    /// Says "Do not delete the branch." and gives back the id of that message.
+    fn first(s: &mut Window) -> String {
+        says(s, "Do not delete the branch.", false);
+        let Some(Done::Sent(Command::Send { prompt, .. })) = s.done.last() else { panic!("nothing was sent") };
+        let id = prompt.id.clone();
+        // Not cleared, because the stage makes tickets of their number.
+        s.done.iter_mut().for_each(|done| *done = Done::Said(String::new()));
+        id
+    }
+
+    /// The list of what waits in this thread.
+    fn waits(s: &mut Window, session: &str, all: &[(&str, &str)]) {
+        let waiting = all.iter().map(|(id, text)| {
+            let message = types::UserMessage { id: (*id).into(), text: (*text).into(), ..Default::default() };
+            types::agents::Waiting { message, when: types::agents::When::Now }
+        });
+        s.hear(Update::Queue { session: session.into(), waiting: waiting.collect() });
+    }
+
+    /// The agent reads it.
+    fn reads(s: &mut Window, session: &str, id: &str) {
+        waits(s, session, &[]);
+        let message = Message::User(types::UserMessage { id: id.into(), ..Default::default() });
+        s.hear(Update::Message { session: session.into(), message: Box::new(message) });
+        poll(s);
+    }
+
+    /// The changes that were asked for, with their texts.
+    fn changes(s: &Window) -> Vec<&str> {
         let text = |done| if let &Done::Sent(Command::Rewrite { ref text, .. }) = done { Some(&**text) } else { None };
         s.done.iter().filter_map(text).collect()
     }
 
-    fn told(s: &Window) -> Vec<&str> {
-        let text = |done| if let &Done::Sent(Command::Tell { ref text, .. }) = done { Some(&**text) } else { None };
-        s.done.iter().filter_map(text).collect()
+    /// The stage doesn't tell the ticket, but counts them.
+    fn answers(s: &mut Window, session: &str, why: Option<types::agents::Refusal>) {
+        let ticket = s.part.state.messages[session].ticket().expect("a change was asked for");
+        let update = why.map_or(Update::Done(ticket), |why| Update::Refused { ticket, why });
+        crate::hear(s, &update, &mut Tx::default());
     }
+
+    const HALF: &str = "Only the old recordings in it.";
+    const WHOLE: &str = "Do not delete the branch. Only the old recordings in it.";
 
     #[test]
     fn what_goes_on_after_a_pause_becomes_one_message_while_it_waits() {
-        for (waits, whole) in [
-            ("Run the tests.", "Run the tests. And the linter."),
-            ("Run the...", "Run the And the linter."),
-            // The user has changed it in the queue.
-            ("Run only one test.", "Run only one test. And the linter."),
-        ] {
-            let mut s = goes_on(Some(waits));
-            assert_eq!((changed(&s), sent(&s), told(&s)), (vec![whole], vec![], vec![]));
-            // They go on again before it was changed.
-            let more = Tell::Turn { to: listening(&s), text: "Now.".into(), heard: None, check: false, follows: true };
-            tell(&mut s, more);
-            assert_eq!(changed(&s).len(), 1);
-            let ticket = s.part.state.joining.as_ref().unwrap().ticket;
-            let id = session(&s);
-            let message = types::UserMessage {
-                id: s.part.state.last.as_ref().unwrap().message.clone(),
-                text: whole.into(),
-                ..Default::default()
-            };
-            let waiting = vec![types::agents::Waiting { message, when: types::agents::When::Now }];
-            s.hear(Update::Queue { session: id, waiting });
-            crate::hear(&mut s, &Update::Done(ticket), &mut Tx::default());
-            assert_eq!(changed(&s)[1], format!("{whole} Now."));
-            assert_eq!(sent(&s), []);
+        // The list with the change can come before the answer or after it, and the user can have changed the text.
+        for (stands, list_first) in
+            [("Do not delete the branch.", true), ("Do not delete the branch.", false), ("Do not…", false)]
+        {
+            let mut s = on(Look::dark());
+            let (here, id) = (session(&s), first(&mut s));
+            waits(&mut s, &here, &[(&id, stands)]);
+            says(&mut s, HALF, true);
+            let whole = format!("{} {HALF}", stands.trim_end_matches('…'));
+            assert_eq!(changes(&s), [&*whole]);
+            // They go on once more before that is done.
+            says(&mut s, "Thanks.", true);
+            assert_eq!(changes(&s).len(), 1);
+            if list_first {
+                waits(&mut s, &here, &[(&id, &whole)]);
+            }
+            answers(&mut s, &here, None);
+            assert_eq!(changes(&s)[1..], [format!("{whole} Thanks.")], "nothing of it is lost");
+            waits(&mut s, &here, &[(&id, &format!("{whole} Thanks."))]);
+            answers(&mut s, &here, None);
+            poll(&mut s);
+            assert_eq!((changes(&s).len(), sent(&s), kept(&s)), (2, vec![], vec![]));
         }
-    }
-
-    #[test]
-    fn a_message_that_comes_back_while_it_is_changed_is_not_sent_in_parts() {
-        let mut s = goes_on(Some("Run the tests."));
-        let more = Tell::Turn { to: listening(&s), text: "Now.".into(), heard: None, check: false, follows: true };
-        tell(&mut s, more);
-        let joining = s.part.state.joining.as_ref().unwrap();
-        let (ticket, message) = (joining.ticket, joining.sent.message.clone());
-        let why = types::agents::Refusal::Failed("no".into());
-        let text = "Run the tests. And the linter.".into();
-        let back = Update::NotSent { session: session(&s), message, text, files: Vec::new(), why: why.clone() };
-        for update in [back, Update::Refused { ticket, why }] {
-            crate::hear(&mut s, &update, &mut Tx::default());
-        }
-        // The window itself puts the message into the text box.
-        assert_eq!((sent(&s), told(&s), kept(&s)), (vec![], vec![], vec![(&*session(&s), "Now.")]));
     }
 
     #[test]
     fn what_goes_on_after_the_agent_has_read_says_so() {
-        let mut quicker = goes_on(Some("Run the tests."));
-        let ticket = quicker.part.state.joining.as_ref().unwrap().ticket;
-        assert_eq!(sent(&quicker), []);
-        let why = types::agents::Refusal::Failed("The agent has read it already.".into());
-        crate::hear(&mut quicker, &Update::Refused { ticket, why }, &mut Tx::default());
-        for s in [goes_on(None), quicker] {
-            assert_eq!(told(&s), [voice_wire::GOES_ON]);
-            assert_eq!(sent(&s), [(&*session(&s), "And the linter.")]);
-            // The user sees it in the chat too.
-            let label = |done: &Done| matches!(done, Done::Sent(Command::Tell { label: Some(label), .. }) if label.contains("message before"));
-            assert!(s.done.iter().any(label));
+        for quicker in [false, true] {
+            let mut s = on(Look::dark());
+            let (here, id) = (session(&s), first(&mut s));
+            if quicker {
+                waits(&mut s, &here, &[(&id, "Do not delete the branch.")]);
+            } else {
+                // Nobody knows yet whether it arrived.
+                says(&mut s, HALF, true);
+                assert_eq!((sent(&s), changes(&s)), (vec![], vec![]));
+            }
+            if quicker {
+                says(&mut s, HALF, true);
+                answers(&mut s, &here, Some(types::agents::Refusal::Changed("It has been read.".into())));
+                assert_eq!((sent(&s), changes(&s).len()), (vec![], 1), "it waits until that shows");
+            }
+            reads(&mut s, &here, &id);
+            assert_eq!(sent(&s), [(&*here, HALF)]);
+            let marked = |done: &Done| {
+                matches!(done, Done::Sent(Command::Tell { text, label: Some(label), .. })
+                    if text == voice_wire::GOES_ON && label.contains("message before"))
+            };
+            assert_eq!(s.done.iter().filter(|done| marked(done)).count(), 1, "the user sees it in the chat too");
+            poll(&mut s);
+            assert_eq!(sent(&s).len(), 1);
         }
+    }
+
+    #[test]
+    fn the_second_half_never_goes_out_without_the_first() {
+        use types::agents::Refusal;
+        let back = |s: &Window, id: &str, text: &str| Update::NotSent {
+            session: session(s),
+            message: id.into(),
+            text: text.into(),
+            files: Vec::new(),
+            why: Refusal::Failed("no".into()),
+        };
+        let cases: [(&str, fn(&mut Window, &str, &dyn Fn(&Window, &str, &str) -> Update)); 5] = [
+            ("it came back before", |s, id, back| {
+                let update = back(s, id, "Do not delete the branch.");
+                crate::hear(s, &update, &mut Tx::default());
+                says(s, HALF, true);
+            }),
+            ("it came back after", |s, id, back| {
+                says(s, HALF, true);
+                let update = back(s, id, "Do not delete the branch.");
+                crate::hear(s, &update, &mut Tx::default());
+            }),
+            ("nothing was heard of it", |s, _, _| {
+                says(s, HALF, true);
+                s.clock += 6.0;
+                poll(s);
+            }),
+            ("the user took it back meanwhile", |s, id, _| {
+                let here = session(s);
+                waits(s, &here, &[(id, "Do not delete the branch.")]);
+                says(s, HALF, true);
+                answers(s, &here, Some(Refusal::Changed("It doesn't wait.".into())));
+                s.clock += 6.0;
+                poll(s);
+            }),
+            ("nobody knows whether it was changed", |s, id, _| {
+                let here = session(s);
+                waits(s, &here, &[(id, "Do not delete the branch.")]);
+                says(s, HALF, true);
+                waits(s, &here, &[(id, WHOLE)]);
+                answers(s, &here, Some(Refusal::Unsure("The connection broke.".into())));
+            }),
+        ];
+        for (what, case) in cases {
+            let mut s = on(Look::dark());
+            let (here, id) = (session(&s), first(&mut s));
+            case(&mut s, &id, &back);
+            // Whatever still comes, such as a third part, stays there too.
+            says(&mut s, "Really.", true);
+            reads(&mut s, &here, "msg_of_somebody");
+            assert_eq!(sent(&s), [], "{what}");
+            assert_eq!(kept(&s), [(&*here, HALF), (&*here, "Really.")], "{what}");
+            // A sentence of its own is a new beginning.
+            says(&mut s, "Run the tests.", false);
+            assert_eq!(sent(&s), [(&*here, "Run the tests.")], "{what}");
+        }
+    }
+
+    #[test]
+    fn a_change_that_comes_back_is_whole_and_nothing_goes_twice() {
+        let mut s = on(Look::dark());
+        let (here, id) = (session(&s), first(&mut s));
+        waits(&mut s, &here, &[(&id, "Do not delete the branch.")]);
+        says(&mut s, HALF, true);
+        says(&mut s, "Thanks.", true);
+        let ticket = s.part.state.messages[&here].ticket().unwrap();
+        let why = types::agents::Refusal::Failed("no".into());
+        let text = WHOLE.into();
+        let back = Update::NotSent { session: here.clone(), message: id, text, files: Vec::new(), why: why.clone() };
+        for update in [back, Update::Refused { ticket, why }] {
+            crate::hear(&mut s, &update, &mut Tx::default());
+        }
+        // The window itself puts the message into the text box, with what was added.
+        assert_eq!((sent(&s), kept(&s)), (vec![], vec![(&*here, "Thanks.")]));
+    }
+
+    #[test]
+    fn a_change_in_one_thread_survives_what_happens_in_another() {
+        let mut s = on(Look::dark());
+        let (here, there) = (session(&s), "ses_first_room");
+        let id = first(&mut s);
+        waits(&mut s, &here, &[(&id, "Do not delete the branch.")]);
+        says(&mut s, HALF, true);
+        switch(&mut s, there, &mut Tx::default());
+        let other = first(&mut s);
+        waits(&mut s, there, &[(&other, "Do not delete the branch.")]);
+        says(&mut s, "Not at all.", true);
+        // An unsure answer for the first, and a good one for the second.
+        answers(&mut s, &here, Some(types::agents::Refusal::Unsure("The connection broke.".into())));
+        answers(&mut s, there, None);
+        assert_eq!((sent(&s), kept(&s)), (vec![], vec![(&*here, HALF)]));
+        // What is on its way when the window is closed isn't lost either.
+        waits(&mut s, there, &[(&other, "Do not delete the branch. Not at all.")]);
+        says(&mut s, "Never.", true);
+        let mut next = window(Look::dark());
+        next.kept = s.kept.clone();
+        poll(&mut next);
+        poll(&mut next);
+        assert_eq!(kept(&next), [(there, "Never.")]);
+    }
+
+    #[test]
+    fn a_new_sentence_does_not_overtake_what_is_on_its_way() {
+        let mut s = on(Look::dark());
+        let (here, id) = (session(&s), first(&mut s));
+        says(&mut s, HALF, true);
+        says(&mut s, "Then run the tests.", false);
+        assert_eq!(sent(&s), []);
+        reads(&mut s, &here, &id);
+        assert_eq!(sent(&s), [(&*here, &*format!("{HALF} Then run the tests."))]);
     }
 
     #[test]
