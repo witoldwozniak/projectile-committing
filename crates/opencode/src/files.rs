@@ -21,7 +21,6 @@ use crate::server::encode;
 const FOUND: usize = 50;
 /// How many unchanged lines stand around a change.
 const AROUND: usize = 3;
-
 pub(crate) enum What {
     Find {
         directory: String,
@@ -59,6 +58,10 @@ pub(crate) enum What {
         folder: Option<String>,
         name: String,
         command: Option<String>,
+    },
+    Running {
+        #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
+        sessions: Vec<String>,
     },
     /// `session` is where it runs, when that is known.
     EndTerminal {
@@ -185,6 +188,13 @@ async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Ref
                 rows.as_array().ok_or_else(|| Refusal::Failed("OpenCode's list of changes isn't one.".into()))?;
             Update::Changes { ticket, changes: rows.iter().filter_map(change).collect() }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        What::Running { sessions } => {
+            Update::Running { ticket, programs: crate::running::in_terminals(server, &sessions)? }
+        }
+        // The phone refuses the command itself.
+        #[cfg(target_arch = "wasm32")]
+        What::Running { .. } => return Err(Refusal::NotSupported("Terminals run on the computer.".into())),
         _ => unreachable!("answered before"),
     })
 }

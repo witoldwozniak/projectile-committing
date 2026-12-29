@@ -2519,6 +2519,34 @@ fn a_conversation_has_terminals_before_its_first_message() {
     assert!(before[0].runs && terminals(&live).contains(&before[0]), "it stays with the conversation");
 }
 
+#[test]
+fn what_runs_in_the_terminals_of_all_conversations_is_told() {
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let old = live.say_first("Hello");
+    live.until_quiet(&old);
+    let new = live.opencode.session_id();
+    live.send(Command::Open { session: new.clone(), directory: live.folder() });
+    let running = |live: &mut Live| {
+        let ticket = live.send(Command::Running);
+        let Update::Running { programs, .. } = live.answer(ticket) else { panic!("no answer") };
+        programs.into_iter().map(|one| (one.session, one.terminal, one.program.unwrap())).collect::<Vec<_>>()
+    };
+    assert_eq!(running(&mut live), []);
+    for (session, name, command) in [
+        (&old, "Empty", None),
+        (&old, "Ended", Some("true")),
+        (&old, "Sleeps", Some("sleep 60")),
+        (&new, "New", Some("sleep 61")),
+    ] {
+        let command = command.map(str::to_owned);
+        live.carry_out(Command::StartTerminal { session: session.clone(), name: name.into(), command });
+    }
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let mut found = running(&mut live);
+    found.sort_by_key(|(_, terminal, _)| terminal.clone());
+    assert_eq!(found, [(new, "New".into(), "sleep".into()), (old, "Sleeps".into(), "sleep".into())]);
+}
+
 /// The plugin for tools and project setups, asked as its page asks.
 #[test]
 fn what_a_project_has_to_work_with_is_told() {

@@ -19,6 +19,8 @@ mod permissions;
 mod raw;
 mod reasons;
 mod requests;
+#[cfg(not(target_arch = "wasm32"))]
+mod running;
 mod runs;
 mod server;
 mod sessions;

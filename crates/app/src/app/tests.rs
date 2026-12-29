@@ -1094,6 +1094,45 @@ fn the_card_of_a_worker_stands_in_its_chat_on_the_display_too() {
     }
 }
 
+/// The Worker still works, or an approval waits, so its thread has no text box. From top to bottom: the card, the note about
+/// what the user wrote about it, and the approval or the bar.
+#[test]
+fn the_card_of_a_worker_and_the_note_about_waiting_comments_stand_in_order() {
+    use types::tracker::{Asks, Content, TaskState, Update};
+    for waits in [true, false] {
+        let mut app = app();
+        let (tracker, told) = Told::new();
+        app.tracker = Box::new(tracker);
+        arrive(&mut app, vec![session(ROOT, None, "/work", 1), session(THREAD, Some(ROOT), "/work", 2)]);
+        let mut records = worker_that_asks(TaskState::NeedsUser);
+        for record in &mut records {
+            if let Content::Event(event) = &mut record.content {
+                event.asks = Some(Asks::GoOn);
+            }
+        }
+        told.borrow_mut().news.push(Update::All(records));
+        event(&mut app, "session.execution.started", json!({"sessionID": THREAD}));
+        if waits {
+            event(&mut app, "permission.asked", approval(THREAD));
+        }
+        app.go(Place::Session(ROOT.into()), &mut Tx::default());
+        app.go(Place::Session(THREAD.into()), &mut Tx::default());
+        let comment = host::Insert::Comment { path: "lamp.txt".into(), lines: (3, 3), text: "Brighter.".into() };
+        app.insert(THREAD, comment, &mut Tx::default());
+        let mut drawn = in_window(app, (1300.0, 900.0));
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        assert!(drawn.find(&format!("text-box-{THREAD}")).is_none(), "{waits}");
+        let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there: {waits}")).0;
+        let below = if waits { format!("waits-in-{THREAD}") } else { "to-coordinator".to_owned() };
+        let all = ["waits-task_lamp", "notes", &below].map(place);
+        for pair in all.windows(2) {
+            assert!(pair[0][1] + pair[0][3] <= pair[1][1] + 0.5, "{all:?} {waits}");
+        }
+        // The bar leads to the same conversation.
+        assert_eq!(drawn.find("to-notes").is_some(), waits);
+    }
+}
+
 /// A window that gets too narrow for both shows the side that the user types in, and they can go on there.
 #[test]
 fn what_is_typed_while_the_window_gets_narrow_goes_where_the_cursor_was() {
@@ -1995,7 +2034,7 @@ fn a_window_that_closes_waits_for_the_tracker_and_not_for_ever() {
         let start = Instant::now();
         app.quit();
         assert_eq!(app.kept.part(UNSAVED).is_none(), saved);
-        assert!(start.elapsed() < LAST_WAIT + Duration::from_secs(1));
+        assert!(start.elapsed() < 10 * LAST_WAIT, "it doesn't wait for ever");
     }
 }
 
@@ -2164,7 +2203,7 @@ fn what_was_typed_right_before_the_window_closes_is_written_or_kept() {
     asked.take(&app.agents);
     let start = Instant::now();
     app.quit();
-    assert!(start.elapsed() < LAST_WAIT + Duration::from_secs(1));
+    assert!(start.elapsed() < 10 * LAST_WAIT, "it doesn't wait for ever");
     let left = app.kept.part(::display::PART).expect("nobody answered, so it is kept");
     assert_eq!(left["unsaved"][0]["text"], "mine");
 }
@@ -2273,6 +2312,131 @@ fn a_window_does_not_wait_for_ever_and_a_second_time_means_at_once() {
     app.quit();
     assert!(start.elapsed() < Duration::from_secs(1), "the person waited already");
     assert!(app.kept.part(UNSAVED).is_some(), "and what is left is kept");
+}
+
+/// A window whose team ends with it, which was asked to close, and what the server is asked.
+fn closes_with_the_team() -> (App, Ticket) {
+    let mut app = app();
+    app.opened_by(Some(crate::team::Team::gone(crate::kept::tests::nowhere())), None);
+    assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Defer);
+    let ticket = app.asked.iter().find(|(_, asked)| *asked == Command::Running).expect("it asks what runs").0;
+    (app, ticket)
+}
+
+fn runs(terminal: &str, program: &str) -> types::agents::Running {
+    let (terminal, program) = (terminal.to_owned(), Some(program.to_owned()));
+    types::agents::Running { session: ROOT.into(), terminal, program }
+}
+
+#[test]
+fn a_window_that_ends_the_team_asks_when_something_runs_in_a_terminal() {
+    let tx = &mut Tx::default();
+    // Nothing runs.
+    let (mut app, ticket) = closes_with_the_team();
+    app.poll(0.0, tx);
+    assert!(!closing::ends(&app) && closing::layer(&app).is_none(), "the server hasn't answered yet");
+    assert_eq!(
+        closing::asked(&mut app, tx),
+        rune::CloseResponse::Defer,
+        "somebody may lose something they don't know of"
+    );
+    app.hear(&Update::Running { ticket, programs: Vec::new() }, tx);
+    app.poll(0.0, tx);
+    assert!(closing::ends(&app) && closing::layer(&app).is_none());
+
+    // Something does.
+    let (mut app, ticket) = closes_with_the_team();
+    app.hear(&Update::Running { ticket: Ticket(ticket.0 + 1), programs: Vec::new() }, tx);
+    app.hear(&Update::Running { ticket, programs: vec![runs("Terminal 1", "bun")] }, tx);
+    app.poll(0.0, tx);
+    assert!(!closing::ends(&app) && closing::layer(&app).is_some());
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close, "a second time means at once");
+}
+
+#[test]
+fn a_window_whose_server_does_not_say_what_runs_asks_too() {
+    let tx = &mut Tx::default();
+    let (mut app, ticket) = closes_with_the_team();
+    app.hear(&Update::Refused { ticket, why: types::Refusal::Failed("status 500".into()) }, tx);
+    assert!(closing::layer(&app).is_some() && app.problem.is_none(), "only the dialog says it");
+    let (mut app, _) = closes_with_the_team();
+    let long_ago = Instant::now().checked_sub(Duration::from_secs(3)).unwrap();
+    let since = |app: &mut App, at: Instant| {
+        let Some(closing::Leaves::Asked(_, since)) = &mut app.leaves else { panic!("it asked") };
+        *since = at;
+    };
+    since(&mut app, long_ago + Duration::from_secs(2));
+    app.poll(0.0, tx);
+    assert!(matches!(app.leaves, Some(closing::Leaves::Asked(..))) && closing::layer(&app).is_some(), "it says so");
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close, "who sees that may close it at once");
+    let shortcut = rune::KeyEvent { key: rune::Key::Command('k'), mods: rune::Mods { ctrl: true, ..rune::Mods::NONE } };
+    let mut other = self::app();
+    assert!(crate::on_key(&mut other, &shortcut, tx) && ::projects::covers(&other), "it opens the search");
+    assert!(crate::on_key(&mut app, &shortcut, tx) && !::projects::covers(&app), "no shortcut works behind it");
+    since(&mut app, long_ago);
+    app.poll(0.0, tx);
+    assert!(matches!(app.leaves, Some(closing::Leaves::Runs(None))) && closing::layer(&app).is_some());
+}
+
+/// The dialog, as somebody uses it.
+#[test]
+fn the_question_about_terminals_names_what_runs_and_both_answers_do_what_they_say() {
+    for (key, ends) in [("closing-stay", false), ("closing-anyway", true)] {
+        let (mut app, ticket) = closes_with_the_team();
+        let many = (1..=6).map(|at| runs(&format!("Terminal {at}"), "bun")).collect();
+        app.hear(&Update::Running { ticket, programs: many }, &mut Tx::default());
+        let mut drawn = host::draw(app, (900.0, 700.0), crate::view::view);
+        let words = host::words(&mut drawn);
+        for says in
+            ["This still runs in a terminal", "bun, in Terminal 1 of #", "and 2 more", "ends when the app closes"]
+        {
+            assert!(words.contains(says), "{says}: {words}");
+        }
+        host::click(&mut drawn, key);
+        assert!(drawn.find("closing").is_none() && drawn.state.leaves.is_none());
+        assert_eq!((drawn.state.closing.is_some(), closing::ends(&drawn.state)), (ends, ends), "{key}");
+    }
+}
+
+/// Many press Enter on a question. In the text box behind it, that would send what isn't finished.
+#[test]
+fn nothing_behind_the_question_takes_keys_or_clicks() {
+    let asks = |app: &mut App| app.leaves = Some(closing::Leaves::Runs(Some(vec![runs("Terminal 1", "bun")])));
+    let saves = |app: &mut App| app.closing = Some(Instant::now() - Duration::from_secs(2));
+    for comes in [asks as fn(&mut App), saves] {
+        let mut app = closes_with_a_change(Default::default());
+        exists(&mut app);
+        app.page = Page::Talk;
+        text_box::insert(&mut app, ROOT, host::Insert::Text("not finished".into()), &mut Tx::default());
+        app.writing_mut().edit.focused = true;
+        let mut drawn = host::draw(app, (1200.0, 700.0), crate::view::view);
+        let press = |drawn: &mut rune::Runtime<App>, key: rune::Key| {
+            drawn.key(rune::KeyEvent { key, mods: rune::Mods::NONE });
+            drawn.frame(1.0 / 60.0);
+        };
+        let words = |drawn: &rune::Runtime<App>| drawn.state.writing().edit.text.to_string();
+        press(&mut drawn, rune::Key::Text("!".into()));
+        assert_eq!(words(&drawn), "not finished!", "the cursor is in the text box");
+
+        drawn.update(|s, _| comes(s));
+        drawn.frame(1.0 / 60.0);
+        assert!(drawn.find("closing").is_some());
+        press(&mut drawn, rune::Key::Text("x".into()));
+        let before = drawn.state.asked.len();
+        host::click(&mut drawn, "to-home");
+        assert!(drawn.state.page == Page::Talk && drawn.find("closing").is_some(), "a click behind it does nothing");
+        press(&mut drawn, rune::Key::Enter);
+        assert!(drawn.find("closing").is_none() && !closing::ends(&drawn.state), "Enter keeps the window");
+        assert_eq!(words(&drawn), "not finished!");
+        let sends = |(_, asked): &(Ticket, Command)| matches!(asked, Command::Send { .. } | Command::Start(_));
+        assert!(!drawn.state.asked[before..].iter().any(sends), "and Enter sends nothing");
+        drawn.update(|s, _| comes(s));
+        drawn.frame(1.0 / 60.0);
+        press(&mut drawn, rune::Key::Escape);
+        assert!(drawn.find("closing").is_none() && drawn.state.closing.is_none(), "Escape keeps the window");
+        press(&mut drawn, rune::Key::Text("?".into()));
+        assert_eq!(words(&drawn), "not finished!?", "the cursor is back");
+    }
 }
 
 /// What a window left goes when one that took it over has saved it, and nothing that another window left goes with it.

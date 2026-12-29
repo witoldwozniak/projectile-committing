@@ -115,6 +115,8 @@ pub struct App {
     pub waker: Option<Waker>,
     /// Since when the window waits to close: `closing.rs`.
     pub closing: Option<Instant>,
+    /// What closing the window would end in terminals.
+    pub leaves: Option<closing::Leaves>,
     /// The menu of the other mouse button on text: `right_click.rs`.
     pub right_click: Option<rune::PopupMenuRequest>,
     /// What was asked of the harness, for a test that answers it.
@@ -184,6 +186,7 @@ impl App {
             instead: None,
             waker: None,
             closing: None,
+            leaves: None,
             right_click: None,
             #[cfg(test)]
             asked: Vec::new(),
@@ -444,7 +447,8 @@ impl App {
                     || conversation::shows_itself(self, update)
                     || approvals::shows_itself(self, update)
                     || display::shows_itself(self, update)
-                    || voice::shows_itself(self, update) => {}
+                    || voice::shows_itself(self, update)
+                    || closing::shows_itself(self, update) => {}
             Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
             Update::Projects(_) => {
                 self.lists.0 = true;
@@ -468,6 +472,7 @@ impl App {
         display::hear(self, update, tx);
         tools::hear(self, update, tx);
         voice::hear(self, update, tx);
+        closing::hear(self, update);
     }
 
     // What is open
@@ -531,6 +536,15 @@ impl App {
     /// The same for the conversation or thread `session`.
     pub fn writes_in(&self, session: &str) -> bool {
         self.store.family.parent(session).is_none() || ::projects::answers(self, session)
+    }
+
+    /// Where words for `session` go: there, or to the nearest one above it that has a text box.
+    pub fn takes_words_for<'a>(&'a self, session: &'a str) -> &'a str {
+        let mut at = session;
+        while !self.writes_in(at) {
+            at = self.store.family.parent(at).expect("only a thread has no text box");
+        }
+        at
     }
 
     /// The sessions whose chat is on screen: the open one first, then those on the display. A narrow window that shows the
@@ -817,6 +831,11 @@ impl App {
         self.team.is_some() && !self.team_ended()
     }
 
+    /// Whether the team ends once this window is closed. The one that it asks answers at once, or the window waits a moment.
+    pub fn ends_the_team(&self) -> bool {
+        self.team.as_ref().is_some_and(Team::ends_with_the_window)
+    }
+
     /// Everything to say about the harness and the window as a whole, but for what [`crate::missing`] says.
     pub fn trouble(&self) -> Vec<String> {
         // Everything else that is wrong then comes from that.
@@ -977,8 +996,14 @@ impl Host for App {
     fn show(&mut self, item: Item, how: Beside, tx: &mut Tx) {
         display::show(self, item, how, tx);
     }
+    /// A thread mostly has no text box. Then it goes where it can be sent, with the thread's name in front.
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx) {
-        text_box::insert(self, session, insert, tx);
+        let to = self.takes_words_for(session).to_owned();
+        // It may not be known yet. Under the thread it stays in sight at least.
+        if to == session || !self.has_draft(&to) {
+            return text_box::insert(self, session, insert, tx);
+        }
+        text_box::insert_about(self, &to, session, insert, tx);
     }
     fn follow(&mut self, session: &str, link: &str, in_file: Option<&str>, other: bool, tx: &mut Tx) {
         display::follow(self, session, link, in_file, other, tx);

@@ -575,6 +575,12 @@ impl Opencode {
                 let folder = talk.map(|talk| talk.directory.clone());
                 self.file(ticket, files::What::StartTerminal { session, folder, name, command });
             }
+            Command::Running => {
+                // Also conversations that nothing was sent in yet. The server doesn't list the terminals of all of them.
+                let listed = self.sessions.iter().map(|session| session.id.to_string());
+                let sessions: BTreeSet<String> = listed.chain(self.talks.keys().cloned()).collect();
+                self.file(ticket, files::What::Running { sessions: sessions.into_iter().collect() });
+            }
             Command::EndTerminal { terminal } => {
                 let runs_in = self.terminals.iter().find(|(_, terminals)| terminals.contains(&terminal));
                 let session = runs_in.map(|(session, _)| session.clone());

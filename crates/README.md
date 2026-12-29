@@ -174,6 +174,6 @@ Two things that are known:
 | Rules out of corrections | The record `rule` of the tracker. `tools::contradicted` says which others a rule contradicts and what becomes of them, and `tools::switched_off` gives the changes for that |
 | Where a link opens | The settings `web_links` and `file_links`, the parameter `other` of `Host::follow`, and `Beside::Over` for the dialog |
 | Data for scenes about usage, limits, the queue and terminals | `recordings::usage()` |
-| Terminals | `Talk::terminals`, and the commands `StartTerminal` and `EndTerminal`. How the display gets one to draw is in `crates/opencode/src/terminal.rs` |
+| Terminals | `Talk::terminals`, and the commands `StartTerminal` and `EndTerminal`. `Command::Running` says what runs in all of them. How the display gets one to draw is in `crates/opencode/src/terminal.rs` |
 | A file that the user and an agent change at once | `Command::Write` names the version that it was made from, and is refused with `Refusal::Changed` |
 | Whose sign-ins a web page gets | `Item::Web`. The display's plugin sets `profile` to `agents` for every page that an agent opens |

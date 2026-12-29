@@ -186,7 +186,9 @@ have, and it stays when the conversation begins.
 
 OpenCode's `terminal` builds a part of Ghostty the first time, so the build downloads Zig 0.17, Ghostty 1.4 and their
 packages, each checked against a hash, and keeps the result in `~/.cache/seer/ghostty-vt`. The terminal itself runs on
-OpenCode's server, so it goes on when the window closes. After a lost connection the window attaches to it again. Several
+OpenCode's server and ends with it. When the last window closes, the team and its server end about 15 seconds later, so the
+window asks before that when something runs in a terminal (`crates/app/src/closing.rs`). A shell that waits for a command asks
+nothing, and what it runs in the background (`&`) isn't seen. After a lost connection the window attaches to it again. Several
 lines pasted into a program that can't tell a paste from keys, and a paste that hides its own end, ask first (`judge` in
 `term.rs`).
 

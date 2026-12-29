@@ -106,7 +106,7 @@ impl Chip {
     fn words(&self, label: &str) -> String {
         match self {
             Chip::File(path) => format!("@{path}"),
-            Chip::Thread(session) => format!("{label} (session {session})"),
+            Chip::Thread(session) => types::naming::name(label, session),
             Chip::Model(model) => format!("{} ({}/{})", label.trim_start_matches('@'), model.provider, model.id),
             Chip::Shortcut(_) => label.to_owned(),
         }
@@ -116,6 +116,21 @@ impl Chip {
 impl Written {
     pub fn plain(text: &str) -> Written {
         Written { text: text.to_owned(), ..Written::default() }
+    }
+
+    /// The words of a message that went out: the threads that it names are chips again.
+    pub fn sent(text: &str) -> Written {
+        let mut written = Written::default();
+        let mut at = 0;
+        for thread in types::naming::named(text) {
+            written.text.push_str(&text[at..thread.start]);
+            let start = written.text.len();
+            written.text.push_str(&text[thread.start..thread.name_ends]);
+            written.chips.push((start, written.text.len(), Chip::Thread(thread.session.to_owned())));
+            at = thread.end;
+        }
+        written.text.push_str(&text[at..]);
+        written
     }
 
     pub fn of(edit: &TextEdit, files: &[Attached]) -> Written {

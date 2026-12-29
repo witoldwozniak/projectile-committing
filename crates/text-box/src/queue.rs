@@ -312,7 +312,7 @@ fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool,
     let row = entry(
         look,
         format!("waits-{session}-{id}"),
-        &waits.message.text,
+        &types::naming::shown(&waits.message.text),
         waits.message.files.len(),
         Some(note),
         None,

@@ -45,6 +45,8 @@ const desktop = process.argv.includes(DESKTOP)
 const QUIET_MS = Number(process.env.PROJECTILE_COMMITTING_QUIET_MS ?? 15_000)
 /** How long the server may leave open whether agents work, before the user is told. The tests don't wait as long. */
 const SILENT_MS = Number(process.env.PROJECTILE_COMMITTING_SILENT_MS ?? 60_000)
+/** A window that closes is gone after this long. It may still save something (`crates/app/src/closing.rs`). */
+const LEAVES_MS = 15_000
 /** How long Proton Pass may take from the app menu, where nobody sees it wait. It may ask to unlock the wallet. */
 const PASS_MS = 120_000
 /** How long the server may take for an answer while it starts. */
@@ -139,7 +141,7 @@ async function team(first: Request) {
 	need("projectile-committing-delivery", "Install it with `cargo install --path crates/delivery --locked` in the folder above.")
 	if (desktop) need("notify-send", "Install it with `sudo dnf install libnotify`.")
 	const running = new Team()
-	const claimed = await claim(control, first, (request) => running.take(request), () => running.works())
+	const claimed = await claim(control, first, (request) => running.take(request), () => running.works(), (window) => running.endsWith(window))
 	if (!claimed) {
 		console.log("The team runs already. Its window opens.")
 		return
@@ -158,6 +160,8 @@ async function team(first: Request) {
 class Team {
 	readonly #end = Promise.withResolvers<void>()
 	readonly #windows = new Set<Bun.Subprocess>()
+	/** When a window was told that it isn't the last one, and closes. */
+	readonly #leaving = new WeakMap<Bun.Subprocess, number>()
 	/** What was asked for before the server was ready. */
 	readonly #early: Request[] = []
 	#server: Bun.Subprocess | undefined
@@ -375,6 +379,16 @@ class Team {
 			told = true
 			await notify("The team's server doesn't answer", "So it isn't known whether agents still work, and the team keeps running. Open Projectile Committing to look, or stop the team with `bun start stop` in its folder.", "--urgency=critical")
 		}
+	}
+
+	/** Whether the team ends some time after the window with the process `asks` is closed. When it doesn't, that window closes
+	 * now. Another one that is closed at the same moment is the last one then, although the first is still there. */
+	endsWith(asks: number) {
+		if (!desktop && !this.#inputEnded) return false
+		const stays = (window: Bun.Subprocess) => window.pid !== asks && Date.now() - (this.#leaving.get(window) ?? 0) >= LEAVES_MS
+		if (![...this.#windows].some(stays)) return true
+		for (const window of this.#windows) if (window.pid === asks) this.#leaving.set(window, Date.now())
+		return false
 	}
 
 	/** What the agents and the commands that they left running are at. */
