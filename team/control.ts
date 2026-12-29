@@ -86,6 +86,15 @@ function listen(server: Server, name: string): Promise<Server> {
 	})
 }
 
+/** Throws when it is something else. */
+function read(text: string): Request {
+	const given = JSON.parse(text) as Partial<Record<"kind" | "fresh" | "token", unknown>> | null
+	if (given?.kind === "stop") return { kind: "stop" }
+	const { kind, fresh, token } = given ?? {}
+	if (kind === "open" && typeof fresh === "boolean" && (token === undefined || typeof token === "string")) return { kind, fresh, token }
+	throw new Error("it asks neither for a window nor for a stop")
+}
+
 function answer(socket: Socket, take: (request: Request) => void) {
 	let text = ""
 	socket.on("error", (problem) => console.error(problem))
@@ -94,7 +103,7 @@ function answer(socket: Socket, take: (request: Request) => void) {
 		if (!text.endsWith("\n")) return
 		let request: Request
 		try {
-			request = JSON.parse(text)
+			request = read(text)
 		} catch (problem) {
 			// Whoever asked hears that it wasn't taken, and the team goes on.
 			console.error(`A request that can't be read: ${problem}`)

@@ -568,6 +568,26 @@ fn a_server_with_another_password_is_said_in_plain_words() {
 }
 
 #[test]
+fn a_server_that_stays_away_is_said_once() {
+    let offline = |code: &mut Opencode| -> usize {
+        code.poll().iter().filter(|update| matches!(update, Update::Offline(_))).count()
+    };
+    let mut code = new();
+    code.hear(Incoming::StreamDown(refused()));
+    assert_eq!(offline(&mut code), 1);
+    code.hear(Incoming::StreamDown(refused()));
+    assert!(code.poll().is_empty(), "each try to connect again would draw the window");
+    let mut other = refused();
+    other.kind = crate::testing::WireKind::Status { status: 401, tag: None, message: None };
+    code.hear(Incoming::StreamDown(other));
+    assert_eq!(offline(&mut code), 1, "another reason is news");
+    code.hear(Incoming::Reconnected);
+    code.poll();
+    code.hear(Incoming::StreamDown(refused()));
+    assert_eq!(offline(&mut code), 1, "it was there in between");
+}
+
+#[test]
 fn a_text_that_grows_is_told_piece_by_piece() {
     let (mut code, mut window) = (new(), Window::default());
     step(&mut code, "msg_2");
