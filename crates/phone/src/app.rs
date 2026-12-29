@@ -624,7 +624,9 @@ impl App {
         let missing = self.heard.talk(session).filter(|talk| talk.loaded).and_then(|talk| talk.problem.clone());
         let draft = self.text_box.draft(session);
         let ours = draft.map(|draft| [draft.problem.clone(), draft.notice.clone()]).into_iter().flatten().flatten();
-        missing.into_iter().chain(ours).chain(display::trouble(self)).collect()
+        let picked = draft.is_some_and(|draft| draft.pick.agent.is_some());
+        let unanswered = self.heard.unanswered_in(session, &self.directory(session), picked).iter().cloned();
+        unanswered.chain(missing).chain(ours).chain(display::trouble(self)).collect()
     }
 
     /// Tells the harness that the user has the latest reply of the open conversation on screen.
@@ -675,7 +677,7 @@ fn never(command: &Command) -> Option<&'static str> {
             Some("Going back in a conversation can change files. Do it on the computer.")
         }
         Command::Write { .. } => Some("Files can't be changed from the phone. Do it on the computer."),
-        Command::StartTerminal { .. } | Command::EndTerminal { .. } => Some(NO_TERMINALS),
+        Command::StartTerminal { .. } | Command::EndTerminal { .. } | Command::Running => Some(NO_TERMINALS),
         Command::Display { method, input, .. } if method == "show" => match input["item"]["kind"].as_str() {
             Some("web") => Some("The browser on the display can't be used from the phone. Do it on the computer."),
             Some("terminal") => Some(NO_TERMINALS),
