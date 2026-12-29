@@ -14,6 +14,7 @@ use types::{Attachment, Change, ChangeKind, Ticket};
 
 use crate::calls::{Heard, refusal, refused};
 use crate::guard::{Shared, is_no_file};
+use crate::reasons::{note, plain_text};
 use crate::server::encode;
 
 /// How many files a search brings.
@@ -260,11 +261,16 @@ async fn write(server: &Server, directory: &str, path: &str, bytes: &[u8]) -> Re
             // The client hands on the server's status, and nothing else it said.
             let why = match error {
                 UploadError::Aborted => "the upload was stopped".to_owned(),
-                UploadError::Unauthorized(status) => format!("the server refused the sign-in ({status})"),
-                UploadError::Redirected(status) => {
-                    format!("something between here and the server answered in its place ({status})")
+                UploadError::Unauthorized(status) => {
+                    note(&format!("an upload was refused with {status}"));
+                    "OpenCode refused the sign-in".to_owned()
                 }
-                UploadError::Failed(why) => *why,
+                UploadError::Redirected(status) => {
+                    note(&format!("an upload was answered with {status}"));
+                    "something between here and OpenCode answered in its place".to_owned()
+                }
+                // Without a call, so it is read like the one it was.
+                UploadError::Failed(why) => plain_text(&format!("POST /upload: {why}")),
             };
             return Ok(Err(why));
         }
