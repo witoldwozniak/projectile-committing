@@ -290,6 +290,13 @@ fn is_stop(message: &str) -> bool {
     })
 }
 
+/// Whether the error of a tool says that the tool was stopped. A command that ran keeps what it printed, and OpenCode's
+/// notice stands below that.
+fn was_stopped(error: &str) -> bool {
+    let command = |line: &str| line.starts_with("Command interrupted by the user") && line.ends_with('.');
+    is_stop(error) || error.lines().next_back().is_some_and(command)
+}
+
 /// The reason of a failure. OpenCode's own words for a missing provider only name the session.
 fn in_our_words(message: &str) -> String {
     if is_stop(message) {
@@ -339,7 +346,7 @@ fn step(tool: &theirs::ToolPart) -> Step {
             ToolStatus::Pending => StepState::Waiting,
             ToolStatus::Running => StepState::Running,
             ToolStatus::Completed => StepState::Done,
-            ToolStatus::Error if payload.summary().error().is_some_and(is_stop) => StepState::Stopped,
+            ToolStatus::Error if payload.summary().error().is_some_and(was_stopped) => StepState::Stopped,
             ToolStatus::Error => StepState::Failed,
         },
         output: payload.output(&tool.status).unwrap_or_default().into_owned(),
@@ -503,6 +510,10 @@ mod tests {
             assert!(is_stop(stopped), "{stopped}");
         }
         assert!(!is_stop("Step interrupted the build"));
+        assert!(was_stopped("Tool execution interrupted"));
+        assert!(was_stopped("two lamps\n\nCommand interrupted by the user (shell ID: sh_1)."));
+        assert!(was_stopped("Command interrupted by the user before it started."));
+        assert!(!was_stopped("Command interrupted by the user (shell ID: sh_1).\n\nCommand exited with code 1."));
     }
 
     #[test]

@@ -125,7 +125,7 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, goes: G
             move |s: &mut H, _: &mut Tx| toggle(s, &session, &key, &changes)
         });
     // Why it failed stands there without a click.
-    let why = step.error.as_deref().filter(|_| !open).and_then(|error| error.lines().next());
+    let why = step.error.as_deref().filter(|_| !open && goes != Goes::Stopped).and_then(|error| error.lines().next());
     let why = why.map(|why| {
         let why = rune::text(why.to_owned()).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
         row().w_full().pl(space::XS + 14.0 + space::S).child(why.shrink().min_w(0.0))
