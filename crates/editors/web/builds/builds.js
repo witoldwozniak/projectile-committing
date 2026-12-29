@@ -282,12 +282,14 @@ export function builds(root, port) {
         await load();
         // What was refused stays in its fields, to be sent again.
         if (form.hidden || picked !== object) return;
-        if (what.name) form.name.value = what.name;
+        // Unless somebody types there again.
+        const put = (field, value) => field !== document.activeElement && (field.value = value);
+        if (what.name) put(form.name, what.name);
         for (const set of form.querySelectorAll("fieldset")) {
           const by = set.dataset.of === "rotation" ? 1 / RAD : 1;
           const mine = what[set.dataset.of];
           set.querySelectorAll("input").forEach((field, axis) => {
-            if (typeof mine?.[axis] === "number") field.value = round(mine[axis] * by);
+            if (typeof mine?.[axis] === "number") put(field, round(mine[axis] * by));
           });
         }
       } finally {

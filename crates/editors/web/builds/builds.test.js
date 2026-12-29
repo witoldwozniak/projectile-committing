@@ -77,6 +77,25 @@ test("an object is picked in the picture, renamed and moved at once", async () =
   await shut();
 });
 
+test("a refused value doesn't take the place of what is typed meanwhile", async () => {
+  const program = baku();
+  const answer = async (what) => {
+    if (what.ask !== "change") return program.answer(what);
+    await sleep(300);
+    throw new Error("Baku says no.");
+  };
+  const { page, calls, shut } = await open("builds", undefined, { answer });
+  await page.locator(".stage").click();
+  const [name, height] = [page.locator("[name=name]"), page.locator("[data-of=location] input").nth(2)];
+  await name.fill("Plinth");
+  await height.fill("3.5");
+  await name.fill("Pedestal");
+  await expect.poll(async () => (await calls("say")).length).toBe(2);
+  await page.waitForTimeout(100);
+  expect([await name.inputValue(), await height.inputValue()]).toEqual(["Pedestal", "3.5"]);
+  await shut();
+});
+
 test("a change is taken back, by the button and by the keys, but not from a field", async () => {
   const program = baku();
   const asked = [];

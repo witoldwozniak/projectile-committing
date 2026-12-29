@@ -7,17 +7,31 @@ const SCALE = 3;
 /** A picture without loss may take so many bytes. Photos get larger, and are kept as JPEG. */
 const LARGE = 1_500_000;
 
+const NAME = /^[a-z_][\w.-]*$/i;
+
+/**
+ * A copy of `node` that can be written as XML, which allows less than HTML. Slides that aren't shown are empty in it: each
+ * can have large pictures, and there is a copy for every slide.
+ */
+function copied(node) {
+  if (node.nodeType === Node.TEXT_NODE) return node.cloneNode();
+  if (node.nodeType !== Node.ELEMENT_NODE) return undefined;
+  const plain = NAME.test(node.localName);
+  const copy = plain ? node.cloneNode() : document.createElement(`x-${node.localName.replace(/[^\w-]/g, "-")}`);
+  for (const { name, value, namespaceURI } of [...node.attributes]) {
+    // Those of a namespace, such as `xlink:href` in a picture, know what stands before their colon.
+    const fits = namespaceURI !== null || NAME.test(name);
+    if (!fits && plain) copy.removeAttribute(name);
+    if (fits && !plain) copy.setAttribute(name, value);
+  }
+  if (node.matches("[data-paper-slide]:not([data-paper-now])")) return copy;
+  copy.append(...[...node.childNodes].map(copied).filter(Boolean));
+  return copy;
+}
+
 /** Draws the page `doc`, which was made to be shown, as it is at the size `width` by `height`. */
 async function drawn(doc, width, height) {
-  const page = doc.documentElement.cloneNode(true);
-  // Inside a picture it has to be written as XML, which allows less than HTML.
-  const walk = document.createTreeWalker(page, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_COMMENT);
-  const comments = [];
-  for (let one = page; one; one = walk.nextNode()) {
-    if (one.nodeType === Node.COMMENT_NODE) comments.push(one);
-    else for (const { name } of [...one.attributes]) if (!/^[a-z_][\w.-]*(:[a-z_][\w.-]*)?$/i.test(name)) one.removeAttribute(name);
-  }
-  comments.forEach((one) => one.remove());
+  const page = copied(doc.documentElement);
   // There the picture is the root, and the page isn't.
   page.querySelectorAll("style").forEach((one) => (one.textContent = one.textContent.replaceAll(":root", "html:not(.x)")));
   page.style.cssText += `;display:block;width:${width}px;height:${height}px`;

@@ -311,7 +311,7 @@ function read(pdf) {
 
 test("the exact PDF has a picture of each slide in its size, with the words at their places", async () => {
   const deck = DECK.replace("Harbor   lights", "Żółte światła 🏮").replace("<style>", "<style>:root { --ink: #f3ead8 } h1 { color: var(--ink) } ")
-    .replace("<h2>", '<!-- a -- b --><h2 @odd="x" onclick="parent.ran = true">');
+    .replace("<h2>", '<!-- a -- b --><x:mark v-on:click="y"></x:mark><h2 @odd="x" v-on:click="y" x:y="z" onclick="parent.ran = true">');
   const { page, calls, shut } = await editor(deck);
   await page.click("[data-do=export]");
   await page.click("[data-do=pdf]");
@@ -412,6 +412,34 @@ test("a page that is drawn again while the mouse moves and clicks doesn't fail",
     if (await page.isEnabled("[data-do=undo]")) await page.click("[data-do=undo]");
   }
   // Fails when anything was thrown.
+  await shut();
+});
+
+test("a text that is opened while a new page loads is opened there", async () => {
+  const { page, inside, calls, saved, shut } = await open("slides", "<section><h1>One</h1><p>Two</p></section>");
+  const next = "<section><h2>New</h2><h1>One</h1><p>Two</p></section>";
+  // Both in one step, so the page that goes is still there.
+  await page.evaluate(async (next) => {
+    const shown = editor.show(next);
+    const text = document.querySelector(".stage iframe").contentDocument.querySelector("p");
+    for (const kind of ["click", "click", "dblclick"]) text.dispatchEvent(new MouseEvent(kind, { bubbles: true }));
+    await shown;
+  }, next);
+  await inside.locator("p[contenteditable]").waitFor();
+  await page.keyboard.type("Three");
+  await page.keyboard.press("Enter");
+  expect(await saved()).toEqual([next.replace("Two", "Three")]);
+  // One that isn't there any more isn't opened, and nothing waits for it.
+  await page.evaluate(async () => {
+    const shown = editor.show("<section><h1>One</h1></section>");
+    const text = document.querySelector(".stage iframe").contentDocument.querySelector("p");
+    text.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await shown;
+  });
+  await page.evaluate(() => editor.show("<section><h1>Last</h1></section>"));
+  await inside.getByText("Last").waitFor();
+  expect(await inside.locator("[contenteditable]").count()).toBe(0);
+  expect(await calls("say")).toEqual([]);
   await shut();
 });
 
