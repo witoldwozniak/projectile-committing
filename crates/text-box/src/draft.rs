@@ -902,7 +902,7 @@ impl Draft {
         }
         moved.begun = false;
         moved.instead_of = Some(self.session.clone());
-        moved.was_in = (!moved.is_empty()).then_some(was_in);
+        moved.was_in = Some(was_in);
         moved.touched = true;
         moved
     }

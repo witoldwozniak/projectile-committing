@@ -1088,6 +1088,7 @@ fn words_of_a_deleted_conversation_wait_on_home_and_lead_to_where_they_are() {
     let begun = types::Session { id: "ses_instead".into(), directory: folder("Garden"), ..Default::default() };
     stage.hear(Update::Session(Box::new(begun)));
     assert_eq!(waits::all(&stage).len(), without);
+    assert_ne!(doing::state(&stage, "ses_instead"), types::State::Waits);
 }
 
 #[test]

@@ -3158,6 +3158,7 @@ fn two_quick_clicks_take_off_one_file() {
 fn a_line_says_where_the_words_of_a_deleted_conversation_come_from() {
     const SAYS: &str = "These words were in #rose-bed, which was deleted.";
     let there = |drawn: &mut Drawn| {
+        drawn.update(|s, tx| _ = crate::poll(s, tx));
         drawn.frame(FRAME);
         words(drawn).contains(SAYS)
     };
