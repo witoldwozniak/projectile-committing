@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { send } from "./control.ts"
 import { testPort } from "./test-port.ts"
 
 setDefaultTimeout(30_000)
@@ -449,6 +450,104 @@ test("a window can still write when its team was killed, and only the logs of th
 	const newest = readdirSync(logs).sort().at(-1)!
 	expect(readFileSync(join(logs, newest), "utf8")).toBe("last words\n")
 	expect(statSync(join(logs, newest)).mode & 0o777).toBe(0o600)
+})
+
+/** Windows that write down their process and what they were told, and stay until they're asked to end with an error. */
+const MANY = `echo "$$ $PROJECTILE_COMMITTING_SAYS" >> "$HOME/windows"; while [ ! -e "$HOME/crash-$$" ]; do sleep 0.05; done; echo "the reason of $$" >&2; exit 101`
+const problems = () => written("problems")
+const window = (does: string) => program("projectile-committing", `if [ "$1" = --problem ]; then printf '%s\\n' "$2" >> "$HOME/problems"; exit; fi; ${does}`)
+const pidOf = (at: number) => windows()[at]!.split(" ")[0]!
+
+async function open(count: number, ...given: Parameters<typeof start>) {
+	const team = start("--desktop", ...given)
+	for (let at = 1; at <= count; at++) {
+		if (at > 1) await start("--desktop").exited
+		await until(`window ${at}`, () => windows().length === at)
+	}
+	return team
+}
+
+/** Has a window crash, and checks that nothing else ends with it. */
+async function crash(team: Bun.Subprocess, at: number, says: string) {
+	writeFileSync(join(home, `crash-${pidOf(at)}`), "")
+	await until("the message", () => problems().includes("stopped with an error"))
+	expect(problems()).toContain(says)
+	await Bun.sleep(2500)
+	expect(team.exitCode).toBeNull()
+	expect(await serverRuns()).toBe(true)
+	windows().forEach((_, other) => expect([other, commandOf(pidOf(other)) !== ""]).toEqual([other, other !== at]))
+}
+
+test("the first of six windows crashes, and says why, and the others stay", async () => {
+	window(MANY)
+	const team = await open(6)
+	expect(readdirSync(join(home, ".local/share/projectile-committing/logs"))).toHaveLength(6)
+	await crash(team, 0, `the reason of ${pidOf(0)}`)
+})
+
+test("a window crashes after its log was deleted, and the other stays", async () => {
+	window(MANY)
+	const team = await open(2)
+	rmSync(join(home, ".local/share/projectile-committing/logs"), { recursive: true })
+	await crash(team, 0, `the reason of ${pidOf(0)}`)
+})
+
+test("windows open without a place for their logs, and only the first says it", async () => {
+	window(MANY)
+	writeFileSync(join(home, ".local/share/projectile-committing/logs"), "a file")
+	const team = await open(2)
+	expect(windows()[0]).toContain("can't be kept: ")
+	expect(windows()[1]).not.toContain("can't be kept")
+	await crash(team, 0, "The window stopped with an error.")
+})
+
+test("the log of a window whose team was killed stays while it is open", async () => {
+	window(MANY)
+	const logs = join(home, ".local/share/projectile-committing/logs")
+	const team = await open(1)
+	const [first] = readdirSync(logs)
+	process.kill(team.pid, "SIGKILL")
+	await team.exited
+	for (let day = 1; day < 8; day++) writeFileSync(join(logs, `window-9999-01-0${day}T00-00-00-000Z-abcd.log`), "")
+	await until("the end of the server", async () => !(await serverRuns()))
+	start("--desktop")
+	await until("the next window", () => windows().length === 2)
+	expect(readdirSync(logs)).toContain(first!)
+	expect(readdirSync(logs)).not.toContain("window-9999-01-01T00-00-00-000Z-abcd.log")
+	writeFileSync(join(home, `crash-${pidOf(0)}`), "")
+})
+
+test("a window that can't be opened is said, and the other stays", async () => {
+	window(MANY)
+	const team = await open(1)
+	rmSync(join(home, "bin/projectile-committing"))
+	// Not by a second start, which would look for the program first.
+	expect(await send(join(home, ".local/share/projectile-committing/control.sock"), { kind: "open", fresh: true })).toBe(true)
+	await until("the message", () => written("notices").includes("A window can't be opened."))
+	expect(team.exitCode).toBeNull()
+	expect(commandOf(pidOf(0))).not.toBe("")
+	expect(await serverRuns()).toBe(true)
+})
+
+test("a team without a window stays while its server can't say whether agents work", async () => {
+	standIn(`
+		const agents = ["coordinator", "builder", "reviewer"].map((id) => ({ id }))
+		const plugins = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.setups", "projectile-committing.tasks", "projectile-committing.messages"]
+		const data = { "/api/agent": agents, "/api/plugin": plugins.map((id) => ({ id, state: { status: "active" } })), "/api/session/active": {} }
+		const knows = () => require("node:fs").existsSync(process.env.HOME + "/knows")
+		const answer = (path) => data[path] ?? (knows() ? [] : undefined)
+		Bun.serve({ hostname: "127.0.0.1", port: ${port}, fetch: ({ url }) => {
+			const found = answer(new URL(url).pathname)
+			return found ? Response.json({ data: found }) : new Response("busy", { status: 503 })
+		} })`)
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	writeFileSync(join(home, "close"), "")
+	await Bun.sleep(3000)
+	expect(team.exitCode).toBeNull()
+	writeFileSync(join(home, "knows"), "")
+	expect(await team.exited).toBe(0)
+	expect(written("problems")).toBe("")
 })
 
 test("a server that doesn't end when it is asked to is made to", async () => {

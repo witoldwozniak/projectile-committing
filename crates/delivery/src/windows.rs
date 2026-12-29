@@ -260,6 +260,8 @@ impl Connection {
                 let Ok(line) = line else { break };
                 answers.store(true, Ordering::Relaxed);
                 let sign = serde_json::from_str::<String>(&line).is_ok_and(|line| line == ALIVE);
+                // A program from before the signs is silent for long, so none is expected until one came. One that hangs
+                // between its first word and its first sign, ten seconds at most, is therefore not missed.
                 if number == 0 || sign && !lives {
                     lives = sign;
                     // This fails only when the connection is over, which the next line says.

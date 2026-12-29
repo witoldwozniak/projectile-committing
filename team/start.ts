@@ -1,7 +1,7 @@
 // Starts the team: an OpenCode server of its own, with the roles and tools in ./config, and the window on it.
 // How to set it up and use it is in README.md.
 
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, send, type Request } from "./control.ts"
@@ -135,6 +135,8 @@ class Team {
 	#password: string | undefined
 	/** What the next window has to say. */
 	#says: string | undefined
+	/** That there is no place for the windows' logs was said. */
+	#logless = false
 	#ending = false
 	/** Nobody can type Enter anymore. */
 	#inputEnded = false
@@ -220,52 +222,89 @@ class Team {
 		if (this.#windows.size === 0) this.stop()
 	}
 
-	/** One window, until it's closed. */
+	/** One window, until it's closed. Whatever goes wrong with it is said, and ends neither the other windows nor the team. */
 	async #window(request: Request & { kind: "open" }, password: string) {
+		try {
+			if (!(await this.#show(request, password))) return
+		} catch (problem) {
+			await tell(`A window can't be opened.\n\n${(problem as Error).message}`)
+		}
+		if (this.#ending || this.#windows.size > 0) return
+		if (desktop) return this.#untilQuiet(password)
+		await costs(password).catch((problem) => console.error(`What the conversations cost can't be read: ${problem.message}`))
+		if (this.#inputEnded) return this.stop()
+		console.log("The team keeps working. Enter opens the window again, Ctrl+C stops the team.")
+	}
+
+	/** Shows a window until it's closed, and says it when it crashed. False when it was closed because the team ends. */
+	async #show(request: Request & { kind: "open" }, password: string) {
+		const written = this.#log()
 		const says = this.#says
-		this.#says = undefined
-		const written = windowLog()
-		const child = Bun.spawn(["projectile-committing", ...(request.fresh ? ["--new"] : []), project], {
-			env: {
-				...process.env,
-				PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
-				PROJECTILE_COMMITTING_PASS_TOKEN: undefined,
-				OPENCODE_SERVER_URL: url,
-				OPENCODE_SERVER_PASSWORD: password,
-				XDG_ACTIVATION_TOKEN: request.token,
-				// With these it knows when this process is gone, and whether there is another team.
-				PROJECTILE_COMMITTING_TEAM: String(process.pid),
-				PROJECTILE_COMMITTING_CONTROL: control,
-				PROJECTILE_COMMITTING_SAYS: says,
-			},
-			// Not a pipe: that ends with this process, and a window that can't write then would end too, with what was written in it.
-			stdio: ["ignore", written.file, written.file],
-		})
-		closeSync(written.file)
-		this.#windows.add(child)
-		const code = await child.exited
-		const errors = Bun.stripANSI(readFileSync(written.path, "utf8").slice(-ERRORS)).trim()
+		const output = written ?? "ignore"
+		let child: Bun.Subprocess
+		let code: number
+		let errors: string
+		try {
+			child = Bun.spawn(["projectile-committing", ...(request.fresh ? ["--new"] : []), project], {
+				env: {
+					...process.env,
+					PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
+					PROJECTILE_COMMITTING_PASS_TOKEN: undefined,
+					OPENCODE_SERVER_URL: url,
+					OPENCODE_SERVER_PASSWORD: password,
+					XDG_ACTIVATION_TOKEN: request.token,
+					// With these it knows when this process is gone, and whether there is another team.
+					PROJECTILE_COMMITTING_TEAM: String(process.pid),
+					PROJECTILE_COMMITTING_CONTROL: control,
+					PROJECTILE_COMMITTING_SAYS: says,
+				},
+				// Not a pipe: that ends with this process, and a window that can't write then would end too, with what was written in it.
+				stdio: ["ignore", output, output],
+			})
+			this.#says = undefined
+			this.#windows.add(child)
+			code = await child.exited
+			errors = written === undefined ? "" : lastWords(written)
+		} finally {
+			if (written !== undefined) closeSync(written)
+		}
 		if (errors) console.error(errors)
 		// Closed by `run`, because the team ends.
-		if (!this.#windows.delete(child)) return
+		if (!this.#windows.delete(child)) return false
 		// A window that crashed doesn't end the work of the agents. Signing out ends a window too, maybe before this process.
 		const ended = child.signalCode !== null && ENDS.includes(child.signalCode)
 		if (code !== 0 && !ended) await tell(`The window stopped with an error.${desktop ? `\n\n${errors}` : ""}`)
-		if (this.#windows.size > 0) return
-		if (desktop) return this.#untilQuiet(password)
-		await costs(password)
-		if (this.#inputEnded) return this.stop()
-		console.log("The team keeps working. Enter opens the window again, Ctrl+C stops the team.")
+		return true
+	}
+
+	/** A file for what a window writes. Without one the window opens too, and the first one says it. */
+	#log() {
+		try {
+			return windowLog()
+		} catch (problem) {
+			const why = `What a window writes when it crashes can't be kept: ${(problem as Error).message}`
+			if (!this.#logless) {
+				console.error(why)
+				this.#says = [this.#says, why].filter(Boolean).join(" ")
+			}
+			this.#logless = true
+		}
 	}
 
 	/** Stops a team without a window when its agents and the commands they left running are done, because nothing on the
 	 * screen shows that it runs. */
 	async #untilQuiet(password: string) {
 		const working = async () => {
-			// First the commands: one that ends in between wakes its agent.
-			const commands = await ask<unknown[]>("shell", password)
-			const agents = await ask<Record<string, unknown>>("session/active", password)
-			return commands.length > 0 || Object.keys(agents).length > 0
+			try {
+				// First the commands: one that ends in between wakes its agent.
+				const commands = await ask<unknown[]>("shell", password, AbortSignal.timeout(ANSWER_MS))
+				const agents = await ask<Record<string, unknown>>("session/active", password, AbortSignal.timeout(ANSWER_MS))
+				return commands.length > 0 || Object.keys(agents).length > 0
+			} catch (problem) {
+				// They may work, so the team stays. When the server is gone, the team ends for that reason.
+				console.error(`Whether the agents work can't be read: ${(problem as Error).message}`)
+				return true
+			}
 		}
 		if (await working()) await notify("The team keeps working", "Open Projectile Committing again to see it.")
 		let since = Date.now()
@@ -277,15 +316,44 @@ class Team {
 	}
 }
 
-/** A file for what a window writes, such as why it crashed. Those of the last windows stay. */
+/** A file for what a window writes, such as why it crashed. Those of the last windows stay, and those of windows that are
+ * open, also when their team is gone. */
 function windowLog() {
 	const folder = join(home, "logs")
 	mkdirSync(folder, { recursive: true, mode: 0o700 })
 	const before = readdirSync(folder).filter((name) => name.startsWith("window-")).sort()
-	for (const name of before.slice(0, -(WINDOW_LOGS - 1))) rmSync(join(folder, name), { force: true })
-	// The time first, so that the names are in order.
-	const path = join(folder, `window-${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 4)}.log`)
-	return { path, file: openSync(path, "wx", 0o600) }
+	const old = before.slice(0, -(WINDOW_LOGS - 1)).map((name) => join(folder, name))
+	if (old.length > 0) {
+		const open = outputs()
+		for (const path of old) if (!open.has(path)) rmSync(path, { force: true })
+	}
+	// The time first, so that the names are in order. It is read from here too, so that it doesn't matter who deletes it.
+	return openSync(join(folder, `window-${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID().slice(0, 4)}.log`), "wx+", 0o600)
+}
+
+/** Where the programs of this user write to. */
+function outputs() {
+	const found = new Set<string>()
+	for (const pid of readdirSync("/proc")) {
+		if (!/^\d+$/.test(pid)) continue
+		try {
+			found.add(readlinkSync(`/proc/${pid}/fd/1`))
+		} catch {
+			// It just ended, or is another user's.
+		}
+	}
+	return found
+}
+
+/** The end of what a window wrote, or why that can't be read. */
+function lastWords(file: number) {
+	try {
+		const end = Buffer.alloc(ERRORS)
+		const length = readSync(file, end, 0, ERRORS, Math.max(0, fstatSync(file).size - ERRORS))
+		return Bun.stripANSI(end.toString("utf8", 0, length)).trim()
+	} catch (problem) {
+		return `What it wrote can't be read: ${(problem as Error).message}`
+	}
 }
 
 function need(program: string, advice: string) {
@@ -514,15 +582,24 @@ async function output(stream: ReadableStream<Uint8Array>) {
 async function tell(message: string) {
 	console.error(message)
 	if (!desktop) return
-	const shown = Bun.which("projectile-committing") !== null && (await Bun.spawn(["projectile-committing", "--problem", message]).exited) === 0
+	const shown = (await codeOf(["projectile-committing", "--problem", message])) === 0
 	// What keeps the team's window from opening may keep this one from opening too.
 	if (!shown) await notify("Projectile Committing has a problem", message, "--urgency=critical")
 }
 
 async function notify(title: string, text: string, ...options: string[]) {
 	const command = ["notify-send", "--app-name=Projectile Committing", "--icon=dev.witoldwozniak.projectile-committing", ...options, "--", title, text]
-	const code = await Bun.spawn(command, { stdout: "ignore" }).exited
+	const code = await codeOf(command)
 	if (code !== 0) console.error(`notify-send failed with ${code}: ${title}. ${text}`)
+}
+
+/** How a program that shows a message ended, or why it didn't start: a message that can't be shown ends nothing. */
+async function codeOf(command: string[]) {
+	try {
+		return await Bun.spawn(command, { stdout: "ignore" }).exited
+	} catch (problem) {
+		return (problem as Error).message
+	}
 }
 
 try {
