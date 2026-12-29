@@ -26,6 +26,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `display.rs` | Calls to the display's plugin |
 | `terminal.rs` | Attaches the display to a terminal. It belongs to that part |
 | `server.rs` | Finds the server and the folder on it, and keeps its password away from programs that are started |
+| `reasons.rs` | Why something failed, in words for a person |
 | `raw.rs` | What OpenCode's message view needs until it is replaced. Nothing new may use it |
 | `testing.rs`, `testing/live.rs` | For tests: a server that the test plays, and a real one with the stand-in model |
 
@@ -115,10 +116,11 @@ What to know about the rest:
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and
   add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes
-  back as `NotSent` with its files. Until the last change is done and a new list has arrived, the queue is told as the person
-  left it: a list without a message doesn't say then that the agent read it. When that stops halfway, the command is refused with `Unsure`; any other refusal
-  means that nothing was changed. A message that was taken back, here or in another window, goes from the conversation
-  when the server says so.
+  back as `NotSent` with its files. Until the last change is done and a new list has arrived, the queue is told as the
+  person left it: a list without a message doesn't say then that the agent read it. When nothing was taken out for a
+  change that failed, the queue is as before at once. When a change stops halfway, the command is refused with `Unsure`;
+  any other refusal means that nothing was changed. After a Stop what goes back doesn't wake the agent. A message that
+  was taken back, here or in another window, goes from the conversation when the server says so.
 - **`Stop`** ends the run and nothing else starts. A message that the server didn't confirm yet is taken back and comes
   back as `NotSent`, unless the agent has read it: then it stands in the conversation, and the run it began is stopped.
   OpenCode's own app goes on with messages for the running turn. `GoOn` then sends the first message that waits, or,
@@ -133,16 +135,30 @@ What to know about the rest:
   folder, the adapter can't notice other contents. What is changed in the moment between the look and the step isn't
   noticed either.
 - **Who answers when nobody picked an agent:** OpenCode takes its default agent then and doesn't write it into the
-  session, so nobody could tell whose conversation it is. A new conversation of the person therefore names that agent. It
-  waits until the server has loaded the folder, and then for ten seconds at most, because right after the start of a
-  computer the answers are slow. One without an agent gets it just before the person's next message, unless it runs then;
-  that waits for a second at most. None is named when it isn't sure: the server doesn't say in time, or it shows a file
-  with settings that it couldn't read. The person hears why (`Unanswered`), also when every agent is switched off, in the
-  conversations of that folder that have no agent. That ends in the whole folder when a new conversation there has one or
-  the reason is gone: the adapter looks every five seconds while there is one. A thread, a session shown under another
-  one, and one that an agent or a program began never get one. A conversation from before this version that the
-  Coordinator has answered already stays under "Other conversations". Begin a new one. (OpenCode drops a switch to the
-  agent that gave the last whole reply. When the person picks that one, the window only knows that they did.)
+  session, so nobody could tell whose conversation it is. A new conversation of the person therefore names that agent.
+  It waits until the server has loaded the folder, and then for ten seconds at most, because right after the start of a
+  computer the answers are slow. One without an agent gets it just before the person's next message, unless it runs
+  then; that waits for a second at most. None is named when it isn't sure: the server doesn't say in time, or it shows a
+  file with settings that it couldn't read. The person hears why (`Unanswered`), also when every agent is switched off,
+  in the conversations of that folder that have no agent. That ends in the whole folder when a new conversation there
+  has one or the reason is gone: the adapter looks every five seconds while there is one. Another window finds the
+  reason by itself when such a conversation is opened there, apart from an answer that came too late. A thread, a
+  session shown under another one, and one that an agent or a program began never get one. A conversation from before
+  this version that the Coordinator has answered already stays under "Other conversations". Begin a new one. (OpenCode
+  drops a switch to the agent that gave the last whole reply. When the person picks that one, the window only knows that
+  they did.)
+- **A message to an agent that isn't there**, or that the settings switch off, comes back with that reason. OpenCode
+  would take it, and nobody would answer. When the server doesn't say for sure that the agent is missing, the message
+  goes.
+- **"OpenCode doesn't have this conversation"** (`Session not found`) has two causes, as far as a search with three
+  windows and thousands of commands found: another window acts on a conversation in the moment before it is created, or
+  on one whose first message was refused, because the adapter takes an empty conversation away again. No conversation
+  that was there when it was asked for was "not found". A conversation is made only when its first message can go, about
+  5 ms before it, and it stays when somebody wrote in it from another window. Between that look and the deletion are
+  about 5 ms more, up to 18 on a busy moment. OpenCode has no call that closes them: a message that comes in there is
+  lost, and a later one comes back to who wrote it.
+- **A reason** says what happened and what to do, without the method, the address or the status of a call
+  (`reasons.rs`). Those go to the terminal. When the server gives a sentence of its own, that sentence is the reason.
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass.
   "Accept edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask. Rules that are
   none of the three show as `None`.

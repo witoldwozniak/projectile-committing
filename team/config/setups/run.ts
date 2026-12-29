@@ -39,7 +39,9 @@ export async function run(command: string[], options: { cwd: string; env: Env; l
 		await through(outputs)
 		const [out, errors] = outputs
 		const hide = options.hide ?? []
-		return { ...(child.exitCode !== null && !late && { exit: child.exitCode }), out: out.without(hide), errors: errors.without(hide), late, cut: out.cut }
+		// One that was ended may have been in the middle of a word.
+		const whole = child.exitCode !== null && !late
+		return { ...(whole && { exit: child.exitCode! }), out: out.without(hide, whole), errors: errors.without(hide, whole), late, cut: out.cut }
 	} finally {
 		clearTimeout(timer)
 		options.signal?.removeEventListener("abort", end)
@@ -87,13 +89,13 @@ class Output {
 		this.closed = true
 	}
 
-	/** What was kept, with the secrets hidden, also one of which only a part was kept. */
-	without(secrets: string[]) {
+	/** What was kept, with the secrets hidden, also one of which only a part was kept. `whole`: the program ended by itself. */
+	without(secrets: string[], whole: boolean) {
 		const text = hidden(this.kept, secrets)
 		const all = secrets.flatMap(shapes)
 		const longest = (part: (shape: string, length: number) => boolean) => Math.max(0, ...all.map((shape) => Array.from({ length: shape.length }, (_, less) => shape.length - less).find((length) => length >= TELLING && part(shape, length)) ?? 0))
 		const before = this.cut ? longest((shape, length) => text.startsWith(shape.slice(-length))) : 0
-		const after = this.closed ? 0 : longest((shape, length) => text.endsWith(shape.slice(0, length)))
+		const after = this.closed && whole ? 0 : longest((shape, length) => text.endsWith(shape.slice(0, length)))
 		return (before ? HIDDEN : "") + text.slice(before, Math.max(before, text.length - after)) + (after ? HIDDEN : "")
 	}
 

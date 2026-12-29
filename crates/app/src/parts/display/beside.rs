@@ -156,10 +156,34 @@ fn a_question_where_somebody_types_loses_no_word_and_answers_nothing() {
     let typed = [Key::Text("p".into()), Key::Backspace, Key::Text("lo".into()), Key::Text(" ".into()), Key::Enter];
     typed.into_iter().for_each(|key| press(&mut drawn, key));
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello ".into()));
+    // A new line and what is pasted belong to the message too.
+    press_with(&mut drawn, Key::Enter, Mods { shift: true, ..Mods::default() });
+    drawn.paste("to\r\nall of ");
+    frame(&mut drawn);
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello \nto\nall of ".into()));
     assert!(!drawn.state.store.answering("per_ses_there"));
     event(&mut drawn, THERE, "permission.replied", json!({"requestID": "per_ses_there"}));
     write(&mut drawn, "you");
-    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello you".into()));
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello \nto\nall of you".into()));
+}
+
+/// The request came behind it, so nothing had the keyboard when it closed.
+#[test]
+fn when_the_search_closes_over_a_request_words_go_on_in_the_draft() {
+    for answered in [false, true] {
+        let (mut drawn, _) = window(THERE, "/work");
+        click(&mut drawn, &in_text_box(HERE));
+        write(&mut drawn, "Hel");
+        press_with(&mut drawn, Key::Command('k'), Mods { ctrl: true, ..Mods::default() });
+        event(&mut drawn, HERE, "permission.asked", approval(HERE));
+        if answered {
+            event(&mut drawn, HERE, "permission.replied", json!({"requestID": format!("per_{HERE}")}));
+        }
+        press(&mut drawn, Key::Escape);
+        write(&mut drawn, "lo");
+        assert_eq!(text(&drawn, HERE), "Hello", "answered: {answered}");
+        assert!(!drawn.state.store.answering(&format!("per_{HERE}")));
+    }
 }
 
 /// Whoever types on the display, in whatever stands there, isn't in the main chat, although no other chat has the keyboard.
@@ -186,6 +210,226 @@ fn a_request_leaves_the_keyboard_to_whoever_types_on_the_display() {
         let values: Vec<&str> = tree.nodes.iter().filter_map(|(_, node)| node.value()).collect();
         assert!(values.contains(&"let a = 1; //"), "narrow: {narrow}, {values:?}");
         assert_eq!(text(&drawn, HERE), "");
+    }
+}
+
+/// The server took the answer that was given here.
+fn taken(drawn: &mut Runtime<App>, request: &str) {
+    drawn.update(|s, _| s.store.apply(types::Update::Answered(request.to_owned())));
+    frame(drawn);
+}
+
+/// The click on a button of the card takes the cursor away from where somebody types, and the answer gives it back.
+#[test]
+fn whoever_answers_goes_on_where_they_typed() {
+    let answers = |drawn: &mut Runtime<App>, id: &str| {
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        click(drawn, &format!("once-{id}"));
+        taken(drawn, id);
+    };
+    let asks = |id: &str| json!({"id": id, "action": "shell", "resources": ["ls"]});
+    let has = |drawn: &mut Runtime<App>, words: &str| {
+        drawn.accessibility_tree().nodes.iter().any(|(_, node)| node.value() == Some(words))
+    };
+
+    // On the display, in the middle of a word, with two requests one after the other.
+    let (mut drawn, _) = window(THERE, "/work");
+    canvas(&mut drawn, 2, json!([]));
+    click(&mut drawn, "display-address");
+    write(&mut drawn, "hbor");
+    (0..3).for_each(|_| press(&mut drawn, Key::Left));
+    ["per_one", "per_two"].into_iter().for_each(|id| event(&mut drawn, HERE, "permission.asked", asks(id)));
+    ["per_one", "per_two"].into_iter().for_each(|id| answers(&mut drawn, id));
+    write(&mut drawn, "ar");
+    assert!(has(&mut drawn, "harbor"));
+
+    // In the other chat.
+    let (mut drawn, _) = window(THERE, "/work");
+    click(&mut drawn, &in_text_box(THERE));
+    write(&mut drawn, "half a ");
+    event(&mut drawn, HERE, "permission.asked", asks("per_one"));
+    answers(&mut drawn, "per_one");
+    write(&mut drawn, "word");
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "half a word".into()));
+
+    // What they typed in is gone by then, so it is the text box.
+    let (mut drawn, _) = window(THERE, "/work");
+    click(&mut drawn, &in_text_box(THERE));
+    event(&mut drawn, HERE, "permission.asked", asks("per_one"));
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    click(&mut drawn, "once-per_one");
+    canvas(&mut drawn, 2, json!([]));
+    taken(&mut drawn, "per_one");
+    write(&mut drawn, "here");
+    assert_eq!(text(&drawn, HERE), "here");
+
+    // A button isn't a place for words. The keyboard comes to one by itself when a tab is closed, and a space presses it.
+    let (mut drawn, _) = window(THERE, "/work");
+    canvas(&mut drawn, 2, json!([]));
+    click(&mut drawn, "display-address");
+    event(&mut drawn, HERE, "permission.asked", asks("per_one"));
+    drawn.update(|_, tx| tx.focus("open-changes", false));
+    frame(&mut drawn);
+    answers(&mut drawn, "per_one");
+    write(&mut drawn, " here");
+    assert_eq!(text(&drawn, HERE), " here");
+
+    // Whoever went on elsewhere before they answered stays with the chat.
+    let (mut drawn, _) = window(THERE, "/work");
+    click(&mut drawn, &in_text_box(THERE));
+    click(&mut drawn, "swap");
+    event(&mut drawn, HERE, "permission.asked", asks("per_one"));
+    answers(&mut drawn, "per_one");
+    write(&mut drawn, "here");
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("here".into(), String::new()));
+}
+
+/// In a folder, so that its name has a slash.
+const FILE: &str = "docs/guide.pdf";
+
+/// Puts a PDF of nine pages in front on the display, and returns the key of its pages.
+fn show_pdf(drawn: &mut Runtime<App>, revision: u64) -> String {
+    let tab = json!({"id": "9", "item": {"kind": "file", "path": FILE}, "by": "user", "shown": revision});
+    canvas(drawn, revision, json!([{"open": "9", "tabs": [tab]}]));
+    let file = types::Attachment { data: Some("JVBERi0xLjc=".into()), ..Default::default() };
+    drawn.update(|s, tx| {
+        // Whoever didn't ask leaves it alone.
+        for ticket in (1..2000).map(types::Ticket) {
+            hear(s, &types::Update::File { ticket, file: file.clone(), version: "1".into() }, tx);
+        }
+    });
+    frame(drawn);
+    let key = pdf::key_of(&format!("file-9-{FILE}-view-/work"), HERE, "/work", FILE);
+    // A narrow window may not draw it.
+    drawn.state.display.pdfs.get_mut(&key).into_iter().for_each(|pdf| pdf.stand_in(9));
+    frame(drawn);
+    format!("pdf-pages-{key}")
+}
+
+/// A space pages on only in what has the keyboard, so it says where that is. A button would be pressed by it.
+#[test]
+fn whoever_reads_a_pdf_goes_on_there() {
+    let (mut drawn, _) = window(THERE, "/work");
+    let pages = show_pdf(&mut drawn, 2);
+    click(&mut drawn, &pages);
+    let goes_on = |drawn: &mut Runtime<App>, when: &str| {
+        let page = |drawn: &mut Runtime<App>| {
+            let words = host::words(drawn);
+            let (page, _) = words.split_once(" of 9").expect("it says which page it is");
+            page.rsplit(' ').next().unwrap().parse::<u32>().unwrap()
+        };
+        let before = page(drawn);
+        (0..2).for_each(|_| write(drawn, " "));
+        assert!(page(drawn) > before, "{when}, on page {before}");
+    };
+    goes_on(&mut drawn, "before");
+    let asks = json!({"id": "per_one", "action": "shell", "resources": ["ls"]});
+    event(&mut drawn, HERE, "permission.asked", asks);
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    goes_on(&mut drawn, "while the request stands");
+    press(&mut drawn, Key::PageDown);
+    assert!(!drawn.state.store.answering("per_one"), "the keys were for the PDF");
+    click(&mut drawn, "once-per_one");
+    taken(&mut drawn, "per_one");
+    goes_on(&mut drawn, "after the answer");
+    assert_eq!(text(&drawn, HERE), "");
+}
+
+/// The card that stands in each chat on screen.
+fn cards(drawn: &Runtime<App>) -> Vec<Option<String>> {
+    let s = &drawn.state;
+    s.chats().iter().map(|chat| ::approvals::card(s, chat, s.directory_of(chat).unwrap_or_default())).collect()
+}
+
+/// Whatever the person does between, after a request came, was answered or went, a space presses nothing.
+#[test]
+fn a_request_never_leaves_the_keyboard_on_a_button() {
+    for seed in 0..12_u64 {
+        let (mut drawn, _) = window(THERE, "/work");
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut dice = |sides: u64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % sides
+        };
+        let (mut asked, mut revision, mut did, mut pages) = (0, 2, Vec::new(), String::new());
+        for _ in 0..40 {
+            let waits: Vec<String> = drawn.state.store.requests().iter().map(|request| request.id.clone()).collect();
+            let step = dice(11);
+            did.push(step);
+            let before = cards(&drawn);
+            let decides = match step {
+                0 | 1 => {
+                    let key = in_text_box(if step == 0 { HERE } else { THERE });
+                    if drawn.find(&key).is_some() {
+                        click(&mut drawn, &key);
+                    }
+                    false
+                }
+                2 => {
+                    // As when the element that had the keyboard is gone.
+                    let button = ["swap", "search", "open-changes", "show-display", "show-chat"][dice(5) as usize];
+                    drawn.update(|_, tx| tx.focus(button, true));
+                    frame(&mut drawn);
+                    false
+                }
+                3 => {
+                    revision += 1;
+                    let item = json!({"id": "1", "item": {"kind": "chat", "session": THERE}, "by": "user", "shown": 1});
+                    let chat = json!([{"open": "1", "tabs": [item]}]);
+                    canvas(&mut drawn, revision, if dice(2) == 0 { chat } else { json!([]) });
+                    false
+                }
+                4 => {
+                    drawn.set_viewport(([700.0, 1000.0, 1400.0][dice(3) as usize], 900.0), 1.0);
+                    frame(&mut drawn);
+                    false
+                }
+                5 if drawn.find("display-address").is_some() => {
+                    click(&mut drawn, "display-address");
+                    false
+                }
+                6 if !waits.is_empty() => {
+                    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+                    let shown = waits.iter().find(|id| drawn.find(&format!("once-{id}")).is_some());
+                    if let Some(id) = shown {
+                        click(&mut drawn, &format!("once-{id}"));
+                        taken(&mut drawn, id);
+                    }
+                    shown.is_some()
+                }
+                7 if !waits.is_empty() => {
+                    let id = &waits[dice(waits.len() as u64) as usize];
+                    taken(&mut drawn, id);
+                    true
+                }
+                8 => {
+                    revision += 1;
+                    pages = show_pdf(&mut drawn, revision);
+                    false
+                }
+                9 if drawn.find(&pages).is_some() => {
+                    click(&mut drawn, &pages);
+                    false
+                }
+                _ => {
+                    asked += 1;
+                    let session = if dice(2) == 0 { HERE } else { THERE };
+                    let data = json!({"id": format!("per_{asked}"), "action": "shell", "resources": ["ls"]});
+                    event(&mut drawn, session, "permission.asked", data);
+                    true
+                }
+            };
+            // One in a chat that nobody sees, or behind another one, changes nothing on the screen.
+            if decides && cards(&drawn) != before {
+                let mut at = None;
+                drawn.update(|_, tx| {
+                    let path = tx.focused_path().map(str::to_owned);
+                    let there = |path: &String| ::approvals::is_card(path) || path.contains("#!pdf-pages-");
+                    at = path.filter(|path| !tx.text_focused() && !there(path));
+                });
+                assert_eq!(at, None, "seed {seed}, {did:?}");
+            }
+        }
     }
 }
 

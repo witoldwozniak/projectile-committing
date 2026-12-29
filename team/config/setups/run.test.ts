@@ -69,6 +69,12 @@ test("a secret of which only a part is read doesn't show in part", async () => {
 	// Only the end is kept, and that begins in the middle of it.
 	const cut = await bash(`printf '${secret} is the key'`, { hide, most: 20 })
 	expect([cut.out, cut.cut]).toEqual(["[hidden] is the key", true])
+	// A limit or a stop comes in the middle of it.
+	const half = `printf 'key: ${secret.slice(0, 20)}'; sleep 20`
+	expect(await bash(half, { hide, limit: 300 })).toMatchObject({ out: "key: [hidden]", late: true })
+	const stop = new AbortController()
+	setTimeout(() => stop.abort(), 300)
+	expect((await bash(`exec >&2; ${half}`, { hide, signal: stop.signal })).errors).toBe("key: [hidden]")
 	// What only looks a little like it stays, and so does all of an output that is whole.
 	expect((await bash("sleep 1 & printf 'a decor'", { hide })).out).toBe("a decor")
 	expect((await bash("printf 'it is correct'", { hide })).out).toBe("it is correct")

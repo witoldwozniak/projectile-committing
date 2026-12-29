@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use types::{BankedReset, Limit, ModelChoice, Plan, Spent, Time, Tokens, UsageOf, Version, Versions};
 
 use crate::computer::Computer;
-use crate::engine::plain;
+use crate::reasons::{note, plain};
 use crate::server::encode;
 
 /// OpenCode's provider for Claude's own program.
@@ -229,7 +229,10 @@ fn ask_chatgpt(computer: &dyn Computer) -> Result<Option<Plan>, String> {
 }
 
 fn parsed(who: &str, line: &str) -> Result<Value, String> {
-    serde_json::from_str(line).map_err(|e| format!("{who} said its limits in a way this app doesn't understand: {e}"))
+    serde_json::from_str(line).map_err(|e| {
+        note(&format!("the limits of {who}: {e}"));
+        format!("{who} said its limits in a way this app doesn't understand. Another version of it may be needed.")
+    })
 }
 
 fn title(text: &str) -> String {
@@ -457,10 +460,10 @@ fn new_models(listed: &Value, before: Option<&str>) -> Result<(Vec<ModelChoice>,
     let rows = listed.as_array().ok_or("The list of models isn't one.")?;
     let pair = |row: &Value| Some((row["providerID"].as_str()?.to_owned(), row["id"].as_str()?.to_owned()));
     let now: Vec<(String, String)> = rows.iter().filter_map(pair).collect();
-    let known: Option<HashSet<(String, String)>> = before
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(|e| format!("The models of the last time can't be read ({MODELS}): {e}"))?;
+    let known: Option<HashSet<(String, String)>> = before.map(serde_json::from_str).transpose().map_err(|e| {
+        note(&format!("{MODELS}: {e}"));
+        format!("The models of the last time can't be read ({MODELS}), so nobody knows which are new.")
+    })?;
     // All models of a provider that is new are no news either: it was just connected.
     let mut providers: HashMap<&str, usize> = HashMap::new();
     known.iter().flatten().for_each(|(provider, _)| *providers.entry(provider).or_default() += 1);

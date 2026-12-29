@@ -11,3 +11,8 @@ pub fn poll<H: DisplayHost>(_: &mut H, _: &[Seen], _: &mut Tx) -> bool {
 pub fn view<H: DisplayHost>(s: &H, _: &str, name: &str) -> El {
     frame::note(s.look(), name, "Terminals show on the computer only.")
 }
+
+/// There is none here that could have the keyboard.
+pub fn leads_here(_: &str) -> bool {
+    false
+}

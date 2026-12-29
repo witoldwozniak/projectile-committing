@@ -134,12 +134,13 @@ fn is_for_people(agent: &Value) -> bool {
     agent["mode"] != "subagent" && agent["hidden"] != true
 }
 
-/// The files among `settings` that switch an agent off.
-pub fn switching_off(settings: &Value) -> Vec<String> {
+/// The files among `settings` that switch an agent off: `agent`, or any.
+pub fn switching_off(settings: &Value, agent: Option<&str>) -> Vec<String> {
     let documents = settings.as_array().into_iter().flatten();
     let off = documents.filter(|document| {
         let agents = document["info"]["agents"].as_object();
-        agents.into_iter().flatten().any(|(_, agent)| agent["disabled"] == true)
+        let is_it = |id: &str| agent.is_none_or(|agent| agent == id);
+        agents.into_iter().flatten().any(|(id, agent)| is_it(id) && agent["disabled"] == true)
     });
     off.filter_map(|document| document["path"].as_str().map(str::to_owned)).collect()
 }

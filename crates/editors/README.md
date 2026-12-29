@@ -83,7 +83,8 @@ What is still open in a page, such as a cell, a text or a comment that somebody 
 to the window half a second after it changed (`web/words.ts`), which has a copy of it too. When the page or the window is
 gone before it was taken in, it stands above the file with "Copy", and "+" lists the file (`src/words.rs`). The
 window first counts how often the words are in the file, and says nothing when that is once more than while they were typed:
-the crash came right after they were taken in then. Nobody puts it back by itself. A
+the crash came right after they were taken in then. Nobody puts it back by itself. When
+a new file is kept, what is left of it goes along to its new name, because its tab stays the same one. A
 whiteboard has a text in the file while it is typed, and a document every letter.
 
 ## Two ways to a file
