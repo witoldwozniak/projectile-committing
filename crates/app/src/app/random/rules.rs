@@ -49,7 +49,9 @@ enum At {
     Draft(String),
     /// In another field, by its key.
     Field(String),
-    /// The server has the message, or the answer.
+    /// The server has the message of this conversation, and no agent has read it.
+    Unread(String),
+    /// An agent has the message, or the answer.
     Received,
     /// Typed after the field went away under whoever typed. It has to be in the message of the chat that got the keyboard.
     Adrift,
@@ -83,6 +85,8 @@ struct Writer {
     /// They went to a card, typed nothing there yet, and wrote elsewhere before. The cursor may still go back there.
     looks: bool,
     going: Vec<Going>,
+    /// Those that the server has and no agent has read.
+    unread: Vec<Going>,
     requests: Vec<Waits>,
     /// The cards that could be read for long enough.
     old: Vec<String>,
@@ -156,6 +160,7 @@ fn write_in_a_window(seed: u64) -> Did {
         before: None,
         looks: false,
         going: Vec::new(),
+        unread: Vec::new(),
         requests: Vec::new(),
         old: Vec::new(),
         means: None,
@@ -587,6 +592,10 @@ impl Writer {
         let known: Vec<String> = self.app().text_box.state.drafts().map(|draft| draft.session.clone()).collect();
         let (open, beside) = (self.app().here() == session, self.writes_on_the_display());
         let root = self.app().store.root(&session).to_owned();
+        // What nobody read comes back, and goes along with the rest.
+        for message in self.unread.extract_if(.., |message| message.session == session).collect::<Vec<_>>() {
+            self.puts(&message.text, At::Draft(session.clone()));
+        }
         let written = At::Draft(session.clone());
         self.event(&session, "session.deleted", json!({}));
         // The window asks what still waits there, and nothing does. That can come right behind it, or later.
@@ -646,26 +655,45 @@ impl Writer {
         };
     }
 
-    /// The server takes a message, or refuses it. An agent reads one that it took at once.
+    /// The server takes a message or refuses it, or an agent reads one.
     fn receives(&mut self) {
         self.look_at_what_was_asked();
+        if !self.unread.is_empty() && self.used.dice.one_in(2) {
+            let Going { session, id, text } = self.unread.remove(0);
+            self.event(&session, "session.inbox.delivered", json!({"inboxID": id}));
+            self.puts(&text, At::Received);
+            return;
+        }
         if self.going.is_empty() {
             return;
         }
-        let Going { session, id, text } = self.going.remove(self.used.dice.upto(self.going.len()));
+        let message = self.going.remove(self.used.dice.upto(self.going.len()));
+        let Going { session, id, text } = &message;
+        let (session, id) = (session.clone(), id.clone());
+        let agents = &mut self.used.drawn.state.agents;
         if self.used.dice.one_in(3) {
             self.did.refused += 1;
-            let why = Refusal::Failed("The server refused it.".into());
-            self.used.hear(Update::NotSent { session, message: id, text, files: Vec::new(), why });
-            return;
+            self.used.log.say(format!("the server refuses {text:?}"));
+            return agents.hear(Incoming::SendFailed {
+                session,
+                id,
+                error: "The server refused it.".to_owned().into(),
+            });
         }
-        for letter in text.chars() {
-            self.letters.entry(letter).and_modify(|at| *at = At::Received);
+        self.used.log.say(format!("the server takes {text:?}"));
+        if self.used.drawn.state.store.session(&session).is_none() {
+            let folder = self.used.folder.to_str().unwrap().to_owned();
+            agents.hear(Incoming::Created(opencode::testing::session(&session, None, &folder, 9), None));
         }
-        self.used.hear(Update::Sent { session: session.clone(), message: id.clone() });
-        let created = Some(1_000 + i64::from(self.next));
-        let message = Message::User(UserMessage { id, created, text, ..UserMessage::default() });
-        self.used.hear(Update::Message { session, message: Box::new(message) });
+        agents.hear(Incoming::PromptAccepted { session: session.clone(), id });
+        self.puts(text, At::Unread(session));
+        self.unread.push(message);
+    }
+
+    fn puts(&mut self, letters: &str, at: At) {
+        for letter in letters.chars() {
+            self.letters.entry(letter).and_modify(|before| *before = at.clone());
+        }
     }
 
     fn writes_on_the_display(&self) -> bool {
@@ -782,7 +810,7 @@ impl Writer {
                         format!("{letter} was typed in {session}, and is in {found:?}")
                     });
                 }
-                At::Received => {
+                At::Unread(_) | At::Received => {
                     self.rule(found.is_empty(), || format!("{letter} was received, and is a draft again: {found:?}"));
                 }
                 At::Field(key) => {
