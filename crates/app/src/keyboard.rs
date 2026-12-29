@@ -173,7 +173,14 @@ fn goes_on_from(s: &mut App, pressed: &KeyEvent, tx: &mut Tx) -> bool {
         None => s.keyboard.clicked_in.clone(),
     };
     // Never to what stands below the messages: the next Enter there could send a message.
-    let keys = keys.into_iter().take_while(|key| !key.starts_with(&foot_key(""))).collect();
+    let keys = keys.into_iter().take_while(|key| !key.starts_with(&foot_key("")));
+    // Backward, a chat would begin with its last button, which sends. The messages are what comes before that.
+    let messages = |key: String| match s.chats().into_iter().find(|chat| key == beside_key(chat)) {
+        Some(chat) => Some(::conversation::view_key(&chat)),
+        None if key == ::projects::COLUMNS[0] => Some(::conversation::view_key(s.here())),
+        None => Some(key).filter(|key| !["window", "columns", "chat"].contains(&&**key)),
+    };
+    let keys = if pressed.mods.shift { keys.filter_map(messages).collect() } else { keys.collect() };
     s.keyboard.looks = Some((keys, pressed.mods.shift));
     look_on(s, tx);
     true

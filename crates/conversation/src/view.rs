@@ -45,7 +45,7 @@ pub(crate) struct Drawing {
     agent: String,
 }
 
-pub(crate) fn view_key(session: &str) -> String {
+pub fn view_key(session: &str) -> String {
     format!("conversation-{session}")
 }
 
