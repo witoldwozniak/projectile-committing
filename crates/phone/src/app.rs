@@ -654,7 +654,13 @@ impl Host for App {
             command,
             Command::Open { .. } | Command::LookUp { .. } | Command::Close { .. } | Command::Catalog { .. }
         );
-        let ticket = if let Some(why) = never(&command) {
+        let ticket = if let Command::GoOnAfterRestart(_) = command {
+            // The programs on the computer see to it. What the phone knows of the settings can be old, and an old one
+            // would stop or start work there.
+            self.refused -= 1;
+            self.news.push(Update::Done(Ticket(self.refused)));
+            Ticket(self.refused)
+        } else if let Some(why) = never(&command) {
             self.refuse(command, Refusal::NotSupported(why.into()))
         } else if self.before.is_some() && !reads {
             let why = "There is no connection to the computer yet. Try again when it is back.";

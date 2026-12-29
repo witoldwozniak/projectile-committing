@@ -328,6 +328,8 @@ mod tests {
         let mut tx = Tx::default();
         app.poll(0.0, &mut tx);
         assert!(app.unreachable().unwrap().starts_with("Connecting…"));
+        app.poll(0.5, &mut tx);
+        assert_eq!(app.problem, None, "the user did nothing yet");
         app.go(Place::Session(LIGHTHOUSE_COORDINATOR.into()), &mut tx);
         assert_eq!(app.place(), Place::Session(LIGHTHOUSE_COORDINATOR.into()));
         app.send(Command::Stop { session: LIGHTHOUSE_COORDINATOR.into() });
@@ -341,12 +343,17 @@ mod tests {
         let (mut app, asked) = hears(vec![Update::Connected], Memory::default());
         let write = Command::Write { directory: "/p".into(), path: "new.md".into(), text: "New".into(), from: None };
         let start = Command::StartTerminal { session: "ses_1".into(), name: "Sign in".into(), command: None };
+        app.poll(0.0, &mut Tx::default());
+        assert!(app.problem.is_none());
         for (command, word) in [(write, "Files can't"), (start, "Terminals can't")] {
             app.send(command);
             app.poll(0.0, &mut Tx::default());
             assert!(app.problem.take().is_some_and(|why| why.starts_with(word)), "{word}");
         }
-        let gone_out = |command: &Command| matches!(command, Command::Write { .. } | Command::StartTerminal { .. });
+        // The programs on the computer see to the last one, and the phone may not know the newest setting.
+        let gone_out = |command: &Command| {
+            matches!(command, Command::Write { .. } | Command::StartTerminal { .. } | Command::GoOnAfterRestart(_))
+        };
         assert!(!asked.borrow().iter().any(gone_out), "{:?}", asked.borrow());
     }
 
