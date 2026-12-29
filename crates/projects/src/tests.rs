@@ -2298,6 +2298,11 @@ fn moving_a_task_is_no_agreement_to_what_an_agent_changed() {
     stage.hear_tracker(tracker::Update::Record(Box::new(theirs)));
     tells(&mut stage, Author::User, &|task| task.position += 5.0);
     assert!(!stage.part.kept.agreed.contains_key("task_next_0"));
+
+    // Nor to one of the user's that an agent changed before this window heard of it.
+    let mut stage = waiting_task(|_| {}, vec![]);
+    tells(&mut stage, agent(), &|task| task.permissions = Some(PermissionMode::FullAccess));
+    assert!(!stage.part.kept.agreed.contains_key("task_next_0"));
 }
 
 #[test]
