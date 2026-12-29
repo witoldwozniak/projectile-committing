@@ -343,6 +343,29 @@ fn text_written_in_a_conversation_that_was_deleted_moves_to_a_new_one() {
     assert_eq!(drafts, ["another thought", "on its way\n\nhalf a thought"]);
 }
 
+/// The server had it, so only the news that it comes back says that nobody read it. Another window can delete the
+/// conversation, also while this one shows another.
+#[test]
+fn a_message_that_nobody_read_moves_too_when_its_conversation_is_deleted() {
+    for is_open in [true, false] {
+        let mut app = app();
+        exists(&mut app);
+        event(&mut app, "session.execution.started", json!({}));
+        let id = say(&mut app, "Also this");
+        hear(&mut app, Incoming::PromptAccepted { session: ROOT.into(), id });
+        if !is_open {
+            knows(&mut app, session("ses_other", None, "/work", 2));
+            app.open("ses_other", &mut Tx::default());
+        }
+        event(&mut app, "session.deleted", json!({}));
+        app.leave_deleted(&mut Tx::default());
+        let moved: Vec<_> = app.text_box.state.drafts().filter(|draft| draft.edit.text == "Also this").collect();
+        assert_eq!(moved.len(), 1, "open: {is_open}");
+        assert_ne!(moved[0].session, ROOT);
+        assert_eq!(app.here() == moved[0].session, is_open);
+    }
+}
+
 #[test]
 fn files_and_chips_of_a_conversation_that_was_deleted_move_too() {
     let file = |name: &str| {

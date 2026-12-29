@@ -362,10 +362,20 @@ impl App {
     /// Takes in what the harness and the tracker said, and lets each part act on it. Returns whether there was anything.
     fn listen(&mut self, tx: &mut Tx) -> bool {
         self.take_in();
-        std::mem::take(&mut self.gone).iter().for_each(|session| self.deleted(session));
         let news = std::mem::take(&mut self.news);
         let mut changed = !news.is_empty();
-        news.iter().for_each(|update| self.hear(update, tx));
+        for update in &news {
+            // Messages that nobody read come back just before this, and move with the rest.
+            if let Update::Gone(session) = update
+                && self.gone.contains(session)
+            {
+                self.gone.retain(|gone| gone != session);
+                self.deleted(session);
+            }
+            self.hear(update, tx);
+        }
+        // Closing the window heard their news already.
+        std::mem::take(&mut self.gone).iter().for_each(|session| self.deleted(session));
         for update in self.tracker.poll() {
             changed = true;
             self.store.records.apply(update.clone());
