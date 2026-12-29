@@ -19,12 +19,24 @@ pub struct Settled {
     moved: HashMap<String, f64>,
     /// The revision of each task, and when it got another one.
     revisions: HashMap<String, (u64, Option<f64>)>,
+    /// The button under the pointer. It stays there while things above it come and go, so that it can be clicked at all.
+    pointed: Option<String>,
     /// The last click that came too soon, by the note or task that it was about, and when.
     missed: Option<(String, f64)>,
 }
 
 /// Follows where `button` stands. Its key is `key`.
 pub fn follow<H: ProjectsHost>(button: El, key: String) -> El {
+    let hovered = key.clone();
+    let button = button.on_hover_change(move |s: &mut H, over, tx: &mut Tx| {
+        let pointed = &mut s.projects_mut().settled.pointed;
+        if over {
+            *pointed = Some(hovered.clone());
+        } else if pointed.as_ref() == Some(&hovered) {
+            *pointed = None;
+        }
+        tx.live_only();
+    });
     // It hears of the first place, and of each other one.
     button.on_layout_tx(move |s: &mut H, _, tx: &mut Tx| {
         let clock = s.clock();
@@ -50,6 +62,9 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let now = now.collect();
     let settled = &mut s.projects_mut().settled;
     settled.revisions = now;
+    if let Some(pointed) = &settled.pointed {
+        tx.keep_on_screen(pointed.clone());
+    }
     let Some((_, at)) = settled.missed else { return false };
     let left = at + SAYS - clock;
     if left > 0.0 {

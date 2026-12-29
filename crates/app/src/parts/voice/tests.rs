@@ -85,7 +85,7 @@ fn window_of(program: PathBuf, size: (f32, f32)) -> (Runtime<App>, Asked) {
 
 fn frame(drawn: &mut Runtime<App>) {
     for _ in 0..3 {
-        let now = drawn.state.clock + 0.1;
+        let now = drawn.state.frame.0 + 0.1;
         drawn.update(|s, tx| {
             s.poll(now, tx);
         });

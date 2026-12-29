@@ -51,6 +51,9 @@ pub(crate) fn changed<H: TextBoxHost>(s: &H, session: &str) -> Picked {
 /// What has to go out with the next message. A new conversation starts with what the user set for the project or the app,
 /// and what neither names is left to the harness.
 pub(crate) fn to_send<H: TextBoxHost>(s: &H, session: &str) -> Picked {
+    if s.only_answers(session) {
+        return Picked::default();
+    }
     let mut pick = s.text_box().draft(session).map(|draft| draft.pick.clone()).unwrap_or_default();
     if !has_begun(s, session) {
         pick.model = pick.model.or_else(|| default(s, session));
