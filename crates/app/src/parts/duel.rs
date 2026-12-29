@@ -75,7 +75,7 @@ mod tests {
         };
         let mut drawn = spec.with_state(app).headless_runtime(SIZE, Env::new(true, 1.0));
         drawn.on_key = Some(crate::on_key);
-        drawn.poll = Some(crate::poll);
+        drawn.poll = Some(App::poll);
         drawn.window_focus(true);
         drawn.state.focused = true;
         frames(&mut drawn);
