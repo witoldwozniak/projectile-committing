@@ -1869,3 +1869,29 @@ fn a_request_behind_the_dialog_of_a_duel_leaves_the_keyboard_there() {
         );
     }
 }
+
+/// Their question goes first, and the keyboard is on the next request. A moment later their conversation goes too, before they
+/// notice.
+#[test]
+fn enter_sends_nothing_when_what_somebody_types_in_goes_twice() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "Half a");
+    hears(&mut drawn, HERE, "form.created", question());
+    clicks(&mut drawn, "own-frm_1-k");
+    types(&mut drawn, "one");
+    hears(&mut drawn, HERE, "permission.asked", approval(HERE));
+    // 0.35 seconds each.
+    let wait = |drawn: &mut Runtime<App>| (0..7).for_each(|_| _ = drawn.frame(0.05));
+    says(&mut drawn, HERE, "form.replied", json!({"id": "frm_1"}));
+    wait(&mut drawn);
+    says(&mut drawn, HERE, "session.deleted", json!({}));
+    wait(&mut drawn);
+    types(&mut drawn, "x");
+    drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+    frames(&mut drawn);
+    let here = drawn.state.here().to_owned();
+    assert_ne!(here, HERE);
+    let written = text(&drawn, &here);
+    assert!(written.starts_with("Half a") && written.ends_with("x\n"), "{written:?}");
+}

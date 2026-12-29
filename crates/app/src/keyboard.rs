@@ -316,7 +316,8 @@ fn is_place(path: &str, tx: &Tx) -> bool {
 /// What the person types in goes away by itself, and the text box of another message gets the keyboard. A click that closed it
 /// is no surprise.
 pub fn surprises(s: &mut App, tx: &Tx) {
-    if s.keyboard.place.is_some() && s.keyboard.clicked.is_none() {
+    // It can happen again before they notice, such as when the question goes first and its conversation after it.
+    if (s.keyboard.place.is_some() || s.keyboard.is_unaware()) && s.keyboard.clicked.is_none() {
         s.keyboard.moved = Some(tx.clock());
     }
 }

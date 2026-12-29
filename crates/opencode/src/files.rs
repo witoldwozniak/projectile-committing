@@ -359,8 +359,20 @@ type Look<'a> = (char, &'a str);
 
 /// Has the server's shell answer `looks`. `None`: it isn't a shell that can, or it may not.
 async fn look(server: &Server, directory: &str, looks: &[Look<'_>]) -> Result<Option<Vec<bool>>, WireError> {
-    let query = location_query(Some(directory));
     let Some(command) = command(looks) else { return Ok(None) };
+    Ok(shell(server, directory, &command).await?.and_then(|said| answers(&said, looks.len())))
+}
+
+/// Whether the worktree `directory` certainly has no commit that would be lost with it, because it is on no branch.
+pub(crate) async fn has_no_commit_of_its_own(server: &Server, directory: &str) -> bool {
+    let count = "git rev-list --count --max-count=1 HEAD --not --branches --tags --remotes";
+    let said = shell(server, directory, count).await;
+    said.is_ok_and(|said| said.is_some_and(|said| said.trim() == "0"))
+}
+
+/// What `command`, which only reads, says in the server's shell. `None`: it didn't come to its end, or may not run.
+async fn shell(server: &Server, directory: &str, command: &str) -> Result<Option<String>, WireError> {
+    let query = location_query(Some(directory));
     let body = json!({"command": command, "timeout": 5000});
     let mut info = match server.write("POST", &format!("/api/shell{query}"), Some(body)).await {
         Ok(mut started) => started["data"].take(),
@@ -376,7 +388,7 @@ async fn look(server: &Server, directory: &str, looks: &[Look<'_>]) -> Result<Op
     // It is only a record of the command by now.
     server.write("DELETE", &format!("{address}{query}"), None).await.ok();
     let is_done = info["status"] == "exited";
-    Ok(said.ok().filter(|_| is_done).and_then(|said| answers(said["data"]["output"].as_str()?, looks.len())))
+    Ok(said.ok().filter(|_| is_done).and_then(|said| said["data"]["output"].as_str().map(str::to_owned)))
 }
 
 /// The command that says 1 or 0 for each of `looks`, after a first 1. The names can be an agent's words, so nothing of

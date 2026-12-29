@@ -93,6 +93,8 @@ Everything the team keeps is in `~/.local/share/projectile-committing`: its own 
 OpenCode's sign-ins, what the tracker holds, and the logs in `server.log`,
 `delivery.log` and `tracker.log`, and those of the last windows in `logs`. Only Claude Code, which Claude Agent runs, keeps its files in
 its usual place. Your checkout and any other OpenCode on the computer stay as they are.
+Only you can get into that folder: the start closes one that others could get into, and says so. Agents' temporary files are in
+`projectile-committing-` with your user's number, in the system's folder for such files, and only you can read them too.
 
 The app was called Command center before, and kept everything in `~/.local/share/command-center-team`. The first start
 or installation under the new name moves that folder and leaves a link in its place, because old conversations name
