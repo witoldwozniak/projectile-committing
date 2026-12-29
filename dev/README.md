@@ -121,6 +121,7 @@ rules hold:
 - A message goes to the conversation that it was written in, once, and only when somebody pressed Enter there. What an
   agent has read never comes back as a draft. What nobody read moves with the rest when its conversation is deleted.
 - A request is answered only by a click on its button, and not within half a second of when it came into sight.
+- When somebody clicks a button, and it goes, Tab or Shift+Tab and Enter send no message. Every window ends with this.
 
 It says how often each thing happened, and fails when one never did. What it knows to be broken is in the list `Known`, each
 with the name of the test that waits for the repair: when that test passes, take the entry out. It runs only by hand, for the

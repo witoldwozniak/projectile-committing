@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use look::{Look, space, text};
+use look::{Look, Ringed, space, text};
 use rune::{Color, Drag, El, GridRow, Key, KeyEvent, Phase, Span, TextStyle, Tx, WheelEvent, col, el, row};
 use terminal::{
     CellFlags, GhosttyKey, GridPoint, KeyAction, KeyInput, Rgb, ScrollOp, SelectionOp, SessionStatus, TerminalConfig,
@@ -229,7 +229,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
         .clip_soft(0.0)
         .focusable(true)
         .label(name.to_owned())
-        .focus_ring(1.0, -1.0, look.accent)
+        .ring_inside(look)
         .cursor(rune::Cursor::Text)
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
             if pastes(ev) {

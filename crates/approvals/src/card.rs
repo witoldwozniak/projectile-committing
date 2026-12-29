@@ -3,7 +3,7 @@
 //! The card stands at the bottom of its column, and its buttons at the bottom of the card. So whatever changes above them,
 //! such as another request that joins the line, never moves them under the pointer.
 
-use look::{Look, corner, motion, size, space, text};
+use look::{Look, Ringed, corner, motion, size, space, text};
 use rune::{Anim, El, ScrollSpec, Transition, Tx, col, el, row};
 
 use crate::ApprovalsHost;
@@ -131,7 +131,7 @@ pub fn button<H: ApprovalsHost>(
 /// The button that does what was asked for.
 pub fn main(look: &Look, button: El) -> El {
     // The ring of the others has the color of this one.
-    button.fill(look.accent).hover(look.accent.mix(rune::Color::WHITE, 0.12)).focus_ring(2.0, 0.0, look.text)
+    button.fill(look.accent).hover(look.accent.mix(rune::Color::WHITE, 0.12)).ring(look)
 }
 
 /// A line of code in its box: what scrolls gets this low and no lower.
@@ -250,7 +250,7 @@ impl Pick<'_> {
             .child(mark)
             .child(says);
         match press {
-            Some(press) => row.focusable(true).focus_ring(2.0, 0.0, look.accent).hover(look.raised).on_press(press),
+            Some(press) => row.focusable(true).ring(look).hover(look.raised).on_press(press),
             None => row.opacity(0.5).disabled(true),
         }
     }

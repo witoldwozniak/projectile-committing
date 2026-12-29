@@ -2,7 +2,7 @@
 //! agents. One sentence for both, and what the person can do. The rest is for whoever looks for the reason.
 
 use host::Host as _;
-use look::{corner, size, space, text};
+use look::{Ringed, corner, size, space, text};
 use rune::{El, Tx, col, row};
 
 use crate::app::App;
@@ -60,7 +60,7 @@ pub fn view(s: &App) -> Option<El> {
             .radius(corner::ROW)
             .hover(look.hover)
             .press(look.selected)
-            .focus_ring(2.0, 0.0, look.accent)
+            .ring(look)
             .child(rune::text(words.to_owned()).font(text::SMALL).color(look.text).wrap().shrink().min_w(0.0))
     };
     let around = col().key("missing").w_full().px(space::L).py(space::XS).gap(space::XS).role("status");
