@@ -105,6 +105,13 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/one", "Home with one project", (1400.0, 900.0), one, draw),
         Scene::new("projects/answer", "A thread whose Worker asked the user something", (1300.0, 500.0), answer, draw),
         Scene::new("projects/held", "A Worker that is held back after a missed change", (1300.0, 640.0), held, draw),
+        Scene::new(
+            "projects/held-long",
+            "The same with a long goal that nobody agreed to",
+            (640.0, 500.0),
+            held_long,
+            draw,
+        ),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
         Scene::new("projects/away", "Home while the work tracker is away", (1300.0, 700.0), away, draw),
         Scene::new("projects/asked", "A question with its answers, in a note and on Home", WINDOW, asked, draw),
@@ -425,6 +432,25 @@ pub(crate) fn held(look: Look) -> Window {
     event.asks = Some(tracker::Asks::GoOn);
     event.why = Some("A change of this task was missed.".into());
     stage.hear_tracker(tracker::Update::Record(Box::new(asks)));
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// A Coordinator started it with a long goal, and the user never touched it.
+pub(crate) fn held_long(look: Look) -> Window {
+    let mut stage = answer(look);
+    let mut record = stage.store.records.get("task_next_0").expect("it is in the sample").clone();
+    record.revision += 1;
+    let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+    task.goal = [&*task.goal, &["The light has to reach every corner of the room."; 40].join(" ")].join(". ");
+    let mut asks = sample::asks("task_next_0", "ses_player_guide");
+    asks.id = "event_held".into();
+    let tracker::Content::Event(event) = &mut asks.content else { unreachable!("it is an event") };
+    event.asks = Some(tracker::Asks::GoOn);
+    event.why = Some("A change of this task was missed.".into());
+    for record in [record, asks] {
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
     poll(&mut stage, &mut Tx::default());
     stage
 }

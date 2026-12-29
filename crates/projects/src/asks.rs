@@ -19,6 +19,12 @@ const WAITS: Time = 10 * bits::MINUTE;
 /// How high a question above the text box may be. A longer one scrolls.
 const QUESTION: f32 = 160.0;
 
+/// How much sooner the card of a Worker gets lower than the approval below it.
+const GIVES_WAY: f32 = 1000.0;
+
+/// The room for the line that says that there is more below.
+const MORE: f32 = 24.0;
+
 /// How long it may take from the user's word that they start a task until the task says so. The window saves both at once.
 const AT_ONCE: Time = bits::MINUTE / 12;
 
@@ -56,6 +62,8 @@ pub struct Asks {
     pub all: bool,
     /// The same for the reports.
     pub all_reports: bool,
+    /// Whether the end of what scrolls in a thread is in sight, for each that didn't fit.
+    ends: HashMap<String, bool>,
     /// The conversations that waiting tasks name and the window didn't know, which the server was asked for.
     looked_up: HashSet<String>,
     /// The conversations in which a Worker waits for the user's answer. The channels ask for each of theirs, so it is looked
@@ -825,42 +833,72 @@ fn name_of<H: ProjectsHost>(s: &H, author: &Author) -> String {
     }
 }
 
-/// The newest question about the task, with who made that record. The tracker says that, and the event only who did it.
-fn newest<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> Option<(&'a Author, &'a Event)> {
-    let asked = s.store().records.iter().filter_map(|other| match &other.content {
-        Content::Event(event) if event.what == Happened::Asked && event.task.as_ref() == Some(&record.id) => {
-            Some((&other.made.by, event))
-        }
-        _ => None,
-    });
+/// The question that counts for the task. Who asked it is who made that record: the tracker says that, and the event only who
+/// did it.
+/// What its own Worker asked stands before all that others write about the task, and one that the user answers in words
+/// stands until somebody did.
+fn newest<'a, H: ProjectsHost>(s: &'a H, record: &Record, task: &Task) -> Option<(&'a Record, &'a Event)> {
+    let waits = task.state == TaskState::NeedsUser;
+    let worker = task.session.as_deref().filter(|_| waits);
+    let (mut others, mut own, mut open) = (None, None, None);
     // They come in the order they were made.
-    asked.last()
-}
-
-/// Whether the Worker of the task is held back until the user agrees to what the task gives now.
-pub fn goes_on<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
-    if task.state != TaskState::NeedsUser || task.session.is_none() {
-        return false;
-    }
-    // The newest question counts, until the user agreed to it.
-    let mut held = false;
     for other in s.store().records.iter() {
-        match &other.content {
-            Content::Event(event) if event.task.as_ref() != Some(&record.id) => {}
-            Content::Event(event) if event.what == Happened::Asked => held = event.asks == Some(tracker::Asks::GoOn),
-            Content::Event(event) if event.what == Happened::Started && other.made.by == Author::User => held = false,
+        let Content::Event(event) = &other.content else { continue };
+        if event.task.as_ref() != Some(&record.id) {
+            continue;
+        }
+        let by = &other.made.by;
+        let by_worker = matches!((by, worker), (Author::Agent(session), Some(worker)) if session == worker);
+        match event.what {
+            Happened::Asked if by_worker => {
+                own = Some((other, event));
+                if event.asks == Some(tracker::Asks::Answer) {
+                    open = own;
+                }
+            }
+            Happened::Asked => others = Some((other, event)),
+            Happened::Answered | Happened::Finished | Happened::Failed => open = None,
+            Happened::Started if *by == Author::User => open = None,
+            // An agent answered it in the user's place.
+            Happened::Wrote if !by_worker && leads_to(event, worker) => open = None,
             _ => {}
         }
     }
-    held
+    open.or(own).or(others)
 }
 
-/// The card for that, when the Worker in `session` is the one.
+fn leads_to(event: &Event, session: Option<&str>) -> bool {
+    matches!((&event.leads_to, session), (Some(LeadsTo::Session(to)), Some(session)) if to == session)
+}
+
+/// Whether the Worker of the task is held back until the user agrees to what the task gives now. Only the Worker itself says
+/// so, because the card stands in the place of what it asked.
+pub fn goes_on<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
+    let (TaskState::NeedsUser, Some(session)) = (task.state, &task.session) else { return false };
+    let Some((asked, event)) = newest(s, record, task) else { return false };
+    if asked.made.by != Author::Agent(session.clone())
+        || event.asks != Some(tracker::Asks::GoOn)
+        || s.store().is_gone(session)
+    {
+        return false;
+    }
+    // Until the user agreed to it.
+    let after = s.store().records.iter().skip_while(|other| other.id != asked.id);
+    let mut after = after.filter(|other| other.made.by == Author::User);
+    !after.any(|other| {
+        matches!(&other.content, Content::Event(it) if it.what == Happened::Started && it.task.as_ref() == Some(&record.id))
+    })
+}
+
+/// The card for that, when the Worker in `session` is the one. It gives way to what stands below it, down to its buttons.
 pub fn go_on<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     let held = waiting(s)
         .into_iter()
         .find(|(_, task, waits)| *waits == Waits::GoOn && task.session.as_deref() == Some(session));
-    held.map(|(record, task, _)| card(s, record, task))
+    let card = card(s, held.as_ref()?.0, held.as_ref()?.1, true).shrink().min_h(0.0);
+    let least = space::S + 2.0 * space::M + bits::low(s.look(), 24.0) + MORE;
+    let place = col().key(format!("go-on-{session}")).w_full().min_h(least).shrink_by(GIVES_WAY);
+    Some(place.px(space::S).pt(space::S).child(card))
 }
 
 /// What the Worker of the task asked last, and who that is. It stands above the text box in which the user answers.
@@ -869,10 +907,10 @@ pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     let record = waits::answers(s, session)?;
     let Content::Task(task) = &record.content else { unreachable!("only tasks wait") };
     if goes_on(s, record, task) {
-        return Some(card(s, record, task));
+        return Some(card(s, record, task, true));
     }
-    let (who, words) = match newest(s, record) {
-        Some((by, event)) => (name_of(s, by), asked_in(task, event)),
+    let (who, words) = match newest(s, record, task) {
+        Some((asked, event)) => (name_of(s, &asked.made.by), asked_in(task, event)),
         None => (format!("#{}", s.name(session)), "It waits for you, and didn't say why.".to_owned()),
     };
     let words = rune::text(words).selectable(true).font(text::BODY).color(look.text).wrap_anywhere();
@@ -902,17 +940,18 @@ fn asked_in(task: &Task, event: &Event) -> String {
 /// What the Worker of the task asked last.
 pub fn question<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
     let Content::Task(task) = &record.content else { return None };
-    newest(s, record).map(|(_, event)| asked_in(task, event))
+    newest(s, record, task).map(|(_, event)| asked_in(task, event))
 }
 
 /// What an agent wrote last about why the task waits.
-fn asked<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
-    let (by, event) = newest(s, record)?;
-    Some(format!("{}: {}", name_of(s, by), event.why.as_ref()?))
+fn asked<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
+    let (asked, event) = newest(s, record, task)?;
+    Some(format!("{}: {}", name_of(s, &asked.made.by), event.why.as_ref()?))
 }
 
-/// A task that waits for the user's word. Everything that they agree to stands beside the button, whole.
-pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
+/// A task that waits for the user's word. Everything that they agree to stands below the buttons, whole.
+/// `in_thread`: there is little room, so that scrolls, and the buttons stay in sight.
+pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: bool) -> El {
     let look = s.look();
     let line = |name: &str, words: String, color| {
         let name = bits::note(look, name.to_owned()).w(84.0).shrink_by(0.0);
@@ -920,15 +959,33 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
         row().w_full().gap(space::S).items_baseline().child(name).child(words)
     };
     let free = task.permissions == Some(PermissionMode::FullAccess);
-    let gives = gives(task)
+    let mut gives = gives(task)
         .into_iter()
         .map(|(name, words)| line(name, words, if free && name == "Permissions" { look.waits } else { look.text }));
+    let rights = gives.next();
     let missed = settled::missed(s, &record.id);
     let missed = missed.map(|words| bits::note(look, words).color(look.waits).wrap_anywhere());
-    let asks = if goes_on(s, record, task) { "Go on like that?" } else { "Start it like that?" };
-    let title = rune::text(format!("{asks} {}", task.goal)).font(text::NAME).color(look.text);
+    let goes_on = goes_on(s, record, task);
+    let asks = if goes_on { "Go on like that?" } else { "Start it like that?" };
+    let title = rune::text(asks).font(text::NAME).color(look.text).truncate().shrink().min_w(0.0);
+    let goal = rune::text(task.goal.clone()).font(text::BODY).color(look.text).wrap_anywhere();
+    // A task that a Coordinator started, for example.
+    let unknown = goes_on && !s.projects().kept().agreed.contains_key(&record.id);
+    let unknown = unknown.then(|| line("Changed", UNKNOWN.to_owned(), look.waits));
+    let changed = unknown.or_else(|| changed_since(s, record, task).map(|words| line("Changed", words, look.waits)));
+    // What scrolls begins with what the user mustn't miss. A goal can be long, and an agent wrote it.
+    let first: Vec<El> = if in_thread {
+        rights.into_iter().chain(changed).chain([goal]).collect()
+    } else {
+        [goal].into_iter().chain(changed).chain(rights).collect()
+    };
+    let said = asked(s, record, task).map(|words| line("An agent says", words, look.muted));
+    let all = col().w_full().shrink_by(0.0).gap(space::XS).children(first).children(gives).children(said);
+    let all = if in_thread { scrolls(s, format!("gives-{}", record.id), all) } else { all };
     col()
         .key(format!("waits-{}", record.id))
+        .role("group")
+        .label(format!("{asks} {}", task.goal))
         .w_full()
         .padding(space::M)
         .gap(space::XS)
@@ -937,19 +994,41 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
         .child(
             row()
                 .w_full()
-                .items_start()
+                .shrink_by(0.0)
+                .items_center()
                 .gap(space::S)
-                .child(title.wrap_anywhere().shrink().min_w(0.0))
-                .child(look::badge(look, home::project_of(s, record)))
+                .child(title)
+                .children((!in_thread).then(|| look::badge(look, home::project_of(s, record))))
                 .child(spacer())
                 .children(can_stop(s, record, task).then(|| stop(s, record, task)))
                 .child(start(s, record, task)),
         )
         .children(missed)
-        .children(gives)
-        .children(changed_since(s, record, task).map(|words| line("Changed", words, look.waits)))
-        .children(asked(s, record).map(|words| line("An agent says", words, look.muted)))
+        .child(all)
 }
+
+/// `what` with a line under it that says so while not all of it is in sight.
+fn scrolls<H: ProjectsHost>(s: &H, key: String, what: El) -> El {
+    let look = s.look();
+    let more = s.projects().asks.ends.get(&key).map(|end| match end {
+        true => bits::note(look, "The end"),
+        false => bits::note(look, "More below, scroll to read it").color(look.waits),
+    });
+    let area = col().key(key.clone()).w_full().max_h(QUESTION).min_h(0.0).shrink().scroll(rune::ScrollSpec::default());
+    let area = area.on_at_bottom(move |s: &mut H, end| {
+        let ends = &mut s.projects_mut().asks.ends;
+        // What fits is at its end from the start, and has no line under it.
+        if !end || ends.contains_key(&key) {
+            ends.insert(key.clone(), end);
+        }
+    });
+    let more = more.map(|line| line.shrink_by(0.0));
+    col().w_full().min_h(0.0).shrink().gap(space::XS).child(area.child(what)).children(more)
+}
+
+/// What the card says when there is nothing to compare the task with.
+const UNKNOWN: &str =
+    "This app doesn't know what you agreed to before, so it can't say what is different now. Read all of it.";
 
 /// The button that starts the task `record`.
 pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {

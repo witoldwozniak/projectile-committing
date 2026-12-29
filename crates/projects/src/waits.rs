@@ -101,7 +101,7 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
             line(s, &info.id, of(&info.id), words, None, Place::Session(info.id.clone()))
         }
         Waiting::Note(shown) => notes::home_row(s, shown),
-        Waiting::Word(record, task) => asks::card(s, record, task),
+        Waiting::Word(record, task) => asks::card(s, record, task, false),
         Waiting::Talk(record, task, session) => {
             let place = Place::Session((*session).to_owned());
             line(s, &record.id, of(session), task.goal.clone(), asks::question(s, record), place)

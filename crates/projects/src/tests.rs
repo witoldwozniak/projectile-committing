@@ -2801,6 +2801,29 @@ fn what_is_going_on_stands_above_the_projects() {
     assert!(top(&drawn, "reports") > top(&drawn, "projects"));
 }
 
+/// With more of them, what is going on would be far down.
+#[test]
+fn the_cards_name_conversations_for_up_to_six_projects() {
+    let named = |count: usize| {
+        let mut stage = crate::scenes::many(Look::dark());
+        let order: Vec<String> = stage.store.projects.order().iter().take(count).cloned().collect();
+        let others = stage.store.sessions().filter(|info| !order.contains(&info.directory));
+        let others: Vec<String> = others.map(|info| info.id.clone()).collect();
+        others.into_iter().for_each(|id| stage.hear(Update::Gone(id)));
+        stage.hear_tracker(tracker::Update::All(Vec::new()));
+        let project =
+            |home: &String| types::Project { id: home.clone(), directory: home.clone(), ..Default::default() };
+        stage.store.projects = Default::default();
+        stage.hear(Update::Projects(order.iter().map(project).collect()));
+        stage.store.arrange(&order);
+        assert_eq!(stage.store.projects.order().len(), count);
+        let mut drawn = drawn_in(stage, (1400.0, 3000.0));
+        settle(&mut drawn);
+        drawn.find("on-card-ses_first_room").is_some()
+    };
+    assert_eq!([5, 6, 7, 8].map(named), [true, true, false, false]);
+}
+
 /// Long lists show their beginning, and never hide a task that runs while there is room for it.
 #[test]
 fn home_shows_the_beginning_of_long_lists() {
@@ -3107,7 +3130,7 @@ fn a_worker_that_is_held_back_goes_on_with_one_click() {
     let mut drawn = held();
     let said = words(&mut drawn);
     for wanted in
-        ["Go on like that? Choose the lamp", "Full access: it runs commands", "(before: It asks before commands"]
+        ["Go on like that?", "Choose the lamp", "Full access: it runs commands", "(before: It asks before commands"]
     {
         assert!(said.contains(wanted), "{wanted}: {said}");
     }
@@ -3156,6 +3179,157 @@ fn a_worker_that_is_held_back_goes_on_with_one_click() {
         settle(&mut drawn);
         assert!(drawn.find("start-task_next_0").is_none() && answers(&drawn.state, THREAD), "{what}");
     }
+}
+
+/// An event of the task that is held back in [`crate::scenes::held`], made a minute after the last one.
+fn about_held(after: types::Time, by: tracker::Author, change: impl FnOnce(&mut tracker::Event)) -> tracker::Record {
+    let mut record = sample::asks("task_next_0", "ses_player_guide");
+    record.id = format!("event_about_held_{after}");
+    record.made.at += after * bits::MINUTE;
+    record.made.by = by.clone();
+    let tracker::Content::Event(event) = &mut record.content else { panic!("it is an event") };
+    event.who = by;
+    change(event);
+    record
+}
+
+/// Only the Worker of the task says that it is held back, and not after something that ended that. What it asked before
+/// stays in sight.
+#[test]
+fn only_the_worker_itself_brings_up_the_card_and_only_for_its_own_task() {
+    use tracker::{Asks, Author, Content, Happened, TaskState, Update as Tracked};
+    const THREAD: &str = "ses_player_guide";
+    let agent = |session: &str| Author::Agent(session.into());
+    let go_on = |event: &mut tracker::Event| event.asks = Some(Asks::GoOn);
+    let look = |stage: Window| {
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let card = drawn.find("start-task_next_0").is_some();
+        (card, words(&mut drawn))
+    };
+    let hears = |stage: &mut Window, record| stage.hear_tracker(Tracked::Record(Box::new(record)));
+
+    // The Coordinator writes it about a Worker that asked something.
+    for place in [Place::Session(THREAD.into()), Place::Home] {
+        let mut stage = crate::scenes::answer(Look::dark());
+        let not_theirs = about_held(1, agent(LIGHTHOUSE_COORDINATOR), |event| {
+            go_on(event);
+            event.why = Some("Not what it asked.".into());
+        });
+        hears(&mut stage, not_theirs);
+        stage.place = place;
+        let (card, said) = look(stage);
+        assert!(!card && said.contains(sample::QUESTION) && !said.contains("Not what it asked."), "{said}");
+    }
+
+    // These don't end that it is held back.
+    let elsewhere = |event: &mut tracker::Event| event.task = Some("task_next_1".into());
+    let started = |event: &mut tracker::Event| event.what = Happened::Started;
+    for (what, record) in [
+        ("an agent's start", about_held(1, agent(THREAD), started)),
+        ("a question of another task", about_held(1, agent(THREAD), elsewhere)),
+        ("the user's start of another task", about_held(1, Author::User, |event| (started(event), elsewhere(event)).0)),
+    ] {
+        let mut stage = crate::scenes::held(Look::dark());
+        hears(&mut stage, record);
+        assert!(look(stage).0, "{what}");
+    }
+    // Nor does it begin there.
+    let mut stage = crate::scenes::answer(Look::dark());
+    hears(&mut stage, about_held(1, agent(THREAD), |event| (go_on(event), elsewhere(event)).0));
+    assert!(!look(stage).0);
+
+    // While it works nothing is to be agreed to.
+    let mut stage = crate::scenes::held(Look::dark());
+    let mut record = stage.store.records.get("task_next_0").unwrap().clone();
+    record.revision += 1;
+    let Content::Task(task) = &mut record.content else { panic!("it is a task") };
+    task.state = TaskState::Working;
+    hears(&mut stage, record);
+    stage.place = Place::Home;
+    assert!(!look(stage).0);
+
+    // Nobody can go on in a conversation that was deleted.
+    let mut stage = crate::scenes::held(Look::dark());
+    let before = waits::all(&stage).len();
+    stage.hear(Update::Gone(THREAD.into()));
+    stage.place = Place::Home;
+    assert_eq!(waits::all(&stage).len(), before - 1);
+    assert!(!look(stage).0);
+}
+
+/// A question that the user answers in words stands until somebody did, whatever its Worker is held back for after it.
+#[test]
+fn an_open_question_of_a_worker_is_not_replaced_by_the_card() {
+    use tracker::{Asks, Author, Happened, LeadsTo, Update as Tracked};
+    const THREAD: &str = "ses_player_guide";
+    let agent = |session: &str| Author::Agent(session.into());
+    let shows = |between: Option<tracker::Record>| {
+        let mut stage = crate::scenes::answer(Look::dark());
+        let asked = about_held(1, agent(THREAD), |event| event.asks = Some(Asks::Answer));
+        let held = about_held(3, agent(THREAD), |event| {
+            event.asks = Some(Asks::GoOn);
+            event.why = Some("A change was missed.".into());
+        });
+        for record in [Some(asked), between, Some(held)].into_iter().flatten() {
+            stage.hear_tracker(Tracked::Record(Box::new(record)));
+        }
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let card = drawn.find("start-task_next_0").is_some();
+        assert_eq!(words(&mut drawn).contains(sample::QUESTION), !card, "one of them is there");
+        card
+    };
+    let event = |by: Author, what: Happened, to: Option<&str>| {
+        let leads_to = to.map(|to| LeadsTo::Session(to.into()));
+        about_held(2, by, |event| (event.what, event.leads_to) = (what, leads_to))
+    };
+    let coordinator = || agent(LIGHTHOUSE_COORDINATOR);
+    assert!(!shows(None));
+    for (record, over) in [
+        (event(agent(THREAD), Happened::Answered, None), true),
+        (event(agent(THREAD), Happened::Finished, None), true),
+        (event(agent(THREAD), Happened::Failed, None), true),
+        (event(Author::User, Happened::Started, None), true),
+        (event(coordinator(), Happened::Wrote, Some(THREAD)), true),
+        (event(coordinator(), Happened::Started, None), false),
+        (event(coordinator(), Happened::Wrote, Some("ses_land")), false),
+        (event(agent(THREAD), Happened::Wrote, Some(THREAD)), false),
+    ] {
+        let said = format!("{record:?}");
+        assert_eq!(shows(Some(record)), over, "{said}");
+    }
+}
+
+/// Nobody may take a card without a word about changes for one of a task that didn't change.
+#[test]
+fn the_card_says_when_nobody_knows_what_the_user_agreed_to() {
+    const SAYS: &str = "This app doesn't know what you agreed to before";
+    let mut drawn = drawn_in(crate::scenes::held(Look::dark()), (1300.0, 3000.0));
+    settle(&mut drawn);
+    assert!(!words(&mut drawn).contains(SAYS));
+
+    // A Coordinator started it, and the user never touched it.
+    let mut stage = crate::scenes::answer(Look::dark());
+    let held = about_held(1, tracker::Author::Agent("ses_player_guide".into()), |event| {
+        event.asks = Some(tracker::Asks::GoOn);
+    });
+    stage.hear_tracker(tracker::Update::Record(Box::new(held)));
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains(SAYS), "{}", words(&mut drawn));
+
+    // However long the goal is, that and the rights are in sight, and the card says that there is more.
+    let mut drawn = drawn_in(crate::scenes::held_long(Look::dark()), (640.0, 500.0));
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    let place = |words: &str| said.find(words).unwrap_or_else(|| panic!("{words}: {said}"));
+    // The goal is in the names of the card and its buttons too, which stand before all of it.
+    let goal = said.rfind("Choose the lamp for the first room.").unwrap();
+    assert!(place("Full access: it runs commands") < goal && place(SAYS) < goal, "{said}");
+    place("More below, scroll to read it");
+    let [_, _, _, high] = drawn.presented("gives-task_next_0").unwrap().0;
+    assert!(high > 100.0, "{high}");
 }
 
 /// The server doesn't list old and archived conversations, and says nothing about one that was deleted while no window was

@@ -81,6 +81,8 @@ fn a_kind_of_question_that_nobody_knows_counts_as_absent() {
         _ => panic!("it is an event"),
     };
     assert_eq!(asks(same("tool-asks", &record)), Some(Asks::GoOn));
+    record["fields"]["asks"] = "answer".into();
+    assert_eq!(asks(same("tool-asks", &record)), Some(Asks::Answer));
     for word in ["later", "GO_ON"] {
         record["fields"]["asks"] = word.into();
         assert_eq!(asks(serde_json::from_value(record.clone()).unwrap()), None, "{word}");

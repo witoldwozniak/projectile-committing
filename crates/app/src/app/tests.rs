@@ -982,19 +982,26 @@ fn in_window(app: App, size: (f32, f32)) -> rune::Runtime<App> {
     spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0))
 }
 
-/// It is held back by an approval, which has the text box's place, or it stands above the text box.
+/// It is held back by an approval, which has the text box's place, or it stands above the text box. However long its goal is
+/// and however low the window, its buttons are in sight, and so is what stands below it.
 #[test]
 fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_text_box() {
     use types::tracker::{Asks, Content, TaskState, Update};
-    for waits in [true, false] {
+    let sizes = [(1300.0, 900.0), (900.0, 600.0), (640.0, 600.0), (640.0, 500.0)];
+    let all =
+        [true, false].into_iter().flat_map(|waits| sizes.map(|size| [40, 650, 2000].map(|long| (waits, size, long))));
+    for (waits, size, long) in all.flatten() {
+        let case = format!("{waits} {size:?} {long}");
         let mut app = app();
         let (tracker, told) = Told::new();
         app.tracker = Box::new(tracker);
         arrive(&mut app, vec![session(ROOT, None, "/work", 1), session(THREAD, Some(ROOT), "/work", 2)]);
         let mut records = worker_that_asks(TaskState::NeedsUser);
         for record in &mut records {
-            if let Content::Event(event) = &mut record.content {
-                event.asks = Some(Asks::GoOn);
+            match &mut record.content {
+                Content::Event(event) => event.asks = Some(Asks::GoOn),
+                Content::Task(task) => task.goal = "lamp ".repeat(long / 5),
+                _ => {}
             }
         }
         told.borrow_mut().news.push(Update::All(records));
@@ -1002,15 +1009,29 @@ fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_te
             event(&mut app, "permission.asked", approval(THREAD));
         }
         app.go(Place::Session(THREAD.into()), &mut Tx::default());
-        let mut drawn = in_window(app, (1300.0, 900.0));
+        let mut drawn = in_window(app, size);
         (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
-        assert_eq!(host::words(&mut drawn).matches("Go on like that? ").count(), 1, "{waits}");
-        let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there")).0;
-        let card = place("waits-task_lamp");
-        assert_eq!(drawn.find(&format!("text-box-{THREAD}")).is_none(), waits);
-        if !waits {
-            assert!(card[1] + card[3] <= place(&format!("text-box-{THREAD}"))[1]);
+        assert_eq!(host::words(&mut drawn).matches("Go on like that? ").count(), 1, "{case}");
+        let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there: {case}")).0;
+        let whole = |key: &str, high: f32| {
+            let [_, y, _, h] = place(key);
+            assert!(y >= 0.0 && h >= high && y + h <= size.1 + 0.5, "{key} from {y}, {h} high: {case}");
+            (y, y + h)
+        };
+        let field = format!("text-box-{THREAD}");
+        assert_eq!(drawn.find(&field).is_none(), waits, "{case}");
+        let card = whole("waits-task_lamp", 40.0);
+        let below = if waits { whole(&format!("waits-in-{THREAD}"), 100.0) } else { whole(&field, 24.0) };
+        assert!(card.1 <= below.0 + 0.5, "{card:?} {below:?}: {case}");
+        for button in ["start-task_lamp", "stop-task_lamp"] {
+            let (top, end) = whole(button, 20.0);
+            assert!(card.0 <= top && end <= card.1, "{button}: {case}");
         }
+        if !waits {
+            let above = place(&format!("above-{THREAD}"));
+            assert!(above[1] <= card.0 + 0.5, "the buttons aren't scrolled away: {above:?} {card:?} {case}");
+        }
+        println!("{case}: card {card:?} below {below:?}");
     }
 }
 

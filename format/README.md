@@ -125,10 +125,12 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
   as the task's new state says, and `started` for a start. It is saved before the task. After a stop nothing runs for that task
   until a start, whatever the task says, because agents may change tasks but no event of the user.
 - An `event` that is `asked` can say in `asks` what kind of answer fits, so that the window shows a button for it
-  (`tracker/tool-asks.json`). The only word so far is `go_on`: a Worker is held back, and goes on once the user agrees to what
-  its task gives now. Whoever reads a word that they don't know takes it as absent, and nobody goes by `text`. It gives no
-  rights: an agent can write it, so the window shows what the task's own record gives, and the user's answer is a start of
-  exactly the revision that they saw.
+  (`tracker/tool-asks.json`). `go_on`: a Worker is held back, and goes on once the user agrees to what its task gives now. It
+  counts only from the Worker of the task itself. `answer`: a question that the user answers in words. It stays in sight,
+  whatever the Worker is held back for after it, until an event of the task says that it is over: `answered`, `finished`,
+  `failed`, the user's `started`, or what another agent `wrote` to the Worker. Whoever reads a word that they don't know
+  takes it as absent, and nobody goes by `text`. It gives no rights: an agent can write it, so the window shows what the
+  task's own record gives, and the user's answer is a start of exactly the revision that they saw.
 - `position` orders issues and tasks, the smallest first. One that moves between two others gets a number halfway.
 - A record refers to others by their ids. The tracker refuses an issue, a task, an event, a duel, a report or a rule of a
   project that isn't there. A rule can name one that it contradicts in `against` (`tracker/create-against.json`), and that

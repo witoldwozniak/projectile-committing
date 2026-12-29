@@ -212,6 +212,8 @@ pub struct Event {
 pub enum Asks {
     /// A Worker is held back, and goes on once the user agrees to what its task gives now.
     GoOn,
+    /// The user answers in words, and the question stands until somebody did.
+    Answer,
 }
 
 /// A word that a newer program wrote and this one doesn't know counts as absent.

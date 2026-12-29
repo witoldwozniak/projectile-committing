@@ -112,7 +112,6 @@ fn chat(s: &App, p: &Pal, alone: bool) -> El {
     // Above the text box it is drawn there.
     let writes = voice.is_none() && request.is_none() && s.writes();
     let go_on = if writes { None } else { ::projects::go_on(s, s.here()) };
-    let go_on = go_on.map(|card| rune::col().w_full().px(::look::space::S).pt(::look::space::S).child(card));
     let foot = voice.or_else(|| request.is_none().then(write));
     rune::col()
         .key("chat")
