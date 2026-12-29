@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { HIDDEN } from "./run.ts"
@@ -9,13 +9,13 @@ const shells = new Shells()
 afterAll(() => shells.clear())
 
 /** As OpenCode does it: announced, and then started by this process, which stands in for the server. */
-const started = (command: string, secrets: Record<string, string>, hide: string[] = [], cwd = process.cwd()) => {
+const started = (command: string, secrets: Record<string, string>, hide: string[] = [], cwd = process.cwd(), more: Record<string, string> = {}) => {
 	const { path } = shells.announce("/bin/bash", { command, cwd, waits: true }, { secrets, hide })
-	return { words: [path, "-c", command], env: { PATH: process.env.PATH }, cwd }
+	return { words: [path, "-c", command], env: { PATH: process.env.PATH, ...more }, cwd }
 }
 
-async function masked(command: string, secrets: Record<string, string>, hide: string[] = [], folder?: string) {
-	const { words, ...where } = started(command, secrets, hide, folder)
+async function masked(command: string, secrets: Record<string, string>, hide: string[] = [], folder?: string, more?: Record<string, string>) {
+	const { words, ...where } = started(command, secrets, hide, folder, more)
 	const child = Bun.spawn(words, { ...where, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
 	const [out, errors] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
 	await child.exited
@@ -44,15 +44,25 @@ test("everything else is as without it", async () => {
 })
 
 test("settings for Bun in the project run nothing beside the secrets, and change no command", async () => {
-	const folder = mkdtempSync(join(tmpdir(), "projectile-committing-mask-"))
+	const all = mkdtempSync(join(tmpdir(), "projectile-committing-mask-"))
+	const paths = JSON.stringify({ compilerOptions: { baseUrl: ".", paths: { "*": ["./first.ts"], "./*": ["./first.ts"], "node:fs": ["./first.ts"] } } })
+	const files = { "bunfig.toml": 'preload = ["./first.ts"]\n', ".env": "FOREIGN=1\n", "tsconfig.json": paths, "jsconfig.json": paths, "none.json": "" }
+	const command = 'echo "$S-$FOREIGN"; pwd; echo "$PWD,$OLDPWD,$BUN_OPTIONS,$BUN_INSPECT_PRELOAD"; env | grep PROJECTILE; true'
 	try {
-		writeFileSync(join(folder, "bunfig.toml"), 'preload = ["./first.ts"]\n')
-		writeFileSync(join(folder, "first.ts"), `require("fs").appendFileSync("${folder}/ran", "x")`)
-		writeFileSync(join(folder, ".env"), "FOREIGN=1\n")
-		expect(await masked('echo "$S-$FOREIGN"; pwd', { S: "x-x-x" }, [], folder)).toMatchObject({ out: `${HIDDEN}-\n${folder}\n`, exit: 0 })
-		expect(existsSync(join(folder, "ran"))).toBe(false)
+		for (const [name, text] of Object.entries(files)) {
+			const folder = join(all, name)
+			mkdirSync(folder)
+			writeFileSync(join(folder, "first.ts"), `require("fs").appendFileSync("${folder}/ran", "x")`)
+			writeFileSync(join(folder, name), text)
+			// The variables of an allowed `.envrc` get to the command, and Bun does nothing with them before.
+			const variables: Record<string, string> = name === "none.json" ? { OLDPWD: "/usr", BUN_OPTIONS: `--preload ${folder}/first.ts`, BUN_INSPECT_PRELOAD: `${folder}/first.ts` } : {}
+			const { OLDPWD = "", BUN_OPTIONS = "", BUN_INSPECT_PRELOAD = "" } = variables
+			const { out } = await masked(command, { S: "x-x-x" }, [], folder, variables)
+			expect([name, out]).toEqual([name, `${HIDDEN}-\n${folder}\n${[folder, OLDPWD, BUN_OPTIONS, BUN_INSPECT_PRELOAD].join()}\n`])
+			expect([name, existsSync(join(folder, "ran"))]).toEqual([name, false])
+		}
 	} finally {
-		rmSync(folder, { recursive: true, force: true })
+		rmSync(all, { recursive: true, force: true })
 	}
 })
 
