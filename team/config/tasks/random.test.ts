@@ -310,7 +310,7 @@ test("whatever the order, no Worker does by itself what the user's last word doe
 	// It says something only when Workers may often work: one that is always held back is safe, too, and so is what it made. On a busy
 	// machine that takes more rounds.
 	for (let seed = 0; seed < ROUNDS || runs <= ROUNDS || goesOn <= ROUNDS / 4; seed++) {
-		if (seed > 10 * ROUNDS) throw new Error(`A Worker might work only ${runs} times in ${seed} rounds, and what it made ${goesOn} times.`)
+		if (seed > 5 * ROUNDS) throw new Error(`A Worker might work only ${runs} times in ${seed} rounds, and what it made ${goesOn} times.`)
 		const one = await round(seed)
 		runs += one.runs
 		goesOn += one.goesOn
@@ -486,6 +486,69 @@ test("a task that waits for the user is still in the same turn", async () => {
 			records.save({ agent: session! }, TASK, now.revision, { ...now.fields, state })
 			expect(await fake.manager.standing(session!)).toMatchObject({ mark })
 		}
+	} finally {
+		await fake.stop()
+	}
+})
+
+test("nobody is asked about a task that the user has just stopped, whatever an agent makes of it", async () => {
+	const fake = pretend("stopped", () => 0)
+	const { records } = fake
+	const change = (by: "user" | { agent: string }, fields: object) => {
+		const now = records.records.get(TASK)!
+		expect(records.save(by, TASK, now.revision, { ...now.fields, ...fields })).toHaveProperty("record")
+	}
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		records.save("user", TASK, 0, { project: PROJECT, goal: "x", check: "x", position: 1, state: "working", agent: "builder", permissions: "full_access", place: { folder } })
+		await fake.manager.look()
+		await Bun.sleep(50)
+		const { session } = records.records.get(TASK)!.fields as Task
+		expect(await fake.manager.standing(session!)).toMatchObject({ now: "runs" })
+		records.save("user", "event_stop", 0, { project: PROJECT, task: TASK, who: "user", what: "failed", text: "x", at: Date.now() })
+		change("user", { state: "failed" })
+		change({ agent: COORDINATOR }, { state: "working" })
+		// The Worker's turn ends before the plugin has looked at that.
+		await fake.manager.settle(session!, false)
+		await Bun.sleep(50)
+		expect([...records.records.values()].filter(({ fields }: any) => fields.what === "asked")).toEqual([])
+		await fake.manager.look()
+		expect((records.records.get(TASK)!.fields as Task).state).toBe("failed")
+	} finally {
+		await fake.stop()
+	}
+})
+
+test("a stop that comes just after the end isn't taken for one before it, also when both come in the middle of a look", async () => {
+	const fake = pretend("late", () => 0)
+	const { records } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		records.save("user", TASK, 0, { project: PROJECT, goal: "x", check: "x", position: 1, state: "working", agent: "builder", permissions: "full_access", place: { folder } })
+		await fake.manager.look()
+		await Bun.sleep(50)
+		const { session } = records.records.get(TASK)!.fields as Task
+		const told: string[] = []
+		fake.manager.harness.tell = async (_, __, text) => void told.push(text)
+		// The tasks are read, and the user's words aren't yet.
+		const { tracker } = fake.manager
+		const all = tracker.all.bind(tracker)
+		let once = true
+		tracker.all = async (kind: string) => {
+			if (kind === "event" && once) {
+				once = false
+				await fake.manager.end(session!, "done", "It is there.", "I looked.", [])
+				records.save("user", "event_late", 0, { project: PROJECT, task: TASK, who: "user", what: "failed", text: "x", at: Date.now() })
+			}
+			return all(kind) as any
+		}
+		await fake.manager.look()
+		expect(once).toBe(false)
+		await fake.manager.look()
+		expect((records.records.get(TASK)!.fields as Task).state).toBe("done")
+		expect(told.filter((text) => text.includes("was stopped"))).toEqual([])
+		// It holds all the same: nobody goes on with it.
+		await expect(fake.manager.mayGoOn(TASK)).rejects.toThrow("Only the user can take it up again")
 	} finally {
 		await fake.stop()
 	}

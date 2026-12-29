@@ -93,6 +93,8 @@ test.each(["before", "after"] as const)("the user's stop holds, also when an age
 	await until("it to be put right again", async () => (await state(id)) === "failed")
 	expect(await runs(worker)).toBe(false)
 	if (when === "before") {
+		// Nobody asked them anything about a task that they stopped.
+		expect((await world.events(id)).filter(({ what }) => what === "asked")).toEqual([])
 		// Nobody saw what else the user may have changed when they stopped it, so they are asked once.
 		await starts(id)
 		await until("the question", async () => (await world.events(id)).at(-1)?.what === "asked")

@@ -171,16 +171,19 @@ pub fn foot_key(session: &str) -> String {
 fn foot(s: &App, session: &str) -> El {
     let request = approvals::request(s, session);
     let write = || if s.writes_in(session) { text_box::view(s, session) } else { projects::thread_foot(s, session) };
-    let foot_of = voice::view(s, session).or_else(|| request.is_none().then(write));
+    let voice = voice::view(s, session);
+    // Above the text box it is drawn there.
+    let writes = voice.is_none() && request.is_none() && s.writes_in(session);
+    let go_on = if writes { None } else { ::projects::go_on(s, session) };
     // The bar under a thread leads to its conversation.
-    let has_bar = request.is_none() && !voice::is_on(s, session);
+    let has_bar = voice.is_none() && request.is_none();
+    let foot_of = voice.or_else(|| request.is_none().then(write));
     let beside = approvals::waits_beside(s, session).map(|words| {
         let words = text(words).font(::look::text::SMALL).color(s.look().waits).truncate().min_w(0.0).shrink();
         row().key("waits-beside").role("status").w_full().shrink_by(0.0).px(24.0).py(4.0).child(words)
     });
     let foot = rune::col().key(foot_key(session)).w_full().min_h(0.0).shrink().children(beside);
-    let foot = foot.children(notes(s, session, has_bar));
-    foot.children(request).children(foot_of)
+    foot.children(go_on).children(notes(s, session, has_bar)).children(request).children(foot_of)
 }
 
 /// That notes about the thread `session`, such as comments on its changes, wait in the message to another conversation.

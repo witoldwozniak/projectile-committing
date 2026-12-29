@@ -1763,6 +1763,24 @@ fn the_model_and_the_effort_are_picked_by_command() {
     assert_eq!(text(&drawn), "");
 }
 
+/// Without a text box it is the only place where the user sees what they wrote last.
+#[test]
+fn the_newest_words_that_were_not_sent_are_in_sight() {
+    let mut stage = crate::scenes::left_behind(Look::dark());
+    let draft = stage.part.draft_mut(THREAD).unwrap();
+    for at in 0..5 {
+        draft.edit = TextEdit::new(format!("Way number {at}."));
+        draft.throw_away();
+    }
+    draft.edit = TextEdit::new("The stairs.");
+    let mut drawn = draw(stage, (760.0, 400.0), crate::scenes::draw_left);
+    (0..30).for_each(|_| _ = drawn.frame(FRAME));
+    let place = |key: String| drawn.presented(&key).expect("it is there").0;
+    let ([_, list, _, high], [_, own, _, tall]) =
+        (place(format!("left-{THREAD}")), place(format!("left-{THREAD}-own")));
+    assert!(own >= list && own + tall <= list + high + 1.0, "{list} {high}, {own} {tall}");
+}
+
 /// Somebody else says who works in a thread, and with what. The user only answers its question.
 #[test]
 fn an_answer_changes_nothing_about_who_works_there() {

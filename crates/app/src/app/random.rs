@@ -298,6 +298,7 @@ fn record(dice: &mut Dice, folder: &str) -> (String, Author, Content) {
                 what: dice.of(&[Started, Finished, Failed, Merged, Undone, Decided, Wrote, Asked, Answered]),
                 text: format!("Something {number}"),
                 why: dice.one_in(2).then(|| "Because.".into()),
+                asks: None,
                 leads_to,
                 at: 1_000 * dice.upto(5000) as i64,
             };
