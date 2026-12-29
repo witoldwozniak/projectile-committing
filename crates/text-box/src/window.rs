@@ -17,7 +17,8 @@ pub(crate) fn this() -> String {
     format!("{}:{}", std::process::id(), now.as_millis())
 }
 
-/// The windows of a browser keep things in the same place.
+/// The page has to name itself ([`crate::State::in_window`]). Drafts under this name are taken for its own, so it would
+/// never read them again.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn this() -> String {
     "browser".into()

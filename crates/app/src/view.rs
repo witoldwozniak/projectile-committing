@@ -11,6 +11,7 @@ use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
 use crate::closing;
+use crate::keyboard;
 use crate::larger;
 use crate::missing;
 use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box, tools, voice};
@@ -20,6 +21,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if s.settings().less_motion {
         cx.reduced_motion(true);
     }
+    // Only `keyboard.rs` decides where the keyboard goes when what had it is gone.
+    cx.no_focus_rescue();
+    s.keyboard.draws();
     // Enter presses the button that has the keyboard, as Space does.
     cx.press_on_return();
     projects::less_motion(s, cx.is_reduced_motion());
@@ -38,7 +42,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Nothing else is to be seen then, so nobody can point at the display either.
     if let Some(page) = display::presented(s) {
         s.display.alone.set(true);
-        return row()
+        return keyboard::heard(row())
             .key("window")
             .w_full()
             .h_full()
@@ -52,7 +56,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     s.display.alone.set(s.page == Page::Talk && !projects::shows_chat(s, room));
     let page = match s.page {
         Page::Start => {
-            let places = ::projects::Places { overview: overview::view(s), ..::projects::Places::default() };
+            let places =
+                ::projects::Places { overview: overview::view(s), duels: ::duel::list(s), ..Default::default() };
             projects::home(s, p, places)
         }
         Page::Setup => {
@@ -65,7 +70,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let bar = s.chats().iter().any(|session| voice::is_on(s, session));
     let line = voice::line(s, bar);
     let (overlays, popup, closing) = (session_view::overlays(s, p, cx), popup::view(s, p), closing::layer(s));
+    let duel = ::duel::layer(s);
     let covered = !overlays.is_empty()
+        || duel.is_some()
         || !popup.is_empty()
         || closing.is_some()
         || s.right_click.is_some()
@@ -74,7 +81,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     s.display.hidden.set(s.display.hidden.get() || covered);
     let dialog = display::layer(s);
     let sign = voice::sign(s, bar, covered || dialog.is_some() || ::conversation::covers(s));
-    row()
+    keyboard::heard(row())
         .key("window")
         // Only the root hears a paste that no text field takes.
         .on_paste(|s: &mut App, words, tx: &mut Tx| approvals::paste(s, words, tx))
@@ -85,6 +92,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(rune::col().grow(1.0).min_w(0.0).h_full().fill(p.bg_base).children(line).child(page))
         .children(overlays)
         .children(dialog)
+        .children(duel)
         .children(popup)
         .children(closing)
         .child(
@@ -152,13 +160,7 @@ pub fn chat_beside(s: &App, session: &str) -> El {
     }
     let there = session.to_owned();
     measured(chat, session)
-        .on_focus_within_change(move |s: &mut App, within, _: &mut Tx| {
-            if within {
-                s.display.keyboard = Some(there.clone());
-            } else if s.display.keyboard.as_ref() == Some(&there) {
-                s.display.keyboard = None;
-            }
-        })
+        .on_focus_within_change(move |s: &mut App, within, tx: &mut Tx| keyboard::in_chat_beside(s, &there, within, tx))
         .child(conversation::view(s, p, session, None))
         .children(said(p, s.trouble_in(session)))
         .child(foot(s, session))

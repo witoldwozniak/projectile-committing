@@ -130,7 +130,8 @@ pub fn button<H: ApprovalsHost>(
 
 /// The button that does what was asked for.
 pub fn main(look: &Look, button: El) -> El {
-    button.fill(look.accent).hover(look.accent.mix(rune::Color::WHITE, 0.12))
+    // The ring of the others has the color of this one.
+    button.fill(look.accent).hover(look.accent.mix(rune::Color::WHITE, 0.12)).focus_ring(2.0, 0.0, look.text)
 }
 
 /// A line of code in its box: what scrolls gets this low and no lower.
