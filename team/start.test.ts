@@ -135,7 +135,7 @@ function standIn(does: string) {
 	script = join(home, "team/start.ts")
 	const opencode = join(home, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
 	mkdirSync(dirname(opencode), { recursive: true })
-	for (const file of [...START, "config/setups/setup.ts"]) {
+	for (const file of [...START, "config/setups/ours.ts", "config/setups/setup.ts"]) {
 		mkdirSync(dirname(join(home, "team", file)), { recursive: true })
 		copyFileSync(join(import.meta.dir, file), join(home, "team", file))
 	}
@@ -294,6 +294,31 @@ test("agents get their own sign-in for Proton Pass, and nothing else does", asyn
 	expect(written("signed-in")).toBe("pst_agents::KEY\n")
 	expect(written("window-token")).toBe("\n")
 	expect(written("problems")).toBe("")
+})
+
+test("an MCP server gets nothing that opens something, unless its settings name it", async () => {
+	program("pass-cli", `case "$*" in *command-center-github*) echo ghp_test;; pst*) exit 1;; *) echo pst_agents::KEY;; esac`)
+	program("looks", `env > "$HOME/$1.new"; mv "$HOME/$1.new" "$HOME/$1"; exec sleep 60`)
+	const servers = {
+		plain: { type: "local", command: ["looks", "plain"] },
+		named: { type: "local", command: ["looks", "named"], environment: { LAMP_GITHUB: "{env:GH_TOKEN}" } },
+	}
+	const mine = { LAMP_KEY: "the user's own", PROJECTILE_COMMITTING_NEW: "not on any list" }
+	start({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, mcp: { servers } }), ...mine }, "--desktop")
+	await until("the window", () => windows().length === 1)
+	await ask("session", { agent: "builder", location: { directory: project() } })
+	await until("the MCP servers", () => written("plain") !== "" && written("named") !== "")
+	const names = (text: string) => text.split("\n").map((line) => line.split("=")[0]!)
+	const password = written("password").trim()
+	expect(password.length).toBeGreaterThan(20)
+	for (const text of [password, "ghp_test", "pst_agents", "PROJECTILE_COMMITTING_"]) expect([text, written("plain").includes(text)]).toEqual([text, false])
+	expect(written("plain")).toContain("LAMP_KEY=the user's own\n")
+	// All that the team adds is on the list of what opens nothing. The rest was there before, or OpenCode or a shell sets it.
+	const before = ["PATH", "HOME", "LAMP_KEY", "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_CONFIG_CONTENT", "PWD", "SHLVL", "_", "OLDPWD", "NO_PROXY", "no_proxy", "OPENCODE_PRINT_LOGS", ""]
+	const harmless = ["GH_CONFIG_DIR", "GH_PROMPT_DISABLED", "GIT_CONFIG_GLOBAL", "GIT_TERMINAL_PROMPT", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_PROJECT_DISABLE", "OPENCODE_DISABLE_FREE_MODELS", "XDG_DATA_HOME", "XDG_STATE_HOME"]
+	expect(names(written("plain")).filter((name) => !before.includes(name)).sort()).toEqual(harmless)
+	expect(written("named")).toContain("LAMP_GITHUB=ghp_test\n")
+	expect(written("named")).not.toContain(password)
 })
 
 test("a team without a sign-in for Proton Pass starts as before", async () => {

@@ -7,11 +7,13 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
 import { mustRun, onFreePort } from "../../test-port.ts"
-import { TOKEN } from "./secrets.ts"
+import { marked, TOKEN } from "./ours.ts"
 import type { Rule } from "./tracker.ts"
 
 export const SECRET = "lamp-oil-4711-and-more"
 export const PASS_TOKEN = "pst_stand-in::KEY"
+export const GITHUB_TOKEN = "ghp_standInForTheTeamsOwn"
+export const NEW_SIGN_IN = "opens-something-new"
 /** That of the example, `format/tracker/access.json`. */
 export const PROOF = "proof-of-the-tracker-in-the-example"
 export const PASSWORD = "stand-in-password-of-the-server"
@@ -143,7 +145,8 @@ export class Server {
 				OPENCODE_CONFIG_PROJECT_DISABLE: "1",
 				OPENCODE_DISABLE_MODELS_FETCH: "1",
 				OPENCODE_DISABLE_FREE_MODELS: "1",
-				OPENCODE_SERVER_PASSWORD: PASSWORD,
+				// Something that nobody put on a list yet is among them.
+				...marked({ OPENCODE_SERVER_PASSWORD: PASSWORD, GH_TOKEN: GITHUB_TOKEN, A_NEW_SIGN_IN: NEW_SIGN_IN }),
 				[TOKEN]: PASS_TOKEN,
 				// Not in opencode.json, so that the model is there when a test breaks that file.
 				OPENCODE_CONFIG_CONTENT: JSON.stringify({

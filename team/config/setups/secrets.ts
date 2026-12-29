@@ -4,11 +4,10 @@
 
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
+import { TOKEN } from "./ours.ts"
 import { type Env, hidden, run } from "./run.ts"
 import { AGENTS_TOKEN, dataFolder, Problem } from "./setup.ts"
 
-/** Holds the token that `pass-cli agent create` prints, in the surroundings of the server. No command of an agent gets it. */
-export const TOKEN = "PROJECTILE_COMMITTING_PASS_TOKEN"
 /** What Proton Pass writes into the log of the agent's reads. */
 const REASON = "Projectile Committing starts a thread that needs it"
 const LIMIT = 30_000

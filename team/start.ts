@@ -4,6 +4,7 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { join } from "node:path"
+import { marked } from "./config/setups/ours.ts"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, ended, send, works, type Request, type Work } from "./control.ts"
 import { HOME as home, moveOldHome, OLD_HOME } from "./home.ts"
@@ -136,7 +137,7 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 		// Under its own name only when it's complete.
 		const partial = `${project}.new`
 		rmSync(partial, { recursive: true, force: true })
-		await run(["git", "clone", "--quiet", `https://github.com/${REPOSITORY}.git`, partial], { env, signal, group: true })
+		await run(["git", "clone", "--quiet", `https://github.com/${REPOSITORY}.git`, partial], { env: { ...env, OPENCODE_SERVER_PASSWORD: undefined }, signal, group: true })
 		renameSync(partial, project)
 	}
 	await free(signal)
@@ -560,8 +561,7 @@ async function environment(token: string, password: string): Promise<Env> {
 			"[credential]\n\thelper =\n\thelper = !gh auth git-credential\n" +
 			'[url "https://github.com/"]\n\tinsteadOf = git@github.com:\n',
 	)
-	return {
-		...process.env,
+	const given = marked({
 		OPENCODE_CONFIG_DIR: join(import.meta.dir, "config"),
 		// The working copy holds what a builder wrote. A config file in it could hand a role the tools of another one.
 		OPENCODE_CONFIG_PROJECT_DISABLE: "1",
@@ -582,7 +582,8 @@ async function environment(token: string, password: string): Promise<Env> {
 		SSH_AUTH_SOCK: undefined,
 		// With a key here, Claude Code would bill the key instead of the subscription.
 		ANTHROPIC_API_KEY: undefined,
-	}
+	})
+	return { ...process.env, ...given }
 }
 
 const TAKEN = `Something already runs on ${url}. If a team or \`bun start connect\` is open in a terminal, end it there with Ctrl+C. After a crash, \`fuser -k ${PORT}/tcp\` ends the server that it left behind.`
