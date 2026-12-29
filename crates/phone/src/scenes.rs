@@ -175,6 +175,20 @@ mod tests {
     }
 
     #[test]
+    fn why_nobody_is_known_to_answer_stands_in_the_conversations_of_its_folder_only() {
+        let of = |id: &str, directory: &str| {
+            let session = types::Session { id: id.into(), directory: directory.into(), ..types::Session::default() };
+            Update::Session(Box::new(session))
+        };
+        let why = Update::Unanswered { directory: "/other".into(), why: vec!["Nobody.".into()] };
+        let told = vec![Update::Connected, of("ses_here", "/work"), of("ses_there", "/other"), why];
+        let (mut app, _) = hears(told, Memory::default());
+        app.poll(0.0, &mut Tx::default());
+        assert!(app.chat_trouble("ses_here").is_empty());
+        assert_eq!(app.chat_trouble("ses_there"), ["Nobody."]);
+    }
+
+    #[test]
     fn a_computer_without_a_conversation_is_said_and_not_waited_for() {
         let (mut app, _) = hears(vec![Update::Connected, Update::Waits(Waits::Known)], Memory::default());
         app.poll(0.0, &mut Tx::default());

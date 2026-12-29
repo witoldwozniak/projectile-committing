@@ -98,6 +98,7 @@ fn call_words(what: &What) -> String {
             Place::NewWorktree { of, .. } => format!("start {} in a worktree of {of}", new.session),
         },
         What::Send { session, .. } => format!("send {session}"),
+        What::WhoAnswers { directory } => format!("who answers in {directory}"),
         What::Stop { session, going, mark, .. } => {
             let going = if going.is_empty() { "" } else { " going on" };
             format!("stop {session}{going}{}", if mark.is_some() { " everywhere" } else { "" })

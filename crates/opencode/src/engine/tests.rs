@@ -1001,41 +1001,123 @@ fn a_message_that_was_taken_back_goes_from_the_conversation() {
     }
 }
 
-/// It is said once for each file, also when it is about several folders and about what is forbidden.
+/// The notice stands while it is true and helps, in the folder that it is about.
 #[test]
-fn a_file_with_settings_that_keeps_the_agent_out_is_named_until_it_is_mended() {
-    let (mut code, mut window) = (new(), Window::default());
-    let home = || vec!["/home/me/opencode.json".to_owned()];
-    let told = |directory: &str, answers| Heard::Answers { directory: directory.into(), answers };
-    let nameless = |directory: &str, files| told(directory, Answers::Unreadable(files));
-    let named = |directory: &str| told(directory, Answers::Agent("lead".into()));
-    let settings = |unreadable| Heard::Settings(Looked { directory: "/work".into(), unreadable, full: false });
-    let who = |folders: &str| {
-        let what = format!("/home/me/opencode.json can't be read, so it isn't known who answers in {folders}.");
-        format!("{what} Mend it and begin a new conversation.")
-    };
-    let kept = "What was forbidden before stays forbidden, and nothing gets full access.";
-    let unknown = |why: &str| format!("It isn't known who answers in /work: {why}");
-    for (heard, words) in [
-        (nameless("/work", home()), vec![who("/work")]),
-        (nameless("/work", home()), vec![who("/work")]),
-        (nameless("/other", home()), vec![who("/other and /work")]),
-        (settings(home()), vec![format!("{} {kept}", who("/other and /work"))]),
-        (named("/other"), vec![format!("{} {kept}", who("/work"))]),
-        (named("/work"), vec![format!("/home/me/opencode.json can't be read. {kept}")]),
-        (nameless("/work", home()), vec![format!("{} {kept}", who("/work"))]),
-        (settings(Vec::new()), Vec::new()),
-        (told("/work", Answers::Unknown), vec![unknown("OpenCode didn't say in time")]),
-        (told("/work", Answers::Unfit), vec![unknown("the settings name an agent that isn't there")]),
-        (settings(Vec::new()), vec![unknown("the settings name an agent that isn't there")]),
-        (named("/work"), Vec::new()),
+fn why_nobody_is_known_to_answer_is_told_until_it_is_over() {
+    let (mut code, asked) = asking();
+    let mut window = Window::default();
+    let file = || Answers::Unreadable(vec!["/home/me/opencode.json".into()]);
+    let new = |answers| Heard::Answers { directory: "/work".into(), answers };
+    let now = |answers| Heard::AnswersNow { directory: "/work".into(), answers };
+    let lead = || Answers::Agent("lead".into());
+    for (why, words) in [
+        (file(), "/home/me/opencode.json can't be read, so it isn't known who answers in /work."),
+        (Answers::Unfit, "The settings name an agent for /work that isn't there"),
+        (
+            Answers::Nobody(vec!["/a.json".into()]),
+            "No agent can answer in /work: all of them are switched off in the settings (/a.json).",
+        ),
+        (Answers::Unknown, "It isn't known who answers in the last conversation that began in /work"),
     ] {
-        code.hear_call(heard);
-        let trouble = &window.hear(&mut code).trouble;
-        // The last ones are named by how they begin.
-        let fits = trouble.iter().zip(&words).all(|(said, words)| said.starts_with(words.as_str()));
-        assert!(trouble.len() == words.len() && fits, "{trouble:?} {words:?}");
+        // What ends it: a new conversation that has an agent, a folder that is gone, and a new connection.
+        for end in 0..3 {
+            code.hear_call(new(why.clone()));
+            let store = window.hear(&mut code);
+            assert!(store.unanswered("/work")[0].starts_with(words), "{:?}", store.unanswered("/work"));
+            assert!(store.unanswered("/other").is_empty() && store.trouble.is_empty());
+            // No answer says nothing new.
+            code.hear_call(now(Answers::Unknown));
+            assert_eq!(window.hear(&mut code).unanswered("/work").len(), 1);
+            match end {
+                0 => code.hear_call(new(lead())),
+                1 => code.hear_call(now(Answers::NoFolder)),
+                _ => code.hear(Incoming::Reconnected),
+            }
+            assert!(window.hear(&mut code).unanswered("/work").is_empty(), "{words} {end}");
+        }
+        // Mended. But a conversation that has no agent because the server was slow still has none.
+        let is_unknown = why == Answers::Unknown;
+        code.hear_call(new(why));
+        code.hear_call(now(lead()));
+        assert_eq!(window.hear(&mut code).unanswered("/work").len(), usize::from(is_unknown), "{words}");
+        code.hear_call(new(lead()));
     }
+    // It is looked at again from time to time, and a late answer brings nothing back.
+    code.hear_call(new(file()));
+    asked.take(&code);
+    code.nameless_asked.clear();
+    assert!(code.outstanding());
+    code.ask_again();
+    code.ask_again();
+    assert_eq!(asked.take(&code).iter().filter(|asked| *asked == "who answers in /work").count(), 1);
+    code.hear_call(new(lead()));
+    code.hear_call(now(file()));
+    assert!(window.hear(&mut code).unanswered("/work").is_empty());
+}
+
+/// The adapter takes it out of the server's queue for that and puts it back. A list from in between doesn't name it.
+#[test]
+fn a_waiting_message_that_is_changed_never_looks_read_with_its_old_text() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) });
+    event(&mut code, "session.execution.started", json!({}));
+    let id = code.message_id();
+    let prompt = Prompt { id: id.clone(), text: "Old".into(), ..Prompt::default() };
+    code.send(Command::Send { session: ROOT.into(), prompt, when: When::Now });
+    code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+    window.hear(&mut code);
+    code.send(Command::Rewrite { session: ROOT.into(), message: id.clone(), text: "New".into() });
+    let asked = code.talks.get_mut(ROOT).unwrap().ask();
+    code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(Vec::new()) });
+    let talk = window.hear(&mut code).talk(ROOT).unwrap();
+    assert!(!talk.messages.iter().any(|message| message.id() == id), "the agent hasn't read it");
+    assert_eq!(talk.waiting.iter().map(|waiting| &*waiting.message.text).collect::<Vec<_>>(), ["New"]);
+}
+
+/// The server is down, or stopped the message: it is in the text box again, and nowhere else.
+#[test]
+fn a_changed_message_that_comes_back_to_the_person_does_not_wait_any_more() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) });
+    event(&mut code, "session.execution.started", json!({}));
+    let id = code.message_id();
+    let prompt = Prompt { id: id.clone(), text: "Old".into(), ..Prompt::default() };
+    code.send(Command::Send { session: ROOT.into(), prompt, when: When::Queued });
+    code.send(Command::Rewrite { session: ROOT.into(), message: id.clone(), text: "New".into() });
+    assert_eq!(window.hear(&mut code).talk(ROOT).unwrap().waiting.len(), 1);
+    code.hear(Incoming::SendFailed { session: ROOT.into(), id, error: refused() });
+    assert_eq!(window.hear(&mut code).talk(ROOT).unwrap().waiting, []);
+}
+
+/// What the person saw at once wasn't done, and another window took one back meanwhile.
+#[test]
+fn a_change_that_was_refused_gives_way_to_what_the_server_says() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) });
+    event(&mut code, "session.execution.started", json!({}));
+    let row = |id: &str| Waiting {
+        message: UserMessage { id: id.into(), text: id.into(), ..UserMessage::default() },
+        when: When::Queued,
+    };
+    let list = |code: &mut Opencode, ids: &[&str]| {
+        let asked = code.talks.get_mut(ROOT).unwrap().asked();
+        let waiting = ids.iter().map(|id| row(id)).collect();
+        code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(waiting) });
+    };
+    let shown = |window: &mut Window, code: &mut Opencode| -> Vec<String> {
+        let waiting = &window.hear(code).talk(ROOT).unwrap().waiting;
+        waiting.iter().map(|waiting| waiting.message.id.clone()).collect()
+    };
+    list(&mut code, &["a", "b", "c"]);
+    assert_eq!(shown(&mut window, &mut code), ["a", "b", "c"]);
+    code.send(Command::Order { session: ROOT.into(), messages: ["c", "b", "a"].map(str::to_owned).into() });
+    assert_eq!(shown(&mut window, &mut code), ["c", "b", "a"], "it shows at once");
+    code.hear_call(Heard::Requeued { session: ROOT.into() });
+    list(&mut code, &["a", "c"]);
+    assert_eq!(shown(&mut window, &mut code), ["a", "c"]);
 }
 
 /// Several messages in a row, each with a model of its own.

@@ -157,6 +157,10 @@ pub(crate) enum What {
         /// Whether it would allow a change of files, which may have been changed since.
         changes: bool,
     },
+    /// Whether it is known by now who answers in `directory`.
+    WhoAnswers {
+        directory: String,
+    },
     /// The person read `session` until then.
     Viewed {
         session: String,
@@ -291,7 +295,12 @@ pub(crate) enum Why {
 /// What came back.
 pub(crate) enum Heard {
     Update(Update),
-    /// Who answers in a new conversation in `directory` where the person picked nobody.
+    /// Who would answer in `directory` now.
+    AnswersNow {
+        directory: String,
+        answers: Answers,
+    },
+    /// Who answers in a new conversation of the person in `directory`.
     Answers {
         directory: String,
         answers: Answers,
@@ -335,6 +344,10 @@ pub(crate) enum Heard {
         ticket: Ticket,
         session: String,
         answer: Result<Messages, WireError>,
+    },
+    /// A change of the messages that wait came to its end, well or not.
+    Requeued {
+        session: String,
     },
     Queue {
         session: String,
@@ -664,7 +677,14 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             }
             done(ticket, server.cancel_inbox(&session, &message).await)
         }
-        What::Requeue { session, change, runs } => requeue(server, ticket, session, change, runs).await,
+        What::WhoAnswers { directory } => {
+            let answers = guard::who_answers_now(server, &directory).await;
+            vec![Heard::AnswersNow { directory, answers }]
+        }
+        What::Requeue { session, change, runs } => {
+            let done = Heard::Requeued { session: session.clone() };
+            [done].into_iter().chain(requeue(server, ticket, session, change, runs).await).collect()
+        }
         What::Tell { session, id, text, label, wake } => {
             if let Err(stopped) = guard(server, shared, &session, None, None, Instant::now(), Some(&id)).await {
                 return vec![refused(ticket, stopped.why())];
@@ -967,10 +987,13 @@ async fn create(
     }
     // OpenCode takes its default agent for a session without one, and never says which that is. The window has to know it. A
     // thread isn't the person's to talk in, so that agent isn't meant for it.
-    if prompt.agent.is_none() && parent.is_none() {
-        let told = guard::agent_for_new(server, shared, &directory, &id).await?;
+    if parent.is_none() {
+        let told = match &prompt.agent {
+            Some(picked) => Answers::Agent(picked.to_string()),
+            None => guard::agent_for_new(server, shared, &directory, &id).await?,
+        };
         if let Answers::Agent(agent) = &told {
-            prompt.agent = Some(agent.clone());
+            prompt.agent = Some(agent.as_str().into());
         }
         answers = Some(Heard::Answers { directory: directory.clone(), answers: told });
     }
@@ -1615,6 +1638,8 @@ pub(crate) mod tests {
         let change = Requeue::Order(vec!["b".into(), "a".into()]);
         calls(Call { ticket: Some(Ticket(1)), what: What::Requeue { session: "s".into(), change, runs: true } });
         let mut told = Vec::new();
+        let first = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(first, Heard::Requeued { .. }), "the queue is read again, however it ended");
         loop {
             let Heard::Update(update) = heard.recv_timeout(Duration::from_secs(20)).unwrap() else { continue };
             let last = matches!(update, Update::Done(_) | Update::Refused { .. });

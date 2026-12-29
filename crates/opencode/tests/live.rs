@@ -177,35 +177,48 @@ fn a_conversation_that_nobody_picked_an_agent_for_says_who_answers() {
     assert_eq!(agent(&live, &thread), None, "a thread isn't led by whoever leads the conversation");
 }
 
-/// Without a permission mode nothing else looks at the settings before the conversation begins.
+/// Without a permission mode nothing else looks at the settings before the conversation begins. The person hears why, until
+/// they did what that says or the reason is gone.
 #[test]
 fn no_agent_is_written_down_while_the_settings_can_not_be_read() {
     let rules = json!({"rules": [{"said": "Hello", "turns": [{"text": "Yes."}], "again": true}]});
-    let files =
-        [(".opencode/agents/lead.md", "---\nmode: primary\n---\nYou lead."), ("opencode.json", "{\"default_agent\": ")];
+    let broken = "{\"default_agent\": ";
+    let files = [(".opencode/agents/lead.md", "---\nmode: primary\n---\nYou lead."), ("opencode.json", broken)];
     let mut live = Live::start(&rules, "project", &files);
-    let session = live.say_first("Hello");
-    live.until("the reply", |live| replies(live, &session).iter().any(|reply| reply.text() == "Yes."));
-    let info = live.ask("GET", &format!("/api/session/{session}"), &Value::Null);
-    assert!(info["data"]["id"] == *session && info["data"]["agent"].is_null(), "{info}");
     let (file, project) = (live.project.join("opencode.json"), live.folder());
+    let begin = |live: &mut Live, said: &str, agent: Option<&str>| {
+        let prompt = Prompt { agent: agent.map(str::to_owned), ..live.prompt(said) };
+        let session = live.begin(types::agents::Place::Folder(live.folder()), None, None, prompt);
+        live.until("the reply", |live| replies(live, &session).iter().any(|reply| reply.text() == "Yes."));
+        live.ask("GET", &format!("/api/session/{session}"), &Value::Null)["data"].take()
+    };
     let words = format!("{} can't be read, so it isn't known who answers in {project}.", file.display());
-    live.until("the reason", |live| live.store.trouble.iter().any(|trouble| trouble.starts_with(&words)));
+    let is_told = |live: &Live| live.store.unanswered(&project).iter().any(|why| why.starts_with(&words));
+    let info = begin(&mut live, "Hello", None);
+    assert!(info["id"].is_string() && info["agent"].is_null(), "{info}");
+    live.until("the reason", is_told);
+    assert_eq!(begin(&mut live, "Hello, build", Some("build"))["agent"], "build");
+    live.until("the end of it", |live| live.store.unanswered(&project).is_empty());
+    begin(&mut live, "Hello again", None);
+    live.until("the reason again", is_told);
     // The server notices a changed file by itself, a moment later.
     std::fs::write(&file, json!({"default_agent": "lead"}).to_string()).unwrap();
-    for n in 2.. {
-        assert!(n < 30, "the server didn't take the file: {:?}", live.store.trouble);
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let place = types::agents::Place::Folder(project.clone());
-        let prompt = live.prompt(&format!("Hello {n}"));
-        let session = live.begin(place, None, None, prompt);
-        live.until("the reply", |live| replies(live, &session).iter().any(|reply| reply.text() == "Yes."));
-        let info = live.ask("GET", &format!("/api/session/{session}"), &Value::Null);
-        if info["data"]["agent"] == "lead" {
-            break;
-        }
-    }
-    live.until("the end of it", |live| live.store.trouble.is_empty());
+    live.until("the end of the reason", |live| live.store.unanswered(&project).is_empty());
+    assert_eq!(begin(&mut live, "Hello, lead", None)["agent"], "lead");
+}
+
+/// The message waits then, and nobody else would say why.
+#[test]
+fn it_is_said_when_every_agent_is_switched_off() {
+    let off = json!({"agents": {"build": {"disabled": true}, "plan": {"disabled": true}}}).to_string();
+    let mut live = Live::start(&json!({"rules": []}), "project", &[("opencode.json", &*off)]);
+    let project = live.folder();
+    let (place, prompt) = (types::agents::Place::Folder(project.clone()), live.prompt("Hello"));
+    live.begin(place, None, None, prompt);
+    let words = format!(
+        "No agent can answer in {project}: all of them are switched off in the settings ({project}/opencode.json)."
+    );
+    live.until("the reason", |live| live.store.unanswered(&project).iter().any(|why| why.starts_with(&words)));
 }
 
 /// Those that were begun before the window named the agent get it with the next message of the person.

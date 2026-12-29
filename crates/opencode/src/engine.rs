@@ -1,7 +1,7 @@
 //! Keeps up with an OpenCode server: what it asks, what arrives in any order, what has to be asked again, and what of it
 //! is news for whoever listens.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -41,6 +41,8 @@ use crate::translate;
 
 /// How long to wait before asking the server again for something it didn't answer.
 const ASK_AGAIN: Duration = Duration::from_secs(3);
+/// How often the server is asked whether it is known by now who answers in a folder. Longer than one such question takes.
+const NAMELESS_AGAIN: Duration = Duration::from_secs(5);
 /// How long a question about a session can be on its way. The client gives up on one sooner, but doesn't say so.
 pub(crate) const LOOKUP: Duration = Duration::from_secs(20);
 /// How many messages are read at once.
@@ -51,6 +53,31 @@ const WATCH_AGAIN: Duration = Duration::from_secs(12 * 60 * 60);
 pub(crate) fn now() -> Time {
     let since = system_now().duration_since(UNIX_EPOCH);
     since.expect("the clock is before 1970").as_millis() as Time
+}
+
+/// What the person reads in the conversations in `directory` while it isn't known who answers in a new one.
+fn unanswered(directory: &str, why: &Answers) -> Vec<String> {
+    match why {
+        Answers::Unreadable(files) => files.iter().map(|file| {
+            format!("{file} can't be read, so it isn't known who answers in {directory}. Mend it and begin a new conversation, or pick an agent.")
+        }).collect(),
+        Answers::Unfit => vec![format!(
+            "The settings name an agent for {directory} that isn't there, is switched off or only helps others, so another \
+             one answers. Pick an agent, or mend the settings and begin a new conversation."
+        )],
+        Answers::Nobody(files) => {
+            let files = if files.is_empty() { String::new() } else { format!(" ({})", files.join(" and ")) };
+            vec![format!(
+                "No agent can answer in {directory}: all of them are switched off in the settings{files}. Switch one on and \
+                 begin a new conversation."
+            )]
+        }
+        Answers::Unknown => vec![format!(
+            "It isn't known who answers in the last conversation that began in {directory}: OpenCode didn't say in time. \
+             Begin a new one, or pick an agent."
+        )],
+        Answers::Agent(_) | Answers::NoFolder => Vec::new(),
+    }
 }
 
 /// The queues of OpenCode's client: reads go out, everything else comes back through `inbox`.
@@ -87,6 +114,7 @@ enum Touched {
 #[derive(Default)]
 struct Told {
     trouble: Vec<String>,
+    unanswered: HashMap<String, Vec<String>>,
     waits: Waits,
     works: HashSet<String>,
     requests: Vec<String>,
@@ -197,6 +225,8 @@ pub struct Opencode {
     unreadable: HashMap<String, Vec<String>>,
     /// Why the last new conversation got no agent, by folder.
     nameless: HashMap<String, Answers>,
+    /// When the server was asked last whether that is over.
+    nameless_asked: HashMap<String, Instant>,
     /// The folders where the server doesn't hold what is forbidden, and those that it was asked about.
     open: HashSet<String>,
     holds_asked: HashSet<String>,
@@ -334,6 +364,7 @@ impl Opencode {
             guards: Guards::default(),
             unreadable: HashMap::new(),
             nameless: HashMap::new(),
+            nameless_asked: HashMap::new(),
             open: HashSet::new(),
             holds_asked: HashSet::new(),
             rests: HashMap::new(),
@@ -545,6 +576,10 @@ impl Opencode {
     }
 
     fn requeue(&mut self, ticket: Ticket, session: String, change: Requeue) {
+        if let Some(talk) = self.talks.get_mut(&session) {
+            talk.change(&change, &self.runs);
+            self.touch(&session);
+        }
         let runs = self.runs.on(&session);
         self.call(Some(ticket), What::Requeue { session, change, runs });
     }
@@ -781,6 +816,7 @@ impl Opencode {
                 || !self.looked_up.is_empty()
                 || !self.threads_asked.is_empty()
                 || self.halts.suspected.is_some()
+                || !self.nameless.is_empty()
                 || self.talks.values().any(|talk| talk.load_problem.is_some() || talk.wonders(&self.runs)))
     }
 
@@ -808,6 +844,13 @@ impl Opencode {
         let roots: Vec<String> = self.threads_asked.extract_if(|_, asked| late(asked)).map(|(id, _)| id).collect();
         self.threads_late.extend(roots.iter().cloned());
         roots.into_iter().for_each(|root| self.read_threads(root));
+        self.nameless_asked.retain(|directory, _| self.nameless.contains_key(directory));
+        let is_due = |asked: Option<&Instant>| asked.is_none_or(|asked| asked.elapsed() >= NAMELESS_AGAIN);
+        let due = self.nameless.keys().filter(|directory| is_due(self.nameless_asked.get(*directory)));
+        for directory in due.cloned().collect::<Vec<_>>() {
+            self.nameless_asked.insert(directory.clone(), Instant::now());
+            self.call(None, What::WhoAnswers { directory });
+        }
     }
 
     fn set_alarm(&mut self) {
@@ -1026,6 +1069,8 @@ impl Opencode {
                 self.offline = false;
                 self.offline_said = None;
                 self.holds_asked.clear();
+                // It may be another server by now, or the same with other settings. The next conversation tells.
+                self.nameless.clear();
                 self.news.push(Update::Connected);
                 self.catch_up();
             }
@@ -1183,15 +1228,32 @@ impl Opencode {
                     self.read_requests(session, directory);
                 }
             }
-            Heard::Answers { directory, answers: Answers::Agent(_) } => _ = self.nameless.remove(&directory),
-            Heard::Answers { directory, answers } => _ = self.nameless.insert(directory, answers),
+            Heard::Answers { directory, answers: Answers::Agent(_) | Answers::NoFolder } => {
+                self.nameless.remove(&directory);
+            }
+            Heard::Answers { directory, answers } => {
+                self.nameless.insert(directory.clone(), answers);
+                self.nameless_asked.insert(directory, Instant::now());
+            }
+            Heard::AnswersNow { directory, answers } => {
+                let is_over = match (self.nameless.get(&directory), &answers) {
+                    (None, _) | (_, Answers::NoFolder) => true,
+                    // The last conversation still has no agent, and nobody else says so.
+                    (Some(Answers::Unknown), _) | (_, Answers::Unknown) => return,
+                    (_, answers) => matches!(answers, Answers::Agent(_)),
+                };
+                if is_over {
+                    self.nameless.remove(&directory);
+                } else {
+                    self.nameless.insert(directory, answers);
+                }
+            }
             Heard::Settings(Looked { directory, unreadable, full }) => {
                 if full {
                     self.ask_holds(directory.clone());
                 }
                 if unreadable.is_empty() {
                     self.unreadable.remove(&directory);
-                    self.nameless.retain(|folder, why| *folder != directory || !matches!(why, Answers::Unreadable(_)));
                 } else {
                     self.unreadable.insert(directory, unreadable);
                 }
@@ -1237,6 +1299,12 @@ impl Opencode {
                 Ok(messages) => self.take_older(session, messages),
                 Err(error) => self.refuse(ticket, calls::refusal(&error)),
             },
+            Heard::Requeued { session } => {
+                if let Some(talk) = self.talks.get_mut(&session) {
+                    talk.changed();
+                    self.read_queue(&session);
+                }
+            }
             Heard::Queue { session, asked, waiting } => match (self.talks.get_mut(&session), waiting) {
                 (Some(talk), Ok(waiting)) => talk.waits(waiting, asked),
                 // One that is gone or closed has none, and a lost connection asks again.
@@ -1784,11 +1852,26 @@ impl Opencode {
         self.news.extend(new.map(|(root, note)| Update::Threads { session: root.clone(), note: Some(*note) }));
         self.told.threads = threads;
 
+        let known: BTreeSet<&String> = self.nameless.keys().chain(self.told.unanswered.keys()).collect();
+        let now = |directory: &String| self.nameless.get(directory).map(|why| unanswered(directory, why));
+        let now: Vec<_> =
+            known.into_iter().map(|directory| (directory.clone(), now(directory).unwrap_or_default())).collect();
+        for (directory, why) in now {
+            if self.told.unanswered.get(&directory).map_or(&[][..], Vec::as_slice) != why {
+                self.told.unanswered.insert(directory.clone(), why.clone());
+                self.news.push(Update::Unanswered { directory, why });
+            }
+        }
+        self.told.unanswered.retain(|_, why| !why.is_empty());
+
         let mut unlisted: Vec<_> = self.unlisted.iter().collect();
         unlisted.sort_unstable();
         let trouble: Vec<String> =
             self.read_problem.iter().chain(unlisted.into_iter().map(|(_, why)| why)).cloned().collect();
-        let unreadable = self.unreadable_words();
+        let unreadable: BTreeSet<&String> = self.unreadable.values().flatten().collect();
+        let unreadable = unreadable.into_iter().map(|file| {
+            format!("{file} can't be read. What was forbidden before stays forbidden, and nothing gets full access.")
+        });
         let full = |id: &str| {
             self.halts.details.get(id).is_some_and(|details| details.permissions == Some(PermissionMode::FullAccess))
         };
@@ -1818,48 +1901,6 @@ impl Opencode {
             self.told.waits = waits;
             self.news.push(Update::Waits(waits));
         }
-    }
-
-    /// What the person has to know of each file with settings that can't be read, once however many folders it is about, and
-    /// of the folders where nobody knows who answers.
-    fn unreadable_words(&self) -> Vec<String> {
-        let mut files: BTreeMap<&String, (bool, BTreeSet<&String>)> = BTreeMap::new();
-        for file in self.unreadable.values().flatten() {
-            files.entry(file).or_default().0 = true;
-        }
-        let mut others = Vec::new();
-        for (directory, why) in &self.nameless {
-            match why {
-                Answers::Unreadable(named) => {
-                    named.iter().for_each(|file| _ = files.entry(file).or_default().1.insert(directory));
-                }
-                Answers::Unfit => others.push(format!(
-                    "It isn't known who answers in {directory}: the settings name an agent that isn't there or only helps \
-                     others. Mend them and begin a new conversation."
-                )),
-                Answers::Unknown => others.push(format!(
-                    "It isn't known who answers in {directory}: OpenCode didn't say in time. Begin a new conversation, or \
-                     pick an agent."
-                )),
-                Answers::Agent(_) => unreachable!("that one has its agent"),
-            }
-        }
-        others.sort_unstable();
-        let words = files.into_iter().map(|(file, (forbids, folders))| {
-            let folders: Vec<&str> = folders.into_iter().map(String::as_str).collect();
-            let unknown = (!folders.is_empty()).then(|| {
-                let folders = folders.join(" and ");
-                format!(
-                    "{file} can't be read, so it isn't known who answers in {folders}. Mend it and begin a new conversation."
-                )
-            });
-            let forbids = forbids.then(|| {
-                let kept = "What was forbidden before stays forbidden, and nothing gets full access.";
-                if unknown.is_some() { kept.to_owned() } else { format!("{file} can't be read. {kept}") }
-            });
-            unknown.into_iter().chain(forbids).collect::<Vec<_>>().join(" ")
-        });
-        words.chain(others).collect()
     }
 
     /// Whether `request` is an approval that isn't known whole yet.

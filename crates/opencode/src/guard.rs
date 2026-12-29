@@ -264,13 +264,17 @@ pub async fn is_loading(server: &Server, directory: &str) -> Result<bool, WireEr
 }
 
 /// Who answers in a folder when nobody picks an agent.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Answers {
     Agent(String),
     /// These files with settings can't be read, and may name another one.
     Unreadable(Vec<String>),
-    /// The settings name one that isn't there, or can't answer the person.
+    /// The settings name one that isn't there, or can't answer the person. Another one does.
     Unfit,
+    /// None can answer the person. These files switch some off.
+    Nobody(Vec<String>),
+    /// The folder isn't there any more.
+    NoFolder,
     /// The server didn't say in time.
     Unknown,
 }
@@ -283,8 +287,9 @@ enum Untold {
     Silent,
     /// Nothing listens there.
     Gone,
-    /// Its settings and its agents don't fit together.
-    Unsettled,
+    /// Its settings and its agents don't fit together. When that stays so, this is what it means.
+    Unsettled(Answers),
+    NoFolder,
     /// The person doesn't want the message sent any more.
     Stopped,
 }
@@ -336,6 +341,7 @@ async fn ask(
         Ok((status, body, _)) if (200..300).contains(&status) => Ok(body.unwrap_or_default()),
         // It says so while it starts itself.
         Ok((503, ..)) => Err(Untold::Loading),
+        Ok((_, Some(body), _)) if body["_tag"] == NO_FOLDER => Err(Untold::NoFolder),
         Ok(_) => Err(Untold::Silent),
         Err(why) => {
             let kind = WireError::parse(&why).map(|error| error.kind);
@@ -376,16 +382,17 @@ pub async fn agent_for_new(
             Ok(answers) => return Ok(answers),
             // The message can't be sent either, and that says why.
             Err(Untold::Gone) => return Ok(Answers::Unknown),
+            Err(Untold::NoFolder) => return Ok(Answers::NoFolder),
             Err(Untold::Loading) => {
                 questions.kept.clear();
                 loaded = Instant::now();
             }
             Err(Untold::Silent) => questions.each *= 2,
             Err(Untold::Stopped) => return Err(Stopped::ByPerson),
-            Err(Untold::Unsettled) => {
+            Err(Untold::Unsettled(answers)) => {
                 questions.kept.clear();
                 if unsettled.get_or_insert_with(Instant::now).elapsed() >= UNSETTLED {
-                    return Ok(Answers::Unfit);
+                    return Ok(answers);
                 }
             }
         }
@@ -419,7 +426,24 @@ async fn told(server: &Server, directory: &str, questions: &mut Questions<'_>) -
     if !files.is_empty() {
         return Ok(Answers::Unreadable(files));
     }
-    permissions::default_agent(&agents["data"], &settings).map(Answers::Agent).ok_or(Untold::Unsettled)
+    let agents = &agents["data"];
+    permissions::default_agent(agents, &settings).map(Answers::Agent).ok_or_else(|| {
+        let is_anybody = permissions::can_anybody_answer(agents);
+        Untold::Unsettled(if is_anybody {
+            Answers::Unfit
+        } else {
+            Answers::Nobody(permissions::switching_off(&settings))
+        })
+    })
+}
+
+/// Who would answer now in `directory`, where that wasn't known a moment ago.
+pub async fn who_answers_now(server: &Server, directory: &str) -> Answers {
+    match told(server, directory, &mut Questions::until(Instant::now() + QUICK * 4)).await {
+        Ok(answers) | Err(Untold::Unsettled(answers)) => answers,
+        Err(Untold::NoFolder) => Answers::NoFolder,
+        Err(_) => Answers::Unknown,
+    }
 }
 
 /// The facts about `directory`, read after `since`. `message` is the one that waits for them, if any.
@@ -479,9 +503,12 @@ async fn facts(
     Err(Stopped::Rules(why))
 }
 
+/// OpenCode's name for it.
+const NO_FOLDER: &str = "LocationNotFoundError";
+
 /// Whether the server says that there is no such folder.
 pub fn is_folder_gone(error: &WireError) -> bool {
-    matches!(&error.kind, WireKind::Status { tag: Some(tag), .. } if tag == "LocationNotFoundError")
+    matches!(&error.kind, WireKind::Status { tag: Some(tag), .. } if tag == NO_FOLDER)
 }
 
 /// Whether the server says that there is no such file or folder. Anything else that goes wrong leaves that open.
@@ -837,11 +864,25 @@ mod tests {
     fn an_agent_that_the_settings_name_and_that_is_not_there_is_told_from_no_answer() {
         let of = |path: &'static str, answer: (u16, Value)| led(move |asked| (asked == path).then(|| answer.clone()));
         let nobody = (200, json!([{"info": {"default_agent": "nobody"}}]));
-        for (server, told) in
-            [(of("/api/config", nobody), Answers::Unfit), (of("/api/config", (500, Value::Null)), Answers::Unknown)]
-        {
+        let off = |id: &str| json!({"type": "document", "path": format!("/{id}"), "info": {"agents": {id: {"disabled": true}}}});
+        let all_off = (200, json!([off("build"), {"type": "document", "path": "/else", "info": {}}]));
+        let only_helps = (200, json!({"data": [{"id": "helper", "mode": "subagent"}]}));
+        let both = led(move |asked| match asked {
+            "/api/config" => Some(all_off.clone()),
+            "/api/agent" => Some(only_helps.clone()),
+            _ => None,
+        });
+        let gone = (404, json!({"_tag": "LocationNotFoundError", "message": "No."}));
+        for (server, told) in [
+            (of("/api/config", nobody), Answers::Unfit),
+            (both, Answers::Nobody(vec!["/build".into()])),
+            (of("/api/plugin", gone), Answers::NoFolder),
+            (of("/api/config", (500, Value::Null)), Answers::Unknown),
+        ] {
             let answers = lead_for_new(&server, &Shared::default());
             assert!(matches!(&answers, Ok(answers) if *answers == told), "{told:?}");
+            let now = opencode_kit::async_task::block_on_fast(who_answers_now(&server, "/work"));
+            assert_eq!(now, told);
         }
     }
 

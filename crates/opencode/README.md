@@ -115,7 +115,8 @@ What to know about the rest:
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and
   add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes
-  back as `NotSent` with its files. When that stops halfway, the command is refused with `Unsure`; any other refusal
+  back as `NotSent` with its files. Until the last change is done and a new list has arrived, the queue is told as the person
+  left it: a list without a message doesn't say then that the agent read it. When that stops halfway, the command is refused with `Unsure`; any other refusal
   means that nothing was changed. A message that was taken back, here or in another window, goes from the conversation
   when the server says so.
 - **`Stop`** ends the run and nothing else starts. A message that the server didn't confirm yet is taken back and comes
@@ -136,10 +137,12 @@ What to know about the rest:
   waits until the server has loaded the folder, and then for ten seconds at most, because right after the start of a
   computer the answers are slow. One without an agent gets it just before the person's next message, unless it runs then;
   that waits for a second at most. None is named when it isn't sure: the server doesn't say in time, or it shows a file
-  with settings that it couldn't read. The person hears why, and of such a file its path, until a conversation there
-  gets its agent. A thread, a session shown under another one, and one that an agent or a program
-  began never get it. A conversation from before this version that the Coordinator has answered already stays under "Other
-  conversations". Begin a new one. (OpenCode drops a switch to the agent that gave the last whole reply.)
+  with settings that it couldn't read. The person hears why in the conversations of that folder (`Unanswered`), also when
+  every agent is switched off, until a new conversation there has an agent, also one that they picked, or the reason is
+  gone: the adapter looks every five seconds while there is one. A thread, a session shown under another one, and one that
+  an agent or a program began never get it. A conversation from before this version that the Coordinator has answered
+  already stays under "Other conversations". Begin a new one. (OpenCode drops a switch to the agent that gave the last
+  whole reply.)
 - **A reason** says what happened and what to do, without the method, the address or the status of a call (`reasons.rs`).
   Those go to the terminal. When the server gives a sentence of its own, that sentence is the reason.
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass.

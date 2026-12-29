@@ -410,6 +410,11 @@ pub enum Update {
     Offline(String),
     /// What may be out of date or missing, and why, until the next one of these. Empty when all is well.
     Trouble(Vec<String>),
+    /// Why it isn't known who answers in a new conversation in `directory`, or that nobody can. Empty when that is over.
+    Unanswered {
+        directory: String,
+        why: Vec<String>,
+    },
     /// Something went wrong that no other update says.
     Problem(String),
     /// A command that has no update of its own was carried out.
