@@ -302,10 +302,10 @@ export class World {
 	}
 	stopOpencode = () => this.end("opencode")
 
+	options = () => ["--listen", `127.0.0.1:${this.port}`, "--address", this.url, "--page", join(root, "target/phone"), "--push-service", this.push.url]
 	/** Starts the program that serves the phone. */
-	async serve() {
-		const page = join(root, "target/phone")
-		this.spawn("phone", [PROGRAM, "serve", "--listen", `127.0.0.1:${this.port}`, "--address", this.url, "--page", page, "--push-service", this.push.url])
+	async serve(options = this.options()) {
+		this.spawn("phone", [PROGRAM, "serve", ...options])
 		await until("the program for the phone", () => this.log("phone").includes("The phone opens")).catch((problem) => {
 			throw new Error(`${problem.message} It said: ${this.log("phone")}`)
 		})

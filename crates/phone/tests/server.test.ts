@@ -139,7 +139,7 @@ test("the program does nothing for a command of an agent", async () => {
 	const before = world.command("phones").text
 	const agents: Record<string, string>[] = [{ OPENCODE: "1" }, { PATH: `/tmp/projectile-committing-shells-1-a/never-b:${process.env.PATH}` }]
 	for (const agent of agents) {
-		for (const args of [["pair"], ["phones"], ["remove", name], ["serve"]]) {
+		for (const args of [["pair"], ["phones"], ["remove", name], ["serve"], ["setup", "--address", "https://a.example/"]]) {
 			const { ok, text } = world.commandWith(agent, ...args)
 			expect([args, ok, text]).toEqual([args, false, expect.stringContaining("Agents may not use this program")])
 		}
@@ -389,6 +389,22 @@ test("a large or a slow request doesn't hold the program up", async () => {
 	const twice = await send(world.direct, "GET", "/api/project", { host: ["127.0.0.1", "evil.example"] as string[] }).catch(() => ({ status: 400 }))
 	expect([400, 421]).toContain(twice.status)
 	expect((await send(world.direct, "GET", "/phone/state")).status).toBe(200)
+})
+
+test("what was set up is used by a start without options, from any folder", async () => {
+	const file = join(world.home, ".local/share/projectile-committing/phone-serve.json")
+	await world.unserve()
+	expect(world.command("serve").text).toContain("Run `setup` first")
+	const wrong = world.command("setup", "--address", world.url, "--page", "/nowhere")
+	expect([wrong.ok, existsSync(file)]).toEqual([false, false])
+	expect(world.command("setup", ...world.options()).text).toContain(`The phone opens ${world.url}`)
+	expect(statSync(file).mode & 0o077).toBe(0)
+	await world.serve([])
+	const { signs } = await paired()
+	expect((await send(world.url, "GET", "/committing/api/project", signs)).status).toBe(200)
+	rmSync(file)
+	await world.unserve()
+	await world.serve()
 })
 
 test("killed at any moment, it knows afterwards what it has answered", async () => {

@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use address::{Address, Addresses};
 use control::{Ask, Said};
 use harness::{Chosen, Harness};
+use serde::{Deserialize, Serialize};
 
 /// OpenCode sets the first for every command that an agent runs, and our guard puts a folder with the second in its name in
 /// front of the `PATH`.
@@ -32,12 +33,13 @@ approvals. Run it in a terminal of your own.";
 const USAGE: &str = "\
 Usage: projectile-committing-phone COMMAND
 
-  serve [OPTIONS]   serves the app to phones, until it is stopped
+  setup OPTIONS     keeps these options. The app then starts this program with them by itself
+  serve [OPTIONS]   serves the app to phones, until it is stopped. Without options, with those that `setup` kept
   pair              makes a code that pairs one phone
   phones            lists the paired phones
   remove NAME       removes a phone, which is locked out at once
 
-Options of serve:
+Options of both:
   --address URL     an address that the phone opens, such as https://computer.example.ts.net/
                     Name it again for another one. Without any, only this computer can open it.
   --listen IP:PORT  where to listen, 127.0.0.1:4180 by default
@@ -49,18 +51,26 @@ The server is the OpenCode service running on this computer, or the one these na
 
 #[derive(Debug, PartialEq, Eq)]
 enum Command {
-    Serve(Options),
+    Setup(Options),
+    /// `None`: with what `setup` kept.
+    Serve(Option<Options>),
     Ask(String, Option<String>),
     Help,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Options {
-    addresses: Vec<Address>,
+    /// As they were given.
+    addresses: Vec<String>,
     listen: SocketAddr,
     page: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     push_service: Option<String>,
 }
+
+/// What `setup` keeps, in the data folder. The team starts this program when it is there (`team/start.ts`).
+const KEPT: &str = "phone-serve.json";
 
 fn parse(args: &[String]) -> Result<Command, String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -69,7 +79,8 @@ fn parse(args: &[String]) -> Result<Command, String> {
         ["phones"] => Ok(Command::Ask("phones".into(), None)),
         [what @ "remove", name] => Ok(Command::Ask(what.into(), Some(name.into()))),
         ["--help" | "-h"] => Ok(Command::Help),
-        ["serve", ref options @ ..] => {
+        ["serve"] => Ok(Command::Serve(None)),
+        [what @ ("serve" | "setup"), ref options @ ..] => {
             let mut found = Options {
                 addresses: Vec::new(),
                 listen: ([127, 0, 0, 1], 4180).into(),
@@ -78,7 +89,10 @@ fn parse(args: &[String]) -> Result<Command, String> {
             };
             for option in options.chunks(2) {
                 match option {
-                    ["--address", url] => found.addresses.push(Address::parse(url)?),
+                    ["--address", url] => {
+                        Address::parse(url)?;
+                        found.addresses.push((*url).to_owned());
+                    }
                     ["--listen", at] => {
                         found.listen = at.parse().map_err(|_| format!("{at} isn't like 127.0.0.1:4180."))?;
                     }
@@ -87,18 +101,42 @@ fn parse(args: &[String]) -> Result<Command, String> {
                     other => return Err(format!("{} isn't understood.\n\n{USAGE}", other.join(" "))),
                 }
             }
-            Ok(Command::Serve(found))
+            Ok(if what == "setup" { Command::Setup(found) } else { Command::Serve(Some(found)) })
         }
         _ => Err(USAGE.to_owned()),
     }
 }
 
-fn serve(options: Options) -> Result<(), String> {
+fn setup(mut options: Options) -> Result<(), String> {
+    if options.addresses.is_empty() {
+        return Err("Name the address that the phone opens: --address https://computer.example.ts.net/".into());
+    }
+    page::Page::read(&options.page)?;
+    let whole = std::path::absolute(&options.page);
+    options.page = whole.map_err(|problem| format!("{}: {problem}", options.page.display()))?;
     let folder = files::data()?;
+    std::fs::create_dir_all(&folder).map_err(|problem| format!("{}: {problem}", folder.display()))?;
+    files::write(&folder.join(KEPT), &options)?;
+    println!("Kept. Stop the team and open the app again: it starts the phone's side with it.");
+    println!("The phone opens {}", options.addresses[0]);
+    Ok(())
+}
+
+fn serve(options: Option<Options>) -> Result<(), String> {
+    let folder = files::data()?;
+    let options = match options {
+        Some(options) => options,
+        None => {
+            files::read(&folder.join(KEPT))?.ok_or("Nothing is set up yet. Run `setup` first, or name the options.")?
+        }
+    };
     std::fs::create_dir_all(&folder).map_err(|problem| format!("{}: {problem}", folder.display()))?;
     let settings = files::settings()?;
     let page = page::Page::read(&options.page)?;
-    let addresses = Addresses::new(options.addresses, options.listen)?;
+    let addresses = {
+        let given = options.addresses.iter().map(|url| Address::parse(url)).collect::<Result<_, _>>()?;
+        Addresses::new(given, options.listen)?
+    };
     let first = addresses.first().url();
     let phones = Arc::new(Mutex::new(phones::Phones::read(&folder)?));
     let sender = Arc::new(push::Sender::new(&folder, options.push_service)?);
@@ -135,6 +173,7 @@ fn run(command: Command) -> Result<(), String> {
             println!("{USAGE}");
             return Ok(());
         }
+        Command::Setup(options) => return setup(options),
         Command::Serve(options) => return serve(options),
         Command::Ask(_, Some(name)) => {
             let Said::Phones(all) = control::ask(&folder, &Ask::Phones)? else {
@@ -200,12 +239,22 @@ mod tests {
 
     #[test]
     fn it_listens_on_this_computer_only_unless_told_otherwise() {
-        let Ok(Command::Serve(options)) = parsed("serve --address https://home.example/a") else { panic!("not read") };
+        let Ok(Command::Serve(Some(options))) = parsed("serve --address https://home.example/a") else {
+            panic!("not read")
+        };
         assert_eq!(options.listen, "127.0.0.1:4180".parse().unwrap());
-        assert_eq!(options.addresses[0].url(), "https://home.example/a/");
-        let Ok(Command::Serve(options)) = parsed("serve --listen 0.0.0.0:80") else { panic!("not read") };
+        assert_eq!(options.addresses, ["https://home.example/a"]);
+        let Ok(Command::Serve(Some(options))) = parsed("serve --listen 0.0.0.0:80") else { panic!("not read") };
         assert_eq!(options.listen, "0.0.0.0:80".parse().unwrap());
-        for wrong in ["", "serve --address", "serve --address http://home.example", "serve --port 1", "remove"] {
+        assert_eq!(parsed("serve"), Ok(Command::Serve(None)));
+        for wrong in [
+            "",
+            "serve --address",
+            "serve --address http://home.example",
+            "serve --port 1",
+            "setup --address x",
+            "remove",
+        ] {
             assert!(parsed(wrong).is_err(), "{wrong}");
         }
     }
