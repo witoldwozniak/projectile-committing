@@ -173,7 +173,8 @@ pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &Tracked) {
             agrees(s, records);
             // Nobody asks about a task that is gone.
             let there: HashSet<&String> = records.iter().map(|record| &record.id).collect();
-            if s.projects().kept().agreed.keys().any(|id| !there.contains(id)) {
+            let kept = s.projects().kept();
+            if kept.agreed.keys().chain(&kept.untaken).any(|id| !there.contains(id)) {
                 keep(s, |kept| {
                     kept.agreed.retain(|id, _| there.contains(id));
                     kept.untaken.retain(|id| there.contains(id));
@@ -707,29 +708,31 @@ fn agrees<H: ProjectsHost>(s: &mut H, records: &[Record]) {
         let asks = &mut s.projects_mut().asks;
         let seen = asks.seen.insert(record.id.clone(), now.clone());
         let was_started = untaken.remove(&record.id);
-        if record.changed.by == Author::User {
-            let word = started.get(&record.id).is_some_and(|at| (0..=AT_ONCE).contains(&(record.changed.at - at)));
-            let starts = task.state == TaskState::Working && word;
-            if (starts || was_started) && task.state == TaskState::Working && task.session.is_none() {
-                untaken.insert(record.id.clone());
-            }
-            let made = kept.is_none() && record.made.by == Author::User;
-            if starts || made {
-                asks.changed.remove(&record.id);
-                agreed.push((record.id.clone(), now));
-            } else if let (Some(mut kept), Some(seen)) = (kept, seen) {
-                for name in differing(&seen, &now) {
-                    match now.get(name) {
-                        Some(words) => _ = kept.insert(name.clone(), words.clone()),
-                        None => _ = kept.remove(name),
-                    }
-                    asks.changed.get_mut(&record.id).into_iter().for_each(|who| _ = who.remove(name));
-                }
-                agreed.push((record.id.clone(), kept));
-            }
+        let theirs = record.changed.by == Author::User;
+        let word = started.get(&record.id).is_some_and(|at| (0..=AT_ONCE).contains(&(record.changed.at - at)));
+        let starts = theirs && word && task.state == TaskState::Working;
+        if theirs && (starts || was_started) && task.state == TaskState::Working && task.session.is_none() {
+            untaken.insert(record.id.clone());
+        }
+        let made = theirs && kept.is_none() && record.made.by == Author::User;
+        if starts || made {
+            asks.changed.remove(&record.id);
+            agreed.push((record.id.clone(), now));
             continue;
         }
         let Some(mut kept) = kept else { continue };
+        // Between two lists of all records somebody else can have changed it too, and nobody knows what is whose.
+        if let (true, 1, Some(seen)) = (theirs, records.len(), &seen) {
+            for name in differing(seen, &now) {
+                match now.get(name) {
+                    Some(words) => _ = kept.insert(name.clone(), words.clone()),
+                    None => _ = kept.remove(name),
+                }
+                asks.changed.get_mut(&record.id).into_iter().for_each(|who| _ = who.remove(name));
+            }
+            agreed.push((record.id.clone(), kept));
+            continue;
+        }
         // Whoever takes the task up right after the user started it does what they asked for.
         let taken = was_started && task.session.is_some();
         if taken {
