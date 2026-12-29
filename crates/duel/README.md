@@ -16,7 +16,7 @@ none. The choices add up to a table.
 
 1. **It starts** with the button of the dialog, and with nothing else. "+" on the display opens the dialog, and so does "New duel"
    on the start screen. When an agent calls `task_start` with several models, that is only a suggestion, which the same dialog
-   shows. The dialog names the providers, how many attempts each gets, and how much of their limits is left, where that is known. The rights and the role stand beside that, above the button. An
+   shows. The dialog names the providers, how many attempts each gets, and how much of their limits is left, where that is known. The rights and the role stand beside that, above the button. What has the keyboard is always in sight, and in a low window what it uses up scrolls. An
    agent's suggestion presets no more rights than the project's Coordinator has. More is the user's own choice.
 2. **The window saves** the duel's record alone. Once the tracker has taken it, the window saves the task that was given, and a
    task for each model. When the tracker refuses it, nothing else is saved, so nothing starts, and the dialog says why. "Cancel"

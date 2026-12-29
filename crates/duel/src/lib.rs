@@ -39,6 +39,8 @@ pub struct State {
     start: Option<start::Form>,
     /// What was written in a dialog that was closed without a start, by the suggestion that it came from or the project's folder.
     kept: HashMap<String, start::Form>,
+    /// The dialog that is open was drawn already.
+    is_seen: bool,
     /// What is typed into a dialog that was closed just before.
     nowhere: TextEdit,
     begins: Option<start::Begins>,
