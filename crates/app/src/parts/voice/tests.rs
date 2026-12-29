@@ -54,6 +54,10 @@ fn asked(program: &Path) -> String {
 
 /// The whole window on a conversation, beside another one, as `main` puts it together.
 fn window(program: PathBuf) -> (Runtime<App>, Asked) {
+    window_of(program, (1200.0, 800.0))
+}
+
+fn window_of(program: PathBuf, size: (f32, f32)) -> (Runtime<App>, Asked) {
     let (agents, commands) = opencode::testing::opencode();
     let mut app = App::new(Launch {
         agents,
@@ -66,7 +70,6 @@ fn window(program: PathBuf) -> (Runtime<App>, Asked) {
     app.attach(std::sync::Arc::new(|| {}));
     app.voice.instead = Some(program);
     [HERE, THERE].into_iter().for_each(|id| app.agents.hear_info(session(id, None, "/work", 1)));
-    let size = (1200.0, 800.0);
     let spec = AppSpec {
         fonts: look::FONTS,
         families: look::FAMILIES,
@@ -176,7 +179,7 @@ fn only_one_of_voice_and_dictation_listens() {
             dictation::toggle(s, HERE);
         }
         assert!(dictation::goes_on(s));
-        s.ask_voice(Ask::Listen { to: format!("1 {HERE}"), pressed: true });
+        s.ask_voice(Ask::Listen { to: format!("1 {HERE}"), pressed: true, name: "Here".into(), take: false });
         assert!(!dictation::goes_on(s), "voice took the microphone");
     });
     talk(&mut drawn);
@@ -269,4 +272,124 @@ fn the_settings_page_has_the_voices() {
     drawn.update(|s, _| s.ask_voice(Ask::Stop));
     assert!(drawn.state.voice.program.is_none(), "looking at the page starts nothing");
     assert!(host::words(&mut drawn).contains("Show the voices"));
+}
+
+/// Something of the window that can lie over the page, and how it opens.
+type Opens = (&'static str, fn(&mut App, &mut Tx));
+
+const OPENS: [Opens; 6] = [
+    ("a file", |s, tx| {
+        let item = types::Item::File { path: "lamp.md".into(), lines: None };
+        super::super::display::show(s, item, host::Beside::Over, tx);
+    }),
+    ("the finder", |s, tx| {
+        let ctrl = rune::Mods { cmd: true, ctrl: true, ..rune::Mods::NONE };
+        assert!(s.key(&KeyEvent { key: Key::Command('k'), mods: ctrl }, tx));
+    }),
+    ("the closing window", |s, _| s.closing = Instant::now().checked_sub(Duration::from_secs(5))),
+    ("the voices", |s, tx| {
+        // Before the first use, they stand over the bar.
+        let there = voice_wire::Files { installed: true, ..Default::default() };
+        let choices = voice_wire::Choices::default();
+        let setup = Tell::Setup { choices, listening: there, voices: Vec::new() };
+        voice_view::hear_voice(s, setup, tx);
+    }),
+    ("a page without the bar", |s, _| s.page = Page::Setup),
+    ("nothing", |_, _| {}),
+];
+
+/// Where the person can press to close the microphone. It has to work there, so nothing lies over it.
+#[test]
+fn whatever_is_open_the_microphone_shows_and_can_be_closed() {
+    for size in [(1200.0, 800.0), (1366.0, 768.0), (1400.0, 900.0), (1920.0, 1080.0), (760.0, 600.0)] {
+        for (what, open) in OPENS {
+            let (mut drawn, _) = window_of(program(""), size);
+            talk(&mut drawn);
+            drawn.update(open);
+            frame(&mut drawn);
+            let ways = ["voice-above/voice-sign-off", "voice-off-ses_here"];
+            let way = ways.into_iter().find(|key| drawn.find(key).is_some());
+            let way = way.unwrap_or_else(|| panic!("{what} at {size:?}: nothing says that the microphone is on"));
+            click(&mut drawn, way);
+            until(&mut drawn, "it is closed", |drawn| !drawn.state.voice.state.microphone_is_on());
+            assert_eq!(drawn.state.voice.state.session(), None, "{what} at {size:?}");
+        }
+    }
+}
+
+#[test]
+fn menus_do_not_cover_the_sign() {
+    for menu in ["project-menu", "add-ses_here"] {
+        let (mut drawn, _) = window(program(""));
+        talk(&mut drawn);
+        if menu.starts_with("add") {
+            // It is in the text box of another conversation.
+            drawn.update(|s, tx| s.open(THERE, tx));
+            frame(&mut drawn);
+            click(&mut drawn, "add-ses_there");
+        } else {
+            click(&mut drawn, menu);
+        }
+        click(&mut drawn, "voice-above/voice-sign-off");
+        until(&mut drawn, "it is closed", |drawn| !drawn.state.voice.state.microphone_is_on());
+    }
+}
+
+#[test]
+fn a_narrow_window_that_shows_only_the_display_has_the_sign() {
+    let (mut drawn, _) = window_of(program(""), (760.0, 600.0));
+    talk(&mut drawn);
+    assert!(drawn.find("voice-line").is_none(), "the bar is there");
+    drawn.state.projects.canvas_first = true;
+    frame(&mut drawn);
+    assert!(
+        drawn.find("voice-line").is_some()
+            && drawn.find("voice-sign").is_some()
+            && drawn.find(&format!("voice-{HERE}")).is_none()
+    );
+}
+
+#[test]
+fn a_window_that_closes_listens_no_more() {
+    let program = program("");
+    let (mut drawn, _) = window(program.clone());
+    talk(&mut drawn);
+    drawn.update(|s, tx| _ = crate::closing::asked(s, tx));
+    until(&mut drawn, "it is closed", |drawn| !drawn.state.voice.state.microphone_is_on());
+    assert!(asked(&program).contains("stop"));
+}
+
+#[test]
+fn the_program_that_makes_the_sounds_hears_when_it_has_to_be_silent() {
+    use delivery::windows::{News, Said, Starter, listen};
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let (news, heard) = std::sync::mpsc::channel();
+    let _listener = listen(&folder, Starter::Program, move |what| _ = news.send(what), |why| panic!("{why}")).unwrap();
+    let (mut drawn, _) = window(program(""));
+    let waker: rune::Waker = std::sync::Arc::new(|| {});
+    drawn.state.projects.delivery.connect(folder, Duration::from_secs(10), waker);
+    let hears = |talks: bool| loop {
+        let what = heard.recv_timeout(Duration::from_secs(20)).expect("it is told");
+        if matches!(what, News::Said(_, Said::Talks(said)) if said == talks) {
+            return;
+        }
+    };
+    talk(&mut drawn);
+    hears(true);
+    click(&mut drawn, &format!("voice-off-{HERE}"));
+    until(&mut drawn, "it is closed", |drawn| !drawn.state.voice.state.microphone_is_on());
+    hears(false);
+}
+
+/// A window that listens while another one takes over, with what the real program tells.
+#[test]
+fn a_window_whose_voice_was_moved_away_shows_its_text_box_again() {
+    let moves = r#"*'"quiet"'*) echo '{"tell":"moved"}'; echo '{"tell":"microphone","open":false}' ;;"#;
+    let (mut drawn, _) = window(program(moves));
+    talk(&mut drawn);
+    drawn.update(|s, _| s.ask_voice(Ask::Quiet));
+    until(&mut drawn, "it is moved", |drawn| drawn.state.voice.state.session().is_none());
+    assert!(drawn.state.problem.as_deref().is_some_and(|why| why.contains("Another window")));
+    assert!(drawn.find("prompt").is_some());
 }

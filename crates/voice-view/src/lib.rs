@@ -57,6 +57,10 @@ pub struct State {
     /// The program has the microphone open.
     microphone: bool,
     held: bool,
+    /// It was held for as long as one message can be. Until it was let go, it counts for nothing: something may lie on it.
+    stuck: bool,
+    /// Another window listens, for the thread with this name.
+    elsewhere: Option<String>,
     /// Whether the settings stand over the bar.
     open: bool,
     /// What is about to be downloaded, once its license was seen.
@@ -149,19 +153,22 @@ fn listen<H: VoiceHost>(s: &mut H, pressed: bool) {
     let voice = s.voice_mut();
     let session = voice.session.clone().expect("a thread is switched to voice");
     voice.count += 1;
-    let to = format!("{} {session}", voice.count);
-    voice.listening = Some(to.clone());
-    voice.unsure = false;
-    s.ask_voice(Ask::Listen { to, pressed });
+    voice.listening = Some(format!("{} {session}", voice.count));
+    ask_to_listen(s, pressed, false);
 }
 
 /// The user asks for it after the microphone was closed: they had talked for very long, or nobody knew whether they are
-/// there.
-fn listen_again<H: VoiceHost>(s: &mut H) {
-    if let Some(to) = s.voice().listening.clone() {
-        s.voice_mut().unsure = false;
-        s.ask_voice(Ask::Listen { to, pressed: true });
-    }
+/// there. `take`: another window listens, and has to stop.
+fn listen_again<H: VoiceHost>(s: &mut H, take: bool) {
+    ask_to_listen(s, true, take);
+}
+
+fn ask_to_listen<H: VoiceHost>(s: &mut H, pressed: bool, take: bool) {
+    let voice = s.voice_mut();
+    (voice.unsure, voice.elsewhere) = (false, None);
+    let Some((to, session)) = voice.listening.clone().zip(voice.session.clone()) else { return };
+    let name = s.name(&session);
+    s.ask_voice(Ask::Listen { to, pressed, name, take });
 }
 
 fn stop<H: VoiceHost>(s: &mut H, session: &str, tx: &mut Tx) {
@@ -175,7 +182,7 @@ fn stop<H: VoiceHost>(s: &mut H, session: &str, tx: &mut Tx) {
     voice.listening = None;
     voice.heard = None;
     voice.said.clear();
-    (voice.held, voice.open, voice.unsure) = (false, false, false);
+    (voice.held, voice.open, voice.unsure, voice.elsewhere) = (false, false, false, None);
 }
 
 /// Something that the user didn't type. The agent reads it with their next words.
@@ -190,6 +197,13 @@ fn tell_agent<H: VoiceHost>(s: &mut H, session: &str, text: &str, label: &str) {
             label: Some(label.to_owned()),
             wake: false,
         });
+    }
+}
+
+/// Ends the conversation by voice, whichever thread it is in.
+pub fn end<H: VoiceHost>(s: &mut H, tx: &mut Tx) {
+    if let Some(session) = s.voice().session.clone() {
+        stop(s, &session, tx);
     }
 }
 
@@ -223,14 +237,22 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
         Tell::Interrupted { heard } => s.voice_mut().heard = Some(heard),
         Tell::WentOn => s.voice_mut().heard = None,
         Tell::TooLong => {
-            // The key has to be pressed again.
-            s.voice_mut().held = false;
+            // The key has to be pressed again. One that is still held repeats itself.
+            let voice = s.voice_mut();
+            voice.stuck = std::mem::take(&mut voice.held);
             s.say("You talked for as long as one message can be. It was sent, and the microphone is closed.".into());
         }
         Tell::Locked => {
             if let Some(session) = s.voice().session.clone() {
                 stop(s, &session, tx);
                 s.say("The screen was locked, so voice was switched off.".into());
+            }
+        }
+        Tell::Elsewhere { name } => s.voice_mut().elsewhere = s.voice().session.is_some().then_some(name),
+        Tell::Moved => {
+            if let Some(session) = s.voice().session.clone() {
+                stop(s, &session, tx);
+                s.say("Another window listens now, so voice was switched off here.".into());
             }
         }
         Tell::Unsure => s.voice_mut().unsure = s.voice().session.is_some(),
@@ -478,11 +500,12 @@ pub fn key<H: VoiceHost>(s: &mut H, key: &KeyEvent, _: &mut Tx) -> bool {
 
 /// The same for a key that was let go, from `El::on_key_up` at the root of the window.
 pub fn key_up<H: VoiceHost>(s: &mut H, key: &KeyEvent, _: &mut Tx) -> bool {
-    let held = key.key == HOLD && s.voice().held;
-    if held {
+    let counts = key.key == HOLD && (s.voice().held || s.voice().stuck);
+    if counts {
         hold(s, false);
+        s.voice_mut().stuck = false;
     }
-    held
+    counts
 }
 
 /// The window got or lost the focus. A key that is let go elsewhere is never told, so that counts as letting go.
@@ -498,6 +521,9 @@ fn can_hold<H: VoiceHost>(s: &H) -> bool {
 }
 
 fn hold<H: VoiceHost>(s: &mut H, down: bool) {
+    if down && s.voice().stuck {
+        return;
+    }
     // A key that is held repeats itself.
     if std::mem::replace(&mut s.voice_mut().held, down) != down {
         s.ask_voice(Ask::Hold { down });

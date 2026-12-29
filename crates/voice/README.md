@@ -121,8 +121,14 @@ else of the app knows them.
   listens.
 - **The bar** stands in the place of the text box. What waits for an answer stands above it, because the microphone stays
   open meanwhile. Words go out with the agent, model and permission mode that were picked beside the text box.
-- **The held key** works everywhere in the window. It counts as let go when the window loses the focus.
-- **The sign** that the microphone is on stands over every page and every other thread.
+- **Only one window listens** for each user. The program holds the lock `~/.config/projectile-committing/voice.lock` from
+  "Listen" to "Stop", with the thread's name in it, and the system lets go of it when the program dies. Another window says
+  where voice is on, and can move it to itself.
+- **The held key** works everywhere in the window. It counts as let go when the window loses the focus. After one turn of 5
+  minutes it does nothing until it was really let go, because something may lie on it.
+- **The sign** that the microphone is on stands wherever the bar can't be seen: over every other page and thread, and above
+  every dialog and menu. One click on its button closes the microphone.
+- **When the window closes,** the microphone closes first, also while something is still being saved.
 - **Dictation** ([Text box](../text-box/src/dictation.rs)) has its own way to Hex and doesn't need this program. Only one of
   the two listens: voice ends a dictation, whose words stay, and nobody can dictate while a thread is switched to voice.
 - **Sounds** of the app are silent while the user or the agent talks, or somebody dictates.
@@ -221,7 +227,7 @@ computer, and no agent hears it.
    answer to you. Talk over it after a few seconds. It stops, and the next turn also says under `heard` how far you listened.
 
    ```json
-   {"ask":"listen","to":"1 test","pressed":true}
+   {"ask":"listen","to":"1 test","pressed":true,"name":"Test","take":false}
    {"ask":"answer","answer":"a","part":0,"text":"All of the tests pass now. The first one was too slow, because it waited for the disk each time. I have changed it so that it keeps the file in memory. That makes the whole run about twice as fast. "}
    {"ask":"answer_done","answer":"a","part":0}
    ```

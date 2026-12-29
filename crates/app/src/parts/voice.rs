@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use delivery::windows::Said;
 use host::Host as _;
-use look::{space, text};
+use look::{size, space, text};
 use rune::{El, KeyEvent, Tx, col, row};
 use text_box::dictation;
 use types::{Prompt, Update};
@@ -199,6 +199,12 @@ pub fn quit(s: &mut App) {
     s.voice.program = None;
 }
 
+/// Closes the microphone, because the window closes. What the user had begun to say still comes, and so does their choice to
+/// keep the window open.
+pub fn end(s: &mut App, tx: &mut Tx) {
+    voice_view::end(s, tx);
+}
+
 /// Whether the open thread is switched to voice, so that the bar stands in the place of its text box.
 pub fn is_on(s: &App) -> bool {
     s.voice.state.session() == Some(s.here())
@@ -209,17 +215,34 @@ pub fn view(s: &App) -> Option<El> {
     voice_view::view(s, s.here())
 }
 
-/// Whether the window may listen, for every place where the bar isn't. While voice is on it takes the same room with the
-/// microphone closed, so that the page doesn't jump each time a key is held. `bar`: the bar is on screen.
-pub fn sign(s: &App, bar: bool) -> Option<El> {
+/// The line for every place where the bar isn't, while voice is on. With the microphone closed it says so, and otherwise it
+/// is free for [`sign`]. It is there all the time, so that the page doesn't jump whenever a key is held. `bar`: the bar is on
+/// screen.
+pub fn line(s: &App, bar: bool) -> Option<El> {
     let look = s.look();
-    let closed = s.voice.state.session().map(|there| {
+    let state = &s.voice.state;
+    let words = state.session().filter(|_| !state.microphone_is_on()).map(|there| {
         let words = format!("Voice is on in “{}”. The microphone is closed.", s.name(there));
         rune::text(words).font(text::SMALL).color(look.muted).truncate().min_w(0.0)
     });
-    let says = voice_view::sign(s).or(closed).filter(|_| !bar)?;
-    let line = row().w_full().h(look.row + space::XS).items_center().px(space::S).fill(look.side).child(says);
+    if bar || words.is_none() && !state.microphone_is_on() {
+        return None;
+    }
+    let line = row().w_full().h(LINE).items_center().justify_end().px(space::S).fill(look.side).children(words);
     Some(col().key("voice-line").w_full().shrink_by(0.0).child(line).child(look::line_across(look)))
+}
+
+/// How high the line is.
+const LINE: f32 = 34.0;
+
+/// Says that the microphone is on, above everything that can be open in the window, and closes it with one click, also beside
+/// a dialog. `covered`: something lies over the page. Then it stands at the left, where dialogs have the least, and otherwise
+/// in the line.
+pub fn sign(s: &App, bar: bool, covered: bool) -> Option<El> {
+    let sign = voice_view::sign(s).filter(|_| covered || !bar)?.border(size::LINE, s.look().line);
+    let place = row().key("voice-above").h(LINE).max_w(320.0).items_center().modal_exempt(true);
+    let (left, right) = if covered { (Some(space::S), None) } else { (None, Some(space::S)) };
+    Some(place.pin(left, Some(0.0), right, None).child(sign))
 }
 
 /// Why nobody can dictate now.

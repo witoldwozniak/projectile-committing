@@ -43,7 +43,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     };
     let page = page.w_full().grow(1.0).min_h(0.0);
     let bar = s.page == Page::Talk && voice::is_on(s) && projects::shows_chat(s, room);
-    let sign = voice::sign(s, bar);
+    let line = voice::line(s, bar);
     let (overlays, popup, closing) = (session_view::overlays(s, p, cx), popup::view(s, p), closing::layer(s));
     let (width, height) = cx.window_size();
     let covered = !overlays.is_empty()
@@ -53,15 +53,17 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         || ::projects::covers(s);
     s.display.window.set(Some([width, height]));
     s.display.hidden.set(s.display.hidden.get() || covered);
+    let dialog = display::layer(s);
+    let sign = voice::sign(s, bar, covered || dialog.is_some() || ::conversation::covers(s));
     row()
         .key("window")
         .w_full()
         .h_full()
         .fill(p.bg_deep)
         .child(projects::taskbar(s, p))
-        .child(rune::col().grow(1.0).min_w(0.0).h_full().fill(p.bg_base).children(sign).child(page))
+        .child(rune::col().grow(1.0).min_w(0.0).h_full().fill(p.bg_base).children(line).child(page))
         .children(overlays)
-        .children(display::layer(s))
+        .children(dialog)
         .children(popup)
         .children(closing)
         .child(
@@ -71,6 +73,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         )
         // Last, because a text field on that layer has such a menu too.
         .children(right_click::layer(s))
+        .children(sign)
 }
 
 /// What is still drawn with OpenCode's pieces, in the colors of the app. The desktop may prefer light ones, and the app
