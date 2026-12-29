@@ -1557,18 +1557,26 @@ fn a_click_that_was_meant_for_something_else_answers_nothing() {
 }
 
 #[test]
-fn escape_belongs_to_the_question_only_when_the_keyboard_is_there() {
-    let mut drawn = asked(&["src/map.rs"], &[]);
+fn escape_leaves_the_files_once_the_question_could_be_read() {
     let there = |drawn: &Runtime<Window>| drawn.state.part.room(ROOM).asks.is_some();
-    drawn.key(key(Key::Escape, Mods::NONE));
-    drawn.frame(FRAME);
-    assert!(there(&drawn));
-    drawn.update(|_, tx| tx.focus(format!("overwrite-{ROOM}"), true));
-    drawn.frame(FRAME);
-    drawn.key(key(Key::Escape, Mods::NONE));
-    drawn.frame(FRAME);
-    assert!(!there(&drawn));
-    assert_eq!(drawn.state.done, [back(true, false)]);
+    let escape = |drawn: &mut Runtime<Window>| {
+        drawn.key(key(Key::Escape, Mods::NONE));
+        drawn.frame(FRAME);
+    };
+    let mut drawn = just_asked(&["src/map.rs"], &[]);
+    escape(&mut drawn);
+    assert!(there(&drawn), "it was meant for something else");
+    // Wherever the keyboard is.
+    for on_a_button in [false, true] {
+        let mut drawn = asked(&["src/map.rs"], &[]);
+        if on_a_button {
+            drawn.update(|_, tx| tx.focus(format!("overwrite-{ROOM}"), true));
+            drawn.frame(FRAME);
+        }
+        escape(&mut drawn);
+        assert!(!there(&drawn), "{on_a_button}");
+        assert_eq!(drawn.state.done, [back(true, false)]);
+    }
 }
 
 #[test]

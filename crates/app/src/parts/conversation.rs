@@ -512,7 +512,7 @@ mod tests {
     }
 
     const MENU: &str = "menu-ses_harbor";
-    const OPENS: [Opens; 13] = [
+    const OPENS: [Opens; 14] = [
         (MENU, message_menu),
         (MENU, |drawn| {
             message_menu(drawn);
@@ -551,6 +551,26 @@ mod tests {
             run(drawn, 30);
             assert!(drawn.find("display-sheet").is_none(), "a tab is open");
             host::click(drawn, "display-plus");
+        }),
+        ("overwrites-ses_harbor", |drawn| {
+            message_menu(drawn);
+            host::click(drawn, "do-rewind-msg_001");
+            run(drawn, 30);
+            host::click(drawn, "rewind-files");
+            drawn.update(|s, tx| {
+                // The harness refuses it. Only the command that went out has one of these numbers.
+                (0..100).for_each(|ticket| {
+                    let (files, unclear) = (vec!["lamp.md".into()], Vec::new());
+                    let why = types::Refusal::Overwrites { why: "They were changed".into(), files, unclear };
+                    hear(s, &Update::Refused { ticket: types::Ticket(ticket), why }, tx);
+                });
+            });
+            // Until it could be read. Without a display nobody else says that a frame was shown.
+            drawn.frame(FRAME);
+            for id in drawn.core_mut().take_after_presented() {
+                drawn.core_mut().answer_after_presented(id, rune::PresentedOutcome::Presented(None));
+            }
+            run(drawn, 60);
         }),
         ("leads-to-ses_harbor", |drawn| {
             drawn.update(|s, _| {
@@ -633,5 +653,21 @@ mod tests {
         assert!(drawn.find(&format!("request-per_{HERE}")).is_some());
         escape(&mut drawn);
         assert!(!asked.take(&drawn.state.agents).iter().any(|asked| asked.starts_with("stop")));
+    }
+
+    /// A narrow window shows the chat or the display.
+    #[test]
+    fn escape_stops_the_agent_also_when_no_text_box_is_on_screen() {
+        let (mut drawn, asked) = working();
+        drawn.set_viewport((500.0, 700.0), 1.0);
+        drawn.update(|s, tx| {
+            let item = Item::File { path: "lamp.md".into(), lines: None };
+            super::super::display::show(s, item, host::Beside::Tab, tx);
+        });
+        run(&mut drawn, 60);
+        assert!(drawn.find(&format!("text-box-{HERE}")).is_none(), "only the display shows");
+        asked.take(&drawn.state.agents);
+        escape(&mut drawn);
+        assert!(asked.take(&drawn.state.agents).iter().any(|asked| *asked == format!("stop {HERE}")));
     }
 }

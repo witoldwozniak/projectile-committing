@@ -225,14 +225,12 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
     let stays = session.to_owned();
     let close = move |s: &mut H, _: &mut Tx| s.conversation_mut().room_mut(&stays).asks = None;
     let stays = session.to_owned();
-    let leave = choice("leave-files", "Leave everything as it is", "", look.muted).on_press({
-        let close = close.clone();
-        move |s: &mut H, tx: &mut Tx| {
-            if state::can_answer(s, &stays) {
-                close(s, tx);
-            }
+    let leaves = move |s: &mut H, tx: &mut Tx| {
+        if state::can_answer(s, &stays) {
+            close(s, tx);
         }
-    });
+    };
+    let leave = choice("leave-files", "Leave everything as it is", "", look.muted).on_press(leaves.clone());
     let step = |step: Step| {
         move |s: &mut H, _: &mut Tx| {
             if state::can_answer(s, &step.session) {
@@ -268,14 +266,7 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
         .fill(look.raised)
         .border(size::LINE, look.selected)
         .transition(motion::arrive())
-        // Only when the keyboard is in it. The person may be writing in the text box, and Escape is for that then.
-        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
-            let leaves = ev.key == rune::Key::Escape && ev.mods == rune::Mods::NONE;
-            if leaves {
-                close(s, tx);
-            }
-            leaves
-        });
+        .on_escape(leaves);
     el().w_full().px(space::L).py(space::S).child(panel.w_full().child(head(title)).child(choices).child(files))
 }
 

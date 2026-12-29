@@ -817,5 +817,7 @@ pub fn key<H: TextBoxHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.text_box().draft(&session).is_none() {
         return false;
     }
-    submit::shortcut(s, &session, ev, tx)
+    // Escape comes here only when no text box is drawn, such as when a narrow window shows the display.
+    let plain = !(ev.mods.cmd || ev.mods.alt || ev.mods.shift || ev.mods.ctrl);
+    submit::shortcut(s, &session, ev, tx) || (ev.key == rune::Key::Escape && plain && submit::stop(s, &session))
 }
