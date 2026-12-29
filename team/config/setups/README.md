@@ -52,14 +52,10 @@ by its full path or through `npx`, a script in `package.json` that does, or a pr
 `crates/tools/src/page.rs`).
 
 `pass-cli` has a program in front, too, wherever agents may use it. It always uses the agents' sign-in, whatever a command did to
-the variables, so a script that calls it by its name can't reach the user's. A command that calls it by a path or a link, or names
-its variables, goes around that and is refused (`by_name` and `keeps` in `known.json`), also where the tool is free. A script that
-calls it by its full path with other variables isn't seen.
-
-`pass-cli` has a program in front, too, wherever agents may use it. It always uses the agents' sign-in, whatever a command did to
-the variables, so a script that calls it by its name can't reach the user's. A command that calls it by a path or a link, or names
-its variables, goes around that and is refused (`by_name` and `keeps` in `known.json`), also where the tool is free. A script that
-calls it by its full path with other variables isn't seen.
+the variables, so a script that calls it by its name can't reach the user's. A command that goes around it is refused, also where the
+tool is free (`by_name` in `known.json`): by a path or a link that leads to it, or one that names its variables. In a command that
+also changes `PATH`, the other variables or the shell, such as `env -i bash -lc …`, the user is asked. A command or a script that
+hides the program's name, or a script that calls it by its full path with other variables, isn't seen. Only a sandbox would close that.
 
 ## What holding an automation back means
 
