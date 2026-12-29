@@ -765,6 +765,16 @@ fn what_cannot_be_read_is_said_and_left_alone() {
     assert!(stage.part.kept.swapped, "it holds until the window closes");
 }
 
+/// The program that serves the phone reads the colors from the window's file by these names.
+#[test]
+fn the_colors_are_kept_as_the_format_says() {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../format/window.json")).unwrap();
+    let example: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let kept: Kept = serde_json::from_value(example[kept::PART].clone()).unwrap();
+    assert_eq!(kept.colors.get("/home/ada/lighthouse"), Some(&3));
+    assert_eq!(serde_json::to_value(&kept).unwrap()["colors"], example["projects"]["colors"]);
+}
+
 #[test]
 fn a_window_in_which_nobody_works_is_still() {
     let mut stage = project(Look::dark());
@@ -916,6 +926,20 @@ fn projects_from_before_colors_were_kept_keep_theirs() {
         let has = stage.store.projects.at(home).is_some_and(|project| project.color.is_some());
         assert!(has || icons::color(&stage, home) == named, "{home}");
     }
+}
+
+/// On a phone, the colors can come from the window before this ever gave one.
+#[test]
+fn a_color_that_is_there_already_is_never_replaced() {
+    let mut stage = project(Look::dark());
+    let homes = ["/many/a", "/many/b"].map(str::to_owned);
+    stage.store.arrange(&homes);
+    let named = stage.look.tint(stage.store.projects.name(&homes[0]));
+    let other = stage.look.tints.iter().position(|tint| tint.fill != named.fill).unwrap();
+    keep(&mut stage, |kept| (kept.colors, kept.colored) = ([(homes[0].clone(), other)].into(), false));
+    icons::give_colors(&mut stage);
+    assert_eq!(icons::color(&stage, &homes[0]), stage.look.tints[other].fill);
+    assert!(stage.part.kept.colors.contains_key(&homes[1]));
 }
 
 #[test]
