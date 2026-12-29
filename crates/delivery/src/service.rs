@@ -1815,25 +1815,24 @@ impl Service {
 
     /// Whether the user still has to do what the event `id` of a duel asked for.
     fn still_waits(&self, id: &str) -> bool {
-        let asks = |id: &str| match &self.records.get(id)?.content {
-            Content::Event(event) if event.what == Happened::Asked => event.task.clone(),
-            _ => None,
+        let asks = |id: &str| {
+            let record = self.records.get(id)?;
+            let Content::Event(event) = &record.content else { return None };
+            Some((event.task.as_ref()?, record.revision))
         };
-        let Some(task) = asks(id) else { return false };
-        let since = self.records.get(id).expect("it was looked up").revision;
-        let is_newest =
-            !self.records.iter().any(|record| record.revision > since && asks(&record.id).as_ref() == Some(&task));
-        let state = match self.records.get(&task).map(|record| &record.content) {
-            Some(Content::Task(task)) => task.state,
-            _ => return false,
-        };
-        is_newest
-            && match self.blind.role(&task) {
-                // A choice or a suggestion, until the duel is decided or gone.
-                Some(Role::Given) => true,
-                Some(Role::Attempt) => state == TaskState::NeedsUser,
-                Some(Role::Lost) | None => false,
-            }
+        let Some((task, since)) = asks(id) else { return false };
+        // Only what the user was told can take its place: every agent can write an event about any task.
+        let shown = self.memory.now.shown.keys().filter_map(|key| asks(key.strip_prefix(EVENT)?));
+        if shown.into_iter().any(|(other, at)| other == task && at > since) {
+            return false;
+        }
+        let Some(Content::Task(now)) = self.records.get(task).map(|record| &record.content) else { return false };
+        match self.blind.role(task) {
+            // A choice or a suggestion, until the duel is decided or gone.
+            Some(Role::Given) => true,
+            Some(Role::Attempt) => now.state == TaskState::NeedsUser,
+            Some(Role::Lost) | None => false,
+        }
     }
 
     // Reminders and limits

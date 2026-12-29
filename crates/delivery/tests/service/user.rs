@@ -820,6 +820,29 @@ fn a_question_of_an_attempt_is_taken_back_with_its_answer_and_the_next_one_stays
     }
 }
 
+/// Every agent can write an event about any task, and one that names an old time is never told.
+#[test]
+fn a_question_that_the_user_never_hears_takes_no_note_away() {
+    use types::tracker::TaskState::*;
+    let none: [&str; 0] = [];
+    for (task, state) in [("task_given", Done), ("task_a", NeedsUser)] {
+        let (mut world, mut lamp) = Lamp::world(&Author::User, state);
+        let asks = lamp.asks(task, world.now);
+        world.record(asks);
+        assert_eq!(world.shown().len(), 1, "{task}");
+        let old = lamp.asks(task, world.now - 2 * 3_600_000);
+        world.record(old);
+        let did = world.done();
+        assert!(titles(&did).is_empty() && !did.iter().any(|did| matches!(did, Did::Closed(_))), "{task}: {did:?}");
+        // One that is told takes its place.
+        let asks = lamp.asks(task, world.now);
+        world.record(asks);
+        assert_eq!(taken_back(&mut world), ["6"], "{task}");
+        world.pass(10_000);
+        assert_eq!(taken_back(&mut world), none, "{task}");
+    }
+}
+
 #[test]
 fn a_suggested_duel_is_taken_back_when_it_was_started_or_refused() {
     use types::tracker::TaskState::*;
