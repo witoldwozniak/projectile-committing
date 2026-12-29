@@ -43,7 +43,7 @@ jobs:
             ~/.cache/seer/ghostty-vt/ghostty-*
           key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: check-${{ runner.os }}-
-      - run: cargo clippy --workspace --all-targets --features opencode/live,delivery/live,overview/live,pointing/live --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features opencode/live,delivery/live,overview/live,pointing/live,voice-view/live --locked -- -D warnings
       - run: cargo test --workspace --locked
       # For the job `tasks`. The tests of its package have built it.
       - uses: actions/upload-artifact@v7
@@ -120,6 +120,7 @@ jobs:
       - run: cargo test --package opencode --features live --test live --locked
       - run: cargo test --package delivery --features live --test live --locked
       - run: cargo test --package pointing --features live --test live --locked
+      - run: cargo test --package voice-view --features live --test live --locked
 
   # The editors that run in a browser: what is built in is what their sources make, and their tests with a real browser.
   editors:
