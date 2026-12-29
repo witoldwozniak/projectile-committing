@@ -446,10 +446,27 @@ test("the phone's program ends with a team that was killed, and a missing one is
 	await until("the end of the phone's program", () => commandOf(phones()[0]![0]!) === "")
 	process.kill(Number(windows()[0]!.split(" ")[0]))
 	rmSync(join(home, "bin/projectile-committing-phone"))
-	start("--desktop")
+	const next = start("--desktop")
 	await until("the next window", () => windows().length === 2)
 	expect(windows()[1]).toContain("The phone can't connect, because its program isn't installed.")
 	process.kill(Number(windows()[1]!.split(" ")[0]))
+	await next.exited
+})
+
+test("a phone's program that can't be started doesn't end the team, and starts as soon as it can", async () => {
+	const data = join(home, ".local/share/projectile-committing")
+	writeFileSync(join(data, "phone-serve.json"), "{}")
+	program("projectile-committing", `echo "$$ $PROJECTILE_COMMITTING_SAYS" >> "$HOME/windows"; exec sleep 60`)
+	program("projectile-committing-phone", SERVES)
+	// No file can be made in the place of a folder.
+	mkdirSync(join(data, "phone.log"))
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	expect(windows()[0]).toContain("`projectile-committing-phone` can't be started")
+	rmSync(join(data, "phone.log"), { recursive: true })
+	await until("the phone's program", () => phones().length === 1)
+	expect(team.exitCode).toBeNull()
+	expect(await start("stop").exited).toBe(0)
 })
 
 /** The programs whose command line has these words. */
