@@ -158,7 +158,30 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         )
     });
     // The tabs scroll when they need more room than there is, and what is beside them stays.
-    let scrolled = row().key(strip_key(session, at)).h_full().shrink_by(1.0).min_w(0.0).scroll_x().children(strip);
+    let scrolled = row().key(strip_key(session, at)).h_full().shrink_by(1.0).min_w(0.0).scroll_x().scroll_x_wheel(true);
+    let scrolled = scrolled.children(strip);
+    // What an agent showed and nobody can see.
+    let is_beyond = |tab: &&&Tab| {
+        let looks = s.display().beyond.get(&(session.to_owned(), tab.id.clone()));
+        Some(&*tab.id) != open && looks == Some(&crate::LOOKS)
+    };
+    let beyond: Vec<&&Tab> = tabs.iter().filter(is_beyond).collect();
+    let beyond = beyond.first().map(|first| {
+        let to = format!("tab-{}", first.id);
+        let says = match beyond.len() {
+            1 => "1 new tab is out of sight".to_owned(),
+            many => format!("{many} new tabs are out of sight"),
+        };
+        look::button(look, &format!("beyond-{at}"), &format!("{} new", beyond.len()))
+            .label(says.clone())
+            .help(says)
+            .h(look.icon)
+            .px(space::S)
+            .ml(space::XS)
+            // Whoever is writing goes on there.
+            .preserve_focus_on_press(true)
+            .on_press(move |_: &mut H, tx: &mut Tx| tx.scroll_into_view(to.clone()))
+    });
     let strip = row()
         .key("tabs")
         .role("tablist")
@@ -168,6 +191,7 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .items_center()
         .fill(look.side)
         .child(scrolled)
+        .children(beyond)
         .child(row().key("plus").shrink_by(0.0).px(space::XS).child(plus))
         .child(rune::spacer())
         .children(over.map(|over| row().key("beside").shrink_by(0.0).pr(space::XS).child(over)));
@@ -197,6 +221,11 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .children(sheet)
 }
 
+/// That nobody has seen it yet.
+fn dot(look: &Look) -> El {
+    el().size(space::S, space::S).radius(space::S / 2.0).fill(look.text).shrink_by(0.0)
+}
+
 fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
     let look: &Look = s.look();
     let (color, line, ground) =
@@ -204,8 +233,13 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
     let name = title(s, session, &tab.item);
     // An agent showed it behind what the user looked at.
     let is_new = !open && s.display().canvases.is_unseen(session, &tab.id);
-    let mark =
-        is_new.then(|| el().key("new").size(space::S, space::S).radius(space::S / 2.0).fill(look.text).shrink_by(0.0));
+    let mark = is_new.then(|| {
+        let tab = (session.to_owned(), tab.id.clone());
+        dot(look).key("new").on_visible(move |s: &mut H, is, _: &mut Tx| {
+            let marks = &mut s.display_mut().marks;
+            _ = if is { marks.insert(tab.clone()) } else { marks.remove(&tab) };
+        })
+    });
     let close = {
         let (session, id, item) = (session.to_owned(), tab.id.clone(), tab.item.clone());
         let close =

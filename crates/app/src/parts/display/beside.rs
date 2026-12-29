@@ -1371,3 +1371,46 @@ fn no_letter_is_lost_when_a_card_moves_to_the_display() {
     frames(&mut drawn);
     assert_eq!(text(&drawn, HERE), "abcde");
 }
+
+/// The question goes back and forth between the chats while somebody writes the answer, a letter in each frame.
+#[test]
+fn no_letter_of_an_answer_is_lost_while_its_question_moves() {
+    let mut drawn = as_it_runs(THERE);
+    hears(&mut drawn, THREAD, "form.created", question());
+    clicks(&mut drawn, "own-frm_1-k");
+    let mut written = String::new();
+    for (revision, letter) in (0..200).zip(('a'..='z').cycle()) {
+        if revision % 7 == 3 {
+            let tab = json!({"id": "1", "item": {"kind": "chat", "session": THREAD}, "by": "agent", "shown": 1});
+            let sides = if revision % 2 == 0 { json!([{"open": "1", "tabs": [tab]}]) } else { json!([]) };
+            let canvas = json!({"revision": 10 + revision, "next": 2, "sides": sides, "front": 0, "ratio": 0.5});
+            let data = json!({"session": HERE, "canvas": canvas});
+            says(&mut drawn, HERE, "rpc.command-center.canvas.changed", data);
+        }
+        drawn.key(KeyEvent { key: Key::Text(letter.into()), mods: Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+        written.push(letter);
+    }
+    frames(&mut drawn);
+    let tree = drawn.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_, node)| node.value() == Some(&*written)));
+    assert_eq!(text(&drawn, HERE), "");
+}
+
+/// The button that leads to new tabs out of sight takes no keyboard from whoever is writing.
+#[test]
+fn a_look_at_what_waits_out_of_sight_leaves_the_keyboard_in_the_chat() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(THERE));
+    types(&mut drawn, "Hel");
+    let chat = json!({"id": "1", "item": {"kind": "chat", "session": THERE}, "by": "user", "shown": 1});
+    let file = |at: u32| json!({"kind": "file", "path": format!("src/a-long-name-{at}.rs")});
+    let tabs = (2..12).map(|at| json!({"id": at.to_string(), "item": file(at), "by": "agent", "shown": 2}));
+    let tabs: Vec<Value> = [chat].into_iter().chain(tabs).collect();
+    let sides = json!([{"open": "1", "tabs": tabs}]);
+    let canvas = json!({"revision": 2, "next": 20, "front": 0, "ratio": 0.5, "sides": sides});
+    hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    clicks(&mut drawn, "beyond-0");
+    types(&mut drawn, "lo");
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello".into()));
+}

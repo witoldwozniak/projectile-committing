@@ -273,6 +273,28 @@ pub fn answer_field(path: &str) -> Option<String> {
     question::field_at(path)
 }
 
+/// Lets a key that writes words go on in the answer that Rune's path `path` led to, while its field moves to another chat and
+/// nothing has the keyboard. Returns whether the question still waits for it.
+pub fn write_on<H: ApprovalsHost>(s: &mut H, path: &str, ev: &KeyEvent) -> bool {
+    let Some(field) = answer_field(path) else { return false };
+    let asked = s.store().requests().iter().find_map(|request| match &request.ask {
+        Ask::Questions(questions) => {
+            let is = |question: &&types::Question| question::field_key(&request.id, &question.key) == field;
+            questions
+                .questions
+                .iter()
+                .find(is)
+                .map(|question| (request.id.clone(), question.key.clone(), question.kind))
+        }
+        Ask::Approval(_) => None,
+    });
+    let Some((request, question, kind)) = asked.filter(|(request, ..)| !on_its_way(s, request)) else { return false };
+    s.approvals_mut().choice(&request, &question).is_some_and(|given| {
+        given.key(ev, kind);
+        true
+    })
+}
+
 /// The key of the card that stands there, to give it the keyboard.
 pub fn card<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<String> {
     let first = waiting(s, session, directory).first().map(|request| request.id.clone());

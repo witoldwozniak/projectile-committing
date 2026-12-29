@@ -66,7 +66,7 @@ pub fn paste(s: &mut App, words: &str, tx: &Tx) {
 }
 
 /// Whether the key writes or takes back words, and does nothing else, such as sending them.
-fn types_words(ev: &KeyEvent) -> bool {
+pub fn types_words(ev: &KeyEvent) -> bool {
     matches!(ev.key, Key::Text(_) | Key::Backspace | Key::Delete)
 }
 

@@ -417,6 +417,23 @@ fn waiting(look: Look) -> Window {
     stage
 }
 
+fn beyond(look: Look) -> Window {
+    let mut stage = waiting(look);
+    let sides = &stage.part.canvases.get(ROOT).expect("it shows a chat").sides;
+    let (open, before) = (&sides[0].open, sides[0].tabs.iter());
+    let before = before.map(|tab| json!({"id": tab.id, "item": tab.item, "by": "agent", "shown": tab.shown}));
+    let more = ["src/lamp.rs", "docs/guide.md", "docs/rooms.csv"].into_iter().zip(20..);
+    let more = more.map(|(path, id)| json!({"id": id.to_string(), "item": a(path), "by": "agent", "shown": 3}));
+    let sides = json!([{"open": open, "tabs": before.chain(more).collect::<Vec<_>>()}]);
+    let canvas = json!({"revision": 3, "next": 30, "front": 0, "ratio": 0.5, "sides": sides});
+    let shown = Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) };
+    hear(&mut stage, &shown, &mut Tx::default());
+    // It is known only after the row was drawn.
+    let gone = ["21", "22"].map(|id| ((ROOT.to_owned(), id.to_owned()), crate::LOOKS));
+    stage.part.beyond = HashMap::from(gone);
+    stage
+}
+
 pub fn scenes() -> Vec<Scene> {
     const ONE: (f32, f32) = (740.0, 860.0);
     const TWO: (f32, f32) = (1240.0, 760.0);
@@ -458,6 +475,7 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("display/chat", "The place for a thread's chat", ONE, chat, draw),
+        Scene::new("display/beyond", "More of them than the row has room for", (560.0, 860.0), beyond, draw),
         Scene::new(
             "display/waiting",
             "What an agent showed while the user typed waits with a mark",

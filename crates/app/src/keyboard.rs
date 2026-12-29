@@ -116,6 +116,12 @@ pub fn key(s: &mut App, ev: &KeyEvent) -> bool {
     if !s.keyboard.lost || s.page != Page::Talk || covered(s) {
         return false;
     }
+    if let Some(place) = s.keyboard.place.as_ref().filter(|place| !place.answers)
+        && ::approvals::answer_field(&place.path).is_some()
+    {
+        let path = place.path.clone();
+        return approvals::types_words(ev) && ::approvals::write_on(s, &path, ev);
+    }
     let chat = match &s.keyboard.place {
         // Of a thread that has no text box any more, too: its words are kept.
         Some(place) if !place.answers => s.text_box.state.drafts().map(|draft| draft.session.clone()).find(|chat| {

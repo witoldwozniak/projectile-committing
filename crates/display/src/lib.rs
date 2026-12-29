@@ -2,7 +2,7 @@
 //! window has room. This crate belongs to the "Display" part of docs/plan.md, and `README.md` says how it works and where
 //! an editor plugs in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use host::{Beside, Host, Place, Scene};
@@ -101,6 +101,9 @@ pub struct State {
     scale: f32,
     /// What was on screen, for marks on a picture of it.
     kept: shown::Kept,
+    /// The marked tabs whose mark can be seen, by session and tab, and those that can't: since how many frames.
+    marks: HashSet<(String, String)>,
+    beyond: HashMap<(String, String), u8>,
     /// The tab that the user types in.
     held: Option<held::Held>,
 }
@@ -781,7 +784,28 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     reveal(s, &seen, tx);
     files::save(s, tx);
     left(s);
-    unmarked | files::aim(s, &seen, tx) | web::poll(s, &seen, tx) | term::poll(s, &seen, tx)
+    unmarked | beyond(s, tx) | files::aim(s, &seen, tx) | web::poll(s, &seen, tx) | term::poll(s, &seen, tx)
+}
+
+/// A new tab is taken for one out of sight only when this many frames didn't show it: the first one never does.
+const LOOKS: u8 = 3;
+
+/// Notes which marked tabs are out of sight in their row. Returns whether that changed.
+fn beyond<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let Some(session) = s.here() else { return false };
+    let state = s.display_mut();
+    let Some(canvas) = state.canvases.get(&session) else { return false };
+    let marked = canvas.tabs().filter(|tab| state.canvases.is_unseen(&session, &tab.id));
+    let marked: HashSet<(String, String)> = marked.map(|tab| (session.clone(), tab.id.clone())).collect();
+    state.marks.retain(|tab| marked.contains(tab));
+    let before = state.beyond.clone();
+    let looks = |tab: &(String, String)| before.get(tab).map_or(1, |looks| (looks + 1).min(LOOKS));
+    state.beyond = marked.difference(&state.marks).map(|tab| (tab.clone(), looks(tab))).collect();
+    if state.beyond.values().any(|looks| *looks < LOOKS) {
+        tx.wake_after(Duration::from_millis(16));
+    }
+    let shown = |all: &HashMap<(String, String), u8>| all.values().filter(|looks| **looks == LOOKS).count();
+    shown(&before) != shown(&state.beyond)
 }
 
 /// Keeps the open tabs in view when their row is wider than the display.

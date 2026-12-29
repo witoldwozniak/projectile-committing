@@ -70,6 +70,10 @@ pub struct Choice {
 /// The key of a field for an answer in one's own words begins like this.
 const OWN: &str = "own-";
 
+pub fn field_key(request: &str, question: &str) -> String {
+    format!("{OWN}{request}-{question}")
+}
+
 /// The key of the field for an answer in one's own words that Rune's path `path` leads into.
 pub fn field_at(path: &str) -> Option<String> {
     let part = path.split('/').map(|part| part.trim_start_matches("#!")).find(|part| part.starts_with(OWN))?;
@@ -108,6 +112,12 @@ impl Choice {
     pub fn write_for_test(&mut self, words: &str) {
         self.own = TextEdit::new(words);
         self.write(QuestionKind::Many);
+    }
+
+    /// A key for the field that isn't drawn now.
+    pub fn key(&mut self, ev: &rune::KeyEvent, question: QuestionKind) {
+        drop(self.own.key(ev, None));
+        self.write(question);
     }
 
     fn write(&mut self, question: QuestionKind) {
@@ -263,7 +273,7 @@ fn one<H: ApprovalsHost>(s: &H, id: &str, question: &Question, given: Option<&Gi
 fn field<H: ApprovalsHost>(s: &H, id: &str, question: &Question, given: &Choice, says: &str, live: bool) -> El {
     let look = s.look();
     let (request, asked, kind) = (id.to_owned(), question.key.clone(), question.kind);
-    let (written, key) = ((request.clone(), asked.clone()), format!("{OWN}{id}-{asked}"));
+    let (written, key) = ((request.clone(), asked.clone()), field_key(id, &question.key));
     let field = key.clone();
     let input = text_input(&given.own, text::BODY)
         .key(key)

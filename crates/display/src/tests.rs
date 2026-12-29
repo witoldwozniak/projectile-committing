@@ -2450,3 +2450,51 @@ fn what_an_agent_shows_behind_another_tab_is_marked_until_it_is_seen() {
     drawn.frame(1.0 / 60.0);
     assert_eq!(tabs(&mut drawn).len(), 1);
 }
+
+#[test]
+fn new_tabs_that_are_out_of_sight_are_counted_and_lead_there() {
+    let mut stage = waiting(Look::dark());
+    let known = stage.part.canvases.get(ROOT).unwrap().clone();
+    let mut tabs = vec![json!({"id": "1", "item": known.sides[0].front().item, "by": "agent", "shown": 1})];
+    let new = |at: usize| json!({"id": format!("{}", at + 20), "item": a(&format!("docs/a-long-name-{at}.md")), "by": "agent", "shown": 3});
+    tabs.extend((0..8).map(new));
+    let sides = json!([{"open": "1", "tabs": tabs}]);
+    let canvas = json!({"revision": 3, "next": 40, "front": 0, "ratio": 0.5, "sides": sides});
+    let shown = Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) };
+    hear(&mut stage, &shown, &mut Tx::default());
+    let mut drawn = drawn(stage, LONE);
+    let settle = |drawn: &mut Runtime<Window>| {
+        for _ in 0..40 {
+            drawn.update(|s, tx| _ = poll(s, tx));
+            drawn.frame(1.0 / 60.0);
+        }
+    };
+    let says = |drawn: &mut Runtime<Window>| {
+        let tree = drawn.accessibility_tree();
+        let labels = tree.nodes.iter().filter_map(|(_, node)| node.label().map(str::to_owned));
+        labels.into_iter().find(|label| label.ends_with("out of sight"))
+    };
+    drawn.update(|s, tx| _ = poll(s, tx));
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(says(&mut drawn), None, "it isn't known in the first frame");
+    settle(&mut drawn);
+    let count = |says: Option<String>| says.map_or(0, |says| says.split(' ').next().unwrap().parse::<usize>().unwrap());
+    let before = count(says(&mut drawn));
+    assert!((3..8).contains(&before), "{before}");
+    click(&mut drawn, "beyond-0");
+    settle(&mut drawn);
+    assert!(drawn.presented(&format!("tab-{}", 28 - before)).is_some());
+    // Those that went out of sight on the other side count too.
+    assert!(count(says(&mut drawn)) > 0);
+    // A plain wheel over the row moves it too.
+    let first = |drawn: &Runtime<Window>| drawn.presented("tab-20").expect("it is in the row").0[0];
+    let (left, (x, y)) = (first(&drawn), (LONE.0 / 2.0, 20.0));
+    drawn.pointer_move(x, y);
+    drawn.wheel_event(rune::WheelEvent::new(0.0, 60.0).at(x, y));
+    settle(&mut drawn);
+    assert!(first(&drawn) > left, "{} and {left}", first(&drawn));
+    // With room for all, there is nothing to say.
+    drawn.set_viewport((3000.0, 860.0), 1.0);
+    settle(&mut drawn);
+    assert_eq!(says(&mut drawn), None);
+}
