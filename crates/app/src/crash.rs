@@ -143,12 +143,14 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             }
         }
     }
-    if s.clock < s.crash.next {
+    // Asked once, because it goes on.
+    let now = s.clock();
+    if now < s.crash.next {
         if waits(s) {
-            tx.wake_after(Duration::from_secs_f64(s.crash.next - s.clock));
+            tx.wake_after(Duration::from_secs_f64(s.crash.next - now));
         }
     } else {
-        s.crash.next = s.clock + EVERY;
+        s.crash.next = now + EVERY;
         look(s);
     }
     s.crash.failed != before
