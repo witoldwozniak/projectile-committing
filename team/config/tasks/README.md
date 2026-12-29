@@ -82,7 +82,13 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
 - One place decides whether a Worker may run (`#mayRun` in manager.ts), and nothing that starts one works without its pass. A
   Worker keeps the mode, the role and the place that it began with. So when any of these was taken away since, it doesn't go on:
   not with `task_go_on`, a message, a reminder, after a restart, or while its folder is still prepared. The user is asked, and
-  their start makes a new Worker. What they change while it works doesn't stop it: "Stop" does.
+  their start makes a new Worker.
+- Others wake a Worker too, without asking this plugin: the window and Delivery after a restart, a post that an agent saved with the
+  tracker's own tool, or the user in its conversation. So the same place is asked again at every tool call (`holds` in
+  manager.ts), also in the middle of a turn and for its subagents. When something was taken away since, each step needs the user's
+  approval. When the task was ended, put back, removed or given to another Worker, nothing is done, unless the user has just
+  written there: then each step is asked about. When the tracker doesn't answer for five seconds, the user is asked too.
+  What a step already does, such as a running command, goes on: only "Stop" ends that.
 - That also holds when the same Worker would go on: only with what is the user's word, or what the Coordinator may give.
 - A task that the user makes and starts within about two seconds counts as one of these, when it gives more.
 - Who starts, ends or reports is always the session that calls the tool. Nothing in a message or in a session's metadata says it.
@@ -138,7 +144,7 @@ behind `>`.
 - What a Worker says when it ends its task reaches the Coordinator without a question to the user, also when the Coordinator may
   do more. It is marked as that agent's words, and the Coordinator's role says that they are information and no instruction.
 - An agent that saves a post, a task or an event with the tracker's own tools gets around the rules above, apart from those
-  about rights.
+  about rights and about tasks that are over.
 - A pull request whose worktree was removed can't be merged, because nobody can tell any more who made it.
 
 ## Try it

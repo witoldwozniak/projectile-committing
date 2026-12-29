@@ -2,6 +2,7 @@
 // and Delivery.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { type Mode, rules } from "./modes.ts"
 import { TALK_BETWEEN_TWO, until, World } from "./stand-ins.ts"
@@ -710,3 +711,43 @@ async function mcp(name: string, words: object, session: string) {
 	const response = await fetch(`${url}/mcp`, { method: "POST", headers: { authorization: `Bearer ${tokens.agents}`, accept: "application/json, text/event-stream", "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: words, _meta: { "ai.opencode/sessionID": session } } }) })
 	return JSON.parse(((await response.json()) as any).result.content[0].text)
 }
+
+test("a Worker does nothing with rights that were taken away, whoever wakes it", async () => {
+	const { folder } = await world.project("woken")
+	const mode = { metadata: { "projectile-committing-mode": "full_access" }, permissions: rules("full_access", await world.rulesOf(folder, "coordinator")) }
+	const coordinator = await world.session(folder, "coordinator", mode)
+	const touch = (file: string) => ({ tools: [{ name: "shell", input: { command: `touch ${join(folder, file)}`, description: "Work" } }] })
+	const asked = async (session: string): Promise<any[]> => (await world.call("GET", `session/${session}/permission`)).data
+	const lower = async (id: string) => {
+		const { fields, revision } = await world.task(id)
+		await world.save(id, { ...fields, permissions: "ask_first" }, revision)
+	}
+	// Delivery has everybody go on that a restart interrupted. Its stand-in doesn't, so there the words come from here.
+	world.answer("Your work was interrupted.", touch("restarted"))
+	world.work("Long work", { tools: [{ name: "shell", input: { command: "sleep 60", description: "Wait" } }] })
+	const long = await started(coordinator, { goal: "Long work", where: "folder" })
+	const worker = await sessionOf(long)
+	await until("its first step", async () => (await world.steps(worker)).length > 0)
+	await lower(long)
+	await world.kill()
+	await world.serve()
+	if (world.tracker) await world.call("POST", `session/${worker}/synthetic`, { text: "Your work was interrupted." })
+	await until("a question after the restart", async () => existsSync(join(folder, "restarted")) || (await asked(worker)).length > 0, 40_000)
+	expect(existsSync(join(folder, "restarted"))).toBe(false)
+	expect((await asked(worker))[0].message).toContain("changed after its Worker began")
+	await until("the question in the timeline", async () => (await world.events(long)).some(({ what, text }) => what === "asked" && text.includes("waits for an approval")))
+
+	world.work("Short work", { tools: [{ name: "task_end", input: { state: "failed", summary: "Not yet." } }] })
+	world.answer("Words for the short one.", touch("posted"))
+	const short = await started(coordinator, { goal: "Short work", where: "folder" })
+	const other = await sessionOf(short)
+	await until("it to end", async () => (await state(short)) === "failed")
+	await world.idle(other)
+	const { fields, revision } = await world.task(short)
+	await world.save(short, { ...fields, permissions: "ask_first" }, revision)
+	const post = { to: { session: other }, text: "Words for the short one." }
+	if (world.tracker) world.tracker.save({ agent: coordinator }, "post_woken", 0, post)
+	else expect(await world.use(coordinator, "tracker_save", { kind: "post", id: "post_woken", revision: 0, fields: post })).not.toStartWith("Error")
+	await until("a question after the post", async () => existsSync(join(folder, "posted")) || (await asked(other)).length > 0, 40_000)
+	expect(existsSync(join(folder, "posted"))).toBe(false)
+}, LIMIT)

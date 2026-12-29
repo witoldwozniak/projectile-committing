@@ -62,6 +62,22 @@ const plugin: Plugin.Plugin = {
 			event.message = `${event.metadata.from} wants to write this to ${event.resources[0]}, which may do more:\n${event.metadata.message}`
 		})
 
+		// Whoever woke a Worker, what counts is what it does then. `manager.holds` decides that for all of them.
+		const holds = (sessionID: string) => manager.holds(sessionID).catch((problem) => ({ effect: "ask" as const, why: `It can't be told whether this Worker may still go on: ${words(problem)}` }))
+		await ctx.permission.hook("evaluate", async (event) => {
+			// The mode that allows the least lets an agent ask the user something, too.
+			if (event.effect === "deny" || event.action === "question") return
+			const held = await holds(event.sessionID)
+			if (!held) return
+			event.effect = held.effect
+			event.message = [held.why, event.message].filter(Boolean).join("\n")
+		})
+		// Some tools ask for no permission in any mode, such as those for automations.
+		await ctx.tool.hook("execute.before", async ({ sessionID }) => {
+			const held = await holds(sessionID)
+			if (held?.effect === "deny") throw new Error(held.why)
+		})
+
 		await ctx.tool.transform((tools) => {
 			const add = (name: string, description: string, properties: object, required: string[], execute: (input: any, context: any) => Promise<string>) =>
 				tools.add({
@@ -260,7 +276,9 @@ const plugin: Plugin.Plugin = {
 		const told = new Map<string, string>()
 		await ctx.session.hook("prompt", async ({ sessionID, metadata }) => {
 			// Not what this plugin or another agent says.
-			if (metadata?.sessionOrigin === undefined && (metadata?.[BY] === undefined || metadata[BY] === "user")) await manager.spoke(sessionID).catch((problem) => console.error("tasks: an answer of the user wasn't seen:", words(problem)))
+			const user = metadata?.sessionOrigin === undefined && (metadata?.[BY] === undefined || metadata[BY] === "user")
+			manager.heardFrom(sessionID, user)
+			if (user) await manager.spoke(sessionID).catch((problem) => console.error("tasks: an answer of the user wasn't seen:", words(problem)))
 			try {
 				const now = instructions()
 				if (told.get(sessionID) === now) return

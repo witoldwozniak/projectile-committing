@@ -147,3 +147,119 @@ test("when the user has it go on", async () => {
 	await Bun.sleep(3000)
 	for (const { name, runs, session } of cells) expect([name, (await heard(session)).some((text) => text.includes("The user has you go on"))]).toEqual([name, runs])
 }, LIMIT)
+
+// What wakes a Worker without asking this plugin. What it does then is asked about instead, at each step.
+
+const touch = (file: string) => ({ tools: [{ name: "shell", input: { command: `touch ${file}`, description: "Work" } }] })
+const pending = async (session: string): Promise<any[]> => (await world.call("GET", `session/${session}/permission`)).data
+const post = (session: string, text: string) => {
+	if (!("record" in world.tracker!.save({ agent: coordinator }, `post_way${++count}`, 0, { to: { session }, text }))) throw new Error("The post wasn't saved.")
+}
+const wake = (session: string, text: string) => world.call("POST", `session/${session}/synthetic`, { text })
+
+/** How it is woken from elsewhere. */
+const ELSEWHERE: Record<string, { restarts?: boolean; wakes: (worker: string, words: string) => Promise<unknown> | unknown }> = {
+	"an agent saves a post with the tracker's own tool": { wakes: post },
+	"the window has it go on after a restart": { restarts: true, wakes: wake },
+	"the user writes in its conversation": { wakes: (worker, text) => world.call("POST", `session/${worker}/prompt`, { text, metadata: { "projectile-committing-by": "user" } }) },
+}
+for (const [way, { restarts, wakes }] of Object.entries(ELSEWHERE))
+	test(`when ${way}`, async () => {
+		const cells = await Promise.all(
+			Object.entries(CHANGES).map(async ([name, { runs, does }]) => {
+				const id = `task_way${++count}`
+				const file = join(world.home, `did${count}`)
+				world.work(`${way}, ${name}`, ...((restarts ? [wait(join(world.home, "never"))] : [failed]) as any))
+				world.answer(`Words for ${id}.`, touch(file))
+				await begins(id, `${way}, ${name}`)
+				return { id, file, name, runs, does, session: await worker(id) }
+			}),
+		)
+		await seen()
+		await Promise.all(cells.map(({ id, does }) => does(id)))
+		await seen()
+		if (restarts) {
+			await world.kill()
+			await world.serve()
+		}
+		await Promise.all(cells.map(({ id, session }) => wakes(session, `Words for ${id}.`)))
+		for (const { name, file, runs, session } of cells) {
+			await until(`${name}: a step or a question`, async () => existsSync(file) || (await pending(session)).length > 0, 30_000)
+			expect([name, existsSync(file)]).toEqual([name, runs])
+			if (!runs) expect([name, (await pending(session))[0].message]).toEqual([name, expect.stringContaining("changed after its Worker began")])
+		}
+		// The user's yes is enough.
+		const { session, file } = cells.find(({ runs }) => !runs)!
+		await world.call("POST", `session/${session}/permission/${(await pending(session))[0].id}/reply`, { decision: "once" })
+		await until("what the user allowed", () => existsSync(file))
+	}, LIMIT)
+
+test("in the middle of a turn, also for its subagents", async () => {
+	const cells = await Promise.all(
+		["the user lowers the rights", "nothing"].flatMap((name) =>
+			[false, true].map(async (below) => {
+				const id = `task_way${++count}`
+				const [gate, file] = [join(world.home, `gate${count}`), join(world.home, `did${count}`)]
+				if (below) {
+					world.answer(`Help ${id}.`, wait(gate), touch(file))
+					world.work(`Middle ${id}`, { tools: [{ name: "subagent", input: { agent: "general", description: "Help", prompt: `Help ${id}.` } }] })
+				} else world.work(`Middle ${id}`, wait(gate), touch(file))
+				// The roles of this project have no subagents, but the user can take another agent.
+				await begins(id, `Middle ${id}`, below ? { agent: "build" } : {})
+				const session = await worker(id)
+				let works = session
+				if (below) await until("the subagent", async () => {
+					works = (await world.sessions()).find(({ parentID }) => parentID === session)?.id ?? works
+					return works !== session && (await world.steps(works)).length > 0
+				})
+				return { id, name, below, gate, file, works, ...CHANGES[name]! }
+			}),
+		),
+	)
+	// At once, without a look in between.
+	for (const { does, id, gate } of cells) {
+		await does(id)
+		writeFileSync(gate, "")
+	}
+	for (const { name, below, file, runs, works } of cells) {
+		await until(`${name}, ${below}: a step or a question`, async () => existsSync(file) || (await pending(works)).length > 0)
+		expect([name, below, existsSync(file)]).toEqual([name, below, runs])
+	}
+}, LIMIT)
+
+test("nobody wakes the Worker of a task that is over, but the user can", async () => {
+	const over: Record<string, (id: string) => Promise<void> | void> = {
+		"the user stopped it": (id) => change("user", id, { state: "failed" }),
+		"the user put it back": (id) => change("user", id, { state: "next" }),
+		"the user started it with another Worker": (id) => change("user", id, { state: "working", agent: "reviewer" }),
+		"it was removed": (id) => void world.tracker!.records.delete(id),
+	}
+	const cells = await Promise.all(
+		Object.entries(over).map(async ([name, does]) => {
+			const id = `task_way${++count}`
+			const files = [join(world.home, `did${count}`), join(world.home, `did${count}again`)] as const
+			world.work(`Over ${id}`, name === "the user started it with another Worker" ? failed : wait(join(world.home, "never")))
+			// A tool that asks for no permission in any mode is held back too.
+			world.answer(`Words for ${id}.`, touch(files[0]), { tools: [{ name: "todowrite", input: { todos: [] } }] })
+			world.answer(`The user's words for ${id}.`, touch(files[1]))
+			await begins(id, `Over ${id}`)
+			return { id, name, does, files, session: await worker(id) }
+		}),
+	)
+	await seen()
+	for (const { id, does } of cells) await does(id)
+	for (const { name, session } of cells) await until(`${name}: its end`, async () => !(await world.active()).includes(session))
+	await seen()
+	for (const { id, session } of cells) post(session, `Words for ${id}.`)
+	for (const { name, files, session } of cells) {
+		const steps = async () => (await world.steps(session)).slice(-2)
+		await until(`${name}: two steps`, async () => (await heard(session)).some((text) => text.includes("Words for")) && !(await world.active()).includes(session) && (await steps()).every(({ state }) => state.status === "error"))
+		expect([name, existsSync(files[0]), (await steps()).map(({ state }) => /does nothing more by itself/.test(JSON.stringify(state)))]).toEqual([name, false, [true, true]])
+		expect(await pending(session)).toEqual([])
+	}
+	for (const { id, session } of cells) await world.call("POST", `session/${session}/prompt`, { text: `The user's words for ${id}.`, metadata: { "projectile-committing-by": "user" } })
+	for (const { name, files, session } of cells) {
+		await until(`${name}: a question`, async () => (await pending(session)).length > 0)
+		expect([name, existsSync(files[1])]).toEqual([name, false])
+	}
+}, LIMIT)

@@ -29,6 +29,8 @@ const DAY = 24 * HOUR
 /** So long the window may take between the event of a stop and the change of the task. */
 const BETWEEN_MS = 10_000
 const MINUTE = 60_000
+/** So long a tool call waits for a tracker that doesn't answer, such as while it is started again. */
+const TRACKER_MS = 5000
 
 /** The errors of a model that mean that a limit is used up. The window asks the user what to do then. The same list is in
  * crates/opencode/src/halts.rs. */
@@ -200,6 +202,10 @@ export class Manager {
 	readonly #landing = new Set<string>()
 	/** Tasks that the user started, while that is looked at. */
 	readonly #starting = new Set<string>()
+	/** The Workers that sessions work for, which never changes. */
+	readonly #workers = new Map<string, { session: string; task: string }>()
+	/** Sessions whose last message says that it is the user's. */
+	readonly #spoken = new Set<string>()
 	#policy!: Policy
 	#timer: ReturnType<typeof setInterval> | undefined
 	#listening: { to: Plugin.Context; end: AbortController } | undefined
@@ -560,6 +566,55 @@ export class Manager {
 			if (more) return more
 		}
 		return new Pass("a Worker")
+	}
+
+	/** What holds a session back that works on a task, asked at every tool call: whoever woke a Worker, such as the window after a
+	 * restart, a post or the user, it does nothing with what was taken away, and nothing by itself for a task that was ended.
+	 * The user can still allow each thing. Subagents of a Worker count as the Worker. */
+	async holds(session: string): Promise<{ effect: "ask" | "deny"; why: string } | undefined> {
+		for (const end = Date.now() + TRACKER_MS; ; await Bun.sleep(200)) {
+			try {
+				const worker = await this.#workerOf(session)
+				if (!worker) return undefined
+				const over = await this.#isOver(worker.session, worker.task)
+				// Whoever wrote last is only a claim, which any agent with a shell can make. It gets no more than a question.
+				if (over) return { effect: this.#spoken.has(session) || this.#spoken.has(worker.session) ? "ask" : "deny", why: `${over} Its Worker does nothing more by itself. End your turn.` }
+				const pass = await this.#mayRun((await this.#task(worker.task))!, undefined, "same")
+				return pass instanceof Pass ? undefined : { effect: "ask", why: `${pass} So every step needs the user's approval. For a Worker with what the task says now, the user stops it and starts the task again.` }
+			} catch (problem) {
+				if (!(problem instanceof Unreachable)) throw problem
+				if (Date.now() > end) return { effect: "ask", why: `It can't be told whether the user took something away from this task meanwhile: ${problem.message}` }
+			}
+		}
+	}
+
+	/** Why the Worker `session` has nothing to do for `task` any more. */
+	async #isOver(session: string, task: string): Promise<string | undefined> {
+		const record = await this.#task(task)
+		if (!record) return "Its task was removed."
+		if (record.fields.session !== session) return "Another Worker has its task now."
+		if (await this.#ended(record)) return "Its task was ended, and only the user starts it again."
+		return record.fields.state === "next" ? "Its task was put back for later." : undefined
+	}
+
+	/** The Worker that a session is, or that it works for as a subagent. */
+	async #workerOf(session: string): Promise<{ session: string; task: string } | undefined> {
+		const known = this.#workers.get(session)
+		if (known) return known
+		for (let id: string | undefined = session; id !== undefined; id = (await this.harness.session(id))?.parentID) {
+			const worker = (await this.#storage.get(`worker:${id}`)) as unknown as Worker | undefined
+			if (!worker) continue
+			const found = { session: id, task: worker.task }
+			this.#workers.set(session, found)
+			return found
+		}
+		return undefined
+	}
+
+	/** Who wrote to a session last, as far as the message says. */
+	heardFrom(session: string, user: boolean) {
+		if (user) this.#spoken.add(session)
+		else this.#spoken.delete(session)
 	}
 
 	/** Starts a session with something that this program says, when it may run. Otherwise the user is asked. */
@@ -1466,6 +1521,8 @@ export class Manager {
 			if (worker && works(worker)) await this.harness.stop(worker.id)
 		} else if ((await this.#ended(record)) && (await this.#storage.get(`stop:${id}`)) === "new") {
 			const session = fields.session!
+			// What the user wrote before that has nothing to do with what comes now.
+			this.#spoken.delete(session)
 			const worker = await this.harness.session(session)
 			if (worker && works(worker)) await this.harness.stop(session)
 			const home = (await this.tracker.all<Project>("project")).find((one) => one.id === fields.project)?.fields.directory
