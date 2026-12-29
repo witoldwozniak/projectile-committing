@@ -1,7 +1,7 @@
 // Several worktrees of one repository at the same moment, also by several programs.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { alone, LOCK } from "./turns.ts"
@@ -99,3 +99,38 @@ test("without the program for the lock nothing is made, and it says so", async (
 	expect(answer.errors).toContain("`flock` isn't there")
 	expect(existsSync(join(home, "unlocked"))).toBe(false)
 })
+
+test("what a hook leaves running keeps nobody from their turn", async () => {
+	const [hook, pid] = [join(repository, ".git/hooks/post-checkout"), join(home, "pid")]
+	mkdirSync(join(repository, ".git/hooks"), { recursive: true })
+	writeFileSync(hook, `#!/bin/sh\nsleep 60 >/dev/null 2>&1 </dev/null &\necho $! >> ${pid}\n`)
+	chmodSync(hook, 0o755)
+	try {
+		const begun = Date.now()
+		await make("hooked")
+		await make("hooked too")
+		await trees.remove({ directory: join(home, "hooked"), force: true } as any, never)
+		expect(Date.now() - begun).toBeLessThan(5000)
+		// They do run on. Otherwise this shows nothing.
+		for (const one of readFileSync(pid, "utf8").trim().split("\n")) expect(existsSync(`/proc/${one}`)).toBe(true)
+	} finally {
+		rmSync(hook)
+		for (const one of readFileSync(pid, "utf8").trim().split("\n")) process.kill(Number(one))
+	}
+}, 20_000)
+
+test("whoever waits too long says for what", async () => {
+	const lock = join(repository, ".git", LOCK)
+	const other = Bun.spawn(["flock", lock, "sh", "-c", "echo; exec sleep 60"], { stdout: "pipe", detached: true })
+	await other.stdout.getReader().read()
+	const options = { cwd: repository, env: process.env }
+	try {
+		for (const answer of [await alone(["worktree", "add", "--detach", join(home, "late")], options, 1), await alone(["worktree", "add", "--detach", join(home, "late")], { ...options, limit: 500 })]) {
+			expect(answer.exit).not.toBe(0)
+			expect(answer.errors).toContain(lock)
+		}
+		expect(existsSync(join(home, "late"))).toBe(false)
+	} finally {
+		process.kill(-other.pid, "SIGKILL")
+	}
+}, 20_000)

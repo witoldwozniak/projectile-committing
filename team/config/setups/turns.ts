@@ -13,6 +13,10 @@ const HALF = /\/worktrees\/[^\n]*\/commondir/
 /** So often it is tried, with a longer pause each time. That is about three seconds. */
 const TRIES = 6
 const PAUSE_MS = 200
+/** So long one waits for the others: many worktrees of a large repository take a while. */
+const WAITS_SECONDS = 15 * 60
+/** What `flock` ends with then. Git doesn't. */
+const WAITED = 117
 
 /** Runs a command, and again when it met a worktree that somebody had only half made, such as an agent in its shell. Git has done
  * nothing then. */
@@ -25,12 +29,18 @@ export async function patient(command: string[], options: Options): Promise<Ran>
 	}
 }
 
-/** `git …` for what changes worktrees or branches: one after the other for each repository, also from several programs. Git holds the
- * lock itself, so it ends with Git, also after a kill. */
-export async function alone(words: string[], options: Options): Promise<Ran> {
+/** `git …` for what changes worktrees or branches: one after the other for each repository, also from several programs. `flock` alone
+ * holds the lock until Git ends, also when this server is killed. Git doesn't get it: it would hand it on to whatever a hook leaves
+ * running, and nobody else would ever have their turn. */
+export async function alone(words: string[], options: Options, seconds = WAITS_SECONDS): Promise<Ran> {
 	// Going on without the lock would only fail now and then, and nobody would know why.
 	if (!Bun.which("flock", { PATH: options.env.PATH ?? "" })) return { out: "", errors: "The program `flock` isn't there. It comes with util-linux, and without it two worktrees could be made at the same moment, which Git can't do.", late: false, cut: false }
 	const found = await run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], options)
 	// What is wrong is said by the command itself.
-	return patient(found.exit === 0 ? ["flock", join(found.out.trim(), LOCK), "git", ...words] : ["git", ...words], options)
+	if (found.exit !== 0) return patient(["git", ...words], options)
+	const lock = join(found.out.trim(), LOCK)
+	const ran = await patient(["flock", "--close", "--wait", String(seconds), "--conflict-exit-code", String(WAITED), lock, "git", ...words], options)
+	if (ran.exit !== WAITED && !ran.late) return ran
+	const why = `It took too long. Other worktrees of this repository are made or removed one after the other, and one of them may still be at it: whoever does that holds ${lock}.`
+	return { ...ran, errors: [ran.errors.trim(), why].filter(Boolean).join("\n\n") }
 }
