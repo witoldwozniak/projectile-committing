@@ -1133,6 +1133,30 @@ fn whatever_has_the_keyboard_keeps_it_when_the_window_changes_its_width() {
     }
 }
 
+/// The button that leads there goes with its side, and a space would press a button of the strip then.
+#[test]
+fn whoever_goes_back_to_the_chat_writes_there() {
+    let mut app = app();
+    exists(&mut app);
+    app.page = Page::Talk;
+    let mut drawn = in_window(app, (700.0, 800.0));
+    let frames = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let space = |drawn: &mut rune::Runtime<App>| {
+        drawn.key(rune::KeyEvent { key: rune::Key::Text(" ".into()), mods: rune::Mods::NONE });
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    frames(&mut drawn);
+    host::click(&mut drawn, "show-display");
+    frames(&mut drawn);
+    let mut has = false;
+    drawn.update(|_, tx| has = tx.focus_within("show-chat"));
+    assert!(has, "the way back has it, and no button of the strip");
+    host::click(&mut drawn, "show-chat");
+    frames(&mut drawn);
+    space(&mut drawn);
+    assert_eq!((drawn.state.page, &*drawn.state.writing().edit.text), (Page::Talk, " "));
+}
+
 /// Whatever stands above the text box scrolls, so that it stays in sight.
 #[test]
 fn the_text_box_stays_in_sight_in_a_low_window() {
