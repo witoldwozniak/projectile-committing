@@ -3,7 +3,7 @@
 
 import type { Computer } from "../needs.ts"
 import { Problem } from "../problem.ts"
-import { protonPass, token } from "./accounts.ts"
+import { claude, protonPass, token } from "./accounts.ts"
 import { git } from "./git.ts"
 import { sound, uses } from "./programs.ts"
 
@@ -87,7 +87,7 @@ export interface Row {
 }
 
 /** In the order in which they stand in the window. */
-export const ROWS: Row[] = [uses, git, protonPass, token, sound]
+export const ROWS: Row[] = [uses, git, protonPass, token, claude, sound]
 
 /** The click on a button, with what was typed. */
 export interface Do {

@@ -1,4 +1,4 @@
-// The user's sign-in at Proton Pass and the team's token for GitHub.
+// The user's sign-ins at Proton Pass and in Claude Code, and the team's token for GitHub.
 //
 // The user's own sign-in at Proton Pass is used only when they click here, and when the team starts. So a look at the rows,
 // which happens each time the window comes to the front, never asks Proton Pass: it says what was found out at the last click.
@@ -47,13 +47,15 @@ async function passed(at: At, what: string, args: string[], input?: string) {
 	return out
 }
 
-/** Only a page of Proton itself is opened to sign in. */
-export function protons(line: string): string | undefined {
+/** The first page in `line` that is on one of `hosts` or below it. Only such a page is offered to sign in on. */
+export function pageOf(hosts: string[], line: string): string | undefined {
 	for (const [word] of line.matchAll(/https:\/\/\S+/g)) {
 		const address = URL.parse(word)
-		if (address && !address.username && !address.port && /(^|\.)proton\.me$/.test(address.hostname)) return address.href
+		if (address && !address.username && !address.port && hosts.some((host) => `.${address.hostname}`.endsWith(`.${host}`))) return address.href
 	}
 }
+const PROTON = ["proton.me"]
+const ANTHROPIC = ["claude.ai", "claude.com", "anthropic.com"]
 
 export const protonPass: Row = {
 	id: "proton_pass",
@@ -84,7 +86,7 @@ export const protonPass: Row = {
 		const { code, errors } = await at.run(
 			[PASS, "login"],
 			(line) => {
-				const address = protons(line)
+				const address = pageOf(PROTON, line)
 				if (address) say.link?.({ label: "Open Proton's page", address })
 			},
 			{ limit: LOGIN_MS },
@@ -95,6 +97,48 @@ export const protonPass: Row = {
 			return
 		}
 		throw new Problem(code === 0 ? "Proton Pass still says that nobody is signed in." : `The sign-in didn't work. ${said(errors) || "It took too long, or was given up."}`)
+	},
+}
+
+/** The oldest Claude Code that OpenCode works with. */
+const CLAUDE = "2.1.248"
+
+export const claude: Row = {
+	id: "claude",
+	group: "extra",
+	title: "Claude Code, for a Claude subscription",
+	why: "Agents answer with a Claude subscription through it. It keeps its sign-in itself, and this app never reads that.",
+	async check(at) {
+		if (!at.computer.which("claude")) return { state: "missing", says: "It isn't installed. You need it only for a Claude subscription.", link: { label: "Open its instructions", address: "https://code.claude.com/docs/en/setup" } }
+		const version = at.computer.version("claude").match(/^\d+\.\d+\.\d+/)?.[0]
+		if (!version) return { state: "unknown", says: "It doesn't say which version it is." }
+		if (Bun.semver.order(version, CLAUDE) < 0) return { state: "missing", says: `It is ${version}, and ${CLAUDE} or newer is needed.`, copy: "claude update" }
+		const { out } = await at.run(["claude", "auth", "status"], undefined, { limit: ANSWER_MS })
+		const signedIn = (() => {
+			try {
+				return (JSON.parse(out) as { loggedIn?: unknown }).loggedIn
+			} catch {}
+		})()
+		if (signedIn === true) return { state: "there", says: `Claude Code ${version} says that you are signed in. Connect it on the page "Accounts", if it isn't yet.` }
+		if (signedIn !== false) return { state: "unknown", says: `Claude Code ${version} doesn't say whether you are signed in.` }
+		return {
+			state: "missing",
+			says: `Claude Code ${version} is there, and nobody is signed in.`,
+			button: "Sign in",
+			shows: "Runs claude auth login, which opens Claude's page in your browser. Your password goes to that page alone.",
+		}
+	},
+	async do(at, _, say) {
+		const { code } = await at.run(
+			["claude", "auth", "login"],
+			(line) => {
+				const address = pageOf(ANTHROPIC, line)
+				if (address) say.link?.({ label: "Open Claude's page", address })
+			},
+			{ limit: LOGIN_MS },
+		)
+		// What it writes can hold the page's address, so it isn't repeated.
+		if (code !== 0) throw new Problem('The sign-in didn\'t work, took too long or was given up. "Sign in to Claude…" on the page "Accounts" does it in a terminal, where Claude Code says more.')
 	},
 }
 

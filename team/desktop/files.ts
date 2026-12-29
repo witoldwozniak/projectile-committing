@@ -3,7 +3,7 @@
 import { REPOSITORY } from "../repository.ts"
 
 /** What `start.ts` consists of. The installed app has a copy of each, and doesn't start when one is missing. */
-export const START = ["start.ts", "control.ts", "terminals.ts", "home.ts", "problem.ts", "repository.ts", "needs.ts", "setup/git.ts", "setup/programs.ts", "setup/rows.ts", "setup/run.ts"]
+export const START = ["start.ts", "control.ts", "terminals.ts", "home.ts", "problem.ts", "repository.ts", "needs.ts", "setup/accounts.ts", "setup/git.ts", "setup/programs.ts", "setup/rows.ts", "setup/run.ts"]
 
 /** The program behind the menu entry. It finds the window that was installed with it before any other. */
 export function launcher(app: string, bun: string) {

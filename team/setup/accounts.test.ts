@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PASSWORD, Server } from "../config/setups/stand-ins.ts"
 import { computer } from "../needs.ts"
-import { protons } from "./accounts.ts"
+import { pageOf } from "./accounts.ts"
 import { carryOut, look, type At, type Link } from "./rows.ts"
 import { here } from "./run.ts"
 
@@ -125,9 +125,9 @@ test("an extra password is a matter for a terminal", async () => {
 })
 
 test("only addresses of Proton count", () => {
-	for (const good of ["https://account.proton.me/x", "https://proton.me/", "Go to https://pass.proton.me/login?a=b now"]) expect(protons(good)).toBeDefined()
+	for (const good of ["https://account.proton.me/x", "https://proton.me/", "Go to https://pass.proton.me/login?a=b now"]) expect(pageOf(["proton.me"], good)).toBeDefined()
 	for (const bad of ["http://account.proton.me/x", "https://proton.me.evil.example/", "https://evilproton.me/", "https://account.proton.me@evil.example/", "https://me@account.proton.me/", "https://account.proton.me:8443/", "nothing", "https://"])
-		expect([bad, protons(bad)]).toEqual([bad, undefined])
+		expect([bad, pageOf(["proton.me"], bad)]).toEqual([bad, undefined])
 })
 
 test("a token is tried, saved, read again and handed to the team, and shows nowhere", async () => {
@@ -222,6 +222,38 @@ test("a team that doesn't take the token gets it at its next start, and the answ
 	expect(problem).toContain("counts from the next start")
 	expect(problem).not.toContain("lampoil")
 	expect(vaults.Agents!.length).toBe(1)
+})
+
+test("Claude Code says itself whether it is new enough and signed in", async () => {
+	const { at, row, click, links, lines } = world()
+	const says = (version: string, status: string, login = 0) => {
+		at.computer = { ...at.computer, version: () => version }
+		at.run = async (command, say) => {
+			if (command[2] === "status") return { code: 1, out: status, errors: "" }
+			expect(command).toEqual(["claude", "auth", "login"])
+			say?.("If the browser doesn't open, visit: https://claude.com/oauth/authorize?state=lampoil")
+			return { code: login, out: "", errors: "lampoil" }
+		}
+	}
+	says("2.1.248 (Claude Code)", '{"loggedIn": true, "email": "ada@example.com"}')
+	const there = await row("claude")
+	expect(there.state).toBe("there")
+	expect(JSON.stringify(there)).not.toContain("ada@")
+	says("2.1.99 (Claude Code)", "")
+	expect(await row("claude")).toMatchObject({ state: "missing", copy: "claude update" })
+	for (const [version, status] of [["", ""], ["2.1.300 (Claude Code)", "no JSON"], ["2.1.300 (Claude Code)", "{}"]] as const) {
+		says(version, status)
+		expect((await row("claude")).state).toBe("unknown")
+	}
+	says("2.1.300 (Claude Code)", '{"loggedIn": false}')
+	expect(await click("claude")).toBeUndefined()
+	expect(links).toEqual([{ label: "Open Claude's page", address: "https://claude.com/oauth/authorize?state=lampoil" }])
+	says("2.1.300 (Claude Code)", '{"loggedIn": false}', 1)
+	const problem = await click("claude")
+	expect(problem).toContain("didn't work")
+	expect(problem + lines.join()).not.toContain("lampoil")
+	at.computer = { ...at.computer, which: () => null }
+	expect(await row("claude")).toMatchObject({ state: "missing", link: { address: "https://code.claude.com/docs/en/setup" } })
 })
 
 test("before there is a team nothing is asked", async () => {

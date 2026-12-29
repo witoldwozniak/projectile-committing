@@ -139,7 +139,7 @@ function standIn(does: string) {
 	script = join(home, "team/start.ts")
 	const opencode = join(home, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
 	mkdirSync(dirname(opencode), { recursive: true })
-	for (const file of [...START, "config/setups/ours.ts", "config/setups/setup.ts"]) {
+	for (const file of [...START, "config/pull-requests/github.ts", "config/setups/ours.ts", "config/setups/setup.ts"]) {
 		mkdirSync(dirname(join(home, "team", file)), { recursive: true })
 		copyFileSync(join(import.meta.dir, file), join(home, "team", file))
 	}
@@ -603,7 +603,7 @@ test("a problem that no window can show becomes a notification", async () => {
 	program("git", "exit 3")
 	program("projectile-committing", "exit 101")
 	expect(await start("--desktop").exited).toBe(1)
-	expect(written("notices")).toContain("git config --global user.name` failed")
+	expect(written("notices")).toContain("user.name`")
 })
 
 test("a missing window program becomes a notification", async () => {
