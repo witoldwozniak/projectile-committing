@@ -543,11 +543,19 @@ fn hand_over(s: &mut App, chat: String, tx: &mut Tx) {
         return;
     }
     match s.keyboard.place.take_if(|place| place.answers) {
-        Some(Place { path, .. }) => {
-            give_back(&path, tx);
-            // Without the card that they wrote on, it is the text box of that chat.
+        Some(Place { path, written, .. }) => {
             let of_card = |chat: &String| path.split('/').any(|part| part == foot_key(chat));
             let there = s.chats().into_iter().find(of_card);
+            // The card that they wrote on may have moved to its own chat, and another one stands in its place. What they wrote
+            // is in the message under that.
+            let has = there.as_ref().and_then(|chat| approvals::card(s, chat));
+            let is_another = has.is_some_and(|card| !path.split('/').any(|part| key_of(part) == card));
+            if let Some(chat) = there.as_ref().filter(|_| written && is_another) {
+                to_card(s, chat, tx);
+                return;
+            }
+            give_back(&path, tx);
+            // Without the card that they wrote on, it is the text box of that chat.
             s.keyboard.given_back = Some(there.unwrap_or(chat));
         }
         None => to_text_box(s, &chat, tx),

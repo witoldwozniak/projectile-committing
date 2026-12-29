@@ -378,10 +378,10 @@ fn the_main_chat_is_on_screen_only_while_it_is_drawn() {
     assert_eq!(drawn.state.chats(), [HERE]);
     event(&mut drawn, HERE, "permission.asked", approval(HERE));
     drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
-    drawn.state.projects.canvas_first = true;
+    drawn.update(|s, _| s.projects.canvas_first = true);
     frame(&mut drawn);
     assert_eq!(drawn.state.chats(), [THERE]);
-    drawn.state.projects.canvas_first = false;
+    drawn.update(|s, _| s.projects.canvas_first = false);
     frame(&mut drawn);
     assert_eq!(drawn.state.chats(), [HERE]);
     click(&mut drawn, &format!("once-per_{HERE}"));
@@ -413,7 +413,7 @@ fn a_request_counts_from_when_nothing_lies_over_it_any_more() {
 #[test]
 fn a_request_counts_from_when_the_folded_list_is_gone() {
     let (mut drawn, _) = window_of(THERE, "/work", (700.0, 900.0));
-    drawn.state.projects.canvas_first = false;
+    drawn.update(|s, _| s.projects.canvas_first = false);
     event(&mut drawn, HERE, "permission.asked", approval(HERE));
     click(&mut drawn, "show-channels");
     assert!(::projects::is_open(&drawn.state), "the list");
@@ -468,7 +468,7 @@ fn a_threads_request_stands_where_it_can_be_seen() {
     ] {
         let (mut drawn, _) = window_of(THREAD, "/work", size);
         event(&mut drawn, THREAD, "permission.asked", approval(THREAD));
-        drawn.state.projects.canvas_first = display;
+        drawn.update(move |s, _| s.projects.canvas_first = display);
         // It comes to rest, and doesn't go back and forth.
         for _ in 0..5 {
             frame(&mut drawn);
@@ -746,13 +746,13 @@ fn a_comment_in_a_thread_goes_where_it_can_be_sent() {
 #[test]
 fn a_window_that_gets_wider_leaves_the_keyboard_where_the_user_is() {
     let (mut drawn, _) = window_of(THERE, "/work", (700.0, 900.0));
-    drawn.state.projects.canvas_first = false;
+    drawn.update(|s, _| s.projects.canvas_first = false);
     frame(&mut drawn);
     click(&mut drawn, &in_text_box(HERE));
     write(&mut drawn, "for the chat");
     let canvas = json!({"revision": 9, "next": 2, "sides": [], "front": 0, "ratio": 0.5});
     event(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
-    drawn.state.projects.canvas_first = true;
+    drawn.update(|s, _| s.projects.canvas_first = true);
     frame(&mut drawn);
     click(&mut drawn, "display-address");
     write(&mut drawn, "lamps");
@@ -1372,14 +1372,14 @@ fn a_wider_window_leaves_the_keyboard_on_the_display() {
     let mut drawn = as_it_runs(THERE);
     drawn.set_viewport((700.0, 800.0), 1.0);
     frames(&mut drawn);
-    drawn.state.projects.canvas_first = true;
+    drawn.update(|s, _| s.projects.canvas_first = true);
     frames(&mut drawn);
     let canvas = json!({"revision": 5, "next": 3, "front": 0, "ratio": 0.5, "sides": []});
     hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
     hears(&mut drawn, HERE, "session.deleted", json!({}));
     let new = drawn.state.here().to_owned();
     hears(&mut drawn, &new, "rpc.command-center.canvas.changed", json!({"session": new, "canvas": canvas}));
-    drawn.state.projects.canvas_first = true;
+    drawn.update(|s, _| s.projects.canvas_first = true);
     frames(&mut drawn);
     clicks(&mut drawn, "display-address");
     types(&mut drawn, "har");
@@ -2400,4 +2400,27 @@ fn whoever_typed_under_a_card_that_came_goes_back_there() {
     taken(&mut drawn, &format!("per_{THERE}"));
     types(&mut drawn, "two");
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("onetwo".into(), String::new()));
+}
+
+/// They write under the request of a thread. The thread opens beside the chat and takes the request along, and one of the chat
+/// itself comes in its place. Once they answered the first, their words go on in the message under the second.
+#[test]
+fn letters_go_on_under_the_second_request_after_the_first_moved_away() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "one");
+    hears(&mut drawn, THREAD, "permission.asked", approval(THREAD));
+    types(&mut drawn, "two");
+    says(&mut drawn, HERE, "permission.asked", approval(HERE));
+    let tab = json!({"id": "2", "item": {"kind": "chat", "session": THREAD}, "by": "agent", "shown": 2});
+    let canvas = json!({"revision": 2, "next": 3, "front": 0, "ratio": 0.5, "sides": [{"open": "2", "tabs": [tab]}]});
+    hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    clicks(&mut drawn, &format!("once-per_{THREAD}"));
+    taken(&mut drawn, &format!("per_{THREAD}"));
+    frames(&mut drawn);
+    let on = has_keyboard(&drawn).map(|(path, _)| path).unwrap_or_default();
+    assert!(on.ends_with(&format!("waits-in-{HERE}/request-per_{HERE}")), "{on}");
+    types(&mut drawn, "three");
+    assert_eq!(text(&drawn, HERE), "onetwothree");
 }
