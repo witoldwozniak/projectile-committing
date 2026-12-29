@@ -53,6 +53,11 @@ export interface Model {
 
 export type Choice = { provider: string; id: string; effort?: string }
 
+/** Marks a message that is meant to wake its conversation. OpenCode says that it has a message, and only then begins the run that
+ * reads it. When it ends in between, the adapter of the window and of Delivery finds the message by this and wakes the conversation
+ * (`left_unread` in crates/opencode/src/halts.rs). */
+export const WAKES = "projectile-committing-wakes"
+
 /** How long the plugin may take to start in another folder. */
 const START_MS = 20_000
 
@@ -202,9 +207,9 @@ export class Harness {
 	}
 
 	/** Tells an agent something that this program says. The same id arrives once. With a pass it starts the agent, and otherwise the
-	 * agent reads it in its next run. */
-	async tell(sessionID: string, id: string, text: string, label: string, pass?: Pass) {
-		await within("a message", this.ctx().session.synthetic({ sessionID, id, text, description: label, resume: pass !== undefined, metadata: { [BY]: { program: PROGRAM } } } as any))
+	 * agent reads it in its next run. `wakes`: also when OpenCode ends before it has begun to read. */
+	async tell(sessionID: string, id: string, text: string, label: string, pass?: Pass, wakes = false) {
+		await within("a message", this.ctx().session.synthetic({ sessionID, id, text, description: label, resume: pass !== undefined, metadata: { [BY]: { program: PROGRAM }, ...(wakes && { [WAKES]: true }) } } as any))
 	}
 
 	/** Sends back a step that waits for an approval, and the agent reads why. */

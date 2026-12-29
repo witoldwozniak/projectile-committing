@@ -942,7 +942,8 @@ export class Manager {
 			this.#asksInstead(record!, pass)
 			return false
 		}
-		await this.harness.tell(session, id, text, label, pass)
+		// The regular check looks after a Worker, and knows whether it may still work.
+		await this.harness.tell(session, id, text, label, pass, !record)
 		return true
 	}
 
