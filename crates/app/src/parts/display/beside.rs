@@ -980,7 +980,7 @@ impl Trial {
 fn as_it_runs(beside: &str) -> Runtime<App> {
     let mut drawn = window(beside, "/work").0;
     drawn.on_key = Some(crate::on_key);
-    drawn.poll = Some(crate::poll);
+    drawn.poll = Some(App::poll);
     frames(&mut drawn);
     drawn
 }

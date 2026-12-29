@@ -5,14 +5,16 @@ use look::Look;
 use rune::{AppSpec, ColorScheme, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, row, text};
 
 use crate::app::NAME;
-use crate::larger;
+use crate::larger::Small;
 
 /// The argument that asks for this window. The message follows it.
 pub const FLAG: &str = "--problem";
 
+const SIZE: (f32, f32) = (560.0, 320.0);
+
 struct Notice {
     message: String,
-    larger: f32,
+    size: Small,
 }
 
 /// The message that `args` ask to show, if they ask for one.
@@ -29,10 +31,11 @@ pub fn show(message: String) {
         fonts: look::FONTS,
         families: look::FAMILIES,
         on_key: Some(on_key),
-        ..AppSpec::new(NAME, (560.0, 320.0), || unreachable!("the state is made below"), view)
+        poll: Some(|s: &mut Notice, _, tx| s.size.fit(tx)),
+        ..AppSpec::new(NAME, SIZE, || unreachable!("the state is made below"), view)
     };
     // The title bar too.
-    spec.with_state(Notice { message, larger: larger::by_plasma() }).color_scheme(ColorScheme::Dark).run();
+    spec.with_state(Notice { message, size: Small::as_chosen(SIZE) }).color_scheme(ColorScheme::Dark).run();
 }
 
 fn on_key(_: &mut Notice, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -44,7 +47,7 @@ fn on_key(_: &mut Notice, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn view(s: &Notice, cx: &mut Cx<Notice>) -> El {
-    larger::draw(cx, None, s.larger);
+    s.size.draw(cx);
     let look = &Look::dark();
     let message = text(s.message.clone()).key("message").font(look::text::BODY).color(look.text).wrap_anywhere();
     let message = message.selectable(true);

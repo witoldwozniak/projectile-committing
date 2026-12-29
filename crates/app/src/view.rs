@@ -276,6 +276,8 @@ mod tests {
         settle(&mut wide);
         assert!(both(&wide) && wide.find("show-channels").is_none());
         assert_eq!(wide.state.display.window.get(), Some([1200.0, 700.0]));
+        // What the user marks in a recording is found by it.
+        assert_eq!(::display::DisplayHost::larger(&wide.state), 1.25);
         // The font of Plasma does the same.
         plain.set_system_text_scale(1.0);
         plain.update(|s, _| s.larger = 1.6);
