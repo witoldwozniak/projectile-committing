@@ -1,7 +1,7 @@
 //! Keeps up with an OpenCode server: what it asks, what arrives in any order, what has to be asked again, and what of it
 //! is news for whoever listens.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
@@ -199,6 +199,8 @@ pub struct Opencode {
     loading: HashMap<String, usize>,
     /// Files of the settings that can't be read, by the folder where they count.
     unreadable: HashMap<String, Vec<String>>,
+    /// Those that keep new conversations from getting their agent, by folder.
+    nameless: HashMap<String, Vec<String>>,
     /// The folders where the server doesn't hold what is forbidden, and those that it was asked about.
     open: HashSet<String>,
     holds_asked: HashSet<String>,
@@ -335,6 +337,7 @@ impl Opencode {
             loading: HashMap::new(),
             guards: Guards::default(),
             unreadable: HashMap::new(),
+            nameless: HashMap::new(),
             open: HashSet::new(),
             holds_asked: HashSet::new(),
             rests: HashMap::new(),
@@ -1183,12 +1186,15 @@ impl Opencode {
                     self.read_requests(session, directory);
                 }
             }
+            Heard::Nameless { directory, files } if files.is_empty() => _ = self.nameless.remove(&directory),
+            Heard::Nameless { directory, files } => _ = self.nameless.insert(directory, files),
             Heard::Settings(Looked { directory, unreadable, full }) => {
                 if full {
                     self.ask_holds(directory.clone());
                 }
                 if unreadable.is_empty() {
                     self.unreadable.remove(&directory);
+                    self.nameless.remove(&directory);
                 } else {
                     self.unreadable.insert(directory, unreadable);
                 }
@@ -1785,10 +1791,7 @@ impl Opencode {
         unlisted.sort_unstable();
         let trouble: Vec<String> =
             self.read_problem.iter().chain(unlisted.into_iter().map(|(_, why)| why)).cloned().collect();
-        let unreadable: BTreeSet<&String> = self.unreadable.values().flatten().collect();
-        let unreadable = unreadable.into_iter().map(|file| {
-            format!("{file} can't be read. What was forbidden before stays forbidden, and nothing gets full access.")
-        });
+        let unreadable = self.unreadable_words();
         let full = |id: &str| {
             self.halts.details.get(id).is_some_and(|details| details.permissions == Some(PermissionMode::FullAccess))
         };
@@ -1818,6 +1821,32 @@ impl Opencode {
             self.told.waits = waits;
             self.news.push(Update::Waits(waits));
         }
+    }
+
+    /// What the person has to know of each file with settings that can't be read, once however many folders it is about.
+    fn unreadable_words(&self) -> Vec<String> {
+        let mut files: BTreeMap<&String, (bool, BTreeSet<&String>)> = BTreeMap::new();
+        for file in self.unreadable.values().flatten() {
+            files.entry(file).or_default().0 = true;
+        }
+        for (directory, named) in &self.nameless {
+            named.iter().for_each(|file| _ = files.entry(file).or_default().1.insert(directory));
+        }
+        let words = files.into_iter().map(|(file, (forbids, folders))| {
+            let folders: Vec<&str> = folders.into_iter().map(String::as_str).collect();
+            let unknown = (!folders.is_empty()).then(|| {
+                let folders = folders.join(" and ");
+                format!(
+                    "{file} can't be read, so it isn't known who answers in {folders}. Mend it and begin a new conversation."
+                )
+            });
+            let forbids = forbids.then(|| {
+                let kept = "What was forbidden before stays forbidden, and nothing gets full access.";
+                if unknown.is_some() { kept.to_owned() } else { format!("{file} can't be read. {kept}") }
+            });
+            unknown.into_iter().chain(forbids).collect::<Vec<_>>().join(" ")
+        });
+        words.collect()
     }
 
     /// Whether `request` is an approval that isn't known whole yet.

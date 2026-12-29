@@ -287,9 +287,22 @@ pub async fn loaded(server: &Server, shared: &Shared, directory: &str, message: 
     }
 }
 
-/// The agent that OpenCode takes by itself in `directory`. `None` when that can't be told by `end`, or not for sure: the
-/// server still loads the folder, or a file of the settings that can't be read may name another one.
-pub async fn default_agent(server: &Server, directory: &str, end: Instant) -> Option<String> {
+/// Who answers in a folder when nobody picks an agent.
+#[derive(Debug, PartialEq)]
+pub enum Answers {
+    Agent(String),
+    /// These files with settings can't be read, and may name another one.
+    Unreadable(Vec<String>),
+    /// The server didn't say in time, or it still loads the folder.
+    Unknown,
+}
+
+/// The agent that OpenCode takes by itself in `directory`, when that can be told for sure by `end`.
+pub async fn default_agent(server: &Server, directory: &str, end: Instant) -> Answers {
+    default_told(server, directory, end).await.unwrap_or(Answers::Unknown)
+}
+
+async fn default_told(server: &Server, directory: &str, end: Instant) -> Option<Answers> {
     let query = location_query(Some(directory));
     // Until then the list has only the agents that OpenCode brings.
     let plugins = quick(server, "GET", &format!("/api/plugin{query}"), None, end).await?;
@@ -298,8 +311,11 @@ pub async fn default_agent(server: &Server, directory: &str, end: Instant) -> Op
     }
     let agents = quick(server, "GET", &format!("/api/agent{query}"), None, end).await?;
     let settings = quick(server, "GET", &format!("/api/config{query}"), None, end).await?;
-    let agent = permissions::default_agent(&agents["data"], &settings)?;
-    took_all(server, directory, &settings, end).await?.then_some(agent)
+    let files = all_left_out(server, directory, &settings, end).await?;
+    if !files.is_empty() {
+        return Some(Answers::Unreadable(files));
+    }
+    permissions::default_agent(&agents["data"], &settings).map(Answers::Agent)
 }
 
 /// The facts about `directory`, read after `since`. `message` is the one that waits for them, if any.
@@ -429,18 +445,19 @@ async fn unreadable(server: &Server, directory: &str, settings: &Value) -> (Vec<
     (files, closed)
 }
 
-/// Whether the server took every file with settings that it shows. `None` when it doesn't say so by `end`. A folder that it
+/// The files with settings that the server shows and didn't take. `None` when it doesn't say so by `end`. A folder that it
 /// won't show doesn't count: that stays so, and no conversation there would ever get an agent.
-async fn took_all(server: &Server, directory: &str, settings: &Value, end: Instant) -> Option<bool> {
+async fn all_left_out(server: &Server, directory: &str, settings: &Value, end: Instant) -> Option<Vec<String>> {
+    let mut files = Vec::new();
     for folder in folders(directory, settings) {
         let left = end.checked_duration_since(Instant::now())?;
         let answer = server.plugin_request("GET", &listing(directory, folder), None, None, &[], Some(left)).await;
         let (status, listed, _) = answer.ok()?;
-        if status == 200 && !left_out(folder, &listed?, directory, settings).is_empty() {
-            return Some(false);
+        if status == 200 {
+            files.extend(left_out(folder, &listed?, directory, settings));
         }
     }
-    Some(true)
+    Some(files)
 }
 
 /// Of the server's computer, which may be one with Windows.
@@ -629,12 +646,17 @@ mod tests {
     #[test]
     fn no_agent_is_named_while_a_file_of_the_settings_can_not_be_read() {
         let file = |path: &str| json!({"type": "file", "path": path});
-        for (listed, read, named) in [
-            (Some((200, json!({"data": []}))), json!([]), true),
-            (Some((200, json!({"data": [file("opencode.json")]}))), json!([]), false),
-            (Some((200, json!({"data": [file("opencode.json")]}))), json!(["/work/opencode.json"]), true),
-            (Some((403, json!({}))), json!([]), true),
-            (None, json!([]), false),
+        let lead = || Answers::Agent("lead".into());
+        for (listed, read, told) in [
+            (Some((200, json!({"data": []}))), json!([]), lead()),
+            (
+                Some((200, json!({"data": [file("opencode.json")]}))),
+                json!([]),
+                Answers::Unreadable(vec!["/work/opencode.json".into()]),
+            ),
+            (Some((200, json!({"data": [file("opencode.json")]}))), json!(["/work/opencode.json"]), lead()),
+            (Some((403, json!({}))), json!([]), lead()),
+            (None, json!([]), Answers::Unknown),
         ] {
             let case = format!("{listed:?} {read}");
             let (server, _) = played(move |_, words| {
@@ -649,7 +671,7 @@ mod tests {
             });
             let agent = default_agent(&server, "/work", Instant::now() + QUICK);
             let agent = opencode_kit::async_task::block_on_fast(agent);
-            assert_eq!(agent.as_deref(), named.then_some("lead"), "{case}");
+            assert_eq!(agent, told, "{case}");
         }
     }
 

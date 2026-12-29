@@ -962,6 +962,33 @@ fn a_message_that_was_taken_back_goes_from_the_conversation() {
     }
 }
 
+/// It is said once for each file, also when it is about several folders and about what is forbidden.
+#[test]
+fn a_file_with_settings_that_keeps_the_agent_out_is_named_until_it_is_mended() {
+    let (mut code, mut window) = (new(), Window::default());
+    let home = || vec!["/home/me/opencode.json".to_owned()];
+    let nameless = |directory: &str, files| Heard::Nameless { directory: directory.into(), files };
+    let settings = |unreadable| Heard::Settings(Looked { directory: "/work".into(), unreadable, full: false });
+    let who = |folders: &str| {
+        let what = format!("/home/me/opencode.json can't be read, so it isn't known who answers in {folders}.");
+        format!("{what} Mend it and begin a new conversation.")
+    };
+    let kept = "What was forbidden before stays forbidden, and nothing gets full access.";
+    for (heard, words) in [
+        (nameless("/work", home()), vec![who("/work")]),
+        (nameless("/work", home()), vec![who("/work")]),
+        (nameless("/other", home()), vec![who("/other and /work")]),
+        (settings(home()), vec![format!("{} {kept}", who("/other and /work"))]),
+        (nameless("/other", Vec::new()), vec![format!("{} {kept}", who("/work"))]),
+        (nameless("/work", Vec::new()), vec![format!("/home/me/opencode.json can't be read. {kept}")]),
+        (nameless("/work", home()), vec![format!("{} {kept}", who("/work"))]),
+        (settings(Vec::new()), Vec::new()),
+    ] {
+        code.hear_call(heard);
+        assert_eq!(window.hear(&mut code).trouble, words);
+    }
+}
+
 /// Several messages in a row, each with a model of its own.
 #[test]
 fn what_the_server_puts_before_a_message_stands_behind_those_that_the_agent_has() {

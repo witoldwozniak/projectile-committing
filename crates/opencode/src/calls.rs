@@ -291,6 +291,11 @@ pub(crate) enum Why {
 /// What came back.
 pub(crate) enum Heard {
     Update(Update),
+    /// These files with settings kept a new conversation in `directory` from getting its agent. None: it got one.
+    Nameless {
+        directory: String,
+        files: Vec<String>,
+    },
     /// The message `id` wasn't sent.
     NotSent {
         session: String,
@@ -911,16 +916,24 @@ async fn read_already(server: &Server, session: &str, message: &str) -> Option<R
 async fn start(server: &Server, shared: &Shared, new: New) -> Vec<Heard> {
     let (session, id) = (new.session.clone(), new.prompt.id.clone().expect("every message has one"));
     match create(server, shared, new).await {
-        Ok((info, looked)) => {
+        Ok((info, looked, nameless)) => {
             let told = [Incoming::Created(info, None), Incoming::PromptAccepted { session, id }];
-            told.map(Heard::Incoming).into_iter().chain(looked.map(Heard::Settings)).collect()
+            let told = told.map(Heard::Incoming).into_iter().chain(looked.map(Heard::Settings));
+            told.chain(nameless.map(|(directory, files)| Heard::Nameless { directory, files })).collect()
         }
         Err(Stopped::Wire(error)) => vec![Heard::Incoming(Incoming::SendFailed { session, id, error })],
         Err(stopped) => vec![Heard::NotSent { session, id, why: stopped.why() }],
     }
 }
 
-async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::SessionInfo, Option<Looked>), Stopped> {
+/// A folder and the files with settings there for which a conversation got no agent. None when it has one.
+type Nameless = (String, Vec<String>);
+
+async fn create(
+    server: &Server,
+    shared: &Shared,
+    new: New,
+) -> Result<(theirs::SessionInfo, Option<Looked>, Option<Nameless>), Stopped> {
     let New { session, place, parent, permissions, mut prompt } = new;
     let id = prompt.id.clone().expect("every message has one");
     let directory = match place {
@@ -934,7 +947,7 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
             server.create_worktree(&place.project_id, &of, branch.as_deref()).await?
         }
     };
-    let mut looked = None;
+    let (mut looked, mut nameless) = (None, None);
     let mut body = json!({"id": session, "location": {"directory": directory}});
     if let Some(parent) = &parent {
         body["parentID"] = parent.as_str().into();
@@ -948,7 +961,13 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
     // OpenCode takes its default agent for a session without one, and never says which that is. The window has to know it. A
     // thread isn't the person's to talk in, so that agent isn't meant for it.
     if prompt.agent.is_none() && parent.is_none() && guard::loaded(server, shared, &directory, &id).await? {
-        prompt.agent = guard::default_agent(server, &directory, Instant::now() + guard::QUICK).await;
+        let (agent, files) = match guard::default_agent(server, &directory, Instant::now() + guard::QUICK).await {
+            guard::Answers::Agent(agent) => (Some(agent), Some(Vec::new())),
+            guard::Answers::Unreadable(files) => (None, Some(files)),
+            guard::Answers::Unknown => (None, None),
+        };
+        prompt.agent = agent;
+        nameless = files.map(|files| (directory.clone(), files));
     }
     if let Some(agent) = prompt.agent.take() {
         body["agent"] = agent.into();
@@ -974,7 +993,7 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
         Ok(server.get(&at(&session, "")).await?)
     };
     match first.await {
-        Ok(info) => Ok((parse_session(&info["data"]), looked)),
+        Ok(info) => Ok((parse_session(&info["data"]), looked, nameless)),
         Err(stopped) => {
             // Nothing was said in it. When the answer got lost, the message may be there, so it stays.
             if !matches!(&stopped, Stopped::Wire(error) if !never_arrived(error)) {
@@ -1045,7 +1064,7 @@ async fn name_agent(server: &Server, session: &str) {
     if matches!(authors::named(&first["data"][0]["metadata"]), Author::Agent(_) | Author::Program(_)) {
         return;
     }
-    if let Some(agent) = guard::default_agent(server, directory, end).await {
+    if let guard::Answers::Agent(agent) = guard::default_agent(server, directory, end).await {
         guard::quick(server, "POST", &at(session, "/agent"), Some(json!({"agent": agent})), end).await;
     }
 }

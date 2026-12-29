@@ -188,6 +188,24 @@ fn no_agent_is_written_down_while_the_settings_can_not_be_read() {
     live.until("the reply", |live| replies(live, &session).iter().any(|reply| reply.text() == "Yes."));
     let info = live.ask("GET", &format!("/api/session/{session}"), &Value::Null);
     assert!(info["data"]["id"] == *session && info["data"]["agent"].is_null(), "{info}");
+    let (file, project) = (live.project.join("opencode.json"), live.folder());
+    let words = format!("{} can't be read, so it isn't known who answers in {project}.", file.display());
+    live.until("the reason", |live| live.store.trouble.iter().any(|trouble| trouble.starts_with(&words)));
+    // The server notices a changed file by itself, a moment later.
+    std::fs::write(&file, json!({"default_agent": "lead"}).to_string()).unwrap();
+    for n in 2.. {
+        assert!(n < 30, "the server didn't take the file: {:?}", live.store.trouble);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let place = types::agents::Place::Folder(project.clone());
+        let prompt = live.prompt(&format!("Hello {n}"));
+        let session = live.begin(place, None, None, prompt);
+        live.until("the reply", |live| replies(live, &session).iter().any(|reply| reply.text() == "Yes."));
+        let info = live.ask("GET", &format!("/api/session/{session}"), &Value::Null);
+        if info["data"]["agent"] == "lead" {
+            break;
+        }
+    }
+    live.until("the end of it", |live| live.store.trouble.is_empty());
 }
 
 /// Those that were begun before the window named the agent get it with the next message of the person.
