@@ -125,6 +125,7 @@ pub fn questions_gone<H: ProjectsHost>(s: &mut H) {
 /// The user picks this answer. The first one counts, unless it came too soon to be meant for this question.
 pub fn choose<H: ProjectsHost>(s: &mut H, key: &str, choice: &str) {
     if !settled::settled(s, key) {
+        settled::miss(s, key);
         return;
     }
     let notes = &mut s.projects_mut().notes;
@@ -175,7 +176,14 @@ fn choices<H: ProjectsHost>(s: &H, shown: &Shown, place: &str) -> Option<El> {
         let (key, id) = (note.key.clone(), choice.id.clone());
         button.on_press(move |s: &mut H, _: &mut Tx| choose(s, &key, &id))
     });
-    note.asks().then(|| row().flex_wrap().gap(space::S).pt(space::XS).children(buttons))
+    let missed = settled::missed(s, &note.key).map(|words| bits::note(look, words).color(look.waits));
+    note.asks().then(|| row().flex_wrap().items_center().gap(space::S).pt(space::XS).children(buttons).children(missed))
+}
+
+/// What a screen reader says of a note. It reads no words inside of one.
+fn label<H: ProjectsHost>(s: &H, note: &Note) -> String {
+    let missed = settled::missed(s, &note.key).map(|words| format!(", {words}")).unwrap_or_default();
+    format!("{}: {}{missed}", note.title, note.words)
 }
 
 /// The questions as rows of Home, among what waits.
@@ -185,7 +193,7 @@ pub fn rows<H: ProjectsHost>(s: &H) -> Vec<El> {
     let rows = asked.map(|shown| {
         let note = &shown.note;
         let opens = note.opens.clone();
-        bits::pressable(look, format!("waits-{}", note.key), format!("{}: {}", note.title, note.words))
+        bits::pressable(look, format!("waits-{}", note.key), label(s, note))
             .w_full()
             .padding(space::M)
             .fill(look.raised)
@@ -233,7 +241,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             )
             .children(choices(s, shown, "note"));
         let (key, opens) = (note.key.clone(), note.opens.clone());
-        bits::pressable(look, format!("note-{key}"), format!("{}: {}", note.title, note.words))
+        bits::pressable(look, format!("note-{key}"), label(s, note))
             .w_full()
             .items_start()
             .gap(space::S)

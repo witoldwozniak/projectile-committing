@@ -11,7 +11,7 @@ use types::{Message, State as Doing, Waits};
 use crate::asks::Stops;
 use crate::bits::{self, count};
 use crate::doing::{Goings, Sum, goings, pressing, sums, words};
-use crate::{Places, ProjectsHost, asks, finder, icons, notes, timeline, work};
+use crate::{Places, ProjectsHost, asks, finder, icons, notes, settled, timeline, work};
 
 /// The narrowest that a project's card gets before they stand in fewer columns, and the most columns that the page has.
 const CARD: f32 = 260.0;
@@ -244,6 +244,8 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
     let left = if s.projects().asks.all { 0 } else { listed.len().saturating_sub(TASKS) };
     let shown = listed.len() - left;
     let rows = listed.into_iter().take(shown).map(|Listed { record, task, words, color, stops, starts, .. }| {
+        let leaves = asks::leaves(s, task).filter(|_| words == "stopped");
+        let (words, color) = settled::missed(s, &record.id).map_or((words, color), |words| (words, look.waits));
         let row = bits::pressable(look, format!("task-{}", record.id), format!("{}, {words}", task.goal))
             .w_full()
             .h(look.row)
@@ -260,7 +262,6 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
             None => row,
         };
         let below = |line: El| col().w_full().px(space::S).pb(space::XS).child(line);
-        let leaves = asks::leaves(s, task).filter(|_| words == "stopped");
         col()
             .key(format!("of-{}", record.id))
             .w_full()

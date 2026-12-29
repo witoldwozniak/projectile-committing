@@ -1664,16 +1664,51 @@ fn a_start_that_was_refused_did_not_happen() {
     }
 }
 
+/// The plugin for tasks ends the Worker's run when it sees the user's word. Where nobody does that, the window does.
 #[test]
-fn a_task_that_nobody_could_stop_is_not_called_stopped() {
-    let mut stage = worked_on(tracker::TaskState::Working, vec![]);
-    stage.hear(Update::Catalog { directory: folder("Lighthouse"), catalog: Ok(types::Catalog::default()) });
-    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+fn a_task_is_stopped_without_the_plugin_too_but_not_without_the_server() {
+    let clicked = |updates: Vec<Update>| {
+        let mut stage = worked_on(tracker::TaskState::Working, vec![]);
+        updates.into_iter().for_each(|update| stage.hear(update));
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        click(&mut drawn, "stop-task_next_0");
+        settle(&mut drawn);
+        (words(&mut drawn).contains("is being stopped"), std::mem::take(&mut drawn.state.done))
+    };
+    let (stops, done) = clicked(vec![]);
+    assert!(stops && matches!(&done[..], [Done::Saved(_), Done::Saved(_)]), "the plugin does it: {done:?}");
+    let without = Update::Catalog { directory: folder("Lighthouse"), catalog: Ok(types::Catalog::default()) };
+    let (stops, done) = clicked(vec![without]);
+    let ends = Done::Sent(Command::Stop { session: "ses_first_room".into() });
+    assert!(stops && done.len() == 3 && done[0] == ends, "{done:?}");
+    let (stops, done) = clicked(vec![Update::Offline("gone".into())]);
+    assert!(!stops && matches!(&done[..], [Done::Said(why)] if why.contains("can't be reached")), "{done:?}");
+}
+
+#[test]
+fn a_click_that_did_not_count_says_so_for_a_moment() {
+    const SAID: &str = "it had just changed, click again";
+    let note = crate::scenes::question();
+    let mut drawn = drawn_in(worked_on(tracker::TaskState::Working, vec![]), (1300.0, 3000.0));
     settle(&mut drawn);
-    click(&mut drawn, "stop-task_next_0");
-    assert!(matches!(&drawn.state.done[..], [Done::Said(why)] if why.contains("can't stop tasks")));
-    settle(&mut drawn);
-    assert!(!words(&mut drawn).contains("is being stopped"));
+    let shown = note.clone();
+    drawn.update(move |s, _| show_note(s, shown));
+    drawn.frame(1.0 / 60.0);
+    for button in [format!("home-stop-{}", note.key), "stop-task_next_0".into()] {
+        assert!(!words(&mut drawn).contains(SAID));
+        click(&mut drawn, &button);
+        assert!(words(&mut drawn).contains(SAID), "{button}");
+        // It goes by itself, also when nobody touches the window.
+        drawn.frame(4.0);
+        settle(&mut drawn);
+        assert!(!words(&mut drawn).contains(SAID));
+        let mut other = note.clone();
+        other.key = format!("before {button}");
+        drawn.update(move |s, _| show_note(s, other));
+        drawn.frame(1.0 / 60.0);
+    }
+    assert!(drawn.state.done.is_empty() && chosen_in_notes(&mut drawn.state).is_empty());
 }
 
 /// The Worker works when the user writes to it again, and also when nobody stopped it.

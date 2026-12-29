@@ -8,7 +8,7 @@ use types::agents::{PermissionMode, Place};
 use types::tracker::{
     self, Author, Change, Content, Event, Happened, LeadsTo, Record, Task, TaskState, Update as Tracked,
 };
-use types::{Refusal, ShortcutKind, Ticket, Time, Update};
+use types::{Command, Refusal, ShortcutKind, Ticket, Time, Update};
 
 use crate::channels::COORDINATOR;
 use crate::{ProjectsHost, bits, home, settled};
@@ -463,12 +463,22 @@ pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
         small(s.look(), &format!("stop-{}", record.id), "Stop").label(format!("Stop this task: {}", task.goal));
     button.help("Stop this task").on_press(move |s: &mut H, _: &mut Tx| {
         // The second of two clicks can come before the button is gone.
-        if !settled::settled(s, &record.id) || stopping(s, &record, &task) {
+        if stopping(s, &record, &task) {
             return;
         }
-        // Without anybody to do it, it would stand there as stopped, and its agent would go on.
-        if let Some(why) = nobody_for(s, &record, "stop tasks") {
-            return s.say(why);
+        if !settled::settled(s, &record.id) {
+            return settled::miss(s, &record.id);
+        }
+        // Its agent would go on, and the task stand there as stopped.
+        if s.store().offline.is_some() {
+            return s.say("The server can't be reached, so nobody can stop the task.".into());
+        }
+        // Without the plugin the window ends its run, as the button in its conversation does. "is being stopped" stands
+        // there until it has ended.
+        if nobody_for(s, &record, "stop tasks").is_some()
+            && let Some(session) = task.session.clone()
+        {
+            s.send(Command::Stop { session });
         }
         let word = word(s, &record.id, &task, Happened::Failed, "Stopped it.");
         save_stopped(s, &record, &task, word);
@@ -551,6 +561,7 @@ pub fn rows<H: ProjectsHost>(s: &H) -> Vec<El> {
                     .child(title.wrap_anywhere().shrink().min_w(0.0))
                     .child(look::badge(look, home::project_of(s, record)))
                     .child(spacer())
+                    .children(settled::missed(s, &record.id).map(|words| bits::note(look, words).color(look.waits)))
                     .child(stop(s, record, task))
                     .child(start(s, record, task)),
             )
@@ -571,8 +582,11 @@ pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
     let button = small(look, &format!("start-{id}"), name).label(format!("{name}: {}", task.goal));
     button.help("Gives this task to an agent").on_press(move |s: &mut H, _: &mut Tx| {
         // The second of two clicks can come before the button is gone.
-        if !settled::read(s, &id) || starting(s, &this) {
+        if starting(s, &this) {
             return;
+        }
+        if !settled::read(s, &id) {
+            return settled::miss(s, &id);
         }
         // Without anybody to start it, it would stand there as one that is worked on.
         if let Some(why) = nobody_for(s, &this, "start tasks") {

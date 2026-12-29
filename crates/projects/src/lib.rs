@@ -338,8 +338,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= asks::poll(s, tx);
     changed |= read_thread(s);
     changed |= notes::poll(s, tx);
-    settled::poll(s);
-    changed
+    changed | settled::poll(s, tx)
 }
 
 /// Reads what an earlier window kept.
