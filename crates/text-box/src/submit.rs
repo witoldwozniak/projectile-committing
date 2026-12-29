@@ -9,7 +9,9 @@ use crate::commands::{self, Own, What};
 use crate::draft::{CHANGES, Draft, Picked, Stands};
 use crate::menu::{self, Kind, Typed};
 use crate::written::{Chip, Written};
-use crate::{Asked, PROMPT, TextBoxHost, aside, choice, dictation, files, focus, has_begun, keep, keyboard, ready};
+use crate::{
+    Asked, PROMPT, TextBoxHost, aside, choice, dictation, files, focus, has_begun, is_there, keep, keyboard, ready,
+};
 
 /// What Enter does with a message in `session` now. `other` is for Ctrl and Enter.
 pub fn when<H: TextBoxHost>(s: &H, session: &str, other: bool) -> When {
@@ -72,6 +74,9 @@ fn with_shortcut(name: &str, id: &str, rest: Written) -> Written {
 
 /// Enter, or the button to send.
 pub fn submit<H: TextBoxHost>(s: &mut H, session: &str, other: bool, tx: &mut Tx) {
+    if !is_there(s, session) {
+        return;
+    }
     let draft = s.text_box().draft(session).expect("an open session has a text box");
     if draft.listens {
         return dictation::toggle(s, session);
@@ -121,6 +126,9 @@ pub(crate) fn waits_for_the_end<H: TextBoxHost>(s: &H, session: &str, pick: &Pic
 /// The answer to [`Kind::Steer`]: the message goes into the work that goes on, as the agent works now, or waits until that
 /// is done. The choice stays for what comes after it.
 pub(crate) fn steer<H: TextBoxHost>(s: &mut H, session: &str, now: bool, tx: &mut Tx) {
+    if !is_there(s, session) {
+        return;
+    }
     let written = s.text_box().draft(session).expect("it asked").written();
     // It may have been changed since it was asked.
     let Means::Message(message) = means(s, session, &written) else { return };
@@ -180,6 +188,9 @@ fn send_later_now<H: TextBoxHost>(s: &mut H, session: &str, id: &str, tx: &mut T
 
 /// "Go on" above the queue: the harness goes on with its own, and otherwise the next one that is kept here goes out.
 pub(crate) fn go_on<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) {
+    if !is_there(s, session) {
+        return;
+    }
     // Somebody else was faster, or it is on its way.
     if s.store().works(session) || s.text_box().draft(session).is_some_and(Draft::sending) {
         return;
@@ -207,6 +218,9 @@ pub fn send<H: TextBoxHost>(s: &mut H, session: &str, when: When, tx: &mut Tx) -
 
 /// Sends one of the messages that didn't arrive again. One that may have arrived waits until the person says so twice.
 pub(crate) fn send_again<H: TextBoxHost>(s: &mut H, session: &str, id: u64, tx: &mut Tx) {
+    if !is_there(s, session) {
+        return;
+    }
     let draft = s.text_box_mut().draft_mut(session).expect("it is drawn");
     let Some(unsent) = draft.listed().iter().find(|unsent| unsent.id == id) else { return };
     match unsent.stands {
@@ -301,6 +315,9 @@ fn go<H: TextBoxHost>(s: &mut H, session: &str, prompt: Prompt, when: When, from
 
 /// Puts the message `id`, which waits in the queue, into the text box to change it. What was there comes back after.
 pub(crate) fn start_change<H: TextBoxHost>(s: &mut H, session: &str, id: &str, tx: &mut Tx) {
+    if !is_there(s, session) {
+        return;
+    }
     let waiting = s.store().talk(session).map_or(&[][..], |talk| &talk.waiting);
     let theirs = waiting.iter().map(|waiting| &waiting.message).find(|message| message.id == id);
     let later = s.text_box().draft(session).map_or(&[][..], |draft| draft.later());
@@ -332,6 +349,9 @@ fn change<H: TextBoxHost>(s: &mut H, session: &str) {
 
 /// Leaves the message in the queue as it was.
 pub(crate) fn stop_change<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
+    if !is_there(s, session) {
+        return false;
+    }
     let draft = s.text_box_mut().draft_mut(session).expect("an open session has a text box");
     draft.end_change().is_some()
 }
@@ -365,6 +385,9 @@ fn recall<H: TextBoxHost>(s: &mut H, session: &str, newer: bool) -> bool {
 
 /// A key while the text box of `session` has the keyboard, before the text area sees it.
 pub(crate) fn preview<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !is_there(s, session) {
+        return false;
+    }
     let draft = s.text_box().draft(session).expect("an open session has a text box");
     // Enter and the arrows belong to the input method while it makes a letter.
     if draft.edit.is_composing() {
@@ -419,8 +442,8 @@ pub(crate) fn escape<H: TextBoxHost>(s: &mut H, tx: &mut Tx) {
         host::Place::Session(session) => Some(session),
         _ => None,
     };
-    let Some(session) = inside.or(place) else { return };
-    let Some(draft) = s.text_box().draft(&session) else { return };
+    let Some(session) = inside.or(place).filter(|session| is_there(s, session)) else { return };
+    let draft = s.text_box().draft(&session).expect("checked above");
     let (empty, listens) = (draft.box_is_empty(), draft.listens);
     let list = menu::key(s, &session, &KeyEvent { key: Key::Escape, mods: rune::Mods::NONE }, tx);
     if list {
@@ -457,6 +480,9 @@ pub(crate) fn stop<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
 
 /// The text changed: the list starts at its top again, and files with the new name are looked for.
 pub(crate) fn changed<H: TextBoxHost>(s: &mut H, session: &str) {
+    if !is_there(s, session) {
+        return;
+    }
     let state = s.text_box_mut();
     state.at = 0;
     state.closed = None;

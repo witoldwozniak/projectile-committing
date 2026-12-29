@@ -45,6 +45,33 @@ test("many cells typed quickly are all there, each in its own place", async () =
   await it.close()
 })
 
+test("a column of numbers typed into rows that aren't here yet is in the file, each at its own place", async () => {
+  const rows = Array.from({ length: 5000 }, (_, row) => `n${row},0`)
+  const it = await open("a.csv", `a,b\n${rows.join("\n")}\n`)
+  // The answer with the rows comes late, as from a large file on a busy computer.
+  let late = 0
+  await it.page.route("**/ask?*", async (route) => {
+    if (route.request().postData()?.includes('"rows"')) {
+      late++
+      await sleep(400)
+    }
+    await route.continue()
+  })
+  await cell(it.page, 0, 1).click()
+  await it.page.keyboard.press("Control+ArrowDown")
+  await it.page.keyboard.press("Control+End")
+  for (let up = 0; up < 12; up++) await it.page.keyboard.press("ArrowUp")
+  for (let row = 4987; row < 4999; row++) {
+    await it.page.keyboard.type(String(row * 3))
+    await it.page.keyboard.press("Enter")
+    rows[row] = `n${row},${row * 3}`
+  }
+  await expect.poll(() => it.text(), { timeout: 20_000 }).toBe(`a,b\n${rows.join("\n")}\n`)
+  expect(late).toBeGreaterThan(0)
+  expect([it.heard, it.problems]).toEqual([[], []])
+  await it.close()
+})
+
 test("what can't be saved is said, and stays on the screen", async () => {
   const it = await open("a.csv", "a,b\n1,2\n")
   chmodSync(it.path, 0o444)
