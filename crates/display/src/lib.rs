@@ -801,7 +801,7 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     });
     let pictures: Vec<&Item> =
         seen.iter().map(|seen| &seen.item).filter(|item| matches!(item, Item::Attached { .. })).collect();
-    unmarked |= attached::need(s, &pictures);
+    unmarked |= attached::need(s, &pictures) | s.display_mut().files.pictures_arrived();
     reveal(s, &seen, tx);
     let saves = files::save(s, tx);
     left(s);

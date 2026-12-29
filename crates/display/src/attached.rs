@@ -14,10 +14,39 @@ use types::{Attachment, Command, Item, Message, Shows, Store};
 
 use crate::{DisplayHost, Drawn, Raw, frame, kind};
 
+/// A picture that is read in the background. The view has no room for it before its size is known, so it has to be made
+/// again then.
+pub struct Picture {
+    image: Image,
+    /// The view was told that it is here, or can't be read.
+    told: bool,
+}
+
+impl Picture {
+    pub fn new(image: Image) -> Picture {
+        Picture { image, told: false }
+    }
+
+    /// Whether it was read, or failed, since this was asked before.
+    pub fn arrived(&mut self) -> bool {
+        let here = self.image.intrinsic_size().is_some() || self.image.error().is_some();
+        here && !std::mem::replace(&mut self.told, here)
+    }
+}
+
+impl std::ops::Deref for Picture {
+    type Target = Image;
+    fn deref(&self) -> &Image {
+        &self.image
+    }
+}
+
 enum Content {
-    Picture(Image),
+    Picture(Picture),
     Pdf(Arc<[u8]>),
     Text(TextEdit),
+    /// What came isn't what it is said to be.
+    Broken(&'static str),
 }
 
 /// What is on screen, read once.
@@ -169,13 +198,15 @@ fn ask<H: DisplayHost>(s: &mut H, item: &Item) {
 /// What `file` has to show.
 fn read(file: &Attachment, cache: &mut ImageCache) -> Result<Content, String> {
     let shows = file.shows()?;
-    let bytes = kind::bytes(file).ok_or(BROKEN)?;
+    let Some(bytes) = kind::bytes(file) else { return Ok(Content::Broken(BROKEN)) };
     Ok(match shows {
-        Shows::Picture => Content::Picture(cache.load(bytes)),
+        Shows::Picture => Content::Picture(Picture::new(cache.load(bytes))),
         Shows::Pdf => Content::Pdf(bytes.into()),
         Shows::Text => {
-            let text = String::from_utf8(bytes).ok().filter(|text| !text.contains('\0'));
-            let mut edit = TextEdit::new(text.ok_or("It says that it is text, and isn't.")?);
+            let Some(text) = String::from_utf8(bytes).ok().filter(|text| !text.contains('\0')) else {
+                return Ok(Content::Broken("It says that it is text, and isn't."));
+            };
+            let mut edit = TextEdit::new(text);
             edit.set_caret(0);
             Content::Text(edit)
         }
@@ -188,8 +219,10 @@ pub fn need<H: DisplayHost>(s: &mut H, on: &[&Item]) -> bool {
     let mut changed = false;
     for item in on {
         ask(s, item);
-        let known = s.display().attached.known.get(*item);
-        if matches!(known, Some(Ok(_))) {
+        if let Some(Ok(content)) = s.display_mut().attached.known.get_mut(*item) {
+            if let Content::Picture(picture) = content {
+                changed |= picture.arrived();
+            }
             continue;
         }
         let waker = s.waker();
@@ -211,6 +244,7 @@ pub fn view<H: DisplayHost>(s: &H, item: &Item) -> El {
     let picture = match s.display().attached.known.get(item) {
         None => return col(),
         Some(Err(why)) => return frame::note(look, "The file can't be shown", why),
+        Some(Ok(Content::Broken(why))) => return frame::note(look, "The file can't be shown", why),
         Some(Ok(Content::Pdf(bytes))) => return pdf(s, item, bytes),
         Some(Ok(Content::Text(edit))) => return words::<H>(look, &title(s.store(), item), item, edit),
         Some(Ok(Content::Picture(picture))) => picture,

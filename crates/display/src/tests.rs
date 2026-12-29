@@ -779,8 +779,73 @@ fn text_of_a_message_is_read_and_not_changed_and_a_pdf_goes_to_its_view() {
     assert_eq!((edit(&page).text.as_str(), page.state.done.len()), ("{\"lamps\": 3}", done));
     let shown = words(&mut of("costs.json", "application/json", &[0xff, 0xfe, 0]));
     assert!(shown.contains("It says that it is text, and isn't."), "{shown}");
+    let mut stage = attached(Look::dark(), Some("no base64!".into()));
+    assert!(!poll(&mut stage, &mut Tx::default()), "it won't get better");
+    assert!(words(&mut drawn(stage, (1240.0, 760.0))).contains("didn't come along whole"));
     // Scenes don't have that view, the window does.
     assert!(words(&mut of("plan", "application/pdf", b"%PDF-1.7")).contains("can't show PDFs"));
+}
+
+/// What was asked for before that may never come.
+#[test]
+fn a_new_connection_asks_again_for_the_messages_of_an_attached_file() {
+    let mut stage = shows(Look::dark(), &[]);
+    let info = types::Session { id: "ses_away".into(), directory: "/work/lighthouse".into(), ..Default::default() };
+    stage.store.apply(Update::Session(Box::new(info)));
+    let item = Item::Attached { session: "ses_away".into(), message: "msg_plan".into(), step: None, at: 0 };
+    show(&mut stage, ROOT, item, Beside::Over, &mut Tx::default());
+    let asks = |stage: &mut Window| {
+        poll(stage, &mut Tx::default());
+        poll(stage, &mut Tx::default());
+        let opens = |done: &&Done| matches!(done, Done::Sent(Command::Open { session, .. }) if session == "ses_away");
+        stage.done.iter().filter(opens).count()
+    };
+    assert_eq!(asks(&mut stage), 1);
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    assert_eq!(asks(&mut stage), 2);
+}
+
+/// It is read in the background, mostly after the view was drawn without it. Nothing else may come that draws it again.
+#[test]
+fn a_picture_is_drawn_again_when_it_was_read() {
+    let broken = || Some(kind::base64(b"no picture"));
+    let of_a_message = |data| {
+        let mut stage = attached(Look::dark(), Some(map()));
+        let files = vec![Attachment { name: "Plan.svg".into(), mime: "image/svg+xml".into(), data }];
+        let message = types::UserMessage { id: "msg_other".into(), files, ..Default::default() };
+        let message = Box::new(types::Message::User(message));
+        stage.store.apply(Update::Message { session: ROOT.into(), message });
+        let item = Item::Attached { session: ROOT.into(), message: "msg_other".into(), step: None, at: 0 };
+        show(&mut stage, ROOT, item, Beside::Over, &mut Tx::default());
+        poll(&mut stage, &mut Tx::default());
+        stage
+    };
+    let of_the_project = || {
+        let mut stage = one(Look::dark(), a("docs/map.svg"));
+        poll(&mut stage, &mut Tx::default());
+        let id = ("/work/lighthouse".to_owned(), "docs/map.svg".to_owned());
+        let file = Attachment { data: Some(map()), ..Attachment::default() };
+        stage.part.files.arrived(&id, &file, "2", false, std::sync::Arc::new(|| {}));
+        stage
+    };
+    for (stage, reads) in [(of_a_message(Some(map())), true), (of_a_message(broken()), false), (of_the_project(), true)]
+    {
+        let mut page = drawn(stage, (1240.0, 760.0));
+        let polled = |page: &mut Runtime<Window>| {
+            let mut again = false;
+            page.update(|s, tx| again = poll(s, tx));
+            again
+        };
+        page.state.part.attached.wait();
+        page.state.part.files.wait();
+        assert!(polled(&mut page), "it was read since the view was made");
+        assert!(!polled(&mut page), "once is enough");
+        page.frame(1.0 / 60.0);
+        match page.presented("picture") {
+            Some(([_, _, width, height], _)) => assert!(reads && width > 100.0 && height > 100.0, "{width}x{height}"),
+            None => assert!(!reads && words(&mut page).contains("can't be read")),
+        }
+    }
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use look::{Look, space, text, unseen};
-use rune::{El, Image, ImageCache, TextEdit, Tx, Waker, col, row};
+use rune::{El, ImageCache, TextEdit, Tx, Waker, col, row};
 use rune_kit::markdown::Markdown;
 use rune_kit::syntax::lang_for_path;
 use rune_kit::{
@@ -64,7 +64,7 @@ struct Content {
     text: Option<Words>,
     /// What another part draws when it isn't text.
     raw: Arc<[u8]>,
-    picture: Option<Image>,
+    picture: Option<attached::Picture>,
     /// Grows with each content, for what draws it from a copy.
     version: u64,
     /// The version that the harness gave it.
@@ -145,6 +145,12 @@ impl Files {
         }
     }
 
+    /// Whether a picture was read, or failed, since this was asked before.
+    pub fn pictures_arrived(&mut self) -> bool {
+        let contents = self.known.values_mut().filter_map(|known| known.content.as_mut());
+        contents.filter_map(|content| content.picture.as_mut()).fold(false, |any, picture| picture.arrived() | any)
+    }
+
     /// Where the picture `id` is in `rect`.
     pub fn picture_in(&self, id: &Id, rect: [f32; 4]) -> Option<[f32; 4]> {
         let size = self.known.get(id)?.content.as_ref()?.picture.as_ref()?.intrinsic_size()?;
@@ -164,7 +170,7 @@ impl Files {
         let raw = if another && text.is_none() { Arc::from(bytes.as_slice()) } else { Arc::default() };
         let picture = (kind == Kind::Picture).then(|| {
             let cache = self.pictures.get_or_insert_with(|| ImageCache::new(waker));
-            cache.load(bytes)
+            attached::Picture::new(cache.load(bytes))
         });
         let before = known.content.take();
         let number = before.as_ref().map_or(0, |content| content.version + 1);
