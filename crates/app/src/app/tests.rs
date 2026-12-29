@@ -432,6 +432,21 @@ fn a_message_to_a_conversation_that_exists_never_starts_one() {
     assert_eq!(app.writing().edit.text, "Hello");
 }
 
+#[test]
+fn a_project_with_only_a_draft_opens_that() {
+    let mut app = app();
+    let tx = &mut Tx::default();
+    arrive(&mut app, Vec::new());
+    app.open_new("/notes".into(), tx);
+    let draft = app.here().to_owned();
+    app.writing_mut().edit = TextEdit::new("half a thought");
+    app.go(Place::Home, tx);
+    // The next window doesn't know what was open last in it.
+    app.last.clear();
+    app.go(Place::Project("/notes".into()), tx);
+    assert_eq!(app.here(), draft);
+}
+
 /// The server's list comes after the drafts.
 #[test]
 fn a_draft_of_the_last_window_is_no_new_conversation() {
@@ -970,8 +985,8 @@ fn in_window(app: App, size: (f32, f32)) -> rune::Runtime<App> {
 /// Whatever stands above the text box scrolls, so that it stays in sight.
 #[test]
 fn the_text_box_stays_in_sight_in_a_low_window() {
-    let low = above_the_text_box((640.0, 420.0));
-    let (high, higher) = (above_the_text_box((640.0, 900.0)), above_the_text_box((640.0, 1800.0)));
+    // So narrow that the words take many lines. The list of conversations is folded.
+    let [low, high, higher] = [420.0, 900.0, 1800.0].map(|height| above_the_text_box((390.0, height)));
     assert!(low < high && high == higher, "it scrolls only where it has to: {low} {high} {higher}");
 }
 
@@ -1088,7 +1103,7 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     assert_eq!(drawn.state.writing().edit.text, "Dark red.");
     // It can be read whole, copied and thrown away there, also when the thread never asks again.
     let said = host::words(&mut drawn);
-    assert!(said.contains("Not sent.") && said.contains("Dark red."), "{said}");
+    assert!(said.contains("What you wrote here") && said.contains("Dark red."), "{said}");
     host::click(&mut drawn, &format!("copy-{THREAD}-own"));
     assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "Dark red.");
     host::click(&mut drawn, &format!("discard-{THREAD}-own"));
@@ -1100,7 +1115,7 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     assert!(kept(&drawn) && host::words(&mut drawn).contains("You didn't send this."));
     host::click(&mut drawn, &format!("discard-{THREAD}-0"));
     (0..15).for_each(|_| settle(&mut drawn));
-    assert!(!kept(&drawn) && !host::words(&mut drawn).contains("Not sent."));
+    assert!(!kept(&drawn) && !host::words(&mut drawn).contains("What you wrote here"));
     drawn.update(|s, _| s.writing_mut().edit.insert("Dark red."));
     drawn.update(|s, tx| {
         assert!(!text_box_part::key(s, &rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE }, tx))
