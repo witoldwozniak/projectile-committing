@@ -1108,6 +1108,31 @@ fn what_is_typed_while_the_window_gets_narrow_goes_where_the_cursor_was() {
     assert_eq!(after("prompt"), (true, "onetwotwotwo".into()));
 }
 
+/// What isn't a text field of ours, such as a web page, a terminal or a table, has the keyboard only as long as Rune takes
+/// it for the same element. Without it, a space pressed a button of the strip.
+#[test]
+fn whatever_has_the_keyboard_keeps_it_when_the_window_changes_its_width() {
+    for key in ["open-files", "open-changes", "prompt"] {
+        let mut app = app();
+        exists(&mut app);
+        app.page = Page::Talk;
+        let canvas = json!({"revision": 1, "next": 1, "sides": [], "front": 0, "ratio": 0.5});
+        event(&mut app, CHANGED, json!({"session": ROOT, "canvas": canvas}));
+        let mut drawn = in_window(app, (1300.0, 800.0));
+        let frames = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        frames(&mut drawn);
+        drawn.update(|_, tx| tx.focus(key, false));
+        frames(&mut drawn);
+        for width in [1300.0, 700.0, 1300.0, 480.0, 1000.0] {
+            drawn.set_viewport((width, 800.0), 1.0);
+            frames(&mut drawn);
+            let mut has = false;
+            drawn.update(|_, tx| has = tx.focus_within(key));
+            assert!(has, "{key} at {width}");
+        }
+    }
+}
+
 /// Whatever stands above the text box scrolls, so that it stays in sight.
 #[test]
 fn the_text_box_stays_in_sight_in_a_low_window() {

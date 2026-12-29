@@ -156,7 +156,7 @@ pub fn give_colors<H: ProjectsHost>(s: &mut H) -> bool {
             let (_, chosen, named) = of(home);
             let first = tints.iter().position(|tint| tint.fill == *named).expect("it is one of them");
             if !kept.colored {
-                kept.colors.insert(home.clone(), first);
+                kept.colors.entry(home.clone()).or_insert(first);
                 continue;
             }
             if chosen.is_some() || kept.colors.contains_key(home) {
