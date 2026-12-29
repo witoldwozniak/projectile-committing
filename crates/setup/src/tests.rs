@@ -222,3 +222,30 @@ fn a_command_runs_in_the_terminal_of_the_app_where_there_is_one() {
     click(&mut drawn, "setup-run-sound");
     assert_eq!(drawn.state.ran, ["sudo apt install pipewire-bin"]);
 }
+
+#[test]
+fn the_keyboard_goes_into_the_field_that_a_click_opened() {
+    let mut drawn = open(first(Look::dark()));
+    drawn.update(|s, _| hear(s, there()));
+    drawn.frame(0.1);
+    click(&mut drawn, "setup-change-git");
+    drawn.key(KeyEvent { key: Key::Text("!".into()), mods: Mods::NONE });
+    drawn.frame(0.1);
+    let name = drawn.state.state.edits[&("git".to_owned(), "name".to_owned())].text.clone();
+    assert!(name.contains('!') && name.contains("Ada"), "{name}");
+}
+
+/// The keyboard still holds the field that was drawn when the letter comes.
+#[test]
+fn a_letter_right_after_the_row_went_ends_nothing() {
+    let mut drawn = secret();
+    // Without a frame in between.
+    hear(&mut drawn.state, Tell::Rows { rows: Vec::new() });
+    drawn.state.state.edits.clear();
+    drawn.key(KeyEvent { key: Key::Text("x".into()), mods: Mods::NONE });
+    drawn.paste_content(rune::ClipboardContent::new("lampoil"));
+    drawn.frame(0.1);
+    assert!(!words(&mut drawn).contains("lampoil"));
+    let edits = &drawn.state.state.edits;
+    assert!(edits.iter().filter(|((row, _), _)| row == "github_token").all(|(_, edit)| edit.is_secure()));
+}

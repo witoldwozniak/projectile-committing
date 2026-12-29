@@ -124,7 +124,7 @@ fn one<H: SetupHost>(s: &H, one: &Row) -> El {
     } else if there && !one.fields.is_empty() {
         let id = id.clone();
         let change = look::button(look, &format!("setup-change-{id}"), "Change").fill(look.selected);
-        buttons.push(change.on_press(move |s: &mut H, _: &mut Tx| _ = s.setup_mut().changes.insert(id.clone())));
+        buttons.push(change.on_press(move |s: &mut H, _: &mut Tx| crate::change(s, &id)));
     }
     let wrote = state.wrote.get(id).filter(|lines| !lines.is_empty());
     let shown = state.unfolded.contains(id);
@@ -180,7 +180,8 @@ fn one<H: SetupHost>(s: &H, one: &Row) -> El {
 fn input<H: SetupHost>(s: &H, one: &Row, field: &Field, does: bool) -> El {
     let look = s.look();
     let key = (one.id.clone(), field.id.clone());
-    let (edits, id) = (key.clone(), one.id.clone());
+    // News may take the row away in the moment in which a letter comes.
+    let (edits, id, empty) = (key.clone(), one.id.clone(), field.clone());
     let label = note(s, &field.label);
     let Some(edit) = s.setup().edits.get(&key) else { return label };
     let input = TextInput::new(edit);
@@ -189,7 +190,10 @@ fn input<H: SetupHost>(s: &H, one: &Row, field: &Field, does: bool) -> El {
         .label(field.label.clone())
         .width(None)
         .read_only(does)
-        .on_edit(move |s: &mut H| s.setup_mut().edits.get_mut(&edits).expect("a field is drawn once it has an edit"))
+        .on_edit(move |s: &mut H| {
+            let edits_of = &mut s.setup_mut().edits;
+            edits_of.entry(edits.clone()).or_insert_with(|| empty.edit())
+        })
         .on_submit(move |s: &mut H, _: &mut Tx| act(s, &id))
         .build(&look.kit())
         .key(format!("setup-{}-{}", one.id, field.id));

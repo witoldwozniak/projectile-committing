@@ -276,6 +276,17 @@ pub fn breaks<H: SetupHost>(s: &mut H, why: String) {
     state.broken = Some(why);
 }
 
+/// Opens the fields of a row that is there already, with the keyboard in the first.
+fn change<H: SetupHost>(s: &mut H, id: &str) {
+    let state = s.setup_mut();
+    state.changes.insert(id.to_owned());
+    let first = state.rows.iter().flatten().find(|row| row.id == id).and_then(|row| row.fields.first());
+    let Some(first) = first.map(|field| field.id.clone()) else { return };
+    for ((row, field), edit) in &mut state.edits {
+        edit.focused = row == id && *field == first;
+    }
+}
+
 /// Does what the button of the row `id` says, with what stands in its fields.
 fn act<H: SetupHost>(s: &mut H, id: &str) {
     let state = s.setup_mut();
