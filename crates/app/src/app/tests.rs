@@ -906,7 +906,22 @@ fn a_stop_that_is_made_again_is_no_error() {
 fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     use types::tracker::{Author, Content, Event, Happened, Project, ProjectState, Task, TaskState, Update, sample};
     const THREAD: &str = "ses_thread";
+    /// Hears nothing, and says that somebody told it to stop.
+    struct Ears(std::rc::Rc<std::cell::Cell<bool>>);
+    impl text_box::dictation::Ears for Ears {
+        fn listen(&mut self, _: types::Waker) {}
+        fn finish(&mut self) {
+            self.0.set(true);
+        }
+        fn discard(&mut self) {}
+        fn heard(&mut self) -> Vec<text_box::dictation::Heard> {
+            self.0.get().then(|| text_box::dictation::Heard::All(String::new())).into_iter().collect()
+        }
+    }
+    let ended = std::rc::Rc::default();
     let mut app = app();
+    app.text_box.state = text_box::State::with_ears(Box::new(Ears(std::rc::Rc::clone(&ended))));
+    app.text_box.state.insert(Draft::new(ROOT.into(), "/work".into()));
     let (tracker, told) = Told::new();
     app.tracker = Box::new(tracker);
     arrive(&mut app, vec![session(ROOT, None, "/work", 1), session(THREAD, Some(ROOT), "/work", 2)]);
@@ -954,6 +969,16 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
         let what = format!("session.execution.{what}");
         drawn.update(|s, _| event(s, &what, json!({"sessionID": THREAD})));
     };
+    // Its Coordinator was faster. Without the text box nobody could turn the microphone off.
+    drawn.update(|s, _| text_box::dictation::toggle(s, THREAD));
+    let turn = |drawn: &mut rune::Runtime<App>, works: bool| {
+        drawn.update(|s, _| s.store.apply(types::Update::Works { session: THREAD.into(), works }));
+        settle(drawn);
+    };
+    turn(&mut drawn, true);
+    assert!(drawn.find(&field).is_none() && ended.get());
+    turn(&mut drawn, false);
+
     // The answer goes out as an ordinary message, whatever was picked. What is written after it stays.
     host::click(&mut drawn, &field);
     drawn.update(|s, _| {

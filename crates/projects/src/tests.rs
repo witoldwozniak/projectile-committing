@@ -2434,8 +2434,22 @@ fn a_question_stands_in_the_thread_of_its_worker() {
     assert_eq!(doing::whole_words(&drawn.state, LIGHTHOUSE_COORDINATOR), "waits for you");
     assert!(answers(&drawn.state, THREAD) && !answers(&drawn.state, "ses_land"));
     assert!(!answers(&drawn.state, LIGHTHOUSE_COORDINATOR), "a conversation has its text box anyway");
+    // It waits for the user too, but for "Start again" and not for words.
+    let mut started = sample::gives("task_next_0", -1, "");
+    let tracker::Content::Event(event) = &mut started.content else { panic!("it is an event") };
+    event.what = tracker::Happened::Started;
+    started.made.by = tracker::Author::User;
+    let mut failed = drawn.state.store.records.get("task_next_0").unwrap().clone();
+    let tracker::Content::Task(task) = &mut failed.content else { panic!("it is a task") };
+    task.state = tracker::TaskState::Failed;
+    failed.revision += 1;
+    let asks = sample::asks("task_next_0", THREAD);
+    let mut other = crate::scenes::answer(Look::dark());
+    for record in [started, asks, failed] {
+        other.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+    assert!(matches!(asks::waiting(&other)[..], [(_, _, asks::Waits::Word)]) && !answers(&other, THREAD));
     drawn.update(|s, _| {
-        s.place = Place::Session(THREAD.into());
         s.hear(Update::Works { session: THREAD.into(), works: true });
     });
     settle(&mut drawn);
