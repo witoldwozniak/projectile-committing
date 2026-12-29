@@ -10,6 +10,7 @@ use rune::{El, KeyEvent, Tx, col, row};
 use text_box::dictation;
 use types::{Prompt, Update};
 use voice_view::{State, VoiceHost};
+use voice_wire::one::{self, Taken, Who};
 use voice_wire::{Ask, Program, State as Now, Tell};
 
 use crate::app::{App, Page};
@@ -82,10 +83,14 @@ impl VoiceHost for App {
     fn voice_mut(&mut self) -> &mut State {
         &mut self.voice.state
     }
-    fn ask_voice(&mut self, ask: Ask) {
+    fn ask_voice(&mut self, mut ask: Ask) {
         // Only one of the two listens. What was dictated so far stays in its text box.
-        if matches!(ask, Ask::Listen { .. } | Ask::Hold { down: true }) && dictation::goes_on(self) {
+        if dictation::goes_on(self)
+            && let Ask::Listen { take, .. } = &mut ask
+        {
             dictation::leave(self);
+            // It lets go of the microphone in a moment, and voice waits for that.
+            *take = true;
         }
         if self.voice.program.is_none() {
             if goes_on(&ask) {
@@ -255,6 +260,19 @@ pub fn no_dictation(s: &App) -> Option<String> {
         )),
         None => state.microphone_is_on().then(|| "The microphone is being closed. Try again in a moment.".into()),
     }
+}
+
+/// Has voice in every other window stop before somebody dictates here. What is dictated would otherwise go to its agent too.
+pub fn before_dictation(s: &App) -> dictation::First {
+    let lock = one::beside(&s.kept.folder().join("voice.json"));
+    std::sync::Arc::new(move || match one::take(&lock, &Who::Dictation, one::PATIENCE, |_| {})? {
+        Taken::Here(only) => Ok(Box::new(only)),
+        Taken::Elsewhere(Who::Dictation) => Err("You dictate in another window already.".into()),
+        Taken::Elsewhere(Who::Voice(name)) => {
+            let with = if name.is_empty() { String::new() } else { format!(" with “{name}”") };
+            Err(format!("Voice is on in the window{with}, and doesn't stop. Switch it off there to dictate."))
+        }
+    })
 }
 
 /// For the settings page.

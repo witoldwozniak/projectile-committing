@@ -33,6 +33,9 @@ impl TextBoxHost for App {
     fn no_dictation(&self) -> Option<String> {
         super::voice::no_dictation(self)
     }
+    fn before_dictation(&self) -> Option<text_box::dictation::First> {
+        Some(super::voice::before_dictation(self))
+    }
     fn sent(&mut self, session: &str, message: &str, from_field: bool, _: &mut Tx) {
         self.arrange();
         // Nobody did anything just now when one goes out that waited: what they look at stays, and so does an error.

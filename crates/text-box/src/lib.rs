@@ -212,6 +212,11 @@ pub trait TextBoxHost: Host {
     fn no_dictation(&self) -> Option<String> {
         None
     }
+
+    /// What has to be done before a dictation opens the microphone, such as that voice in another window lets go of it.
+    fn before_dictation(&self) -> Option<dictation::First> {
+        None
+    }
 }
 
 /// Whether `session` still has a text box. A click or a key can be on its way when its conversation is deleted, and acts on
