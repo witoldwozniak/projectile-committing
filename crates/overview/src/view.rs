@@ -56,7 +56,7 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
             let count = waits.get(source.home).copied().unwrap_or(0);
             let hushed = said.is_some_and(|said| says_nothing_waits(&said.text)) && (count > 0 || source.names_waits());
             let about = about(source, said, &need, hushed);
-            rows.push(project(s, source.home, said.filter(|_| !hushed), count, about, failed));
+            rows.push(project(s, source.home, said.filter(|_| !hushed), (count, source.names_waits()), about, failed));
         }
     } else {
         // What was written before is still there without the tracker, and without the server.
@@ -65,7 +65,7 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
             return None;
         }
         all.sort_by_key(|said| &said.home);
-        rows.extend(all.into_iter().map(|said| project(s, &said.home, Some(said), 0, None, None)));
+        rows.extend(all.into_iter().map(|said| project(s, &said.home, Some(said), (0, false), None, None)));
         rows.push(
             note("The projects or their reports aren't known right now, so this may be old.".into())
                 .key("overview-old"),
@@ -174,17 +174,20 @@ fn about(source: &Source, said: Option<&Said>, need: &Need, hushed: bool) -> Opt
         1 => "1 report isn't in it, because its agent uses another provider.".to_owned(),
         n => format!("{n} reports aren't in it, because their agents use other providers."),
     });
-    let waits = source.names_waits().then(|| "The newest report names something that waits for you.".to_owned());
-    let all: Vec<String> = waits.into_iter().chain(hushed).chain(new).chain(others).chain(left_out).collect();
+    let all: Vec<String> = hushed.into_iter().chain(new).chain(others).chain(left_out).collect();
     (!all.is_empty()).then(|| all.join(" "))
 }
 
-/// The whole row leads to the project.
+/// What the newest report says waits for the user. It stands above the model's words, so that it is read before them.
+const NAMED: &str = "The newest report names something that waits for you.";
+
+/// The whole row leads to the project. `waits` is what the app counts there, and `named` whether the newest report names
+/// something.
 fn project<H: OverviewHost>(
     s: &H,
     home: &str,
     said: Option<&Said>,
-    waits: usize,
+    (waits, named): (usize, bool),
     about: Option<String>,
     failed: Option<String>,
 ) -> El {
@@ -208,6 +211,7 @@ fn project<H: OverviewHost>(
     let says = [
         Some(format!("Open {name}")),
         waits.clone(),
+        named.then(|| NAMED.to_owned()),
         wrote,
         Some(below.clone()).filter(|words| !words.is_empty()),
         failed.clone(),
@@ -245,6 +249,9 @@ fn project<H: OverviewHost>(
                 .min_w(0.0)
                 .gap(space::XS)
                 .child(head)
+                .children(named.then(|| {
+                    rune::text(NAMED).key(format!("overview-named-{home}")).font(text::SMALL).color(look.waits).wrap()
+                }))
                 .children(
                     said.map(|said| rune::text(said.text.clone()).font(text::BODY).color(look.text).wrap_anywhere()),
                 )

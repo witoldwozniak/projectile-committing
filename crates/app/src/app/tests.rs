@@ -2069,6 +2069,23 @@ fn a_page_that_presents_has_the_window_until_it_ends_or_is_closed() {
 }
 
 #[test]
+fn a_page_that_presents_does_not_hide_that_the_window_listens() {
+    use ::editors::EditorsHost;
+    let (mut app, _) = shows("a.excalidraw");
+    // {"type":"excalidraw","elements":[]}
+    arrives(&mut app, "eyJ0eXBlIjoiZXhjYWxpZHJhdyIsImVsZW1lbnRzIjpbXX0=");
+    let tx = &mut Tx::default();
+    app.voice.instead = Some("/there/is/none".into());
+    voice_view::switch(&mut app, ROOT, tx);
+    voice_view::hear_voice(&mut app, voice_wire::Tell::Microphone { open: true }, tx);
+    assert!(app.present(&("/work".to_owned(), "a.excalidraw".to_owned()), true, tx));
+    let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+    assert!(drawn.find("presents").is_some() && drawn.find("voice-sign").is_some());
+    host::click(&mut drawn, "voice-sign-off");
+    assert_eq!(drawn.state.voice.state.session(), None, "one click ends it, also here");
+}
+
+#[test]
 fn a_list_in_json_opens_as_a_table_and_as_text_again() {
     let (app, _) = shows("a.json");
     let file = ("/work".to_owned(), "a.json".to_owned());
@@ -2217,9 +2234,8 @@ fn the_overview_is_written_while_the_user_looks_at_home() {
     let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Failed("Usage limit reached".into()) };
     let waits = |app: &App| (0..1000).map(Ticket).find(|ticket| overview::shows_itself(app, &refused(*ticket)));
     let model = ModelChoice { provider: "standin".into(), id: "standin".into(), effort: None };
-    let spent = vec![types::Spent { model, ..types::Spent::default() }];
     let ticket = waits(&app).expect("the window asked with which model the report was written");
-    app.hear(&Update::Usage { ticket, spent }, &mut Tx::default());
+    app.hear(&Update::RanWith { ticket, model: Some(model) }, &mut Tx::default());
     app.poll(6.0, &mut Tx::default());
     let ticket = waits(&app);
     app.hear(&refused(ticket.expect("a model was asked")), &mut Tx::default());
@@ -2451,20 +2467,51 @@ fn a_file_without_an_editor_is_copied_too() {
 }
 
 #[test]
-fn a_disk_that_takes_nothing_is_said_and_what_was_typed_stays_in_the_window() {
+fn a_disk_that_takes_nothing_is_said_for_as_long_as_it_is_so() {
     let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
     // Nothing can be made below a file.
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("unsaved"), "").unwrap();
-    within(&mut app, 0.0, |app| {
-        app.problem.as_ref().is_some_and(|said| said.contains("isn't saved in a file is lost"))
-    });
-    assert_eq!(edited(&mut app, "a.md").text(), "one\ntwo\n");
-    app.problem = None;
-    within(&mut app, 3.0, |_| true);
-    assert_eq!(app.problem, None, "it is said once");
+    let says = |app: &App| app.chat_trouble().iter().any(|said| said.contains("isn't saved in a file is lost"));
+    within(&mut app, 0.0, says);
+    // Whatever else goes wrong meanwhile.
+    app.hear(
+        &Update::Refused { ticket: Ticket(1), why: types::Refusal::Failed("It isn't running.".into()) },
+        &mut Tx::default(),
+    );
+    assert!(app.problem.is_some() && says(&app));
     app.quit();
     assert!(app.kept.part(::editors::UNSAVED).unwrap()[0]["left"].as_str().unwrap().contains("two"));
+}
+
+#[test]
+fn a_window_that_closes_and_cannot_keep_its_text_leaves_the_copy() {
+    let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
+    within(&mut app, 0.0, |_| copied(&folder, "two"));
+    // A folder stands where the file would be.
+    let file = folder.join("window.json");
+    let before = std::fs::read(&file).ok();
+    std::fs::remove_file(&file).ok();
+    std::fs::create_dir(&file).unwrap();
+    app.quit();
+    assert!(copied(&folder, "two"), "nobody else has it");
+    drop(app);
+    std::fs::remove_dir(&file).unwrap();
+    before.into_iter().for_each(|before| std::fs::write(&file, before).unwrap());
+    assert_eq!(edited(&mut next_window(&folder), "a.md").text(), "one\ntwo\n");
+}
+
+#[test]
+fn a_copy_comes_before_what_an_earlier_window_kept() {
+    let (mut app, folder) = typed_in("a.md", "one\nnewer\n");
+    within(&mut app, 0.0, |_| copied(&folder, "newer"));
+    crash(app);
+    let older = json!({"text": "one\nolder\n", "base": "one\n", "version": "1", "unsure": null, "torn": null});
+    let older = json!([{"directory": "/work", "path": "a.md", "left": older.to_string()}]);
+    Kept::read(folder.clone()).unwrap().keep(::editors::UNSAVED, older).unwrap();
+    let mut next = next_window(&folder);
+    assert_eq!(edited(&mut next, "a.md").text(), "one\nnewer\n");
+    within(&mut next, 1.0, |_| copied(&folder, "older") && copied(&folder, "newer"));
 }
 
 #[test]

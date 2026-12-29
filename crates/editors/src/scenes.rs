@@ -892,18 +892,6 @@ mod tests {
     }
 
     #[test]
-    fn what_was_asked_before_a_break_doesn_t_wait_forever() {
-        let mut drawn = host::draw(fresh(Look::dark()), SIZE, new_doc);
-        host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
-        hear(&mut drawn.state, &Update::Connected, &mut Tx::default());
-        let mut drawn = host::draw(drawn.state, SIZE, new_doc);
-        assert!(!host::words(&mut drawn).contains("Keeping it"));
-        let said =
-            |done: &host::Done| matches!(done, host::Done::Said(words) if words.contains("The connection broke"));
-        assert!(drawn.state.done.iter().any(said));
-    }
-
-    #[test]
     fn a_document_goes_to_the_lines_that_an_agent_named() {
         // Headings are higher, and long lines wrap, so counting lines isn't enough.
         let long = "Long words about the lamps in every room of the house. ".repeat(12);
@@ -943,45 +931,61 @@ mod tests {
     }
 
     #[test]
-    fn an_editor_comes_back_when_moving_its_file_takes_long() {
-        for moved in [true, false] {
+    fn no_answer_to_keep_is_not_a_no() {
+        let failed = || Err(types::agents::DisplayRefusal::Failed("OpenCode didn't answer in time.".into()));
+        let new = |paths: &[&str]| {
+            let new: Vec<_> = paths.iter().map(|path| json!({"path": path})).collect();
+            Ok(json!({"folder": "/trash", "days": 7, "files": [], "new": new}))
+        };
+        for (moved, broke) in [(true, false), (false, false), (true, true), (false, true)] {
             let mut drawn = host::draw(fresh(Look::dark()), SIZE, new_doc);
-            let before = text_of_new(&drawn.state);
             host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
-            let is_there = |stage: &Window| !temporary::is_moving(&stage.part, &(FOLDER.to_owned(), NEW.to_owned()));
             let mut stage = drawn.state;
+            let is_there = |stage: &Window| !temporary::is_moving(&stage.part, &(FOLDER.to_owned(), NEW.to_owned()));
             let after = |stage: &mut Window, seconds: f64| {
                 stage.clock += seconds;
                 poll(stage, &mut Tx::default());
             };
-            after(&mut stage, 9.0);
-            assert!(!is_there(&stage));
-            after(&mut stage, 2.0);
-            assert!(is_there(&stage), "nobody answered");
-            assert_eq!(text_of_new(&stage), before);
-            let told = |stage: &Window| {
-                let told = |done: &&host::Done| matches!(done, host::Done::Said(words) if words.contains("takes long"));
-                stage.done.iter().filter(told).count()
+            let said = |stage: &Window, words: &str| {
+                let said =
+                    stage.done.iter().filter(|done| matches!(done, host::Done::Said(all) if all.contains(words)));
+                said.count()
             };
-            assert_eq!(told(&stage), 1);
-            // It can still move at any moment, so nothing is written into its old place.
+            after(&mut stage, 9.0);
+            assert_eq!(said(&stage, "takes long"), 0);
+            after(&mut stage, 2.0);
+            match broke {
+                true => hear(&mut stage, &Update::Connected, &mut Tx::default()),
+                false => answers(&mut stage, failed()),
+            }
+            after(&mut stage, 0.0);
+            // It hangs for longer.
+            for _ in 0..3 {
+                assert_eq!(asked(&stage).last().unwrap().0, "trash");
+                answers(&mut stage, failed());
+                after(&mut stage, 4.0);
+                assert!(!is_there(&stage));
+            }
+            // What a page still sends can't make a second file.
             stage.part.file_mut(FOLDER, NEW).unwrap().change("typed\n".into(), 1, stage.clock);
             after(&mut stage, 60.0);
-            assert_eq!((written(&stage).len(), told(&stage)), (0, 1));
-            let refused = types::agents::DisplayRefusal::Failed("No answer.".into());
-            answers(&mut stage, if moved { Ok(json!({"path": "Document.md"})) } else { Err(refused) });
+            assert_eq!((written(&stage).len(), said(&stage, "takes long")), (0, 1));
+            assert_eq!(asked(&stage).iter().filter(|(method, _)| *method == "keep").count(), 1);
+            // The first look may come before the move.
+            answers(&mut stage, new(&[NEW]));
+            assert!(!is_there(&stage));
+            after(&mut stage, 4.0);
+            answers(&mut stage, new(if moved { &[] } else { &[NEW] }));
+            assert_eq!((is_there(&stage), said(&stage, "isn't kept")), (!moved, usize::from(!moved)));
             after(&mut stage, 1.0);
-            assert_eq!(written(&stage).len(), 1, "the server says what becomes of it");
-            if moved {
+            // After a break it is read again first.
+            assert_eq!(written(&stage).len(), usize::from(!broke), "the server says what becomes of it");
+            if moved && !broke {
                 let why = types::Refusal::NoFile { why: "it was deleted".into(), path: NEW.into() };
                 taken(&mut stage, Err(why));
-                assert_eq!(text_of_new(&stage), "typed\n");
+                assert_eq!(stage.part.file(FOLDER, NEW).unwrap().text(), "typed\n");
                 assert!(matches!(stage.part.file(FOLDER, NEW).unwrap().stands(), Stands::Unsaved(_)));
             }
         }
-    }
-
-    fn text_of_new(stage: &Window) -> String {
-        stage.part.file(FOLDER, NEW).unwrap().text().to_owned()
     }
 }

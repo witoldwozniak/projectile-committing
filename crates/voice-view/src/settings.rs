@@ -18,7 +18,8 @@ pub fn settings<H: VoiceHost>(s: &H) -> El {
     let mut parts = Vec::new();
     if !setup.listening.installed {
         let about = "Hears when you talk and when you have finished. Everything stays on this computer.";
-        let row = line(look, "What listens", about, download::<H>(s, LISTENING, &setup.listening));
+        let about = format!("{}. {about}", size_of(setup.listening.missing));
+        let row = line(look, "What listens", &about, download::<H>(s, LISTENING, &setup.listening));
         parts.push(section(look, "First of all", vec![with_licenses(s, LISTENING, &setup.listening, row)]));
     }
     let mut languages: Vec<&str> = setup.voices.iter().map(|voice| voice.language.as_str()).collect();
@@ -45,7 +46,7 @@ fn section(look: &Look, title: &str, rows: Vec<El>) -> El {
 /// A name with something about it, and buttons at the end.
 fn line(look: &Look, name: &str, about: &str, buttons: Vec<El>) -> El {
     let name = rune::text(name.to_owned()).font(text::BODY).color(look.text);
-    let about = rune::text(about.to_owned()).font(text::SMALL).color(look.muted);
+    let about = rune::text(about.to_owned()).font(text::SMALL).color(look.muted).wrap();
     let words = col().grow(1.0).min_w(0.0).child(name).child(about);
     row().w_full().min_h(size::TOUCH).items_center().gap(space::S).child(words).children(buttons)
 }

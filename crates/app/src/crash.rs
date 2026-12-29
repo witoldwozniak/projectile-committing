@@ -46,6 +46,8 @@ enum Message {
 enum Said {
     /// They can't be written, and why.
     Failed(String),
+    /// After that, they can be written again.
+    Works,
     /// All that was taken over has copies here.
     Written,
 }
@@ -59,6 +61,8 @@ pub struct Copies {
     /// What it took over from, until that is handed on.
     dead: Vec<Dead>,
     writer: Option<Writer>,
+    /// Why no copies can be written.
+    failed: Option<String>,
 }
 
 #[cfg(test)]
@@ -125,12 +129,14 @@ fn waits(s: &App) -> bool {
     display::copies::waits(s) || editors::copies::waits(&s.display.editors.state)
 }
 
-/// Has copies written of what changed.
-pub fn poll(s: &mut App, tx: &mut Tx) {
+/// Has copies written of what changed. Returns whether something is to be said, or no more.
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let before = s.crash.failed.clone();
     let said: Vec<Said> = s.crash.writer.iter().flat_map(|writer| writer.said.try_iter()).collect();
     for said in said {
         match said {
-            Said::Failed(why) => unkept(s, &why),
+            Said::Failed(why) => s.crash.failed = Some(why),
+            Said::Works => s.crash.failed = None,
             Said::Written => {
                 display::copied(s);
                 editors::copies::written(s);
@@ -141,10 +147,11 @@ pub fn poll(s: &mut App, tx: &mut Tx) {
         if waits(s) {
             tx.wake_after(Duration::from_secs_f64(s.crash.next - s.clock));
         }
-        return;
+    } else {
+        s.crash.next = s.clock + EVERY;
+        look(s);
     }
-    s.crash.next = s.clock + EVERY;
-    look(s);
+    s.crash.failed != before
 }
 
 /// Hands on what changed since the last look.
@@ -177,18 +184,20 @@ fn send(s: &mut App, message: Message) {
         Some(writer) => writer,
         None => match start(s.kept.folder(), s.waker.clone()) {
             Ok(writer) => writer,
-            Err(why) => return unkept(s, &why),
+            Err(why) => return s.crash.failed = Some(why),
         },
     };
     match writer.to.send(message) {
         Ok(()) => s.crash.writer = Some(writer),
         // The next copy starts another one.
-        Err(_) => unkept(s, "What writes the copies broke."),
+        Err(_) => s.crash.failed = Some("What writes the copies broke.".to_owned()),
     }
 }
 
-fn unkept(s: &mut App, why: &str) {
-    tell(s, format!("If the app crashes now, what isn't saved in a file is lost. {why}"));
+/// What to say for as long as nothing can be written. Other messages come and go meanwhile.
+pub fn trouble(s: &App) -> Option<String> {
+    let why = s.crash.failed.as_ref()?;
+    Some(format!("If the app crashes now, what isn't saved in a file is lost. {why}"))
 }
 
 /// Beside what is said already.
@@ -293,7 +302,9 @@ impl Writes {
                 self.failed = Some((why, Instant::now() + AGAIN));
                 return;
             }
-            self.failed = None;
+            if self.failed.take().is_some() {
+                (self.say)(Said::Works);
+            }
             self.rests.insert(name, Instant::now() + start.elapsed() * RESTS);
         }
         if self.pending.is_empty()
@@ -478,6 +489,7 @@ mod tests {
         let say = move |what| {
             hears.lock().unwrap().push(match what {
                 Said::Failed(why) => why,
+                Said::Works => "works".to_owned(),
                 Said::Written => "written".to_owned(),
             });
         };
@@ -547,6 +559,36 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_crashed_keeps_its_copies_until_all_of_ours_are_written() {
+        let (mut writes, said) = writes();
+        let folder = writes.folder.join("dead");
+        fs::create_dir_all(&folder).unwrap();
+        let lock = File::create(folder.join(LOCK)).unwrap();
+        writes.dead = Some(vec![Dead { folder: folder.clone(), files: Vec::new(), _lock: lock }]);
+        let later = Instant::now() + Duration::from_secs(5);
+        writes.rests.insert("large".into(), later);
+        put(&mut writes, "large", Some(json!(1)));
+        put(&mut writes, "small", Some(json!(2)));
+        writes.write(Instant::now());
+        assert!(folder.exists() && said.lock().unwrap().is_empty(), "the large one may only be there");
+        writes.write(later);
+        assert!(!folder.exists() && *said.lock().unwrap() == ["written"]);
+    }
+
+    #[test]
+    fn of_several_windows_that_crashed_the_newest_comes_first() {
+        let folder = kept::tests::nowhere();
+        for name in ["1798508590063649690-9", "1798508661816184745-3", "1798508600000000000-7"] {
+            fs::create_dir_all(folder.join(FOLDER).join(name)).unwrap();
+        }
+        let names = dead(&folder).0.into_iter().map(|(dead, _)| dead.folder.file_name().unwrap().to_owned());
+        assert_eq!(
+            names.collect::<Vec<_>>(),
+            ["1798508661816184745-3", "1798508600000000000-7", "1798508590063649690-9"]
+        );
+    }
+
+    #[test]
     fn a_full_disk_is_tried_again_and_nothing_taken_over_goes_before() {
         let (mut writes, said) = writes();
         fs::create_dir_all(&writes.folder).unwrap();
@@ -566,6 +608,6 @@ mod tests {
         fs::remove_file(blocks).unwrap();
         writes.write(writes.due().unwrap());
         assert!(!folder.exists() && writes.failed.is_none());
-        assert_eq!(said.lock().unwrap().last().unwrap(), "written");
+        assert_eq!(said.lock().unwrap()[1..], ["works", "written"]);
     }
 }

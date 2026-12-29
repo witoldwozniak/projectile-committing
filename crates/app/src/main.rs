@@ -33,6 +33,8 @@ fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn main() -> ExitCode {
+    // SAFETY: nothing ran before this, so there is no other thread.
+    unsafe { opencode::take_password() };
     // This program is also the process that reads a PDF, and then it does nothing else.
     if pdf::is_reader() {
         return pdf::read_for_the_window();
@@ -75,6 +77,7 @@ fn main() -> ExitCode {
     spec.with_state(app)
         // The app is always dark, so its title bar and the system's menus are too.
         .color_scheme(rune::ColorScheme::Dark)
+        .on_key_up_capture(parts::voice::key_up)
         .on_focus(|s, focused, _| s.looks(focused))
         .on_ime(|s, ime, _| parts::display::ime(s, ime))
         .on_close_request(closing::asked)
@@ -82,4 +85,32 @@ fn main() -> ExitCode {
         .on_quit(|s, _| s.quit())
         .run();
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    const SAYS: &str = "echo \"it has: [$OPENCODE_SERVER_PASSWORD]\"";
+
+    /// It runs in a process of its own, because variables belong to the whole process.
+    #[test]
+    fn a_program_that_the_window_starts_does_not_get_the_password() {
+        let mut window = Command::new(std::env::current_exe().unwrap());
+        window.args(["--exact", "tests::starts_a_program_for_the_test_of_the_password", "--nocapture"]);
+        let said = window.env(opencode::PASSWORD, "secret").env("STARTS_A_PROGRAM", "yes").output().unwrap();
+        let said = String::from_utf8_lossy(&said.stdout).into_owned();
+        assert!(said.contains("it has: []\nby name: [secret]"), "{said}");
+    }
+
+    #[test]
+    fn starts_a_program_for_the_test_of_the_password() {
+        if std::env::var_os("STARTS_A_PROGRAM").is_none() {
+            return;
+        }
+        // SAFETY: this process runs nothing but this test, and the thread that started it only waits.
+        unsafe { opencode::take_password() };
+        assert!(Command::new("sh").args(["-c", SAYS]).status().unwrap().success());
+        println!("by name: [{}]", opencode::password().unwrap());
+    }
 }

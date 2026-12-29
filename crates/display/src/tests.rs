@@ -1013,6 +1013,25 @@ fn a_view_of_another_part_knows_which_project_its_file_is_of() {
     assert!(drawn.find("file-over-a.tide-view-/work/lighthouse").is_some());
 }
 
+/// The keyboard may still be in the text box.
+#[test]
+fn escape_closes_a_comment_wherever_the_keyboard_is() {
+    for inside in [true, false] {
+        let mut drawn = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+        drawn.update(|s, tx| comment::begin(s, ROOT, "src/lamp.rs", (6, 6), tx));
+        drawn.frame(1.0 / 60.0);
+        if inside {
+            click(&mut drawn, "comment-words");
+        } else {
+            drawn.update(|_, tx| tx.blur());
+        }
+        drawn.frame(1.0 / 60.0);
+        drawn.key(KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+        assert!(drawn.state.part.comments.is_empty(), "{inside}");
+    }
+}
+
 #[test]
 fn comments_collect_in_the_text_box_and_nothing_is_sent() {
     let mut drawn = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);

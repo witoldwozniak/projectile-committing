@@ -41,8 +41,8 @@ conversation has a display before its first message, and OpenCode doesn't know o
 has changed it for a week.
 
 "Keep" above the editor moves the file into the project's folder, once its page has finished and all is saved. Its editor
-is out of sight from the click until the file is there, because what is typed meanwhile would miss it. After
-ten seconds without an answer it comes back and says so, and nothing is saved before the answer. And
+is out of sight from the click until the file is there, because what is typed meanwhile would miss it. When the
+server doesn't answer in time, the window looks among the new files until it knows whether it was moved. And
 `canvas_keep` does it for an agent. The file opens anew in its new place, so what was done before can't be undone there any
 more. "Temporary files" under "+" lists the new files of the folder, which no search finds, and what
 is in the trash. A click opens one, or takes it back. The display's plugin does all of this

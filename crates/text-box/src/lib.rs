@@ -47,7 +47,7 @@ pub use draft::{Draft, Picked, Unsent};
 pub use keep::{Broken, restore, save};
 pub use menu::{Kind, open};
 pub use scenes::scenes;
-pub use submit::send;
+pub use submit::{goes_with, send};
 pub use written::{Attached, Chip, Written};
 
 /// What the text box itself keeps, for every session it is drawn for.
@@ -202,6 +202,16 @@ pub trait TextBoxHost: Host {
     /// The message `message` of `session` went out. `from_field`: it left the text box just now, whose key is `text-box-` and
     /// the session. Others waited above it, and can go out by themselves, also in a conversation that isn't on screen.
     fn sent(&mut self, _session: &str, _message: &str, _from_field: bool, _tx: &mut Tx) {}
+
+    /// Another button of the window's for the text box of `session`. It stands beside the microphone.
+    fn beside_microphone(&self, _session: &str) -> Option<El> {
+        None
+    }
+
+    /// Why nobody can dictate now, such as that something else has the microphone.
+    fn no_dictation(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Whether `session` still has a text box. A click or a key can be on its way when its conversation is deleted, and acts on
@@ -242,6 +252,9 @@ fn for_touch(look: &Look) -> bool {
 /// session. OpenCode's approvals give the keyboard back to an element with this name.
 const PROMPT: &str = "prompt";
 
+/// Whatever is open on top of the window has Escape before the text box, where it can stop the agent.
+const LAST: rune::EscapeBand = rune::EscapeBand::new("text box", -100);
+
 /// The text box of `session`, with what waits above it. It can be drawn for a thread on the display while the chat has
 /// its own, so every key in it has to name the session.
 pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
@@ -279,6 +292,8 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .padding(space::S)
         .gap(space::XS)
         .fill(look.chat)
+        .on_escape(|s: &mut H, tx: &mut Tx| submit::escape(s, tx))
+        .escape_band(LAST)
         .children(copy(s, session))
         .children(queue::unsent(s, session))
         .children(queue::view(s, session))
@@ -410,6 +425,7 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
 fn buttons<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     group(s.look(), format!("buttons-{}", draft.session))
         .shrink_by(0.0)
+        .children(s.beside_microphone(&draft.session))
         .child(microphone(s, &draft.session))
         .children(other_button(s, draft))
         .children(send_button(s, draft))
@@ -518,6 +534,14 @@ fn fullness<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     Some(button.label(says.clone()).help(says).child(words).on_press(open))
 }
 
+/// The shared icons have none, and a wave stands for voice beside it.
+static MICROPHONE: Icon = Icon {
+    name: "microphone",
+    view: 16.0,
+    body: "<path d=\"M8 1.8A2 2 0 0 1 10 3.8V7.5A2 2 0 0 1 6 7.5V3.8A2 2 0 0 1 8 1.8M3.5 7.5A4.5 4.5 0 0 0 12.5 7.5M8 \
+           12V14.2\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+};
+
 fn microphone<H: TextBoxHost>(s: &H, session: &str) -> El {
     let look = s.look();
     let listening = s.text_box().listening.as_ref().filter(|listening| listening.session == session);
@@ -529,7 +553,7 @@ fn microphone<H: TextBoxHost>(s: &H, session: &str) -> El {
     };
     let color = if listening.is_some_and(|listening| listening.ready) { look.failed } else { look.muted };
     let here = session.to_owned();
-    glyph_button(look, &format!("dictate-{session}"), &says, &icons::WAVEFORM, color).on_press(
+    glyph_button(look, &format!("dictate-{session}"), &says, &MICROPHONE, color).on_press(
         move |s: &mut H, tx: &mut Tx| {
             dictation::toggle(s, &here);
             // Enter and Escape end it.
@@ -821,6 +845,7 @@ pub fn key<H: TextBoxHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.text_box().draft(&session).is_none() {
         return false;
     }
+    // Escape comes here only when no text box is drawn, such as when a narrow window shows the display.
     let plain = !(ev.mods.cmd || ev.mods.alt || ev.mods.shift || ev.mods.ctrl);
     submit::shortcut(s, &session, ev, tx) || (ev.key == rune::Key::Escape && plain && submit::stop(s, &session))
 }
