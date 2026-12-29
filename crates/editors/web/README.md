@@ -45,5 +45,7 @@ box, and returns whether it did, `ask` asks the program that has a file that isn
    `merge::onto` takes over only what the user changed.
 4. Give `connect` a `busy` for what is open and in no change yet, such as a cell, and a `finish` that takes it in. A file
    that is closed waits for that. Call what `connect` returns when something opens or ends, too.
-5. Call `stay()`, so that nothing in an editor from outside leads to its makers' pages. The page's address is a secret:
+5. What somebody types and `text` doesn't have yet reaches the window by itself from fields of the page (`words.ts`). Say
+   where a field is with `data-where`. An editor that draws what is typed, as Sheets does, gives `connect` an `open`.
+6. Call `stay()`, so that nothing in an editor from outside leads to its makers' pages. The page's address is a secret:
    look for links that name it.

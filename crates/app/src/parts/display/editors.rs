@@ -168,7 +168,8 @@ pub fn view(s: &App, session: &str, file: &Id, over: bool) -> El {
 pub fn left(s: &App, directory: &str) -> Vec<String> {
     let Part { state, kept_open, .. } = &s.display.editors;
     let waits = kept_open.iter().filter(|(one, path)| one == directory && state.is_open(one, path));
-    waits.map(|(_, path)| path.clone()).collect()
+    let waits = waits.map(|(_, path)| path.clone());
+    waits.chain(editors::words::left(state, directory)).collect()
 }
 
 pub fn pages(s: &App) -> Vec<OwnPage> {

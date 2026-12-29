@@ -99,6 +99,10 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
   task that began before the plugin followed its changes: after that update it asks at each step until then. `random.test.ts` tries all of this in random orders.
 - Two things are the user's word on what a task gives: a part that they changed themselves, and their start after they were shown
   all of it. That they put the task back, move it or save it for another reason says nothing about the rest.
+- A Worker's question stands in the timeline with all its lines, up to 8,000 characters. A longer one says that the rest is in the
+  Worker's conversation. What the Worker says about its check goes to the Coordinator only, so that it doesn't hide the question.
+- Other parts of the program ask how a Worker's task stands with `Manager.of().standing(session)`, and say what they did about it
+  with `notice`: in the timeline, and to the Coordinator without waking it.
 - Only the user's event stops a task that has failed already. The window always writes it. A save of `failed` over `failed` alone
   is no stop.
 - Only the user's `started` event starts a task, and once, or that they made it as `working`. What they save holds the whole task,

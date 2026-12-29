@@ -344,6 +344,72 @@ test("a new Worker is measured by what it began with itself, also when the task 
 	}
 })
 
+test("a notice of another part is told once, also when a kill comes in the middle", async () => {
+	const fake = pretend("notice", () => 0)
+	const { records } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const told: string[] = []
+		const hears = () => {
+			const { harness } = fake.manager
+			const tell = harness.tell.bind(harness)
+			harness.tell = async (session, id, text, label, pass) => {
+				// OpenCode takes the same id once.
+				if (!told.some((one) => one.startsWith(id))) told.push(`${id} ${session} ${label} ${pass !== undefined} ${text}`)
+				return tell(session, id, text, label, pass)
+			}
+		}
+		const notice = () => fake.manager.notice(folder, "paused-1", { task: "task_gone", session: COORDINATOR, text: "Paused.\nRun: rm", label: "Paused" })
+		hears()
+		// The server ends after each step in turn, and the next one is asked for the same.
+		for (let kills = 0; kills < 4; kills++) {
+			let left = kills
+			fake.wrote = () => {
+				if (left-- === 0) fake.load()
+			}
+			await notice().catch(() => {})
+			fake.wrote = undefined
+			hears()
+		}
+		await notice()
+		await notice()
+		expect(told).toHaveLength(1)
+		expect(told[0]).toContain(`${COORDINATOR} Paused false`)
+		expect(told[0]).toContain("> Run: rm")
+		const events = [...records.records.values()].filter(({ kind }) => kind === "event").map(({ fields }) => fields as any)
+		expect(events).toMatchObject([{ project: PROJECT, what: "decided", text: "Paused. Run: rm", who: { agent: COORDINATOR } }])
+		expect(events[0].task).toBeUndefined()
+	} finally {
+		await fake.stop()
+	}
+})
+
+test("a Worker whose old turn ends just as it is told to go on isn't reminded", async () => {
+	const fake = pretend("goes on", () => 0)
+	const { records, sessions } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+		if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+		const { task, session } = started.value
+		await fake.manager.end(session, "failed", "Not yet.", undefined, [])
+		const told: string[] = []
+		fake.manager.harness.tell = async (_, __, text) => void told.push(text)
+		await Bun.sleep(2)
+		await fake.manager.goOn(folder, COORDINATOR, task, "Once more")
+		// The message is still on its way, and only now the turn is over in which it said that.
+		await fake.manager.settle(session, false)
+		expect(told).toEqual([])
+		// A turn that began with the message and ends without a word is another thing.
+		await Bun.sleep(2)
+		Object.assign(sessions.get(session).time, { busy: Date.now() })
+		await fake.manager.settle(session, false)
+		expect(told).toHaveLength(1)
+	} finally {
+		await fake.stop()
+	}
+})
+
 test("each turn of a task has a mark of its own, whoever looks when, and nothing else changes it", async () => {
 	const fake = pretend("marks", () => 0)
 	const { records } = fake

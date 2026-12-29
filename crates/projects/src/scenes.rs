@@ -88,6 +88,8 @@ pub fn scenes() -> Vec<Scene> {
             swapped,
             draw,
         ),
+        Scene::new("projects/narrow", "The channels are folded, behind a button", (900.0, 600.0), project, draw),
+        Scene::new("projects/unfolded", "They lie over the chat until one is chosen", (700.0, 600.0), unfolded, draw),
         Scene::new("projects/dragging", "A project is dragged between two others", (420.0, 520.0), dragging, draw),
         Scene::new(
             "projects/edges",
@@ -385,6 +387,12 @@ fn asked(look: Look) -> Window {
     stage
 }
 
+fn unfolded(look: Look) -> Window {
+    let mut stage = project(look);
+    stage.part.channels_over = Some(stage.place());
+    stage
+}
+
 fn notes(look: Look) -> Window {
     let mut stage = project(look);
     let tx = &mut Tx::default();
@@ -406,6 +414,7 @@ fn notes(look: Look) -> Window {
 
 pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
     s.part.less_motion(cx.is_reduced_motion());
+    let room = crate::beside(s, cx.window_size().0);
     let look = &s.look;
     let empty = |words: &str| {
         let words = rune::text(words.to_owned()).font(text::BODY).color(look.muted);
@@ -422,9 +431,11 @@ pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
                     col().w_full().padding(gap).gap(gap).children(asked_here(s, &session)).child(text_box)
                 }
             };
-            let chat = col().child(heading(s, &session, None)).child(empty("The chat")).child(foot);
+            let alone = room < BOTH;
+            let to_display = alone.then_some((|_| {}) as fn(&mut Window));
+            let chat = col().child(heading(s, &session, to_display)).child(empty("The chat")).child(foot);
             let chat = chat.h_full();
-            columns(s, cx.window_size().0 - SIDE, chat, empty("The display"))
+            if alone { chat } else { columns(s, room, chat, empty("The display")) }
         }
         _ => view_page(s, Places::default()),
     };

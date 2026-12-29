@@ -330,7 +330,7 @@ impl App {
         changed |= projects::poll(self, tx) | overview::poll(self, tx);
         self.leave_deleted(tx);
         changed |= display::poll(self, tx) | tools::poll(self, tx);
-        crash::poll(self, tx);
+        changed |= crash::poll(self, tx);
         changed |= pointing::poll(self, tx);
         self.mark_viewed();
         changed |= closing::poll(self, tx);
@@ -599,10 +599,13 @@ impl App {
         found
     }
 
-    /// Shows a project: the conversation that was last open in it, otherwise its latest one, otherwise a new one.
+    /// Shows a project: the conversation that was last open in it, otherwise its latest one, otherwise one that only holds
+    /// what the person wrote, otherwise a new one.
     pub fn open_project(&mut self, home: &str, tx: &mut Tx) {
         let last = self.last.get(home).filter(|id| self.can_open(id));
-        match last.cloned().or_else(|| self.store.conversations(home).first().map(|session| session.id.clone())) {
+        let latest = || self.store.conversations(home).first().map(|session| session.id.clone());
+        let written = || self.drafts_in(home).first().map(|draft| draft.session.clone());
+        match last.cloned().or_else(latest).or_else(written) {
             Some(session) => self.open(&session, tx),
             None => self.open_new(home.to_owned(), tx),
         }
@@ -773,11 +776,11 @@ impl App {
     pub fn trouble(&self) -> Vec<String> {
         // Everything else that is wrong then comes from that.
         if let Some(ended) = self.team.as_ref().and_then(Team::trouble) {
-            return vec![ended.into()];
+            return std::iter::once(ended.into()).chain(crash::trouble(self)).collect();
         }
         let delivery = projects::delivery::trouble(self, self.tracker_away().is_some());
         let harness = self.store.offline.iter().chain(&self.store.trouble).cloned();
-        harness.chain(delivery).chain(self.tools.trouble()).collect()
+        harness.chain(delivery).chain(self.tools.trouble()).chain(crash::trouble(self)).collect()
     }
 
     /// Everything to say above the text box.
@@ -896,6 +899,8 @@ impl Host for App {
         self.agents.message_id()
     }
     fn go(&mut self, place: Place, tx: &mut Tx) {
+        // Whoever goes to a conversation wants to see it, also in a window with room for the chat or the display only.
+        self.projects.canvas_first = false;
         match place {
             Place::Home | Place::Usage | Place::Settings => {
                 projects::turn_to(self, place);
