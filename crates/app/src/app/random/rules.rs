@@ -582,7 +582,7 @@ impl Writer {
     fn is_deleted(&mut self, session: String) {
         // What was asked for until now is looked at first, because it isn't about the next conversation.
         self.settle();
-        if self.writes == Some(At::Adrift) {
+        if matches!(self.writes, Some(At::Adrift | At::Gone)) {
             // They paused for that long, after the one before this.
             self.writes = self.sees_the_cursor();
         }
