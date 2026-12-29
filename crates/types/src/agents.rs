@@ -115,6 +115,8 @@ pub enum Command {
         /// What runs in it first, such as the command for a sign-in. The terminal stays when that ends.
         command: Option<String>,
     },
+    /// Asks what runs in the terminals of all conversations and threads ([`Update::Running`]).
+    Running,
     /// Ends what runs in it, and forgets it.
     EndTerminal {
         terminal: String,
@@ -593,6 +595,12 @@ pub enum Update {
         ticket: Ticket,
         changes: Vec<Change>,
     },
+    /// What runs in terminals. A shell that waits for a command isn't among them, and neither is what a shell runs in the
+    /// background.
+    Running {
+        ticket: Ticket,
+        programs: Vec<Running>,
+    },
     /// A file that is watched changed.
     FileChanged {
         directory: String,
@@ -630,6 +638,16 @@ pub struct Terminal {
     pub name: String,
     /// Whether the program in it still runs.
     pub runs: bool,
+}
+
+/// Something that runs in a terminal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Running {
+    pub session: String,
+    /// The [`Terminal::name`].
+    pub terminal: String,
+    /// The name of the program, without what it was given. `None` when the harness can't tell whether something runs.
+    pub program: Option<String>,
 }
 
 /// Why a plugin of ours did nothing: the display's, or the one for tools and project setups.

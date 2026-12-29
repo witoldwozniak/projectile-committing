@@ -11,6 +11,10 @@ export type Request =
 /** Asks for the {@link Work}. */
 const WORKS = { kind: "works" } as const
 
+/** A window asks whether the team, and all that runs in terminals, ends once it is closed (`crates/app/src/team.rs`). */
+const ENDS = { kind: "ends" } as const
+type Question = typeof WORKS | typeof ENDS
+
 /** Whether agents, or the commands that they left running, are at work. */
 export type Work = "works" | "rests" | "unknown"
 
@@ -33,7 +37,7 @@ export async function works(path: string): Promise<Work | undefined> {
 }
 
 /** What the running team says to the request. Nothing when none is running. */
-function ask(path: string, request: Request | typeof WORKS): Promise<string | undefined> {
+function ask(path: string, request: Request | Question): Promise<string | undefined> {
 	return new Promise((resolve, reject) => {
 		const socket = new Socket()
 		let answer = ""
@@ -59,7 +63,7 @@ export interface Claim {
 
 /** Makes this the running team, which takes the requests of later starts. When another team is running, that one gets
  * `request` and this returns nothing. */
-export async function claim(path: string, request: Request, take: (request: Request) => void, works: () => Promise<Work> = async () => "unknown"): Promise<Claim | undefined> {
+export async function claim(path: string, request: Request, take: (request: Request) => void, works: () => Promise<Work> = async () => "unknown", ends: () => boolean = () => true): Promise<Claim | undefined> {
 	const end = Date.now() + PATIENCE_MS
 	while (Date.now() < end) {
 		if (await send(path, request)) return undefined
@@ -67,7 +71,7 @@ export async function claim(path: string, request: Request, take: (request: Requ
 		if (held) {
 			// Whatever is there belongs to a team that has ended.
 			rmSync(path, { force: true })
-			const server = await listen(createServer((socket) => answer(socket, take, works)), path)
+			const server = await listen(createServer((socket) => answer(socket, take, works, ends)), path)
 			chmodSync(path, 0o600)
 			return { close: () => void server.close(), release: () => void held.close() }
 		}
@@ -114,22 +118,23 @@ function listen(server: Server, name: string): Promise<Server> {
 }
 
 /** Throws when it is something else. */
-function read(text: string): Request | typeof WORKS {
+function read(text: string): Request | Question {
 	const given = JSON.parse(text) as Partial<Record<"kind" | "fresh" | "token", unknown>> | null
 	if (given?.kind === "stop") return { kind: "stop" }
 	if (given?.kind === "works") return WORKS
+	if (given?.kind === "ends") return ENDS
 	const { kind, fresh, token } = given ?? {}
 	if (kind === "open" && typeof fresh === "boolean" && (token === undefined || typeof token === "string")) return { kind, fresh, token }
-	throw new Error("it asks neither for a window, nor for a stop, nor for whether there is work")
+	throw new Error("it asks neither for a window, nor for a stop, nor for whether there is work, nor for whether it ends")
 }
 
-function answer(socket: Socket, take: (request: Request) => void, works: () => Promise<Work>) {
+function answer(socket: Socket, take: (request: Request) => void, works: () => Promise<Work>, ends: () => boolean) {
 	let text = ""
 	socket.on("error", (problem) => console.error(problem))
 	socket.on("data", (data) => {
 		text += data
 		if (!text.endsWith("\n")) return
-		let request: Request | typeof WORKS
+		let request: Request | Question
 		try {
 			request = read(text)
 		} catch (problem) {
@@ -141,6 +146,10 @@ function answer(socket: Socket, take: (request: Request) => void, works: () => P
 		if (request.kind === "works") {
 			// Without an answer it isn't known, too.
 			works().then((says) => socket.end(`${says}\n`), () => socket.destroy())
+			return
+		}
+		if (request.kind === "ends") {
+			socket.end(ends() ? "yes\n" : "no\n")
 			return
 		}
 		take(request)

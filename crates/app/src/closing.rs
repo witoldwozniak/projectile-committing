@@ -1,6 +1,9 @@
 //! The window closes, and something is still on its way to a file or the tracker. It waits, says after a moment what for, and
 //! ends after a while whatever comes of it. What didn't get through is kept for the next window.
 //!
+//! Before that it asks, when the team ends with the window and something runs in a terminal: that ends too, and nobody could
+//! get it back.
+//!
 //! A part that saves something adds it here in two places: what it still saves to [`waits_for`], in words for the person,
 //! and what is left at the end to [`App::quit`]. While the window waits, everything goes on as before, so answers come in.
 
@@ -8,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use look::{Look, size, space, text};
 use rune::{CloseResponse, El, Tx, col, row};
+use types::agents::Running;
+use types::{Command, Ticket, Update};
 
 use crate::app::App;
 use crate::parts::{display, voice};
@@ -16,6 +21,18 @@ use crate::parts::{display, voice};
 const SAYS: Duration = Duration::from_secs(1);
 /// The longest that a window waits.
 const LONGEST: Duration = Duration::from_secs(10);
+/// How long the server may take to say what runs in terminals. For 500 conversations it takes a second.
+const TELLS: Duration = Duration::from_secs(3);
+/// So many lines are shown of a list.
+const LINES: usize = 4;
+
+/// What closing the window would end in terminals.
+pub enum Leaves {
+    /// The server was asked.
+    Asked(Ticket, Instant),
+    /// The person decides. `None`: the server didn't say.
+    Runs(Option<Vec<Running>>),
+}
 
 /// What the parts are still saving, by the name that the person knows it by.
 fn waits_for(s: &App) -> Vec<String> {
@@ -25,9 +42,48 @@ fn waits_for(s: &App) -> Vec<String> {
 
 /// The person closes the window. A second time means at once.
 pub fn asked(s: &mut App, tx: &mut Tx) -> CloseResponse {
-    if s.closing.is_some() {
-        return CloseResponse::Close;
+    match s.leaves {
+        // Nothing was said yet, so a second time can't mean that it may end.
+        Some(Leaves::Asked(..)) => return CloseResponse::Defer,
+        Some(Leaves::Runs(_)) => return CloseResponse::Close,
+        None if s.closing.is_some() => return CloseResponse::Close,
+        None => {}
     }
+    if s.ends_the_team() {
+        let ticket = s.ask(Command::Running);
+        s.leaves = Some(Leaves::Asked(ticket, Instant::now()));
+        tx.wake_after(Duration::ZERO);
+        return CloseResponse::Defer;
+    }
+    saves(s, tx)
+}
+
+/// Whether `update` answers what only the dialog shows.
+pub fn shows_itself(s: &App, update: &Update) -> bool {
+    matches!((&s.leaves, update), (Some(Leaves::Asked(asked, _)), Update::Refused { ticket, .. }) if asked == ticket)
+}
+
+pub fn hear(s: &mut App, update: &Update) {
+    let Some(Leaves::Asked(asked, _)) = &s.leaves else { return };
+    match update {
+        Update::Running { ticket, programs } if ticket == asked => {
+            s.leaves = Some(Leaves::Runs(Some(programs.clone())))
+        }
+        Update::Refused { ticket, .. } if ticket == asked => s.leaves = Some(Leaves::Runs(None)),
+        _ => {}
+    }
+}
+
+/// Nothing is lost in terminals, or the person wants it so. What is still to be saved has its turn, and [`poll`] closes the
+/// window.
+fn goes_on(s: &mut App, tx: &mut Tx) {
+    s.leaves = None;
+    saves(s, tx);
+    s.closing = Some(Instant::now());
+    tx.wake_after(Duration::ZERO);
+}
+
+fn saves(s: &mut App, tx: &mut Tx) -> CloseResponse {
     voice::end(s, tx);
     display::quit(s, tx);
     if waits_for(s).is_empty() {
@@ -45,6 +101,21 @@ pub fn ends(s: &App) -> bool {
 
 /// Closes the window when there is nothing to wait for any more. Returns whether something changed that is drawn.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    match &s.leaves {
+        Some(Leaves::Asked(_, since)) if since.elapsed() < TELLS => {
+            tx.wake_after(Duration::from_millis(50));
+            return false;
+        }
+        Some(Leaves::Asked(..)) => {
+            s.leaves = Some(Leaves::Runs(None));
+            return true;
+        }
+        Some(Leaves::Runs(Some(programs))) if programs.is_empty() => {
+            goes_on(s, tx);
+        }
+        Some(Leaves::Runs(_)) => return false,
+        None => {}
+    }
     let Some(since) = s.closing else { return false };
     // What was typed after that is saved too.
     display::quit(s, tx);
@@ -56,39 +127,70 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     since.elapsed() >= SAYS
 }
 
-/// What the window waits for, above everything else.
+/// What the window asks or waits for, above everything else.
 pub fn layer(s: &App) -> Option<El> {
+    if let Some(Leaves::Runs(programs)) = &s.leaves {
+        return ends_in_terminals(s, programs.as_deref());
+    }
     s.closing.filter(|since| since.elapsed() >= SAYS)?;
-    let look: &Look = host::Host::look(s);
-    let waits = waits_for(s);
-    let shown = waits.iter().take(4).map(|what| format!("• {what}"));
-    let more = (waits.len() > 4).then(|| format!("and {} more", waits.len() - 4));
-    let lines = shown.chain(more).map(|line| rune::text(line).font(text::BODY).color(look.text).truncate());
-    let stay = look::button(look, "closing-stay", "Keep it open").on_press(|s: &mut App, _: &mut Tx| s.closing = None);
-    let close = look::button(look, "closing-anyway", "Close anyway").fill(look.selected);
-    let buttons = row()
-        .w_full()
-        .gap(space::S)
-        .child(rune::spacer())
-        .child(stay)
-        .child(close.on_press(|_: &mut App, tx: &mut Tx| tx.close_window()));
     let words = "What isn't saved when the window closes is kept, and the next window saves it.";
+    let anyway = |_: &mut App, tx: &mut Tx| tx.close_window();
+    Some(dialog(s, "Still saving", waits_for(s), words, anyway))
+}
+
+/// Asks before what runs in terminals ends.
+fn ends_in_terminals(s: &App, programs: Option<&[Running]>) -> Option<El> {
+    let (title, lines, words) = match programs {
+        // The window closes with the next frame.
+        Some([]) => return None,
+        Some(programs) => {
+            let line = |one: &Running| {
+                let place = format!("{} of #{}", one.terminal, host::Host::name(s, &one.session));
+                let line = match &one.program {
+                    Some(program) => format!("{program}, in {place}"),
+                    None => format!("Maybe something, in {place}"),
+                };
+                look::unseen::spelled(&line)
+            };
+            let title = "This still runs in a terminal";
+            (title, programs.iter().map(line).collect(), "It ends when the app closes.")
+        }
+        None => {
+            let words = "The server didn't say what runs in your terminals. Whatever it is ends when the app closes.";
+            ("Something may still run in a terminal", Vec::new(), words)
+        }
+    };
+    Some(dialog(s, title, lines, words, goes_on))
+}
+
+fn stays(s: &mut App, _: &mut Tx) {
+    (s.closing, s.leaves) = (None, None);
+}
+
+fn dialog(s: &App, title: &str, lines: Vec<String>, words: &str, anyway: fn(&mut App, &mut Tx)) -> El {
+    let look: &Look = host::Host::look(s);
+    let shown = lines.iter().take(LINES).map(|what| format!("• {what}"));
+    let more = (lines.len() > LINES).then(|| format!("and {} more", lines.len() - LINES));
+    let shown: Vec<El> =
+        shown.chain(more).map(|line| rune::text(line).font(text::BODY).color(look.text).truncate()).collect();
+    let lines = (!shown.is_empty()).then(|| col().w_full().gap(space::XS).children(shown));
+    let stay = look::button(look, "closing-stay", "Keep the window open").on_press(stays);
+    let close = look::button(look, "closing-anyway", "Close anyway").fill(look.selected).on_press(anyway);
+    let buttons = row().w_full().gap(space::S).child(rune::spacer()).child(stay).child(close);
     let card = col()
         .key("closing")
         .role("alertdialog")
-        .label("Still saving")
+        .label(title.to_owned())
         .w(420.0)
         .padding(space::L)
         .gap(space::M)
         .radius(look::corner::MENU)
         .border(size::LINE, look.line)
         .fill(look.raised)
-        .child(rune::text("Still saving").font(text::HEADING).color(look.text))
-        .child(col().w_full().gap(space::XS).children(lines))
+        .child(rune::text(title).font(text::HEADING).color(look.text))
+        .children(lines)
         .child(rune::text(words).font(text::SMALL).color(look.muted).wrap())
         .child(buttons);
-    // As "Keep it open".
-    let card = card.on_escape(|s: &mut App, _: &mut Tx| s.closing = None);
     let ground = col().key("closing-ground").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center();
-    Some(ground.fill(rune::Color::BLACK.alpha(0.6)).child(card))
+    ground.fill(rune::Color::BLACK.alpha(0.6)).child(card.on_escape(stays))
 }

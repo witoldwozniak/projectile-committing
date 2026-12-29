@@ -2,6 +2,7 @@
 
 import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, statSync } from "node:fs"
+import { connect as reach } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { send } from "./control.ts"
@@ -156,6 +157,17 @@ async function ask(path: string, body?: object) {
 	return ((await response.json()) as { data: any }).data
 }
 
+/** What the team says to a window that asks whether all ends with it (`crates/app/src/team.rs`). */
+function ends() {
+	return new Promise<string>((resolve, reject) => {
+		let said = ""
+		const socket = reach(join(home, ".local/share/projectile-committing/control.sock"), () => socket.write('{"kind":"ends"}\n'))
+		socket.on("data", (data) => (said += data))
+		socket.on("error", reject)
+		socket.on("close", () => resolve(said))
+	})
+}
+
 /** Has a builder leave a command running, and end its turn. */
 async function build() {
 	const session = await ask("session", { agent: "builder", location: { directory: project() } })
@@ -184,9 +196,12 @@ async function until(what: string, check: () => boolean | Promise<boolean>) {
 test("from the app menu: later starts open windows of the same team, which ends when they're closed", async () => {
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
+	expect(await ends()).toBe("yes\n")
 	const later = start("--desktop", "--new")
 	expect(await later.exited).toBe(0)
 	await until("the second window", () => windows().length === 2)
+	// What runs in terminals stays with the other one.
+	expect(await ends()).toBe("no\n")
 	expect(windows()).toEqual([project(), `--new ${project()}`])
 	expect(await serverRuns()).toBe(true)
 
@@ -804,6 +819,7 @@ test("in a terminal: the team outlives its window, Enter opens it again, and the
 	const team = start()
 	const input = team.stdin as Bun.FileSink
 	await until("the window", () => windows().length === 1)
+	expect(await ends()).toBe("no\n")
 	writeFileSync(join(home, "close"), "")
 	await Bun.sleep(3000)
 	expect(await serverRuns()).toBe(true)

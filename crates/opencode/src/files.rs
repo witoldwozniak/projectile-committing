@@ -1,5 +1,6 @@
 //! Files, changes and terminals of a session's folder.
 
+use std::task::Poll;
 use std::time::Duration;
 
 use opencode_kit::async_task::sleep_async;
@@ -9,7 +10,7 @@ use opencode_kit::persistent_pty::TerminalCreate;
 use opencode_kit::pty::PtyStatus;
 use opencode_kit::wire_error::{WireError, WireKind};
 use serde_json::{Value, json};
-use types::agents::{Entry, Refusal, Since, Terminal, Update};
+use types::agents::{Entry, Refusal, Running, Since, Terminal, Update};
 use types::{Attachment, Change, ChangeKind, Ticket};
 
 use crate::calls::{Heard, refusal, refused};
@@ -20,6 +21,11 @@ use crate::server::encode;
 const FOUND: usize = 50;
 /// How many unchanged lines stand around a change.
 const AROUND: usize = 3;
+/// How many conversations are asked at the same time for what runs in them.
+const AT_ONCE: usize = 16;
+/// What stands in a terminal's foreground when nothing runs in it.
+const SHELLS: [&str; 13] =
+    ["sh", "bash", "zsh", "fish", "dash", "ash", "ksh", "mksh", "csh", "tcsh", "nu", "xonsh", "elvish"];
 
 pub(crate) enum What {
     Find {
@@ -58,6 +64,9 @@ pub(crate) enum What {
         folder: Option<String>,
         name: String,
         command: Option<String>,
+    },
+    Running {
+        sessions: Vec<String>,
     },
     /// `session` is where it runs, when that is known.
     EndTerminal {
@@ -184,6 +193,13 @@ async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Ref
                 rows.as_array().ok_or_else(|| Refusal::Failed("OpenCode's list of changes isn't one.".into()))?;
             Update::Changes { ticket, changes: rows.iter().filter_map(change).collect() }
         }
+        What::Running { sessions } => match running(server, &sessions).await {
+            Ok(programs) => Update::Running { ticket, programs },
+            Err(error) => match terminal_refusal(&error) {
+                Refusal::NotSupported(_) => Update::Running { ticket, programs: Vec::new() },
+                why => return Err(why),
+            },
+        },
         _ => unreachable!("answered before"),
     })
 }
@@ -408,6 +424,54 @@ async fn terminals(server: &Server, shared: &Shared, ticket: Option<Ticket>, ses
     }
 }
 
+/// What runs in the terminals of `sessions`.
+async fn running(server: &Server, sessions: &[String]) -> Result<Vec<Running>, WireError> {
+    let some = async |sessions: &[String]| {
+        let mut found = Vec::new();
+        for session in sessions {
+            // OpenCode's own client leaves out what runs.
+            let list = server.get(&format!("/api/experimental/session/{}/terminal", encode(session))).await?;
+            found.extend(list["data"].as_array().into_iter().flatten().filter_map(|info| runs_in(session, info)));
+        }
+        Ok(found)
+    };
+    let parts = sessions.chunks(sessions.len().div_ceil(AT_ONCE).max(1)).map(some).collect();
+    let found: Result<Vec<Vec<Running>>, WireError> = together(parts).await.into_iter().collect();
+    Ok(found?.into_iter().flatten().collect())
+}
+
+/// What the terminal `info` runs besides its shell.
+fn runs_in(session: &str, info: &Value) -> Option<Running> {
+    if info["status"] != "running" {
+        return None;
+    }
+    let program = info["foregroundProcess"].as_str();
+    // One that signs somebody in has a line before its name.
+    if program.is_some_and(|name| SHELLS.contains(&name.trim_start_matches('-'))) {
+        return None;
+    }
+    let terminal = info["userTitle"].as_str().or(info["title"].as_str()).unwrap_or_default().to_owned();
+    Some(Running { session: session.to_owned(), terminal, program: program.map(str::to_owned) })
+}
+
+/// Waits for all of them at the same time.
+async fn together<F: Future>(all: Vec<F>) -> Vec<F::Output> {
+    let mut waits: Vec<_> = all.into_iter().map(|one| Some(Box::pin(one))).collect();
+    let mut done: Vec<Option<F::Output>> = waits.iter().map(|_| None).collect();
+    std::future::poll_fn(|cx| {
+        for (wait, done) in waits.iter_mut().zip(&mut done) {
+            if let Some(one) = wait
+                && let Poll::Ready(answer) = one.as_mut().poll(cx)
+            {
+                (*wait, *done) = (None, Some(answer));
+            }
+        }
+        if waits.iter().all(Option::is_none) { Poll::Ready(()) } else { Poll::Pending }
+    })
+    .await;
+    done.into_iter().map(|answer| answer.expect("all of them ended")).collect()
+}
+
 async fn changed_terminals(
     server: &Server,
     shared: &Shared,
@@ -442,6 +506,18 @@ mod tests {
         assert_eq!(version(b"a"), version(b"a"));
         assert_ne!(version(b"a"), version(b"b"));
         assert_ne!(version(b""), version(b"\0"));
+    }
+
+    #[test]
+    fn a_shell_that_waits_is_nothing_that_runs() {
+        let info = |status: &str, program: Value| json!({"status": status, "title": "T", "userTitle": null, "foregroundProcess": program});
+        let runs = |status: &str, program: Value| runs_in("ses_a", &info(status, program)).map(|found| found.program);
+        for shell in ["bash", "-zsh", "fish"] {
+            assert_eq!(runs("running", json!(shell)), None);
+        }
+        assert_eq!(runs("running", json!("bun")), Some(Some("bun".into())));
+        assert_eq!(runs("running", Value::Null), Some(None), "nobody can tell");
+        assert_eq!(runs("exited", json!("bun")), None);
     }
 
     /// Whatever an agent calls a file, a shell of the server must not run it.

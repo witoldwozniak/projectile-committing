@@ -115,6 +115,8 @@ pub struct App {
     pub waker: Option<Waker>,
     /// Since when the window waits to close: `closing.rs`.
     pub closing: Option<Instant>,
+    /// What closing the window would end in terminals.
+    pub leaves: Option<closing::Leaves>,
     /// The menu of the other mouse button on text: `right_click.rs`.
     pub right_click: Option<rune::PopupMenuRequest>,
     /// What was asked of the harness, for a test that answers it.
@@ -184,6 +186,7 @@ impl App {
             instead: None,
             waker: None,
             closing: None,
+            leaves: None,
             right_click: None,
             #[cfg(test)]
             asked: Vec::new(),
@@ -443,7 +446,8 @@ impl App {
                     || conversation::shows_itself(self, update)
                     || approvals::shows_itself(self, update)
                     || display::shows_itself(self, update)
-                    || voice::shows_itself(self, update) => {}
+                    || voice::shows_itself(self, update)
+                    || closing::shows_itself(self, update) => {}
             Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
             Update::Projects(_) => {
                 self.lists.0 = true;
@@ -467,6 +471,7 @@ impl App {
         display::hear(self, update, tx);
         tools::hear(self, update, tx);
         voice::hear(self, update, tx);
+        closing::hear(self, update);
     }
 
     // What is open
@@ -770,6 +775,11 @@ impl App {
     /// Whether a team started this window, and still runs.
     pub fn has_team(&self) -> bool {
         self.team.is_some() && !self.team_ended()
+    }
+
+    /// Whether the team ends once this window is closed. The one that it asks answers at once, or the window waits a moment.
+    pub fn ends_the_team(&self) -> bool {
+        self.team.as_ref().is_some_and(Team::ends_with_the_window)
     }
 
     /// Everything to say about the harness and the window as a whole, but for what [`crate::missing`] says.

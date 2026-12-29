@@ -139,7 +139,7 @@ async function team(first: Request) {
 	need("projectile-committing-delivery", "Install it with `cargo install --path crates/delivery --locked` in the folder above.")
 	if (desktop) need("notify-send", "Install it with `sudo dnf install libnotify`.")
 	const running = new Team()
-	const claimed = await claim(control, first, (request) => running.take(request), () => running.works())
+	const claimed = await claim(control, first, (request) => running.take(request), () => running.works(), () => running.endsWithWindow())
 	if (!claimed) {
 		console.log("The team runs already. Its window opens.")
 		return
@@ -375,6 +375,11 @@ class Team {
 			told = true
 			await notify("The team's server doesn't answer", "So it isn't known whether agents still work, and the team keeps running. Open Projectile Committing to look, or stop the team with `bun start stop` in its folder.", "--urgency=critical")
 		}
+	}
+
+	/** Whether the team ends some time after the window that asks is closed. */
+	endsWithWindow() {
+		return (desktop || this.#inputEnded) && this.#windows.size <= 1
 	}
 
 	/** What the agents and the commands that they left running are at. */
