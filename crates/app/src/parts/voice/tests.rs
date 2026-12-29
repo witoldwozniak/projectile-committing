@@ -368,7 +368,7 @@ fn a_narrow_window_that_shows_only_the_display_has_the_sign() {
     let (mut drawn, _) = window_of(program(""), (760.0, 600.0));
     talk(&mut drawn);
     assert!(drawn.find("voice-line").is_none(), "the bar is there");
-    drawn.state.projects.canvas_first = true;
+    drawn.update(|s, _| s.projects.canvas_first = true);
     frame(&mut drawn);
     assert!(
         drawn.find("voice-line").is_some()
