@@ -414,7 +414,7 @@ fn everything_to_press_is_large_enough_for_a_finger() {
 // What failed
 
 fn failure(message: &str) -> types::Failure {
-    types::Failure { kind: "test".into(), message: message.into(), used_up: None }
+    types::Failure { kind: "test".into(), message: message.into(), used_up: None, stopped: false }
 }
 
 fn does(id: &str, state: StepState) -> Part {
@@ -443,6 +443,26 @@ fn a_run_that_fails_before_its_first_reply_says_why() {
     assert_eq!(alerts, 1, "{shown}");
     assert!(shown.find("No credit left.") < shown.find("Again."), "it stands where it happened");
     assert!(!shown.contains("sending"), "{shown}");
+}
+
+#[test]
+fn what_somebody_stopped_is_no_failure() {
+    let mut stopped = reply("m2", 1, 1, vec![text("I start."), does("a", StepState::Stopped)]);
+    let Message::Reply(one) = &mut stopped else { unreachable!() };
+    one.failure = Some(types::Failure { stopped: true, ..failure("It was stopped here.") });
+    let messages = vec![user("m1", 1, "Go."), stopped];
+    for open_turn in [false, true] {
+        let mut s = with(Look::dark(), messages.clone(), Vec::new());
+        if open_turn {
+            s.part.room_mut(ROOM).open.insert("turn-m1".into());
+        }
+        let mut drawn = open(s);
+        let shown = words(&mut drawn);
+        assert!(shown.contains("It was stopped here."), "{shown}");
+        assert_eq!(shown.contains("Stopped: a.md"), open_turn, "{shown}");
+        assert!(!shown.to_lowercase().contains("failed") && !shown.contains("roke off"), "{shown}");
+        assert!(drawn.elements().iter().all(|element| element.role != "alert"), "{shown}");
+    }
 }
 
 #[test]

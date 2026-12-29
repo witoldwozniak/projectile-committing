@@ -465,6 +465,7 @@ impl Turn {
         match step.state {
             StepState::Done => Goes::Done,
             StepState::Failed => Goes::Failed,
+            StepState::Stopped => Goes::Stopped,
             StepState::Waiting | StepState::Running if self.live && self.is_last(talk, reply) => Goes::Runs,
             StepState::Waiting | StepState::Running => Goes::BrokeOff,
         }
@@ -568,6 +569,8 @@ pub(crate) enum Goes {
     Failed,
     /// It never ended, because the run did.
     BrokeOff,
+    /// Somebody stopped it.
+    Stopped,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

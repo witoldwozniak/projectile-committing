@@ -72,6 +72,7 @@ pub(crate) fn words(step: &Step, goes: Goes) -> String {
     let verb = match (goes, verb(&step.tool)) {
         (Goes::Failed, _) => return format!("Failed: {named}"),
         (Goes::BrokeOff, _) => return format!("Broke off: {named}"),
+        (Goes::Stopped, _) => return format!("Stopped: {named}"),
         _ if titled => return about,
         (_, None) => step.tool.replace('_', " "),
         (Goes::Runs, Some(verb)) => verb.does.to_owned(),

@@ -232,7 +232,12 @@ pub fn message(message: &theirs::Message) -> Message {
                 CompactionStatus::Failed => StepState::Failed,
             },
             summary: compaction.summary.clone(),
-            failure: compaction.error.clone().map(|(kind, message)| Failure { kind, message, used_up: None }),
+            failure: compaction.error.clone().map(|(kind, message)| Failure {
+                kind,
+                message,
+                used_up: None,
+                stopped: false,
+            }),
         }),
         theirs::Message::Notice(notice) => Message::Notice(self::notice(notice)),
     }
@@ -241,8 +246,12 @@ pub fn message(message: &theirs::Message) -> Message {
 fn reply(assistant: &theirs::Assistant) -> Reply {
     let provider = assistant.model.as_deref().map(|model| model.provider.as_str()).unwrap_or_default();
     let ended = assistant.completed.get().unwrap_or(assistant.created);
-    let said =
-        assistant.error().map(|message| Failure { kind: String::new(), message: message.to_owned(), used_up: None });
+    let said = assistant.error().map(|message| Failure {
+        kind: String::new(),
+        message: message.to_owned(),
+        used_up: None,
+        stopped: false,
+    });
     Reply {
         id: assistant.id.clone(),
         agent: assistant.agent.as_ref().map(|agent| agent.to_string()),
@@ -268,8 +277,24 @@ fn reply(assistant: &theirs::Assistant) -> Reply {
     }
 }
 
+/// What OpenCode says about work that was stopped.
+const INTERRUPTED: [&str; 2] = ["Step interrupted", "Tool execution interrupted"];
+
+/// Whether an error only says that a person, an agent or the end of the server stopped the work. For a step, OpenCode's
+/// client passes on the words and not the kind.
+fn is_stop(message: &str) -> bool {
+    INTERRUPTED.iter().any(|stop| {
+        message
+            .strip_prefix(stop)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(": ") || rest.starts_with(" (sessionID: "))
+    })
+}
+
 /// The reason of a failure. OpenCode's own words for a missing provider only name the session.
 fn in_our_words(message: &str) -> String {
+    if is_stop(message) {
+        return "It was stopped here.".into();
+    }
     if message.starts_with("No model is available for session") {
         return "No model could answer, because no model provider is connected.".into();
     }
@@ -278,7 +303,8 @@ fn in_our_words(message: &str) -> String {
 
 fn failure(error: &theirs::StepError, provider: &str, at: Time) -> Failure {
     let used_up = halts::used_up(error, provider, at);
-    Failure { kind: error.kind.clone(), message: in_our_words(&error.message), used_up }
+    let stopped = error.kind == "aborted";
+    Failure { kind: error.kind.clone(), message: in_our_words(&error.message), used_up, stopped }
 }
 
 fn part(part: &theirs::Part) -> Part {
@@ -313,10 +339,11 @@ fn step(tool: &theirs::ToolPart) -> Step {
             ToolStatus::Pending => StepState::Waiting,
             ToolStatus::Running => StepState::Running,
             ToolStatus::Completed => StepState::Done,
+            ToolStatus::Error if payload.summary().error().is_some_and(is_stop) => StepState::Stopped,
             ToolStatus::Error => StepState::Failed,
         },
         output: payload.output(&tool.status).unwrap_or_default().into_owned(),
-        error: payload.summary().error().map(str::to_owned),
+        error: payload.summary().error().map(in_our_words),
         thread: theirs::subagent_session(&input, &metadata).map(str::to_owned),
         input,
         changes: changes.collect(),
@@ -471,6 +498,11 @@ mod tests {
     fn a_missing_provider_is_said_without_the_name_of_the_session() {
         assert!(in_our_words("No model is available for session ses_abc").contains("no model provider is connected"));
         assert_eq!(in_our_words("Overloaded"), "Overloaded");
+        assert_eq!(in_our_words("Step interrupted"), "It was stopped here.");
+        for stopped in ["Tool execution interrupted", "Tool execution interrupted: subagent (sessionID: ses_1)"] {
+            assert!(is_stop(stopped), "{stopped}");
+        }
+        assert!(!is_stop("Step interrupted the build"));
     }
 
     #[test]
