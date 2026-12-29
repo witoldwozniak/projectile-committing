@@ -4,6 +4,20 @@
 /// What stands between the name and the id.
 const BEFORE: &str = " (session ";
 
+/// Before the id of a thread that stands in a text area as one piece. The text box and a correction have the same, so that
+/// a name which is copied from one into the other stays the name of its thread.
+const CHIP: &str = "thread:";
+
+/// What a text area knows the name of the thread `session` by.
+pub fn chip(session: &str) -> String {
+    format!("{CHIP}{session}")
+}
+
+/// The thread of a [`chip`]. `None`: it names something else.
+pub fn of_chip(id: &str) -> Option<&str> {
+    id.strip_prefix(CHIP)
+}
+
 /// A thread that a text names, by the bytes of the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Named<'a> {

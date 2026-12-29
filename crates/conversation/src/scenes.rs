@@ -413,12 +413,13 @@ fn thread(look: Look) -> Window {
 }
 
 fn edited(look: Look) -> Window {
+    let next = format!("The harbour comes next. {} has its map.", types::naming::name("#paint-the-lamp", "ses_paint"));
     let messages = vec![
         user("m01", 1, "Bring a lamp."),
         reply("m02", 2, 3, vec![text("I will.")]),
         user("m03", 3, "This was a mistake."),
         reply("m04", 4, 3, vec![text("All right.")]),
-        user("m05", 5, "The harbour comes next."),
+        user("m05", 5, &next),
         reply("m06", 6, 3, vec![text("Then the harbor.")]),
         user("m07", 7, "And the crane."),
         reply("m08", 8, 3, vec![text("And the crane.")]),
@@ -426,7 +427,7 @@ fn edited(look: Look) -> Window {
     let mut s = with(look, messages, vec![edit("e1", "m01", Some("Bring the *small* lamp.")), edit("e2", "m03", None)]);
     let known = s.store.session(ROOM).cloned().expect("it was made above");
     s.hear(Update::Session(Box::new(Session { rewound_to: Some("m07".into()), ..known })));
-    let words = crate::actions::focused("The harbour comes next.");
+    let words = crate::actions::corrected(&next);
     s.part.room_mut(ROOM).edits.insert("m05".into(), Writing { edit: words, saving: false });
     s
 }
