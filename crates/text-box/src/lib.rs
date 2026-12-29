@@ -224,6 +224,15 @@ pub trait TextBoxHost: Host {
     /// the session. Others waited above it, and can go out by themselves, also in a conversation that isn't on screen.
     fn sent(&mut self, _session: &str, _message: &str, _from_field: bool, _tx: &mut Tx) {}
 
+    /// The session whose chat gets the keys that nothing with the focus takes. With a second chat on the display, that is the
+    /// one with the keyboard.
+    fn chat_with_keyboard(&self) -> Option<String> {
+        match self.place() {
+            Place::Session(session) => Some(session),
+            _ => None,
+        }
+    }
+
     /// Another button of the window's for the text box of `session`. It stands beside the microphone.
     fn beside_microphone(&self, _session: &str) -> Option<El> {
         None
@@ -892,11 +901,12 @@ pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
 
 /// A key that nothing with the focus took. Returns whether it did something.
 pub fn key<H: TextBoxHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let Place::Session(session) = s.place() else { return false };
-    if s.text_box().draft(&session).is_none() {
+    let Some(session) = s.chat_with_keyboard() else { return false };
+    let session = &*session;
+    if s.text_box().draft(session).is_none() {
         return false;
     }
     // Escape comes here only when no text box is drawn, such as when a narrow window shows the display.
     let plain = !(ev.mods.cmd || ev.mods.alt || ev.mods.shift || ev.mods.ctrl);
-    submit::shortcut(s, &session, ev, tx) || (ev.key == rune::Key::Escape && plain && submit::stop(s, &session))
+    submit::shortcut(s, session, ev, tx) || (ev.key == rune::Key::Escape && plain && submit::stop(s, session))
 }

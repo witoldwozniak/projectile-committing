@@ -5,7 +5,8 @@
 //! ```
 //!
 //! It reads and writes the files on disk as the adapter does on the server, and says one JSON object a line: where the
-//! page of each file is, how each file stands, what is said to the user, and what goes into the text box. `keep mine PATH`, `keep theirs PATH` `save PATH` and
+//! page of each file is, how each file stands, what is said to the user, what goes into the text box, and what is typed
+//! and in no change yet. `keep mine PATH`, `keep theirs PATH` `save PATH` and
 //! `close PATH` are taken from its input. With `CLIPBOARD` in the environment, the pages use a clipboard of this program that
 //! holds that text, as they use the user's in the window.
 
@@ -81,6 +82,7 @@ fn main() {
     let mut on_disk: Vec<_> = paths.iter().map(|path| read(&directory, path).ok()).collect();
     let mut told = vec![String::new(); paths.len()];
     let mut carried_out = 0;
+    let mut open = json!([]);
     loop {
         s.clock = start.elapsed().as_secs_f64();
         for (path, known) in paths.iter().zip(&mut on_disk) {
@@ -111,6 +113,11 @@ fn main() {
                 Done::Followed(link, _) => println!("{}", json!({"followed": link})),
                 _ => {}
             }
+        }
+        let now = editors::words::to_keep(&s.part);
+        if open != now {
+            println!("{}", json!({"open": now}));
+            open = now;
         }
         for (path, told) in paths.iter().zip(&mut told) {
             let file = s.part.file(&directory, path);

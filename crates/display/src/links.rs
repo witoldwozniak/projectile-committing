@@ -115,11 +115,11 @@ pub fn follow<H: DisplayHost>(s: &mut H, session: &str, link: &str, in_file: Opt
     match leads(link, in_file, &directory) {
         // The user clicked, so the page gets the user's own sign-ins.
         Leads::Web(address) if (web == WebLinks::Display) != other && s.display().web.works() => {
-            crate::show(s, session, Item::Web { address, profile: Profile::User }, Beside::Tab, tx);
+            crate::show_from(s, session, Item::Web { address, profile: Profile::User }, Beside::Tab, tx);
         }
         Leads::Web(address) | Leads::Mail(address) => s.open_outside(&address, tx),
-        Leads::File { path, lines } => crate::show(s, session, Item::File { path, lines }, how, tx),
-        Leads::Folder(path) => crate::show(s, session, Item::Folder { path }, how, tx),
+        Leads::File { path, lines } => crate::show_from(s, session, Item::File { path, lines }, how, tx),
+        Leads::Folder(path) => crate::show_from(s, session, Item::Folder { path }, how, tx),
         Leads::Here => {}
         Leads::Out => {
             s.say(format!("This link was left alone, because it leads outside the web and the project: {link}"))
