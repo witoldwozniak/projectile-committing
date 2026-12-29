@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, statSync } from "node:fs"
+import { connect } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { claim, send, type Request } from "./control.ts"
@@ -46,6 +47,22 @@ test("a later start hands its request to the running team", async () => {
 	expect(next).toBeDefined()
 	next?.close()
 	next?.release()
+})
+
+test("a request that can't be read isn't taken, and the next one is", async () => {
+	const taken: Request[] = []
+	const running = await claim(path, open, (request) => taken.push(request))
+	const answer = await new Promise<string>((resolve) => {
+		let said = ""
+		const socket = connect(path, () => socket.write("{\n"))
+		socket.on("data", (data) => (said += data))
+		socket.on("close", () => resolve(said))
+	})
+	expect(answer).toBe("")
+	expect(await send(path, open)).toBe(true)
+	expect(taken).toEqual([open])
+	running?.close()
+	running?.release()
 })
 
 test("nothing is running before the first start", async () => {

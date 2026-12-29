@@ -829,16 +829,21 @@ fn questions_go_when_the_program_that_delivers_does() {
 
 #[test]
 fn what_is_wrong_is_said_once_and_names_who_says_it() {
+    use delivery::windows::About;
     let mut app = app();
     let (tracker, told) = Told::new();
     app.tracker = Box::new(tracker);
     let gone = "Not connected to http://server: http status: 401";
-    app.projects.delivery.has(&[gone, "The tracker isn't there yet.", "There are no sounds."]);
+    let harness = (About::Agents, gone);
+    // It says it in the words of the tracker's client, too.
+    let no_tracker = (About::Tracker, "The work tracker can't be reached: refused.");
+    let lost = (About::Letters, "A reaction didn't reach the agent: no such session");
+    app.projects.delivery.has(&[harness, no_tracker, (About::Sounds, "There are no sounds."), lost]);
     let all = app.trouble();
     let letters = |one: &String| one.starts_with("Reactions and replies may not reach the agents.");
-    assert_eq!(all.iter().map(letters).collect::<Vec<_>>(), [true, true, false], "{all:?}");
+    assert_eq!(all.iter().map(letters).collect::<Vec<_>>(), [true, true, false, false], "{all:?}");
     assert_eq!(all[2], "The program that delivers to agents says: There are no sounds.");
-    app.projects.delivery.has(&[gone, "The tracker isn't there yet."]);
+    app.projects.delivery.has(&[harness, no_tracker]);
     app.store.offline = Some(gone.into());
     told.borrow_mut().news.push(types::tracker::Update::Offline("The work tracker stopped.".into()));
     app.poll(0.0, &mut Tx::default());
@@ -867,7 +872,7 @@ fn without_the_program_that_delivers_the_window_says_that_nothing_reaches_the_ag
 #[test]
 fn the_program_that_delivers_hears_what_is_on_screen_and_what_was_chosen() {
     use delivery::notices::{Choice, Kind, Notice, Opens};
-    use delivery::windows::{News, Said, Starter, Told, Windows as _, listen as program};
+    use delivery::windows::{About, News, Problem, Said, Starter, Told, Windows as _, listen as program};
     let long = std::time::Duration::from_secs(10);
     let folder = crate::kept::tests::nowhere();
     std::fs::create_dir_all(&folder).unwrap();
@@ -919,7 +924,11 @@ fn the_program_that_delivers_hears_what_is_on_screen_and_what_was_chosen() {
     ::projects::choose(&mut app, "talk", "stop");
     said(&mut app, Said::Chose { key: "talk".into(), choice: "stop".into() });
     told(&mut app, Told::NoteGone("talk".into()), &|app| asks(app) == 0);
-    told(&mut app, Told::Problems(vec!["The tracker stopped.".into()]), &|app| !app.trouble().is_empty());
+    told(
+        &mut app,
+        Told::Wrong(vec![Problem { about: About::Tracker, words: "The tracker stopped.".into() }]),
+        &|app| !app.trouble().is_empty(),
+    );
     assert!(app.trouble()[0].ends_with("says: The tracker stopped."), "{:?}", app.trouble());
     let opens = Told::Open { opens: Opens::Session(ROOT.into()), token: None };
     told(&mut app, opens, &|app| app.page == Page::Talk);
@@ -1037,6 +1046,42 @@ fn a_project_whose_record_was_removed_is_no_error() {
     let (error, home) = refused(types::Refusal::Changed("There was a record, and it was removed.".into()));
     assert!(!error && home.is_some_and(|words| words.ends_with(": lamp.")));
     assert_eq!(refused(types::Refusal::Failed("The disk is full.".into())), (true, None));
+}
+
+/// The number of the removal shows the tracker that whoever makes the record again knows of it.
+#[test]
+fn a_project_record_that_was_removed_is_made_again_once() {
+    use types::tracker::{Change, Content, Update};
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+    let mut nth = 0;
+    // Polls, and gives what was tried for the lamp since, with its ticket.
+    let mut tries = |app: &mut App, news: Vec<Update>| {
+        told.borrow_mut().news.extend(news);
+        (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+        let all = told.borrow().sent.clone();
+        let new = all.iter().enumerate().skip(std::mem::replace(&mut nth, all.len()));
+        let tried = new.filter_map(|(at, change)| match change {
+            Change::Save { id, content: Content::Project(project), revision } if project.directory == "/lamp" => {
+                Some((id.clone(), *revision, Ticket(at as u64 + 1)))
+            }
+            _ => None,
+        });
+        tried.collect::<Vec<_>>()
+    };
+    let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Changed("It was removed.".into()) };
+    let [(id, 0, first)] = &tries(&mut app, vec![Update::All(Vec::new())])[..] else { panic!("it is new here") };
+    let removed = Update::Removed { id: id.clone(), revision: 7 };
+    let [(again, 7, second)] = &tries(&mut app, vec![removed, refused(*first)])[..] else { panic!("it is made again") };
+    assert_eq!((again, ::projects::without_record(&app), &app.problem), (id, None, &None));
+    // The tracker says no again, and has no other number.
+    assert!(tries(&mut app, vec![refused(*second)]).is_empty());
+    assert!(::projects::without_record(&app).is_some() && app.problem.is_none());
+    // While the window is open it is removed once more.
+    let later = Update::Removed { id: id.clone(), revision: 9 };
+    assert!(matches!(&tries(&mut app, vec![later])[..], [(_, 9, _)]));
 }
 
 /// The server names a folder without the slash that somebody typed.
@@ -2011,4 +2056,29 @@ fn a_pdf_on_the_display_is_opened_by_its_part() {
     assert!(app.pdf(&key("/two")).is_none(), "it isn't the one that is open");
     crate::parts::display::poll(&mut app, &mut Tx::default());
     assert!(app.pdf(&key("/two")).is_some() && app.pdf(&key("/work")).is_some());
+}
+
+/// A killed team takes its server along, and the next one has another password.
+#[test]
+fn a_window_whose_team_ended_says_so_and_whether_there_is_another_one() {
+    let mut app = app();
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let control = folder.join("control.sock");
+    app.problem = Some("Kept.".into());
+    app.opened_by(Some(crate::team::Team::gone(control.clone())), Some("No secrets.".into()));
+    assert_eq!(app.problem.as_deref(), Some("Kept. No secrets."), "neither hides the other");
+    let tx = &mut Tx::default();
+    app.poll(10.0, tx);
+    assert!(app.trouble().is_empty(), "nobody looks while its server is there");
+    app.store.apply(Update::Offline("GET /api/event: status 401".into()));
+    assert!(app.poll(20.0, tx));
+    let [said] = &app.trouble()[..] else { panic!("{:?}", app.trouble()) };
+    assert!(said.contains("The team ended") && said.contains("can still be copied"), "{said}");
+    let team = std::os::unix::net::UnixListener::bind(&control).unwrap();
+    assert!(!app.poll(21.0, tx), "it doesn't look all the time");
+    assert!(app.poll(22.0, tx));
+    assert!(app.trouble()[0].contains("started again") && app.trouble().len() == 1);
+    drop(team);
+    std::fs::remove_dir_all(folder).unwrap();
 }
