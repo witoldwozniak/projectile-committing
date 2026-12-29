@@ -7,7 +7,7 @@ import { basename } from "node:path"
 import type { Word } from "./read.ts"
 import { LAUNCH, programOf, type Step } from "./walk.ts"
 
-export const WHY = "Agents may not use the program `opencode`, which signs in to the running server as the user, nor `projectile-committing-phone`, which pairs a phone that can do the same. Only their `--version` and `--help` may run. If something has to be done with it, ask the user to do it in a terminal."
+export const WHY = "Agents may not use the program `opencode`, which signs in to the running server as the user, nor `projectile-committing-phone`, which pairs a phone that can do the same. Only their `--help` and `opencode --version` may run. If something has to be done with it, ask the user to do it in a terminal."
 
 /** What stands in its place on the `PATH` says. The user reads it too, after a command that they ran with `!`. */
 export const INSTEAD = "opencode: this doesn't run in commands of the app, because it signs in to the running server as the user. Use a terminal for this. (Agents: ask the user to do it.)"
@@ -44,11 +44,14 @@ export function startsItself(step: Step, real: (program: string) => string | und
 	return step.kind === "command" && starts(step.words, step.more, real)
 }
 
+/** The program that pairs phones and its package, also as a part of a path. */
+const PHONES = /(^|[\s/#=]|^-p)(phone-server|projectile-committing-phone)([@/#\s]|$)/
+
 /** Whether `cargo` builds and starts the program that pairs phones. Building or testing it is fine. */
 function runsPhone(words: string[]): boolean {
 	const own = words.includes("--") ? words.slice(0, words.indexOf("--")) : words
-	const command = own.slice(1).find((word) => !/^[-+]/.test(word))
-	return /^(run|r)$/.test(command ?? "") && own.some((word) => /^((-p|--package|--bin)=?|-p)?(phone-server|projectile-committing-phone)(@.*)?$/.test(word))
+	// Each word, because one before the command can be the value of an option, and `cargo watch -x` has it in one word.
+	return own.some((word) => /^(run|r)(\s|$)/.test(word)) && own.some((word) => PHONES.test(word))
 }
 
 /** Whether these words start it. They begin with a program. */
