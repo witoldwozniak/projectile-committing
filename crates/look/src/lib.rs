@@ -13,8 +13,8 @@ use rune::{Color, TextStyle};
 use rune_kit::Kit;
 
 pub use elements::{
-    Mark, Ringed, badge, button, icon_button, line_across, line_down, mark, picture, project, reaction, ringed_link,
-    rings, wrapping_button,
+    Mark, Ringed, badge, button, icon_button, line_across, line_down, mark, picture, project, reaction, ring_over,
+    ringed_link, rings, wrapping_button,
 };
 
 /// The fonts, for `AppSpec::fonts` and `AppSpec::families`: Inter and IBM Plex Mono, both under the SIL Open Font License.

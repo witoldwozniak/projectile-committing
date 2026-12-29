@@ -1,7 +1,7 @@
 //! The frame of the display: tabs, two sides beside each other when there is room, the sheet with what can be opened, and
 //! the dialog over the window.
 
-use look::{Look, Ringed, corner, motion, size, space, text};
+use look::{Look, corner, motion, size, space, text};
 use rune::memo::layout_size;
 use rune::{El, Key, KeyEvent, Mods, Tx, col, el, row};
 use rune_core::time::Instant;
@@ -289,7 +289,7 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .label(if is_new { format!("{name}, new") } else { name })
         .a11y_selected(open)
         .focusable(true)
-        .ring_inside(look)
+        .no_focus_ring()
         .h_full()
         .shrink_by(0.0)
         .max_w(200.0)
@@ -301,6 +301,7 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .transition(motion::arrive())
         .child(col().h_full().grow(1.0).min_w(0.0).child(row().w_full().h(2.0).shrink_by(0.0).fill(line)).child(label))
         .child(look::line_down(look))
+        .child(look::ring_over(look, &format!("tab-{}", tab.id)))
         .on_press(move |s: &mut H, _: &mut Tx| {
             s.display_mut().canvases.open(&session, &id);
             crate::ask(s, &session, Ask::Open { tab: id.clone() });

@@ -74,6 +74,13 @@ impl Ringed for El {
     }
 }
 
+/// The ring inside the element with the key `key`, as its last child: for one whose other children reach its edge, and would be
+/// drawn over its own ring. Give that one `no_focus_ring`.
+pub fn ring_over(look: &Look, key: &str) -> El {
+    let over = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    over.focus_ring_for(key.to_owned(), size::RING, -size::RING, look.text)
+}
+
 /// Gives the same ring to whatever sets none, such as a part of Rune's. Call it in the view of each window.
 pub fn rings<S: 'static>(look: &Look, cx: &mut rune::Cx<S>) {
     cx.focus_ring(size::RING, 0.0, look.text);
