@@ -9,24 +9,6 @@ const LONG: usize = 120;
 /// How many letters one step can have.
 const WORD: usize = 5;
 
-/// Faults that are known and not mended yet. Whoever writes keeps away from what brings each of them out, so that the test
-/// finds others. No rule makes an exception for one. Each waits for the test of this name in `display/beside.rs`: take it
-/// out here when that is there and passes.
-#[derive(Clone, Copy, PartialEq)]
-enum Known {
-    /// `a_search_goes_on_when_the_open_conversation_is_deleted`
-    SearchEndsWithTheConversation,
-    /// `an_answer_is_not_lost_with_the_conversation`
-    AnswerGoesWithTheConversation,
-}
-
-const KNOWN: &[Known] = &[Known::SearchEndsWithTheConversation, Known::AnswerGoesWithTheConversation];
-
-/// Whether `fault` isn't mended yet.
-fn waits(fault: Known) -> bool {
-    KNOWN.contains(&fault)
-}
-
 /// Where a letter is.
 #[derive(Clone, Debug, PartialEq)]
 enum At {
@@ -567,12 +549,6 @@ impl Writer {
         if self.app().store.session(&session).is_none() {
             return;
         }
-        let open = self.app().here();
-        let ends_here = open == session || self.app().store.root(open) == session;
-        let searches = ::projects::is_open(self.app());
-        if waits(Known::SearchEndsWithTheConversation) && ends_here && searches {
-            return;
-        }
         if session == "ses_a" && self.app().store.session("ses_c").is_some() {
             self.is_deleted("ses_c".into());
         }
@@ -597,7 +573,7 @@ impl Writer {
         let written = At::Draft(session.clone());
         self.event(&session, "session.deleted", json!({}));
         // The window asks what still waits there, and nothing does. That can come right behind it, or later.
-        if self.used.dice.one_in(2) || waits(Known::AnswerGoesWithTheConversation) {
+        if self.used.dice.one_in(2) {
             self.frame();
         }
         let agents = &mut self.used.drawn.state.agents;

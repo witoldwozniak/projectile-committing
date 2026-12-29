@@ -726,7 +726,7 @@ fn several_pictures_of_a_message_can_be_gone_through() {
     assert!(drawn(attached(Look::dark(), Some(map())), LONE).find("picture-next").is_none(), "there is only one");
     let mut page = drawn(several(Look::dark()), (1240.0, 760.0));
     let at = |page: &Runtime<Window>| match &page.state.part.over {
-        Some((_, Item::Picture { at, .. })) => *at,
+        Some((_, Item::Attached { at, .. })) => *at,
         over => panic!("{over:?}"),
     };
     let press = |page: &mut Runtime<Window>, key| {
@@ -747,6 +747,75 @@ fn several_pictures_of_a_message_can_be_gone_through() {
     assert_eq!(at(&page), 2);
 }
 
+/// It is in the message, so nothing is saved and nobody is asked for it.
+#[test]
+fn text_of_a_message_is_read_and_not_changed_and_a_pdf_goes_to_its_view() {
+    let of = |name: &str, mime: &str, data: &[u8]| {
+        let mut stage = attached(Look::dark(), Some(map()));
+        let files = vec![Attachment { name: name.into(), mime: mime.into(), data: Some(kind::base64(data)) }];
+        let message = types::UserMessage { id: "msg_plan".into(), files, ..Default::default() };
+        let message = Box::new(types::Message::User(message));
+        stage.part.over = None;
+        poll(&mut stage, &mut Tx::default());
+        stage.store.apply(Update::Message { session: ROOT.into(), message });
+        let item = Item::Attached { session: ROOT.into(), message: "msg_plan".into(), step: None, at: 0 };
+        show(&mut stage, ROOT, item, Beside::Over, &mut Tx::default());
+        poll(&mut stage, &mut Tx::default());
+        let mut page = drawn(stage, (1240.0, 760.0));
+        page.frame(1.0 / 60.0);
+        page
+    };
+    let mut page = of("costs.json", "application/json", b"{\"lamps\": 3}");
+    let shown = words(&mut page);
+    assert!(shown.contains("costs.json") && shown.contains("lamps"), "{shown}");
+    let done = page.state.done.len();
+    let edit = |page: &Runtime<Window>| page.state.part.attached.edit().expect("it is text").clone();
+    let key = page.elements().iter().filter_map(|one| one.key.clone()).find(|key| key.starts_with("item-{"));
+    click(&mut page, &format!("{}/scroll", key.expect("the text is drawn").trim_end_matches("/scroll")));
+    page.frame(1.0 / 60.0);
+    assert!(edit(&page).focused, "it can be selected and copied");
+    page.key(KeyEvent { key: rune::Key::Text("no".into()), mods: rune::Mods::NONE });
+    page.frame(1.0 / 60.0);
+    assert_eq!((edit(&page).text.as_str(), page.state.done.len()), ("{\"lamps\": 3}", done));
+    let shown = words(&mut of("costs.json", "application/json", &[0xff, 0xfe, 0]));
+    assert!(shown.contains("It says that it is text, and isn't."), "{shown}");
+    let mut stage = attached(Look::dark(), Some("no base64!".into()));
+    assert!(!poll(&mut stage, &mut Tx::default()), "it won't get better");
+    assert!(words(&mut drawn(stage, (1240.0, 760.0))).contains("didn't come along whole"));
+    // Scenes don't have that view, the window does.
+    assert!(words(&mut of("plan", "application/pdf", b"%PDF-1.7")).contains("can't show PDFs"));
+}
+
+/// What was asked for before that may never come.
+#[test]
+fn the_messages_of_an_attached_file_are_asked_for_again_after_a_new_connection_or_by_hand() {
+    let mut stage = shows(Look::dark(), &[]);
+    let info = types::Session { id: "ses_away".into(), directory: "/work/lighthouse".into(), ..Default::default() };
+    stage.store.apply(Update::Session(Box::new(info)));
+    let item = Item::Attached { session: "ses_away".into(), message: "msg_plan".into(), step: None, at: 0 };
+    show(&mut stage, ROOT, item, Beside::Over, &mut Tx::default());
+    let asks = |stage: &mut Window| {
+        poll(stage, &mut Tx::default());
+        poll(stage, &mut Tx::default());
+        let opens = |done: &&Done| matches!(done, Done::Sent(Command::Open { session, .. }) if session == "ses_away");
+        stage.done.iter().filter(opens).count()
+    };
+    assert_eq!(asks(&mut stage), 1);
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    assert_eq!(asks(&mut stage), 2);
+    let mut page = drawn(stage, (1240.0, 760.0));
+    assert!(page.find("attached-again").is_none(), "it is still loading");
+    page.update(|s, tx| {
+        s.store.apply(Update::MessagesFailed { session: "ses_away".into(), why: "The pier is closed.".into() });
+        poll(s, tx);
+    });
+    page.frame(1.0 / 60.0);
+    assert!(words(&mut page).contains("The pier is closed."));
+    click(&mut page, "attached-again");
+    let again = Command::Reload { session: "ses_away".into() };
+    assert_eq!(page.state.done.last(), Some(&Done::Sent(again)));
+}
+
 /// It is read in the background, mostly after the view was drawn without it. Nothing else may come that draws it again.
 #[test]
 fn a_picture_is_drawn_again_when_it_was_read() {
@@ -757,7 +826,7 @@ fn a_picture_is_drawn_again_when_it_was_read() {
         let message = types::UserMessage { id: "msg_other".into(), files, ..Default::default() };
         let message = Box::new(types::Message::User(message));
         stage.store.apply(Update::Message { session: ROOT.into(), message });
-        let item = Item::Picture { session: ROOT.into(), message: "msg_other".into(), step: None, at: 0 };
+        let item = Item::Attached { session: ROOT.into(), message: "msg_other".into(), step: None, at: 0 };
         show(&mut stage, ROOT, item, Beside::Over, &mut Tx::default());
         poll(&mut stage, &mut Tx::default());
         stage
@@ -803,7 +872,7 @@ fn a_picture_that_cannot_be_shown_says_why() {
     stage.part.over = None;
     poll(&mut stage, &mut Tx::default());
     stage.store.apply(Update::Messages { session: ROOT.into(), messages: Vec::new(), older: true });
-    let item = Item::Picture { session: ROOT.into(), message: "msg_plan".into(), step: None, at: 0 };
+    let item = Item::Attached { session: ROOT.into(), message: "msg_plan".into(), step: None, at: 0 };
     show(&mut stage, ROOT, item, Beside::Over, &mut Tx::default());
     poll(&mut stage, &mut Tx::default());
     let mut page = drawn(stage, (1240.0, 760.0));

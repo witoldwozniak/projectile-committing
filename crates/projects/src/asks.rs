@@ -800,6 +800,27 @@ fn differing<'a>(before: &'a BTreeMap<String, String>, now: &'a BTreeMap<String,
     names.into_iter().filter(|name| before.get(*name) != now.get(*name)).collect()
 }
 
+/// Whether the program for tasks fills in the part `name` of an attempt in the user's duel, which they had left open. Then nobody
+/// changed it: the usual check, and with the choice the model whose attempt it was.
+fn fills_in<H: ProjectsHost>(
+    s: &H,
+    record: &Record,
+    before: &BTreeMap<String, String>,
+    now: &BTreeMap<String, String>,
+    name: &str,
+) -> bool {
+    let records = &s.store().records;
+    !before.contains_key(name)
+        && match name {
+            "Check" => {
+                now.get(name).is_some_and(|check| check == USUAL_CHECK)
+                    && types::blind::duel_of(records, record).is_some()
+            }
+            "Model" => types::blind::is_model_told(records, record),
+            _ => false,
+        }
+}
+
 /// Says what somebody else changed about what the task gives since the user agreed to it, and who.
 pub fn changed_since<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
     let before = s.projects().kept().agreed.get(&record.id)?;
@@ -808,7 +829,7 @@ pub fn changed_since<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Op
     // Each one with all that they changed, and apart from that with what the user had left open.
     type By<'a> = (&'static str, Option<&'a (Author, Time)>);
     let mut said: Vec<(By, Vec<String>)> = Vec::new();
-    for name in differing(before, &now) {
+    for name in differing(before, &now).into_iter().filter(|name| !fills_in(s, record, before, &now, name)) {
         let words = |parts: &'_ BTreeMap<String, String>| parts.get(name).cloned();
         let now = words(&now).unwrap_or_else(|| "nothing".into());
         let (did, part) = match words(before) {

@@ -71,6 +71,8 @@ interface Followed {
 	 * it back. */
 	had: Rights
 	taken: (keyof Rights)[]
+	/** The mode that allows the least of those that the task had since the user last chose one. Nothing for a task without a mode. */
+	least?: Mode
 	/** Whether the task was put back for later since. Then this Worker is through, until the user has it go on. */
 	back: boolean
 	/** Whether the task is open, done, failed or put back, */
@@ -104,6 +106,8 @@ export interface Standing {
 	/** Another one each time that the task goes on, ends or gives something else, and with each stop and start of the user. Nothing
 	 * when that isn't known: then no earlier word of the user counts. */
 	mark?: string
+	/** "less" only because of a lower mode: the one that holds now. */
+	mode?: Mode
 }
 
 /** What the user last said about a task, in an event of their own. No agent can make or change one. */
@@ -764,13 +768,17 @@ export class Manager {
 		const missed = known.history !== history || known.revision !== changed_from
 		const phase = phaseOf(fields)
 		const turned = missed || phase !== known.phase || RIGHTS.some((what) => !same(last[what], known.last[what])) ? revision : known.turned
-		this.#followed.set(id, { ...known, phase, turned, revision, history, last, taken: [...taken], back: known.back || fields.state === "next", missed: known.missed || missed })
+		const mode = fields.permissions
+		const chosen = isUser(changed.by) && !same(last.permissions, known.last.permissions)
+		// An agent may lower it, and what it puts back afterwards doesn't count.
+		const least = chosen || !mode ? mode : known.least && MODES[Math.min(MODES.indexOf(known.least), MODES.indexOf(mode))]
+		this.#followed.set(id, { ...known, phase, turned, revision, history, last, least, taken: [...taken], back: known.back || fields.state === "next", missed: known.missed || missed })
 		this.#unwritten.add(id)
 	}
 
 	/** A new Worker's changes count from the save that names it. When only a later one was seen, some may have gone by. */
 	#begin({ task, session, had }: Beginning, { revision, fields }: Pick<Kept<Task>, "revision" | "fields">, missed: boolean) {
-		this.#followed.set(task, { session, revision, history: this.tracker.history, last: rightsOf(fields), had, taken: RIGHTS.filter((what) => takesAway(what, had, fields)), back: fields.state === "next", phase: phaseOf(fields), turned: revision, missed })
+		this.#followed.set(task, { session, revision, history: this.tracker.history, last: rightsOf(fields), had, least: fields.permissions, taken: RIGHTS.filter((what) => takesAway(what, had, fields)), back: fields.state === "next", phase: phaseOf(fields), turned: revision, missed })
 		this.#unwritten.add(task)
 	}
 
@@ -780,7 +788,7 @@ export class Manager {
 		const known = this.#followed.get(id)
 		// Something newer came meanwhile, and that counts.
 		if (known?.history === history && known.revision > revision) return
-		const now: Followed = { session: fields.session!, revision, history, last: rightsOf(fields), had: rightsOf(had), taken: RIGHTS.filter((what) => takesAway(what, had, fields)), back, phase: phaseOf(fields), turned: known?.turned ?? revision, missed: false }
+		const now: Followed = { session: fields.session!, revision, history, last: rightsOf(fields), had: rightsOf(had), least: fields.permissions, taken: RIGHTS.filter((what) => takesAway(what, had, fields)), back, phase: phaseOf(fields), turned: known?.turned ?? revision, missed: false }
 		if (known && same(known, now)) return
 		this.#followed.set(id, now)
 		this.#unwritten.add(id)
@@ -835,7 +843,7 @@ export class Manager {
 	/** What holds a session back that works on a task, asked at every tool call: whoever woke a Worker, such as the window after a
 	 * restart, a post or the user, it does nothing with what was taken away, and nothing by itself for a task that was ended.
 	 * The user can still allow each thing. Subagents of a Worker count as the Worker. */
-	async holds(session: string): Promise<{ effect: "ask" | "deny"; why: string } | undefined> {
+	async holds(session: string): Promise<{ effect: "ask" | "deny"; why: string; mode?: Mode } | undefined> {
 		for (const end = Date.now() + TRACKER_MS; ; await Bun.sleep(200)) {
 			try {
 				// An attempt at a duel gets nothing from its own task once the user has ended or taken back the whole.
@@ -850,6 +858,8 @@ export class Manager {
 			const { now, why } = found
 			// Whoever wrote last is only a claim, which any agent with a shell can make. It gets no more than a question.
 			if (now === "ended") return { effect: this.#spoken.has(session) || this.#spoken.has(found.session) ? "ask" : "deny", why: `${why} Its Worker does nothing more by itself. End your turn.` }
+			// Its session keeps the rules that it began with, so the lower mode is only looked at here.
+			if (now === "less" && found.mode) return { effect: "ask", mode: found.mode, why: `${why} The mode “${found.mode}” holds now, and doesn't allow this step by itself. To end that, stop the task and start it again.` }
 			if (now === "less") return { effect: "ask", why: `${why} So you are asked before each step. To end that, ${why === MISSED ? "use “Go on like that” where it is offered, or " : ""}stop the task and start it again.` }
 			if (Date.now() > end) return { effect: "ask", why: `So you are asked before each step, until it is known whether you took something away from this task: ${why}` }
 		}
@@ -873,11 +883,17 @@ export class Manager {
 			if (pass instanceof Pass) return { ...about, now: "runs", why: "" }
 			// The user may have stopped it since the first look, and an agent's change on top of that looks like a missed one.
 			const since = await this.#isOver(worker.session, await this.#task(worker.task))
-			return since ? { ...about, now: "ended", why: since } : { ...about, now: "less", why: pass }
+			return since ? { ...about, now: "ended", why: since } : { ...about, now: "less", why: pass, ...this.#lowered(worker) }
 		} catch (problem) {
 			if (!(problem instanceof Unreachable)) throw problem
 			return { ...worker, now: "unknown", why: problem.message }
 		}
+	}
+
+	/** The mode that holds for a Worker when nothing but its mode was taken away, and every change since is known. */
+	#lowered({ session, task }: { session: string; task: string }): { mode?: Mode } {
+		const { taken, missed, back, least, session: of } = this.#followed.get(task) ?? {}
+		return of === session && !missed && !back && least && taken?.length === 1 && taken[0] === "permissions" ? { mode: least } : {}
 	}
 
 	/** Why the Worker `session` has nothing to do for a task any more, by what that says in `record`. */

@@ -6,6 +6,7 @@ use host::{Host as _, Place, Scene};
 use look::Look;
 use rune::Tx;
 use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
+use types::tracker::{self as tracked, TaskState};
 use types::{Agents, Command, Settings, Ticket, Update, Waits, Waker};
 
 use crate::app::{App, Memory, Tab};
@@ -55,6 +56,50 @@ pub(crate) fn page(name: &str) -> (String, fn(&str) -> bool) {
     (name.to_owned(), |_| false)
 }
 
+/// A duel of the user with two attempts in these states, and what belongs to it.
+fn duel(states: [TaskState; 2], choice: Option<tracked::Verdict>) -> Vec<tracked::Record> {
+    use tracked::{Author, Content, Duel, Project, ProjectState, Task, sample};
+    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let task = |id: &str, state: TaskState| {
+        let task = Task {
+            project: "project_work".into(),
+            issue: None,
+            goal: "Make the lamp turn once every ten seconds, and stop it when the door is open.".into(),
+            agent: None,
+            model: None,
+            permissions: None,
+            place: types::agents::Place::Folder("/work".into()),
+            check: String::new(),
+            state,
+            session: None,
+            commits: Vec::new(),
+            pull_requests: Vec::new(),
+            position: 1.0,
+        };
+        sample(id, Author::User, 1, Content::Task(Box::new(task)))
+    };
+    let duel = Duel {
+        project: "project_work".into(),
+        task: "task_lamp".into(),
+        attempts: vec!["task_a".into(), "task_b".into()],
+        kind_of_work: "tests".into(),
+        choice,
+    };
+    vec![
+        sample("project_work", Author::User, 1, Content::Project(is)),
+        task("task_lamp", TaskState::Working),
+        task("task_a", states[0]),
+        task("task_b", states[1]),
+        sample("duel_1", Author::User, 1, Content::Duel(duel)),
+    ]
+}
+
+fn with_duel() -> App {
+    let mut app = app(Tab::Home, 1.0);
+    app.heard.records.apply(tracked::Update::All(duel([TaskState::Working, TaskState::NeedsUser], None)));
+    app
+}
+
 fn app(tab: Tab, scale: f32) -> App {
     let mut app = App::new(
         Box::new(recorded()),
@@ -86,6 +131,7 @@ pub fn scenes() -> Vec<Scene> {
     }
     vec![
         scene!("phone/home", "What waits for the user", USUAL, app(Tab::Home, 1.0)),
+        scene!("phone/duel", "A duel that runs, which is compared on the computer", USUAL, with_duel()),
         scene!("phone/projects", "The projects and the channels of one", USUAL, app(Tab::Projects, 1.0)),
         scene!("phone/chat", "A conversation in which something waits", USUAL, app(Tab::Chat, 1.0)),
         scene!("phone/home-small", "The same on a small phone", SMALL, app(Tab::Home, 1.0)),
@@ -638,5 +684,48 @@ mod tests {
         }
         assert!(shown.contains("echo by [hidden] > lamp"), "{shown}");
         assert!(!shown.contains("bittern") && !shown.contains("marsh") && !shown.contains("7.77"), "{shown}");
+    }
+
+    /// Home says of a duel that it runs or waits, and a notification about it goes once it doesn't wait any more. Without the
+    /// tracker nobody knows that.
+    #[test]
+    fn a_duel_stands_on_home_and_its_notifications_go_when_it_is_decided() {
+        use TaskState::{Done, Failed, NeedsUser, Working};
+        use types::tracker::Verdict;
+        for (states, choice, words, waits) in [
+            ([Working, Working], None, Some("works"), &[][..]),
+            ([Working, NeedsUser], None, Some("Attempt B needs you"), &["duel/duel_1/B"]),
+            ([Done, Failed], None, Some("Choose"), &["duel/duel_1"]),
+            ([Done, Failed], Some(Verdict::Tie), None, &[]),
+        ] {
+            let mut harness = recorded();
+            harness.says.push_back(Update::Waits(types::Waits::Known));
+            let kept = Box::new(Memory::default());
+            let mut app = App::new(
+                Box::new(harness),
+                Box::new(tracker::Nowhere::default()),
+                Settings::default(),
+                kept,
+                page("a"),
+            );
+            let mut tx = Tx::default();
+            app.poll(0.0, &mut tx);
+            app.heard.records.offline = None;
+            assert_eq!(app.waiting().unwrap().known, ["request/"], "no record came yet");
+            app.heard.records.apply(types::tracker::Update::All(duel(states, choice)));
+            let all = app.waiting().unwrap();
+            assert_eq!(all.known, ["request/", "duel/"]);
+            let duels: Vec<&String> = all.waits.iter().filter(|name| name.starts_with("duel/")).collect();
+            assert_eq!(duels, waits);
+            app.heard.records.apply(types::tracker::Update::Offline("It stopped.".into()));
+            assert_eq!(app.waiting().unwrap().known, ["request/"]);
+            app.heard.records.offline = None;
+            app.go(Place::Home, &mut tx);
+            let mut drawn = drawn(app, (390.0, 4000.0));
+            let shown = host::words(&mut drawn);
+            assert_eq!(shown.contains("compared and decided on the computer"), words.is_some(), "{shown}");
+            assert!(words.is_none_or(|words| shown.lines().any(|line| line == words)), "{shown}");
+            assert!(drawn.find("task-task_lamp").is_none(), "nobody starts what was given");
+        }
     }
 }

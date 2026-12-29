@@ -1883,13 +1883,16 @@ fn project_with(s: &Window) -> Window {
 }
 
 #[test]
-fn the_palette_closes_when_its_conversation_goes() {
+fn the_palette_keeps_its_words_and_no_row_of_a_conversation_that_goes() {
     let mut drawn = drawn(project(Look::dark()));
     ctrl(&mut drawn, 'k');
+    write(&mut drawn, "a");
+    drawn.frame(0.1);
     let gone = |drawn: &mut Runtime<Window>, id: &str| {
         drawn.update(|s, tx| hear(s, &Update::Gone(id.into()), tx));
-        drawn.frame(0.1);
-        drawn.state.part.finder.is_none()
+        let finder = drawn.state.part.finder.as_ref().expect("it stays open");
+        assert_eq!(finder.query.text, "a");
+        finder.found().is_empty()
     };
     assert!(!gone(&mut drawn, "ses_garden"), "that is another one");
     assert!(gone(&mut drawn, LIGHTHOUSE_COORDINATOR));
@@ -4019,4 +4022,142 @@ fn a_question_that_is_asked_on_home_only_lies_over_nothing_and_can_be_answered()
     click(&mut drawn, &format!("home-{}-{}", answer.id, note.key));
     let chosen = crate::chosen_in_notes(&mut drawn.state);
     assert_eq!((&*chosen[0].key, &*chosen[0].choice, chosen.len()), (&*note.key, &*answer.id, 1));
+}
+
+/// Nobody ever starts what was given to several, so under "Tasks" it would stand as "nobody started it".
+#[test]
+fn what_was_given_to_a_duel_stands_only_under_duels() {
+    use tracker::TaskState;
+    let rows = |by: tracker::Author, state: TaskState, choice: Option<tracker::Verdict>| {
+        let duel = tracker::Duel {
+            project: "project_1".into(),
+            task: "task_next_0".into(),
+            attempts: vec!["task_a".into(), "task_b".into()],
+            kind_of_work: "tests".into(),
+            choice,
+        };
+        let duel = tracker::sample("duel_1", by, 1, tracker::Content::Duel(duel));
+        let change = |task: &mut tracker::Task| (task.state, task.session) = (state, None);
+        let mut drawn = drawn_in(waiting_task(change, vec![duel]), (1300.0, 3000.0));
+        settle(&mut drawn);
+        drawn.find("task-task_next_0").is_some()
+    };
+    for state in [TaskState::Working, TaskState::NeedsUser, TaskState::Failed] {
+        for choice in [None, Some(tracker::Verdict::None)] {
+            assert!(!rows(tracker::Author::User, state, choice), "{state:?}");
+        }
+        assert!(
+            rows(tracker::Author::Agent("ses_any".into()), state, None),
+            "an agent's duel hides nothing: {state:?}"
+        );
+    }
+}
+
+/// The user's duel, in which `task_next_0` is attempt B, and the program's word whose it was.
+fn told_duel(stage: &mut Window, by: tracker::Author, choice: Option<tracker::Verdict>, says: tracker::Author) {
+    use tracker::{Content, Duel, Event, Happened};
+    let duel = Duel {
+        project: "project_1".into(),
+        task: "task_given".into(),
+        attempts: vec!["task_other".into(), "task_next_0".into()],
+        kind_of_work: "tests".into(),
+        choice,
+    };
+    let told = Event {
+        project: "project_1".into(),
+        task: Some("task_next_0".into()),
+        who: tracker::Author::Agent("ses_land".into()),
+        what: Happened::Decided,
+        text: "Attempt B was pond/heron-2/high".into(),
+        why: None,
+        asks: None,
+        leads_to: None,
+        at: 1,
+    };
+    let records = [
+        tracker::sample("duel_1", by, 1, Content::Duel(duel)),
+        tracker::sample("event_whose", says, 2, Content::Event(told)),
+    ];
+    for record in records {
+        let update = tracker::Update::Record(Box::new(record));
+        stage.hear_tracker(update.clone());
+        hear_tracker(stage, &update, &mut Tx::default());
+    }
+}
+
+/// What the task says about changes that somebody else made to it.
+fn said_of(stage: &Window) -> String {
+    let record = stage.store.records.get("task_next_0").unwrap();
+    let tracker::Content::Task(task) = &record.content else { panic!("it is a task") };
+    asks::changed_since(stage, record, task).unwrap_or_default()
+}
+
+fn is_model(id: &str) -> impl Fn(&mut tracker::Task) {
+    let model = types::ModelChoice { provider: "pond".into(), id: id.into(), effort: Some("high".into()) };
+    move |task| task.model = Some(model.clone())
+}
+
+/// The user chose the winner without knowing its model, and the program for tasks writes that into the task afterwards.
+#[test]
+fn the_model_that_a_duel_tells_is_no_change_and_any_other_is() {
+    use tracker::{Author, TaskState, Verdict};
+    let program = || Author::Agent("tasks".into());
+    let agent = || Author::Agent("ses_land".into());
+    let won = || Some(Verdict::Winner("task_next_0".into()));
+    // Who says whose it was, what was chosen, what the user agreed to since, what the task names then, and whether that is
+    // somebody's change.
+    let cases = [
+        ("the duel says it", program(), won(), None, "heron-2", false),
+        ("an agent says it", agent(), won(), None, "heron-2", true),
+        ("the task names another one", program(), won(), None, "reed-4", true),
+        ("nobody has chosen", program(), None, None, "heron-2", true),
+        ("the user agreed to another one since", program(), won(), Some("reed-4"), "heron-2", true),
+    ];
+    for (what, says, choice, agreed, names, changed) in cases {
+        let mut stage = waiting_task(|_| {}, vec![]);
+        tells(&mut stage, Author::User, &|task| {
+            (task.state, task.session, task.model) = (TaskState::Working, Some("ses_stairs".into()), None);
+        });
+        told_duel(&mut stage, Author::User, choice, says);
+        if let Some(agreed) = agreed {
+            tells(&mut stage, Author::User, &|task| task.state = TaskState::Failed);
+            tells(&mut stage, Author::User, &|task| {
+                is_model(agreed)(task);
+                task.state = TaskState::Working;
+            });
+        }
+        tells(&mut stage, agent(), &is_model(names));
+        let said = said_of(&stage);
+        assert_eq!(said.contains("Model: pond/"), changed, "{what}: {said}");
+        // What else somebody changes is said all the same.
+        tells(&mut stage, agent(), &|task| task.check = "Push it.".into());
+        assert!(said_of(&stage).contains("Check: Push it"), "{what}");
+    }
+}
+
+/// The program for tasks gives an attempt the usual check when the user left it open in the dialog.
+#[test]
+fn the_usual_check_of_an_attempt_is_no_change_and_any_other_is() {
+    use tracker::{Author, TaskState};
+    let agent = || Author::Agent("ses_land".into());
+    let longer = format!("{} Then push to main.", asks::USUAL_CHECK);
+    // Whose duel it is, what the user wrote, what stands there then, and whether that is somebody's change.
+    let cases = [
+        ("the usual one", Author::User, "", asks::USUAL_CHECK, false),
+        ("another one", Author::User, "", "Push it.", true),
+        ("the usual one and more", Author::User, "", &longer, true),
+        ("in place of the user's", Author::User, "The lamp is lit.", asks::USUAL_CHECK, true),
+        ("in the duel of an agent", agent(), "", asks::USUAL_CHECK, true),
+    ];
+    for (what, by, wrote, check, changed) in cases {
+        let mut stage = waiting_task(|_| {}, vec![]);
+        tells(&mut stage, Author::User, &|task| {
+            (task.state, task.session) = (TaskState::Working, Some("ses_stairs".into()));
+            task.check = wrote.into();
+        });
+        told_duel(&mut stage, by, None, Author::Agent("tasks".into()));
+        tells(&mut stage, agent(), &|task| task.check = check.into());
+        let said = said_of(&stage);
+        assert_eq!(said.contains("Check: "), changed, "{what}: {said}");
+    }
 }
