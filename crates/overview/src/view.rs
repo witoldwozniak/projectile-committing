@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use host::Place;
-use look::{corner, size, space, text};
+use look::{Ringed, corner, size, space, text};
 use rune::{El, Tx, col, row};
 use types::tracker::{Content, TaskState};
 use types::{State as Doing, Time};
@@ -241,7 +241,7 @@ fn project<H: OverviewHost>(
         .radius(corner::ROW)
         .fill(look.raised)
         .hover(look.selected)
-        .focus_ring(2.0, -2.0, look.accent)
+        .ring_inside(look)
         .child(look::project(look, &name, size::PROJECT))
         .child(
             col()

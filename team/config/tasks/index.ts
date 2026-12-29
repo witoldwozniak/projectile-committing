@@ -7,7 +7,8 @@ import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { BY, type Choice } from "./harness.ts"
 import { Manager, type Started } from "./manager.ts"
-import { allows, MODES, type Mode } from "./modes.ts"
+import { pathsOf, reaches } from "../links/links.ts"
+import { allows, MODES, type Mode, rules as modeRules } from "./modes.ts"
 import { policy } from "./policy.ts"
 import { isLater, isUnreachable } from "./tracker.ts"
 import { line } from "./words.ts"
@@ -83,7 +84,13 @@ const plugin: Plugin.Plugin = {
 			const held = await holds(event.sessionID)
 			if (!held) return
 			// What the lower mode allows by itself is no question. When that can't be told, it is one.
-			const allowed = async (mode: Mode, agent: string) => allows(mode, (await manager.harness.agent(ctx.location.directory, agent)).permissions, event.action, event.resources)
+			const allowed = async (mode: Mode, agent: string) => {
+				const { permissions } = await manager.harness.agent(ctx.location.directory, agent)
+				const paths = pathsOf(event)
+				// Its own rules may allow what a link leads to, so ../links doesn't ask about it.
+				const behind = paths && reaches({ action: event.action, paths, folder: ctx.location.directory, project: ctx.location.project.directory, rules: [...permissions, ...modeRules(mode, permissions)] })
+				return allows(mode, permissions, event.action, event.resources) && (!behind || behind.effect === "allow")
+			}
 			if (held.mode && event.agent && event.effect === "allow" && !event.metadata?.[STEP] && (await allowed(held.mode, event.agent).catch(() => false))) return
 			event.effect = held.effect
 			event.message = [held.why, event.metadata?.[STEP], event.message].filter(Boolean).join("\n")

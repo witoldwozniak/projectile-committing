@@ -5,6 +5,9 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 
 ## Requests and tasks
 
+- In "accept edits", a link inside the project that leads out is asked about like the place it leads to. That is a help and no
+  wall: somebody can change the link right after the look, a hard link can't be told from the file, and a server without the
+  team's plugins goes by the path as it is written ([more](../team/config/links/README.md)).
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
 - An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a

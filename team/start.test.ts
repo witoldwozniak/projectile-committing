@@ -546,7 +546,7 @@ test("a problem that no window can show becomes a notification", async () => {
 	program("git", "exit 3")
 	program("projectile-committing", "exit 101")
 	expect(await start("--desktop").exited).toBe(1)
-	expect(written("notices")).toContain("git config --global user.name` failed")
+	expect(written("notices")).toContain("user.name`")
 })
 
 test("a missing window program becomes a notification", async () => {

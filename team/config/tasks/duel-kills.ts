@@ -1,5 +1,5 @@
-// The server is killed at every single write of a duel's life, which every-kill.test.ts does for a task. duel-kills-until.test.ts
-// goes until the choice and duel-kills-after.test.ts on from there: together they are too long for one job on GitHub.
+// The server is killed at every single write of a duel's life, which every-kill.test.ts does for a task. duel-kills-until.ts goes until
+// the choice, in two halves, and duel-kills-after.test.ts on from there: together they are too long for one job on GitHub.
 
 import { afterAll, beforeAll } from "bun:test"
 import { World } from "./stand-ins.ts"
@@ -33,15 +33,19 @@ async function seen(world: World) {
 	return [...its, ...talks].map((one) => JSON.stringify(one)).concat("The server:", log).join("\n")
 }
 
-/** Does `run` with a kill at each moment, until there are no more. */
-export async function everywhere(run: (world: World, nth: number) => Promise<boolean>) {
+/** Which moments a file goes through: two files with half of them each miss none. */
+export type Moments = "all" | "odd" | "even"
+
+/** Does `run` with a kill at each of these moments, until there are no more. */
+export async function everywhere(run: (world: World, nth: number) => Promise<boolean>, which: Moments = "all") {
+	const [first, step] = { all: [1, 1], odd: [1, 2], even: [2, 2] }[which] as [number, number]
 	const reached = await Promise.all(
 		worlds.map(async (world, at) => {
 			world.answers.length = 0
 			// What an attempt says when it is asked about its task after a kill, too.
 			world.answers.push({ said: "`task_end`", turns: [end("It is there."), { text: "(quiet)" }], again: true })
 			world.quiet()
-			for (let nth = at + 1; ; nth += SERVERS)
+			for (let nth = first + at * step; ; nth += SERVERS * step)
 				try {
 					if (!(await run(world, nth))) return nth
 				} catch (problem) {
