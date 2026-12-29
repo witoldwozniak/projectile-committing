@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 
 use host::{Host, Insert, Place, Scene};
-use look::{Look, corner, size, space, text};
+use look::{Look, Ringed, corner, size, space, text};
 use rune::{ClipboardContent, Color, El, Icon, KeyEvent, Mark, MarkRange, Tx, Waker, col, el, icon, row};
 use rune_kit::TextArea;
 use rune_theme_opencode::icons;
@@ -588,7 +588,7 @@ fn pressable(look: &Look, key: &str) -> El {
         .radius(corner::ROW)
         .hover(look.selected)
         .press_scale(look::motion::PRESSED)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
 }
 
 /// How many tokens the conversation has, and how many the model of the next message can hold.

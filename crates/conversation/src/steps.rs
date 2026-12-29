@@ -1,7 +1,7 @@
 //! What an agent did on the way to its answer: a line for each step, which opens to what went in and what came out.
 
 use host::Beside;
-use look::{Look, corner, motion, size, space, text};
+use look::{Look, Ringed, corner, motion, size, space, text};
 use rune::{El, Icon, Tx, col, el, icon, row};
 use rune_kit::diff::{DiffState, DiffView};
 use rune_theme_opencode::icons as shared;
@@ -116,7 +116,7 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &
         .items_center()
         .radius(corner::ROW)
         .hover(look.hover)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .child(icon(glyph, 14.0).color(color))
         .child(rune::text(words).font(text::SMALL).color(color).truncate().shrink().min_w(0.0))
         .children((counts != (0, 0)).then(|| lines(look, Some(counts))))
@@ -201,7 +201,10 @@ fn in_project(name: &str, step: &Step, directory: &str) -> Option<String> {
         None => return None,
     };
     // A link can't lead there.
-    if path.is_empty() || path.contains([':', '\\']) || path.split('/').any(|part| part == "..") {
+    if path.is_empty()
+        || [root, path].iter().any(|part| part.contains([':', '\\']))
+        || path.split('/').any(|part| part == "..")
+    {
         return None;
     }
     Some(format!("{root}/{path}").replace('%', "%25").replace('#', "%23"))
@@ -259,7 +262,7 @@ pub(crate) fn files<H: ConversationHost>(
             .preserve_focus_on_press(true)
             .hover(look.selected)
             .press_scale(motion::PRESSED)
-            .focus_ring(2.0, 0.0, look.accent)
+            .ring(look)
             .on_press(move |s: &mut H, tx: &mut Tx| {
                 let Item::Attached { session, .. } = &item else { unreachable!("it was made above") };
                 match &there {
@@ -312,4 +315,19 @@ fn changes<H: ConversationHost>(s: &H, d: &Drawing, key: &str, diff: &DiffState)
         .clip_rounded(corner::ROW)
         .border(size::LINE, s.look().line)
         .child(view.grow(1.0).min_h(0.0).w_full())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A link can't lead there, so the content of the message is shown.
+    #[test]
+    fn a_folder_with_a_colon_in_its_name_has_no_links_to_its_files() {
+        let step = Step { tool: "read".into(), ..Step::default() };
+        for name in ["docs/pier.pdf", "/work/pier: old/docs/pier.pdf"] {
+            assert_eq!(in_project(name, &step, "/work/pier: old"), None, "{name}");
+        }
+        assert_eq!(in_project("docs/pier.pdf", &step, "/work").as_deref(), Some("/work/docs/pier.pdf"));
+    }
 }

@@ -108,6 +108,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/one", "Home with one project", (1400.0, 900.0), one, draw),
         Scene::new("projects/answer", "A thread whose Worker asked the user something", (1300.0, 500.0), answer, draw),
         Scene::new("projects/held", "A Worker that is held back after a missed change", (1300.0, 640.0), held, draw),
+        Scene::new("projects/held-phone", "The same on Home of a phone", (375.0, 700.0), held_on_home, page),
         Scene::new(
             "projects/held-long",
             "The same with a long goal that nobody agreed to",
@@ -452,6 +453,15 @@ pub(crate) fn held(look: Look) -> Window {
     stage.hear_tracker(tracker::Update::Record(Box::new(asks)));
     poll(&mut stage, &mut Tx::default());
     stage
+}
+
+pub(crate) fn held_on_home(look: Look) -> Window {
+    Window { place: Place::Home, ..held(look.for_touch()) }
+}
+
+/// Only the page, as the phone draws it.
+pub(crate) fn page(s: &Window, _: &mut Cx<Window>) -> El {
+    crate::view_page(s, crate::Places::default()).w_full().h_full().fill(s.look.chat)
 }
 
 /// A Coordinator started it with a long goal, and the user never touched it.

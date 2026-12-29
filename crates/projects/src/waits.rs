@@ -53,15 +53,16 @@ pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     all
 }
 
-/// The approvals and questions. While a Worker is held back, its card stands for each approval that the harness gave a reason
-/// for, because that is the hold: the card's click ends it. Whatever waits after that is listed again.
+/// The approvals and questions. While a Worker is held back, its card stands for each approval of the hold: the card's click
+/// ends it. Whatever waits after that is listed again.
 pub fn requests<H: ProjectsHost>(s: &H) -> Vec<&Request> {
     let store = s.store();
-    let has_reason = |request: &Request| matches!(&request.ask, Ask::Approval(asks) if !asks.message.is_empty());
-    let held = if store.requests().iter().any(has_reason) { asks::held(s) } else { Vec::new() };
+    let of_hold =
+        |request: &Request| matches!(&request.ask, Ask::Approval(asks) if asks.message.starts_with(asks::MISSED));
+    let held = if store.requests().iter().any(of_hold) { asks::held(s) } else { Vec::new() };
     let is_held = |request: &Request| {
         let of = |session: &str| held.iter().any(|worker| store.family.descends(session, worker));
-        has_reason(request) && request.session.as_deref().is_some_and(of)
+        of_hold(request) && request.session.as_deref().is_some_and(of)
     };
     store.requests().iter().filter(|request| !is_held(request)).collect()
 }

@@ -572,7 +572,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
                 from: &content.from,
             }),
             (Some(Kind::Picture), _) => picture::<H>(look, &key, content),
-            (Some(Kind::Markdown), Some(words)) => markdown::<H>(look, &key, session, id, words),
+            (Some(Kind::Markdown), Some(words)) => markdown(s, look, &key, session, id, words),
             (Some(Kind::Table(_)), Some(words)) => table(s, look, &key, id, words),
             (Some(Kind::Page), Some(_)) => web::page(s, session, id),
             (_, Some(words)) => editor::<H>(look, &key, session, id, known, words, s.writes()),
@@ -614,9 +614,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
         .h_full()
         .child(bar)
         .children(words.and_then(|words| question::<H>(look, id, words)))
-        .children(words.filter(|words| !words.hidden.is_empty()).map(|words| {
-            frame::warning(look, &format!("Characters that you can't see are on {}.", kind::named(&words.hidden)))
-        }))
+        .children(words.and_then(|words| frame::unseen(look, &words.hidden)))
         .child(col().w_full().grow(1.0).min_h(0.0).child(content))
         .children(comment::bar(s, session, Some(&id.1)))
 }
@@ -718,9 +716,10 @@ fn fitted([width, height]: [f32; 2], [left, top, across, down]: [f32; 4]) -> [f3
     [left + (across - width) / 2.0, top + (down - height) / 2.0, width, height]
 }
 
-fn markdown<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, words: &Words) -> El {
+fn markdown<H: DisplayHost>(s: &H, look: &Look, key: &str, session: &str, id: &Id, words: &Words) -> El {
+    let link = s.focused_link().filter(|(path, _)| path.contains("-markdown")).map(|(_, to)| to);
     let (session, file) = (session.to_owned(), id.1.clone());
-    let words = Markdown::new(words.shared.text())
+    let words = look::ringed_link(Markdown::new(words.shared.text()), look, link)
         .key(format!("{key}-markdown"))
         .scroll_wide(true)
         .on_link_tx(move |s: &mut H, link, tx: &mut Tx| {

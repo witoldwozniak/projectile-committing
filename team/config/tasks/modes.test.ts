@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { match, type Rule } from "../setups/denied.ts"
-import { END, granted, type Mode, MODES, modeOf, OWN, rules } from "./modes.ts"
+import { allows, END, granted, type Mode, MODES, modeOf, OWN, rules } from "./modes.ts"
 
 const rule = (action: string, resource: string, effect: Rule["effect"]): Rule => ({ action, resource, effect })
 const decide = (all: readonly Rule[], action: string, resource: string) => all.findLast((one) => match(action, one.action) && match(resource, one.resource))?.effect ?? "ask"
@@ -66,4 +66,19 @@ test("no agent can give more than its own session has", () => {
 
 test("a mode that can't be read is the strictest one", () => {
 	expect([modeOf(undefined), modeOf({}), modeOf({ "projectile-committing-mode": "full_access" }), modeOf({ "projectile-committing-mode": "all of it" }), modeOf({ "projectile-committing-mode": 7 })]).toEqual([undefined, undefined, "full_access", "ask_first", "ask_first"])
+})
+
+test("a lower mode allows by itself what a session of that mode may do, and nothing that the agent may not", () => {
+	const next = numbers(11)
+	const pick = <T>(all: readonly T[]) => all[Math.floor(next.next().value! * all.length)]!
+	for (let round = 0; round < 2000; round++) {
+		const agents = Array.from({ length: Math.floor(next.next().value! * 5) }, () => rule(pick([...ACTIONS, "*"]), pick(RESOURCES), pick(["allow", "ask", "deny"] as const)))
+		const [mode, action, resource] = [pick(MODES), pick(ACTIONS), pick(["a", "bc", "git push x"])]
+		expect(allows(mode, agents, action, [resource])).toBe(decide([...agents, ...rules(mode, agents)], action, resource) === "allow")
+		if (decide(agents, action, resource) === "deny") expect(allows(mode, agents, action, ["a", resource])).toBe(false)
+	}
+	expect(allows("accept_edits", [], "read", ["src/a.ts"])).toBe(true)
+	expect(allows("accept_edits", [], "read", ["src/a.ts", "app/.env"])).toBe(false)
+	expect(allows("accept_edits", [], "external_directory", ["/etc/*"])).toBe(false)
+	expect(allows("full_access", [], "edit", [])).toBe(false)
 })

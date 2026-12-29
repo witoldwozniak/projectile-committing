@@ -289,7 +289,7 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .label(if is_new { format!("{name}, new") } else { name })
         .a11y_selected(open)
         .focusable(true)
-        .focus_ring(2.0, -2.0, look.accent)
+        .no_focus_ring()
         .h_full()
         .shrink_by(0.0)
         .max_w(200.0)
@@ -301,6 +301,7 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .transition(motion::arrive())
         .child(col().h_full().grow(1.0).min_w(0.0).child(row().w_full().h(2.0).shrink_by(0.0).fill(line)).child(label))
         .child(look::line_down(look))
+        .child(look::ring_over(look, &format!("tab-{}", tab.id)))
         .on_press(move |s: &mut H, _: &mut Tx| {
             s.display_mut().canvases.open(&session, &id);
             crate::ask(s, &session, Ask::Open { tab: id.clone() });
@@ -515,6 +516,12 @@ pub fn bar(look: &Look) -> El {
         .gap(space::S)
         .px(space::M)
         .border_sides([0.0, 0.0, size::LINE, 0.0], look.line)
+}
+
+/// Warns that the lines `hidden` have characters that nobody sees. They can hide words, or turn them around.
+pub fn unseen(look: &Look, hidden: &[u32]) -> Option<El> {
+    let words = || format!("Characters that you can't see are on {}.", crate::kind::named(hidden));
+    (!hidden.is_empty()).then(|| warning(look, &words()))
 }
 
 /// What stands where there is nothing to show, and why.
