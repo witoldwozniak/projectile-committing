@@ -8,6 +8,7 @@ import { busy, claim, ended, send, works, type Request, type Work } from "./cont
 import { HOME as home, moveOldHome, OLD_HOME } from "./home.ts"
 import { Problem } from "./problem.ts"
 import { REPOSITORY } from "./repository.ts"
+import { inTerminals } from "./terminals.ts"
 
 /** Where Proton Pass keeps the GitHub token of the team. The item has the program's old name, because whoever set the
  * team up made it. */
@@ -47,6 +48,12 @@ const QUIET_MS = Number(process.env.PROJECTILE_COMMITTING_QUIET_MS ?? 15_000)
 const SILENT_MS = Number(process.env.PROJECTILE_COMMITTING_SILENT_MS ?? 60_000)
 /** A window that closes is gone after this long. It may still save something (`crates/app/src/closing.rs`). */
 const LEAVES_MS = 15_000
+/** How the window that asks whether to stop ends when the user says yes (`crates/app/src/stopping.rs`). Closing it is 0. */
+const STOPS = 10
+/** How long the user has to stop the team without a question, when that can't be asked. */
+const SURE_MS = 60_000
+/** How long the server may take to say what is at work, before the question comes without that. */
+const TELLS_MS = 3000
 /** How long Proton Pass may take from the app menu, where nobody sees it wait. It may ask to unlock the wallet. */
 const PASS_MS = 120_000
 /** How long the server may take for an answer while it starts. */
@@ -67,7 +74,9 @@ async function main(args: string[]) {
 	if (rest.length > 0 || (command !== undefined && !["--new", "stop", "connect"].includes(command))) throw new Problem(USAGE)
 	if (command === "stop") {
 		// The second is a team from before the program got its name.
-		if ((await send(control, { kind: "stop" })) || (await send(join(OLD_HOME, "control.sock"), { kind: "stop" }))) return
+		// In a terminal, somebody types the word themselves, and it always stops the team at once.
+		const asked = { kind: "stop", asks: desktop, token: process.env.XDG_ACTIVATION_TOKEN } as const
+		if ((await send(control, asked)) || (await send(join(OLD_HOME, "control.sock"), { kind: "stop" }))) return
 		throw new Problem((await busy(control)) ? "The team is already stopping." : "The team isn't running.")
 	}
 	await moveOldHome()
@@ -174,6 +183,10 @@ class Team {
 	/** That there is no place for the windows' logs was said. */
 	#logless = false
 	#ending = false
+	/** The window that asks whether the team may stop. */
+	#question: Bun.Subprocess | undefined
+	/** Until then, a stop doesn't ask: that didn't work. */
+	#stopsUntil = 0
 	/** Nobody can type Enter anymore. */
 	#inputEnded = false
 
@@ -182,7 +195,10 @@ class Team {
 	}
 
 	take(request: Request) {
-		if (request.kind === "stop") this.stop()
+		if (request.kind === "stop") {
+			if (request.asks) void this.#asksToStop(request.token)
+			else this.stop()
+		}
 		else if (this.#password === undefined) this.#early.push(request)
 		else this.#window(request, this.#password).catch(this.#end.reject)
 	}
@@ -203,6 +219,7 @@ class Team {
 			const open = [...this.#windows]
 			this.#windows.clear()
 			for (const window of open) window.kill()
+			this.#question?.kill()
 			// The end of the one that delivers is the tracker's end too, so it comes after the last window's.
 			this.#ending = true
 			await Promise.all([end(this.#server), ...[...this.#beside.values()].map(end)])
@@ -379,6 +396,43 @@ class Team {
 			told = true
 			await notify("The team's server doesn't answer", "So it isn't known whether agents still work, and the team keeps running. Open Projectile Committing to look, or stop the team with `bun start stop` in its folder.", "--urgency=critical")
 		}
+	}
+
+	/** Stops the team, unless something is at work and the user wants it to go on. */
+	async #asksToStop(token?: string) {
+		const password = this.#password
+		// The server isn't ready, so nobody can have begun.
+		if (password === undefined || Date.now() < this.#stopsUntil) return this.stop()
+		let works: string[]
+		try {
+			works = await atWork(password)
+		} catch (problem) {
+			console.error(`What is at work can't be read: ${(problem as Error).message}`)
+			works = ["Something may be at work, but the server doesn't say what"]
+		}
+		if (works.length === 0) return this.stop()
+		// One that is open already may be behind other windows.
+		this.#question?.kill()
+		let question: Bun.Subprocess
+		let code: number | string
+		try {
+			question = Bun.spawn(["projectile-committing", "--stop", ...works], {
+				env: { ...process.env, PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined, PROJECTILE_COMMITTING_PASS_TOKEN: undefined, XDG_ACTIVATION_TOKEN: token },
+				stdio: ["ignore", "ignore", "inherit"],
+			})
+			this.#question = question
+			code = await question.exited
+			// Another one asks now, or the team ends.
+			if (this.#question !== question || this.#ending) return
+			this.#question = undefined
+		} catch (problem) {
+			code = (problem as Error).message
+		}
+		if (code === STOPS) return this.stop()
+		if (code === 0) return
+		console.error(`The question whether to stop ended with ${code}.`)
+		this.#stopsUntil = Date.now() + SURE_MS
+		await notify("The team keeps working", `Something is at work, and the window that asks about it doesn't open. To stop the team all the same, choose "Stop the team" again within a minute.`, "--urgency=critical")
 	}
 
 	/** Whether the team ends some time after the window with the process `asks` is closed. When it doesn't, that window closes
@@ -579,6 +633,28 @@ function serve(env: Env) {
 		stdout: output,
 		stderr: output,
 	})
+}
+
+/** What a stop would cut off, in words for the user: the conversations where agents work, the commands that they left running,
+ * and what the user runs in terminals. */
+async function atWork(password: string) {
+	const patience = AbortSignal.timeout(TELLS_MS)
+	const commands = await ask<{ command: string }[]>("shell", password, patience)
+	const active = Object.keys(await ask<Record<string, unknown>>("session/active", password, patience))
+	const names = await Promise.all(active.map((session) => nameOf(session, password, patience)))
+	return [
+		...new Set(names.map((name) => `An agent, in #${name}`)),
+		...commands.map(({ command }) => `${command}, which an agent left running`),
+		...inTerminals(home).map((command) => `${command}, in a terminal`),
+	]
+}
+
+/** The name of the conversation that `session` belongs to: a thread has it from the one that started it. */
+async function nameOf(session: string, password: string, signal: AbortSignal) {
+	let info: { title: string; parentID?: string }
+	do info = await ask(`session/${session}`, password, signal)
+	while (info.parentID !== undefined && (session = info.parentID))
+	return info.title.trim() || "New conversation"
 }
 
 async function ask<T>(path: string, password: string, signal?: AbortSignal): Promise<T> {
