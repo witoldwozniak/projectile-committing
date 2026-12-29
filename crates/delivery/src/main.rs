@@ -39,6 +39,8 @@ const LOOK: Duration = Duration::from_secs(2);
 const WAIT: Duration = Duration::from_secs(30);
 
 fn main() -> ExitCode {
+    // SAFETY: nothing ran before this, so there is no other thread.
+    unsafe { opencode::take_password() };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => run(),

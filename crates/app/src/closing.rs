@@ -87,6 +87,8 @@ pub fn layer(s: &App) -> Option<El> {
         .child(col().w_full().gap(space::XS).children(lines))
         .child(rune::text(words).font(text::SMALL).color(look.muted).wrap())
         .child(buttons);
+    // As "Keep it open".
+    let card = card.on_escape(|s: &mut App, _: &mut Tx| s.closing = None);
     let ground = col().key("closing-ground").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center();
     Some(ground.fill(rune::Color::BLACK.alpha(0.6)).child(card))
 }
