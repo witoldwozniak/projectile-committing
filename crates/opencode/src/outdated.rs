@@ -4,6 +4,7 @@
 //! The change that it shows has only a few lines around each place. So the files are read when the request is first heard of,
 //! and once more right before it is allowed. When the window came later, those lines are all there is to compare with as well.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
@@ -321,56 +322,79 @@ fn inside(directory: &str, path: &str) -> String {
     below.map(str::to_owned).unwrap_or(path)
 }
 
-/// Whether `bytes` have the lines that `patches` start from, one patch after the other.
+/// Whether `bytes` have the lines that `patches` start from, one patch after the other. It works on the text as it is: a
+/// list of the lines of a large file needs many times its memory.
 fn fits(bytes: Option<&[u8]>, patches: &[String]) -> bool {
     // OpenCode doesn't change what isn't text, so there is nothing to look for.
     let Ok(text) = std::str::from_utf8(bytes.unwrap_or_default()) else { return true };
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut lines = lines(text);
+    let mut text = Cow::Borrowed(text.strip_prefix('\u{feff}').unwrap_or(text));
     for patch in patches {
-        match patched(&lines, patch) {
-            Some(next) => lines = next,
+        match patched(&text, patch) {
+            Some(next) => text = Cow::Owned(next),
             None => return false,
         }
     }
     true
 }
 
-fn lines(text: &str) -> Vec<&str> {
-    if text.is_empty() { Vec::new() } else { text.strip_suffix('\n').unwrap_or(text).split('\n').collect() }
+/// Takes the first `count` lines off `text`, with what ends them. The last one of a file may have no end.
+fn lines<'a>(text: &mut &'a str, count: usize) -> Option<&'a str> {
+    let Some(before) = count.checked_sub(1) else { return Some("") };
+    let end = match text.match_indices('\n').nth(before) {
+        Some((end, _)) => end + 1,
+        None if text.lines().count() == count => text.len(),
+        None => return None,
+    };
+    let (taken, rest) = text.split_at(end);
+    *text = rest;
+    Some(taken)
 }
 
-/// `lines` with the `patch` in them. `None`: it starts from others.
-fn patched<'a>(lines: &[&'a str], patch: &'a str) -> Option<Vec<&'a str>> {
-    let mut all: Vec<&str> = Vec::new();
-    let mut at = 0;
+/// Ends the last line of `text`.
+fn end(text: &mut String) {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+}
+
+/// `text` with the `patch` in it, where every line has an end. `None`: it starts from others.
+fn patched(text: &str, patch: &str) -> Option<String> {
+    let mut all = String::with_capacity(text.len() + patch.len());
+    // What comes after the first `at` lines.
+    let (mut rest, mut at) = (text, 0);
     let mut is_inside = false;
     for line in patch.lines_with_returns() {
         if let Some(place) = line.strip_prefix("@@ -") {
             let (start, count) = place.split_once(' ')?.0.split_once(',').unwrap_or((place.split_once(' ')?.0, "1"));
             let (start, count): (usize, usize) = (start.parse().ok()?, count.parse().ok()?);
             // A change from an empty file replaces all of it.
-            if (start, count) == (0, 0) && !lines.is_empty() {
+            if (start, count) == (0, 0) && !text.is_empty() {
                 return None;
             }
             let begin = if count == 0 { start } else { start.checked_sub(1)? };
-            all.extend(lines.get(at..begin)?);
+            let kept = lines(&mut rest, begin.checked_sub(at)?)?;
+            all.push_str(kept);
+            end(&mut all);
             at = begin;
             is_inside = true;
         } else if !is_inside || line.starts_with('\\') {
         } else if let Some(new) = line.strip_prefix('+') {
-            all.push(new);
+            all.extend([new, "\n"]);
         } else {
             let old = line.strip_prefix([' ', '-']).unwrap_or(line);
+            let now = lines(&mut rest, 1)?;
             // OpenCode's `patch` leaves out what the lines have in common at their beginning.
-            if lines.get(at).is_none_or(|line| line.trim_start() != old.trim_start()) {
+            if now.trim_end_matches('\n').trim_start() != old.trim_start() {
                 return None;
             }
-            all.extend(line.starts_with(' ').then_some(lines[at]));
+            if line.starts_with(' ') {
+                all.push_str(now);
+                end(&mut all);
+            }
             at += 1;
         }
     }
-    all.extend(&lines[at..]);
+    all.push_str(rest);
     Some(all)
 }
 
@@ -418,6 +442,10 @@ mod tests {
         assert!(does("one", &[patch]) && does("\u{feff}one", &[patch]));
         let new = "--- a\n+++ a\n@@ -0,0 +1,2 @@\n+one\n+two\n";
         assert!(does("", &[new]) && fits(None, &[new.to_owned()]) && !does("somebody else's\n", &[new]));
+        // The last line has no end, and more comes after it.
+        let more = "@@ -2,0 +3,1 @@\n+three\n";
+        let then = "@@ -2,2 +2,1 @@\n-two\n three\n";
+        assert!(does("one\ntwo", &[more, then]) && does("one\ntwo\n", &[more, then]) && !does("one\n", &[more]));
         assert!(does("anything", &["Index: a\n--- a\n+++ a\n"]), "it changes nothing");
         assert!(fits(Some(&[0xff, 0xfe]), &[new.to_owned()]), "no text");
     }
