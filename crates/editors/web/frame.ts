@@ -121,7 +121,8 @@ export function connect(editor: Editor): () => void {
   let turn = -1
   // What the editor made of the text of this turn by itself, and what was last sent.
   let before = ""
-  let sent = ""
+  // Unknown while something is on its way, and after its answer was lost.
+  let sent: string | undefined = ""
   // The user has changed something since this turn was shown.
   let worked = false
   let touched = false
@@ -143,6 +144,7 @@ export function connect(editor: Editor): () => void {
       if (after === sent) continue
       if (!worked && editor.counts && editor.counts(after) === editor.counts(before)) continue
       worked = true
+      sent = undefined
       try {
         await answered(post(`change?viewer=${viewer}`, JSON.stringify({ turn, before, after })))
         // The file is gone, and that has just been said.
