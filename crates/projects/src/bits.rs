@@ -1,6 +1,6 @@
 //! Small things that several views of this part draw or say the same way.
 
-use look::{Look, corner, motion, size, space, text};
+use look::{Look, Ringed, corner, motion, size, space, text};
 use rune::{El, Icon, LocalTime, Tx, col, el, icon, row};
 use types::Time;
 
@@ -68,7 +68,7 @@ pub fn pressable(look: &Look, key: impl Into<String>, says: impl Into<String>) -
         .min_h(low(look, 0.0))
         .radius(corner::ROW)
         .hover(look.hover)
-        .focus_ring(2.0, -2.0, look.accent)
+        .ring_inside(look)
 }
 
 /// The heading of a part of a page.

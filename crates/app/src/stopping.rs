@@ -57,6 +57,7 @@ fn view(s: &Question, cx: &mut Cx<Question>) -> El {
     cx.press_on_return();
     s.size.draw(cx);
     let look = &s.look;
+    look::rings(look, cx);
     let line = |what: &String| {
         // A command can have several lines, and an agent can have written it.
         let words = what.split_whitespace().collect::<Vec<_>>().join(" ");

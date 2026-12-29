@@ -20,6 +20,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     // Only `keyboard.rs` decides where the keyboard goes when what had it is gone.
     cx.no_focus_rescue();
+    look::rings(s.look(), cx);
     s.keyboard.draws();
     // Enter presses the button that has the keyboard, as Space does.
     cx.press_on_return();

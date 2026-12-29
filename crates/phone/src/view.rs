@@ -20,6 +20,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.zoom(s.scale);
     let [top, right, bottom, left] = cx.safe_area();
     let look = &s.look;
+    look::rings(look, cx);
     let page = match s.tab {
         Tab::Home => home(s),
         Tab::Projects => projects_and_channels(s),

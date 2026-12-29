@@ -1,7 +1,7 @@
 //! The lists above the text box: what a `/` or an `@` offers while it is typed, and what the buttons open. All of them
 //! are rows that the arrow keys and Enter pick, so there is one place that draws them and one that acts on them.
 
-use look::{Look, corner, size, space, text};
+use look::{Look, Ringed, corner, size, space, text};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
@@ -458,7 +458,7 @@ fn question<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
         let mut drawn = draw_row::<H>(look, session, row, false, answer);
         // Nothing in the list has the keyboard, so Tab goes to each of its answers.
         let line = drawn.pop().map(|line| match row.does {
-            Some(_) => line.role("button").focusable(true).press_on_return().focus_ring(2.0, 0.0, look.accent),
+            Some(_) => line.role("button").focusable(true).press_on_return().ring(look),
             None => line,
         });
         drawn.into_iter().chain(line).collect::<Vec<_>>()
