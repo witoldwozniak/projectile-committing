@@ -2677,6 +2677,32 @@ fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
     };
     hear(&mut stage, Vec::new());
     let mut drawn = on(stage);
+    // While the server starts, its first list can be empty.
+    let later = |drawn: &mut Drawn, seconds: f64| {
+        drawn.state.clock += seconds;
+        drawn.update(|s, tx| _ = crate::poll(s, tx));
+        drawn.frame(0.1);
+    };
+    later(&mut drawn, 0.0);
+    later(&mut drawn, 1.5);
+    assert!(!words(&mut drawn).contains("no model provider is connected"));
+    // Whoever wants to send something is told at once.
+    let mut sends = with(Look::dark(), SESSION, "Light the harbor.");
+    hear(&mut sends, Vec::new());
+    let mut sends = on(sends);
+    press(&mut sends, Key::Enter);
+    assert!(words(&mut sends).contains("no model provider is connected") && text(&sends) == "Light the harbor.");
+    later(&mut sends, 0.0);
+    assert!(words(&mut sends).contains("no model provider is connected"));
+    later(&mut drawn, 1.0);
+    assert!(words(&mut drawn).contains("no model provider is connected"));
+    // They were there, and are gone for a moment.
+    drawn.update(|s, _| hear(s, known.models.clone()));
+    later(&mut drawn, 1.0);
+    drawn.update(|s, _| hear(s, Vec::new()));
+    later(&mut drawn, 1.0);
+    assert!(!words(&mut drawn).contains("no model provider is connected"));
+    later(&mut drawn, 2.5);
     let shown = words(&mut drawn);
     assert!(shown.contains("no model provider is connected") && shown.contains("start.ts connect"), "{shown}");
     press(&mut drawn, Key::Enter);

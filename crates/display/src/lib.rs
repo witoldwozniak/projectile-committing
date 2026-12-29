@@ -256,6 +256,17 @@ pub fn shown<H: DisplayHost>(s: &H) -> Vec<(String, Option<Vec<Id>>)> {
     displays.collect()
 }
 
+/// The file on each tab, by the session and the tab. A file that is moved keeps its tab.
+pub fn tabs<H: DisplayHost>(s: &H) -> impl Iterator<Item = ((&String, &String), Id)> {
+    let canvases = s.display().canvases.all();
+    canvases.flat_map(move |(session, canvas)| {
+        canvas.tabs().filter_map(move |tab| match &tab.item {
+            Item::File { path, .. } => Some(((session, &tab.id), (s.directory(session)?, path.clone()))),
+            _ => None,
+        })
+    })
+}
+
 /// The [`Seen::shown`] of then, the file, and the lines that somebody named.
 type Went = (u64, Id, (u32, u32));
 
