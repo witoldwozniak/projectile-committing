@@ -54,8 +54,14 @@ impl DisplayHost for App {
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String> {
         self.agents.terminal(id, config, App::waker(self))
     }
-    fn edits(&self, path: &str) -> bool {
-        ::editors::editor(path).is_some()
+    fn edits(&self, file: &Id) -> bool {
+        editors::edits(self, file)
+    }
+    fn go_to(&mut self, file: &Id, lines: (u32, u32)) -> bool {
+        editors::go_to(self, file, lines)
+    }
+    fn other(&self, file: &Id) -> Option<El> {
+        editors::other(self, file)
     }
     fn edit(&mut self, file: &Id, tx: &mut Tx) {
         editors::needs(self, file, tx);
@@ -71,6 +77,9 @@ impl DisplayHost for App {
     }
     fn more(&self, session: &str) -> Vec<El> {
         editors::buttons(self, session)
+    }
+    fn notice(&self, session: &str) -> Option<El> {
+        editors::notice(self, session)
     }
     fn draws(&self, path: &str) -> bool {
         pdf::is(path)

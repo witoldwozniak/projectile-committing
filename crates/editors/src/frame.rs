@@ -63,6 +63,8 @@ pub struct File {
     told_large: usize,
     /// It isn't a file of the project, so nothing is asked about it, whatever happens.
     outside: bool,
+    /// It may be moved at any moment, so nothing is written: that would make a second one in its old place.
+    pub(crate) held: bool,
 }
 
 /// What the user did and no file has, for the next window.
@@ -176,6 +178,7 @@ impl File {
             #[cfg(not(target_arch = "wasm32"))]
             told_large: 0,
             outside: false,
+            held: false,
         }
     }
 
@@ -549,7 +552,7 @@ impl File {
         }
         let is_new = self.stands == Stands::Reads && self.base.1.is_none();
         let rested = self.closing || self.rests().is_none_or(|rests| now >= rests);
-        if !(is_new || self.stands == Stands::Open && !self.is_on_disk() && rested) {
+        if self.held || !(is_new || self.stands == Stands::Open && !self.is_on_disk() && rested) {
             return None;
         }
         (self.changed, self.first) = (None, None);
@@ -1573,5 +1576,34 @@ mod tests {
         disk.file.save();
         disk.run();
         assert_eq!(disk.both(), (TEXT, TEXT));
+    }
+
+    #[test]
+    fn a_question_about_a_half_written_file_goes_when_it_is_whole() {
+        use crate::whiteboard::Whiteboard;
+        let board = |x: i32, words: &str| {
+            format!(
+                r#"{{"type": "excalidraw", "elements": [{{"id": "a", "type": "rectangle", "x": {x}}}], "files": {{"b": "{words}"}}}}"#
+            )
+        };
+        for same in [true, false] {
+            let mut disk = Disk { file: File::open(&Whiteboard, "/work", "a.md"), ..Disk::new(Some(&board(1, "one"))) };
+            disk.rest();
+            disk.typed(&board(2, "one"));
+            let whole = board(1, if same { "one" } else { "two" });
+            disk.others(&whole[..40]);
+            disk.run();
+            assert!(matches!(disk.file.stands(), Stands::Torn { .. }), "{:?}", disk.file.stands());
+            // It comes in pieces, and the user goes on.
+            disk.typed(&board(3, "one"));
+            disk.others(&whole[..60]);
+            disk.run();
+            disk.others(&whole);
+            disk.rest();
+            assert_eq!(disk.file.stands(), &Stands::Open, "nobody has to pick any more");
+            let (mine, text) = disk.both();
+            assert_eq!(mine, text);
+            assert!(text.contains("\"x\": 3") && text.contains(if same { "one" } else { "two" }), "{text}");
+        }
     }
 }
