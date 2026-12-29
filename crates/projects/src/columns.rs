@@ -76,6 +76,12 @@ pub fn view<H: ProjectsHost>(s: &H, room: f32, chat: El, display: El) -> El {
     row().key("columns").w_full().h_full().min_w(0.0).child(first).child(line).child(second).children(cover)
 }
 
+/// Which column has the keyboard: whether it is the display. `None`: neither.
+pub fn typing_in_display(tx: &Tx) -> Option<bool> {
+    let within = |key: &str| tx.focus_within(key);
+    within("display-column").then_some(true).or_else(|| within("chat-column").then_some(false))
+}
+
 fn fits(share: f32, room: f32) -> f32 {
     let least = (LEAST / room).min(0.5);
     share.clamp(least, 1.0 - least)

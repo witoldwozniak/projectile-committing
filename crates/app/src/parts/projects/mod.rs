@@ -40,8 +40,8 @@ pub struct Part {
     catalogs: HashSet<String>,
     /// Something came or changed, so a catalog may be missing.
     look_for_tasks: bool,
-    /// The thread that is open and has a text box, because it asked something.
-    answers: Option<String>,
+    /// The threads on screen that have a text box, because they asked something.
+    answers: Vec<String>,
 }
 
 impl Part {
@@ -87,7 +87,7 @@ impl ProjectsHost for App {
         if self.text_box.state.draft(session).is_none() {
             return Vec::new();
         }
-        let covered = if super::approvals::waits(self) {
+        let covered = if super::approvals::waits(self, session) {
             Some("Answer what waits here first.")
         } else {
             (self.voice.state.session() == Some(session)).then_some("Choose “Write instead” first: voice is on here.")
@@ -194,19 +194,23 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed | ours | swap(s, tx)
 }
 
-/// Follows whether the open thread has a text box, which comes with a question and goes with its answer.
+/// Follows which threads on screen have a text box, which comes with a question and goes with its answer.
 fn swap(s: &mut App, tx: &mut Tx) -> bool {
-    let here = s.page == Page::Talk && projects::answers(s, s.here());
-    let now = here.then(|| s.here().to_owned());
-    let before = std::mem::replace(&mut s.projects.answers, now);
-    if before == s.projects.answers {
+    let chats = s.chats();
+    let now: Vec<String> = chats.iter().filter(|session| projects::answers(s, session)).cloned().collect();
+    if now == s.projects.answers {
         return false;
     }
+    let before = std::mem::replace(&mut s.projects.answers, now);
     // Whoever opens it gets the keyboard there. One that comes by itself takes it from nobody, and one that goes lets it go.
-    if let Some(gone) = before {
+    for gone in before {
+        if s.projects.answers.contains(&gone) {
+            continue;
+        }
         // Nobody could end that any more.
         text_box::dictation::finish(s, &gone);
-        if gone == s.here() && std::mem::take(&mut s.writing_mut().edit.focused) {
+        let Some(draft) = s.text_box.state.draft_mut(&gone) else { continue };
+        if chats.contains(&gone) && std::mem::take(&mut draft.edit.focused) {
             tx.blur();
         }
     }
@@ -255,9 +259,23 @@ pub fn columns(s: &App, p: &Pal, room: f32, chat: impl Fn(bool) -> El, display: 
     col().key("talk").child(heading).child(display).children(troubles(s, p, s.chat_trouble()))
 }
 
+/// While both columns are there, the one with the keyboard is the one that stays when the window gets too narrow for both.
+/// Otherwise what is typed then would go nowhere.
+pub fn side_in_front(s: &mut App, tx: &Tx) {
+    let both = s.display.window.get().is_some_and(|[width, _]| ::projects::beside(s, width) >= ::projects::BOTH);
+    if let Some(display) = ::projects::typing_in_display(tx).filter(|_| both && s.page == Page::Talk) {
+        s.projects.canvas_first = display;
+    }
+}
+
 /// Whether the chat is on screen beside a session, or only the display. `room` is what [`columns`] gets.
 pub fn shows_chat(s: &App, room: f32) -> bool {
     room >= ::projects::BOTH || !s.projects.canvas_first
+}
+
+/// The same for the display.
+pub fn shows_display(s: &App, room: f32) -> bool {
+    room >= ::projects::BOTH || s.projects.canvas_first
 }
 
 /// `alone`: the window has no room for the display beside the chat.
@@ -267,9 +285,9 @@ pub fn heading(s: &App, _: &Pal, alone: bool) -> El {
 }
 
 /// What stands under a thread that has no text box: what was written there and not sent, and where its work comes from.
-pub fn thread_foot(s: &App) -> El {
-    let left = text_box::left(s, s.here()).map(|left| col().w_full().px(space::S).pt(space::S).child(left));
-    col().w_full().children(left).child(::projects::thread_foot(s, s.here()))
+pub fn thread_foot(s: &App, session: &str) -> El {
+    let left = text_box::left(s, session).map(|left| col().w_full().px(space::S).pt(space::S).child(left));
+    col().w_full().children(left).child(::projects::thread_foot(s, session))
 }
 
 impl PopupHost for App {

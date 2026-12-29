@@ -62,7 +62,7 @@ impl ToolsHost for Window {
 pub(crate) fn scenes() -> Vec<Scene> {
     vec![
         Scene::new("tools/general", "What agents have to work with in all projects", SIZE, stage, general),
-        Scene::new("tools/project", "A project's page, with lines of its own", (1100.0, 2610.0), stage, project),
+        Scene::new("tools/project", "A project's page, with lines of its own", (1100.0, 3000.0), stage, project),
         Scene::new(
             "tools/signed-out",
             "A sign-in that is missing, a tool that is too old and a secret that can't be read",

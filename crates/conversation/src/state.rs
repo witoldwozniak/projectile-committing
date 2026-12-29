@@ -245,6 +245,16 @@ impl State {
         self.rooms.get(session).unwrap_or(&self.blank)
     }
 
+    /// [`Room::turns`] for a card in the chat of `session`. With a second chat on the display, the same file can have a card in
+    /// both, and only the one that was clicked last turns into the tab.
+    pub(crate) fn turns(&mut self, session: &str, name: String, key: String, item: Item) {
+        for (_, room) in self.rooms.iter_mut().filter(|(other, _)| *other != session) {
+            room.cards.remove(&name);
+            room.opens.take_if(|(opens, _)| *opens == name);
+        }
+        self.room_mut(session).turns(name, key, item);
+    }
+
     pub(crate) fn room_mut(&mut self, session: &str) -> &mut Room {
         self.rooms.entry(session.to_owned()).or_default()
     }
@@ -411,15 +421,10 @@ pub(crate) fn near_top<H: ConversationHost>(s: &mut H, session: &str, near: bool
     asks
 }
 
-/// Whether the window shows `session` now.
-fn is_here<H: ConversationHost>(s: &H, session: &str) -> bool {
-    matches!(s.place(), Place::Session(here) | Place::Message(MessageRef { session: here, .. }) if here == session)
-}
-
 /// Whether the view asks the person about this refusal, so that nobody else has to say it.
 pub fn shows_itself<H: ConversationHost>(s: &H, update: &Update) -> bool {
     let Update::Refused { ticket, why: Refusal::Overwrites { .. } } = update else { return false };
-    s.conversation().steps.get(ticket).is_some_and(|step| is_here(s, &step.session))
+    s.conversation().steps.get(ticket).is_some_and(|step| s.on_screen(&step.session))
 }
 
 /// The message that the user went back to.
@@ -513,7 +518,7 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             let state = s.conversation_mut();
             let step = state.steps.remove(ticket);
             if let Some((step, Refusal::Overwrites { why, files, unclear })) = step.zip(Some(why))
-                && is_here(s, &step.session)
+                && s.on_screen(&step.session)
             {
                 let session = step.session.clone();
                 let asks = Asks {
@@ -714,7 +719,7 @@ fn enter<H: ConversationHost>(s: &mut H, place: Place) {
         let room = s.conversation_mut().room_mut(session);
         (room.news, room.since) = (None, since);
     }
-    let left: Vec<String> = s.conversation().rooms.keys().filter(|room| !is_here(s, room)).cloned().collect();
+    let left: Vec<String> = s.conversation().rooms.keys().filter(|room| !s.on_screen(room)).cloned().collect();
     left.iter().for_each(|session| give_up(s, session));
     let state = s.conversation_mut();
     // A tab that goes with its session doesn't turn into a card of another one.
