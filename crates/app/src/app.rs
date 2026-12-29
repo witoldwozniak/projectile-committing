@@ -79,6 +79,8 @@ pub struct App {
     pub approvals: approvals::Part,
     pub projects: projects::Part,
     pub overview: ::overview::State,
+    /// How much larger everything is drawn than the desktop says otherwise.
+    pub larger: f32,
     pub display: display::Part,
     pub pointing: pointing::Part,
     pub tools: tools::Part,
@@ -169,6 +171,7 @@ impl App {
             approvals: approvals::Part::default(),
             projects: projects::Part::default(),
             overview: ::overview::State::default(),
+            larger: 1.0,
             display: display::Part::default(),
             duels: ::duel::State::default(),
             pointing: pointing::Part::default(),

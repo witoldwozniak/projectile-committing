@@ -5,6 +5,7 @@ mod app;
 mod closing;
 mod crash;
 mod kept;
+mod larger;
 mod launch;
 mod missing;
 mod notice;
@@ -72,6 +73,7 @@ fn main() -> ExitCode {
         }
     };
     let mut app = App::new(launch);
+    app.larger = larger::by_plasma();
     app.opened_by(team::Team::new(), team::says());
     let spec = AppSpec {
         fonts: rune_theme_opencode::FONTS,
