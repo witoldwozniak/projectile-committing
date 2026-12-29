@@ -1,7 +1,7 @@
 // The app in a browser the size of a phone, used with touch, on a real OpenCode server with the stand-in model. It comes
 // through a stand-in for the user's own server, under a path of its own.
 
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Locator, Page } from "playwright"
@@ -23,6 +23,7 @@ beforeAll(async () => {
 	await world.track()
 })
 afterAll(() => world?.stop())
+afterEach(() => world?.unpair())
 
 const says = (page: Parameters<typeof words>[0], text: string, patience?: number) => until(`“${text}”`, async () => (await words(page)).includes(text), patience)
 const works = async () => Object.keys(((await (await world.opencode("GET", "/api/session/active")).json()) as { data: object }).data)
@@ -271,6 +272,96 @@ test("a first message that the computer refuses comes back with the reason, and 
 	await until("the message", () => world.model.calls.some(({ messages }) => messages.some(({ text }) => text.includes("Paint the door"))))
 	await context.close()
 })
+
+/** What stands in the text box or beside it, or what the page says. The browser has the words only while it has the keyboard. */
+async function drawn(page: Page) {
+	const fields = await page.locator("textarea, [role=textbox]").evaluateAll((all) => all.map((one) => (one as HTMLTextAreaElement).value ?? one.textContent))
+	return [...fields, await words(page)].join("\n")
+}
+
+test("words and a picture that weren't sent are there after a new start", async () => {
+	const session = await world.say("Hello")
+	const { page, context } = await world.paired()
+	await open(page, session)
+	await says(page, "it works")
+	await touch(page, "button", "Add files or a draft")
+	const [files] = await Promise.all([page.waitForEvent("filechooser"), touch(page, "option", /^Files/)])
+	const picture = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+	await files.setFiles({ name: "hinge.png", mimeType: "image/png", buffer: Buffer.from(picture, "base64") })
+	await says(page, "hinge.png")
+	// The text box has the keyboard again.
+	await until("the keyboard", () => page.evaluate(() => document.activeElement?.tagName === "TEXTAREA"))
+	await page.keyboard.insertText("Oil the hinges")
+	// It is written down a second after the last letter.
+	await Bun.sleep(1500)
+	await page.reload()
+	await world.opened(page)
+	const has = async () => ["Oil the hinges", "hinge.png"].filter(((all) => (what) => all.includes(what))(await drawn(page)))
+	await until("the words and the picture", async () => (await has()).length === 2)
+	await touch(page, "button", /^Send$/)
+	const sent = await until("the message", async () => {
+		const { data } = (await (await world.opencode("GET", `/api/session/${session}/message?limit=80`)).json()) as { data: { type: string }[] }
+		return data.filter((message) => message.type === "user").map((message) => JSON.stringify(message)).find((message) => message.includes("Oil the hinges"))
+	})
+	expect(sent).toContain("hinge.png")
+	await context.close()
+})
+
+test("two pages keep their words apart, and those of one that was killed come to the other", async () => {
+	const session = await world.say("Hello")
+	const { page, context } = await world.paired()
+	await open(page, session)
+	await says(page, "it works")
+	await write(page, "Oil the hinges")
+	const other = await context.newPage()
+	await other.goto(page.url())
+	await world.opened(other)
+	await says(other, "it works")
+	await write(other, "Sweep the stairs")
+	// Each looks every ten seconds whether another one is gone.
+	await Bun.sleep(12_000)
+	const has = async (page: Page) => ["Oil the hinges", "Sweep the stairs"].filter(((all) => (what) => all.includes(what))(await drawn(page)))
+	expect([await has(page), await has(other)]).toEqual([["Oil the hinges"], ["Sweep the stairs"]])
+	// As a phone ends it: the page hears nothing of it.
+	const ended = page.waitForEvent("crash")
+	const killer = await context.newCDPSession(page)
+	killer.send("Page.crash").catch(() => {})
+	await ended
+	await until("the words of the other page", async () => (await has(other)).length === 2, 25_000)
+	await context.close()
+})
+
+for (const first of ["reason", "deletion"])
+	test(`a first message that is refused isn't lost with its conversation, when the ${first} comes first`, async () => {
+		await world.say("Hello")
+		const { page, context } = await world.paired()
+		await page.route("**/prompt", (route) => route.fulfill({ status: 400, json: { _tag: "InvalidRequestError", message: "No room for a window." } }))
+		// The phone's server refuses to delete it, so a window on the computer does.
+		let deleted = 0
+		await page.route(/\/api\/session\/[^/?]+$/, async (route) => {
+			if (route.request().method() !== "DELETE") return route.continue()
+			if (first === "reason") await route.fulfill({ status: 204 }), await Bun.sleep(1000)
+			deleted = (await world.opencode("DELETE", `/api/session/${new URL(route.request().url()).pathname.split("/").pop()}`)).status
+			if (first === "deletion") await Bun.sleep(1000), await route.fulfill({ status: 204 })
+		})
+		await toProjects(page)
+		await touch(page, "button", "lighthouse: menu")
+		await touch(page, "menuitem", "New conversation")
+		await touch(page, "textbox", /Message #/)
+		await page.keyboard.insertText(`Paint the window, ${first}`)
+		await touch(page, "button", /^Send$/)
+		await until("the deletion", () => deleted === 204)
+		await Bun.sleep(2500)
+		if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-${first}.png` })
+		const why = first === "reason" ? "No room for a window." : "Its conversation was deleted before it arrived."
+		expect(await drawn(page)).toContain(why)
+		await page.reload()
+		await world.opened(page)
+		await until("the words", async () => (await drawn(page)).includes(`Paint the window, ${first}`))
+		if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-${first}-again.png` })
+		expect(await drawn(page)).toContain(why)
+		await context.close()
+	})
 
 test("an answer is followed while it is written, and the agent is stopped", async () => {
 	const { page, context } = await world.paired()

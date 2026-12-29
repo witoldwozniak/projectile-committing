@@ -140,6 +140,7 @@ fn why_nobody_is_known_to_answer_stands_in_the_conversations_of_its_folder_only(
 #[test]
 fn a_question_nobody_can_answer_here_is_said() {
     let mut app = app();
+    knows(&mut app, session(ROOT, None, "/work", 1));
     assert!(app.chat_trouble().is_empty());
     event(&mut app, "form.created", json!({"id": "frm_1", "sessionID": ROOT, "fields": []}));
     assert_eq!(app.chat_trouble().len(), 1);
@@ -341,6 +342,50 @@ fn text_written_in_a_conversation_that_was_deleted_moves_to_a_new_one() {
     delete(&mut app, ROOT);
     let drafts: Vec<String> = app.drafts_in("/work").into_iter().map(|draft| draft.unarrived_text()).collect();
     assert_eq!(drafts, ["another thought", "on its way\n\nhalf a thought"]);
+}
+
+/// The server had it, so only the news that it comes back says that nobody read it. Another window can delete the
+/// conversation, also while this one shows another.
+#[test]
+fn a_message_that_nobody_read_moves_too_when_its_conversation_is_deleted() {
+    for is_open in [true, false] {
+        let mut app = app();
+        exists(&mut app);
+        event(&mut app, "session.execution.started", json!({}));
+        let id = say(&mut app, "Also this");
+        hear(&mut app, Incoming::PromptAccepted { session: ROOT.into(), id });
+        if !is_open {
+            knows(&mut app, session("ses_other", None, "/work", 2));
+            app.open("ses_other", &mut Tx::default());
+        }
+        event(&mut app, "session.deleted", json!({}));
+        app.leave_deleted(&mut Tx::default());
+        let moved: Vec<_> = app.text_box.state.drafts().filter(|draft| draft.edit.text == "Also this").collect();
+        assert_eq!(moved.len(), 1, "open: {is_open}");
+        assert_ne!(moved[0].session, ROOT);
+        assert_eq!(app.here() == moved[0].session, is_open);
+    }
+}
+
+/// The window asks for something while it hears of the first, and what comes in then is heard later.
+#[test]
+fn a_message_that_nobody_read_moves_too_when_two_conversations_are_deleted_one_after_the_other() {
+    let mut app = app();
+    exists(&mut app);
+    knows(&mut app, session("ses_other", None, "/work", 2));
+    app.text_box.state.insert(Draft::new("ses_other".into(), "/work".into()));
+    event(&mut app, "session.execution.started", json!({}));
+    let id = say(&mut app, "Also this");
+    hear(&mut app, Incoming::PromptAccepted { session: ROOT.into(), id });
+    app.agents.hear_event("session.deleted", &json!({"sessionID": "ses_other"}));
+    app.take_in();
+    app.agents.hear_event("session.deleted", &json!({"sessionID": ROOT}));
+    app.hear_news(&mut Tx::default());
+    assert!(app.gone.contains(&ROOT.to_owned()), "it came in while the window heard of the other one");
+    listen(&mut app);
+    app.leave_deleted(&mut Tx::default());
+    assert_eq!(app.writing().edit.text, "Also this");
+    assert_ne!(app.here(), ROOT);
 }
 
 #[test]
@@ -2872,6 +2917,32 @@ fn a_pdf_on_the_display_is_opened_by_its_part() {
     assert!(app.pdf(&key("/two")).is_none(), "it isn't the one that is open");
     crate::parts::display::poll(&mut app, &mut Tx::default());
     assert!(app.pdf(&key("/two")).is_some() && app.pdf(&key("/work")).is_some());
+}
+
+// Duels
+
+#[test]
+fn nothing_in_the_window_names_the_model_of_an_attempt() {
+    let mut app = asking_in("/work", true).0;
+    let attempt = json!({
+        "id": "ses_duel_a", "title": "Attempt A: Light it", "location": {"directory": "/work"},
+        "model": {"providerID": "pond", "id": "heron-2"}, "cost": 1.25, "agent": "builder",
+        "time": {"created": 1, "updated": 9, "busy": 2, "idle": 9}, "outcome": "succeeded"
+    });
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1), parse_session(&attempt)]);
+    let known = app.store.session("ses_duel_a").expect("it is in the store");
+    assert_eq!((&known.model, known.cost, known.idle), (&None, 0.0, None));
+    let mut shown = String::new();
+    for place in [Place::Home, Place::Usage, Place::Session("ses_duel_a".into())] {
+        app.go(place, &mut Tx::default());
+        listen(&mut app);
+        let mut drawn = host::draw(app, (1200.0, 1600.0), crate::view::view);
+        shown += &host::words(&mut drawn);
+        app = drawn.state;
+    }
+    assert!(shown.contains("Attempt A: Light it"), "{shown}");
+    assert!(!shown.to_lowercase().contains("heron") && !shown.contains("pond") && !shown.contains("1.25"), "{shown}");
+    assert!(!app.writes(), "who writes to an attempt would choose its model");
 }
 
 /// The overview is asked for while the window shows Home, kept in `window.json`, and says by itself what went wrong.

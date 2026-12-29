@@ -264,7 +264,7 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `open` | `session`, `tab` | `display/open.json` |
 | `close` | `session`, `tab` | `display/close.json` |
 | `resize` | `session`, `ratio` | `display/resize.json` |
-| `typing` | `session`, `path`, `until` | `display/typing.json` |
+| `typing` | `session`, `path` or `tab`, `until` | `display/typing.json`, `display/typing-tab.json` |
 | `beside` | `path` | `display/beside.json` |
 | `keep` | `session`, `path` | `display/keep.json` |
 | `trash` | nothing | `display/trash.json` |
@@ -272,8 +272,8 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `back` | `session`, `id` | `display/back.json` |
 
 Each but the last five answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
-examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `close`. After every
-change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
+examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `typing-tab`,
+`close`. After every change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
 an older answer never undoes a newer event.
 
 A display has at most two `sides`, from left to right, and `ratio` is the left one's share of the width. Each has tabs, of
@@ -286,8 +286,9 @@ A tab of the kind `asked` has what a request that waits for the user would chang
 request, and agents can't. The plugin keeps only the two names, and the window asks the adapter for the change.
 
 `typing` says until when the user works on a file, in milliseconds since 1970 and at most ten minutes ahead. Until then
-agents can't change that file with their file tools, cover its tab or close it. The window says so again while it goes on,
-and a time that has passed ends it. The plugin forgets it when the server restarts.
+agents can't change that file with their file tools, cover its tab or close it. For anything else that they type in, such as
+a chat or a terminal, it names the `tab` in place of the `path`, and agents can't cover or close that one. The window says
+so again while it goes on, and a time that has passed ends it. The plugin forgets it when the server restarts.
 
 `beside` hands out a file for a web page of the project, as `data` in base64. An agent may have written the page, so it gets
 only what is in the project once every link is followed, up to 32 MB, and only what a page without scripts can show: pages,
@@ -308,11 +309,11 @@ folder, each with the issue or report that it stays for (`linked`), if there is 
 `.projectile/new/` again. `keep` moves a new file into the session's folder, under the next free name when its own is taken,
 and changes its tabs, which `changed` brings.
 
-The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals and the chats of
-other sessions, with the names that `types::Item` has. A web page with the `profile` `user` gets the user's sign-ins, and
-its `address` is only a name, `page-…`: which page it is, the window alone knows, and the plugin refuses a real address
-there. Agents hear of it as "a page of the user's". The plugin never gives an agent such a page: without a profile it is
-the agents' own. An editor's file and a PDF are files too.
+The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals, the chats of
+other sessions, and the results of a duel, which only the user opens, with the names that `types::Item` has. A web page
+with the `profile` `user` gets the user's sign-ins, and its `address` is only a name, `page-…`: which page it is, the
+window alone knows, and the plugin refuses a real address there. Agents hear of it as "a page of the user's". The plugin
+never gives an agent such a page: without a profile it is the agents' own. An editor's file and a PDF are files too.
 
 The name `command-center.canvas` is the program's old one. OpenCode keeps the plugin's data under it, so with another
 name every display would be empty. A display that an older version kept, with panes in place of tabs, is turned into this

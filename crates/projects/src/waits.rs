@@ -4,7 +4,8 @@
 use host::Place;
 use look::{size, space, text};
 use rune::{El, Tx, col};
-use types::tracker::{Record, Task};
+use types::blind;
+use types::tracker::{Content, Duel, Record, Task};
 use types::{Request, Session, State as Doing, UsedUpBy};
 
 use crate::bits::count;
@@ -23,6 +24,9 @@ pub enum Waiting<'a> {
     Word(&'a Record, &'a Task),
     /// A task whose Worker asked and ended its turn. The answer goes into its conversation.
     Talk(&'a Record, &'a Task, &'a str),
+    /// A duel in which the user chooses now, or with the letter of an attempt that can't go on without them. Whose that is
+    /// isn't said.
+    Duel(&'a Record, &'a Duel, Option<char>),
 }
 
 /// All of it, in the order in which Home lists it.
@@ -40,6 +44,7 @@ pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     all.extend(still);
     all.extend(notes::asked(s).map(Waiting::Note));
     all.extend(tasks(s));
+    all.extend(duels(s));
     all
 }
 
@@ -58,6 +63,24 @@ pub fn tasks<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
         (asks::Waits::Word | asks::Waits::GoOn, _) => Some(Waiting::Word(record, task)),
         (asks::Waits::Talk, Some(session)) if asks(session) => Some(Waiting::Talk(record, task, session)),
         (asks::Waits::Talk, _) => None,
+    });
+    waiting.collect()
+}
+
+fn task_of<'a, H: ProjectsHost>(s: &'a H, id: &str) -> Option<&'a Task> {
+    match &s.store().records.get(id)?.content {
+        Content::Task(task) => Some(task),
+        _ => None,
+    }
+}
+
+/// What waits in the user's duels. An attempt that stands still after a restart is listed for that already.
+pub fn duels<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
+    let waiting = blind::waiting(s.store()).into_iter().filter_map(|(record, at)| {
+        let Content::Duel(duel) = &record.content else { return None };
+        let attempt = at.and_then(|at| task_of(s, &duel.attempts[at])).and_then(|task| task.session.as_deref());
+        let listed = attempt.is_some_and(|session| s.state(session) == Doing::Waits);
+        (!listed).then(|| Waiting::Duel(record, duel, at.map(blind::letter)))
     });
     waiting.collect()
 }
@@ -106,6 +129,17 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
             let place = Place::Session((*session).to_owned());
             line(s, &record.id, of(session), task.goal.clone(), asks::question(s, record), place)
         }
+        Waiting::Duel(record, duel, letter) => {
+            let goal = task_of(s, &duel.task).map_or("A duel", |task| &task.goal).to_owned();
+            let asks = match letter {
+                Some(letter) => format!("Attempt {letter} needs you"),
+                None => "All attempts are through. Choose the best one".to_owned(),
+            };
+            let key = letter.map_or_else(|| record.id.clone(), |letter| format!("{}-{letter}", record.id));
+            let id = record.id.clone();
+            let from = (asks::home_of(s, record), Some("Duel".to_owned()));
+            entry(s, &key, from, goal, Some(asks), move |s: &mut H, tx: &mut Tx| s.open_duel(&id, tx))
+        }
     }
 }
 
@@ -117,6 +151,17 @@ fn line<H: ProjectsHost>(
     words: String,
     asks: Option<String>,
     place: Place,
+) -> El {
+    entry(s, key, (home, name), words, asks, move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx))
+}
+
+fn entry<H: ProjectsHost>(
+    s: &H,
+    key: &str,
+    (home, name): (Option<&str>, Option<String>),
+    words: String,
+    asks: Option<String>,
+    press: impl Fn(&mut H, &mut Tx) + 'static,
 ) -> El {
     let look = s.look();
     let project = home.map(|home| s.store().projects.name(home)).unwrap_or("A project");
@@ -143,5 +188,5 @@ fn line<H: ProjectsHost>(
                 .child(bits::note(look, from).truncate()),
         )
         .child(rune::text("Answer").font(text::SMALL).color(look.waits).nowrap())
-        .on_press(move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx))
+        .on_press(press)
 }

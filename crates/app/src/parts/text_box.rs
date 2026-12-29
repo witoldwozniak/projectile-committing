@@ -24,6 +24,9 @@ impl TextBoxHost for App {
     fn waker(&self) -> Waker {
         App::waker(self)
     }
+    fn duels(&self, model: &types::ModelChoice) -> Option<String> {
+        ::duel::won(self, model)
+    }
     fn connects(&self) -> Connects {
         crate::team::connects()
     }

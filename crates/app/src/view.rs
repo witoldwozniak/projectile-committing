@@ -11,6 +11,8 @@ use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
 use crate::closing;
+use crate::keyboard;
+use crate::larger;
 use crate::missing;
 use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box, tools, voice};
 use crate::right_click;
@@ -19,11 +21,15 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if s.settings().less_motion {
         cx.reduced_motion(true);
     }
+    // Only `keyboard.rs` decides where the keyboard goes when what had it is gone.
+    cx.no_focus_rescue();
+    s.keyboard.draws();
     // Enter presses the button that has the keyboard, as Space does.
     cx.press_on_return();
-    let scale = cx.env().scale;
-    opencode_ui::scroller::set_device_scale(scale);
     projects::less_motion(s, cx.is_reduced_motion());
+    let (larger, [width, height]) = larger::draw(cx, s.settings().size, s.larger);
+    opencode_ui::scroller::set_device_scale(cx.env().scale);
+    s.display.larger.set(larger);
     let look = s.look();
     let p = &colors(look);
     // The words beside a button that the pointer rests on.
@@ -36,7 +42,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Nothing else is to be seen then, so nobody can point at the display either.
     if let Some(page) = display::presented(s) {
         s.display.alone.set(true);
-        return row()
+        return keyboard::heard(row())
             .key("window")
             .w_full()
             .h_full()
@@ -44,13 +50,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             .children(closing::layer(s))
             .children(voice::sign(s, false, true));
     }
-    let room = ::projects::beside(s, cx.window_size().0);
+    let room = ::projects::beside(s, width);
     // Before anything is drawn, because what the main chat shows depends on the chats on the display.
     s.display.drawn.set(s.page == Page::Talk && projects::shows_display(s, room));
     s.display.alone.set(s.page == Page::Talk && !projects::shows_chat(s, room));
     let page = match s.page {
         Page::Start => {
-            let places = ::projects::Places { overview: overview::view(s), ..::projects::Places::default() };
+            let places =
+                ::projects::Places { overview: overview::view(s), duels: ::duel::list(s), ..Default::default() };
             projects::home(s, p, places)
         }
         Page::Setup => {
@@ -63,8 +70,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let bar = s.chats().iter().any(|session| voice::is_on(s, session));
     let line = voice::line(s, bar);
     let (overlays, popup, closing) = (session_view::overlays(s, p, cx), popup::view(s, p), closing::layer(s));
-    let (width, height) = cx.window_size();
+    let duel = ::duel::layer(s);
     let covered = !overlays.is_empty()
+        || duel.is_some()
         || !popup.is_empty()
         || closing.is_some()
         || s.right_click.is_some()
@@ -73,7 +81,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     s.display.hidden.set(s.display.hidden.get() || covered);
     let dialog = display::layer(s);
     let sign = voice::sign(s, bar, covered || dialog.is_some() || ::conversation::covers(s));
-    row()
+    keyboard::heard(row())
         .key("window")
         // Only the root hears a paste that no text field takes.
         .on_paste(|s: &mut App, words, tx: &mut Tx| approvals::paste(s, words, tx))
@@ -84,6 +92,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(rune::col().grow(1.0).min_w(0.0).h_full().fill(p.bg_base).children(line).child(page))
         .children(overlays)
         .children(dialog)
+        .children(duel)
         .children(popup)
         .children(closing)
         .child(
@@ -151,13 +160,7 @@ pub fn chat_beside(s: &App, session: &str) -> El {
     }
     let there = session.to_owned();
     measured(chat, session)
-        .on_focus_within_change(move |s: &mut App, within, _: &mut Tx| {
-            if within {
-                s.display.keyboard = Some(there.clone());
-            } else if s.display.keyboard.as_ref() == Some(&there) {
-                s.display.keyboard = None;
-            }
-        })
+        .on_focus_within_change(move |s: &mut App, within, tx: &mut Tx| keyboard::in_chat_beside(s, &there, within, tx))
         .child(conversation::view(s, p, session, None))
         .children(said(p, s.trouble_in(session)))
         .child(foot(s, session))
@@ -299,6 +302,38 @@ mod tests {
         (0..90).for_each(|_| {
             drawn.frame(1.0 / 60.0);
         });
+    }
+
+    /// The window doesn't get larger with the text, so what doesn't fit any more makes room, and nothing is cut off.
+    #[test]
+    fn with_larger_text_less_fits_into_the_window() {
+        let both = |drawn: &Runtime<App>| drawn.find("chat").is_some() && drawn.find("display-column").is_some();
+        let within = |drawn: &Runtime<App>| {
+            let [left, _, width, _] = drawn.presented("chat").expect("it is drawn").0;
+            left + width
+        };
+        let mut plain = drawn(Page::Talk, Colors::Dark, true);
+        assert!(both(&plain));
+        plain.set_system_text_scale(1.6);
+        settle(&mut plain);
+        assert!(!both(&plain) && (within(&plain) - 750.0).abs() < 1.0, "{}", within(&plain));
+        // What still fits stays: 1500 points are 1200 of these, as much as before.
+        let mut wide = drawn_in((1500.0, 875.0), Page::Talk, Colors::Dark, true);
+        wide.set_system_text_scale(1.25);
+        settle(&mut wide);
+        assert!(both(&wide) && wide.find("show-channels").is_none());
+        assert_eq!(wide.state.display.window.get(), Some([1200.0, 700.0]));
+        // The font of Plasma does the same.
+        plain.set_system_text_scale(1.0);
+        plain.update(|s, _| s.larger = 1.6);
+        settle(&mut plain);
+        assert!(!both(&plain) && (within(&plain) - 750.0).abs() < 1.0, "{}", within(&plain));
+        // The user's own choice comes before both. One that somebody wrote into the file has limits.
+        for (size, within_it) in [(100, true), (150, false), (1000, false), (0, true)] {
+            plain.update(|s, _| s.change_settings(Settings { size: Some(size), ..s.settings().clone() }));
+            settle(&mut plain);
+            assert_eq!(both(&plain), within_it, "{size}");
+        }
     }
 
     /// Every color on screen, with where it is.

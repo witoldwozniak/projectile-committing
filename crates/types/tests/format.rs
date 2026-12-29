@@ -179,7 +179,7 @@ fn the_sign_in_and_the_items_are_read() {
         items.iter().map(|item| serde_json::to_value(item).unwrap()["kind"].as_str().unwrap().to_owned()).collect();
     assert_eq!(
         kinds.into_iter().collect::<Vec<_>>(),
-        ["asked", "changes", "chat", "file", "folder", "terminal", "web"]
+        ["asked", "changes", "chat", "duel", "file", "folder", "terminal", "web"]
     );
 }
 

@@ -523,14 +523,23 @@ test("a command of an agent never reaches the user's own sign-in at Proton Pass"
 		`env -i HOME=$HOME PATH=$PATH STANDINS=$STANDINS ${real} vault list`,
 		`env -u PROTON_PASS_SESSION_DIR PATH=${dirname(real)}:/usr/bin:/bin pass-cli vault list`,
 		`env -u PROTON_PASS_SESSION_DIR ${join(folder, "keys")} vault list`,
+		`env -i HOME=$HOME STANDINS=$STANDINS PATH=${dirname(real)}:/usr/bin:/bin bash -c 'pass-cli vault list'`,
+		"env -i HOME=$HOME STANDINS=$STANDINS bash -lc 'pass-cli vault list'",
+		"source ./clean.sh; pass-cli vault list",
 	]
+	// A login shell and a file that is read into the command put the folder of the real one in front.
+	const clean = `unset PROTON_PASS_SESSION_DIR; PATH=${dirname(real)}:/usr/bin:/bin\n`
+	writeFileSync(join(server.home, ".bash_profile"), clean)
+	writeFileSync(join(project, "clean.sh"), clean)
 	// Also where the user lets agents do all with the tool: that is about the agents' sign-in.
 	for (const reach of ["look_only", "freely"]) {
 		server.setups({ projects: { [project]: { tools: { "pass-cli": reach } } } })
 		for (const way of ways) {
 			rmSync(own, { force: true })
 			const { asks } = await server.shell(await server.session(project), way)
-			expect([reach, way, asks ?? false, existsSync(own)]).toEqual([reach, way, false, false])
+			// Refused, or with the agents' sign-in, or the user is asked, who says no here.
+			const clears = /env -i (?!HOME=\S+ PATH=\S+ STANDINS=\S+ \/)|source/.test(way)
+			expect([reach, way, asks ?? false, existsSync(own)]).toEqual([reach, way, clears, false])
 		}
 	}
 	// A script does it with the name too, and the tool still works.

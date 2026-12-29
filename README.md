@@ -23,6 +23,8 @@ What it does today:
   put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
   conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it
   has in OpenCode, or an icon file in its folder, such as `icon.png` or `public/favicon.svg`, or its first letters.
+- **Duels.** One task goes to several models at once, each in a worktree of its own. You compare what they did without knowing
+  whose it is, and choose one, whose work goes on to review ([more](crates/duel/README.md)).
 - **Channels.** Beside the strip are the project's conversations: the one with its coordinator on top, below it the
   threads that it started (OpenCode's subagents), each with what it is up to, then the other conversations. Finished
   threads go out of sight after a day or by a click, and come back when something happens in them. A thread takes its
@@ -45,6 +47,8 @@ What it does today:
   writing in the other. A file from a thread that works in a folder of its own opens over the window, from that folder.
   A comment on a thread's changes goes into your message to the conversation that started it, with the thread's name, and a
   line under the thread says so.
+- **Size.** Everything in the window is as large as the text on your desktop: by the text size of GNOME, and on KDE Plasma by the
+  size of the general font, which counts from the next start of the window. You can also pick a size in the settings.
 - **Editors.** Documents, sheets, whiteboards, slides, tables of data, designs and 3D builds open on the canvas and can be
   changed there, by you and by an agent at the same time. Each is an ordinary file, and `+` on the canvas makes a new one.
 - **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists

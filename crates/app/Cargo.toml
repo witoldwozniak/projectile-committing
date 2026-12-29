@@ -12,6 +12,7 @@ approvals.workspace = true
 conversation.workspace = true
 delivery.workspace = true
 display.workspace = true
+duel.workspace = true
 editors.workspace = true
 host.workspace = true
 look.workspace = true
