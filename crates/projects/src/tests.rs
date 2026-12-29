@@ -430,7 +430,10 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     // What waits comes first, and later it is as ever.
     let mut stage = begin();
     stage.store.waits = types::Waits::Unsure;
-    assert!(words(&mut self::drawn(stage)).contains("Something else may wait"));
+    let mut drawn = self::drawn(stage);
+    assert!(words(&mut drawn).contains("Something else may wait"));
+    assert!(drawn.find("home/projects").is_none(), "no heading over nothing");
+    assert!(self::drawn(start(Look::dark())).find("home/projects").is_some());
     assert!(!words(&mut self::drawn(start(Look::dark()))).contains("First steps"));
 }
 

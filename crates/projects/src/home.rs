@@ -25,10 +25,10 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     let section = |key: &str, words: &str, content: Vec<El>| {
         col().key(key.to_owned()).w_full().gap(space::S).child(bits::title(look, words)).children(content)
     };
-    // What nobody else drew comes from the tracker's records.
     // What waits is seen even before the first message.
     let first = first::begins(s) && waits::all(s).is_empty();
     let provider = places.provider;
+    // What nobody else drew comes from the tracker's records.
     let places = Places {
         provider: None,
         tasks: places.tasks.or_else(|| tasks(s)),
@@ -39,7 +39,7 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
         ..places
     };
     let without = asks::without_record(s).map(|words| bits::note(look, words).wrap());
-    let projects = cards(s).into_iter().chain(without).collect();
+    let projects: Vec<El> = cards(s).into_iter().chain(without).collect();
     let mut all = if first {
         let unsure = asks::unsure(s).map(|words| bits::note(look, words).wrap());
         let steps = first::steps(s, provider).into_iter().chain(unsure).collect();
@@ -47,7 +47,7 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     } else {
         vec![section("waits", "Waits for you", waits(s))]
     };
-    if !(first && s.store().projects.order().is_empty()) {
+    if !projects.is_empty() && !(first && s.store().projects.order().is_empty()) {
         all.push(section("projects", "Projects", projects));
     }
     all.extend(places.filled().into_iter().map(|(key, title, content)| section(key, title, vec![content])));
