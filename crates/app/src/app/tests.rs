@@ -1490,6 +1490,124 @@ fn a_key_never_lands_in_a_message_or_a_file() {
     }
 }
 
+/// Whoever has the key ready pastes or types it right after the click, and doesn't look first whether the field has the keyboard.
+#[test]
+fn a_key_that_is_typed_right_after_the_click_is_in_its_field() {
+    use types::accounts::{Ask, Service, Told, Way, WayKind};
+    const KEY: &str = "sk-lamp-oil-4711";
+    let way = Way { id: None, kind: WayKind::Key, label: "API key".into(), asks: Vec::new() };
+    let service = |id: &str| Service { id: id.into(), name: id.into(), ways: vec![way.clone()], accounts: Vec::new() };
+    // They click on the service, or came for it. The key is typed, or pasted.
+    for (clicks, pastes) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (mut app, _, _folder) = on_setup();
+        exists(&mut app);
+        let mut drawn = in_window(app, (1200.0, 900.0));
+        let frames = |drawn: &mut rune::Runtime<App>, count| (0..count).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        frames(&mut drawn, 9);
+        let service_first = (!clicks).then(|| "openai".to_owned());
+        drawn.update(|s, tx| s.go(Place::Accounts(service_first), tx));
+        frames(&mut drawn, 9);
+        drawn.update(|s, tx| {
+            for ticket in (0..200).map(types::Ticket) {
+                s.hear(&Update::Accounts { ticket, told: Told::Services(vec![service("openai"), service("xai")]) }, tx);
+            }
+        });
+        frames(&mut drawn, 9);
+        if clicks {
+            host::click(&mut drawn, "way-openai-0");
+        }
+        frames(&mut drawn, 9);
+        if pastes {
+            drawn.paste_content(rune::ClipboardContent::new(KEY));
+        } else {
+            for letter in KEY.chars() {
+                drawn.key(rune::KeyEvent { key: rune::Key::Text(letter.to_string()), mods: rune::Mods::NONE });
+            }
+        }
+        drawn.state.asked.clear();
+        host::click(&mut drawn, "do-way");
+        frames(&mut drawn, 3);
+        let keys = drawn.state.asked.iter().filter_map(|(_, command)| match command {
+            Command::Accounts(Ask::Save { key, .. }) => Some(key.reveal()),
+            _ => None,
+        });
+        assert_eq!(keys.collect::<Vec<_>>(), [KEY], "after a click: {clicks}, pasted: {pastes}");
+    }
+}
+
+/// The window hears news first, then it takes in what was typed, and draws after that. So a letter can come for a field that went
+/// with the news.
+#[test]
+fn a_letter_for_a_covered_field_that_just_went_ends_nothing() {
+    use types::accounts::{Goes, Service, SignIn, Told, Way, WayKind};
+    #[derive(Clone, Copy, PartialEq)]
+    enum Ends {
+        Saved,
+        Left,
+        SignedIn,
+    }
+    for how in [Ends::Saved, Ends::Left, Ends::SignedIn] {
+        let (mut app, _, _folder) = on_setup();
+        exists(&mut app);
+        let mut drawn = in_window(app, (1200.0, 900.0));
+        let frames = |drawn: &mut rune::Runtime<App>, count| (0..count).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        let types = |drawn: &mut rune::Runtime<App>, key| drawn.key(rune::KeyEvent { key, mods: rune::Mods::NONE });
+        let letter = || rune::Key::Text("k".into());
+        // Whichever of them asked: the page takes no other answer.
+        let hears = |s: &mut App, update: &dyn Fn(types::Ticket) -> Update| {
+            (0..200).for_each(|ticket| s.hear(&update(types::Ticket(ticket)), &mut Tx::default()));
+        };
+        let is_browser = how == Ends::SignedIn;
+        let kind = if is_browser { WayKind::Browser } else { WayKind::Key };
+        let way = Way { id: is_browser.then(|| "page".into()), kind, label: "API key".into(), asks: Vec::new() };
+        let service = Service { id: "openai".into(), name: "OpenAI".into(), ways: vec![way], accounts: Vec::new() };
+        frames(&mut drawn, 9);
+        drawn.update(|s, tx| s.go(Place::Accounts(None), tx));
+        frames(&mut drawn, 9);
+        drawn.update(|s, _| {
+            hears(s, &|ticket| Update::Accounts { ticket, told: Told::Services(vec![service.clone()]) })
+        });
+        frames(&mut drawn, 9);
+        host::click(&mut drawn, "way-openai-0");
+        frames(&mut drawn, 9);
+        if is_browser {
+            host::click(&mut drawn, "do-way");
+            let sign_in = SignIn {
+                id: "con_1".into(),
+                address: "https://example.org/".into(),
+                says: "Words".into(),
+                notice: None,
+                needs_code: true,
+                takes_address: false,
+            };
+            drawn.update(|s, _| hears(s, &|ticket| Update::Accounts { ticket, told: Told::SignIn(sign_in.clone()) }));
+            frames(&mut drawn, 9);
+            host::click(&mut drawn, "sign-in-code");
+            // The page asks how it goes once in a second.
+            frames(&mut drawn, 70);
+        } else {
+            host::click(&mut drawn, "service-key");
+        }
+        types(&mut drawn, letter());
+        frames(&mut drawn, 1);
+        match how {
+            Ends::Saved => {
+                types(&mut drawn, rune::Key::Enter);
+                frames(&mut drawn, 2);
+                hears(&mut drawn.state, &Update::Done);
+            }
+            Ends::Left => drawn.state.go(Place::Session(ROOT.into()), &mut Tx::default()),
+            Ends::SignedIn => {
+                hears(&mut drawn.state, &|ticket| Update::Accounts { ticket, told: Told::Goes(Goes::Done) })
+            }
+        }
+        let clock = drawn.state.clock();
+        App::poll(&mut drawn.state, clock, &mut Tx::default());
+        types(&mut drawn, letter());
+        frames(&mut drawn, 2);
+    }
+}
+
 /// It is held back by an approval, which has the text box's place, or it stands above the text box. However long its goal is
 /// and however low the window, its buttons are in sight, and so is what stands below it.
 #[test]

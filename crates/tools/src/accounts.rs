@@ -49,6 +49,8 @@ pub(crate) struct State {
     report: Option<String>,
     waits: Option<(Ticket, Doing)>,
     browser: Option<Browser>,
+    /// Takes the letter that comes for a field that went with the news, before the window is drawn again. It is thrown away.
+    nowhere: Option<TextEdit>,
 }
 
 /// A way in that the user picked, and what they typed for it.
@@ -61,7 +63,13 @@ struct Open {
     /// Out of what there is to pick.
     picked: Answers,
     wrong: Option<String>,
+    /// It is on its way to the harness, and closes with the answer. Another answer leaves it open.
+    sent: bool,
+    /// So many frames until its covered field gets the keyboard. An older field has the same key until this one is drawn.
+    fresh: u8,
 }
+
+const DRAWN: u8 = 2;
 
 /// What the harness was asked for.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +87,8 @@ struct Browser {
     service: String,
     sign_in: SignIn,
     code: TextEdit,
+    /// As in `Open`.
+    fresh: u8,
     /// When to look again, on the window's clock.
     next: f64,
 }
@@ -159,7 +169,16 @@ pub fn open<H: ToolsHost>(s: &mut H, service: Option<&str>) {
 impl Open {
     fn new(service: &str, at: usize) -> Open {
         let service = service.to_owned();
-        Open { service, at, key: covered(), typed: BTreeMap::new(), picked: Answers::new(), wrong: None }
+        Open {
+            service,
+            at,
+            key: covered(),
+            typed: BTreeMap::new(),
+            picked: Answers::new(),
+            wrong: None,
+            sent: false,
+            fresh: DRAWN,
+        }
     }
 
     fn answers(&self) -> Answers {
@@ -167,6 +186,33 @@ impl Open {
         // What is typed wins over what was picked.
         self.picked.clone().into_iter().chain(typed.map(|(name, edit)| (name.clone(), edit.text.clone()))).collect()
     }
+}
+
+/// Gives the keyboard to a covered field that was just drawn: whoever pastes right after the click means that one.
+/// Returns whether one is still on its way.
+fn gives_keyboard(state: &mut State, tx: &mut Tx) -> bool {
+    let counts = |fresh: &mut u8| {
+        let was = *fresh;
+        *fresh = was.saturating_sub(1);
+        (was > 0, was == 1)
+    };
+    if let Some(open) = &state.open {
+        let Some(way) = state.service(&open.service).and_then(|one| one.ways.get(open.at)) else { return false };
+        let is_key = way.kind == WayKind::Key;
+        let (waits, now) = counts(&mut state.open.as_mut().expect("it was just there").fresh);
+        if now && is_key {
+            tx.focus_when_shown("service-key", false);
+        }
+        return waits;
+    }
+    let Some(browser) = &mut state.browser else { return false };
+    let has_code = browser.sign_in.needs_code || browser.sign_in.takes_address;
+    let (waits, now) = counts(&mut browser.fresh);
+    // It opens by itself, so it takes the keyboard from nobody who types.
+    if now && has_code && !tx.text_focused() {
+        tx.focus_when_shown("sign-in-code", false);
+    }
+    waits
 }
 
 /// Runs before each frame. Returns whether something changed that is drawn.
@@ -185,6 +231,8 @@ pub(crate) fn poll<H: ToolsHost>(s: &mut H, tx: &mut Tx) -> bool {
     }
     let now = s.clock();
     let state = &mut s.tools_mut().accounts;
+    state.nowhere = None;
+    changed |= shows && gives_keyboard(state, tx);
     if state.waits.is_none()
         && let Some(browser) = &mut state.browser
     {
@@ -224,16 +272,17 @@ pub(crate) fn hear<H: ToolsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
 fn answered(state: &mut State, doing: Doing, update: &Update, now: f64, tx: &mut Tx) {
     match (doing, update) {
         (Doing::Change(done), Update::Done(_)) => {
-            state.close();
+            state.open.take_if(|open| open.sent);
+            state.removing = None;
             state.done = Some(done);
             state.asked = false;
         }
         (Doing::Begin(service), Update::Accounts { told: Told::SignIn(sign_in), .. }) => {
-            state.close();
+            state.open.take_if(|open| open.sent);
             // The page has its address too, for a browser that doesn't open.
             let _ = tx.open_url(&sign_in.address);
             let sign_in = sign_in.clone();
-            state.browser = Some(Browser { service, sign_in, code: covered(), next: now + LOOK });
+            state.browser = Some(Browser { service, sign_in, code: covered(), fresh: DRAWN, next: now + LOOK });
         }
         (Doing::HowIs, Update::Accounts { told: Told::Goes(goes), .. }) => {
             if *goes == Goes::Waits {
@@ -258,7 +307,12 @@ fn answered(state: &mut State, doing: Doing, update: &Update, now: f64, tx: &mut
             state.browser = None;
             state.report = Some(report(&state.tried, why.words()));
         }
-        (_, Update::Refused { why, .. }) => state.report = Some(report(&state.tried, why.words())),
+        (_, Update::Refused { why, .. }) => {
+            if let Some(open) = &mut state.open {
+                open.sent = false;
+            }
+            state.report = Some(report(&state.tried, why.words()));
+        }
         _ => {}
     }
 }
@@ -288,6 +342,7 @@ fn go<H: ToolsHost>(s: &mut H) {
                 let done = format!(
                     "The key for {name} is saved. Whether {name} takes it shows with the first answer of one of its models."
                 );
+                sent(s);
                 send(s, Ask::Save { service, key, answers }, Doing::Change(done));
             }
             None => open.wrong = Some("The key is missing.".into()),
@@ -295,14 +350,23 @@ fn go<H: ToolsHost>(s: &mut H) {
         WayKind::Elsewhere => {
             let way = way.id.expect("only a key has none");
             let done = format!("{name} is connected. If something is missing, it is said above.");
+            sent(s);
             send(s, Ask::Use { service, way, answers }, Doing::Change(done));
         }
         WayKind::Browser => {
             let way = way.id.expect("only a key has none");
             // One at a time: the old one would still wait for its page.
             give_up(s);
+            sent(s);
             send(s, Ask::Begin { service: service.clone(), way, answers }, Doing::Begin(service));
         }
+    }
+}
+
+/// The open form closes with the answer to what is sent now.
+fn sent<H: ToolsHost>(s: &mut H) {
+    if let Some(open) = &mut s.tools_mut().accounts.open {
+        open.sent = true;
     }
 }
 
@@ -418,8 +482,8 @@ fn waiting<H: ToolsHost>(s: &H) -> Option<El> {
             hint,
             &browser.code,
             |s: &mut H| {
-                let browser = s.tools_mut().accounts.browser.as_mut();
-                &mut browser.expect("the field is only there with it").code
+                let State { browser, nowhere, .. } = &mut s.tools_mut().accounts;
+                browser.as_mut().map_or_else(|| nowhere.insert(covered()), |browser| &mut browser.code)
             },
             give_code,
         );
@@ -636,8 +700,8 @@ fn way_in<H: ToolsHost>(s: &H, service: &Service, way: &Way, open: &Open) -> El 
             "The key",
             &open.key,
             |s: &mut H| {
-                let open = s.tools_mut().accounts.open.as_mut();
-                &mut open.expect("the field is only there with it").key
+                let State { open, nowhere, .. } = &mut s.tools_mut().accounts;
+                open.as_mut().map_or_else(|| nowhere.insert(covered()), |open| &mut open.key)
             },
             go,
         )
@@ -689,7 +753,8 @@ fn question<H: ToolsHost>(s: &H, asked: &Asked, open: &Open) -> El {
             .placeholder(hint)
             .width(None)
             .on_edit(move |s: &mut H| {
-                let open = s.tools_mut().accounts.open.as_mut().expect("the field is only there with it");
+                let State { open, nowhere, .. } = &mut s.tools_mut().accounts;
+                let Some(open) = open else { return nowhere.insert(covered()) };
                 open.typed.entry(name.clone()).or_insert_with(|| TextEdit::new(""))
             })
             .on_submit(|s: &mut H, _: &mut Tx| go(s))
@@ -723,9 +788,7 @@ fn secret<H: ToolsHost>(
         .on_edit(of)
         .on_submit(move |s: &mut H, _: &mut Tx| done(s))
         .build(&look.kit())
-        .key(key)
-        // Whoever pastes right after the click means this field.
-        .autofocus();
+        .key(key);
     el().grow(1.0).min_w(0.0).child(field)
 }
 
@@ -837,7 +900,8 @@ fn in_the_browser(look: Look) -> Window {
         takes_address: true,
     };
     let next = stage.clock() + 1e9;
-    stage.tools_mut().accounts.browser = Some(Browser { service: "openai".into(), sign_in, code: covered(), next });
+    stage.tools_mut().accounts.browser =
+        Some(Browser { service: "openai".into(), sign_in, code: covered(), fresh: 0, next });
     stage
 }
 
@@ -1099,5 +1163,65 @@ mod tests {
         assert!(drawn.presented("way-mistral-0").is_some() && drawn.presented("way-openai-0").is_none());
         type_key(&mut drawn, "find-service", "x");
         assert!(said_on(&mut drawn).contains("no service called"));
+    }
+
+    /// Letters, one after the other, for whatever has the keyboard.
+    fn writes(drawn: &mut Runtime<Window>, text: &str) {
+        for letter in text.chars() {
+            let key = rune::KeyEvent { key: rune::Key::Text(letter.to_string()), mods: rune::Mods::NONE };
+            drawn.key(key.clone());
+            drawn.key_up(key);
+            (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        }
+    }
+
+    /// The service answers late, while the user types the key for another one. None of it may go to the first.
+    #[test]
+    fn a_key_stays_in_its_field_when_a_sign_in_elsewhere_goes_on() {
+        let mut drawn = page(stage(Look::dark(), services()));
+        click(&mut drawn, "way-openai-0");
+        click(&mut drawn, "do-way");
+        click(&mut drawn, "way-anthropic-0");
+        click(&mut drawn, "service-key");
+        writes(&mut drawn, "sk-lamp");
+        answer(&mut drawn, |ticket| Update::Accounts { ticket, told: Told::SignIn(sign_in("con_1", true)) });
+        writes(&mut drawn, "-oil");
+        let typed = |drawn: &Runtime<Window>| {
+            let state = &drawn.state.tools().accounts;
+            let key = state.open.as_ref().map(|open| open.key.text.clone());
+            (key, state.browser.as_ref().map(|browser| browser.code.text.clone()))
+        };
+        assert_eq!(typed(&drawn), (Some("sk-lamp-oil".into()), Some(String::new())));
+        // It ends, and says so above.
+        drawn.state.tools_mut().accounts.browser.as_mut().unwrap().next = 0.0;
+        drawn.update(|s, tx| _ = poll(s, tx));
+        answer(&mut drawn, |ticket| Update::Accounts { ticket, told: Told::Goes(Goes::Expired) });
+        writes(&mut drawn, "-4711");
+        assert_eq!(typed(&drawn), (Some(KEY.into()), None));
+        // Another window signs somebody in, so the page has a row more.
+        let mut all = services();
+        all[0].accounts = vec![account_of("cred_new", "New", From::Key)];
+        drawn.state.tools_mut().accounts.looks = Some(Ticket(900));
+        drawn.update(|s, tx| {
+            crate::hear(s, &Update::Accounts { ticket: Ticket(900), told: Told::Services(all) }, tx);
+        });
+        writes(&mut drawn, "!");
+        assert_eq!(typed(&drawn), (Some(format!("{KEY}!")), None));
+    }
+
+    /// The key of one is on its way, and the user types the next one.
+    #[test]
+    fn a_key_stays_in_its_field_when_another_is_saved() {
+        let mut drawn = page(stage(Look::dark(), services()));
+        click(&mut drawn, "way-anthropic-0");
+        type_key(&mut drawn, "service-key", "sk-first");
+        click(&mut drawn, "do-way");
+        click(&mut drawn, "way-openrouter-0");
+        click(&mut drawn, "service-key");
+        writes(&mut drawn, "sk-lamp");
+        answer(&mut drawn, Update::Done);
+        writes(&mut drawn, "-oil");
+        let open = drawn.state.tools().accounts.open.as_ref().expect("it is still open");
+        assert_eq!((&*open.service, &*open.key.text), ("openrouter", "sk-lamp-oil"));
     }
 }
