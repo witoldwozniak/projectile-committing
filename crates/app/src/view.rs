@@ -169,6 +169,10 @@ mod tests {
 
     /// The window on `page`, on a desktop that prefers dark windows or light ones.
     fn drawn(page: Page, colors: Colors, dark: bool) -> Runtime<App> {
+        drawn_in((1200.0, 700.0), page, colors, dark)
+    }
+
+    fn drawn_in(size: (f32, f32), page: Page, colors: Colors, dark: bool) -> Runtime<App> {
         let (agents, _) = opencode::testing::opencode();
         let mut app = App::new(Launch {
             agents,
@@ -185,7 +189,6 @@ mod tests {
         app.problem = Some("Something is wrong".into());
         // The dialog of a window that waits to close.
         app.closing = Instant::now().checked_sub(Duration::from_secs(5));
-        let size = (1200.0, 700.0);
         let spec = AppSpec {
             fonts: look::FONTS,
             families: look::FAMILIES,
@@ -206,6 +209,21 @@ mod tests {
     fn colors_of(drawn: &Runtime<App>) -> Vec<(String, [Option<Color>; 4])> {
         let elements = drawn.elements().into_iter();
         elements.map(|e| (e.path, [Some(e.fill), e.effective_fill, e.border_color, e.text_color])).collect()
+    }
+
+    #[test]
+    fn a_window_with_room_for_one_leads_from_the_display_back_to_the_chat() {
+        let mut drawn = drawn_in((700.0, 700.0), Page::Talk, Colors::Dark, true);
+        drawn.update(|s, _| {
+            s.closing = None;
+            s.projects.canvas_first = true;
+        });
+        settle(&mut drawn);
+        assert!(drawn.find("chat").is_none() && drawn.find("show-channels").is_some());
+        host::click(&mut drawn, "show-chat");
+        settle(&mut drawn);
+        assert!(drawn.find("chat").is_some() && drawn.find("show-chat").is_none());
+        assert!(drawn.find("show-display").is_some());
     }
 
     #[test]
