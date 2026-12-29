@@ -125,12 +125,6 @@ async function connect() {
 /** What says to a window what setting up needs, and does it (`setup/run.ts`). */
 const setup = JSON.stringify([process.execPath, join(import.meta.dir, "setup/run.ts")])
 
-/** What connects a model provider, as one line for any terminal. */
-function connecting() {
-	const word = (text: string) => (/^[\w@%+=:,./-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`)
-	return [process.execPath, join(import.meta.dir, "start.ts"), "connect"].map(word).join(" ")
-}
-
 /** Starts the server for the team, or for connecting a provider. `signal` ends what the start is doing, and `before` is done
  * right before the server starts. */
 async function start(signal?: AbortSignal, before?: (password: string) => Promise<void>) {
@@ -369,7 +363,6 @@ class Team {
 					PROJECTILE_COMMITTING_TEAM: String(process.pid),
 					PROJECTILE_COMMITTING_CONTROL: control,
 					PROJECTILE_COMMITTING_SAYS: says,
-					PROJECTILE_COMMITTING_CONNECT: connecting(),
 					PROJECTILE_COMMITTING_SETUP: setup,
 				},
 				// Not a pipe: that ends with this process, and a window that can't write then would end too, with what was written in it.

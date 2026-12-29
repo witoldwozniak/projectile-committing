@@ -140,6 +140,8 @@ pub enum Place {
     Setup(Option<String>),
     /// What the app itself needs from this computer.
     SetUp,
+    /// The accounts at services with models, with this service open to sign in to.
+    Accounts(Option<String>),
 }
 
 /// Where something new is shown.
