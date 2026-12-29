@@ -2195,3 +2195,40 @@ fn a_click_beside_the_chat_closes_the_menu() {
     drawn.frame(FRAME);
     assert!(drawn.state.part.menu.is_none());
 }
+
+/// Its content came with the message, so the display can have it from there. Without content it says why.
+#[test]
+fn a_picture_of_a_message_or_a_step_opens_and_other_files_do_not() {
+    let file = |name: &str, mime: &str| types::Attachment { name: name.into(), mime: mime.into(), data: None };
+    let files = || vec![file("notes.pdf", "application/pdf"), file("map.png", "image/png")];
+    let mut asks = user("m1", 1, "Is this right?");
+    if let Message::User(message) = &mut asks {
+        message.files = files();
+    }
+    let read = || vec![file("notes.pdf", "application/pdf"), file("/work/lighthouse/docs/pier.png", "image/png")];
+    let looks = types::Step { files: read(), ..step("c1", "read", "map.png", StepState::Done) };
+    let messages = vec![asks, reply("m2", 2, 1, vec![Part::Step(Box::new(looks)), text("It is.")])];
+    let picture = |message: &str, step: Option<&str>| Item::Picture {
+        session: ROOM.into(),
+        message: message.into(),
+        step: step.map(str::to_owned),
+        at: 1,
+    };
+    for (links, how) in [(types::FileLinks::Dialog, host::Beside::Over), (types::FileLinks::Display, host::Beside::Tab)]
+    {
+        let mut s = with(Look::dark(), messages.clone(), Vec::new());
+        s.settings.file_links = links;
+        s.part.room_mut(ROOM).open.insert("turn-m1".into());
+        let mut drawn = open(s);
+        run(&mut drawn, 60);
+        click(&mut drawn, &format!("step-{ROOM}-c1"));
+        run(&mut drawn, 60);
+        assert!(!has(&drawn, "picture-m1--0") && !has(&drawn, "picture-m2-c1-0"), "a PDF isn't a picture");
+        let shown = words(&mut drawn);
+        assert!(shown.contains("Show pier.png") && !shown.contains("lighthouse/docs"), "{shown}");
+        click(&mut drawn, "picture-m1--1");
+        click(&mut drawn, "picture-m2-c1-1");
+        let wanted = [picture("m1", None), picture("m2", Some("c1"))].map(|item| Done::Showed(item, how));
+        assert_eq!(drawn.state.done, wanted);
+    }
+}

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use look::{Look, space, text, unseen};
-use rune::{El, Image, ImageCache, SurfaceFit, TextEdit, Tx, Waker, col, el, row};
+use rune::{El, ImageCache, TextEdit, Tx, Waker, col, row};
 use rune_kit::markdown::Markdown;
 use rune_kit::syntax::lang_for_path;
 use rune_kit::{
@@ -18,7 +18,7 @@ use types::{Attachment, Command, Item, Refusal, Time};
 use crate::kind::{self, Kind};
 use crate::merge::{self, Keep};
 use crate::shared::{AGAIN, Next, QUIET, Shared, Unsaved};
-use crate::{Ask, Asked, DisplayHost, Seen, comment, frame, request, shown as record, wake_at, web};
+use crate::{Ask, Asked, DisplayHost, Seen, attached, comment, frame, request, shown as record, wake_at, web};
 
 /// The session's folder, and the path of the file in it.
 pub type Id = (String, String);
@@ -64,7 +64,7 @@ struct Content {
     text: Option<Words>,
     /// What another part draws when it isn't text.
     raw: Arc<[u8]>,
-    picture: Option<Image>,
+    picture: Option<attached::Picture>,
     /// Grows with each content, for what draws it from a copy.
     version: u64,
     /// The version that the harness gave it.
@@ -145,6 +145,12 @@ impl Files {
         }
     }
 
+    /// Whether a picture was read, or failed, since this was asked before.
+    pub fn pictures_arrived(&mut self) -> bool {
+        let contents = self.known.values_mut().filter_map(|known| known.content.as_mut());
+        contents.filter_map(|content| content.picture.as_mut()).fold(false, |any, picture| picture.arrived() | any)
+    }
+
     /// Where the picture `id` is in `rect`.
     pub fn picture_in(&self, id: &Id, rect: [f32; 4]) -> Option<[f32; 4]> {
         let size = self.known.get(id)?.content.as_ref()?.picture.as_ref()?.intrinsic_size()?;
@@ -164,7 +170,7 @@ impl Files {
         let raw = if another && text.is_none() { Arc::from(bytes.as_slice()) } else { Arc::default() };
         let picture = (kind == Kind::Picture).then(|| {
             let cache = self.pictures.get_or_insert_with(|| ImageCache::new(waker));
-            cache.load(bytes)
+            attached::Picture::new(cache.load(bytes))
         });
         let before = known.content.take();
         let number = before.as_ref().map_or(0, |content| content.version + 1);
@@ -702,12 +708,7 @@ fn picture<H: DisplayHost>(look: &Look, key: &str, content: &Content) -> El {
     if let Some(why) = picture.error() {
         return frame::note(look, "The picture can't be read", &why.to_string());
     }
-    let side = |side: f32| if side > 0.0 { side } else { 1.0 };
-    // No larger than it is.
-    let [width, height] = picture.intrinsic_size().unwrap_or([1.0, 1.0]);
-    let shown = el().key("picture").w_full().h_full().max_w(side(width)).max_h(side(height));
-    let shown = record::watched::<H>(shown.pixels_fit(picture.pixels(), SurfaceFit::Fit), record::inner_key(key));
-    col().w_full().h_full().center().padding(space::L).child(shown)
+    attached::shown(picture, |shown| record::watched::<H>(shown, record::inner_key(key)))
 }
 
 /// Where a picture of this size is in `rect`: as large as it can be, and in the middle.

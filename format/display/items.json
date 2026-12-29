@@ -50,6 +50,19 @@
     {
       "kind": "duel",
       "duel": "duel_1"
+    },
+    {
+      "kind": "picture",
+      "session": "ses_first_room",
+      "message": "msg_1",
+      "at": 0
+    },
+    {
+      "kind": "picture",
+      "session": "ses_first_room",
+      "message": "msg_2",
+      "step": "call_1",
+      "at": 1
     }
   ]
 }
