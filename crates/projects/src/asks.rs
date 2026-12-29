@@ -19,6 +19,9 @@ const WAITS: Time = 10 * bits::MINUTE;
 /// How high a question above the text box may be. A longer one scrolls.
 const QUESTION: f32 = 160.0;
 
+/// How long it may take from the user's word that they start a task until the task says so. The window saves both at once.
+const AT_ONCE: Time = bits::MINUTE / 12;
+
 /// How long the plugin may take until a task that was started has a session. It looks every two seconds.
 const TAKES: Time = bits::MINUTE;
 
@@ -41,8 +44,6 @@ pub struct Asks {
     changed: HashMap<String, BTreeMap<String, (Author, Time)>>,
     /// What each task gave when it was last heard of.
     seen: HashMap<String, BTreeMap<String, String>>,
-    /// The tasks that the user started and nobody took up since.
-    untaken: HashSet<String>,
     /// The tracker told of all its records at least once.
     heard: bool,
     /// When each session that works began to, as far as the window saw it.
@@ -173,7 +174,10 @@ pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &Tracked) {
             // Nobody asks about a task that is gone.
             let there: HashSet<&String> = records.iter().map(|record| &record.id).collect();
             if s.projects().kept().agreed.keys().any(|id| !there.contains(id)) {
-                keep(s, |kept| kept.agreed.retain(|id, _| there.contains(id)));
+                keep(s, |kept| {
+                    kept.agreed.retain(|id, _| there.contains(id));
+                    kept.untaken.retain(|id| there.contains(id));
+                });
             }
             let left = left_untrue(s);
             s.projects_mut().asks.untrue.extend(left);
@@ -684,28 +688,50 @@ const FILLED_IN: [&str; 3] = ["Role", "Model", "Place"];
 /// somebody wrote, and is said. So is that of a user who changed it there.
 pub const USUAL_CHECK: &str = "The project's own checks pass, and a pull request is open";
 
-/// Remembers what the user agreed to: a task that they made or started. The tracker keeps only the last change, and that is
+/// Remembers what the user agreed to: a task that they made or started, and what they changed about it themselves. Whoever
+/// only moves a task hasn't read the rest. The tracker keeps only the last change, and that is
 /// often the plugin's, which notes the session.
 fn agrees<H: ProjectsHost>(s: &mut H, records: &[Record]) {
     let mut agreed: Vec<(String, BTreeMap<String, String>)> = Vec::new();
+    let before = s.projects().kept().untaken.clone();
+    let mut untaken = before.clone();
+    let started: HashMap<String, Time> = users_words(s)
+        .into_iter()
+        .filter(|(_, (what, _))| *what == Happened::Started)
+        .map(|(task, (_, at))| (task.to_owned(), at))
+        .collect();
     for record in records {
         let Content::Task(task) = &record.content else { continue };
         let now = parts(task);
         let kept = s.projects().kept().agreed.get(&record.id).cloned();
         let asks = &mut s.projects_mut().asks;
         let seen = asks.seen.insert(record.id.clone(), now.clone());
-        let started = asks.untaken.remove(&record.id);
-        if record.changed.by == Author::User && matches!(task.state, TaskState::Next | TaskState::Working) {
-            asks.changed.remove(&record.id);
-            if task.state == TaskState::Working && task.session.is_none() {
-                asks.untaken.insert(record.id.clone());
+        let was_started = untaken.remove(&record.id);
+        if record.changed.by == Author::User {
+            let word = started.get(&record.id).is_some_and(|at| (0..=AT_ONCE).contains(&(record.changed.at - at)));
+            let starts = task.state == TaskState::Working && word;
+            if (starts || was_started) && task.state == TaskState::Working && task.session.is_none() {
+                untaken.insert(record.id.clone());
             }
-            agreed.push((record.id.clone(), now));
+            let made = kept.is_none() && record.made.by == Author::User;
+            if starts || made {
+                asks.changed.remove(&record.id);
+                agreed.push((record.id.clone(), now));
+            } else if let (Some(mut kept), Some(seen)) = (kept, seen) {
+                for name in differing(&seen, &now) {
+                    match now.get(name) {
+                        Some(words) => _ = kept.insert(name.clone(), words.clone()),
+                        None => _ = kept.remove(name),
+                    }
+                    asks.changed.get_mut(&record.id).into_iter().for_each(|who| _ = who.remove(name));
+                }
+                agreed.push((record.id.clone(), kept));
+            }
             continue;
         }
         let Some(mut kept) = kept else { continue };
         // Whoever takes the task up right after the user started it does what they asked for.
-        let taken = started && task.session.is_some();
+        let taken = was_started && task.session.is_some();
         if taken {
             for name in FILLED_IN {
                 match now.get(name) {
@@ -732,8 +758,13 @@ fn agrees<H: ProjectsHost>(s: &mut H, records: &[Record]) {
         }
     }
     agreed.retain(|(id, parts)| s.projects().kept().agreed.get(id) != Some(parts));
-    if !agreed.is_empty() {
-        keep(s, |kept| kept.agreed.extend(agreed));
+    if !agreed.is_empty() || untaken != before {
+        keep(s, |kept| {
+            kept.agreed.extend(agreed);
+            // Another window may have kept more since.
+            kept.untaken.retain(|id| untaken.contains(id) || !before.contains(id));
+            kept.untaken.extend(untaken);
+        });
     }
 }
 

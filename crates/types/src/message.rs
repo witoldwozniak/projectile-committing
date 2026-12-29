@@ -134,6 +134,8 @@ pub enum StepState {
     Running,
     Done,
     Failed,
+    /// Somebody stopped the agent while it ran.
+    Stopped,
 }
 
 /// A file that a step changed.
@@ -174,6 +176,9 @@ pub struct Failure {
     /// It failed because a limit is used up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_up: Option<UsedUp>,
+    /// Nothing went wrong: somebody stopped it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
