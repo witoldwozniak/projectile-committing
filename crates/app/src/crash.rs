@@ -464,3 +464,108 @@ fn remove(file: &Path) -> Result<(), String> {
         _ => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    /// What the thread does, without the thread, and what it said.
+    fn writes() -> (Writes, Arc<Mutex<Vec<String>>>) {
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let hears = said.clone();
+        let say = move |what| {
+            hears.lock().unwrap().push(match what {
+                Said::Failed(why) => why,
+                Said::Written => "written".to_owned(),
+            });
+        };
+        (Writes::new(kept::tests::nowhere(), Box::new(say)), said)
+    }
+
+    fn put(writes: &mut Writes, name: &str, what: Option<Value>) {
+        writes.pending.insert(name.to_owned(), what);
+    }
+
+    fn files(writes: &Writes, begins: &str) -> Vec<(PathBuf, std::time::SystemTime)> {
+        let named = |file: &PathBuf| file.file_name().unwrap().to_string_lossy().starts_with(begins);
+        let all = list(&writes.own.as_ref().unwrap().0).unwrap().into_iter().filter(named);
+        all.map(|file| (file.clone(), fs::metadata(&file).unwrap().modified().unwrap())).collect()
+    }
+
+    #[test]
+    fn of_a_long_text_only_what_changed_is_written() {
+        let (mut writes, _) = writes();
+        let base = "base ".repeat(400_000);
+        let copy = |text: &str| Some(json!({"text": format!("{base}{text}"), "base": base}));
+        put(&mut writes, "a", copy("1"));
+        writes.write(Instant::now());
+        let before = files(&writes, "text-");
+        assert_eq!(before.len(), 2);
+        std::thread::sleep(Duration::from_millis(20));
+        writes.rests.clear();
+        put(&mut writes, "a", copy("2"));
+        writes.write(Instant::now());
+        let after = files(&writes, "text-");
+        assert_eq!(after.len(), 2, "the old text is gone");
+        assert_eq!(
+            after.iter().filter(|one| before.contains(one)).count(),
+            1,
+            "what it was made from stayed as it was"
+        );
+        // Two can have the same. It goes with the last one.
+        put(&mut writes, "b", copy("2"));
+        put(&mut writes, "a", None);
+        writes.rests.clear();
+        writes.write(Instant::now());
+        let names = |files: &[(PathBuf, _)]| files.iter().map(|(file, _)| file.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&files(&writes, "text-")), names(&after));
+        put(&mut writes, "b", None);
+        writes.rests.clear();
+        writes.write(Instant::now());
+        assert_eq!((files(&writes, "text-").len(), files(&writes, "").len()), (0, 1), "only the lock is left");
+    }
+
+    #[test]
+    fn one_that_took_long_rests_and_holds_no_other_up() {
+        let (mut writes, _) = writes();
+        let now = Instant::now();
+        writes.rests.insert("large".into(), now + Duration::from_secs(5));
+        put(&mut writes, "large", Some(json!(1)));
+        assert_eq!(writes.due(), Some(now + Duration::from_secs(5)));
+        put(&mut writes, "small", Some(json!(2)));
+        writes.write(now);
+        assert_eq!(writes.pending.keys().collect::<Vec<_>>(), ["large"]);
+        writes.write(now + Duration::from_secs(5));
+        assert!(writes.pending.is_empty() && writes.due().is_none());
+        // The window closes, and nothing may wait any more.
+        writes.rests.insert("large".into(), Instant::now() + Duration::from_secs(5));
+        put(&mut writes, "large", Some(json!(3)));
+        writes.end(true);
+        assert!(writes.pending.is_empty());
+    }
+
+    #[test]
+    fn a_full_disk_is_tried_again_and_nothing_taken_over_goes_before() {
+        let (mut writes, said) = writes();
+        fs::create_dir_all(&writes.folder).unwrap();
+        let blocks = writes.folder.join(FOLDER);
+        fs::write(&blocks, "").unwrap();
+        let folder = writes.folder.join("dead");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("one.json"), "{}").unwrap();
+        let lock = File::create(folder.join(LOCK)).unwrap();
+        writes.dead = Some(vec![Dead { folder: folder.clone(), files: vec![folder.join("one.json")], _lock: lock }]);
+        put(&mut writes, "a", Some(json!(1)));
+        writes.write(Instant::now());
+        let (_, again) = writes.failed.clone().unwrap();
+        writes.write(again - Duration::from_secs(1));
+        writes.write(again);
+        assert_eq!((said.lock().unwrap().len(), folder.exists()), (1, true), "said once, and still there");
+        fs::remove_file(blocks).unwrap();
+        writes.write(writes.due().unwrap());
+        assert!(!folder.exists() && writes.failed.is_none());
+        assert_eq!(said.lock().unwrap().last().unwrap(), "written");
+    }
+}

@@ -2229,6 +2229,30 @@ fn what_was_typed_a_second_before_a_crash_is_in_the_next_window() {
     assert_eq!(own(&folder), 0);
 }
 
+/// Those that read a file whole. The other two write each change into the file at once.
+#[test]
+fn every_editor_gets_back_what_was_done_before_a_crash() {
+    use base64::Engine as _;
+    let whole = ::editors::EDITORS.iter().filter(|editor| editor.answers(std::path::Path::new("/work/a")).is_none());
+    let mut names = Vec::new();
+    for editor in whole {
+        let file = format!("a{}", editor.endings()[0]);
+        let (mut app, _) = shows(&file);
+        let blank = editor.blank();
+        arrives(&mut app, &base64::engine::general_purpose::STANDARD.encode(&blank));
+        app.poll(0.0, &mut Tx::default());
+        let turn = edited(&mut app, &file).turn();
+        edited(&mut app, &file).change(format!("{blank}typed before the crash"), turn, 0.0);
+        let folder = app.kept.folder().to_owned();
+        within(&mut app, 0.0, |_| copied(&folder, "typed before the crash"));
+        crash(app);
+        let mut next = next_window(&folder);
+        assert_eq!(edited(&mut next, &file).text(), format!("{blank}typed before the crash"), "{file}");
+        names.push(editor.name());
+    }
+    assert_eq!(names, ["document", "whiteboard", "sheet", "presentation", "design"]);
+}
+
 #[test]
 fn a_window_that_closes_leaves_what_was_typed_in_one_place_only() {
     let (mut app, folder) = typed_in("a.md", "one\ntwo\n");

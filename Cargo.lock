@@ -2015,6 +2015,7 @@ name = "projectile-committing"
 version = "0.1.0"
 dependencies = [
  "approvals",
+ "base64 0.23.1",
  "conversation",
  "delivery",
  "display",

@@ -55,6 +55,11 @@ when an agent asks for a kind. A test fails when the file is out of date, and wr
 `window.json` under `editors-unsaved`, a long text in a file of its own beside it, and the next window brings it together with the file, or asks. That is only so for
 files that are read whole.
 
+**When it crashes or is killed**, the next window has the same from copies, which are at most about a second old
+(`copies` in `src/lib.rs`, `crates/app/src/crash.rs`). When two windows left something in one file, the second one waits for
+the window after the next. What is still open in a page, such as a cell or a text that somebody types, is known only to the
+page, and a crash takes it. Data and 3D Builds write each finished change into the file at once.
+
 ## Two ways to a file
 
 Docs, Whiteboard, Slides and Design read the whole text of a file and write it with `types::Command::Write`. `File` brings
