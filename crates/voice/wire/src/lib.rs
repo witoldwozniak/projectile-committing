@@ -52,6 +52,8 @@ pub enum Ask {
     },
     /// Says nothing more of what is waiting to be said.
     Quiet,
+    /// The user has decided on the screen what becomes of the words that they had to check, so they aren't asked any more.
+    Settled,
     Choose {
         choices: Choices,
     },
@@ -60,6 +62,10 @@ pub enum Ask {
     Install {
         what: String,
         licenses: Vec<String>,
+    },
+    /// Ends the download of `what`. What of it is complete stays.
+    Cancel {
+        what: String,
     },
     /// Deletes a voice's files that no other voice uses. One that the user added is forgotten too.
     Remove {
@@ -124,14 +130,23 @@ pub enum Tell {
     State {
         state: State,
     },
+    /// The microphone was opened or closed.
+    Microphone {
+        open: bool,
+    },
     /// What the user said, once they have finished, with the `to` of the [`Ask::Listen`] that it began under. It can
     /// come after that thread was left. `heard` is there when they talked over an answer.
     Turn {
         to: String,
         text: String,
         heard: Option<Heard>,
-        /// Words can be missing at its beginning, and that can be a "don't". So the user has to read it before it is sent.
+        /// Words can be missing at its beginning, and that can be a "don't". So the user has to look at it before it is sent.
+        /// They are also asked aloud, which ends with [`Tell::Checked`] if they answer that.
         check: bool,
+    },
+    /// The user said whether the last words with `check` may be sent. It comes only after they heard those words.
+    Checked {
+        send: bool,
     },
     /// The user started to talk over the answer, and the voice stopped.
     Interrupted {
@@ -150,6 +165,10 @@ pub enum Tell {
         what: String,
         done: u64,
         total: u64,
+    },
+    /// The download of `what` is over, whether it is complete, failed or was cancelled.
+    InstallEnded {
+        what: String,
     },
     /// Something the user has to know. Never swallowed.
     Problem {
@@ -300,7 +319,7 @@ mod tests {
             kinds.dedup();
             kinds.len()
         };
-        assert_eq!((kinds(&written["ask"], "ask"), kinds(&written["tell"], "tell")), (14, 10));
+        assert_eq!((kinds(&written["ask"], "ask"), kinds(&written["tell"], "tell")), (16, 13));
     }
 
     #[test]

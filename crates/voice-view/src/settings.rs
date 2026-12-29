@@ -102,7 +102,10 @@ fn download<H: VoiceHost>(s: &H, what: &str, files: &Files) -> Vec<El> {
         && installing == what
     {
         let percent = done * 100 / (*total).max(1);
-        return vec![look::mark(look, Mark::Works, &format!("Downloading, {percent} %"))];
+        let id = what.to_owned();
+        let cancel = look::button(look, &format!("voice-cancel-{what}"), "Cancel");
+        let cancel = cancel.on_press(move |s: &mut H, _: &mut Tx| s.ask_voice(Ask::Cancel { what: id.clone() }));
+        return vec![look::mark(look, Mark::Works, &format!("Downloading, {percent} %")), cancel];
     }
     if files.installed || voice.agreeing.as_deref() == Some(what) {
         return Vec::new();
