@@ -140,6 +140,8 @@ const SHELL = /^((ba|z|da|k|mk|a|fi)?sh|eval|su|watch|busybox|trap|env)$/
 const CODE = /^(python|pypy|node|nodejs|bun|deno|perl|ruby|php|lua)[\d.]*$/
 /** Programs, and commands of Git, that leave alone what they name. */
 const LEAVES = /^(ls|ll|cat|head|tail|wc|grep|egrep|fgrep|rg|stat|file|diff|cmp|test|\[|\[\[|echo|printf|which|git (add|blame|commit|diff|grep|log|ls-files|show|status))( |$)/
+/** Programs that hand a folder with all that is in it to what they start. */
+const CONTAINERS = /^(podman|docker|nerdctl|buildah)$/
 /** Programs that take what is in a folder when they are given the folder. */
 const WHOLE = /^(rm|mv|rsync|chmod|chown)$/
 const COPIES = /^(cp|ln|tar|zip|7z|scp|rclone|restic)$/
@@ -189,9 +191,11 @@ function touches(command: string, folder: string, paths: Paths, changing: boolea
 		const whole = WHOLE.test(name) || (!changing && COPIES.test(name))
 		for (const word of rest) {
 			found.push(hit(word, whole))
-			// Also behind an option or a name: `--output=…`, `of=…`.
+			// Also behind an option or a name: `--output=…`, `of=…`, `UNIX-CONNECT:…`. And a folder that a container gets: `-v …:/x`.
 			const value = word.text.indexOf("=")
 			if (value >= 0) found.push(hit({ ...word, text: word.text.slice(value + 1) }, whole))
+			const parts = word.text.split(/[=:,]/)
+			if (parts.length > 1) for (const text of parts) if (/^~|\//.test(text) && !/\s/.test(text)) found.push(hit({ ...word, text }, whole || (!changing && CONTAINERS.test(name))))
 		}
 		if (!changing) found.push(searched(name, rest))
 		// In the folder itself, every command that isn't known to leave things alone may change them.

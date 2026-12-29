@@ -37,16 +37,20 @@ A view that only reads is done with that. One that changes the file:
 - **Saves the file itself.** The display never writes a file that `draws` names, and has no button for its source, so only
   one of the two brings changes together.
 
-An editor that does everything with its file, from reading it to saying why it can't be opened, has four other methods, and
+An editor that does everything with its file, from reading it to saying why it can't be opened, has five other methods, and
 they come before `draws`. The display then doesn't read the file, so an editor stays on screen with what the user typed also
 when its file is deleted:
 
-- `edits(path)` says that there is one for files with this name.
+- `edits(file)` says that there is one for it.
 - `edit(file)` is called before each frame while the file is on screen, and opens it.
 - `editor(session, file, over)` draws it. `over`: in the dialog.
 - `left(directory)` names the files with something unsaved that no tab shows. "+" lists them first.
+- `go_to(file, lines)` has it scroll to lines that somebody named, once for each time that they are named.
 
 All editors of `crates/editors` are connected like that, in `crates/app/src/parts/display/editors.rs`.
+
+`other(file)` gives a button for the bar above a file that another editor can open too, such as a list in JSON as a table.
+`notice(session)` is what another part has to tell the user below what is open, such as what went to the trash.
 
 An editor that is a web page, served by its part on this computer, is drawn with `display::own_page(s, address, title)`:
 
@@ -94,8 +98,13 @@ Somebody decides by what they read there (`changes.rs`, `Item::Asked`), so nothi
 - Lines wrap. One that Rune would still cut, at a word without a place to break it or behind 4096 bytes, gets a row of our
   own. More than 20,000 letters of one line aren't drawn, and that is said.
 - Characters that nobody sees, and spaces that aren't plain ones, are spelled out: `⟨U+202E⟩`.
-- What only a heading says (another name, another mode), other line endings, and whatever can't be read as a change are told
-  above it.
+- Another mode, other line endings, and whatever can't be read as a change are told above it.
+- So is a file that moves or replaces something that is there: the harness finds that out (`Approval::moves` and `replaces`),
+  and it is kept with the change after the answer. When the harness couldn't look, or the request is gone before its change
+  arrives, only the name in the heading is there to go by.
+
+The card that asks opens it in the dialog, which needs no plugin, and says the same as this view in the same words. One
+thing stands only on the card: that a file was changed after the agent asked, so that a "yes" did nothing yet.
 
 One limit: OpenCode takes the indentation that all lines of a part share away before it asks, so a part can stand further
 to the left here than in the file.
@@ -142,6 +151,8 @@ read, has it then. In another window such a tab says that it was opened elsewher
   programs can't use it without its password.
 - The plugin hands out the files (`team/config/canvas/beside.ts`): only what is in the project once every link is followed,
   only what a page without scripts can show, and nothing that looks like a secret or that the rules of an agent deny to read.
+- When this computer gives the proxy no port or no thread, the page isn't shown. Its place says why, and "Try again" asks
+  once more.
 - **One thing goes around the proxy:** the browser looks up the names of WebRTC's TURN servers itself, whatever its settings
   say, and a name can carry what a script has read. A name server that wrote down what it was asked showed it. The engine
   removes the switch that could stop it (`host-resolver-rules`) and can't be started with others. So no script runs in a

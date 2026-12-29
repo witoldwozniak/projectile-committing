@@ -43,8 +43,15 @@ jobs:
             ~/.cache/seer/ghostty-vt/ghostty-*
           key: check-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: check-${{ runner.os }}-
-      - run: cargo clippy --workspace --all-targets --features opencode/live,delivery/live,pointing/live --locked -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features opencode/live,delivery/live,overview/live,pointing/live --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # For the job `tasks`. The tests of its package have built it.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: delivery
+          path: target/debug/projectile-committing-delivery
+          if-no-files-found: error
+          retention-days: 1
       # Every scene can be drawn, also without a graphics card.
       - run: cargo run --package gallery --locked -- --all target/scenes
       - uses: actions/cache/save@v6
@@ -143,9 +150,15 @@ jobs:
       - run: bun run check
         working-directory: crates/editors/web
 
+  # Three parts side by side, because one after the other they take a quarter of an hour. Each test file is in exactly one:
+  # `kills` has those about tasks with "kill" in their name, `tasks` the others about tasks, and `rest` everything else.
   team:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [kills, tasks, rest]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: team
@@ -156,7 +169,19 @@ jobs:
         with:
           bun-version: 1.3.14
       - run: bun install --frozen-lockfile
-      - run: bun run check
+      - if: matrix.part == 'rest'
+        run: bunx tsc --noEmit && bun test ../dev
+      - run: |
+          files=$(git ls-files '*.test.ts')
+          case $PART in
+            kills) files=$(grep '^config/tasks/.*kill' <<< "$files") ;;
+            tasks) files=$(grep '^config/tasks/' <<< "$files" | grep -v kill) ;;
+            rest) files=$(grep -v '^config/tasks/' <<< "$files") ;;
+          esac
+          bun test $(sed 's|^|./|' <<< "$files")
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
 
   # The tracker is a program of its own, in Blood. The window's connection is tested against it.
   tracker:
@@ -174,6 +199,13 @@ jobs:
         working-directory: tracker
       - run: blood build --dev tracker.main -o build/projectile-committing-tracker
         working-directory: tracker
+      # For the job `tasks`.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tracker
+          path: tracker/build/projectile-committing-tracker
+          if-no-files-found: error
+          retention-days: 1
       - uses: actions/cache/restore@v6
         with:
           path: |
@@ -186,3 +218,38 @@ jobs:
           restore-keys: check-${{ runner.os }}-
       - run: cargo clippy --package tracker --all-targets --features live --locked -- -D warnings
       - run: cargo test --package tracker --features live --test live --locked
+      # What agents reported, summed up by the stand-in model: the real tracker and a real OpenCode server at once.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: bun install --frozen-lockfile
+        working-directory: team
+      - run: cargo test --package overview --features live --test live --locked
+
+  # The tasks of the team with the real tracker and the real program that delivers. Their stand-ins, which the job `team` uses,
+  # can't show what those two do to a session.
+  tasks:
+    needs: [check, tracker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: programs
+          merge-multiple: true
+      - run: chmod +x programs/*
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: bun install --frozen-lockfile
+        working-directory: team
+      # With the stand-ins it would test nothing new. In `bash`, a test that fails isn't hidden by the pipe.
+      - run: |
+          bun test config/tasks/tasks.test.ts 2>&1 | tee tests.log
+          grep -q "With the real tracker" tests.log
+        shell: bash
+        working-directory: team
+        env:
+          PROJECTILE_COMMITTING_TRACKER: ${{ github.workspace }}/programs/projectile-committing-tracker
+          PROJECTILE_COMMITTING_DELIVERY: ${{ github.workspace }}/programs/projectile-committing-delivery

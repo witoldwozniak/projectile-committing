@@ -15,7 +15,7 @@ use types::{Agents as _, Command, Prompt, State, Update, tracker};
 
 pub mod delivery;
 mod icons;
-pub mod records;
+mod records;
 
 use host::Host as _;
 
@@ -61,6 +61,9 @@ impl ProjectsHost for App {
     }
     fn focused(&self) -> bool {
         self.focused
+    }
+    fn same_folders(&self) -> bool {
+        self.agents.is_here()
     }
     fn written_in(&self, home: &str) -> Vec<&str> {
         self.drafts_in(home).into_iter().map(|draft| &*draft.session).collect()
@@ -141,6 +144,11 @@ pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
     let known = matches!(update, Update::Session(_) | Update::Projects(_) | Update::AllSessions | Update::Connected);
     s.projects.look_for_tasks |= known;
     ::projects::hear(s, update, tx);
+}
+
+/// Whether `update` refuses something that needs no words above the page: this part shows it, or tries it again.
+pub fn says_itself(s: &App, update: &tracker::Update) -> bool {
+    records::says_itself(s, update) || projects::stops_again(s, update)
 }
 
 pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {

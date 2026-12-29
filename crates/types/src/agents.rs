@@ -150,7 +150,8 @@ pub enum Command {
         session: String,
         messages: Vec<String>,
     },
-    /// Changes a message that waits.
+    /// Changes a message that waits. [`Refusal::Unsure`]: it can be changed all the same, or gone, and then
+    /// [`Update::NotSent`] brought it back before this. Any other refusal: nothing was done.
     Rewrite {
         session: String,
         message: String,
@@ -186,6 +187,14 @@ pub enum Command {
     Answer {
         request: String,
         answer: Answer,
+    },
+
+    /// Has a model write one text from `prompt` alone: without a session, without anything that was said before, and without
+    /// tools. Nothing of it is stored. Answered by [`Update::Composed`].
+    Compose {
+        prompt: String,
+        /// `None`: the one that the harness takes by itself.
+        model: Option<ModelChoice>,
     },
 
     // Changing sessions
@@ -368,6 +377,14 @@ pub enum Refusal {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         unclear: Vec<String>,
     },
+    /// These files were changed since the agent asked to change them, and allowing it would undo that. So the request wasn't
+    /// answered and goes on waiting. The paths are those in [`crate::Approval::step`], and [`crate::Moved::from`] for a file
+    /// that would be moved. It can be allowed all the same with
+    /// [`crate::Answer::Anyway`].
+    Outdated {
+        why: String,
+        files: Vec<String>,
+    },
     /// The connection broke before an answer came: it may have been done.
     Unsure(String),
 }
@@ -375,6 +392,8 @@ pub enum Refusal {
 /// What the harness says. A recording ([`crate::recordings`]) is a list of these.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+// Not `expect`: in the browser it is small enough.
+#[allow(clippy::large_enum_variant, reason = "a request comes seldom, and every part matches on it")]
 pub enum Update {
     // The connection
     /// Updates come in from now on, for the first time or again. Everything that may have changed arrives anew.
@@ -486,6 +505,12 @@ pub enum Update {
         context: Context,
     },
 
+    /// What the model wrote for the command `ticket`.
+    Composed {
+        ticket: Ticket,
+        text: String,
+    },
+
     // Requests
     Asked(Request),
     /// An answer is on its way, or `false`: it didn't get through and can be given again.
@@ -507,7 +532,7 @@ pub enum Update {
     /// Every subscription, in place of those before.
     Limits(Vec<Plan>),
     Versions(Versions),
-    /// One entry for each model.
+    /// One entry for each model. For a session, the one that it ran with last in that time comes first.
     Usage {
         ticket: Ticket,
         spent: Vec<Spent>,
@@ -613,6 +638,7 @@ impl Refusal {
             | Refusal::Changed(why)
             | Refusal::NoFile { why, .. }
             | Refusal::Overwrites { why, .. }
+            | Refusal::Outdated { why, .. }
             | Refusal::Unsure(why) => why,
         }
     }

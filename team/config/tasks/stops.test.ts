@@ -101,6 +101,55 @@ test("a stop whose window didn't get to the task is done by itself", async () =>
 	expect((await world.events(id)).map(({ what }) => what)).toEqual(["started", "finished"])
 }, LIMIT)
 
+test("a stop that was seen holds without its event too", async () => {
+	for (const written of [true, false]) {
+		const { id, worker } = await busy(`the seen stop ${written}`)
+		if (written) {
+			const { id: event, revision } = (await says(id, "failed")) as any
+			await until("the Worker to stop", async () => !(await runs(worker)))
+			// The window takes it back.
+			world.tracker!.records.delete(event)
+			world.tracker!.revision++
+			expect(revision).toBeGreaterThan(0)
+		} else {
+			const { revision, fields } = await world.task(id)
+			await world.save(id, { ...fields, state: "failed" }, revision)
+			await until("the Worker to stop", async () => !(await runs(worker)))
+			await until("it to be written down", async () => (await world.events(id)).some(({ what }) => what === "failed"))
+			await meddles(worker, id, { state: "working" })
+		}
+		await until("the task to say so", async () => (await state(id)) === "failed")
+		expect((await world.events(id)).at(-1)).toMatchObject({ what: "decided", text: expect.stringContaining("Stays ended") })
+	}
+}, LIMIT)
+
+test("a stop that comes after the end leaves a finished task as it is", async () => {
+	const { folder } = await world.project("too late")
+	const coordinator = await world.session(folder)
+	world.work("Be quick", done)
+	await world.use(coordinator, "task_start", { goal: "Be quick", why: "x", where: "folder" })
+	const { id } = (await world.records<any>("task")).find(({ fields }) => fields.goal === "Be quick")!
+	await until("it to be done", async () => (await state(id)) === "done")
+	// The window was closed before it could take its word back.
+	const { id: event } = (await says(id, "failed")) as any
+	await Bun.sleep(12_000)
+	expect(await state(id)).toBe("done")
+	// Nor does it fail when something else is changed in it later.
+	await meddles(coordinator, id, { position: 9 })
+	await Bun.sleep(2000)
+	expect(await state(id)).toBe("done")
+	expect((await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped"))).toBe(false)
+	expect((await world.events(id)).map(({ what }) => what)).toEqual(["started", "finished", "failed"])
+	// The user did say stop, so nobody has it go on.
+	expect(await world.use(coordinator, "task_go_on", { task: id, text: "More" })).toContain("Only the user can take it up again")
+	// When the window takes its word back after all, it is a finished task like any other.
+	world.tracker!.records.delete(event)
+	world.tracker!.revision++
+	world.answer("> More", done)
+	expect(await world.use(coordinator, "task_go_on", { task: id, text: "More" })).toContain("goes on with the task")
+	await until("it to be done again", async () => (await state(id)) === "done" && (await world.events(id)).filter(({ what }) => what === "finished").length === 2)
+}, LIMIT)
+
 test("a stop counts whatever its clock says and however many events there are", async () => {
 	const { id, worker } = await busy("the clock")
 	const { project } = (await world.task(id)).fields
@@ -111,6 +160,22 @@ test("a stop counts whatever its clock says and however many events there are", 
 	// It comes before all that is known already.
 	await says(id, "failed", 1)
 	await until("the Worker to stop", async () => !(await runs(worker)))
+}, LIMIT)
+
+test("events dated in the future don't hide the user's stop", async () => {
+	const { id, worker } = await busy("the hiding")
+	const { project } = (await world.task(id)).fields
+	const write = (name: string, at: number) => calls(worker, "save", { kind: "event", id: name, revision: 0, fields: { project, who: { agent: worker }, what: "decided", text: "Something", at } })
+	await write("event_oldest", 1)
+	for (let later = 0; later < 25; later++) await write(`event_later${later}`, 32_503_680_000_000 + later)
+	await Bun.sleep(1500)
+	// One more and one less before the known end leave it where it was.
+	await stops(id)
+	const oldest = (await world.records("event")).find((event) => event.id === "event_oldest")!
+	await calls(worker, "remove", { id: oldest.id, revision: oldest.revision })
+	await meddles(worker, id, { state: "working" })
+	await until("the Worker to stop", async () => !(await runs(worker)))
+	await until("the task to be put right", async () => (await state(id)) === "failed")
 }, LIMIT)
 
 test("no agent speaks in the user's name", async () => {
@@ -158,7 +223,8 @@ test("a Worker stops when its task is removed, also right after the user's stop"
 		if (stopped) await stops(id)
 		await calls(coordinator, "remove", { id, revision: (await world.task(id)).revision })
 		await until("the Worker to stop", async () => !(await runs(worker)))
-		await until("the event", async () => (await world.events()).some(({ who, why }) => who.agent === worker && why?.includes("was removed from the tracker")))
+		// With the stop, whichever is seen first is the reason.
+		if (!stopped) await until("the event", async () => (await world.events()).some(({ who, why }) => who.agent === worker && why?.includes("was removed from the tracker")))
 	}
 }, LIMIT)
 

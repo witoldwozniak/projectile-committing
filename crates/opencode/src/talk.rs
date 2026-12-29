@@ -39,6 +39,12 @@ pub struct Talk {
     gone: HashMap<String, u64>,
     /// What the person wrote since the last step back, and no page has named yet.
     mine: HashSet<String>,
+    /// Those of them that the agent has.
+    delivered: HashSet<String>,
+    /// Those of them that the server took, each with the number of the last thing that was asked for before that.
+    accepted: HashMap<String, u64>,
+    /// Those of them that the last page didn't name, and the number that it was asked for with.
+    unnamed: (u64, Vec<String>),
     /// Where the server cut the conversation, each with the number of the last page that was asked for before that.
     cuts: Vec<(String, u64)>,
     /// Messages that a resting agent got. It reads them at once, so they never wait.
@@ -80,6 +86,9 @@ impl Talk {
             posted: Vec::new(),
             gone: HashMap::new(),
             mine: HashSet::new(),
+            delivered: HashSet::new(),
+            accepted: HashMap::new(),
+            unnamed: (0, Vec::new()),
             cuts: Vec::new(),
             direct: HashSet::new(),
             asked: 0,
@@ -156,6 +165,9 @@ impl Talk {
             messages.truncate(messages.iter().position(|message| message.id() == to).unwrap_or(messages.len()));
         }
         messages.iter().for_each(|message| _ = self.mine.remove(message.id()));
+        self.delivered.retain(|message| self.mine.contains(message));
+        self.accepted.retain(|message, _| self.mine.contains(message));
+        self.unnamed = (asked, self.mine.iter().cloned().collect());
         // One where a tool went on since shows less than the events said. What was written before anybody listened is only
         // in a page, though, so such a reply is read once more.
         let mut again = false;
@@ -248,13 +260,14 @@ impl Talk {
         }
     }
 
-    /// A `page` has all that the server had when it was asked. A reply that isn't in it began after that, so it stands
-    /// behind everything in the page. Merging puts what has no time of its own behind such a reply.
+    /// A `page` has all that the server had when it was asked. A reply that isn't in it began after that, and a message of
+    /// the person that isn't came after that, so they stand behind everything in the page. Merging puts what has no time of its own behind such a reply.
     fn sort(&mut self, page: &HashSet<String>) {
         let in_page = |message: &Message| page.contains(message.id());
         let all = &self.talk.messages;
         let Some(first) = all.iter().position(in_page) else { return };
-        let newer = |message: &Message| matches!(message, Message::Assistant(_)) && !in_page(message);
+        let is_late = |message: &Message| matches!(message, Message::Assistant(_)) || self.mine.contains(message.id());
+        let newer = |message: &Message| is_late(message) && !in_page(message);
         let Some(at) = all[first..].iter().position(newer).map(|at| first + at) else { return };
         if all[at..].iter().any(in_page) {
             let mut messages = self.talk.messages.clone();
@@ -303,6 +316,17 @@ impl Talk {
         waiting.retain(|waiting| !self.gone.contains_key(&waiting.message.id));
         let listed = |posted: &Posted| waiting.iter().any(|known| known.message.id == posted.waiting.message.id);
         self.posted.retain(|posted| !listed(posted) && posted.taken.is_none_or(|taken| asked <= taken));
+        if self.unnamed.0 == asked {
+            // Asked for right after this list. A message that the server took before both and that neither names was taken
+            // back while nobody listened.
+            let is_gone = |id: &String| {
+                self.mine.contains(id)
+                    && self.accepted.get(id).is_some_and(|accepted| *accepted < asked)
+                    && !waiting.iter().any(|waiting| waiting.message.id == *id)
+            };
+            let gone: Vec<String> = self.unnamed.1.iter().filter(|id| is_gone(id)).cloned().collect();
+            gone.iter().for_each(|id| self.taken_back(id));
+        }
         self.waiting = waiting;
     }
 
@@ -400,7 +424,33 @@ impl Talk {
             }
         }
         let new = if ty == "session.revert.committed" { self.cut(data) } else { Vec::new() };
+        let count = self.talk.messages.len();
         let again = self.talk.apply_caught_from(ty, data, now, &mut self.gapped).1;
+        if ty == "session.inbox.cancelled" {
+            // One that is only changed or gets another place comes back, and the agent reads that one.
+            self.taken_back(data["inboxID"].as_str().unwrap_or_default());
+        }
+        if ty == "session.inbox.delivered" {
+            self.delivered.extend(data["inboxID"].as_str().map(str::to_owned));
+        }
+        let messages = &self.talk.messages;
+        let added = messages.len().saturating_sub(count);
+        if added > 0 && !messages[count..].iter().any(|message| self.mine.contains(message.id())) {
+            // The adapter changes these before it sends a message, which stands there already. The server puts them before
+            // every message that the agent doesn't have yet.
+            let is_before = matches!(ty, "session.model.selected" | "session.agent.selected" | "session.moved");
+            // Anything else comes before a message that was written while the agent worked and that it doesn't have yet. One
+            // that a resting agent got is what it works on.
+            let is_behind = |message: &Message| {
+                let id = message.id();
+                self.mine.contains(id) && !self.delivered.contains(id) && (is_before || !self.direct.contains(id))
+            };
+            if let Some(at) = messages[..count].iter().position(is_behind) {
+                let mut messages = messages.clone();
+                messages[at..].rotate_right(added);
+                self.talk = Transcript::new(self.id.clone(), messages);
+            }
+        }
         if !new.is_empty() {
             self.talk.merge(new);
         }
@@ -469,6 +519,9 @@ impl Talk {
     pub fn sent(&mut self, id: &str, runs: &mut Runs) -> bool {
         let sent = self.outbox.remove(id).is_some();
         let asked = self.asked;
+        if self.mine.contains(id) {
+            self.accepted.insert(id.to_owned(), asked);
+        }
         self.posted.iter_mut().filter(|p| p.waiting.message.id == id).for_each(|p| p.taken = Some(asked));
         if sent && self.awaits(runs) {
             // A list of what runs that was asked for before this can't know of it.
@@ -484,10 +537,23 @@ impl Talk {
 
     /// Message `id` was taken back, whether or not the server had said that it has it.
     pub fn forget(&mut self, id: &str) {
-        self.outbox.entry(id.to_owned()).or_default();
         self.give_back(id);
+        self.taken_back(id);
+    }
+
+    /// The server doesn't have message `id` any more, and the agent never got it. What became of sending it is told on its
+    /// own.
+    fn taken_back(&mut self, id: &str) {
+        self.remove(id);
         self.waiting.retain(|waiting| waiting.message.id != id);
         self.gone.insert(id.to_owned(), self.asked);
+    }
+
+    fn remove(&mut self, id: &str) {
+        self.posted.retain(|posted| posted.waiting.message.id != id);
+        self.direct.remove(id);
+        self.mine.remove(id);
+        self.talk.messages.retain(|message| message.id() != id);
     }
 
     /// Message `id` didn't get to the server. Returns it.
@@ -496,10 +562,7 @@ impl Talk {
         if self.outbox.is_empty() {
             self.expected = None;
         }
-        self.posted.retain(|posted| posted.waiting.message.id != id);
-        self.direct.remove(id);
-        self.mine.remove(id);
-        self.talk.messages.retain(|m| m.id() != id);
+        self.remove(id);
         Some(message)
     }
 }

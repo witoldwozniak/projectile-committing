@@ -65,6 +65,9 @@ A commit is merged only when it was made in the folder of the task whose session
 tells. In a folder where others work too, that session also has to have reported the pull request. Undoing takes the commits
 that were merged this way, and not those in the tracker's record, which any agent can change.
 
+Each undoing notes which commits it takes back. So new work of a task that was taken back can be taken back by itself, and what is
+gone already, or on its way to it, isn't taken back twice, also after a restart. What somebody took back by hand isn't known here.
+
 A merge is written down before GitHub is asked. Without a clear answer, GitHub is asked whether the pull request was merged.
 
 ## Rights
@@ -88,13 +91,15 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
   So a builder that writes to a reviewer waits for the user, and the way over the Coordinator is free.
   Only the modes are compared for a message to a Coordinator, of this project or another one, for one from the Coordinator to a
   Worker whose role it may start, and for `task_go_on`.
-- A task that the user ended stays ended until the user starts it again, whatever agents change in it. The window writes the
-  user's stop (`failed`, `finished`) and start (`started`) as an event in the user's own name before it changes the task, and the
-  tracker lets no agent make or change such an event. The newest one counts. When the task says something else, it is put right,
-  and the timeline says who had changed it. An agent whose commands run as the user can still find the window's token and speak as
-  the user (`format/README.md`, "Finding it and signing in").
+- A task that the user ended stays ended until the user starts it again, whatever agents change in it. The window writes
+  the user's stop (`failed`, `finished`) and start (`started`) as an event in the user's own name before it changes the
+  task, and the tracker lets no agent make or change such an event. The newest one counts. When the task says something
+  else, it is put right, and the timeline says who had changed it. A task that was done before the user's stop stays
+  done. An agent whose commands run as the user can still find the window's token and speak as the user
+  (`format/README.md`, "Finding it and signing in").
 - The Worker of a task is the session that the plugin made for it, by its own note (`made:`), whatever session the record names.
   A record that names another one is put right. When a task is removed while its Worker works, the Worker is stopped.
+- A check that the Coordinator adds to a task without one is named as the Coordinator's, to the Worker and in the timeline.
 - A Worker whose task was ended gets no messages of other agents, because each would start it.
 - When the user's window writes no such event, only the record says it. Then an agent that sets the task back to `working` within
   the two seconds before the plugin looks hides the stop. An end by an agent with the tracker's own tools holds too, and so does

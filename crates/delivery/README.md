@@ -29,6 +29,7 @@ What goes wrong is written to standard error and said to every open window.
 | `harness.rs` | OpenCode through the adapter, also before its server is there |
 | `desktop.rs`, `sounds.rs`, `awake.rs` | The desktop over D-Bus, the sounds, and `systemd-inhibit`, each behind a trait |
 | `windows.rs` | The socket for windows, and `Connection` for their end of it |
+| `phones.rs` | The phones that were just paired, and the socket of the program for phones |
 | `plugin/` | The OpenCode plugin with the tools `message_react` and `message_reply`, the ids of messages, the rules, and the tracker's own tools |
 
 ## How each thing arrives once
@@ -76,6 +77,29 @@ all that follow until the user does something in one of the conversations.
 
 From one agent to one conversation 20 letters are kept. Of the ones after them only the number is, and the agent gets it in
 one letter after the 20. The tracker still has them all.
+
+## Phones that were just paired
+
+A command that an agent runs could pair a phone. So a new one sees and does nothing until the user says on this computer that
+it's theirs. The program for phones (`crates/phone`) keeps it out until then, and this one asks the user: in every window and
+with a notification, whatever the settings are, with "Remove it" and "It's mine". That stays until it's answered, also after a restart.
+
+1. The program for phones says `paired` on `delivery.sock`, with an id that is never used again, the phone's name and when it
+   was paired. It says it again until it reads `paired` with that id, which comes when the phone is in `delivery.json`.
+2. The user's answer goes there too, and then as one line to `phone.sock` in the data folder: `keep` or `remove`. One line comes
+   back, `kept`, `removed` or `problem`. `format/phone.json` has an example of each.
+   Either of them also means that the `paired` with that id was heard.
+3. Without a clear answer it is asked again every ten seconds, also after a restart, and the note says why it didn't work.
+
+The note never says that a phone can do less than it may. That it may be let in is written down before `keep` is sent, and
+`keep` isn't sent when that can't be written. The ids of phones that were dealt with stay for 30 days, so a `paired` that
+comes again is only confirmed.
+
+After ten minutes without an answer the pairing ends, also when nothing ran meanwhile, and the note says that nothing got in.
+The program for phones counts them too and decides: a `keep` that comes too late gets `{"kept":false}`.
+
+The limit of this: a command of an agent runs as the same user. It can say on `delivery.sock` that the user chose "It's mine", or
+stop either program. Without a sandbox for such commands nothing here can prevent that.
 
 ## The tracker's life
 
@@ -134,6 +158,10 @@ sends, and `format/told.json` of each that it gets. The types are in `src/window
 - With the focus, it gets `note` instead of a notification, and `note_gone` when that was dealt with elsewhere.
 - `open` says what a click on a notification is to open. Without a window one is started, and gets it as soon as it said
   where the user is.
+- Every ten seconds comes the line `"alive"`, from the same place that decides everything. After 30 seconds without any line
+  `Connection` takes the program for hanging and ends, as when the program is gone. Nobody who uses it sees that line.
+- `problems` has a sentence for each thing that is wrong, and `wrong` right after it the same with what it is `about`:
+  `agents`, `tracker`, `letters`, `held`, `notifications`, `sounds`, `sleep` or `other`. A window that knows `wrong` leaves out `problems`.
 - `rests` says that nothing that can wait should be looked for. `versions` and `limits` are what was found last.
 - The program for voice says `talks` while the user or an agent talks. When its connection ends, nobody does.
 

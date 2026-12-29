@@ -113,7 +113,7 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
   `project_` and the first 16 hex digits of the SHA-256 of `directory`, which is the folder's real path as the harness
   gives it, without a slash at the end. So two windows make the same record. Everybody else finds a project by
   `directory`, because an older record can have another id. The window changes only its `name`, to the one in the harness.
-  A folder that moved is another project.
+  A folder that moved is another project. Nothing in the window removes one, so it makes a removed one again.
 - `made.by` is who made the record, and `changed.by` who touched it last. The words are those of `made.by`, except in an
   issue or a task, which every agent may change. What agents may do is under
   [The tools of agents](#the-tools-of-agents).
@@ -258,8 +258,12 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `resize` | `session`, `ratio` | `display/resize.json` |
 | `typing` | `session`, `path`, `until` | `display/typing.json` |
 | `beside` | `path` | `display/beside.json` |
+| `keep` | `session`, `path` | `display/keep.json` |
+| `trash` | nothing | `display/trash.json` |
+| `told` | `ids` | `display/told.json` |
+| `back` | `session`, `id` | `display/back.json` |
 
-Each but `beside` answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
+Each but the last five answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
 examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `close`. After every
 change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
 an older answer never undoes a newer event.
@@ -282,6 +286,19 @@ only what is in the project once every link is followed, up to 32 MB, and only w
 styles, pictures, fonts, sound and films. Files and folders whose names begin with a dot, folders that are named like a secret
 (`env`, `secrets`, `client-secret`, …) and lists of passwords stay out too, and so does what the rules of any agent deny to
 `read` or ask for. This works on a server on Linux only, and another one says so.
+
+New files that the user makes on the display are in `.projectile/new/`, which Git doesn't see. The first session that shows
+one is the one it belongs to. When that session is deleted or archived, or never got a message and nobody has changed the
+file for a week, the plugin moves the file to `.projectile/trash/` in the project's main folder. The window tells the user
+of what is new there, and says so with `told` once they know. The plugin deletes a file seven days after that, or as many as
+its option `trash_days` says, and never one that the user doesn't know of. Before that it looks again whether
+the session goes on, or anything else needs the file, and puts it back then. When it can't find out, the days begin anew. A file doesn't go to the trash as long as another
+session of its folder shows it, or an issue or a report of its project has its path in it.
+
+`trash` lists what is there, of all the project's worktrees, and in `new` what is in `.projectile/new/` of the session's
+folder, each with the issue or report that it stays for (`linked`), if there is one. `back` puts a file into
+`.projectile/new/` again. `keep` moves a new file into the session's folder, under the next free name when its own is taken,
+and changes its tabs, which `changed` brings.
 
 The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals and the chats of
 other sessions, with the names that `types::Item` has. A web page with the `profile` `user` gets the user's sign-ins, and

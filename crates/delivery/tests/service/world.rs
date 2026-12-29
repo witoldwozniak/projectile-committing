@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use delivery::awake::Awake;
 use delivery::desktop::{self, Desktop};
 use delivery::notices::Choice;
+use delivery::phones::{Asked, Phones};
 use delivery::service::{Heard, Now, Outside, Service};
 use delivery::sounds::Speaker;
 use delivery::tracker::{self, Tracker};
@@ -35,6 +36,7 @@ pub enum Did {
     Saved(String, Content),
     Told(Who, Told),
     Started,
+    Phones(Asked),
 }
 
 #[derive(Default)]
@@ -42,6 +44,8 @@ struct Shared {
     did: Vec<Did>,
     updates: VecDeque<Update>,
     tickets: u64,
+    /// How many signs of life the windows got.
+    signs: usize,
     /// Whether the test answers itself when the service looks a conversation up. Otherwise the harness has none.
     looks_up: bool,
     answered: bool,
@@ -108,9 +112,20 @@ impl Windows for Outer {
         self.did(Did::Told(who, what.clone()));
     }
 
+    /// Not among what it did, because it does it all the time.
+    fn alive(&mut self) {
+        self.0.borrow_mut().signs += 1;
+    }
+
     fn start(&mut self, _: Option<&str>) -> Result<(), String> {
         self.did(Did::Started);
         Ok(())
+    }
+}
+
+impl Phones for Outer {
+    fn ask(&mut self, what: Asked) {
+        self.did(Did::Phones(what));
     }
 }
 
@@ -181,6 +196,11 @@ impl World {
     pub fn hear(&mut self, heard: Heard) {
         self.service.hear(heard, self.clocks());
         self.hear_answers();
+    }
+
+    /// How many signs of life the windows got since the last call.
+    pub fn signs(&mut self) -> usize {
+        std::mem::take(&mut self.outer.0.borrow_mut().signs)
     }
 
     /// From now on the test sees what is looked up, and answers it.
@@ -304,6 +324,7 @@ fn start(outer: &Outer, file: PathBuf, settings: &Settings, now: Now) -> Service
         windows: Box::new(outer.clone()),
         speaker: Box::new(outer.clone()),
         awake: Box::new(outer.clone()),
+        phones: Box::new(outer.clone()),
     };
     Service::new(outside, file, settings.clone(), now).unwrap()
 }

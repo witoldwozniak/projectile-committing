@@ -829,23 +829,100 @@ fn questions_go_when_the_program_that_delivers_does() {
 
 #[test]
 fn what_is_wrong_is_said_once_and_names_who_says_it() {
+    use delivery::windows::About;
     let mut app = app();
     let (tracker, told) = Told::new();
     app.tracker = Box::new(tracker);
     let gone = "Not connected to http://server: http status: 401";
-    app.projects.delivery.has(&[gone, "The tracker isn't there yet.", "There are no sounds."]);
+    let harness = (About::Agents, gone);
+    // It says it in the words of the tracker's client, too.
+    let no_tracker = (About::Tracker, "The work tracker can't be reached: refused.");
+    let lost = (About::Letters, "A reaction didn't reach the agent: no such session");
+    app.projects.delivery.has(&[harness, no_tracker, (About::Sounds, "There are no sounds."), lost]);
     let all = app.trouble();
     let letters = |one: &String| one.starts_with("Reactions and replies may not reach the agents.");
-    assert_eq!(all.iter().map(letters).collect::<Vec<_>>(), [true, true, false], "{all:?}");
+    assert_eq!(all.iter().map(letters).collect::<Vec<_>>(), [true, true, false, false], "{all:?}");
     assert_eq!(all[2], "The program that delivers to agents says: There are no sounds.");
-    app.projects.delivery.has(&[gone, "The tracker isn't there yet."]);
+    app.projects.delivery.has(&[harness, no_tracker]);
     app.store.offline = Some(gone.into());
     told.borrow_mut().news.push(types::tracker::Update::Offline("The work tracker stopped.".into()));
     app.poll(0.0, &mut Tx::default());
     app.poll(60.0, &mut Tx::default());
     let all = app.trouble();
-    let begins = [gone, "The work tracker isn't running."];
+    let begins = [gone, "The work tracker stopped. Until the work tracker is back,"];
     assert!(all.len() == 2 && begins.iter().zip(&all).all(|(start, one)| one.starts_with(start)), "{all:?}");
+}
+
+/// Somebody else changed the task just then. The window stops it again, so there is nothing to tell.
+#[test]
+fn a_stop_that_is_made_again_is_no_error() {
+    use types::tracker::{Author, Change, Content, Project, ProjectState, Task, Update, sample};
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+    let is = Project { name: "lamp".into(), directory: "/lamp".into(), state: ProjectState::Active };
+    let task: Task =
+        serde_json::from_value(json!({"project": "project_lamp", "goal": "Paint", "place": {"folder": "/lamp"},
+        "check": "", "state": "working", "session": "ses_a", "position": 1.0}))
+        .unwrap();
+    let records = vec![
+        sample("project_lamp", Author::User, 1, Content::Project(is)),
+        sample("task_lamp", Author::User, 1, Content::Task(Box::new(task))),
+    ];
+    told.borrow_mut().news.push(Update::All(records));
+    let shortcut = types::Shortcut {
+        id: "command:update-now".into(),
+        name: "update-now".into(),
+        description: String::new(),
+        kind: types::ShortcutKind::Command,
+        from: types::ShortcutFrom::User,
+    };
+    let catalog = types::Catalog { shortcuts: vec![shortcut], ..Default::default() };
+    app.store.apply(types::Update::Catalog { directory: "/lamp".into(), catalog: Ok(catalog) });
+    app.go(Place::Home, &mut Tx::default());
+    let size = (1300.0, 3000.0);
+    let spec = rune::AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: rune_theme_opencode::FAMILIES,
+        poll: Some(|s: &mut App, now, tx: &mut Tx| s.poll(now, tx)),
+        ..rune::AppSpec::new("test", size, || unreachable!("the state is made above"), crate::view::view)
+    };
+    let mut drawn = spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0));
+    (0..120).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    host::click(&mut drawn, "stop-task_lamp");
+    let nth = told.borrow().sent.len() as u64;
+    assert!(matches!(told.borrow().sent.last(), Some(Change::Save { id, .. }) if id == "task_lamp"));
+    told.borrow_mut()
+        .news
+        .push(Update::Refused { ticket: Ticket(nth), why: types::Refusal::Changed("It changed.".into()) });
+    (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    assert_eq!(drawn.state.problem, None);
+}
+
+/// The note can be answered, so it is the one that stays. Without it the question must not get lost.
+#[test]
+fn agents_that_were_held_back_stand_above_the_page_only_without_their_note() {
+    let mut app = app();
+    let words = "Two agents started each other 20 times within an hour.";
+    app.projects.delivery.has(&[(delivery::windows::About::Held, words)]);
+    assert_eq!(app.trouble().len(), 1);
+    let stop = ::projects::Choice { id: "stop".into(), label: "Stop".into() };
+    let note = ::projects::Note {
+        key: "talk".into(),
+        title: "Agents write to each other a lot".into(),
+        words: words.into(),
+        mark: look::Mark::Waits,
+        opens: Place::Home,
+        choices: vec![stop],
+    };
+    // News without buttons can't be answered.
+    ::projects::show_note(&mut app, ::projects::Note { choices: Vec::new(), ..note.clone() });
+    assert_eq!(app.trouble().len(), 1);
+    ::projects::show_note(&mut app, note);
+    assert!(app.trouble().is_empty(), "{:?}", app.trouble());
+    ::projects::take_back_note(&mut app, "talk");
+    assert_eq!(app.trouble().len(), 1);
 }
 
 #[test]
@@ -867,7 +944,7 @@ fn without_the_program_that_delivers_the_window_says_that_nothing_reaches_the_ag
 #[test]
 fn the_program_that_delivers_hears_what_is_on_screen_and_what_was_chosen() {
     use delivery::notices::{Choice, Kind, Notice, Opens};
-    use delivery::windows::{News, Said, Starter, Told, Windows as _, listen as program};
+    use delivery::windows::{About, News, Problem, Said, Starter, Told, Windows as _, listen as program};
     let long = std::time::Duration::from_secs(10);
     let folder = crate::kept::tests::nowhere();
     std::fs::create_dir_all(&folder).unwrap();
@@ -919,7 +996,11 @@ fn the_program_that_delivers_hears_what_is_on_screen_and_what_was_chosen() {
     ::projects::choose(&mut app, "talk", "stop");
     said(&mut app, Said::Chose { key: "talk".into(), choice: "stop".into() });
     told(&mut app, Told::NoteGone("talk".into()), &|app| asks(app) == 0);
-    told(&mut app, Told::Problems(vec!["The tracker stopped.".into()]), &|app| !app.trouble().is_empty());
+    told(
+        &mut app,
+        Told::Wrong(vec![Problem { about: About::Tracker, words: "The tracker stopped.".into() }]),
+        &|app| !app.trouble().is_empty(),
+    );
     assert!(app.trouble()[0].ends_with("says: The tracker stopped."), "{:?}", app.trouble());
     let opens = Told::Open { opens: Opens::Session(ROOT.into()), token: None };
     told(&mut app, opens, &|app| app.page == Page::Talk);
@@ -1039,6 +1120,42 @@ fn a_project_whose_record_was_removed_is_no_error() {
     assert_eq!(refused(types::Refusal::Failed("The disk is full.".into())), (true, None));
 }
 
+/// The number of the removal shows the tracker that whoever makes the record again knows of it.
+#[test]
+fn a_project_record_that_was_removed_is_made_again_once() {
+    use types::tracker::{Change, Content, Update};
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+    let mut nth = 0;
+    // Polls, and gives what was tried for the lamp since, with its ticket.
+    let mut tries = |app: &mut App, news: Vec<Update>| {
+        told.borrow_mut().news.extend(news);
+        (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+        let all = told.borrow().sent.clone();
+        let new = all.iter().enumerate().skip(std::mem::replace(&mut nth, all.len()));
+        let tried = new.filter_map(|(at, change)| match change {
+            Change::Save { id, content: Content::Project(project), revision } if project.directory == "/lamp" => {
+                Some((id.clone(), *revision, Ticket(at as u64 + 1)))
+            }
+            _ => None,
+        });
+        tried.collect::<Vec<_>>()
+    };
+    let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Changed("It was removed.".into()) };
+    let [(id, 0, first)] = &tries(&mut app, vec![Update::All(Vec::new())])[..] else { panic!("it is new here") };
+    let removed = Update::Removed { id: id.clone(), revision: 7 };
+    let [(again, 7, second)] = &tries(&mut app, vec![removed, refused(*first)])[..] else { panic!("it is made again") };
+    assert_eq!((again, ::projects::without_record(&app), &app.problem), (id, None, &None));
+    // The tracker says no again, and has no other number.
+    assert!(tries(&mut app, vec![refused(*second)]).is_empty());
+    assert!(::projects::without_record(&app).is_some() && app.problem.is_none());
+    // While the window is open it is removed once more.
+    let later = Update::Removed { id: id.clone(), revision: 9 };
+    assert!(matches!(&tries(&mut app, vec![later])[..], [(_, 9, _)]));
+}
+
 /// The server names a folder without the slash that somebody typed.
 #[test]
 fn a_slash_at_the_end_of_a_folder_makes_no_second_record() {
@@ -1064,13 +1181,15 @@ fn what_the_server_offers_is_read_where_a_task_can_be_started() {
     let mut app = app();
     let (tracker, told) = Told::new();
     app.tracker = Box::new(tracker);
-    let homes = [("a", TaskState::Next), ("b", TaskState::Done), ("c", TaskState::NeedsUser)];
-    let known = ["a", "b", "c"].map(|name| session(&format!("ses_{name}"), None, &format!("/{name}"), 1));
+    let homes =
+        [("a", TaskState::Next), ("b", TaskState::Done), ("c", TaskState::NeedsUser), ("d", TaskState::Working)];
+    let known = ["a", "b", "c", "d"].map(|name| session(&format!("ses_{name}"), None, &format!("/{name}"), 1));
     arrive(&mut app, known.to_vec());
     let records = homes.into_iter().flat_map(|(name, state)| {
         let (project, directory) = (format!("project_{name}"), format!("/{name}"));
         let is = Project { name: name.into(), directory: directory.clone(), state: ProjectState::Active };
-        let task = json!({"project": project, "goal": "Paint", "place": {"folder": directory}, "check": "", "state": state, "position": 1.0});
+        let task = json!({"project": project, "goal": "Paint", "place": {"folder": directory}, "check": "", "state": state, "position": 1.0,
+            "session": (state == TaskState::Working).then(|| format!("ses_{name}"))});
         let task: Task = serde_json::from_value(task).unwrap();
         let id = format!("task_{name}");
         [
@@ -1081,7 +1200,7 @@ fn what_the_server_offers_is_read_where_a_task_can_be_started() {
     told.borrow_mut().news.push(Update::All(records.collect()));
     // There is no server here, so the answer is that it couldn't be read.
     let until = Instant::now() + Duration::from_secs(20);
-    while app.store.catalog("/a").is_none() || app.store.catalog("/c").is_none() {
+    while ["/a", "/c", "/d"].iter().any(|home| app.store.catalog(home).is_none()) {
         assert!(Instant::now() < until, "nobody read it");
         app.poll(0.0, &mut Tx::default());
         std::thread::sleep(Duration::from_millis(10));
@@ -1477,7 +1596,7 @@ fn a_tracker_that_is_not_there_is_said_until_it_is() {
     assert!(polls(&mut app, 23.0, None), "it is drawn");
     let said = app.chat_trouble();
     assert_eq!(said.len(), 1, "{said:?}");
-    for words in ["tracker isn't running", "reactions", "tasks", "tracker.log", "Nobody answers."] {
+    for words in ["Until the work tracker is back", "reactions", "tasks", "tracker.log", "Nobody answers."] {
         assert!(said[0].contains(words), "{said:?}");
     }
     assert!(!polls(&mut app, 24.0, None), "and not again and again");
@@ -1914,6 +2033,28 @@ fn a_page_lives_as_long_as_its_file_and_is_shown_by_the_display() {
     assert!(::display::DisplayHost::own_pages(&app).is_empty());
 }
 
+#[test]
+fn a_list_in_json_opens_as_a_table_and_as_text_again() {
+    let (app, _) = shows("a.json");
+    let file = ("/work".to_owned(), "a.json".to_owned());
+    let edits = |app: &App| ::display::DisplayHost::edits(app, &file);
+    assert!(!edits(&app) && !is_open(&app, "a.json"), "JSON is text first");
+    let mut drawn = host::draw(app, (1400.0, 800.0), draw);
+    host::click(&mut drawn, "other-/work/a.json");
+    assert!(edits(&drawn.state));
+    ::display::DisplayHost::edit(&mut drawn.state, &file, &mut Tx::default());
+    assert!(is_open(&drawn.state, "a.json"));
+    drawn.frame(1.0 / 60.0);
+    assert!(host::words(&mut drawn).contains("Source"));
+    host::click(&mut drawn, "other-/work/a.json");
+    assert!(!edits(&drawn.state));
+    // Two would save it otherwise, and the page of the table would stand over the text.
+    drawn.state.poll(1.0, &mut Tx::default());
+    assert!(!is_open(&drawn.state, "a.json"));
+    let other = ("/work".to_owned(), "a.rs".to_owned());
+    assert!(::display::DisplayHost::other(&drawn.state, &other).is_none());
+}
+
 // Pointing at the display
 
 /// A capture with a picture and no marks, made in the open conversation.
@@ -2011,4 +2152,68 @@ fn a_pdf_on_the_display_is_opened_by_its_part() {
     assert!(app.pdf(&key("/two")).is_none(), "it isn't the one that is open");
     crate::parts::display::poll(&mut app, &mut Tx::default());
     assert!(app.pdf(&key("/two")).is_some() && app.pdf(&key("/work")).is_some());
+}
+
+/// The overview is asked for while the window shows Home, kept in `window.json`, and says by itself what went wrong.
+#[test]
+fn the_overview_is_written_while_the_user_looks_at_home() {
+    use types::tracker::{Author, Content, Project, ProjectState, Report, Update as Tracked, sample};
+    let (mut app, asked) = asking_in("/work", true);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    app.store.apply(Update::Limits(Vec::new()));
+    let project = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let report = Report {
+        project: "project_1".into(),
+        now: "The lamp turns.".into(),
+        waits: String::new(),
+        next: String::new(),
+    };
+    let records = vec![
+        sample("project_1", Author::User, 1, Content::Project(project)),
+        sample("report_1", Author::Agent(ROOT.into()), 2, Content::Report(report)),
+    ];
+    app.store.records.apply(Tracked::All(records.clone()));
+    overview::hear_tracker(&mut app, &Tracked::All(records), &mut Tx::default());
+
+    app.poll(0.0, &mut Tx::default());
+    asked.take(&app.agents);
+    app.poll(5.0, &mut Tx::default());
+    assert!(asked.has(&app.agents, "other call"));
+    let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Failed("Usage limit reached".into()) };
+    let waits = |app: &App| (0..1000).map(Ticket).find(|ticket| overview::shows_itself(app, &refused(*ticket)));
+    let model = ModelChoice { provider: "standin".into(), id: "standin".into(), effort: None };
+    let spent = vec![types::Spent { model, ..types::Spent::default() }];
+    let ticket = waits(&app).expect("the window asked with which model the report was written");
+    app.hear(&Update::Usage { ticket, spent }, &mut Tx::default());
+    app.poll(6.0, &mut Tx::default());
+    let ticket = waits(&app);
+    app.hear(&refused(ticket.expect("a model was asked")), &mut Tx::default());
+    assert_eq!(app.problem, None, "it stands in the overview");
+    let kept = Kept::read(app.kept.folder().to_owned()).unwrap();
+    assert_eq!(kept.part(::overview::PART).unwrap()["failed"]["project_1"]["why"], "Usage limit reached");
+}
+
+/// A killed team takes its server along, and the next one has another password.
+#[test]
+fn a_window_whose_team_ended_says_so_and_whether_there_is_another_one() {
+    let mut app = app();
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let control = folder.join("control.sock");
+    app.problem = Some("Kept.".into());
+    app.opened_by(Some(crate::team::Team::gone(control.clone())), Some("No secrets.".into()));
+    assert_eq!(app.problem.as_deref(), Some("Kept. No secrets."), "neither hides the other");
+    let tx = &mut Tx::default();
+    app.poll(10.0, tx);
+    assert!(app.trouble().is_empty(), "nobody looks while its server is there");
+    app.store.apply(Update::Offline("GET /api/event: status 401".into()));
+    assert!(app.poll(20.0, tx));
+    let [said] = &app.trouble()[..] else { panic!("{:?}", app.trouble()) };
+    assert!(said.contains("The team ended") && said.contains("can still be copied"), "{said}");
+    let team = std::os::unix::net::UnixListener::bind(&control).unwrap();
+    assert!(!app.poll(21.0, tx), "it doesn't look all the time");
+    assert!(app.poll(22.0, tx));
+    assert!(app.trouble()[0].contains("started again") && app.trouble().len() == 1);
+    drop(team);
+    std::fs::remove_dir_all(folder).unwrap();
 }

@@ -54,8 +54,19 @@ impl DisplayHost for Window {
     }
     /// An editor that does everything with its file.
     #[cfg(test)]
-    fn edits(&self, path: &str) -> bool {
+    fn edits(&self, (_, path): &Id) -> bool {
         path.ends_with(".reef")
+    }
+    #[cfg(test)]
+    fn go_to(&mut self, file: &Id, (first, last): (u32, u32)) -> bool {
+        // The first time it isn't read yet.
+        let tried = host::Done::Said(format!("{} is asked for lines", file.1));
+        if !self.done.contains(&tried) {
+            self.done.push(tried);
+            return false;
+        }
+        self.done.push(host::Done::Said(format!("{} goes to {first} to {last}", file.1)));
+        true
     }
     #[cfg(test)]
     fn edit(&mut self, file: &Id, _: &mut Tx) {
@@ -288,6 +299,26 @@ fn asked_in_parts(look: Look) -> Window {
     stage
 }
 
+/// A file that moves to where another one is. The harness said so with the request.
+fn asked_move(look: Look) -> Window {
+    let mut stage = asked_change(look);
+    let (request, path) = ("per_first_lamp".to_owned(), "src/lamp.rs".to_owned());
+    let approval = types::Approval {
+        moves: vec![types::Moved { from: "src/old.rs".into(), to: path.clone() }],
+        replaces: vec![path.clone()],
+        ..types::Approval::default()
+    };
+    stage.store.apply(Update::Asked(types::Request {
+        id: request.clone(),
+        session: Some(ROOT.into()),
+        directory: None,
+        ask: types::Ask::Approval(approval),
+    }));
+    let patch = format!("--- /work/lighthouse/src/old.rs\n+++ /work/lighthouse/src/old.rs\n{HUNKS}");
+    hear(&mut stage, &Update::AskedChange { request, path, patch }, &mut Tx::default());
+    stage
+}
+
 fn asked_change(look: Look) -> Window {
     let item = Item::Asked { request: "per_first_lamp".into(), path: "src/lamp.rs".into() };
     let mut stage = one(look, item);
@@ -385,6 +416,7 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("display/asked-parts", "The same in two parts, with hidden characters", ONE, asked_in_parts, draw),
+        Scene::new("display/asked-move", "A file that would move over another one", ONE, asked_move, draw),
         Scene::new("display/asked", "What a request would change in a file", ONE, asked_change, draw),
         Scene::new(
             "display/terminal",

@@ -41,6 +41,9 @@ pub const BODY: usize = 200;
 /// The same for the title of a conversation.
 pub const TITLE: usize = 80;
 
+/// How often every window gets a sign of life. It gives up on this program after three times as long (`windows.rs`).
+pub const ALIVE: Time = 10 * SECOND;
+
 /// How long the tracker may be out of reach before the user is told. It takes a moment to start, and is asked every second.
 pub const OUT_OF_REACH: Time = 2 * SECOND;
 
@@ -69,6 +72,15 @@ pub const LOST: Time = DAY;
 pub const SAVE_AGAIN: Time = 10 * SECOND;
 /// How long a notification is remembered, to take it back or to open what it is about.
 pub const REMEMBER: Time = 7 * DAY;
+
+/// How long the user has to say that a phone is theirs. The program for phones counts the same time, and decides.
+pub const PAIRING: Time = 10 * MINUTE;
+/// How long the id of one that was dealt with is remembered.
+pub const SETTLED: Time = 30 * DAY;
+/// How much of a phone's name is shown, in characters.
+pub const DEVICE: usize = 40;
+/// A click on a notification this soon after it came was meant for what was there before. Windows look after their own notes.
+pub const TOO_SOON: Time = 500;
 
 /// How long a window may take to open after a click on a notification.
 pub const OPENING: Time = MINUTE;
