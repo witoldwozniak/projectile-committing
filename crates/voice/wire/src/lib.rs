@@ -143,6 +143,9 @@ pub enum Tell {
         /// Words can be missing at its beginning, and that can be a "don't". So the user has to look at it before it is sent.
         /// They are also asked aloud, which ends with [`Tell::Checked`] if they answer that.
         check: bool,
+        /// It began soon after the last one, before anything was said, so it goes on with that. A pause can have ended a
+        /// sentence too soon.
+        follows: bool,
     },
     /// The user said whether the last words with `check` may be sent. It comes only after they heard those words.
     Checked {
@@ -219,6 +222,10 @@ pub const LISTENED_TO: &str = "[The user has switched to voice: your answers are
      written down by speech recognition, so a word can be wrong. Say the point in a few short sentences, in the \
      language the user speaks, the way one talks. Code, tables and long lists aren't read out. The user sees them on \
      the screen.]";
+
+/// What it is told when it has read a message already, and the user goes on with it.
+pub const GOES_ON: &str = "[The next message goes on with the user's last one. A pause ended that too soon, so read both as \
+     one.]";
 
 /// What it is told when the voice is switched off again.
 pub const READ_AGAIN: &str = "[The user has switched voice off and reads your answers again.]";

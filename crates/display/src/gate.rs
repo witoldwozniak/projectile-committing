@@ -62,6 +62,8 @@ pub enum Asks {
     File(String, Sender<Content>),
     /// Something from a server with this name. It was refused.
     Out(String),
+    /// Nothing, because this computer started no thread to answer it. This says why.
+    Unanswered(String),
 }
 
 pub enum Content {
@@ -89,11 +91,12 @@ struct Door {
 }
 
 impl Gate {
+    /// It fails when the computer gives it no port or no thread.
     pub fn new(may: May, waker: Waker) -> std::io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let address = listener.local_addr()?;
         let mut random = [0; 32];
-        getrandom::fill(&mut random).expect("the system has random numbers");
+        getrandom::fill(&mut random).map_err(|why| std::io::Error::other(why.to_string()))?;
         let password: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
         let pass = format!("Basic {}", kind::base64(format!("{USER}:{password}").as_bytes()));
         let (tell, asks) = channel();
@@ -110,16 +113,16 @@ impl Gate {
                     door.connections.fetch_sub(1, Ordering::AcqRel);
                     continue;
                 }
-                let door = door.clone();
+                let own = door.clone();
                 let answers = move || {
                     // The browser goes away in the middle whenever it likes.
-                    let _ = answer(&door, stream);
-                    door.connections.fetch_sub(1, Ordering::AcqRel);
+                    let _ = answer(&own, stream);
+                    own.connections.fetch_sub(1, Ordering::AcqRel);
                 };
-                std::thread::Builder::new()
-                    .name("display-page".to_owned())
-                    .spawn(answers)
-                    .expect("the system starts a thread");
+                let started = std::thread::Builder::new().name("display-page".to_owned()).spawn(answers);
+                if let Err(why) = started {
+                    door.unanswered(&why);
+                }
             }
         })?;
         Ok(Self { may, address, password, asks, open })
@@ -140,6 +143,16 @@ impl Gate {
     /// What was asked for since the last time.
     pub fn asks(&self) -> impl Iterator<Item = Asks> {
         self.asks.try_iter()
+    }
+}
+
+impl Door {
+    /// No thread started for a connection, so it was closed.
+    fn unanswered(&self, why: &std::io::Error) {
+        self.connections.fetch_sub(1, Ordering::AcqRel);
+        // When the page is gone, nobody needs to know.
+        let _ = self.tell.send(Asks::Unanswered(why.to_string()));
+        (self.waker)();
     }
 }
 
@@ -308,6 +321,25 @@ mod tests {
 
     fn gate() -> Gate {
         Gate::new(May::HaveFiles, Arc::new(|| {})).unwrap()
+    }
+
+    #[test]
+    fn a_connection_without_a_thread_is_told_and_takes_no_place() {
+        let (tell, asks) = channel();
+        let connections = Arc::new(AtomicUsize::new(1));
+        let door = Door {
+            pass: String::new(),
+            may: May::HaveFiles,
+            tell,
+            waker: Arc::new(|| {}),
+            connections: connections.clone(),
+        };
+        door.unanswered(&std::io::Error::other("no more threads"));
+        assert_eq!(connections.load(Ordering::Acquire), 0);
+        assert!(matches!(asks.try_recv(), Ok(Asks::Unanswered(why)) if why == "no more threads"));
+        drop(asks);
+        connections.store(1, Ordering::Release);
+        door.unanswered(&std::io::Error::other("the page is gone"));
     }
 
     /// What the gate at `address` answers to `request`, which comes with `password`.
