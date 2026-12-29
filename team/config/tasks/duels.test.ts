@@ -418,7 +418,7 @@ async function won(name: string, ...turns: object[]) {
 	const [winner, session] = [attempts[0]!, await sessionOf(attempts[0]!)]
 	await world.choose(duel, { winner })
 	await until("its next step", async () => (await world.steps(session)).at(-1)?.state.status === "running" && (await state(winner)) === "working")
-	return { winner, session, coordinator }
+	return { winner, session, coordinator, goal }
 }
 
 test("the user stops the winner of a duel, and the same Worker goes on when they start it again", async () => {
@@ -431,6 +431,40 @@ test("the user stops the winner of a duel, and the same Worker goes on when they
 	await world.start(winner, { ...fields }, revision)
 	await until("its end", async () => (await state(winner)) === "done")
 	expect(await sessionOf(winner)).toBe(session)
+}, LIMIT)
+
+test("a winner that is started again with something else gets a Worker like any other task", async () => {
+	if (!world.tracker) return
+	const REED = { provider: "second", id: "reed-4" }
+	for (const [name, change] of [["with another model", { model: REED }], ["with another check", { check: "It is bright." }]] as const) {
+		const { winner, session, coordinator, goal } = await won(name, shell("sleep 60"))
+		const word = async (state: string) => {
+			const { fields, revision } = await world.task(winner)
+			return state === "working" ? world.start(winner, { ...fields }, revision) : world.save(winner, { ...fields, state }, revision)
+		}
+		await word("failed")
+		await until("it to stop", async () => !(await world.active()).includes(session))
+		world.answers.unshift({ said: `What to do:\n> ${goal}`, turns: [end("done", "It is open."), { text: "(quiet)" }] })
+		const { fields, revision } = await world.task(winner)
+		saves(coordinator, winner, { ...fields, ...change }, revision)
+		await word("working")
+		await until("another Worker to be through", async () => {
+			// An agent changed it, so the user may be shown what it gives first.
+			if ((await world.events(winner)).at(-1)?.text.startsWith("Start it like that?") && (await state(winner)) !== "working") await word("working")
+			return (await state(winner)) === "done" && (await sessionOf(winner)) !== session
+		})
+		const next = await sessionOf(winner)
+		expect(next).not.toStartWith("ses_duel")
+		const { title, model } = await world.info(next)
+		expect(title).not.toContain("Attempt")
+		const wanted = "model" in change ? REED : HERON
+		expect({ provider: model!.providerID, id: model!.id }).toEqual(wanted)
+		expect((await world.task(winner)).fields.model).toEqual(wanted)
+		const [first] = await heard(next)
+		expect(first).not.toContain("Others got the same task")
+		// Its first conversation belongs to no task any more, and is still that of the winner.
+		expect(await world.use(coordinator, "opencode_session_read", { sessionID: session })).not.toContain("attempt in a duel")
+	}
 }, LIMIT)
 
 test("the winner of a duel goes on with one click when it is held back afterward", async () => {

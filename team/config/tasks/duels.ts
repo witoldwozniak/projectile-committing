@@ -151,6 +151,20 @@ export class Duels {
 		return undefined
 	}
 
+	/** The same, as long as the user hasn't chosen. After that the winner is a task like any other. */
+	async open(task: string) {
+		const found = await this.of(task)
+		return found && !isChosen(found.duel) ? found : undefined
+	}
+
+	/** The task that the conversation of an attempt was made for, also when another Worker has it since. */
+	async #taskOf(attempt: string): Promise<Kept<Task> | undefined> {
+		const now = (await this.around.tasks()).findLast(({ fields }) => fields.session === attempt)
+		if (now) return now
+		const made = (await this.around.storage.get(`worker:${attempt}`)) as { task: string } | undefined
+		return made && this.around.task(made.task)
+	}
+
 	/** Whether the task is an attempt that nobody may know more of, or one that didn't win. */
 	async isSilent(task: string): Promise<boolean> {
 		const found = await this.of(task)
@@ -428,7 +442,7 @@ export class Duels {
 	/** Why the attempt that a session belongs to does nothing more by itself: what the user started is over. */
 	async isOver(session: string): Promise<string | undefined> {
 		const caller = await this.attemptOf(session)
-		const task = caller && (await this.around.tasks()).findLast(({ fields }) => fields.session === caller)
+		const task = caller && (await this.#taskOf(caller))
 		const found = task && (await this.of(task.id))
 		if (!found || found.duel.winner === task.id) return undefined
 		if (isChosen(found.duel) && !found.duel.back) return "The user has decided the duel, and didn't choose this attempt."
@@ -575,15 +589,15 @@ export class Duels {
 		const target = typeof given.sessionID === "string" ? given.sessionID : undefined
 		if (/^opencode_session_/.test(tool) && target && target !== session) {
 			const other = await this.attemptOf(target)
-			const task = other && (await this.around.tasks()).findLast(({ fields }) => fields.session === other)
+			const task = other && (await this.#taskOf(other))
 			if (other && other !== caller && (!task || (await this.isSilent(task.id)))) return "This conversation is an attempt in a duel, and nobody reads or changes it until the user has chosen."
 		}
 		if (!caller) return undefined
-		const task = (await this.around.tasks()).findLast(({ fields }) => fields.session === caller)
+		const task = await this.#taskOf(caller)
 		const found = task && (await this.of(task.id))
 		if (task && found && !(await this.isSilent(task.id))) return undefined
 		if (/^(tracker_|opencode_session_|opencode_worktree_|automation_)/.test(tool)) return ALONE
-		const own = task?.fields.session && ((await this.around.storage.get(`worker:${task.fields.session}`)) as { directory: string } | undefined)?.directory
+		const own = task && ((await this.around.storage.get(`worker:${caller}`)) as { directory: string } | undefined)?.directory
 		const worktrees = own ? dirname(own) : undefined
 		const shared = own && sharedGit(own)
 		/** Whether the path is outside its own folder and leads to the others. */

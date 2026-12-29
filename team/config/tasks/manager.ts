@@ -451,7 +451,7 @@ export class Manager {
 		}
 
 		const place = await this.#place(wish, projectID, chosen.length)
-		const duel = record && (await this.duels.of(record.id))
+		const duel = record && (await this.duels.open(record.id))
 		if (duel && !duel.duel.models[record.id]) throw new Refused("An attempt in a duel names a model.")
 		if (starter) await this.#countStarts(starter, chosen.length)
 		const tasks = await this.#tasks()

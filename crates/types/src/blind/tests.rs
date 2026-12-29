@@ -374,6 +374,68 @@ fn an_agents_duel_takes_in_none_of_the_users_tasks_whatever_their_state() {
 }
 
 #[test]
+fn the_winners_first_conversation_stays_shown_when_its_task_gets_another_worker() {
+    let told = |window: &mut Window| {
+        // The program tells what came out of each attempt, with its conversation.
+        for at in 0..3 {
+            let event = tracker::Event {
+                project: "project_1".into(),
+                task: Some(format!("task_{at}")),
+                who: Author::Agent(session(at)),
+                what: tracker::Happened::Finished,
+                text: "It is lit.".into(),
+                why: None,
+                asks: None,
+                leads_to: Some(tracker::LeadsTo::Session(session(at))),
+                at: 1,
+            };
+            window.record(&format!("event_{at}"), Content::Event(event));
+        }
+    };
+    let mut window = running();
+    (0..3).for_each(|at| window.task(at, TaskState::Done, false));
+    told(&mut window);
+    assert!(window.blind.hides(&session(1)));
+    window.duel(Some(Verdict::Winner("task_1".into())));
+    let Content::Task(task) = window.blind.tasks["task_1"].content.clone() else { panic!() };
+    let next = Task { session: Some("ses_next".into()), state: TaskState::Working, ..*task };
+    window.record("task_1", Content::Task(Box::new(next)));
+    assert!(!window.blind.hides(&session(1)));
+    window.runs(1, Some(2000));
+    assert_eq!(window.store.session(&session(1)).unwrap().model, Some(model("wagtail-3")));
+    // Also in a window that starts only now.
+    let records = window.store.records.iter().cloned().collect();
+    let mut later = Window::default();
+    later.tracker(tracker::Update::All(records));
+    later.runs(1, Some(2000));
+    assert_eq!(later.store.session(&session(1)).unwrap().model, Some(model("wagtail-3")));
+
+    // An agent that writes such an event about the conversation of an open duel shows nothing with it.
+    let mut window = running();
+    let old = Duel {
+        project: "project_1".into(),
+        task: "task_old".into(),
+        attempts: vec!["task_9".into()],
+        kind_of_work: "tests".into(),
+        choice: Some(Verdict::Tie),
+    };
+    window.record("duel_0", Content::Duel(old));
+    let event = tracker::Event {
+        project: "project_1".into(),
+        task: Some("task_9".into()),
+        who: Author::Agent("ses_a".into()),
+        what: tracker::Happened::Finished,
+        text: String::new(),
+        why: None,
+        asks: None,
+        leads_to: Some(tracker::LeadsTo::Session(session(0))),
+        at: 1,
+    };
+    window.record("event_9", Content::Event(event));
+    assert!(window.blind.hides(&session(0)));
+}
+
+#[test]
 fn an_attempt_that_lost_is_no_task_like_any_other() {
     let mut window = running();
     (0..3).for_each(|at| window.task(at, TaskState::Done, false));

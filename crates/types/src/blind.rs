@@ -19,7 +19,7 @@ use std::sync::LazyLock;
 use serde_json::Value;
 
 use crate::agents::Place;
-use crate::tracker::{self, Author, Content, Duel, Record, Records, Task, TaskState, Verdict};
+use crate::tracker::{self, Author, Content, Duel, Event, LeadsTo, Record, Records, Task, TaskState, Verdict};
 use crate::{
     Answer, Ask, Command, Family, Halt, Message, ModelChoice, Notice, Questions, Refusal, Request, Runs, Session,
     Spent, Store, Ticket, Update, UsageOf,
@@ -154,6 +154,9 @@ pub struct Blind {
     duels: BTreeMap<String, Record>,
     /// All tasks, as the tracker has them.
     tasks: BTreeMap<String, Record>,
+    /// The tasks for which events name the conversation of an attempt. The task itself names another one when the winner's Worker
+    /// was replaced since.
+    named: HashMap<String, HashSet<String>>,
     family: Family,
     /// The sessions of attempts and what they started, as the harness has them.
     sessions: HashMap<String, Session>,
@@ -620,6 +623,12 @@ impl Blind {
         let kept = match &record.content {
             Content::Duel(_) => &mut self.duels,
             Content::Task(_) => &mut self.tasks,
+            Content::Event(Event { task: Some(task), leads_to: Some(LeadsTo::Session(session)), .. })
+                if is_attempt(session) =>
+            {
+                self.named.entry(session.clone()).or_default().insert(task.clone());
+                return;
+            }
             _ => return,
         };
         if let Content::Task(task) = &record.content
@@ -754,7 +763,10 @@ impl Blind {
                 matches!(task, Some(Content::Task(task)) if task.session.as_deref() == Some(&*attempt))
             })
         };
-        let decided = self.duels().any(|(_, duel)| duel.choice.is_some() && has(duel));
+        let named = |duel: &Duel| {
+            self.named.get(&*attempt).is_some_and(|tasks| duel.attempts.iter().any(|task| tasks.contains(task)))
+        };
+        let decided = self.duels().any(|(_, duel)| duel.choice.is_some() && (has(duel) || named(duel)));
         // An agent can write any session into the task of an older duel.
         !decided || self.duels().any(|(record, duel)| is_open(record, duel) && has(duel))
     }
