@@ -44,7 +44,7 @@ impl std::ops::Deref for Picture {
 enum Content {
     Picture(Picture),
     Pdf(Arc<[u8]>),
-    Text(TextEdit),
+    Text(Box<TextEdit>),
     /// What came isn't what it is said to be.
     Broken(&'static str),
 }
@@ -150,7 +150,7 @@ impl Attached {
         self.known
             .values()
             .flatten()
-            .find_map(|content| if let Content::Text(edit) = content { Some(edit) } else { None })
+            .find_map(|content| if let Content::Text(edit) = content { Some(&**edit) } else { None })
     }
 
     /// The connection was lost, and what was asked for may never come.
@@ -208,7 +208,7 @@ fn read(file: &Attachment, cache: &mut ImageCache) -> Result<Content, String> {
             };
             let mut edit = TextEdit::new(text);
             edit.set_caret(0);
-            Content::Text(edit)
+            Content::Text(Box::new(edit))
         }
     })
 }
