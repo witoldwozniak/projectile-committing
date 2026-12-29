@@ -20,9 +20,12 @@ enum Known {
     SearchEndsWithTheConversation,
     /// `an_answer_is_not_lost_with_the_conversation`
     AnswerGoesWithTheConversation,
+    /// `tab_after_a_click_never_leads_to_send`: Shift+Tab does.
+    ShiftTabLeadsToSend,
 }
 
-const KNOWN: &[Known] = &[Known::SearchEndsWithTheConversation, Known::AnswerGoesWithTheConversation];
+const KNOWN: &[Known] =
+    &[Known::SearchEndsWithTheConversation, Known::AnswerGoesWithTheConversation, Known::ShiftTabLeadsToSend];
 
 /// Whether `fault` isn't mended yet.
 fn waits(fault: Known) -> bool {
@@ -799,7 +802,7 @@ impl Writer {
         self.did.gone += 1;
         // What the button itself did counts for it.
         self.used.drawn.state.asked.clear();
-        let shift = self.used.dice.one_in(2);
+        let shift = self.used.dice.one_in(2) && !waits(Known::ShiftTabLeadsToSend);
         self.say(format!("goes on with Tab, backward: {shift}"));
         self.key(Key::Tab, Mods { shift, ..Mods::NONE });
         (0..self.used.dice.upto(6)).for_each(|_| self.frame());
