@@ -32,6 +32,12 @@ pub enum Mode {
     Folder,
 }
 
+/// It holds until something else is typed.
+struct Problem {
+    typed: String,
+    why: String,
+}
+
 pub struct Finder {
     mode: Mode,
     query: TextEdit,
@@ -40,7 +46,7 @@ pub struct Finder {
     /// The session that was open, which its commands are about.
     here: Option<String>,
     /// Why the folder can't be opened.
-    problem: Option<String>,
+    problem: Option<Problem>,
     index: Index,
     /// What fits the words in `searched`.
     found: Vec<Found>,
@@ -434,6 +440,12 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
     }
 }
 
+impl Finder {
+    fn fails(&mut self, why: String) {
+        self.problem = Some(Problem { typed: self.query.text.to_string(), why });
+    }
+}
+
 /// Has the user pick the folder of a project in a window of the system.
 fn pick<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
     if std::mem::replace(&mut s.projects_mut().picks, true) {
@@ -460,7 +472,7 @@ fn pick<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
             // Where the path can still be typed.
             Err(problem) => match &mut s.projects_mut().finder {
                 Some(finder) if finder.mode == Mode::Folder => {
-                    finder.problem = Some(problem);
+                    finder.fails(problem);
                     tx.focus("finder-field", false);
                 }
                 _ => s.say(problem),
@@ -479,7 +491,7 @@ fn enter<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
             let folder = if query.len() > 1 { query.trim_end_matches('/') } else { &query };
             run(s, Act::Go(Place::New(folder.to_owned())), tx);
         } else if let Some(finder) = &mut s.projects_mut().finder {
-            finder.problem = Some("Write the whole path, such as /home/me/project.".into());
+            finder.fails("Write the whole path, such as /home/me/project.".into());
         }
         return;
     }
@@ -531,7 +543,6 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .min_w(0.0)
         .on_edit(|s: &mut H| {
             let finder = s.projects_mut().finder.as_mut().expect("the field is in the finder");
-            finder.problem = None;
             &mut finder.query
         })
         .on_input_key(|s: &mut H, ev, tx: &mut Tx| keys(s, &ev.key, tx))
@@ -579,7 +590,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         let act = found.act.clone();
         rows.push(row.on_press(move |s: &mut H, tx: &mut Tx| run(s, act.clone(), tx)));
     }
-    let hint = match (finder.mode, finder.problem.as_deref()) {
+    let problem = finder.problem.as_ref().filter(|problem| problem.typed == *query).map(|problem| &*problem.why);
+    let hint = match (finder.mode, problem) {
         (_, Some(problem)) => Some(problem),
         (Mode::Folder, None) => Some("Enter starts a conversation there."),
         (Mode::Search, None) if query.trim().is_empty() => Some(OPENED),
@@ -588,7 +600,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     };
     let hint = hint.map(|words| {
         let words = bits::note(look, words).wrap();
-        let words = if finder.problem.is_some() { words.color(look.failed).role("alert") } else { words };
+        let words = if problem.is_some() { words.color(look.failed).role("alert") } else { words };
         row().w_full().px(space::S).py(space::S).child(words)
     });
     let list = col()
