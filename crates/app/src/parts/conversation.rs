@@ -346,4 +346,25 @@ mod tests {
         assert_eq!(first(&drawn), before, "whoever reads further up stays there");
         assert_eq!(drawn.state.problem.as_deref(), Some("Nobody has read this."));
     }
+
+    #[test]
+    fn the_buttons_of_the_text_box_work_while_a_message_flies_over_them() {
+        let (mut drawn, asked) = window(2, false);
+        let send = format!("send-{HERE}");
+        host::click(&mut drawn, &send);
+        let flying = format!("sent-{}", sent_id(&drawn));
+        drawn.update(|s, _| s.writing_mut().edit = TextEdit::new("And the pier."));
+        drawn.frame(0.002);
+        let ([left, upper, wide, high], _) = drawn.presented(&send).unwrap();
+        let ([x, y, w, h], _) = drawn.presented(&flying).unwrap();
+        let (from, to) = ((left.max(x), upper.max(y)), ((left + wide).min(x + w), (upper + high).min(y + h)));
+        assert!(from.0 + 2.0 < to.0 && from.1 + 2.0 < to.1, "the words lie over a part of the button");
+        let at = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+        drawn.pointer_down(at.0, at.1);
+        drawn.pointer_up(at.0, at.1);
+        drawn.frame(FRAME);
+        assert!(drawn.state.writing().edit.text.is_empty(), "the click reached the button");
+        let went = asked.take(&drawn.state.agents);
+        assert_eq!(went.iter().filter(|asked| asked.starts_with("send")).count(), 2, "{went:?}");
+    }
 }
