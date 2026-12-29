@@ -182,7 +182,7 @@ fn a_chat_that_comes_back_takes_the_keyboard_from_nobody() {
 /// A narrow window shows the chat or the display.
 #[test]
 fn the_main_chat_is_on_screen_only_while_it_is_drawn() {
-    let (mut drawn, _) = window_of(THERE, "/work", (900.0, 700.0));
+    let (mut drawn, _) = window_of(THERE, "/work", (700.0, 700.0));
     assert_eq!(drawn.state.chats(), [HERE]);
     event(&mut drawn, HERE, "permission.asked", approval(HERE));
     drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
@@ -210,6 +210,25 @@ fn a_request_counts_from_when_nothing_lies_over_it_any_more() {
     assert!(::projects::is_open(&drawn.state), "the command palette");
     press(&mut drawn, Key::Escape);
     assert!(!::projects::is_open(&drawn.state));
+    click(&mut drawn, &once);
+    assert!(!drawn.state.store.answering("per_ses_here"), "it has only just come into sight");
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    click(&mut drawn, &once);
+    assert!(drawn.state.store.answering("per_ses_here"));
+}
+
+/// The same where the list of conversations is folded and lies over the chat.
+#[test]
+fn a_request_counts_from_when_the_folded_list_is_gone() {
+    let (mut drawn, _) = window_of(THERE, "/work", (700.0, 900.0));
+    drawn.state.projects.canvas_first = false;
+    event(&mut drawn, HERE, "permission.asked", approval(HERE));
+    click(&mut drawn, "show-channels");
+    assert!(::projects::is_open(&drawn.state), "the list");
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    press(&mut drawn, Key::Escape);
+    assert!(!::projects::is_open(&drawn.state));
+    let once = format!("once-per_{HERE}");
     click(&mut drawn, &once);
     assert!(!drawn.state.store.answering("per_ses_here"), "it has only just come into sight");
     drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
@@ -250,8 +269,8 @@ fn foots(drawn: &Runtime<App>) -> [bool; 2] {
 fn a_threads_request_stands_where_it_can_be_seen() {
     // A window that shows only the chat, one that shows only the display, one that is very low, and a common one.
     for (size, display, expected) in [
-        ((900.0, 700.0), false, [true, false]),
-        ((900.0, 700.0), true, [false, true]),
+        ((700.0, 700.0), false, [true, false]),
+        ((700.0, 700.0), true, [false, true]),
         ((1400.0, 280.0), false, [true, true]),
         ((1400.0, 700.0), false, [false, true]),
     ] {

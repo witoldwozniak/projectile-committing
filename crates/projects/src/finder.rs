@@ -449,11 +449,7 @@ impl Finder {
 /// Why `folder` shouldn't be a project, when it holds everything the user has.
 fn too_wide(folder: &str) -> Option<String> {
     let folder = std::path::Path::new(folder);
-    let is = if folder.parent().is_some_and(host::holds_home) {
-        "This is your home folder"
-    } else {
-        "Your home folder is in there"
-    };
+    let is = if host::is_home(folder) { "This is your home folder" } else { "Your home folder is in there" };
     host::holds_home(folder).then(|| {
         format!(
             "{is}. Agents could read and change everything in it, such as your keys and documents. Enter opens it \

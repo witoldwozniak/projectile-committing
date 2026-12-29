@@ -38,7 +38,8 @@ What it does today:
   conversation and thread has a canvas of its own. Markdown, web pages, tables, drawings and pictures show formatted,
   code shows at the lines the agent names, and a file that changes on disk changes on screen. You can close a pane, drag
   the dividers (a double-click centers one), switch to a file's source, and follow a link to another file of the project.
-  Chat and canvas swap places with a button or `Ctrl+\`. A narrow window shows one of them, with a button to switch.
+  Chat and canvas swap places with a button or `Ctrl+\`. In a narrow window the list of conversations folds
+  behind a button, and a narrower one shows the chat or the canvas, with a button to switch.
 - **Two chats at once.** A thread's card, and "+" on the canvas, open its chat there, beside the conversation that you are in.
   Both work at the same time: keys go where you clicked, and a request of the thread stands in its own chat, so you can go on
   writing in the other. A file from a thread that works in a folder of its own opens over the window, from that folder.
@@ -135,7 +136,6 @@ plugin's folder in the server's `opencode.json`:
   here, and the display offers to open it in another program. The process finds fonts in the folders of the system and in
   the usual ones of the user, also through links there, but not in others that a file of fontconfig names. Such a file
   is ignored when a link leads to it.
-- A crash takes what is still open in the page of an editor, such as a cell that you are typing in.
 - The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
   is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
 - A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
