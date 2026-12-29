@@ -176,12 +176,12 @@ impl Kept {
 }
 
 /// What goes into [`PARTS`], and the long texts by the names of their files.
-struct Aside {
-    rest: Value,
-    files: BTreeMap<String, String>,
+pub struct Aside {
+    pub rest: Value,
+    pub files: BTreeMap<String, String>,
 }
 
-fn aside(value: &Value) -> Aside {
+pub fn aside(value: &Value) -> Aside {
     let mut files = BTreeMap::new();
     let rest = without_long(value, &mut files);
     Aside { rest, files }
@@ -224,7 +224,7 @@ fn names_long(value: &Value) -> bool {
     }
 }
 
-fn with_long(folder: &Path, value: &mut Value) -> Result<(), String> {
+pub fn with_long(folder: &Path, value: &mut Value) -> Result<(), String> {
     if let Some(name) = value.get(ASIDE).and_then(Value::as_str) {
         // Only a name of ours, so that nothing else is read by it.
         if !name.starts_with("text-") || name.contains(['/', '\\']) {
@@ -274,7 +274,7 @@ fn change(folder: &Path, name: &str, before: &Value, after: &Value) -> Result<Va
 }
 
 /// Keeps other windows from the files. The system lets go of it when it is closed: when it is dropped, or with the program.
-fn lock(folder: &Path) -> io::Result<File> {
+pub fn lock(folder: &Path) -> io::Result<File> {
     fs::create_dir_all(folder)?;
     let lock = File::create(folder.join(LOCK))?;
     lock.lock()?;
@@ -391,7 +391,7 @@ fn write(folder: &Path, name: &str, what: &impl Serialize) -> Result<(), String>
 }
 
 /// Writes beside the old file first, so that a crash leaves either the old one or the new one.
-fn write_text(folder: &Path, name: &str, text: &str) -> Result<(), String> {
+pub fn write_text(folder: &Path, name: &str, text: &str) -> Result<(), String> {
     let (file, new) = (folder.join(name), folder.join(format!("{name}.{}.new", std::process::id())));
     let written = fs::create_dir_all(folder)
         .and_then(|()| create(&new))

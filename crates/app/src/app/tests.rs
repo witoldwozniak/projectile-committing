@@ -2385,3 +2385,270 @@ fn a_window_whose_team_ended_says_so_and_whether_there_is_another_one() {
     drop(team);
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+// What is typed on the display, when the window crashes
+
+fn copies(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let list = |folder: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(folder).map_or_else(|_| Vec::new(), |all| all.map(|one| one.unwrap().path()).collect())
+    };
+    let files = list(&folder.join("unsaved")).into_iter().flat_map(|window| list(&window));
+    files.filter(|file| file.extension().is_some_and(|end| end == "json")).collect()
+}
+
+/// Draws on from `at` until `is_so`, for two seconds at most. Returns how long it took.
+fn within(app: &mut App, at: f64, mut is_so: impl FnMut(&App) -> bool) -> f64 {
+    let start = Instant::now();
+    loop {
+        let passed = start.elapsed().as_secs_f64();
+        app.poll(at + passed, &mut Tx::default());
+        if is_so(app) {
+            return passed;
+        }
+        assert!(passed < 2.0, "it didn't happen: {:?}", app.problem);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether one of the copies has these words.
+fn copied(folder: &std::path::Path, words: &str) -> bool {
+    copies(folder).iter().any(|file| std::fs::read_to_string(file).is_ok_and(|text| text.contains(words)))
+}
+
+/// The window is gone without having closed.
+fn crash(mut app: App) -> std::path::PathBuf {
+    app.crash.ends_with_the_process();
+    app.kept.folder().to_owned()
+}
+
+/// The next window of `folder`, with a connection.
+fn next_window(folder: &std::path::Path) -> App {
+    let mut app = window_with(Conversation::New(ROOT.into()), Kept::read(folder.to_owned()).unwrap());
+    hear(&mut app, Incoming::Opened);
+    app.poll(0.0, &mut Tx::default());
+    app
+}
+
+/// `file` is open with "one", and `text` was typed over it.
+fn typed_in(file: &str, text: &str) -> (App, std::path::PathBuf) {
+    let (mut app, _) = shows(file);
+    arrives(&mut app, "b25lCg==");
+    app.poll(0.0, &mut Tx::default());
+    edited(&mut app, file).change(text.into(), 1, 0.0);
+    let folder = app.kept.folder().to_owned();
+    (app, folder)
+}
+
+#[test]
+fn what_was_typed_a_second_before_a_crash_is_in_the_next_window() {
+    let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
+    let took = within(&mut app, 0.0, |_| copied(&folder, "one\\ntwo"));
+    assert!(took < 1.1, "{took}");
+    crash(app);
+    let mut next = next_window(&folder);
+    assert_eq!(edited(&mut next, "a.md").text(), "one\ntwo\n");
+    // The file is as it was, so what was typed is written, and then the copy goes.
+    arrives(&mut next, "b25lCg==");
+    let own = |folder: &std::path::Path| std::fs::read_dir(folder.join("unsaved")).unwrap().count();
+    within(&mut next, 1.0, |_| own(&folder) == 1);
+    answer_all(&mut next, |ticket| Update::Written { ticket, version: "2".into() });
+    within(&mut next, 3.0, |_| copies(&folder).is_empty());
+    assert!(next.problem.is_none() && !is_open(&next, "a.md"), "it is saved, and no tab has it");
+    next.quit();
+    assert_eq!(own(&folder), 0);
+}
+
+/// Those that read a file whole. The other two write each change into the file at once.
+#[test]
+fn every_editor_gets_back_what_was_done_before_a_crash() {
+    use base64::Engine as _;
+    let whole = ::editors::EDITORS.iter().filter(|editor| editor.answers(std::path::Path::new("/work/a")).is_none());
+    let mut names = Vec::new();
+    for editor in whole {
+        let file = format!("a{}", editor.endings()[0]);
+        let (mut app, _) = shows(&file);
+        let blank = editor.blank();
+        arrives(&mut app, &base64::engine::general_purpose::STANDARD.encode(&blank));
+        app.poll(0.0, &mut Tx::default());
+        let turn = edited(&mut app, &file).turn();
+        edited(&mut app, &file).change(format!("{blank}typed before the crash"), turn, 0.0);
+        let folder = app.kept.folder().to_owned();
+        within(&mut app, 0.0, |_| copied(&folder, "typed before the crash"));
+        crash(app);
+        let mut next = next_window(&folder);
+        assert_eq!(edited(&mut next, &file).text(), format!("{blank}typed before the crash"), "{file}");
+        names.push(editor.name());
+    }
+    assert_eq!(names, ["document", "whiteboard", "sheet", "presentation", "design"]);
+}
+
+#[test]
+fn a_window_that_closes_leaves_what_was_typed_in_one_place_only() {
+    let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
+    within(&mut app, 0.0, |_| copied(&folder, "two"));
+    app.quit();
+    assert!(copies(&folder).is_empty());
+    let mut next = next_window(&folder);
+    assert_eq!(edited(&mut next, "a.md").text(), "one\ntwo\n");
+    // It crashes too, after it went on. The older text isn't asked about, and nothing is there twice.
+    edited(&mut next, "a.md").change("one\ntwo\nthree\n".into(), 0, 0.0);
+    within(&mut next, 1.0, |next| {
+        copied(&folder, "three") && next.kept.part(::editors::UNSAVED).is_some_and(|kept| *kept == json!([]))
+    });
+    crash(next);
+    let mut last = next_window(&folder);
+    assert_eq!((last.problem.clone(), edited(&mut last, "a.md").text()), (None, "one\ntwo\nthree\n"));
+}
+
+/// A file of an editor, and one of the display itself.
+#[test]
+fn what_was_typed_in_a_deleted_file_is_there_after_a_crash_and_makes_no_file() {
+    let gone = |app: &mut App, asked: &Asked| {
+        asked.take(&app.agents);
+        let why = types::Refusal::NoFile { why: "There is no such file.".into(), path: "a.md".into() };
+        answer_all(app, |ticket| Update::Refused { ticket, why: why.clone() });
+        app.poll(9.0, &mut Tx::default());
+        let asks = asked.take(&app.agents);
+        // Reading and writing are both called this.
+        assert!(!asks.contains(&"other call".to_owned()), "nothing is written: {asks:?}");
+    };
+    let folder = crate::kept::tests::nowhere();
+    let left = json!([{"directory": "/work", "path": "a.rs", "text": "code", "base": "", "version": "1"}]);
+    let words = json!({"text": "words", "base": "", "version": "1", "unsure": null, "torn": null}).to_string();
+    let mut before = Kept::read(folder.clone()).unwrap();
+    before.keep(::display::PART, json!({"unsaved": left, "pages": {}})).unwrap();
+    before.keep(::editors::UNSAVED, json!([{"directory": "/work", "path": "a.md", "left": words}])).unwrap();
+    for _ in 0..3 {
+        let (agents, asked) = opencode::testing::opencode();
+        let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
+        let (conversation, kept) = (Conversation::New(ROOT.into()), Kept::read(folder.clone()).unwrap());
+        let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+        app.attach(std::sync::Arc::new(|| {}));
+        hear(&mut app, Incoming::Opened);
+        app.poll(0.0, &mut Tx::default());
+        gone(&mut app, &asked);
+        assert_eq!(edited(&mut app, "a.md").text(), "words");
+        within(&mut app, 10.0, |_| copied(&folder, "\"words\"") && copied(&folder, "\"code\""));
+        crash(app);
+    }
+}
+
+#[test]
+fn an_open_window_keeps_its_text_to_itself() {
+    let (mut first, folder) = typed_in("a.md", "one\nfirst\n");
+    within(&mut first, 0.0, |_| copied(&folder, "first"));
+    let mut second = next_window(&folder);
+    assert!(second.display.editors.state.file("/work", "a.md").is_none(), "the first one still has it");
+    // Both typed in the same file, and both crash.
+    canvas_event(&mut second, 1, "a.md");
+    second.poll(0.0, &mut Tx::default());
+    arrives(&mut second, "b25lCg==");
+    second.poll(0.0, &mut Tx::default());
+    edited(&mut second, "a.md").change("one\nsecond\n".into(), 1, 0.0);
+    within(&mut second, 1.0, |_| copied(&folder, "second"));
+    crash(second);
+    // The first one still holds its folder.
+    let mut third = next_window(&folder);
+    assert_eq!(edited(&mut third, "a.md").text(), "one\nsecond\n");
+    within(&mut third, 1.0, |_| std::fs::read_dir(folder.join("unsaved")).unwrap().count() == 2);
+    crash(first);
+    crash(third);
+    let mut fourth = next_window(&folder);
+    let has = edited(&mut fourth, "a.md").text().to_owned();
+    assert!(fourth.problem.take().unwrap().contains("Two windows left something in a.md"));
+    // One of the two is open, and the other one stays for the next window, whatever happens to this one.
+    let other = if has.contains("second") { "first" } else { "second" };
+    within(&mut fourth, 1.0, |_| copied(&folder, other) && copied(&folder, has.trim_start_matches("one\n").trim()));
+    crash(fourth);
+    let fifth = next_window(&folder);
+    assert!(copied(&folder, "first") && copied(&folder, "second"));
+    drop(fifth);
+}
+
+#[test]
+fn a_file_without_an_editor_is_copied_too() {
+    let mut app = app();
+    let left = json!([{"directory": "/work", "path": "a.rs", "text": "mine", "base": "", "version": "1"}]);
+    app.keep(::display::PART, json!({"unsaved": left, "pages": {}}));
+    hear(&mut app, Incoming::Opened);
+    let folder = app.kept.folder().to_owned();
+    // What an earlier window kept goes once there is a copy.
+    within(&mut app, 0.0, |app| {
+        copied(&folder, "mine") && app.kept.part(::display::PART).is_some_and(|kept| kept["unsaved"] == json!([]))
+    });
+    crash(app);
+    let mut next = next_window(&folder);
+    next.quit();
+    assert_eq!(next.kept.part(::display::PART).unwrap()["unsaved"], left);
+    assert!(copies(&folder).is_empty());
+}
+
+#[test]
+fn a_disk_that_takes_nothing_is_said_and_what_was_typed_stays_in_the_window() {
+    let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
+    // Nothing can be made below a file.
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("unsaved"), "").unwrap();
+    within(&mut app, 0.0, |app| {
+        app.problem.as_ref().is_some_and(|said| said.contains("isn't saved in a file is lost"))
+    });
+    assert_eq!(edited(&mut app, "a.md").text(), "one\ntwo\n");
+    app.problem = None;
+    within(&mut app, 3.0, |_| true);
+    assert_eq!(app.problem, None, "it is said once");
+    app.quit();
+    assert!(app.kept.part(::editors::UNSAVED).unwrap()[0]["left"].as_str().unwrap().contains("two"));
+}
+
+#[test]
+fn a_copy_that_nobody_can_read_stays() {
+    let folder = crate::kept::tests::nowhere();
+    let window = folder.join("unsaved/1-1");
+    std::fs::create_dir_all(&window).unwrap();
+    std::fs::write(window.join("odd.json"), "{").unwrap();
+    std::fs::write(window.join("newer.json"), r#"{"name": "drawing 1", "what": 1}"#).unwrap();
+    let mut app = next_window(&folder);
+    let said = app.problem.take().unwrap();
+    assert!(said.contains("odd.json") && said.contains("nobody knows \"drawing 1\""), "{said}");
+    std::thread::sleep(Duration::from_millis(100));
+    app.quit();
+    assert_eq!(copies(&folder).len(), 2);
+}
+
+/// The process of [`what_was_typed_is_there_after_a_kill`].
+#[test]
+#[ignore = "another test runs it, and kills it"]
+fn types_until_it_is_killed() {
+    let Ok(folder) = std::env::var("KILLED_IN") else { return };
+    let mut app = next_window(std::path::Path::new(&folder));
+    canvas_event(&mut app, 1, "a.md");
+    app.poll(0.0, &mut Tx::default());
+    arrives(&mut app, "b25lCg==");
+    app.poll(0.0, &mut Tx::default());
+    edited(&mut app, "a.md").change("one\nbefore the kill\n".into(), 1, 0.0);
+    println!("typed");
+    let start = Instant::now();
+    loop {
+        app.poll(start.elapsed().as_secs_f64(), &mut Tx::default());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn what_was_typed_is_there_after_a_kill() {
+    use std::io::BufRead as _;
+    let folder = crate::kept::tests::nowhere();
+    let mut window = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["types_until_it_is_killed", "--ignored", "--nocapture"])
+        .env("KILLED_IN", &folder)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufReader::new(window.stdout.take().unwrap()).lines();
+    assert!(lines.any(|line| line.unwrap().contains("typed")));
+    std::thread::sleep(Duration::from_millis(1_100));
+    window.kill().unwrap();
+    window.wait().unwrap();
+    let mut next = next_window(&folder);
+    assert_eq!(edited(&mut next, "a.md").text(), "one\nbefore the kill\n");
+}

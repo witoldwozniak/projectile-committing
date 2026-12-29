@@ -16,6 +16,7 @@ use types::tracker::Tracker;
 use types::{Agents, Colors, Command, Item, Request, Session, Settings, State, Store, Ticket, Time, Update};
 
 use crate::closing;
+use crate::crash;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
 use crate::parts::{
@@ -49,7 +50,7 @@ pub enum Page {
 
 /// For what goes wrong when there is no window any more to say it in. Whoever listened may be gone too, and `eprintln!`
 /// would end the program then, before everything is saved.
-fn last_words(words: &str) {
+pub fn last_words(words: &str) {
     writeln!(std::io::stderr(), "{words}").ok();
 }
 
@@ -84,6 +85,8 @@ pub struct App {
     pub display: display::Part,
     pub pointing: pointing::Part,
     pub tools: tools::Part,
+    /// Copies of what no file has, for when the window crashes.
+    pub crash: crash::Copies,
     pub voice: voice::Part,
     /// The window's clock at the last frame, and when that was. Without a change nothing is drawn, and it stands still.
     pub frame: (f64, Instant),
@@ -109,7 +112,7 @@ pub struct App {
     news: Vec<Update>,
     /// What to show in place of the open conversation, which was deleted.
     instead: Option<String>,
-    waker: Option<Waker>,
+    pub waker: Option<Waker>,
     /// Since when the window waits to close: `closing.rs`.
     pub closing: Option<Instant>,
     /// The menu of the other mouse button on text: `right_click.rs`.
@@ -157,6 +160,7 @@ impl App {
             overview: ::overview::State::default(),
             display: display::Part::default(),
             pointing: pointing::Part::default(),
+            crash: crash::Copies::default(),
             voice: voice::Part::default(),
             frame: (0.0, Instant::now()),
             tracker_there: Tracked::There,
@@ -284,11 +288,14 @@ impl App {
         {
             last_words(&format!("What couldn't be saved in the work tracker is lost. {problem}"));
         }
+        let mut all = display::keeps_all(self);
         for (part, left) in display::to_keep(self) {
             if let Err(problem) = self.kept.keep(part, left) {
-                last_words(&format!("What you typed in a file and wasn't saved is lost. {problem}"));
+                last_words(&format!("What you typed in a file isn't where the next window looks first. {problem}"));
+                all = false;
             }
         }
+        crash::end(self, all);
     }
 
     /// Whether the tracker still has to answer something.
@@ -313,6 +320,7 @@ impl App {
         changed |= projects::poll(self, tx) | overview::poll(self, tx);
         self.leave_deleted(tx);
         changed |= display::poll(self, tx) | tools::poll(self, tx);
+        crash::poll(self, tx);
         changed |= pointing::poll(self, tx);
         self.mark_viewed();
         changed |= closing::poll(self, tx);
