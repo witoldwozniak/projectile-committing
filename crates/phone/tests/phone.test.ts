@@ -416,6 +416,45 @@ test("what was answered on the computer goes away on the phone", async () => {
 	await context.close()
 })
 
+test("the number on Home is how much stands there, and the app's icon has the same", async () => {
+	const { page, context } = await world.paired()
+	await page.evaluate(() => (navigator.setAppBadge = async (number) => void document.documentElement.setAttribute("data-badge", `${number}`)))
+	const counted = async (number: number) => {
+		await says(page, number > 0 ? `Home, ${number} wait for you` : "Nothing.")
+		await until(`${number} on the icon`, async () => (await page.locator("html").getAttribute("data-badge")) === `${number}`)
+	}
+	const asks = await world.say("run")
+	await counted(1)
+	const task = { project: "project_lighthouse", check: "It turns", place: { folder: world.project }, state: "needs_user", position: 3 }
+	await world.record("task_agree", "task", { ...task, goal: "Oil the lamp" })
+	await counted(2)
+	const worker = await world.say("Hello")
+	await until("the worker's rest", async () => !(await works()).includes(worker))
+	await world.record("task_held", "task", { ...task, goal: "Turn the lens", session: worker, permissions: "accept_edits" })
+	const event = { project: "project_lighthouse", task: "task_held", who: { agent: worker }, what: "asked", text: "Go on like that? Turn the lens", why: "It gives edits without asking now.", asks: "go_on", at: Date.now() }
+	await world.agentRecord(worker, "event_held", "event", event)
+	await says(page, "It gives edits without asking now.")
+	await counted(3)
+	if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-waits.png` })
+	const [request] = await requests(asks)
+	await world.opencode("POST", `/api/session/${asks}/permission/${request!.id}/reply`, { decision: "once" })
+	await counted(2)
+	// A held back worker goes on with a touch, and the event says that the user agreed.
+	await Bun.sleep(600)
+	await scroll(page, "Go on like that: Turn the lens")
+	await Bun.sleep(600)
+	await touch(page, "button", "Go on like that: Turn the lens")
+	await counted(1)
+	const agreed = (await world.records("event")).filter(({ made, fields }) => made.by === "user" && fields.task === "task_held")
+	expect(agreed.map(({ fields }) => fields.what)).toEqual(["started"])
+	for (const id of ["task_agree", "task_held"]) {
+		const { fields, revision } = (await world.records("task")).find((record) => record.id === id)!
+		await world.record(id, "task", { ...fields, state: "done" }, revision)
+	}
+	await counted(0)
+	await context.close()
+})
+
 test("a notification leads to what waits, and goes once that was answered elsewhere", async () => {
 	const { page, context } = await world.paired()
 	await context.grantPermissions(["notifications"], { origin: new URL(world.url).origin })
