@@ -434,7 +434,10 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
         Act::Terminal(session) => {
             let taken = s.store().talk(&session).map(|talk| talk.terminals.len()).unwrap_or_default();
             let name = format!("Terminal {}", taken + 1);
-            s.send(Command::StartTerminal { session, name: name.clone(), command: None });
+            // The harness has a new conversation only from its first message on. Until then the tab says so.
+            if s.store().session(&session).is_some() {
+                s.send(Command::StartTerminal { session, name: name.clone(), command: None });
+            }
             s.show(Item::Terminal { name }, Beside::Tab, tx);
         }
     }
