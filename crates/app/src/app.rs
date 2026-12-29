@@ -329,6 +329,7 @@ impl App {
         changed |= self.miss_tracker(tx) | self.miss_team(tx);
         changed |= projects::poll(self, tx) | overview::poll(self, tx);
         self.leave_deleted(tx);
+        projects::side_in_front(self, tx);
         changed |= display::poll(self, tx) | tools::poll(self, tx);
         crash::poll(self, tx);
         changed |= pointing::poll(self, tx);

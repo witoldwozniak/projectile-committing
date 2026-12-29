@@ -255,6 +255,15 @@ pub fn columns(s: &App, p: &Pal, room: f32, chat: impl Fn(bool) -> El, display: 
     col().key("talk").child(heading).child(display).children(troubles(s, p, s.chat_trouble()))
 }
 
+/// While both columns are there, the one with the keyboard is the one that stays when the window gets too narrow for both.
+/// Otherwise what is typed then would go nowhere.
+pub fn side_in_front(s: &mut App, tx: &Tx) {
+    let both = s.display.window.get().is_some_and(|[width, _]| ::projects::beside(s, width) >= ::projects::BOTH);
+    if let Some(display) = ::projects::typing_in_display(tx).filter(|_| both && s.page == Page::Talk) {
+        s.projects.canvas_first = display;
+    }
+}
+
 /// Whether the chat is on screen beside a session, or only the display. `room` is what [`columns`] gets.
 pub fn shows_chat(s: &App, room: f32) -> bool {
     room >= ::projects::BOTH || !s.projects.canvas_first
