@@ -4218,6 +4218,7 @@ version = "0.1.0"
 dependencies = [
  "host",
  "look",
+ "opencode",
  "rune",
  "rune-theme-opencode",
  "serde_json",
