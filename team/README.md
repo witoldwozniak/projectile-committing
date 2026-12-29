@@ -28,7 +28,8 @@ On the computer where you'll use it, Linux with an x64 processor:
    | Actions | Read | Seeing whether the tests passed |
 
    Save it in Proton Pass, in the vault `Agents`, as an item `command-center-github` (the program's
-   old name) with a field `token`. The start script reads it from there and doesn't write it down.
+   old name) with a field `token`. The start script reads it from there and doesn't write it down. Without it the team
+   starts all the same, and agents commit their work but can't push, review or merge. The window and the agents say so.
 3. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents, the one for
    voice and the work tracker, and puts **Projectile Committing** in the app menu. It first says what is missing, how long it takes and how much space
    it needs. The tracker is written in Blood, whose own installer it runs if you say yes.
