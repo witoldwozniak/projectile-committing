@@ -16,16 +16,13 @@ const WORD: usize = 5;
 /// out here when that is there and passes.
 #[derive(Clone, Copy, PartialEq)]
 enum Known {
-    /// `a_search_goes_on_when_the_open_conversation_is_deleted`
-    SearchEndsWithTheConversation,
-    /// `an_answer_is_not_lost_with_the_conversation`
-    AnswerGoesWithTheConversation,
-    /// `tab_after_a_click_never_leads_to_send`: Shift+Tab does.
-    ShiftTabLeadsToSend,
+    /// `an_address_that_comes_back_takes_the_keyboard_from_nobody`
+    AddressComesBack,
+    /// `words_over_a_card_of_a_thread_are_not_lost_when_it_goes_on`
+    ThreadGoesOnUnderACard,
 }
 
-const KNOWN: &[Known] =
-    &[Known::SearchEndsWithTheConversation, Known::AnswerGoesWithTheConversation, Known::ShiftTabLeadsToSend];
+const KNOWN: &[Known] = &[Known::AddressComesBack, Known::ThreadGoesOnUnderACard];
 
 /// Whether `fault` isn't mended yet.
 fn waits(fault: Known) -> bool {
@@ -211,7 +208,7 @@ impl Writer {
             return self.letters.values_mut().filter(|at| **at == At::Adrift).for_each(|at| *at = to.clone());
         }
         // A thread can have no text box, and then there is no message that they could go to.
-        let nowhere = found.is_empty() && !self.app().writes_in(self.app().talks_in());
+        let nowhere = found.is_empty() && !self.app().writes_in(self.app().here());
         self.rule(nowhere || matches!(&found[..], [(_, letters)] if *letters == adrift), || {
             format!("{adrift} was typed after the field was gone, and is in {found:?}")
         });
@@ -317,6 +314,10 @@ impl Writer {
         }
         self.say(format!("types {letter} in {at:?}, with the keyboard in {:?}", self.focus()));
         self.letters.insert(letter, at);
+        if let Some(path) = self.focus().filter(|path| path.contains("/waits-in-")) {
+            // Whoever writes over a card is there, and comes back to it.
+            self.before = Some(path);
+        }
         self.key(Key::Text(letter.to_string()), Mods::NONE);
         if std::mem::take(&mut self.looks) {
             self.frame();
@@ -507,8 +508,18 @@ impl Writer {
             12 => {
                 let session = self.used.dice.of(&SESSIONS);
                 let ty = self.used.dice.of(&["session.execution.started", "session.execution.succeeded"]);
+                let writes =
+                    self.writes == Some(At::Draft(session.into())) && self.app().store.family.parent(session).is_some();
+                let on_a_card = self.focus().is_some_and(|path| path.contains("/waits-in-"));
+                if waits(Known::ThreadGoesOnUnderACard) && writes && on_a_card {
+                    return;
+                }
                 if self.app().store.session(session).is_some() {
                     self.event(session, ty, json!({}));
+                }
+                if writes {
+                    // A thread that goes on has no text box.
+                    self.writes = Some(At::Adrift);
                 }
             }
             _ => self.shows(),
@@ -575,10 +586,8 @@ impl Writer {
         if self.app().store.session(&session).is_none() {
             return;
         }
-        let open = self.app().here();
-        let ends_here = open == session || self.app().store.root(open) == session;
-        let searches = ::projects::is_open(self.app());
-        if waits(Known::SearchEndsWithTheConversation) && ends_here && searches {
+        let types_an_address = self.writes == Some(At::Field("display-address".into()));
+        if waits(Known::AddressComesBack) && self.app().here() == session && types_an_address {
             return;
         }
         if session == "ses_a" && self.app().store.session("ses_c").is_some() {
@@ -605,7 +614,7 @@ impl Writer {
         let written = At::Draft(session.clone());
         self.event(&session, "session.deleted", json!({}));
         // The window asks what still waits there, and nothing does. That can come right behind it, or later.
-        if self.used.dice.one_in(2) || waits(Known::AnswerGoesWithTheConversation) {
+        if self.used.dice.one_in(2) {
             self.frame();
         }
         let agents = &mut self.used.drawn.state.agents;
@@ -802,7 +811,7 @@ impl Writer {
         self.did.gone += 1;
         // What the button itself did counts for it.
         self.used.drawn.state.asked.clear();
-        let shift = self.used.dice.one_in(2) && !waits(Known::ShiftTabLeadsToSend);
+        let shift = self.used.dice.one_in(2);
         self.say(format!("goes on with Tab, backward: {shift}"));
         self.key(Key::Tab, Mods { shift, ..Mods::NONE });
         (0..self.used.dice.upto(6)).for_each(|_| self.frame());

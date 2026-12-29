@@ -1860,13 +1860,16 @@ fn project_with(s: &Window) -> Window {
 }
 
 #[test]
-fn the_palette_closes_when_its_conversation_goes() {
+fn the_palette_keeps_its_words_and_no_row_of_a_conversation_that_goes() {
     let mut drawn = drawn(project(Look::dark()));
     ctrl(&mut drawn, 'k');
+    write(&mut drawn, "a");
+    drawn.frame(0.1);
     let gone = |drawn: &mut Runtime<Window>, id: &str| {
         drawn.update(|s, tx| hear(s, &Update::Gone(id.into()), tx));
-        drawn.frame(0.1);
-        drawn.state.part.finder.is_none()
+        let finder = drawn.state.part.finder.as_ref().expect("it stays open");
+        assert_eq!(finder.query.text, "a");
+        finder.found().is_empty()
     };
     assert!(!gone(&mut drawn, "ses_garden"), "that is another one");
     assert!(gone(&mut drawn, LIGHTHOUSE_COORDINATOR));
