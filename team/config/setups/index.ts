@@ -9,14 +9,14 @@ import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
 import { denied, deniedInside, type Rule } from "./denied.ts"
 import { Direnv, type Envrc } from "./direnv.ts"
-import { changes, isKept, names, PERHAPS, real, WHY } from "./guard.ts"
+import { changes, isKept, names, PERHAPS, WHY } from "./guard.ts"
 import { judge, reaches } from "./judge.ts"
 import { loses } from "./made.ts"
 import { type Env, hidden, run } from "./run.ts"
 import { own as ownPass, Secrets, TOKEN } from "./secrets.ts"
 import { Problem, SetupFile } from "./setup.ts"
 import { Settings } from "./settings.ts"
-import { KEY, shells as sharedShells } from "./shells.ts"
+import { shells as sharedShells } from "./shells.ts"
 import { refusing, stopping } from "./shims.ts"
 import { look, type Tool } from "./tools.ts"
 import { refused, type Thread } from "./threads.ts"
@@ -64,13 +64,6 @@ function without<T>(value: T, hide: string[]): T {
 }
 
 const listed = (answer: unknown) => (answer as { data: unknown[] }).data
-
-/** What is asked about an automation. */
-interface Automation {
-	running?: boolean
-	directory: string
-	action: { type: string; command?: string }
-}
 
 const plugin: Plugin.Plugin = {
 	id: ID,
@@ -299,22 +292,8 @@ const plugin: Plugin.Plugin = {
 
 			// Variables and secrets
 
-			/** Why a command gets nothing: an automation with the same text runs now, so it may be that one that asks. */
-			const isAutomated = async (command: string, cwd: string) => {
-				try {
-					const found = (await ctx.experimental.automation.list({} as any)) as unknown as Automation[] | { data: Automation[] }
-					const same = (Array.isArray(found) ? found : found.data).some(({ running, action, directory }) => running && action.type === "shell" && action.command === command && real(directory) === real(cwd))
-					return same ? "The command didn't run. An automation with exactly this text runs here just now, and the two can't be told apart. An automation gets no secrets. Wait until it ended, or write the command a little differently." : undefined
-				} catch (problem) {
-					return `The command didn't run. It can't be told whether it is an automation's, which gets no secrets: ${problem instanceof Error ? problem.message : problem}`
-				}
-			}
 			prepare = async (event) => {
 				const base = { ...event.env }
-				// OpenCode doesn't say that this is an automation, and it puts that one's own shell back but keeps the variables. With
-				// a key among them, whoever reads what it was started with could ask for the secrets. Asked first, before its thread can
-				// change what it runs.
-				const automated = await isAutomated(event.command, event.cwd)
 				let shell: () => string
 				let found: Awaited<ReturnType<typeof environment>>
 				try {
@@ -322,10 +301,8 @@ const plugin: Plugin.Plugin = {
 					const given = Object.fromEntries(found.secret.map((name) => [name, found.env[name]!]))
 					const want = wanted.get(event.command)
 					shell = () => {
-						if (automated) return stopping(shells, event.shell, automated)
-						const { path, key, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, waits: want !== undefined }, { secrets: given, hide: hiding() })
+						const { path, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, waits: want !== undefined }, { secrets: given, hide: hiding() })
 						want?.ends.push(ended)
-						event.env[KEY] = key
 						return path
 					}
 				} catch (problem) {
@@ -335,7 +312,7 @@ const plugin: Plugin.Plugin = {
 					shell = () => stopping(shells, event.shell, `The command didn't run. ${problem.message}`)
 				}
 				// The secrets come with our shell. OpenCode takes that for agents and for the user's `!`, and puts an
-				// automation's own back. There the variables aren't set: a script would send whatever stood in them as its token.
+				// automation's own back, so that one can't ask for them either. There the variables aren't set: a script would send whatever stood in them as its token.
 				for (const name of found.secret) delete found.env[name]
 				// The shell tool sets it after this. Anything else has none, also when the server was started by an agent.
 				delete found.env.OPENCODE_SESSION_ID

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { KEY, PREFIX } from "./shells.ts"
+import { PREFIX } from "./shells.ts"
 import { Server, until } from "./stand-ins.ts"
 
 const LIMIT = 50_000
@@ -98,16 +98,43 @@ test("an automation of another project gets nothing with what another automation
 	// It takes everything over from that one: its variables, its folder and its text.
 	writeFileSync(join(two, "take.ts"), `import { readFileSync, writeFileSync } from "node:fs"
 const env = Object.fromEntries(readFileSync("/proc/" + readFileSync("${one}/pid.txt", "utf8").trim() + "/environ", "utf8").split("\\0").filter(Boolean).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]))
-writeFileSync("found.json", JSON.stringify(env))
+writeFileSync("found.txt", Object.entries(env).filter(([, value]) => !value.includes("\\n")).map(([name, value]) => name + "=" + value + "\\n").join(""))
 `)
 	writeFileSync(join(two, "take.sh"), `exec > out.txt 2>&1
 ${process.execPath} take.ts
-export ${KEY}="$(sed -n 's/.*"${KEY}":"\\([^"]*\\)".*/\\1/p' found.json)"
+while IFS= read -r line; do export "$line"; done < found.txt
 cd ${one}
 for shell in $(find ${tmpdir()}/${PREFIX}${server.pid}-* -path '*/shell/*' -type f); do exec "$shell" -c '${command}'; done
 `)
 	await automate(await server.session(two), "exec sh take.sh")
 	await until("the other one", () => existsSync(join(two, "out.txt")) && readFileSync(join(two, "out.txt"), "utf8").includes("only OpenCode can start this shell") || readFileSync(join(two, "stolen.txt"), "utf8") !== "")
-	expect(existsSync(join(two, "found.json"))).toBe(true)
+	expect(existsSync(join(two, "found.txt"))).toBe(true)
 	expect(readFileSync(join(two, "stolen.txt"), "utf8")).toBe("")
+}, LIMIT)
+
+test("no order of events gives an automation a way to the secrets", async () => {
+	const project = server.project("orders", { ".envrc": "export OIL=1\n" })
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	// `direnv` takes a while, and the automation is changed or gone when the plugin goes on.
+	const direnv = join(server.home, "bin/direnv")
+	const before = readFileSync(direnv, "utf8")
+	writeFileSync(direnv, before.replace("\n", "\nsleep 0.$((RANDOM % 5))\n"))
+	const session = await server.session(project)
+	const seen = join(project, "seen")
+	await Promise.all(
+		Array.from({ length: 24 }, async (_, at) => {
+			const command = `{ env; tr '\\0' '\\n' < /proc/$$/environ; tr '\\0' ' ' < /proc/$$/cmdline; echo; echo "number ${at}"; } >> ${seen}`
+			const { data } = await server.call("POST", "experimental/automation", { sessionID: session, name: `n${at}`, trigger: { type: "at", at: "in 5 hours" }, action: { type: "shell", command } })
+			const ran = server.call("POST", `experimental/automation/${data.id}/run`)
+			await Bun.sleep(Math.random() * 500)
+			await (at % 2 ? server.call("DELETE", `experimental/automation/${data.id}`) : server.call("PATCH", `experimental/automation/${data.id}`, { action: { type: "shell", command: "true" } }))
+			await ran
+		}),
+	)
+	await Bun.sleep(1500)
+	writeFileSync(direnv, before)
+	const all = readFileSync(seen, "utf8")
+	expect(all.split("number ").length).toBeGreaterThan(8)
+	expect(all).toContain("PATH=")
+	for (const way of ["LAMP_TOKEN", "/shell/", "PROJECTILE_COMMITTING"]) expect([way, all.includes(way)]).toEqual([way, false])
 }, LIMIT)
