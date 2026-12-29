@@ -1017,6 +1017,12 @@ async fn create(
     if let Some(agent) = prompt.agent.take() {
         body["agent"] = agent.into();
     }
+    if parent.is_none() {
+        // Every window sees the conversation once it is made, so it is made when its first message can go. A thread can get
+        // its model from its parent, which only the server knows.
+        let named = prompt.model.as_ref().map(|model| (&*model.provider, &*model.id));
+        may_go(shared, &id, has_model_in(server, shared, &directory, named, MODEL_SOON, &id).await)?;
+    }
     if let Some(model) = prompt.model.take() {
         body["model"] = translate::model_body(&model);
     }
@@ -1033,7 +1039,9 @@ async fn create(
             // It has its parent's rules, but not its parent's agent.
             looked = guard(server, shared, &session, None, None, Instant::now(), Some(&id)).await?;
         }
-        may_be_sent(server, shared, &session, &id).await?;
+        if parent.is_some() {
+            may_be_sent(server, shared, &session, &id).await?;
+        }
         post(server, &session, &prompt).await?;
         Ok(server.get(&at(&session, "")).await?)
     };
@@ -1360,7 +1368,12 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
 /// Waits until the server can work on the person's `message`. When it has no model although it has loaded the folder, the
 /// message is sent all the same, and the server says why it can't be answered.
 async fn may_be_sent(server: &Server, shared: &Shared, session: &str, message: &str) -> Result<(), Stopped> {
-    match has_model(server, shared, session, None, MODEL_SOON, message).await {
+    may_go(shared, message, has_model(server, shared, session, None, MODEL_SOON, message).await)
+}
+
+/// The same with what came of the wait for a model.
+fn may_go(shared: &Shared, message: &str, model: Result<(), Stopped>) -> Result<(), Stopped> {
+    match model {
         Err(stopped @ (Stopped::Starting | Stopped::ByPerson)) => Err(stopped),
         // When the server can't be asked, it doesn't take the message either.
         _ if shared.is_stopped(message) => Err(Stopped::ByPerson),
@@ -1381,10 +1394,22 @@ async fn has_model(
 ) -> Result<(), Stopped> {
     let info = server.get(&at(session, "")).await?["data"].take();
     let directory = info["location"]["directory"].as_str().unwrap_or_default();
-    let query = location_query(Some(directory));
     let own = &info["model"];
     let named = model.map(|model| (&*model.provider, &*model.id));
     let named = named.or_else(|| Some((own["providerID"].as_str()?, own["id"].as_str()?)));
+    has_model_in(server, shared, directory, named, tries, message).await
+}
+
+/// The same for the model `named` by its provider and its id, or the default one, in `directory`.
+async fn has_model_in(
+    server: &Server,
+    shared: &Shared,
+    directory: &str,
+    named: Option<(&str, &str)>,
+    tries: usize,
+    message: &str,
+) -> Result<(), Stopped> {
+    let query = location_query(Some(directory));
     let mut loading = Loading::new(shared, directory, Some(message));
     let mut tried = 0;
     loop {
@@ -1870,6 +1895,45 @@ pub(crate) mod tests {
                 }
             }
             assert_eq!(*bodies.lock().unwrap(), [json!("lead")], "{case}");
+        }
+    }
+
+    /// Otherwise it would stand there without a message for as long as that takes, and somebody could write in it.
+    #[test]
+    fn a_conversation_is_only_made_when_its_first_message_can_go() {
+        for stops in [false, true] {
+            let looks = std::sync::atomic::AtomicUsize::new(0);
+            let (waits, is_waiting) = channel();
+            let (server, asked) = played(move |_, words| match words.split(['?', ' ']).nth(1).unwrap() {
+                "/api/model/default" => {
+                    waits.send(()).ok();
+                    let is_there = looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 2;
+                    Some((200, json!({"data": if is_there { json!({"id": "m"}) } else { Value::Null }})))
+                }
+                "/api/session" | "/api/session/s" | "/api/session/s/prompt" => {
+                    Some((200, json!({"data": {"id": "s", "location": {"directory": "/work"}}})))
+                }
+                "/api/agent" => Some((200, json!({"data": [{"id": "careful", "mode": "primary"}]}))),
+                _ => careful(words),
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
+            let place = Place::Folder("/work".into());
+            let new = New { session: "s".into(), place, parent: None, permissions: None, prompt };
+            calls(Call { ticket: None, what: What::Start(Box::new(new)) });
+            is_waiting.recv_timeout(Duration::from_secs(20)).unwrap();
+            if stops {
+                let message = UserMessage { id: "m".into(), ..UserMessage::default() };
+                let (on_way, going) = (vec![message], Vec::new());
+                calls(Call { ticket: None, what: What::Stop { session: "s".into(), on_way, going, mark: None } });
+            }
+            let told = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert_eq!(matches!(told, Heard::NotSent { .. }), stops);
+            let asked = asked.lock().unwrap();
+            let made = asked.iter().position(|words| words.starts_with("POST /api/session "));
+            let looked = asked.iter().rposition(|words| words.contains("/api/model/default")).unwrap();
+            assert!(if stops { made.is_none() } else { looked < made.unwrap() }, "{asked:?}");
+            assert!(!asked.iter().any(|words| words.starts_with("DELETE")), "{asked:?}");
         }
     }
 
