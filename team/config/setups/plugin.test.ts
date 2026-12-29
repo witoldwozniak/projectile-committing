@@ -56,7 +56,7 @@ async function started(broken?: string) {
 	}
 	const stop = (await plugin.setup(context as any)) as () => void
 	const decide = async (command: string) => {
-		const call = { id: `call-${command}`, tool: "shell", input: { command } }
+		const call = { id: `call-${command}`, sessionID: "ses_one", tool: "shell", input: { command } }
 		await hooks.get("tool.execute.before")?.(call)
 		const event = { action: "shell", resources: [command], sessionID: "ses_one", source: { id: call.id }, effect: "allow", message: "" }
 		await hooks.get("permission.evaluate")!(event)
@@ -165,7 +165,7 @@ test("two agents that start the same command each get their own shell, whichever
 	const { stop, hooks } = await started()
 	const command = 'echo "here $OPENCODE_SESSION_ID"'
 	const call = (id: string, sessionID: string) => ({ id, sessionID, tool: "shell", input: { command } })
-	const [one, two] = [call("call-1", "ses_one"), call("call-2", "ses_two")]
+	const [one, two] = [call("call_0", "ses_one"), call("call_0", "ses_two")]
 	for (const each of [one, two]) await hooks.get("tool.execute.before")!(each)
 	/** OpenCode doesn't say for which session it makes a shell. */
 	const prepared = async () => {
