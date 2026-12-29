@@ -565,3 +565,25 @@ test("putting a task back or moving it approves nothing that the user was shown"
 	await until("it to be done", async () => (await state(id)) === "done")
 	expect((await world.info((await world.task(id)).fields.session!)).metadata["projectile-committing-mode"]).toBe("full_access")
 }, LIMIT)
+
+test("a stop that only the Worker's next step met before it was taken back still ends the task", async () => {
+	// So seldom that the step comes first.
+	const slowly = await World.start({ look_every_seconds: 5, check_every_seconds: 60 })
+	slowly.quiet()
+	try {
+		const { folder } = await slowly.project("the step comes first")
+		const coordinator = await slowly.session(folder)
+		slowly.work("Many steps", ...Array.from({ length: 400 }, () => ({ tools: [{ name: "shell", input: { command: "sleep 0.1", description: "Work" } }] })))
+		await slowly.use(coordinator, "task_start", { goal: "Many steps", why: "x", where: "folder" })
+		const { id, fields } = (await slowly.records<any>("task"))[0]!
+		await until("its first steps", async () => (await slowly.steps(fields.session)).length > 1)
+		await slowly.save("event_stop", { project: fields.project, task: id, who: "user", what: "failed", text: "Stopped it.", at: Date.now() })
+		await until("a step to be refused", async () => (await slowly.steps(fields.session)).some(({ state }) => state.status === "error"))
+		slowly.tracker!.records.delete("event_stop")
+		slowly.tracker!.revision++
+		await until("the task to say so", async () => (await slowly.task(id)).fields.state === "failed")
+		expect((await slowly.events(id)).find(({ what }) => what === "failed")).toMatchObject({ text: expect.stringContaining("was stopped by the user"), why: expect.stringContaining("The user did it") })
+	} finally {
+		await slowly.stop()
+	}
+}, LIMIT)
