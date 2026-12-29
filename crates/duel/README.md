@@ -51,6 +51,8 @@ names of the models that take part. The usage page has the use of all attempts i
 - The limits on the usage page are the real ones. Whoever watches them while a duel runs can guess which provider refused.
 - The names stand in OpenCode's database, and another program that shows OpenCode's conversations shows them.
 - In the two seconds before the plugin takes a new duel up, the models stand in the tracker, where an agent can read them.
+- When a duel's record is removed from the tracker before the choice, its attempts stay hidden, because nothing says any more that
+  the user has chosen.
 
 What the attempts can't reach of each other, and what stays open, is in
 [the plugin's README](../../team/config/tasks/README.md#duels).

@@ -129,7 +129,7 @@ The same task for several models, which the user compares without knowing whose 
 - **Nobody is told whose an attempt is.** Its model stands in this plugin's storage and in OpenCode, and in the tracker only once the
   user has chosen. The events about attempts are kept back, and when all are through, one for each comes at the same time, with the
   names of the models hidden. Its session begins with `ses_duel`, which is how the window knows it before anything else.
-- **The attempts work alone.** They get no tool of the tracker and none that reads other conversations, `task_list` shows them only
+- **The attempts work alone.** They get no tool of the tracker and none that reads other conversations or lists worktrees, `task_list` shows them only
   their own task, and `message_send` and `note_decision` are refused. A path or a command that leads to the worktrees of
   others is refused, and so are Git's commands that list what others made. Nobody else can write to them or read them.
 - **They publish nothing.** Pushing and opening a pull request are refused until the user has chosen the attempt. `merge_pull` refuses
