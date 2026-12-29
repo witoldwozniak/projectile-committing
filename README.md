@@ -147,6 +147,9 @@ plugin's folder in the server's `opencode.json`:
 - A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
   button over it changes that. With scripts one small way out is still open to it (names that WebRTC looks up), so don't
   type a secret into such a page.
+- A page from the web that you or an agent opens in the built-in browser can send requests to programs on this computer. Those of
+  this app give away nothing of yours without a password or a key. A program of yours that asks for none, such as a development server,
+  may answer. Whether the browser asks you first, nobody has tried.
 - A pane of code starts at its first line again after you looked at another conversation.
 - `/task` and `/remind`, and all that is kept with a message, such as reactions, reply threads and corrections, need the
   [tracker](tracker/README.md). The team's start brings it. A window that is started without the team has none.

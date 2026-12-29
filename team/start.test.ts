@@ -12,12 +12,15 @@ import { testPort } from "./test-port.ts"
 
 setDefaultTimeout(30_000)
 
+/** Everything that the model was told. */
+const told: string[] = []
 /** Leaves a command running in the background when it's asked to build, and answers everything else. */
 const model = Bun.serve({
 	port: 0,
 	async fetch(request) {
 		const { messages, tools } = (await request.json()) as { messages: { role: string; content: unknown }[]; tools?: unknown[] }
 		const last = messages.at(-1)
+		told.push(JSON.stringify(messages))
 		const builds = tools?.length && last?.role === "user" && JSON.stringify(last.content).includes("Build it")
 		const command = 'until [ -e "$HOME/built" ]; do sleep 0.1; done; touch "$HOME/finished"'
 		const call = { name: "shell", arguments: JSON.stringify({ command, description: "Build", background: true }) }
@@ -308,6 +311,37 @@ test("agents get their own sign-in for Proton Pass, and nothing else does", asyn
 	expect(readFileSync(`/proc/${server}/environ`, "utf8")).not.toMatch(/pst_agents|pat_1/)
 	const files = readdirSync(home, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.parentPath !== join(home, "bin")).map((entry) => join(entry.parentPath, entry.name))
 	expect(files.filter((path) => /pst_agents|pat_1/.test(readFileSync(path, "latin1")) && path !== join(home, "signed-in"))).toEqual([])
+})
+
+test("agents' temporary files are where nobody else can look, and other programs keep the usual place", async () => {
+	const folder = join(home, ".local/share/projectile-committing")
+	program("looks", `env > "$HOME/$1.new"; mv "$HOME/$1.new" "$HOME/$1"; exec sleep 60`)
+	program("projectile-committing", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"; echo "$PROJECTILE_COMMITTING_SAYS" >> "$HOME/said"; echo x >> "$HOME/windows"; exec sleep 60`)
+	const mcp = { servers: { plain: { type: "local", command: ["looks", "plain"] } } }
+	mkdirSync(join(home, "tmp"))
+	chmodSync(folder, 0o755)
+	const first = start({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, mcp }), TMPDIR: join(home, "tmp") }, "--desktop")
+	await until("the window", () => windows().length === 1)
+	const own = join(home, `tmp/projectile-committing-${process.getuid!()}`)
+	expect([statSync(folder).mode & 0o777, statSync(own).mode & 0o777]).toEqual([0o700, 0o700])
+	expect(written("said")).toContain("Now only you can")
+	const session = await ask("session", { agent: "builder", location: { directory: project() } })
+	await ask(`session/${session.id}/prompt`, { text: "Hello" })
+	await until("the model to be asked", () => told.some((text) => text.includes(`Prefer ${own}/opencode over`)))
+	expect(existsSync(join(own, "opencode"))).toBe(true)
+	await until("the MCP server", () => written("plain") !== "")
+	expect(written("plain")).toContain(`TMPDIR=${join(home, "tmp")}\n`)
+	expect(written("plain")).not.toContain(own)
+	first.kill()
+	await first.exited
+	// Without one of the user's own there is none, and the folder isn't said again.
+	rmSync(join(home, "plain"))
+	start({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, mcp }) }, "--desktop")
+	await until("the second window", () => windows().length === 2)
+	await ask("session", { agent: "builder", location: { directory: project() } })
+	await until("the MCP server", () => written("plain") !== "")
+	expect(written("plain")).not.toContain("TMPDIR=")
+	expect(written("said").trim().split("\n")).toHaveLength(1)
 })
 
 test("an MCP server gets nothing that opens something, unless its settings name it", async () => {

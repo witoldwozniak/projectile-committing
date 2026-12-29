@@ -2,12 +2,12 @@
 
 import { Database } from "bun:sqlite"
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, relative } from "node:path"
 import { standIn, type StandIn } from "../dev/model.ts"
 import { hold } from "./control.ts"
-import { moveOldHome } from "./home.ts"
+import { moveOldHome, narrow, ownTemporary } from "./home.ts"
 import { testPort } from "./test-port.ts"
 
 setDefaultTimeout(60_000)
@@ -304,4 +304,40 @@ test("a full disk before the move changes nothing", async () => {
 	expect([readdirSync(base), readdirSync(old)]).toEqual([["command-center-team"], []])
 	await moveOldHome(home, old)
 	expect(existsSync(home)).toBe(true)
+})
+
+const rights = (path: string) => (statSync(path).mode & 0o777).toString(8)
+
+test("a data folder that others can get into is closed, and that is said once", () => {
+	mkdirSync(home)
+	for (const wide of [0o755, 0o750, 0o701]) {
+		chmodSync(home, wide)
+		expect(narrow(home)).toContain("Now only you can")
+		expect(rights(home)).toBe("700")
+		expect(narrow(home)).toBeUndefined()
+	}
+	// One that is a link, such as to another disk, too.
+	chmodSync(home, 0o755)
+	symlinkSync(home, old)
+	expect(narrow(old)).toContain("Now only you can")
+	expect(rights(home)).toBe("700")
+})
+
+test("agents' temporary files have a folder that nobody else can look into, whatever stands at its name", () => {
+	const own = join(base, `projectile-committing-${process.getuid!()}`)
+	expect([ownTemporary(base), rights(own)]).toEqual([own, "700"])
+	writeFileSync(join(own, "kept"), "")
+	chmodSync(own, 0o755)
+	expect([ownTemporary(base), rights(own), existsSync(join(own, "kept"))]).toEqual([own, "700", true])
+	rmSync(own, { recursive: true })
+	// Somebody else's: a link into a folder that isn't ours to close, or a file.
+	mkdirSync(old, { mode: 0o755 })
+	for (const taken of [() => symlinkSync(old, own), () => writeFileSync(own, "")]) {
+		taken()
+		const other = ownTemporary(base)
+		expect(other.startsWith(`${base}/projectile-committing-`) && other !== own).toBe(true)
+		expect(rights(other)).toBe("700")
+		rmSync(own)
+	}
+	expect(rights(old)).toBe("755")
 })
