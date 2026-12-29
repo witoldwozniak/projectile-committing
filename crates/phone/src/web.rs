@@ -11,7 +11,7 @@ use serde::Deserialize;
 use types::{Agents, Command, Plan, Refusal, Settings, Ticket, Update, Waker};
 use wasm_bindgen::prelude::{Closure, JsValue, wasm_bindgen};
 
-use crate::app::{App, Keeper, Window};
+use crate::app::{App, Keeper, Outcome, Question, Window};
 use crate::records::{Fetcher, Heard, Records};
 use crate::view::view;
 
@@ -66,6 +66,19 @@ export async function colors(tell) {
     tell(answer.ok ? await answer.text() : '');
   } catch { tell(''); }
 }
+export async function questions(tell) {
+  try {
+    const answer = await fetch('phone/questions', { cache: 'no-store' });
+    tell(answer.ok ? await answer.text() : '');
+  } catch { tell(''); }
+}
+export async function answer_question(id, answer, tell) {
+  try {
+    const body = JSON.stringify({ id, answer });
+    const said = await fetch('phone/questions', { method: 'POST', body, headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(20000) });
+    tell(said.status, await said.text());
+  } catch { tell(0, ''); }
+}
 let before = Promise.resolve();
 export function change(ticket, method, id, body, tell) {
   before = before.then(async () => {
@@ -91,6 +104,8 @@ extern "C" {
     fn listen(tell: &Closure<Happened>);
     fn limits(tell: JsValue);
     fn colors(tell: JsValue);
+    fn questions(tell: JsValue);
+    fn answer_question(id: &str, answer: &str, tell: JsValue);
     fn change(ticket: f64, method: &str, id: &str, body: &str, tell: &Closure<Answered>);
 }
 
@@ -110,12 +125,33 @@ impl Keeper for Browser {
     }
 }
 
-/// The window on the computer, as far as the phone's server tells of it.
-struct Computer(Sender<BTreeMap<String, u8>>, Receiver<BTreeMap<String, u8>>);
+/// What a request brings back, and the end that hears of it.
+type Line<T> = (Sender<T>, Receiver<T>);
+
+/// What programs on the computer know, as far as the phone's server tells of it.
+struct Computer {
+    colors: Line<BTreeMap<String, u8>>,
+    questions: Line<Option<Vec<Question>>>,
+    answered: Line<(String, Outcome)>,
+}
+
+/// What the phone's server said about an answer.
+fn answered(status: u16, text: &str) -> Outcome {
+    let said: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    match (status, said["open"].as_bool()) {
+        (200, Some(true)) => Outcome::Heard,
+        (200, Some(false)) => Outcome::Late,
+        (0, _) => Outcome::Failed("The computer can't be reached, so your answer may not have got through.".into()),
+        _ => {
+            let why = said["message"].as_str().unwrap_or("The computer didn't say why.");
+            Outcome::Failed(format!("Your answer didn't get through. {why}"))
+        }
+    }
+}
 
 impl Window for Computer {
     fn ask_for_colors(&mut self, waker: Waker) {
-        let answers = self.0.clone();
+        let answers = self.colors.0.clone();
         colors(Closure::once_into_js(move |text: String| {
             // The server says in its log why there are none. The phone's own colors do as well.
             if let Ok(colors) = serde_json::from_str(&text) {
@@ -126,7 +162,37 @@ impl Window for Computer {
     }
 
     fn colors(&mut self) -> Option<BTreeMap<String, u8>> {
-        self.1.try_iter().last()
+        self.colors.1.try_iter().last()
+    }
+
+    fn ask_for_questions(&mut self, waker: Waker) {
+        #[derive(Deserialize)]
+        struct All {
+            questions: Vec<Question>,
+        }
+        let answers = self.questions.0.clone();
+        questions(Closure::once_into_js(move |text: String| {
+            let all: Option<All> = serde_json::from_str(&text).ok();
+            answers.send(all.map(|all| all.questions)).unwrap_or(());
+            waker();
+        }));
+    }
+
+    fn questions(&mut self) -> Option<Option<Vec<Question>>> {
+        self.questions.1.try_iter().last()
+    }
+
+    fn answer(&mut self, id: &str, answer: &str, waker: Waker) {
+        let (answers, of) = (self.answered.0.clone(), id.to_owned());
+        let tell = Closure::once_into_js(move |status: u16, text: String| {
+            answers.send((of, answered(status, &text))).unwrap_or(());
+            waker();
+        });
+        answer_question(id, answer, tell);
+    }
+
+    fn answered(&mut self) -> Vec<(String, Outcome)> {
+        self.answered.1.try_iter().collect()
     }
 }
 
@@ -244,8 +310,7 @@ pub fn start(settings: &str, scale: f32) -> Result<(), String> {
     let harness = Harness { opencode: Opencode::new(server), tickets, waker: None, answers };
     let page = (page_name(), is_page_open as fn(&str) -> bool);
     let mut app = App::new(Box::new(harness), Box::new(tracker), settings, Box::new(Browser), page);
-    let (tell, told) = channel();
-    app.colors_from(Box::new(Computer(tell, told)));
+    app.hear_from(Box::new(Computer { colors: channel(), questions: channel(), answered: channel() }));
     app.enlarge(scale);
     app.follow_address(&address());
     let spec = AppSpec {
