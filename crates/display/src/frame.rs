@@ -35,8 +35,9 @@ pub fn view<H: DisplayHost>(s: &H, session: &str) -> El {
     let content = match (canvases.get(session), canvases.missing(session)) {
         (_, Some(Missing::NoPlugin)) => note(
             look,
-            "This server has no display",
-            "Agents show things here with a plugin for OpenCode. README.md of this app says how to add it.",
+            "Nothing can show here",
+            "The chat works, but this OpenCode server runs without the app's plugin, which the app brings along when you \
+             open it from its icon.",
         ),
         (None, Some(Missing::Failed(why))) => note(look, "The display didn't load. It tries again by itself.", why),
         (None, None) => col(),

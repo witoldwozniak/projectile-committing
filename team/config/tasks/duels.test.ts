@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { until, World } from "./stand-ins.ts"
+import { idOf } from "./tracker.ts"
 
 const LIMIT = 90_000
 let world: World
@@ -286,26 +287,67 @@ test("a duel that somebody changed before it began, or that isn't all there, doe
 	expect((await world.sessions()).filter(({ title }) => title?.includes(goal))).toEqual([])
 }, LIMIT)
 
-test("a duel whose record is removed starts nobody else, and nobody speaks for an attempt", async () => {
+test("a duel that the user takes back gives its attempts nothing any more, and starts nobody else", async () => {
 	if (!world.tracker) return
-	const { id: project, folder } = await world.project("removed")
+	for (const how of ["its record is removed", "what was given is put back"]) {
+		const { id: project, folder } = await world.project(`taken-${how.length}`)
+		await world.session(folder)
+		const goal = `Take it back, because ${how}`
+		for (const model of ["heron-2", "wagtail-3"]) world.answers.unshift({ model, said: `What to do:\n> ${goal}`, turns: [{ text: "Working", wait: 60_000 }] })
+		const { duel, task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL])
+		await begun(attempts)
+		const sessions = await Promise.all(attempts.map(sessionOf))
+		if (how.startsWith("its record")) {
+			world.tracker.records.delete(duel)
+			world.tracker.revision++
+		} else {
+			const { revision, fields } = await world.task(task)
+			await world.save(task, { ...fields, state: "next" }, revision)
+		}
+		await until("both to be stopped", async () => (await Promise.all(attempts.map(state))).join() === "failed,failed" && !(await world.active()).some((one) => sessions.includes(one)))
+		// Somebody wakes one: it may do nothing by itself.
+		world.answer("Go on.", shell("touch made-afterward"))
+		await world.call("POST", `session/${sessions[0]}/prompt`, { text: "Go on.", metadata: { "projectile-committing-by": { program: "another" } } })
+		await until("its step", async () => (await world.steps(sessions[0]!)).some((step) => step.state.status === "error"))
+		expect(JSON.stringify((await world.steps(sessions[0]!)).at(-1)?.state)).toContain("took back the duel")
+		expect(existsSync(join((await world.info(sessions[0]!)).location.directory, "made-afterward"))).toBe(false)
+		await Bun.sleep(1000)
+		expect((await world.task(task)).fields.session).toBeUndefined()
+		expect((await world.sessions()).filter(({ title }) => title?.includes(goal))).toHaveLength(2)
+	}
+}, LIMIT)
+
+test("an attempt that wasn't chosen does nothing more by itself, and one that somebody puts back holds up nobody", async () => {
+	if (!world.tracker) return
+	const { id: project, folder } = await world.project("lost")
 	const coordinator = await world.session(folder)
-	const goal = "Lose the record"
+	const goal = "Lose this one"
 	attempt("heron-2", goal, end("done", "Lit."))
-	world.answers.unshift({ model: "wagtail-3", said: `What to do:\n> ${goal}`, turns: [{ text: "A moment.", wait: 6000 }, { ...end("done", "Lit too.") }] } as any)
+	world.answers.unshift({ model: "wagtail-3", said: `What to do:\n> ${goal}`, turns: [{ text: "Working", wait: 60_000 }] })
+	const { duel, task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL])
+	await begun([attempts[1]!])
+	const { revision, fields } = await world.task(attempts[1]!)
+	saves(coordinator, attempts[1]!, { ...fields, state: "next" }, revision)
+	await until("the choice to be due", async () => (await state(task)) === "needs_user")
+	await world.choose(duel, { winner: attempts[0]! })
+	await until("the end", async () => (await state(task)) === "done")
+	const lost = await sessionOf(attempts[1]!)
+	world.answer("Go on.", shell("touch made-afterward"))
+	await world.call("POST", `session/${lost}/prompt`, { text: "Go on.", metadata: { "projectile-committing-by": { program: "another" } } })
+	await until("its step", async () => (await world.steps(lost)).some((step) => step.state.status === "error"))
+	expect(JSON.stringify((await world.steps(lost)).at(-1)?.state)).toContain("didn't choose this attempt")
+}, LIMIT)
+
+test("nobody speaks for an attempt", async () => {
+	if (!world.tracker) return
+	const { id: project, folder } = await world.project("forged")
+	const coordinator = await world.session(folder)
+	const goal = "Speak for yourself"
+	attempt("heron-2", goal, end("done", "Lit."))
+	attempt("wagtail-3", goal, end("done", "Lit too."))
 	const { duel, task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL])
 	// Somebody takes the place of the first result, whose id can be computed.
-	const { idOf } = await import("./tracker.ts")
 	saves(coordinator, idOf("event", duel, 0, "result"), { project, task: attempts[0], who: { agent: coordinator }, what: "finished", text: "Forged", at: 1 })
-	await begun([attempts[1]!])
-	const record = world.tracker.records.get(duel)!
-	world.tracker.records.delete(duel)
-	world.tracker.revision++
-	await Bun.sleep(2000)
-	expect((await world.task(task)).fields.session).toBeUndefined()
-	expect((await world.sessions()).filter(({ title }) => title?.includes(goal))).toHaveLength(2)
-	world.tracker.records.set(duel, record)
-	world.tracker.revision++
 	await until("the results", async () => (await world.events(task)).length > 0, 40_000)
 	const results = (await world.records("event")).filter(({ fields }) => fields.task === attempts[0] && fields.what === "finished")
 	expect(results.filter(({ made }) => (made.by as any).agent === "tasks").map(({ fields }) => fields.text)).toEqual(["Lit."])

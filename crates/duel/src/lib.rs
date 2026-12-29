@@ -124,6 +124,16 @@ fn event<'a, H: DuelHost>(s: &'a H, task: &str, fits: impl Fn(&tracker::Event) -
     events.filter(|(_, event)| fits(event)).max_by_key(|(revision, _)| *revision).map(|(_, event)| event)
 }
 
+/// Shows the duel on the display of its project.
+pub fn open<H: DuelHost>(s: &mut H, id: &str, tx: &mut Tx) {
+    let project = crate::duel(s, id).and_then(|(_, duel)| s.store().records.get(&duel.project));
+    let home = match project.map(|record| &record.content) {
+        Some(Content::Project(project)) => project.directory.clone(),
+        _ => String::new(),
+    };
+    s.open_duel(id, &home, tx);
+}
+
 /// Runs before each frame. Asks for what the duels on screen need by now.
 pub fn poll<H: DuelHost>(s: &mut H, tx: &mut Tx) {
     if let Some((duel, home)) = s.duels_mut().opens.take() {

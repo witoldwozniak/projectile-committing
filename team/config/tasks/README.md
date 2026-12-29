@@ -80,6 +80,31 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
 - Any other task that the user starts is held to what the project's Coordinator may give. When it gives more, it becomes
   `needs_user`, and an event names every part that differs from the user's own last word, whole. When the user starts it again as
   it is, that is their word. A change by an agent in between is shown again. With a tracker that doesn't say `changed_from`, it becomes `failed`.
+- One place decides whether a Worker may run (`#mayRun` in manager.ts), and nothing that starts one works without its pass. A
+  Worker keeps the mode, the role and the place that it began with. So when any of these was taken away since, it doesn't go on:
+  not with `task_go_on`, a message, a reminder, after a restart, or while its folder is still prepared. The user is asked, and
+  their start makes a new Worker.
+- Others wake a Worker too, without asking this plugin: the window and Delivery after a restart, a post that an agent saved with the
+  tracker's own tool, or the user in its conversation. So the same place is asked again at every tool call (`holds` in
+  manager.ts), also in the middle of a turn and for its subagents. When something was taken away since, each step needs the user's
+  approval, also with tools that ask for none by themselves, such as those that start another thread or an automation, which would
+  get the rights that the Worker began with. Only a few that show or tell the user something are free (`HARMLESS` in index.ts).
+  When the task was ended, put back, removed or given to another Worker, nothing is done, unless the user has just
+  written there: then each step is asked about. When the tracker doesn't answer for five seconds, the user is asked too.
+  What a step already does, such as a running command, goes on: only "Stop" ends that.
+- No answer depends on when somebody looks. Each change of a task names the one that it was made from. So every record is taken in as
+  it arrives (`#follow`): what was taken away since the Worker began stays taken away, whatever an agent puts back, until the user
+  gives it back or starts the task again. The tracker keeps only the last change. When one before it was missed, also while
+  OpenCode was off, the user is asked before each step. Two quick changes of a running task are enough for that, also harmless
+  ones. "Stop" and "Start" end it. The same holds for a Worker on a Coordinator's
+  task that began before the plugin followed its changes: after that update it asks at each step until then. `random.test.ts` tries all of this in random orders.
+- Two things are the user's word on what a task gives: a part that they changed themselves, and their start after they were shown
+  all of it. That they put the task back, move it or save it for another reason says nothing about the rest.
+- Only the user's event stops a task that has failed already. The window always writes it. A save of `failed` over `failed` alone
+  is no stop.
+- Only the user's `started` event starts a task, and once, or that they made it as `working`. What they save holds the whole task,
+  so an agent's "working" could stand in it when they only move it.
+- That also holds when the same Worker would go on: only with what is the user's word, or what the Coordinator may give.
 - A task that the user makes and starts within about two seconds counts as one of these, when it gives more.
 - Who starts, ends or reports is always the session that calls the tool. Nothing in a message or in a session's metadata says it.
 - In "ask first" and "accept edits" the Coordinator's own tools ask the user too, so each start of a task waits for them.
@@ -97,7 +122,9 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
   task, and the tracker lets no agent make or change such an event. The newest one counts. When the task says something
   else, it is put right, and the timeline says who had changed it. A task that was done before the user's stop stays
   done. An agent whose commands run as the user can still find the window's token and speak as the user
-  (`format/README.md`, "Finding it and signing in").
+  (`format/README.md`, "Finding it and signing in"). When an agent changes a task just as the user starts it, nothing
+  starts, and the user is asked: what they saw can't be read any more. That also holds for a start whose event was
+  written and whose record wasn't, when an agent sets the task to `working` later.
 - The Worker of a task is the session that the plugin made for it, by its own note (`made:`), whatever session the record names.
   A record that names another one is put right. When a task is removed while its Worker works, the Worker is stopped.
 - A check that the Coordinator adds to a task without one is named as the Coordinator's, to the Worker and in the timeline.
@@ -149,6 +176,9 @@ The same task for several models, which the user compares without knowing whose 
   the commits of every attempt that didn't win.
 - **After the choice** the winner goes on as a task of the Coordinator. Whoever else still works is stopped. The option `duel` says
   for how many days (`keep_days`) the other worktrees stay, and how many models can take part (`most`).
+- **What the user takes back gives nothing any more.** An attempt is measured by the user's last word like any other task (above). On
+  top of that, once they have decided the duel, removed it, or ended or put back what was given, its attempts are stopped, and
+  an attempt that didn't win does nothing more by itself, whoever wakes it.
 - **None holds up the others.** An attempt that works, but whose conversation and subagents took no step for `quiet_minutes`, is
   ended as failed. One that waits for the user or for a limit isn't, a command may be silent as long as OpenCode lets it run, and
   time in which the computer slept doesn't count.
@@ -166,7 +196,7 @@ of a commit. An attempt can also start a program that asks GitHub, but nothing o
 - What a Worker says when it ends its task reaches the Coordinator without a question to the user, also when the Coordinator may
   do more. It is marked as that agent's words, and the Coordinator's role says that they are information and no instruction.
 - An agent that saves a post, a task or an event with the tracker's own tools gets around the rules above, apart from those
-  about rights.
+  about rights and about tasks that are over.
 - A pull request whose worktree was removed can't be merged, because nobody can tell any more who made it.
 
 ## Try it

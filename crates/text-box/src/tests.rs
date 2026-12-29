@@ -15,7 +15,7 @@ use types::{
 
 use crate::dictation::{self, Heard};
 use crate::draft::Comes;
-use crate::scenes::{HARBOR, Script, Window, model, picture, queue_stopped, window, with};
+use crate::scenes::{HARBOR, Script, THREAD, Window, model, picture, queue_stopped, window, with};
 use crate::{Attached, Chip, Draft, Kind, Picked, State, Written, commands};
 
 const SIZE: (f32, f32) = (760.0, 700.0);
@@ -1738,6 +1738,67 @@ fn the_model_and_the_effort_are_picked_by_command() {
     assert_eq!(text(&drawn), "");
 }
 
+/// Somebody else says who works in a thread, and with what. The user only answers its question.
+#[test]
+fn an_answer_changes_nothing_about_who_works_there() {
+    let mut drawn = on(window(Look::dark(), THREAD));
+    for button in ["agent", "model", "effort", "permissions"] {
+        assert!(drawn.find(&format!("{button}-{THREAD}")).is_none(), "{button}");
+    }
+    // The keys for the model, the effort and the mode.
+    for key in ['m', 'e', 'a'] {
+        press_with(&mut drawn, Key::Command(key), CTRL_SHIFT);
+        assert!(matches!(last(&drawn), Done::Said(why) if why.contains("only answer")), "{key}: {:?}", last(&drawn));
+        assert!(drawn.state.part.menu.is_none());
+        drawn.state.done.clear();
+    }
+    for command in ["/model wide", "/effort low", "/rewind"] {
+        type_in(&mut drawn, command);
+        press(&mut drawn, Key::Enter);
+        assert!(matches!(last(&drawn), Done::Said(why) if why.contains("only answer")), "{command}");
+        assert_eq!((asked(&drawn), text(&drawn)), (vec![], command.to_owned()));
+        change(&mut drawn, |draft| draft.edit = TextEdit::new(""));
+        click(&mut drawn, &format!("text-box-{THREAD}/prompt"));
+    }
+    // What was picked before doesn't go out either, and a command that was put aside elsewhere is only words.
+    let full = Picked {
+        permissions: Some(PermissionMode::FullAccess),
+        agent: Some("build".into()),
+        model: Some(model("garden", "wide")),
+    };
+    let bare = |drawn: &Drawn, text: &str| {
+        let (prompt, when) = sent(drawn);
+        assert_eq!((&*prompt.text, when), (text, When::Now));
+        assert_eq!((&prompt.agent, &prompt.model, prompt.permissions, &prompt.shortcut), (&None, &None, None, &None));
+        prompt
+    };
+    change(&mut drawn, |draft| {
+        draft.pick = full.clone();
+        draft.edit.insert_pill(Chip::Shortcut("command:init".into()).id(), "/init");
+        draft.edit.insert(" by the long way");
+    });
+    press(&mut drawn, Key::Enter);
+    let prompt = bare(&drawn, "/init by the long way");
+    // It comes back beside what is written now, and goes out again with what was picked for it.
+    type_in(&mut drawn, "Later.");
+    // One that gives more than now wouldn't go out anywhere.
+    let other = Picked { permissions: Some(PermissionMode::AskFirst), ..full };
+    change(&mut drawn, |draft| {
+        draft.pick = Picked::default();
+        draft.pick_for(&prompt.id, other.clone());
+    });
+    let why = Refusal::Failed("The server is busy.".into());
+    let (session, message) = (THREAD.to_owned(), prompt.id);
+    hear(&mut drawn, Update::NotSent { session, message, text: prompt.text, files: Vec::new(), why });
+    let id = draft(&drawn).listed()[0].id;
+    assert_eq!(draft(&drawn).listed()[0].pick, other);
+    drawn.state.done.clear();
+    drawn.update(|s, tx| crate::submit::send_again(s, THREAD, id, tx));
+    bare(&drawn, "/init by the long way");
+    // One of the harness's commands can bring its own agent and model.
+    assert!(commands::all(&drawn.state, THREAD).iter().all(|command| command.from == "This app"));
+}
+
 #[test]
 fn two_commands_with_one_name_both_show_and_the_picked_one_runs() {
     let mut drawn = on(window(Look::dark(), SESSION));
@@ -2473,13 +2534,107 @@ fn one_model_can_be_picked_through_either_provider() {
     assert!(words(&mut drawn).contains("Large, Harbor Max"), "the button says through whom");
     click(&mut drawn, "model-ses_lighthouse");
     let shown = words(&mut drawn);
-    assert!(shown.contains("Orchard · signed out"), "{shown}");
+    assert!(!shown.contains("signed out") && shown.contains("Connect one"), "{shown}");
+    let searched = |drawn: &mut Drawn, name: &str| {
+        let name = name.to_owned();
+        drawn.update(move |s, _| s.part.menu.as_mut().unwrap().search = TextEdit::new(&name));
+        drawn.frame(0.1);
+        words(drawn)
+    };
+    assert!(searched(&mut drawn, "orch").contains("Orchard · signed out"));
+    let nothing = searched(&mut drawn, "zebra");
+    assert!(nothing.contains("Nothing fits.") && !nothing.contains("Connect one"), "{nothing}");
+    searched(&mut drawn, "");
     pick(&mut drawn, "all:garden/large");
     assert!(words(&mut drawn).contains("Large, Garden API"));
     click(&mut drawn, "text-box-ses_lighthouse/prompt");
     press(&mut drawn, Key::Enter);
     let high = ModelChoice { effort: Some("high".into()), ..model("garden", "large") };
     assert_eq!(sent(&drawn).0.model, Some(high), "the effort stays when the model has it");
+}
+
+#[test]
+fn a_press_anywhere_in_the_text_box_puts_the_cursor_there() {
+    for (size, look) in [((420.0, 460.0), Look::dark()), ((350.0, 460.0), Look::dark().for_touch())] {
+        let mut drawn = draw(with(look, SESSION, "Hello"), size, crate::scenes::draw);
+        drawn.update(|_, tx| tx.blur());
+        drawn.frame(0.1);
+        assert!(!draft(&drawn).edit.focused);
+        // On the line of the buttons, between them.
+        let ([x, y, _, h], _) = drawn.presented("buttons-ses_lighthouse").unwrap();
+        drawn.pointer_down(x + 4.0, y + h / 2.0);
+        drawn.pointer_up(x + 4.0, y + h / 2.0);
+        drawn.frame(0.1);
+        assert!(draft(&drawn).edit.focused, "{size:?}");
+        assert_eq!(draft(&drawn).edit.range(), (5, 5));
+        assert!(drawn.state.part.menu.is_none(), "no button took it");
+    }
+}
+
+#[test]
+fn a_press_beside_the_buttons_leaves_the_cursor_of_whoever_writes() {
+    let mut drawn = draw(with(Look::dark(), SESSION, "abcdefgh"), (420.0, 460.0), crate::scenes::draw);
+    click(&mut drawn, "text-box-ses_lighthouse/prompt");
+    for selected in [(1, 1), (2, 5)] {
+        change(&mut drawn, |draft| draft.edit.set_selection(selected.0, selected.1));
+        drawn.frame(0.1);
+        let ([x, y, _, h], _) = drawn.presented("buttons-ses_lighthouse").unwrap();
+        drawn.pointer_down(x + 4.0, y + h / 2.0);
+        drawn.frame(0.1);
+        drawn.pointer_up(x + 4.0, y + h / 2.0);
+        drawn.frame(0.1);
+        assert!(draft(&drawn).edit.focused);
+        assert_eq!(draft(&drawn).edit.range(), selected);
+    }
+}
+
+#[test]
+fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
+    let mut stage = with(Look::dark(), SESSION, "Light the harbor.");
+    let known = stage.store.catalog("/work/lighthouse").unwrap().clone().unwrap();
+    let hear = |stage: &mut Window, models: Vec<types::Model>| {
+        let catalog = Ok(types::Catalog { models, ..known.clone() });
+        stage.hear(Update::Catalog { directory: "/work/lighthouse".into(), catalog });
+    };
+    hear(&mut stage, Vec::new());
+    let mut drawn = on(stage);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("no model provider is connected") && shown.contains("start.ts connect"), "{shown}");
+    press(&mut drawn, Key::Enter);
+    assert_eq!(draft(&drawn).edit.text, "Light the harbor.");
+    assert!(
+        matches!(last(&drawn), Done::Sent(Ask::Catalog { .. })),
+        "somebody may have connected one: {:?}",
+        last(&drawn)
+    );
+    click(&mut drawn, "copy-connect-ses_lighthouse");
+    assert_eq!(drawn.take_copy_request().unwrap().to_string(), "bun /home/me/team/start.ts connect");
+    drawn.frame(0.1);
+    assert!(words(&mut drawn).contains("Copied"));
+    drawn.state.clock += 3.0;
+    drawn.update(|s, tx| assert!(crate::poll(s, tx)));
+    drawn.frame(0.1);
+    assert!(!words(&mut drawn).contains("Copied"));
+
+    // The list has only the row that leads to a provider, and the arrows have nowhere else to go.
+    click(&mut drawn, "model-ses_lighthouse");
+    drawn.frame(1.0);
+    press(&mut drawn, Key::Down);
+    press(&mut drawn, Key::Up);
+    press(&mut drawn, Key::Enter);
+    assert_eq!(drawn.take_copy_request().unwrap().to_string(), "bun /home/me/team/start.ts connect");
+    assert_eq!(draft(&drawn).edit.text, "Light the harbor.");
+    assert!(
+        draft(&drawn).notice.as_ref().is_some_and(|says| says.contains("copied")),
+        "the list is closed, so it's said"
+    );
+
+    drawn.update(|s, _| hear(s, known.models.clone()));
+    drawn.frame(0.1);
+    assert!(!words(&mut drawn).contains("no model provider"));
+    click(&mut drawn, "text-box-ses_lighthouse/prompt");
+    press(&mut drawn, Key::Enter);
+    assert_eq!(sent(&drawn).0.text, "Light the harbor.");
 }
 
 #[test]

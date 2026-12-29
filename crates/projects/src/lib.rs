@@ -10,6 +10,7 @@ mod channels;
 mod columns;
 mod doing;
 mod finder;
+mod first;
 mod home;
 mod icons;
 pub mod kept;
@@ -24,6 +25,7 @@ mod strip;
 mod tests;
 mod timeline;
 mod usage;
+mod waits;
 mod work;
 
 use host::{Host, Place, Scene};
@@ -122,8 +124,19 @@ pub trait ProjectsHost: Host {
     /// Whether the window has the focus, so that the user sees what is on it.
     fn focused(&self) -> bool;
 
+    /// Whether the harness has said which projects and conversations there are.
+    fn listed(&self) -> bool;
+
+    /// Whether Home leads a new user to the first message. That takes a folder to pick and a terminal for the provider.
+    fn begins_here(&self) -> bool {
+        true
+    }
+
     /// Whether the harness runs on the computer of the window, so that a folder that is picked here is there too.
     fn same_folders(&self) -> bool;
+
+    /// Shows a duel, to choose in it or to help an attempt. The "Duel" part does it.
+    fn open_duel(&mut self, duel: &str, tx: &mut Tx);
 
     /// The conversations of the project in the folder `home` that the harness hasn't heard of and that hold something
     /// the person wrote, the latest first.
@@ -182,6 +195,8 @@ fn keep<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Kept)) {
 /// place is `None`. One that has nothing has no heading either.
 #[derive(Default)]
 pub struct Places {
+    /// What to do while no model provider is connected. It is one of the first steps, and has no heading of its own.
+    pub provider: Option<El>,
     /// The summary of all projects. The "Overview assistant" part fills it.
     pub overview: Option<El>,
     /// Tasks that run, and the button that asks for a report. The "Tasks" part fills it.
@@ -279,6 +294,17 @@ pub const LAYER: &str = "over-the-window";
 pub fn with_layers<H: ProjectsHost>(s: &H, on: El) -> El {
     let over = [menu::view(s), finder::view(s), notes::view(s)];
     over.into_iter().flatten().fold(on, |on, layer| on.portal(LAYER, layer))
+}
+
+/// Whether the user can write in the thread `session`: its Worker asked them something, and its task waits for the answer.
+/// They only answer there. Who works in it, and with what, is what its task gives.
+pub fn answers<H: ProjectsHost>(s: &H, session: &str) -> bool {
+    waits::answers(s, session).is_some()
+}
+
+/// What the Worker of the thread `session` asked. It stands above the text box while [`answers`] says that there is one.
+pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
+    asks::asked_here(s, session)
 }
 
 /// What stands under a thread. Its Coordinator tells it what to do, so there is no text box.

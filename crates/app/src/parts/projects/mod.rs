@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use look::space;
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::{Popup, PopupHost};
 use opencode_ui::style::HEADER_H;
@@ -19,7 +20,7 @@ mod records;
 
 use host::Host as _;
 
-use crate::app::App;
+use crate::app::{App, Page};
 use crate::view::{button, troubles};
 
 #[cfg(test)]
@@ -43,6 +44,8 @@ pub struct Part {
     catalogs: HashSet<String>,
     /// Something came or changed, so a catalog may be missing.
     look_for_tasks: bool,
+    /// The thread that is open and has a text box, because it asked something.
+    answers: Option<String>,
 }
 
 impl Part {
@@ -61,6 +64,12 @@ impl ProjectsHost for App {
     }
     fn focused(&self) -> bool {
         self.focused
+    }
+    fn listed(&self) -> bool {
+        self.lists == (true, true)
+    }
+    fn open_duel(&mut self, duel: &str, tx: &mut Tx) {
+        ::duel::open(self, duel, tx);
     }
     fn same_folders(&self) -> bool {
         self.agents.is_here()
@@ -189,7 +198,26 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let ours = ::projects::poll(s, tx);
     // Such as a task that nobody took in time, which can be started again.
     s.projects.look_for_tasks |= ours;
-    changed | ours
+    changed | ours | swap(s, tx)
+}
+
+/// Follows whether the open thread has a text box, which comes with a question and goes with its answer.
+fn swap(s: &mut App, tx: &mut Tx) -> bool {
+    let here = s.page == Page::Talk && projects::answers(s, s.here());
+    let now = here.then(|| s.here().to_owned());
+    let before = std::mem::replace(&mut s.projects.answers, now);
+    if before == s.projects.answers {
+        return false;
+    }
+    // Whoever opens it gets the keyboard there. One that comes by itself takes it from nobody, and one that goes lets it go.
+    if let Some(gone) = before {
+        // Nobody could end that any more.
+        text_box::dictation::finish(s, &gone);
+        if gone == s.here() && std::mem::take(&mut s.writing_mut().edit.focused) {
+            tx.blur();
+        }
+    }
+    true
 }
 
 /// Runs the command that lets the Coordinator write a report, after what it does now.
@@ -216,6 +244,7 @@ pub fn taskbar(s: &App, _: &Pal) -> El {
 
 /// Home, or the page for usage or settings, under what went wrong.
 pub fn home(s: &App, p: &Pal, places: Places) -> El {
+    let places = Places { provider: ::text_box::without_provider(s, s.here()), ..places };
     let page = ::projects::view_page(s, places).grow(1.0).min_h(0.0);
     col().key("start").children(troubles(s, p, s.trouble())).child(page)
 }
@@ -245,9 +274,10 @@ pub fn heading(s: &App, _: &Pal, alone: bool) -> El {
     ::projects::heading(s, s.here(), alone.then_some(to_display))
 }
 
-/// What stands under a thread: the request that waits there, or where its work comes from.
-pub fn thread_foot(s: &App, p: &Pal) -> El {
-    super::approvals::request(s, p).unwrap_or_else(|| ::projects::thread_foot(s, s.here()))
+/// What stands under a thread that has no text box: what was written there and not sent, and where its work comes from.
+pub fn thread_foot(s: &App) -> El {
+    let left = text_box::left(s, s.here()).map(|left| col().w_full().px(space::S).pt(space::S).child(left));
+    col().w_full().children(left).child(::projects::thread_foot(s, s.here()))
 }
 
 impl PopupHost for App {
@@ -261,7 +291,7 @@ impl PopupHost for App {
         &self.conversation.knobs
     }
     fn clock(&self) -> f64 {
-        self.clock
+        host::Host::clock(self)
     }
     fn project_badge(&self, _: &Pal, home: &str) -> Option<El> {
         Some(::projects::icon(self, home, 16.0))

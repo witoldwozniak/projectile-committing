@@ -122,12 +122,7 @@ fn line<H: DuelHost>(s: &H, record: &Record, duel: &Duel) -> El {
         .child(words(s, goal(s, duel), about))
         .child(look::mark(look, mark, &said))
         .on_press(move |s: &mut H, tx: &mut Tx| {
-            let project = crate::duel(s, &id).and_then(|(_, duel)| s.store().records.get(&duel.project));
-            let home = match project.map(|record| &record.content) {
-                Some(Content::Project(project)) => project.directory.clone(),
-                _ => String::new(),
-            };
-            s.open_duel(&id, &home, tx);
+            crate::open(s, &id, tx);
         })
 }
 

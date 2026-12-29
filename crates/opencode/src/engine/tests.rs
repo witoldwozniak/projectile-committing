@@ -84,6 +84,19 @@ fn requests_of(code: &mut Opencode, session: &str, directory: &str, epoch: u64) 
 // Runs
 
 #[test]
+fn only_a_conversation_that_rests_without_an_agent_may_get_one() {
+    let mut code = new();
+    exists(&mut code);
+    assert!(code.is_unnamed(ROOT));
+    event(&mut code, "session.execution.started", json!({}));
+    assert!(!code.is_unnamed(ROOT), "the agent would change in the middle of its work");
+    event(&mut code, "session.execution.succeeded", json!({}));
+    assert!(code.is_unnamed(ROOT));
+    code.hear_info(session("ses_thread", Some(ROOT), "/work", 2));
+    assert!(!code.is_unnamed("ses_thread"));
+}
+
+#[test]
 fn a_run_goes_on_between_its_steps() {
     let (mut code, mut window) = (new(), Window::default());
     say(&mut code, "hello");

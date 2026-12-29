@@ -32,6 +32,7 @@ none. The choices add up to a table.
    winner pushes its work and opens a pull request, which is reviewed and merged like any other. A tie and none end the
    duel. A duel can be given up earlier, which counts as none. What each attempt took and
    cost is written down at that moment, because the winner's grows afterwards.
+   The phone hides the same things and says when a duel waits, but a duel is compared and decided on the computer.
 6. **The others** are kept for a week. Then their worktrees are removed, unless something in them isn't committed or somebody still
    uses them. Their commits stay on a branch `duel/<duel>-<letter>` on this computer. The timeline and the duel say so.
 
@@ -57,8 +58,8 @@ names of the models that take part. The usage page has the use of all attempts i
 - The limits on the usage page are the real ones. Whoever watches them while a duel runs can guess which provider refused.
 - The names stand in OpenCode's database, and another program that shows OpenCode's conversations shows them.
 - In the two seconds before the plugin takes a new duel up, the models stand in the tracker, where an agent can read them.
-- When a duel's record is removed from the tracker before the choice, its attempts stay hidden, because nothing says any more that
-  the user has chosen.
+- When the user removes a duel's record from the tracker before the choice, or ends or puts back what was given, the duel is taken
+  back and its attempts are stopped. Whose they were stays hidden, because nothing says that the user has chosen.
 
 What the attempts can't reach of each other, and what stays open, is in
 [the plugin's README](../../team/config/tasks/README.md#duels).

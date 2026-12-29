@@ -60,6 +60,8 @@ export interface Known {
 	/** What the user was told last about attempts that need them. */
 	asked?: string
 	winner?: string
+	/** The user took it back before a choice. */
+	back?: true
 }
 
 /** What an attempt said last, until all are through. */
@@ -190,27 +192,40 @@ export class Duels {
 	}
 
 	async look() {
+		for (const known of (await this.#all()).values()) {
+			if (!(await this.#isTakenBack(known))) continue
+			await this.#safely(known.id, async () => {
+				const project = (await this.around.task(known.attempts[0]!))?.fields.project
+				const as = project ? await this.#as(project) : PROGRAM
+				for (const task of known.attempts) await this.#endLoser(known, task, as, Date.now())
+				await this.#keep({ ...known, stage: "over", back: true })
+			})
+		}
 		for (const record of await this.around.tracker.all<Duel>("duel")) {
 			const before = (await this.#all()).get(record.id)
 			// The record was taken back and made anew, with other attempts: that is another duel.
 			const known = before && JSON.stringify(before.attempts) === JSON.stringify(record.fields.attempts) ? before : undefined
 			// What an agent wrote is a suggestion. It starts when the user says so in the window, which makes one of their own.
 			if (!isUser(record.made.by) || known?.stage === "over") continue
-			try {
-				await this.around.one(`duel:${record.id}`, async () => {
-					if (!known) return this.#begin(record)
-					if (record.fields.choice) return this.#choose(record, known)
-					return this.#follow(record, known)
-				})
-				this.#troubles.delete(record.id)
-			} catch (problem) {
-				// Then nothing else is reached either.
-				if (problem instanceof Unreachable) throw problem
-				// It is tried again with the next look, and holds up neither the other duels nor the tasks.
-				const words = problem instanceof Error ? problem.message : String(problem)
-				if (this.#troubles.get(record.id) !== words) console.error(`tasks: the duel ${record.id}:`, problem)
-				this.#troubles.set(record.id, words)
-			}
+			await this.#safely(record.id, async () => {
+				if (!known) return this.#begin(record)
+				if (record.fields.choice) return this.#choose(record, known)
+				return this.#follow(record, known)
+			})
+		}
+	}
+
+	/** Trouble with one duel holds up neither the others nor the tasks. It is tried again with the next look. */
+	async #safely(id: string, work: () => Promise<void>) {
+		try {
+			await this.around.one(`duel:${id}`, work)
+			this.#troubles.delete(id)
+		} catch (problem) {
+			// Then nothing else is reached either.
+			if (problem instanceof Unreachable) throw problem
+			const words = problem instanceof Error ? problem.message : String(problem)
+			if (this.#troubles.get(id) !== words) console.error(`tasks: the duel ${id}:`, problem)
+			this.#troubles.set(id, words)
 		}
 	}
 
@@ -268,7 +283,7 @@ export class Duels {
 		const starting = await Promise.all(known.attempts.map((task) => storage.get(`start:${task}`)))
 		// A new worktree has a limit of its own.
 		for (const [nth, task] of tasks.entries()) if (task && !starting[nth]) await this.#endWhenQuiet(task)
-		const isOver = (at: number) => !starting[at] && (!tasks[at] || ["done", "failed"].includes(tasks[at]!.fields.state))
+		const isOver = (at: number) => !starting[at] && (!tasks[at] || ["done", "failed", "next"].includes(tasks[at]!.fields.state))
 		if (known.stage === "waits") return
 		if (known.attempts.every((_, at) => isOver(at))) {
 			// All at once and at the same time, so that nobody sees which one was the fastest.
@@ -370,6 +385,40 @@ export class Duels {
 			}
 	}
 
+	/** Ends an attempt that nobody goes on with. Its worktree stays for some time. */
+	async #endLoser({ id }: Known, task: string, as: string, at: number) {
+		const { harness, storage } = this.around
+		await this.around.one(`task:${task}`, async () => {
+			// One on its way to its first message doesn't begin any more.
+			await storage.remove(`start:${task}`)
+			const now = await this.around.task(task)
+			if (!now) return
+			const session = now.fields.session && (await harness.session(now.fields.session))
+			if (["working", "needs_user", "next"].includes(now.fields.state)) await this.around.do(task, [{ change: { as, task, set: { state: "failed" } } }])
+			if (session && this.around.works(session)) await harness.stop(session.id)
+			if (!(await storage.get(`loser:${task}`))) await storage.set(`loser:${task}`, { task, duel: id, at, due: at + this.around.policy.duel.keep_days * DAY } satisfies Loser)
+		})
+	}
+
+	/** Whether the user took a duel back that isn't decided: they removed its record or what was given, or ended or put back that.
+	 * An agent can't remove the user's records, and what it writes into the given task is put right. */
+	async #isTakenBack(known: Known): Promise<boolean> {
+		if (known.stage !== "runs" && known.stage !== "waits") return false
+		if (!(await this.around.tracker.all<Duel>("duel")).some(({ id }) => id === known.id)) return true
+		const given = await this.around.task(known.task)
+		return !given || (isUser(given.changed.by) && ["next", "done", "failed"].includes(given.fields.state))
+	}
+
+	/** Why the attempt that a session belongs to does nothing more by itself: what the user started is over. */
+	async isOver(session: string): Promise<string | undefined> {
+		const caller = await this.attemptOf(session)
+		const task = caller && (await this.around.tasks()).findLast(({ fields }) => fields.session === caller)
+		const found = task && (await this.of(task.id))
+		if (!found || found.duel.winner === task.id) return undefined
+		if (isChosen(found.duel) && !found.duel.back) return "The user has decided the duel, and didn't choose this attempt."
+		return found.duel.back || (await this.#isTakenBack(found.duel)) ? "The user took back the duel that this attempt belongs to." : undefined
+	}
+
 	/** The user has chosen: everybody may know whose the attempts are, the winner's work goes on, and the rest ends. */
 	async #choose({ id, fields, changed }: Kept<Duel>, before: Known) {
 		const { tracker, harness, storage } = this.around
@@ -390,18 +439,10 @@ export class Duels {
 		}
 		for (const task of known.attempts) {
 			await this.around.one(`task:${task}`, async () => {
-				// One on its way to its first message doesn't begin any more.
-				if (task !== winner) await storage.remove(`start:${task}`)
-				const now = await this.around.task(task)
-				if (!now) return
 				const model = known.models[task]
-				if (model) await this.around.do(task, [{ change: { as, task, set: { model } } }])
-				if (task === winner) return
-				const session = now.fields.session && (await harness.session(now.fields.session))
-				if (["working", "needs_user", "next"].includes(now.fields.state)) await this.around.do(task, [{ change: { as, task, set: { state: "failed" } } }])
-				if (session && this.around.works(session)) await harness.stop(session.id)
-				if (!(await storage.get(`loser:${task}`))) await storage.set(`loser:${task}`, { task, duel: id, at: changed.at, due: changed.at + this.around.policy.duel.keep_days * DAY } satisfies Loser)
+				if (model && (await this.around.task(task))) await this.around.do(task, [{ change: { as, task, set: { model } } }])
 			})
+			if (task !== winner) await this.#endLoser(known, task, as, changed.at)
 		}
 		const given = await this.around.task(known.task)
 		const goal = line(given?.fields.goal ?? "")
@@ -436,7 +477,7 @@ export class Duels {
 				])
 			})
 		if (busy) return
-		if (parent) await harness.tell(parent, this.around.message(changed.at, id, "chosen"), chosen(goal, said, winner), "The user chose in a duel", false)
+		if (parent) await harness.tell(parent, this.around.message(changed.at, id, "chosen"), chosen(goal, said, winner), "The user chose in a duel")
 		await this.#keep({ ...known, stage: "over" })
 	}
 

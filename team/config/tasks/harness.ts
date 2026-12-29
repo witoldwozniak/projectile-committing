@@ -70,6 +70,12 @@ async function within<T>(what: string, work: Promise<T>, late: () => Error = () 
 /** Whether OpenCode says that there is no such thing, and not that something went wrong. */
 const isGone = (problem: unknown) => /not ?found/i.test(`${(problem as { _tag?: string })?._tag ?? ""} ${(problem as Error)?.name ?? ""} ${(problem as Error)?.message ?? problem}`)
 
+/** Whoever starts a session needs one, so that no way to a running Worker forgets to ask whether it may run. Only `#mayRun` in
+ * manager.ts makes them for Workers. */
+export class Pass {
+	constructor(readonly to: "a Worker" | "a Coordinator") {}
+}
+
 export class Harness {
 	/** The plugin runs once in each folder, and any of these can be asked about all. */
 	constructor(readonly ctx: () => Plugin.Context) {}
@@ -173,13 +179,14 @@ export class Harness {
 	}
 
 	/** Gives a session its first message, or one that it has already under this id. */
-	async begin(sessionID: string, id: string, text: string) {
+	async begin(_: Pass, sessionID: string, id: string, text: string) {
 		await within("the first message", this.ctx().session.prompt({ sessionID, id, text, metadata: { [BY]: { program: PROGRAM } } } as any))
 	}
 
-	/** Tells an agent something that this program says. The same id arrives once. */
-	async tell(sessionID: string, id: string, text: string, label: string, wake: boolean) {
-		await within("a message", this.ctx().session.synthetic({ sessionID, id, text, description: label, resume: wake, metadata: { [BY]: { program: PROGRAM } } } as any))
+	/** Tells an agent something that this program says. The same id arrives once. With a pass it starts the agent, and otherwise the
+	 * agent reads it in its next run. */
+	async tell(sessionID: string, id: string, text: string, label: string, pass?: Pass) {
+		await within("a message", this.ctx().session.synthetic({ sessionID, id, text, description: label, resume: pass !== undefined, metadata: { [BY]: { program: PROGRAM } } } as any))
 	}
 
 	async stop(sessionID: string) {

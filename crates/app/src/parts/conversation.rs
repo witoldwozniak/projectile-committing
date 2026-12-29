@@ -66,7 +66,7 @@ impl TimelineHost for App {
         &self.conversation.knobs
     }
     fn clock(&self) -> f64 {
-        self.clock
+        host::Host::clock(self)
     }
     fn now_ms(&self) -> i64 {
         now_ms()
@@ -149,6 +149,7 @@ mod tests {
             directory: "/harbor".into(),
             conversation: Conversation::Open(HERE.into()),
             start: false,
+            by_chance: false,
             kept: crate::kept::Kept::read(crate::kept::tests::nowhere()).unwrap(),
         });
         app.attach(std::sync::Arc::new(|| {}));

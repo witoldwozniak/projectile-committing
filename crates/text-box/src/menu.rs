@@ -13,7 +13,7 @@ use crate::commands::{self, Own, What};
 use crate::draft::Rows;
 use crate::keep::Broken;
 use crate::written::{Chip, Written};
-use crate::{Asked, TextBoxHost, aside, choice, focus, is_there, least, ready, submit};
+use crate::{Asked, ONLY_ANSWERS, TextBoxHost, aside, choice, focus, is_there, least, ready, submit};
 
 /// A list that a button opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +124,8 @@ pub(crate) enum Does {
     ThrowAway(Broken),
     /// Sends what is in the text box now, as the agent works now, or keeps it until that is done.
     Steer(bool),
+    /// Copies this command, which connects a provider.
+    Connect(String),
     /// Leaves everything as it is.
     Nothing,
 }
@@ -155,6 +157,7 @@ pub(crate) fn typed<H: TextBoxHost>(s: &H, session: &str) -> Option<Typed> {
             Some((name, rest)) => {
                 if let [What::Own(own)] = commands::named(s, session, name)[..]
                     && own.takes_words()
+                    && own.fits(s, session).is_ok()
                 {
                     return Some(Typed::Words(own, rest.words().1));
                 }
@@ -383,6 +386,11 @@ pub fn open<H: TextBoxHost>(s: &mut H, session: &str, kind: Kind, tx: &mut Tx) {
     if !is_there(s, session) {
         return;
     }
+    let changes = matches!(kind, Kind::Agent | Kind::Model | Kind::Effort | Kind::Permissions)
+        || matches!(kind, Kind::Rewind | Kind::RewindFiles(_));
+    if changes && s.only_answers(session) {
+        return s.say(ONLY_ANSWERS.into());
+    }
     // What these offer changes the message as a whole.
     if matches!(kind, Kind::Add | Kind::Aside | Kind::Earlier | Kind::Which(_)) && !ready(s, session) {
         return;
@@ -575,6 +583,12 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         }
         Does::Steer(now) => submit::steer(s, session, now, tx),
         Does::ThrowAway(broken) => aside::throw_away(s, &broken),
+        Does::Connect(command) => {
+            tx.copy(command);
+            if let Some(draft) = s.text_box_mut().draft_mut(session) {
+                draft.notice = Some("The command is copied. Run it in a terminal, and pick a provider there.".into());
+            }
+        }
         Does::Nothing => {}
     }
 }

@@ -51,8 +51,8 @@ pub fn is_part(duel: &Record, record: &Record) -> bool {
     own && (duel.made.by == Author::User || task.state == TaskState::Next)
 }
 
-/// What each task of a duel is in it, by its id, also of one that is only suggested. The winner of a decided one and what was
-/// given are tasks like any other then, and not in here.
+/// What each task of a duel is in it, by its id, also of one that is only suggested. The winner of a decided one
+/// is a task like any other then, and not in here.
 pub fn parts(records: &Records) -> HashMap<&str, Role> {
     let duels = records.iter().filter_map(|record| match &record.content {
         Content::Duel(duel) => Some((record, duel)),
@@ -68,8 +68,11 @@ fn role_in(duel: &Record, record: &Record) -> Option<Role> {
     if !is_part(duel, record) {
         return None;
     }
+    if known.task != record.id && !known.attempts.contains(&record.id) {
+        return None;
+    }
     if let Some(choice) = &known.choice {
-        let lost = known.attempts.contains(&record.id) && *choice != Verdict::Winner(record.id.clone());
+        let lost = *choice != Verdict::Winner(record.id.clone());
         return (lost && duel.made.by == Author::User).then_some(Role::Lost);
     }
     match () {
@@ -79,28 +82,27 @@ fn role_in(duel: &Record, record: &Record) -> Option<Role> {
     }
 }
 
-/// How many things in the user's duels wait for them, apart from the requests, which count by themselves: a choice, and an
-/// attempt that can't go on without them.
-pub fn waiting(store: &Store) -> usize {
-    let open = store.records.iter().filter_map(|record| match &record.content {
-        Content::Duel(duel) if is_open(record, duel) => Some(duel),
-        _ => None,
-    });
-    let count = |duel: &Duel| {
+/// What waits for the user in their duels, apart from the requests, which stand for themselves: the choice (`None`), or an
+/// attempt that can't go on without them, by its place among the attempts. Each with the record of its duel.
+pub fn waiting(store: &Store) -> Vec<(&Record, Option<usize>)> {
+    let mut all = Vec::new();
+    for record in store.records.iter() {
+        let Content::Duel(duel) = &record.content else { continue };
         let tasks = duel.attempts.iter().map(|id| match &store.records.get(id)?.content {
             Content::Task(task) => Some(&**task),
             _ => None,
         });
-        let tasks: Option<Vec<&Task>> = tasks.collect();
-        // It isn't written down as a whole yet.
-        let Some(tasks) = tasks else { return 0 };
+        // One without all its tasks isn't written down as a whole yet.
+        let Some(tasks) = tasks.collect::<Option<Vec<&Task>>>().filter(|_| is_open(record, duel)) else { continue };
         if tasks.iter().all(|task| matches!(task.state, TaskState::Done | TaskState::Failed)) {
-            return 1;
+            all.push((record, None));
+            continue;
         }
         let asks = |task: &Task| store.requests().iter().any(|request| request.session == task.session);
-        tasks.iter().filter(|task| task.state == TaskState::NeedsUser && !asks(task)).count()
-    };
-    open.map(count).sum()
+        let stands = |task: &Task| task.state == TaskState::NeedsUser && !asks(task);
+        all.extend(tasks.iter().enumerate().filter(|(_, task)| stands(task)).map(|(at, _)| (record, Some(at))));
+    }
+    all
 }
 
 #[derive(Default)]
@@ -133,7 +135,7 @@ pub enum Role {
     /// The one that was given to several.
     Given,
     Attempt,
-    /// An attempt that the user didn't choose. Nobody goes on with it.
+    /// What is over with the user's choice: the attempts that they didn't choose, and what was given. Nobody goes on with it.
     Lost,
 }
 

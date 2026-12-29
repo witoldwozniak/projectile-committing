@@ -34,6 +34,8 @@ const TRIES: usize = 30;
 const TRY_AGAIN: Duration = Duration::from_millis(200);
 /// How long a server may take to load a folder. A slow computer needs several seconds after a start of the server.
 pub const STARTING: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
+/// How long the first message waits at most to learn which agent the server takes by itself.
+pub const QUICK: Duration = Duration::from_secs(1);
 /// After this the person hears what their message waits for.
 const NOTICED: Duration = Duration::from_secs(1);
 /// A file that is being saved can be read a moment later.
@@ -251,6 +253,55 @@ fn loads(plugins: &Value) -> bool {
 
 pub async fn is_loading(server: &Server, directory: &str) -> Result<bool, WireError> {
     server.get_ready(&format!("/api/plugin{}", location_query(Some(directory)))).await.map(|plugins| loads(&plugins))
+}
+
+/// Asks something that can be done without. `None` when there was no good answer by `end`, so that it holds up nobody.
+pub async fn quick(
+    server: &Server,
+    method: &'static str,
+    path: &str,
+    body: Option<Value>,
+    end: Instant,
+) -> Option<Value> {
+    let left = end.checked_duration_since(Instant::now())?;
+    let answer = server.plugin_request(method, path, body, None, &[], Some(left)).await;
+    answer.ok().filter(|(status, ..)| (200..300).contains(status)).map(|(_, body, _)| body.unwrap_or_default())
+}
+
+/// Whether the server has loaded `directory` before `message` begins a session there. It waits while the server says that it
+/// loads. One that says nothing soon isn't waited for.
+pub async fn loaded(server: &Server, shared: &Shared, directory: &str, message: &str) -> Result<bool, Stopped> {
+    let path = format!("/api/plugin{}", location_query(Some(directory)));
+    let mut loading = Loading::new(shared, directory, Some(message));
+    loop {
+        match server.plugin_request("GET", &path, None, None, &[], Some(QUICK)).await {
+            // It says so while it starts itself.
+            Ok((503, ..)) => {}
+            Ok((200, Some(plugins), _)) if loads(&plugins) => {}
+            answer => return Ok(matches!(answer, Ok((200, ..)))),
+        }
+        match loading.wait().await {
+            Err(Stopped::Starting) => return Ok(false),
+            waited => waited?,
+        }
+    }
+}
+
+/// The agent that OpenCode takes by itself in `directory`. `None` when that can't be told by `end`, or not for sure: the
+/// server still loads the folder, or a file of the settings that can't be read may name another one.
+pub async fn default_agent(server: &Server, shared: &Shared, directory: &str, end: Instant) -> Option<String> {
+    if hold(&shared.facts).get(directory).is_some_and(|facts| !facts.unreadable.is_empty()) {
+        return None;
+    }
+    let query = location_query(Some(directory));
+    // Until then the list has only the agents that OpenCode brings.
+    let plugins = quick(server, "GET", &format!("/api/plugin{query}"), None, end).await?;
+    if loads(&plugins) {
+        return None;
+    }
+    let agents = quick(server, "GET", &format!("/api/agent{query}"), None, end).await?;
+    let settings = quick(server, "GET", &format!("/api/config{query}"), None, end).await?;
+    permissions::default_agent(&agents["data"], &settings)
 }
 
 /// The facts about `directory`, read after `since`. `message` is the one that waits for them, if any.
@@ -541,7 +592,25 @@ pub async fn holds(server: &Server, directory: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::calls::tests::{careful, played};
+
+    #[test]
+    fn no_agent_is_named_while_a_file_of_the_settings_can_not_be_read() {
+        let (server, _) = played(|_, words| {
+            let lead = json!([{"id": "lead", "mode": "primary", "permissions": []}]);
+            if words.contains("/api/agent") { Some((200, json!({"data": lead}))) } else { careful(words) }
+        });
+        for (unreadable, named) in [(Vec::new(), Some("lead")), (vec!["/work/opencode.json".to_owned()], None)] {
+            let shared = Shared::default();
+            let facts = Facts { agents: Value::Null, unreadable, read: Instant::now() };
+            hold(&shared.facts).insert("/work".into(), facts);
+            let agent = default_agent(&server, &shared, "/work", Instant::now() + QUICK);
+            assert_eq!(opencode_kit::async_task::block_on_fast(agent).as_deref(), named);
+        }
+    }
 
     /// "Overwrite" answers one question: about these files, in this session, for this step.
     #[test]

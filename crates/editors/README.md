@@ -75,6 +75,11 @@ when an agent asks for a kind. A test fails when the file is out of date, and wr
 `window.json` under `editors-unsaved`, a long text in a file of its own beside it, and the next window brings it together with the file, or asks. That is only so for
 files that are read whole.
 
+**When it crashes or is killed**, the next window has the same from copies, which are at most about a second old
+(`copies` in `src/lib.rs`, `crates/app/src/crash.rs`). When two windows left something in one file, the second one waits for
+the window after the next. What is still open in a page, such as a cell or a text that somebody types, is known only to the
+page, and a crash takes it. Data and 3D Builds write each finished change into the file at once.
+
 ## Two ways to a file
 
 Docs, Whiteboard, Slides and Design read the whole text of a file and write it with `types::Command::Write`. `File` brings
@@ -91,6 +96,8 @@ files on this computer. `src/replace.rs` is the only place that writes, and it
   goes back into its own row, and when that isn't clear any more, into none.
 
 Two changes at once are therefore not brought together there: the later one is refused, and the user sends it again.
+A program that saves slowly leaves half a file for a moment. So when a file can't be read right after somebody wrote to it,
+it is read again once it rests for a second, and only then is it called broken (`read_whole` in `src/replace.rs`).
 CSV and JSON can be changed up to 8 MB. Data can't undo a change yet.
 
 A database is opened for reading only, without trusting what it defines, and no file is made beside it. One that a crash

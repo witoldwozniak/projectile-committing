@@ -4,6 +4,7 @@ use crate::sample;
 use host::Stage;
 use look::{Look, text};
 use rune::{Cx, col};
+use types::agents::PermissionMode;
 use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
 
 pub(crate) type Window = Stage<State>;
@@ -20,6 +21,12 @@ impl ProjectsHost for Window {
         return !self.part.away;
         #[cfg(not(test))]
         true
+    }
+    fn listed(&self) -> bool {
+        true
+    }
+    fn open_duel(&mut self, duel: &str, _: &mut Tx) {
+        self.say(format!("Opened {duel}"));
     }
     fn same_folders(&self) -> bool {
         true
@@ -93,8 +100,11 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
+        Scene::new("projects/first", "Nothing was written yet, and there is no project", (900.0, 520.0), first, draw),
         Scene::new("projects/work", "Tasks to start, and reports to ask for", (1300.0, 1300.0), work, draw),
+        Scene::new("projects/answer", "A thread whose Worker asked the user something", (1300.0, 500.0), answer, draw),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
+        Scene::new("projects/away", "Home while the work tracker is away", (1300.0, 700.0), away, draw),
         Scene::new("projects/asked", "A question with its answers, in a note and on Home", WINDOW, asked, draw),
         Scene::new(
             "projects/night",
@@ -124,6 +134,8 @@ pub(crate) fn project(look: Look) -> Window {
     let kept = Kept { since: stage.now - bits::HOUR, timeline, ..Kept::default() };
     stage.kept.insert(kept::PART.into(), serde_json::to_value(&kept).unwrap());
     stage.part.attach(std::sync::Arc::new(|| {}));
+    // The tracker answered, and has nothing yet.
+    hear_tracker(&mut stage, &tracker::Update::All(Vec::new()), &mut Tx::default());
     poll(&mut stage, &mut Tx::default());
     // What it says to the harness at its start.
     stage.done.clear();
@@ -178,6 +190,12 @@ pub(crate) fn start(look: Look) -> Window {
     stage.hear_tracker(tracker::Update::All(sample::night()));
     stage.place = Place::Home;
     poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+fn first(look: Look) -> Window {
+    let mut stage = Stage::new(State::default(), look, &[], Place::Home);
+    stage.store.waits = types::Waits::Known;
     stage
 }
 
@@ -287,6 +305,18 @@ fn stopped(look: Look) -> Window {
         stage.hear_tracker(tracker::Update::Record(Box::new(sample::stopped(task))));
     }
     stage.hear(Update::Works { session: "ses_first_room".into(), works: false });
+    // An agent gives another task more than the user agreed to.
+    let coordinator = tracker::Author::Agent(LIGHTHOUSE_COORDINATOR.into());
+    for (by, mode) in [(tracker::Author::User, PermissionMode::AskFirst), (coordinator, PermissionMode::FullAccess)] {
+        let mut record = stage.store.records.get("task_next_3").expect("it is in the sample").clone();
+        let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+        task.permissions = Some(mode);
+        (record.revision, record.changed) = (record.revision + 1, tracker::Mark { by, at: stage.now - bits::HOUR });
+        let update = tracker::Update::Record(Box::new(record));
+        stage.hear_tracker(update.clone());
+        hear_tracker(&mut stage, &update, &mut Tx::default());
+    }
+    poll(&mut stage, &mut Tx::default());
     stage
 }
 
@@ -300,7 +330,7 @@ pub(crate) fn work(look: Look) -> Window {
             && record.id == "task_next_0"
         {
             task.session = None;
-            task.permissions = Some(types::agents::PermissionMode::FullAccess);
+            task.permissions = Some(PermissionMode::FullAccess);
             task.model = Some(types::ModelChoice { provider: "family".into(), id: "large".into(), effort: None });
             task.place = types::agents::Place::NewWorktree { of: sample::folder("Lighthouse"), branch: None };
         }
@@ -324,6 +354,31 @@ pub(crate) fn work(look: Look) -> Window {
         let info = stage.store.session(id).unwrap().clone();
         stage.hear(Update::Session(Box::new(types::Session { agent: Some("coordinator".into()), ..info })));
     }
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+fn away(look: Look) -> Window {
+    let mut stage = project(look);
+    let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+    asked.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+    stage.hear_tracker(tracker::Update::Offline("Nobody answers at its address.".into()));
+    stage.place = Place::Home;
+    stage
+}
+
+pub(crate) fn answer(look: Look) -> Window {
+    const THREAD: &str = "ses_player_guide";
+    let mut stage = work(look);
+    let mut record = stage.store.records.get("task_next_0").expect("it is in the sample").clone();
+    let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+    task.session = Some(THREAD.into());
+    record.revision += 1;
+    for record in [record, sample::asks("task_next_0", THREAD)] {
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+    stage.place = Place::Session(THREAD.into());
+    poll(&mut stage, &mut Tx::default());
     stage
 }
 
@@ -357,12 +412,21 @@ pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
     let look = &s.look;
     let empty = |words: &str| {
         let words = rune::text(words.to_owned()).font(text::BODY).color(look.muted);
-        col().w_full().h_full().fill(look.chat).center().child(words)
+        col().w_full().grow(1.0).min_h(0.0).fill(look.chat).center().child(words)
     };
     let beside = match s.place() {
         Place::Session(session) => {
             let text_box = bits::pressable(look, "text-box", "The text box").landmark_entry().w_full().h(44.0);
-            let chat = col().child(heading(s, &session, None)).child(empty("The chat")).child(text_box);
+            let foot = if s.store.family.parent(&session).is_some() && !answers(s, &session) {
+                thread_foot(s, &session)
+            } else {
+                {
+                    let gap = look::space::S;
+                    col().w_full().padding(gap).gap(gap).children(asked_here(s, &session)).child(text_box)
+                }
+            };
+            let chat = col().child(heading(s, &session, None)).child(empty("The chat")).child(foot);
+            let chat = chat.h_full();
             columns(s, cx.window_size().0 - SIDE, chat, empty("The display"))
         }
         _ => view_page(s, Places::default()),

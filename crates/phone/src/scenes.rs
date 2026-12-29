@@ -1,0 +1,445 @@
+//! Each tab of the phone, on a small phone and with large text, drawn from the recorded conversation.
+
+use std::collections::VecDeque;
+
+use host::{Host as _, Place, Scene};
+use look::Look;
+use rune::Tx;
+use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
+use types::{Agents, Command, Settings, Ticket, Update, Waits, Waker};
+
+use crate::app::{App, Memory, Tab};
+use crate::view::view;
+
+/// The smallest iPhone that runs a browser that can do this.
+const SMALL: (f32, f32) = (320.0, 568.0);
+const USUAL: (f32, f32) = (390.0, 844.0);
+/// What the larger text sizes of a phone come to.
+const LARGE: f32 = 1.4;
+
+/// A harness that says what a recording has, and writes down what it is asked.
+#[derive(Default)]
+pub(crate) struct Recorded {
+    pub says: VecDeque<Update>,
+    pub asked: std::rc::Rc<std::cell::RefCell<Vec<Command>>>,
+}
+
+impl Agents for Recorded {
+    fn connect(&mut self, _: Waker) {}
+    fn send(&mut self, command: Command) -> Ticket {
+        self.asked.borrow_mut().push(command);
+        Ticket(self.asked.borrow().len() as u64)
+    }
+    fn poll(&mut self) -> Vec<Update> {
+        self.says.drain(..).collect()
+    }
+    fn session_id(&self) -> String {
+        "ses_new".into()
+    }
+    fn message_id(&self) -> String {
+        format!("msg_{}", self.asked.borrow().len())
+    }
+}
+
+/// The whole recording, with an approval that still waits.
+pub(crate) fn recorded() -> Recorded {
+    let told = recordings::lighthouse().into_iter().map(|told| told.update);
+    let more = [Update::Asked(recordings::approval()), Update::Waits(Waits::Known), Update::AllSessions];
+    Recorded { says: std::iter::once(Update::Connected).chain(told).chain(more).collect(), ..Recorded::default() }
+}
+
+fn app(tab: Tab, scale: f32) -> App {
+    let mut app = App::new(
+        Box::new(recorded()),
+        Box::new(tracker::Nowhere::default()),
+        Settings::default(),
+        Box::new(Memory::default()),
+    );
+    app.enlarge(scale);
+    let mut tx = Tx::default();
+    app.poll(0.0, &mut tx);
+    app.go(Place::Session(LIGHTHOUSE_COORDINATOR.into()), &mut tx);
+    app.turn_to(tab, &mut tx);
+    assert_eq!(app.problem, None);
+    app
+}
+
+fn away() -> App {
+    let mut app = app(Tab::Home, 1.0);
+    app.hear_for_scenes(Update::Offline("gone".into()));
+    app
+}
+
+pub fn scenes() -> Vec<Scene> {
+    macro_rules! scene {
+        ($name:literal, $about:literal, $size:expr, $app:expr) => {
+            Scene::new($name, $about, $size, |look| in_look_of($app, look), view)
+        };
+    }
+    vec![
+        scene!("phone/home", "What waits for the user", USUAL, app(Tab::Home, 1.0)),
+        scene!("phone/projects", "The projects and the channels of one", USUAL, app(Tab::Projects, 1.0)),
+        scene!("phone/chat", "A conversation in which something waits", USUAL, app(Tab::Chat, 1.0)),
+        scene!("phone/home-small", "The same on a small phone", SMALL, app(Tab::Home, 1.0)),
+        scene!("phone/projects-small", "The same on a small phone", SMALL, app(Tab::Projects, 1.0)),
+        scene!("phone/chat-small", "The same on a small phone", SMALL, app(Tab::Chat, 1.0)),
+        scene!("phone/home-large", "The same with large text", USUAL, app(Tab::Home, LARGE)),
+        scene!("phone/projects-large", "The same with large text", USUAL, app(Tab::Projects, LARGE)),
+        scene!("phone/chat-large", "The same with large text", USUAL, app(Tab::Chat, LARGE)),
+        scene!("phone/away", "Without a connection to the computer", USUAL, away()),
+    ]
+}
+
+fn in_look_of(mut app: App, look: Look) -> App {
+    app.look = look.for_touch();
+    app
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use projects::ProjectsHost as _;
+    use rune::A11yAuditOptions;
+
+    fn drawn(app: App, size: (f32, f32)) -> rune::Runtime<App> {
+        host::draw(in_look_of(app, Look::dark()), size, view)
+    }
+
+    #[test]
+    fn whatever_a_finger_touches_is_large_enough() {
+        for (tab, scale, size) in [Tab::Home, Tab::Projects, Tab::Chat]
+            .into_iter()
+            .flat_map(|tab| [(tab, 1.0, SMALL), (tab, 1.0, USUAL), (tab, LARGE, USUAL)])
+        {
+            let drawn = drawn(app(tab, scale), size);
+            let options = A11yAuditOptions::new().min_target_size(look::size::TOUCH);
+            // Rune also wants them that wide. The plan asks for the height only.
+            let low = |issue: &rune::A11yIssue| {
+                let size = issue.detail.strip_prefix("hit target ").and_then(|size| size.split_once('x'));
+                let height = size.and_then(|(_, rest)| rest.split_once(' ')).map(|(height, _)| height);
+                // The messages scroll, and are as high as what stands under them leaves.
+                let scrolls = issue.key.as_ref().is_some_and(|key| key.starts_with("messages-"));
+                !scrolls && height.is_some_and(|height| height.parse::<f32>().unwrap() < look::size::TOUCH)
+            };
+            let small: Vec<_> = drawn.a11y_audit_with(&options).into_iter().filter(low).collect();
+            assert!(small.is_empty(), "{tab:?} at {scale} on {size:?}: {small:#?}");
+        }
+    }
+
+    #[test]
+    fn the_tabs_lead_to_their_columns() {
+        let mut drawn = drawn(app(Tab::Home, 1.0), SMALL);
+        assert!(host::words(&mut drawn).contains("git push origin lamp"));
+        host::click(&mut drawn, "tab-projects");
+        assert_eq!(drawn.state.tab, Tab::Projects);
+        host::click(&mut drawn, "tab-chat");
+        assert_eq!(drawn.state.place(), Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+    }
+
+    #[test]
+    fn what_waits_leads_to_where_it_is_answered() {
+        use approvals::ApprovalsHost as _;
+        let recorded = recorded();
+        let asked = recorded.asked.clone();
+        let mut app = App::new(
+            Box::new(recorded),
+            Box::new(tracker::Nowhere::default()),
+            Settings::default(),
+            Box::new(Memory::default()),
+        );
+        app.poll(0.0, &mut Tx::default());
+        let mut drawn = drawn(app, USUAL);
+        host::click(&mut drawn, &format!("waits-{}", recordings::approval().id));
+        assert_eq!(drawn.state.place(), Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+        // The first click into a window that isn't in front only brings it there.
+        drawn.window_focus(true);
+        drawn.state.poll(0.5, &mut Tx::default());
+        drawn.invalidate();
+        drawn.frame(FRAME);
+        // A touch right after the card came wasn't meant for it.
+        host::click(&mut drawn, "once-per_waits");
+        let answer = Command::Answer { request: "per_waits".into(), answer: types::Answer::Once };
+        assert!(!asked.borrow().contains(&answer), "it was answered before it could be read");
+        drawn.state.approvals_mut().shown_for(READ);
+        // Away and back: what stands there has to be read again.
+        for (tab, now) in [("tab-home", 1.0), ("tab-chat", 1.1)] {
+            host::click(&mut drawn, tab);
+            // As the app does before each frame.
+            drawn.state.poll(now, &mut Tx::default());
+        }
+        host::click(&mut drawn, "once-per_waits");
+        assert!(!asked.borrow().contains(&answer), "a touch meant for something else answered it");
+        drawn.state.approvals_mut().shown_for(READ);
+        host::click(&mut drawn, "once-per_waits");
+        assert!(asked.borrow().contains(&answer), "{:?}", asked.borrow());
+    }
+
+    #[test]
+    fn a_computer_without_a_conversation_is_said_and_not_waited_for() {
+        let (mut app, _) = hears(vec![Update::Connected, Update::Waits(Waits::Known)], Memory::default());
+        app.poll(0.0, &mut Tx::default());
+        let mut waits = drawn(app, SMALL);
+        assert!(host::words(&mut waits).contains("Loading the projects."));
+        let told =
+            vec![Update::Connected, Update::Waits(Waits::Known), Update::Projects(Vec::new()), Update::AllSessions];
+        let (mut app, _) = hears(told, Memory::default());
+        app.poll(0.0, &mut Tx::default());
+        let mut drawn = drawn(app, SMALL);
+        let words = host::words(&mut drawn);
+        assert!(words.contains("Write the first message on the computer.") && !words.contains("Loading"), "{words}");
+    }
+
+    /// While nothing moves no frame is drawn, and the next thing that the app hears of can be a touch.
+    #[test]
+    fn time_goes_on_between_two_frames() {
+        let mut app = app(Tab::Home, 1.0);
+        app.poll(5.0, &mut Tx::default());
+        let before = app.clock();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!((0.03..5.0).contains(&(app.clock() - before)), "{} after {before}", app.clock());
+    }
+
+    #[test]
+    fn a_menu_opens_over_the_app() {
+        let mut drawn = drawn(app(Tab::Projects, 1.0), SMALL);
+        assert!(!host::words(&mut drawn).contains("New conversation"));
+        host::click(&mut drawn, "project-menu");
+        run(&mut drawn, 5);
+        assert!(host::words(&mut drawn).contains("New conversation"), "{}", host::words(&mut drawn));
+    }
+
+    #[test]
+    fn a_touch_that_wakes_the_phone_answers_nothing() {
+        use approvals::ApprovalsHost as _;
+        let recorded = recorded();
+        let asked = recorded.asked.clone();
+        let nowhere = Box::new(tracker::Nowhere::default());
+        let mut app = App::new(Box::new(recorded), nowhere, Settings::default(), Box::new(Memory::default()));
+        app.poll(0.0, &mut Tx::default());
+        app.go(Place::Session(LIGHTHOUSE_COORDINATOR.into()), &mut Tx::default());
+        let mut drawn = drawn(app, USUAL);
+        drawn.window_focus(true);
+        let see = |drawn: &mut rune::Runtime<App>, visible: bool| {
+            drawn.state.see(visible);
+            drawn.state.poll(0.5, &mut Tx::default());
+            drawn.invalidate();
+            drawn.frame(FRAME);
+        };
+        see(&mut drawn, true);
+        drawn.state.approvals_mut().shown_for(READ);
+        // The phone is locked and unlocked. The card may be another one than the user last saw.
+        see(&mut drawn, false);
+        see(&mut drawn, true);
+        let answered = || asked.borrow().iter().any(|command| matches!(command, Command::Answer { .. }));
+        host::click(&mut drawn, "once-per_waits");
+        assert!(!answered(), "it was answered before it could be read");
+        drawn.state.approvals_mut().shown_for(READ);
+        host::click(&mut drawn, "once-per_waits");
+        assert!(answered());
+    }
+
+    #[test]
+    fn a_tap_right_after_a_question_came_does_not_answer_it() {
+        use approvals::ApprovalsHost as _;
+        let mut recorded = recorded();
+        let question: types::Request = serde_json::from_value(serde_json::json!({
+            "id": "frm_waits",
+            "session": LIGHTHOUSE_COORDINATOR,
+            "ask": { "questions": { "questions": [{ "key": "color", "title": "Color", "text": "Which?", "kind": "yes_no" }] } },
+        }))
+        .unwrap();
+        recorded.says.retain(|update| !matches!(update, Update::Asked(_)));
+        recorded.says.push_back(Update::Asked(question));
+        let asked = recorded.asked.clone();
+        let nowhere = Box::new(tracker::Nowhere::default());
+        let mut app = App::new(Box::new(recorded), nowhere, Settings::default(), Box::new(Memory::default()));
+        app.poll(0.0, &mut Tx::default());
+        app.go(Place::Session(LIGHTHOUSE_COORDINATOR.into()), &mut Tx::default());
+        let mut drawn = drawn(app, USUAL);
+        drawn.window_focus(true);
+        drawn.state.poll(0.1, &mut Tx::default());
+        drawn.invalidate();
+        drawn.frame(FRAME);
+        let answered = || asked.borrow().iter().any(|command| matches!(command, Command::Answer { .. }));
+        host::click(&mut drawn, "dismiss-frm_waits");
+        assert!(!answered(), "it was answered before it could be read");
+        drawn.state.approvals_mut().shown_for(READ);
+        host::click(&mut drawn, "dismiss-frm_waits");
+        assert!(answered(), "{:?}", asked.borrow());
+    }
+
+    const FRAME: f64 = 1.0 / 60.0;
+    /// Long enough to read a card.
+    const READ: std::time::Duration = std::time::Duration::from_secs(1);
+
+    fn run(drawn: &mut rune::Runtime<App>, frames: usize) {
+        for _ in 0..frames {
+            drawn.frame(FRAME);
+        }
+    }
+
+    #[test]
+    fn a_note_can_be_closed_while_it_still_arrives_and_then_all_is_still() {
+        for less in [false, true] {
+            let mut drawn = drawn(app(Tab::Home, 1.0), USUAL);
+            drawn.set_system_reduced_motion(less);
+            run(&mut drawn, 60);
+            drawn.state.say("The lamp is broken.".into());
+            drawn.invalidate();
+            run(&mut drawn, 3);
+            assert!(host::words(&mut drawn).contains("The lamp is broken."));
+            host::click(&mut drawn, "close-problem");
+            assert_eq!(drawn.state.problem, None, "with less motion: {less}");
+            let busy = (0..600).take_while(|_| drawn.frame(FRAME)).count();
+            assert!(busy < 200, "it asked for {busy} frames");
+        }
+    }
+
+    /// An app that hears `told` at its start, and what it asked.
+    fn hears(told: Vec<Update>, keeper: Memory) -> (App, std::rc::Rc<std::cell::RefCell<Vec<Command>>>) {
+        let recorded = Recorded { says: told.into(), ..Recorded::default() };
+        let asked = recorded.asked.clone();
+        (
+            App::new(Box::new(recorded), Box::new(tracker::Nowhere::default()), Settings::default(), Box::new(keeper)),
+            asked,
+        )
+    }
+
+    #[test]
+    fn a_notification_about_something_that_was_answered_says_so_after_a_while() {
+        let told = vec![Update::Connected, Update::Waits(Waits::Known), Update::AllSessions];
+        let (mut app, _) = hears(told, Memory::default());
+        app.follow_address("#request/per_gone");
+        let mut tx = Tx::default();
+        app.poll(0.0, &mut tx);
+        app.poll(9.0, &mut tx);
+        assert_eq!(app.problem, None, "it may still come");
+        app.poll(10.5, &mut tx);
+        assert_eq!(app.problem.as_deref(), Some("This was answered already."));
+    }
+
+    #[test]
+    fn nothing_is_sent_for_what_is_only_remembered() {
+        let store = recordings::store(&recordings::lighthouse());
+        let known = crate::known::Known::of(&store, Some(LIGHTHOUSE_COORDINATOR), 1).write().unwrap();
+        let mut keeper = Memory::default();
+        crate::app::Keeper::write(&mut keeper, "known", &known).unwrap();
+        let (mut app, asked) = hears(Vec::new(), keeper);
+        let mut tx = Tx::default();
+        app.poll(0.0, &mut tx);
+        assert!(app.unreachable().unwrap().starts_with("Connecting…"));
+        app.go(Place::Session(LIGHTHOUSE_COORDINATOR.into()), &mut tx);
+        assert_eq!(app.place(), Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+        app.send(Command::Stop { session: LIGHTHOUSE_COORDINATOR.into() });
+        app.poll(1.0, &mut tx);
+        assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
+        assert!(app.problem.is_some());
+    }
+
+    #[test]
+    fn what_only_the_computer_can_do_is_refused_with_the_reason() {
+        let (mut app, asked) = hears(vec![Update::Connected], Memory::default());
+        let write = Command::Write { directory: "/p".into(), path: "new.md".into(), text: "New".into(), from: None };
+        let start = Command::StartTerminal { session: "ses_1".into(), name: "Sign in".into(), command: None };
+        for (command, word) in [(write, "Files can't"), (start, "Terminals can't")] {
+            app.send(command);
+            app.poll(0.0, &mut Tx::default());
+            assert!(app.problem.take().is_some_and(|why| why.starts_with(word)), "{word}");
+        }
+        let gone_out = |command: &Command| matches!(command, Command::Write { .. } | Command::StartTerminal { .. });
+        assert!(!asked.borrow().iter().any(gone_out), "{:?}", asked.borrow());
+    }
+
+    #[test]
+    fn two_tabs_of_the_browser_keep_both_their_changes() {
+        let keeper = Memory::default();
+        let (mut one, _) = hears(Vec::new(), keeper.clone());
+        let (mut other, _) = hears(Vec::new(), keeper.clone());
+        one.keep("text-box", "a draft".into());
+        other.keep(projects::PART, "an order".into());
+        assert_eq!(one.again(), Some("an order".into()));
+        let (next, _) = hears(Vec::new(), keeper);
+        assert_eq!(next.kept("text-box"), Some(&"a draft".into()));
+        assert_eq!(next.kept(projects::PART), Some(&"an order".into()));
+    }
+
+    #[test]
+    fn a_draft_is_taken_over_by_one_tab_only() {
+        use text_box::TextBoxHost as _;
+        let keeper = Memory::default();
+        let (mut one, _) = hears(Vec::new(), keeper.clone());
+        let (mut other, _) = hears(Vec::new(), keeper);
+        one.keep("text-box", serde_json::json!({ "draft": "Light the lamp" }));
+        assert_eq!(other.take("text-box", |entries| entries.remove("draft")), Ok(Some("Light the lamp".into())));
+        assert_eq!(one.take("text-box", |entries| entries.remove("draft")), Ok(None));
+        one.keep("text-box", "broken".into());
+        assert!(other.take("text-box", |_| ()).is_err());
+    }
+
+    #[test]
+    fn a_conversation_that_is_not_on_the_list_is_asked_for() {
+        let told = || vec![Update::Connected, Update::Waits(Waits::Known), Update::AllSessions];
+        let (mut app, asked) = hears(told(), Memory::default());
+        let mut tx = Tx::default();
+        app.follow_address("#session/ses_old");
+        app.poll(0.0, &mut tx);
+        app.poll(1.0, &mut tx);
+        let looked_up = |command: &&Command| matches!(command, Command::LookUp { session } if session == "ses_old");
+        assert_eq!(asked.borrow().iter().filter(looked_up).count(), 1, "{:?}", asked.borrow());
+
+        let (mut app, _) = hears([told(), vec![Update::Gone("ses_old".into())]].concat(), Memory::default());
+        app.follow_address("#session/ses_old");
+        app.poll(0.0, &mut tx);
+        assert_eq!(app.problem.as_deref(), Some("This conversation isn't there any more."));
+    }
+
+    /// The window's test of the same is `nothing_in_the_window_names_the_model_of_an_attempt`.
+    #[test]
+    fn nothing_on_the_phone_names_the_model_of_an_attempt() {
+        let project = recordings::lighthouse().into_iter().find_map(|told| match told.update {
+            Update::Session(session) if session.id == LIGHTHOUSE_COORDINATOR => {
+                Some((session.project, session.directory))
+            }
+            _ => None,
+        });
+        let (project, directory) = project.expect("the recording has a coordinator");
+        let model = types::ModelChoice { provider: "marsh".into(), id: "bittern-9".into(), effort: None };
+        let attempt = types::Session {
+            id: "ses_duel_a".into(),
+            title: "Attempt A: Light it".into(),
+            project,
+            directory,
+            model: Some(model),
+            cost: 7.77,
+            created: 1,
+            idle: Some(9),
+            outcome: Some(types::Outcome::Succeeded),
+            ..types::Session::default()
+        };
+        let mut harness = recorded();
+        harness.says.push_back(Update::Session(Box::new(attempt)));
+        let approval = types::Approval {
+            action: "shell".into(),
+            resources: vec!["echo by bittern-9 > lamp".into()],
+            ..types::Approval::default()
+        };
+        let ask = types::Ask::Approval(approval);
+        let request = types::Request { id: "per_a".into(), session: Some("ses_duel_a".into()), directory: None, ask };
+        harness.says.push_back(Update::Asked(request));
+        let records = Box::new(tracker::Nowhere::default());
+        let mut app = App::new(Box::new(harness), records, Settings::default(), Box::new(Memory::default()));
+        let mut tx = Tx::default();
+        app.poll(0.0, &mut tx);
+        let known = app.store().session("ses_duel_a").expect("it is in the store");
+        assert_eq!((&known.model, known.cost, known.idle), (&None, 0.0, None));
+        let mut shown = String::new();
+        for place in [Place::Home, Place::Session("ses_duel_a".into())] {
+            app.go(place, &mut tx);
+            let mut drawn = drawn(app, (390.0, 4000.0));
+            shown += &host::words(&mut drawn);
+            app = drawn.state;
+        }
+        assert!(shown.contains("echo by [hidden] > lamp"), "{shown}");
+        assert!(!shown.contains("bittern") && !shown.contains("marsh") && !shown.contains("7.77"), "{shown}");
+    }
+}

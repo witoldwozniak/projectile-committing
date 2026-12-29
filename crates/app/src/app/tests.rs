@@ -27,6 +27,7 @@ fn asking_in(directory: &str, start: bool) -> (App, Asked) {
         directory: directory.into(),
         conversation,
         start,
+        by_chance: false,
         kept,
     });
     app.attach(std::sync::Arc::new(|| {}));
@@ -39,7 +40,7 @@ fn asking() -> (App, Asked) {
     asking_in("/work", false)
 }
 
-fn app() -> App {
+pub fn app() -> App {
     asking().0
 }
 
@@ -236,6 +237,8 @@ fn projects_keep_their_order_and_the_started_folder_is_among_them() {
 #[test]
 fn a_folder_inside_the_started_repository_is_not_a_project_of_its_own() {
     let mut app = app();
+    // Whoever runs the test has a home folder in that repository.
+    app.store.projects.at_home_in(None);
     let repository = json!({"id": "p", "canonical": "/", "vcs": "git", "time": {}});
     hear(&mut app, Incoming::Projects(vec![parse_project(&repository).unwrap()]));
     hear(&mut app, Incoming::Sessions { sessions: Vec::new(), epoch: 0 });
@@ -358,7 +361,7 @@ fn files_and_chips_of_a_conversation_that_was_deleted_move_too() {
 fn window_with(conversation: Conversation, kept: Kept) -> App {
     let (agents, _) = opencode::testing::opencode();
     let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
-    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, by_chance: false, kept });
     app.attach(std::sync::Arc::new(|| {}));
     app
 }
@@ -414,7 +417,7 @@ fn a_message_to_a_conversation_that_exists_never_starts_one() {
     let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
     let kept = Kept::read(crate::kept::tests::nowhere()).unwrap();
     let conversation = Conversation::Open(ROOT.into());
-    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, by_chance: false, kept });
     app.attach(std::sync::Arc::new(|| {}));
     asked.take(&app.agents);
     let id = say(&mut app, "Hello");
@@ -476,7 +479,8 @@ fn a_conversation_that_is_not_listed_is_looked_up_when_it_is_opened() {
     let window = |conversation, kept| {
         let (agents, asked) = opencode::testing::opencode();
         let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
-        let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+        let mut app =
+            App::new(Launch { agents, tracker, directory, conversation, start: false, by_chance: false, kept });
         app.attach(std::sync::Arc::new(|| {}));
         (app, asked)
     };
@@ -849,8 +853,35 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     app.poll(0.0, &mut Tx::default());
     app.poll(60.0, &mut Tx::default());
     let all = app.trouble();
-    let begins = [gone, "The work tracker stopped. Until the work tracker is back,"];
-    assert!(all.len() == 2 && begins.iter().zip(&all).all(|(start, one)| one.starts_with(start)), "{all:?}");
+    assert_eq!(all, [gone]);
+    let missing = crate::missing::missing(&app).unwrap();
+    assert!(
+        missing.says.starts_with("Reactions, replies, tasks") && missing.why.starts_with("The work tracker stopped.")
+    );
+}
+
+#[test]
+fn a_home_folder_that_nobody_named_is_no_project() {
+    let shown = |by_chance: bool| {
+        let mut app = app();
+        app.by_chance = by_chance;
+        arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+        app.arrange();
+        app.store.projects.order().to_vec()
+    };
+    assert_eq!(shown(false), ["/lamp", "/work"]);
+    assert_eq!(shown(true), ["/lamp"]);
+
+    let mut app = app();
+    app.by_chance = true;
+    arrive(&mut app, Vec::new());
+    app.go(Place::New("/notes".into()), &mut Tx::default());
+    app.go(Place::Home, &mut Tx::default());
+    assert_eq!(app.store.projects.order(), ["/notes"], "nothing was said there yet");
+    // The person opens the home folder after all.
+    app.go(Place::New("/work".into()), &mut Tx::default());
+    app.go(Place::Home, &mut Tx::default());
+    assert_eq!(app.store.projects.order(), ["/notes", "/work"]);
 }
 
 /// Somebody else changed the task just then. The window stops it again, so there is nothing to tell.
@@ -900,6 +931,187 @@ fn a_stop_that_is_made_again_is_no_error() {
     assert_eq!(drawn.state.problem, None);
 }
 
+const THREAD: &str = "ses_thread";
+
+/// The task that the Worker in [`THREAD`] has.
+fn task_of_worker(state: types::tracker::TaskState, revision: u64) -> types::tracker::Record {
+    use types::tracker::{Author, Content, Task, sample};
+    let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
+            "place": {"folder": "/work"}, "check": "", "state": state, "session": THREAD, "position": 1.0}))
+    .unwrap();
+    let record = sample("task_lamp", Author::User, 1, Content::Task(Box::new(task)));
+    types::tracker::Record { revision, ..record }
+}
+
+/// The records of a project with that task, and the Worker's question about it.
+fn worker_that_asks(state: types::tracker::TaskState) -> Vec<types::tracker::Record> {
+    use types::tracker::{Author, Content, Event, Happened, Project, ProjectState, sample};
+    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let asks: Event = serde_json::from_value(
+        json!({"project": "project_work", "task": "task_lamp", "who": {"agent": THREAD}, "at": 1,
+        "what": Happened::Asked, "text": "Asked: red or blue?", "why": "Red or blue?"}),
+    )
+    .unwrap();
+    let project = sample("project_work", Author::User, 1, Content::Project(is));
+    let asks = sample("event_asks", Author::Agent(THREAD.into()), 2, Content::Event(asks));
+    vec![project, task_of_worker(state, 1), asks]
+}
+
+fn in_window(app: App, size: (f32, f32)) -> rune::Runtime<App> {
+    let spec = rune::AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: rune_theme_opencode::FAMILIES,
+        poll: Some(|s: &mut App, now, tx: &mut Tx| s.poll(now, tx)),
+        ..rune::AppSpec::new("test", size, || unreachable!("the state is made above"), crate::view::view)
+    };
+    spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0))
+}
+
+/// Whatever stands above the text box scrolls, so that it stays in sight.
+#[test]
+fn the_text_box_stays_in_sight_in_a_low_window() {
+    let low = above_the_text_box((640.0, 420.0));
+    let (high, higher) = (above_the_text_box((640.0, 900.0)), above_the_text_box((640.0, 1800.0)));
+    assert!(low < high && high == higher, "it scrolls only where it has to: {low} {high} {higher}");
+}
+
+/// How much room there is above the text box of a Worker that asks, for all that can stand there.
+fn above_the_text_box(size: (f32, f32)) -> f32 {
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1), session(THREAD, Some(ROOT), "/work", 2)]);
+    told.borrow_mut().news.push(types::tracker::Update::All(worker_that_asks(types::tracker::TaskState::NeedsUser)));
+    app.go(Place::Session(THREAD.into()), &mut Tx::default());
+    // Nobody answers at the server's address, which is heard at some moment and would take the place of what is said here.
+    let until = Instant::now() + Duration::from_secs(20);
+    while app.store.catalog("/work").is_none() {
+        assert!(Instant::now() < until, "nobody read what the server can do there");
+        std::thread::sleep(Duration::from_millis(10));
+        app.poll(0.0, &mut Tx::default());
+    }
+    // No provider is connected, and three messages came back.
+    let catalog = types::Update::Catalog { directory: "/work".into(), catalog: Ok(types::Catalog::default()) };
+    let back = [("msg_1", "One"), ("msg_2", "Two"), ("msg_3", "Three")].map(|(id, text)| {
+        let (session, message, text) = (THREAD.to_owned(), id.to_owned(), text.to_owned());
+        let why = types::Refusal::Failed("The server is busy.".into());
+        types::Update::NotSent { session, message, text, files: Vec::new(), why }
+    });
+    for update in [catalog].into_iter().chain(back) {
+        app.store.apply(update.clone());
+        app.hear(&update, &mut Tx::default());
+    }
+    let mut drawn = in_window(app, size);
+    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there")).0;
+    place(&format!("connect-{THREAD}"));
+    place(&format!("unsent-panel-{THREAD}"));
+    let ([_, question, _, high], [_, top, _, height]) = (place("asked-here"), place(&format!("text-box-{THREAD}")));
+    assert!(top > 0.0 && top + height <= size.1, "{top} {height}");
+    assert!(question + high <= top, "the question is nearest to it: {question} {high} {top}");
+    place(&format!("above-{THREAD}"))[3]
+}
+
+/// A thread gets its work from its coordinator, and has no text box. It gets one when its Worker asked the user something,
+/// for as long as the task waits for the answer.
+#[test]
+fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
+    use types::tracker::{TaskState, Update};
+    /// Hears nothing, and says that somebody told it to stop.
+    struct Ears(std::rc::Rc<std::cell::Cell<bool>>);
+    impl text_box::dictation::Ears for Ears {
+        fn listen(&mut self, _: Option<text_box::dictation::First>, _: types::Waker) {}
+        fn finish(&mut self) {
+            self.0.set(true);
+        }
+        fn discard(&mut self) {}
+        fn heard(&mut self) -> Vec<text_box::dictation::Heard> {
+            self.0.get().then(|| text_box::dictation::Heard::All(String::new())).into_iter().collect()
+        }
+    }
+    let ended = std::rc::Rc::default();
+    let mut app = app();
+    app.text_box.state = text_box::State::with_ears(Box::new(Ears(std::rc::Rc::clone(&ended))));
+    app.text_box.state.insert(Draft::new(ROOT.into(), "/work".into()));
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1), session(THREAD, Some(ROOT), "/work", 2)]);
+    told.borrow_mut().news.push(Update::All(worker_that_asks(TaskState::Working)));
+    app.go(Place::Session(THREAD.into()), &mut Tx::default());
+    let mut drawn = in_window(app, (1300.0, 900.0));
+    let settle = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let field = format!("text-box-{THREAD}/prompt");
+    settle(&mut drawn);
+    assert!(drawn.find("thread-bar").is_some() && drawn.find(&field).is_none());
+
+    // It takes the keyboard from nobody.
+    told.borrow_mut().news.push(Update::Record(Box::new(task_of_worker(TaskState::NeedsUser, 2))));
+    settle(&mut drawn);
+    assert!(drawn.find("thread-bar").is_none() && drawn.find(&field).is_some());
+    assert!(!drawn.state.writing().edit.focused);
+    // Nothing about the Worker is picked here, and the answer is written.
+    let others = ["agent", "model", "effort", "permissions", "talk"];
+    let place = |key: &str| drawn.presented(key).expect("it is there").0;
+    let (question, below) = (place("asked-here"), place(&format!("text-box-{THREAD}")));
+    assert!((0.0..20.0).contains(&(below[1] - question[1] - question[3])), "right above it: {question:?} {below:?}");
+    assert_eq!(others.map(|other| drawn.find(&format!("{other}-{THREAD}"))), [None; 5]);
+    let said = host::words(&mut drawn);
+    assert!(said.contains("Red or blue?") && said.contains("Paint the lamp"), "{said}");
+
+    let works = |drawn: &mut rune::Runtime<App>, what: &str| {
+        let what = format!("session.execution.{what}");
+        drawn.update(|s, _| event(s, &what, json!({"sessionID": THREAD})));
+    };
+    // Its Coordinator was faster. Without the text box nobody could turn the microphone off.
+    drawn.update(|s, _| text_box::dictation::toggle(s, THREAD));
+    let turn = |drawn: &mut rune::Runtime<App>, works: bool| {
+        drawn.update(|s, _| s.store.apply(types::Update::Works { session: THREAD.into(), works }));
+        settle(drawn);
+    };
+    turn(&mut drawn, true);
+    assert!(drawn.find(&field).is_none() && ended.get());
+    turn(&mut drawn, false);
+
+    // The answer goes out as an ordinary message, whatever was picked. What is written after it stays.
+    host::click(&mut drawn, &field);
+    drawn.update(|s, _| {
+        s.writing_mut().pick.permissions = Some(types::agents::PermissionMode::FullAccess);
+        s.writing_mut().edit.insert("Red.");
+    });
+    drawn.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE });
+    settle(&mut drawn);
+    drawn.update(|s, _| s.writing_mut().edit.insert("Dark red."));
+    works(&mut drawn, "started");
+    settle(&mut drawn);
+    assert!(drawn.find("thread-bar").is_some() && drawn.find(&field).is_none());
+    assert!(!drawn.state.writing().edit.focused);
+    assert_eq!(drawn.state.writing().edit.text, "Dark red.");
+    // It can be read whole, copied and thrown away there, also when the thread never asks again.
+    let said = host::words(&mut drawn);
+    assert!(said.contains("Not sent.") && said.contains("Dark red."), "{said}");
+    host::click(&mut drawn, &format!("copy-{THREAD}-own"));
+    assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "Dark red.");
+    host::click(&mut drawn, &format!("discard-{THREAD}-own"));
+    settle(&mut drawn);
+    assert!(drawn.state.writing().box_is_empty() && host::words(&mut drawn).contains("Thrown away"));
+    host::click(&mut drawn, &format!("undo-{THREAD}-0"));
+    settle(&mut drawn);
+    let kept = |drawn: &rune::Runtime<App>| drawn.state.writing().unarrived_text().contains("Dark red.");
+    assert!(kept(&drawn) && host::words(&mut drawn).contains("You didn't send this."));
+    host::click(&mut drawn, &format!("discard-{THREAD}-0"));
+    (0..15).for_each(|_| settle(&mut drawn));
+    assert!(!kept(&drawn) && !host::words(&mut drawn).contains("Not sent."));
+    drawn.update(|s, _| s.writing_mut().edit.insert("Dark red."));
+    drawn.update(|s, tx| {
+        assert!(!text_box_part::key(s, &rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE }, tx))
+    });
+
+    // It is deleted while nobody can write there. What they wrote isn't.
+    drawn.update(|s, _| delete(s, THREAD));
+    assert_eq!(drawn.state.writing().edit.text, "Dark red.");
+    assert!(drawn.state.writes());
+}
+
 /// The note can be answered, so it is the one that stays. Without it the question must not get lost.
 #[test]
 fn agents_that_were_held_back_stand_above_the_page_only_without_their_note() {
@@ -931,14 +1143,15 @@ fn without_the_program_that_delivers_the_window_says_that_nothing_reaches_the_ag
     let mut app = app();
     let (woke, wakes) = std::sync::mpsc::channel();
     app.projects.delivery.connect(folder, Duration::from_millis(20), std::sync::Arc::new(move || _ = woke.send(())));
-    while app.trouble().is_empty() {
+    let missing = |app: &App| crate::missing::missing(app);
+    while missing(&app).is_none() {
         wakes.recv_timeout(Duration::from_secs(10)).expect("it is told");
         app.poll(0.0, &mut Tx::default());
     }
-    let said = |all: Vec<String>| {
-        all.iter().filter(|one| one.contains("reaches the agents") && one.contains("isn't running")).count()
-    };
-    assert_eq!((said(app.trouble()), said(app.chat_trouble())), (1, 1), "{:?}", app.trouble());
+    let said = missing(&app).unwrap();
+    assert!(said.says.contains("don't reach the agents") && said.says.contains("from its icon"), "{said:?}");
+    assert!(said.why.contains("delivers to agents isn't running"), "{said:?}");
+    assert!(app.trouble().is_empty() && app.chat_trouble().is_empty(), "it is said once");
 }
 
 #[test]
@@ -1587,21 +1800,20 @@ fn a_tracker_that_is_not_there_is_said_until_it_is() {
     // After a crash it is back in a moment.
     polls(&mut app, 10.0, gone());
     polls(&mut app, 12.0, None);
-    assert!(app.chat_trouble().is_empty());
+    let missing = |app: &App| crate::missing::missing(app);
+    assert_eq!(missing(&app), None);
     polls(&mut app, 12.5, Some(Update::All(Vec::new())));
     polls(&mut app, 20.0, gone());
     polls(&mut app, 22.9, None);
-    assert!(app.chat_trouble().is_empty(), "it is counted anew");
+    assert_eq!(missing(&app), None, "it is counted anew");
 
     assert!(polls(&mut app, 23.0, None), "it is drawn");
-    let said = app.chat_trouble();
-    assert_eq!(said.len(), 1, "{said:?}");
-    for words in ["Until the work tracker is back", "reactions", "tasks", "tracker.log", "Nobody answers."] {
-        assert!(said[0].contains(words), "{said:?}");
-    }
+    let said = missing(&app).expect("it is said");
+    assert!(said.says.contains("Reactions") && said.says.contains("tasks"), "{said:?}");
+    assert!(said.why.contains("tracker.log") && said.why.contains("Nobody answers."), "{said:?}");
     assert!(!polls(&mut app, 24.0, None), "and not again and again");
     polls(&mut app, 25.0, Some(Update::All(Vec::new())));
-    assert!(app.chat_trouble().is_empty());
+    assert_eq!(missing(&app), None);
 }
 
 /// The window on the page of the project in `/work`, and the folder with its files.
@@ -2132,6 +2344,15 @@ fn draw(s: &App, cx: &mut rune::Cx<App>) -> rune::El {
     crate::view::view(s, cx)
 }
 
+/// Nothing is drawn while nothing changes, and a click after that isn't one right after the last change.
+#[test]
+fn the_clock_goes_on_while_nothing_is_drawn() {
+    let mut app = app();
+    app.poll(7.0, &mut Tx::default());
+    std::thread::sleep(Duration::from_millis(60));
+    assert!((7.06..8.0).contains(&app.clock()), "{}", app.clock());
+}
+
 #[test]
 fn a_capture_becomes_a_draft_only_when_the_user_adds_it() {
     let (mut app, asked) = asking();
@@ -2140,7 +2361,7 @@ fn a_capture_becomes_a_draft_only_when_the_user_adds_it() {
     asked.take(&app.agents);
     ::pointing::take_in(&mut app, capture());
     app.poll(1.0, &mut Tx::default());
-    app.clock = 2.0;
+    app.frame = (2.0, Instant::now());
     assert!(app.writing().is_empty());
     let mut drawn = host::draw(app, (1200.0, 800.0), draw);
     host::click(&mut drawn, "capture-add");
@@ -2293,4 +2514,272 @@ fn a_window_whose_team_ended_says_so_and_whether_there_is_another_one() {
     assert!(app.trouble()[0].contains("started again") && app.trouble().len() == 1);
     drop(team);
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+// What is typed on the display, when the window crashes
+
+fn copies(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let list = |folder: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(folder).map_or_else(|_| Vec::new(), |all| all.map(|one| one.unwrap().path()).collect())
+    };
+    let files = list(&folder.join("unsaved")).into_iter().flat_map(|window| list(&window));
+    files.filter(|file| file.extension().is_some_and(|end| end == "json")).collect()
+}
+
+/// Draws on from `at` until `is_so`, for two seconds at most. Returns how long it took.
+fn within(app: &mut App, at: f64, mut is_so: impl FnMut(&App) -> bool) -> f64 {
+    let start = Instant::now();
+    loop {
+        let passed = start.elapsed().as_secs_f64();
+        app.poll(at + passed, &mut Tx::default());
+        if is_so(app) {
+            return passed;
+        }
+        assert!(passed < 2.0, "it didn't happen: {:?}", app.problem);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether one of the copies has these words.
+fn copied(folder: &std::path::Path, words: &str) -> bool {
+    copies(folder).iter().any(|file| std::fs::read_to_string(file).is_ok_and(|text| text.contains(words)))
+}
+
+/// The window is gone without having closed.
+fn crash(mut app: App) -> std::path::PathBuf {
+    app.crash.ends_with_the_process();
+    app.kept.folder().to_owned()
+}
+
+/// The next window of `folder`, with a connection.
+fn next_window(folder: &std::path::Path) -> App {
+    let mut app = window_with(Conversation::New(ROOT.into()), Kept::read(folder.to_owned()).unwrap());
+    hear(&mut app, Incoming::Opened);
+    app.poll(0.0, &mut Tx::default());
+    app
+}
+
+/// `file` is open with "one", and `text` was typed over it.
+fn typed_in(file: &str, text: &str) -> (App, std::path::PathBuf) {
+    let (mut app, _) = shows(file);
+    arrives(&mut app, "b25lCg==");
+    app.poll(0.0, &mut Tx::default());
+    edited(&mut app, file).change(text.into(), 1, 0.0);
+    let folder = app.kept.folder().to_owned();
+    (app, folder)
+}
+
+#[test]
+fn what_was_typed_a_second_before_a_crash_is_in_the_next_window() {
+    let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
+    let took = within(&mut app, 0.0, |_| copied(&folder, "one\\ntwo"));
+    assert!(took < 1.1, "{took}");
+    crash(app);
+    let mut next = next_window(&folder);
+    assert_eq!(edited(&mut next, "a.md").text(), "one\ntwo\n");
+    // The file is as it was, so what was typed is written, and then the copy goes.
+    arrives(&mut next, "b25lCg==");
+    let own = |folder: &std::path::Path| std::fs::read_dir(folder.join("unsaved")).unwrap().count();
+    within(&mut next, 1.0, |_| own(&folder) == 1);
+    answer_all(&mut next, |ticket| Update::Written { ticket, version: "2".into() });
+    within(&mut next, 3.0, |_| copies(&folder).is_empty());
+    assert!(next.problem.is_none() && !is_open(&next, "a.md"), "it is saved, and no tab has it");
+    next.quit();
+    assert_eq!(own(&folder), 0);
+}
+
+/// Those that read a file whole. The other two write each change into the file at once.
+#[test]
+fn every_editor_gets_back_what_was_done_before_a_crash() {
+    use base64::Engine as _;
+    let whole = ::editors::EDITORS.iter().filter(|editor| editor.answers(std::path::Path::new("/work/a")).is_none());
+    let mut names = Vec::new();
+    for editor in whole {
+        let file = format!("a{}", editor.endings()[0]);
+        let (mut app, _) = shows(&file);
+        let blank = editor.blank();
+        arrives(&mut app, &base64::engine::general_purpose::STANDARD.encode(&blank));
+        app.poll(0.0, &mut Tx::default());
+        let turn = edited(&mut app, &file).turn();
+        edited(&mut app, &file).change(format!("{blank}typed before the crash"), turn, 0.0);
+        let folder = app.kept.folder().to_owned();
+        within(&mut app, 0.0, |_| copied(&folder, "typed before the crash"));
+        crash(app);
+        let mut next = next_window(&folder);
+        assert_eq!(edited(&mut next, &file).text(), format!("{blank}typed before the crash"), "{file}");
+        names.push(editor.name());
+    }
+    assert_eq!(names, ["document", "whiteboard", "sheet", "presentation", "design"]);
+}
+
+#[test]
+fn a_window_that_closes_leaves_what_was_typed_in_one_place_only() {
+    let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
+    within(&mut app, 0.0, |_| copied(&folder, "two"));
+    app.quit();
+    assert!(copies(&folder).is_empty());
+    let mut next = next_window(&folder);
+    assert_eq!(edited(&mut next, "a.md").text(), "one\ntwo\n");
+    // It crashes too, after it went on. The older text isn't asked about, and nothing is there twice.
+    edited(&mut next, "a.md").change("one\ntwo\nthree\n".into(), 0, 0.0);
+    within(&mut next, 1.0, |next| {
+        copied(&folder, "three") && next.kept.part(::editors::UNSAVED).is_some_and(|kept| *kept == json!([]))
+    });
+    crash(next);
+    let mut last = next_window(&folder);
+    assert_eq!((last.problem.clone(), edited(&mut last, "a.md").text()), (None, "one\ntwo\nthree\n"));
+}
+
+/// A file of an editor, and one of the display itself.
+#[test]
+fn what_was_typed_in_a_deleted_file_is_there_after_a_crash_and_makes_no_file() {
+    let gone = |app: &mut App, asked: &Asked| {
+        asked.take(&app.agents);
+        let why = types::Refusal::NoFile { why: "There is no such file.".into(), path: "a.md".into() };
+        answer_all(app, |ticket| Update::Refused { ticket, why: why.clone() });
+        app.poll(9.0, &mut Tx::default());
+        let asks = asked.take(&app.agents);
+        // Reading and writing are both called this.
+        assert!(!asks.contains(&"other call".to_owned()), "nothing is written: {asks:?}");
+    };
+    let folder = crate::kept::tests::nowhere();
+    let left = json!([{"directory": "/work", "path": "a.rs", "text": "code", "base": "", "version": "1"}]);
+    let words = json!({"text": "words", "base": "", "version": "1", "unsure": null, "torn": null}).to_string();
+    let mut before = Kept::read(folder.clone()).unwrap();
+    before.keep(::display::PART, json!({"unsaved": left, "pages": {}})).unwrap();
+    before.keep(::editors::UNSAVED, json!([{"directory": "/work", "path": "a.md", "left": words}])).unwrap();
+    for _ in 0..3 {
+        let (agents, asked) = opencode::testing::opencode();
+        let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
+        let (conversation, kept) = (Conversation::New(ROOT.into()), Kept::read(folder.clone()).unwrap());
+        let mut app =
+            App::new(Launch { agents, tracker, directory, conversation, start: false, by_chance: false, kept });
+        app.attach(std::sync::Arc::new(|| {}));
+        hear(&mut app, Incoming::Opened);
+        app.poll(0.0, &mut Tx::default());
+        gone(&mut app, &asked);
+        assert_eq!(edited(&mut app, "a.md").text(), "words");
+        within(&mut app, 10.0, |_| copied(&folder, "\"words\"") && copied(&folder, "\"code\""));
+        crash(app);
+    }
+}
+
+#[test]
+fn an_open_window_keeps_its_text_to_itself() {
+    let (mut first, folder) = typed_in("a.md", "one\nfirst\n");
+    within(&mut first, 0.0, |_| copied(&folder, "first"));
+    let mut second = next_window(&folder);
+    assert!(second.display.editors.state.file("/work", "a.md").is_none(), "the first one still has it");
+    // Both typed in the same file, and both crash.
+    canvas_event(&mut second, 1, "a.md");
+    second.poll(0.0, &mut Tx::default());
+    arrives(&mut second, "b25lCg==");
+    second.poll(0.0, &mut Tx::default());
+    edited(&mut second, "a.md").change("one\nsecond\n".into(), 1, 0.0);
+    within(&mut second, 1.0, |_| copied(&folder, "second"));
+    crash(second);
+    // The first one still holds its folder.
+    let mut third = next_window(&folder);
+    assert_eq!(edited(&mut third, "a.md").text(), "one\nsecond\n");
+    within(&mut third, 1.0, |_| std::fs::read_dir(folder.join("unsaved")).unwrap().count() == 2);
+    crash(first);
+    crash(third);
+    let mut fourth = next_window(&folder);
+    let has = edited(&mut fourth, "a.md").text().to_owned();
+    assert!(fourth.problem.take().unwrap().contains("Two windows left something in a.md"));
+    // One of the two is open, and the other one stays for the next window, whatever happens to this one.
+    let other = if has.contains("second") { "first" } else { "second" };
+    within(&mut fourth, 1.0, |_| copied(&folder, other) && copied(&folder, has.trim_start_matches("one\n").trim()));
+    crash(fourth);
+    let fifth = next_window(&folder);
+    assert!(copied(&folder, "first") && copied(&folder, "second"));
+    drop(fifth);
+}
+
+#[test]
+fn a_file_without_an_editor_is_copied_too() {
+    let mut app = app();
+    let left = json!([{"directory": "/work", "path": "a.rs", "text": "mine", "base": "", "version": "1"}]);
+    app.keep(::display::PART, json!({"unsaved": left, "pages": {}}));
+    hear(&mut app, Incoming::Opened);
+    let folder = app.kept.folder().to_owned();
+    // What an earlier window kept goes once there is a copy.
+    within(&mut app, 0.0, |app| {
+        copied(&folder, "mine") && app.kept.part(::display::PART).is_some_and(|kept| kept["unsaved"] == json!([]))
+    });
+    crash(app);
+    let mut next = next_window(&folder);
+    next.quit();
+    assert_eq!(next.kept.part(::display::PART).unwrap()["unsaved"], left);
+    assert!(copies(&folder).is_empty());
+}
+
+#[test]
+fn a_disk_that_takes_nothing_is_said_and_what_was_typed_stays_in_the_window() {
+    let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
+    // Nothing can be made below a file.
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("unsaved"), "").unwrap();
+    within(&mut app, 0.0, |app| {
+        app.problem.as_ref().is_some_and(|said| said.contains("isn't saved in a file is lost"))
+    });
+    assert_eq!(edited(&mut app, "a.md").text(), "one\ntwo\n");
+    app.problem = None;
+    within(&mut app, 3.0, |_| true);
+    assert_eq!(app.problem, None, "it is said once");
+    app.quit();
+    assert!(app.kept.part(::editors::UNSAVED).unwrap()[0]["left"].as_str().unwrap().contains("two"));
+}
+
+#[test]
+fn a_copy_that_nobody_can_read_stays() {
+    let folder = crate::kept::tests::nowhere();
+    let window = folder.join("unsaved/1-1");
+    std::fs::create_dir_all(&window).unwrap();
+    std::fs::write(window.join("odd.json"), "{").unwrap();
+    std::fs::write(window.join("newer.json"), r#"{"name": "drawing 1", "what": 1}"#).unwrap();
+    let mut app = next_window(&folder);
+    let said = app.problem.take().unwrap();
+    assert!(said.contains("odd.json") && said.contains("nobody knows \"drawing 1\""), "{said}");
+    std::thread::sleep(Duration::from_millis(100));
+    app.quit();
+    assert_eq!(copies(&folder).len(), 2);
+}
+
+/// The process of [`what_was_typed_is_there_after_a_kill`].
+#[test]
+#[ignore = "another test runs it, and kills it"]
+fn types_until_it_is_killed() {
+    let Ok(folder) = std::env::var("KILLED_IN") else { return };
+    let mut app = next_window(std::path::Path::new(&folder));
+    canvas_event(&mut app, 1, "a.md");
+    app.poll(0.0, &mut Tx::default());
+    arrives(&mut app, "b25lCg==");
+    app.poll(0.0, &mut Tx::default());
+    edited(&mut app, "a.md").change("one\nbefore the kill\n".into(), 1, 0.0);
+    println!("typed");
+    let start = Instant::now();
+    loop {
+        app.poll(start.elapsed().as_secs_f64(), &mut Tx::default());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn what_was_typed_is_there_after_a_kill() {
+    use std::io::BufRead as _;
+    let folder = crate::kept::tests::nowhere();
+    let mut window = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["types_until_it_is_killed", "--ignored", "--nocapture"])
+        .env("KILLED_IN", &folder)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufReader::new(window.stdout.take().unwrap()).lines();
+    assert!(lines.any(|line| line.unwrap().contains("typed")));
+    std::thread::sleep(Duration::from_millis(1_100));
+    window.kill().unwrap();
+    window.wait().unwrap();
+    let mut next = next_window(&folder);
+    assert_eq!(edited(&mut next, "a.md").text(), "one\nbefore the kill\n");
 }

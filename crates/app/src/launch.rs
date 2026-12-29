@@ -14,7 +14,7 @@ pub const USAGE: &str = "\
 Usage: projectile-committing [--new] [DIRECTORY]
 
 Opens the start screen: what waits for you, and your projects on an OpenCode server. The project in DIRECTORY (the
-current one by default) is always among them.
+current one by default) is always among them, but for your home folder, which you have to name.
 
   --new   open a new conversation in DIRECTORY instead
 
@@ -58,6 +58,9 @@ pub struct Launch {
     pub conversation: Conversation,
     /// Whether the window opens on the start screen instead of the conversation.
     pub start: bool,
+    /// Nobody named the folder, and it holds the home folder. It becomes no project by that: agents would work on all that
+    /// the person has.
+    pub by_chance: bool,
     pub kept: Kept,
 }
 
@@ -70,7 +73,7 @@ struct Found {
 }
 
 pub fn launch(options: &Options) -> Result<Launch, String> {
-    launch_with(&kept::folder()?, !options.new, || {
+    let found = launch_with(&kept::folder()?, !options.new, || {
         let tracker = Box::new(Connection::new(tracker::access_file()?));
         let server = opencode::find_server()?;
         let directory = opencode::directory(&server, options.directory.as_deref())?;
@@ -78,13 +81,16 @@ pub fn launch(options: &Options) -> Result<Launch, String> {
         let latest = if options.new { None } else { agents.latest_session(&directory)? };
         let conversation = latest.map_or_else(|| Conversation::New(agents.session_id()), Conversation::Open);
         Ok(Found { agents, tracker, directory, conversation })
-    })
+    })?;
+    let here = found.agents.is_here() && host::holds_home(Path::new(&found.directory));
+    Ok(Launch { by_chance: options.directory.is_none() && !options.new && here, ..found })
 }
 
 /// Reads what was kept last: the server can take its time, and another window writes there meanwhile.
 fn launch_with(folder: &Path, start: bool, find: impl FnOnce() -> Result<Found, String>) -> Result<Launch, String> {
     let Found { agents, tracker, directory, conversation } = find()?;
-    Ok(Launch { agents, tracker, directory, conversation, start, kept: Kept::read(folder.to_owned())? })
+    let kept = Kept::read(folder.to_owned())?;
+    Ok(Launch { agents, tracker, directory, conversation, start, by_chance: false, kept })
 }
 
 #[cfg(test)]

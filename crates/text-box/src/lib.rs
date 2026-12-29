@@ -10,6 +10,7 @@
 //! | `commands.rs` | What a `/` offers. The command palette can use [`commands::all`] and [`commands::run`] |
 //! | `choice.rs` | Agent, provider, model, effort and permission mode |
 //! | `queue.rs` | The messages that wait for the agent, and those that didn't get to it |
+//! | `provider.rs` | What to do when no model can answer |
 //! | `files.rs`, `dictation.rs`, `markdown.rs` | Files, Hex, and how Markdown is drawn |
 
 use std::collections::HashMap;
@@ -34,6 +35,7 @@ mod keyboard;
 mod lost;
 mod markdown;
 mod menu;
+mod provider;
 mod queue;
 mod scenes;
 mod submit;
@@ -46,6 +48,8 @@ pub use choice::now as choice;
 pub use draft::{Draft, Picked, Unsent};
 pub use keep::{Broken, restore, save};
 pub use menu::{Kind, open};
+pub use provider::{Connects, view as without_provider};
+pub use queue::left;
 pub use scenes::scenes;
 pub use submit::{goes_with, send};
 pub use written::{Attached, Chip, Written};
@@ -80,6 +84,8 @@ pub struct State {
     deaf: Option<(String, String)>,
     /// A copy of a conversation that is ready, while the user looks at another one.
     copy: Option<String>,
+    /// When the command that connects a provider was copied, on the window's clock.
+    copied: Option<f64>,
     keeping: keep::Keeping,
 }
 
@@ -110,6 +116,7 @@ impl State {
             listening: None,
             deaf: None,
             copy: None,
+            copied: None,
             keeping: keep::Keeping::default(),
         }
     }
@@ -204,6 +211,20 @@ pub trait TextBoxHost: Host {
         change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
     ) -> Result<T, String>;
 
+    /// Whether the user can only answer in `session`, because somebody else says who works there and with what: the agent,
+    /// the model, the effort and the mode stay as they are, and so does what was said.
+    fn only_answers(&self, _session: &str) -> bool {
+        false
+    }
+
+    /// What the user answers in `session`. It stands right above what they write.
+    fn answers_to(&self, _session: &str) -> Option<El> {
+        None
+    }
+
+    /// What connects a model provider to the harness of this window.
+    fn connects(&self) -> Connects;
+
     /// The message `message` of `session` went out. `from_field`: it left the text box just now, whose key is `text-box-` and
     /// the session. Others waited above it, and can go out by themselves, also in a conversation that isn't on screen.
     fn sent(&mut self, _session: &str, _message: &str, _from_field: bool, _tx: &mut Tx) {}
@@ -215,6 +236,11 @@ pub trait TextBoxHost: Host {
 
     /// Why nobody can dictate now, such as that something else has the microphone.
     fn no_dictation(&self) -> Option<String> {
+        None
+    }
+
+    /// What has to be done before a dictation opens the microphone, such as that voice in another window lets go of it.
+    fn before_dictation(&self) -> Option<dictation::First> {
         None
     }
 }
@@ -233,6 +259,9 @@ fn ready<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
     }
     ready.is_ok()
 }
+
+/// Why something can't be changed where the user only answers.
+const ONLY_ANSWERS: &str = "Here you only answer. This thread goes on with what its task gives.";
 
 /// Gives the keyboard to the text box of `session`.
 pub fn focus(session: &str, tx: &mut Tx) {
@@ -271,7 +300,7 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
     let menu = menu::view(s, session).map(|menu| {
         el().key(format!("list-{session}")).w_full().h(0.0).child(menu.pin(Some(0.0), None, Some(0.0), Some(space::XS)))
     });
-    let dropped = session.to_owned();
+    let (dropped, pressed) = (session.to_owned(), session.to_owned());
     let field = row()
         .key(format!("text-box-{session}"))
         .role("form")
@@ -286,25 +315,39 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .on_drop_file_handles(move |s: &mut H, files: &[rune::FileHandle], _: &mut Tx| {
             files::attach(s, &dropped, files.to_vec());
         })
+        // What a button or the text itself doesn't take. The cursor comes back to where it was last.
+        .on_press(move |_: &mut H, tx: &mut Tx| focus(&pressed, tx))
         .children(attached::<H>(s, draft))
         .child(add_button::<H>(look, session))
         .child(area(s, draft))
         .child(picked(s, draft))
         .child(buttons(s, draft));
+    let above: Vec<El> = copy(s, session)
+        .into_iter()
+        .chain(queue::unsent(s, session))
+        .chain(queue::view(s, session))
+        .chain(provider::view(s, session))
+        .chain(s.answers_to(session))
+        .collect();
+    // In a low window it scrolls, and what is written stays in sight. What stands nearest to it is seen first.
+    let above = (!above.is_empty()).then(|| {
+        let list = col().key(format!("above-{session}")).w_full().gap(space::XS).shrink().min_h(0.0);
+        list.scroll(rune::ScrollSpec::stick_bottom()).children(above.into_iter().map(|part| part.shrink_by(0.0)))
+    });
     col()
         .key(format!("writing-{session}"))
         .w_full()
+        .shrink()
+        .min_h(0.0)
         .padding(space::S)
         .gap(space::XS)
         .fill(look.chat)
         .on_escape(|s: &mut H, tx: &mut Tx| submit::escape(s, tx))
         .escape_band(LAST)
-        .children(copy(s, session))
-        .children(queue::unsent(s, session))
-        .children(queue::view(s, session))
+        .children(above)
         .children(menu)
-        .child(field)
-        .children(below(s, draft))
+        .child(field.shrink_by(0.0))
+        .children(below(s, draft).map(|below| below.shrink_by(0.0)))
 }
 
 /// The copy that the user asked for before they went elsewhere.
@@ -446,6 +489,9 @@ fn group(look: &Look, key: String) -> El {
 fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let look = s.look();
     let session = &draft.session;
+    if s.only_answers(session) {
+        return group(look, format!("picked-{session}")).children(fullness(s, session));
+    }
     let now = choice::now(s, session);
     let picks = |kind: Kind, name: &str, says: String, help: String| {
         let here = session.clone();
@@ -841,7 +887,12 @@ fn tick<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
-    files::take_in(s) | dictation::take_in(s) | keep::poll(s, tx) | submit::send_what_waited(s, tx) | tick(s, tx)
+    files::take_in(s)
+        | dictation::take_in(s)
+        | keep::poll(s, tx)
+        | submit::send_what_waited(s, tx)
+        | tick(s, tx)
+        | provider::poll(s)
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

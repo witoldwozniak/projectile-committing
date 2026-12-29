@@ -312,17 +312,17 @@ fn a_sum_has_the_use_of_a_duel_without_the_models() {
 #[test]
 fn a_choice_that_is_due_and_an_attempt_that_stands_still_wait_for_the_user() {
     let mut window = running();
-    assert_eq!(waiting(&window.store), 0);
+    assert_eq!(waiting(&window.store).len(), 0);
     window.task(0, TaskState::NeedsUser, false);
     window.task(1, TaskState::NeedsUser, false);
-    assert_eq!(waiting(&window.store), 2);
+    assert_eq!(waiting(&window.store).len(), 2);
     let ask = Ask::Approval(Approval::default());
     window.hear(Update::Asked(Request { id: "per_1".into(), session: Some(session(1)), directory: None, ask }));
-    assert_eq!(waiting(&window.store), 1, "requests are counted elsewhere");
+    assert_eq!(waiting(&window.store).len(), 1, "requests are counted elsewhere");
     (0..3).for_each(|at| window.task(at, TaskState::Done, false));
-    assert_eq!(waiting(&window.store), 1, "the choice");
+    assert_eq!(waiting(&window.store).len(), 1, "the choice");
     window.duel(Some(Verdict::Tie));
-    assert_eq!(waiting(&window.store), 0);
+    assert_eq!(waiting(&window.store).len(), 0);
 }
 
 #[test]
