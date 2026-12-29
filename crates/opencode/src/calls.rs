@@ -33,7 +33,7 @@ use crate::guard::{self, Answers, Loading, Looked, Shared, Stopped, guard};
 use crate::halts::{Details, Note};
 use crate::outdated;
 use crate::permissions;
-use crate::reasons::{plain, plain_text};
+use crate::reasons::{self, plain, plain_text};
 use crate::server::encode;
 use crate::translate;
 use crate::usage;
@@ -315,10 +315,11 @@ pub(crate) enum Heard {
         id: String,
         why: Refusal,
     },
-    /// The message was on its way when the person stopped the agent, and was taken back.
+    /// The server had the message or was about to, and has it no more.
     TakenBack {
         session: String,
         message: UserMessage,
+        why: Refusal,
     },
     /// The server took the answer to `request`, or didn't. `None`: nobody knows.
     Answered {
@@ -505,6 +506,9 @@ fn certainly_failed(error: &WireError, in_browser: bool) -> bool {
 }
 
 pub(crate) fn refusal(error: &WireError) -> Refusal {
+    if reasons::is_out_of_queue(error) {
+        return Refusal::Changed(format!("{}.", plain(error)));
+    }
     if never_arrived(error) { Refusal::Failed(plain(error)) } else { Refusal::Unsure(plain(error)) }
 }
 
@@ -953,41 +957,85 @@ async fn read_already(server: &Server, session: &str, message: &str) -> Option<R
 
 async fn start(server: &Server, shared: &Shared, new: New) -> Vec<Heard> {
     let (session, id) = (new.session.clone(), new.prompt.id.clone().expect("every message has one"));
-    match create(server, shared, new).await {
+    let mut made = Made::default();
+    match create(server, shared, new, &mut made).await {
         Ok((info, looked, answers)) => {
             let told = [Incoming::Created(info, None), Incoming::PromptAccepted { session, id }];
             let told = told.map(Heard::Incoming).into_iter().chain(looked.map(Heard::Settings));
             told.chain(answers).collect()
         }
-        Err(Stopped::Wire(error)) => vec![Heard::Incoming(Incoming::SendFailed { session, id, error })],
-        Err(stopped) => vec![Heard::NotSent { session, id, why: stopped.why() }],
+        Err(stopped) => {
+            // When the answer got lost, the conversation or its message may be there, so all stays.
+            let is_lost = matches!(&stopped, Stopped::Wire(error) if made.is_asked_for && !never_arrived(error));
+            // Before anything is taken away, because the news of that says less about why the message didn't go.
+            shared.say(match stopped {
+                Stopped::Wire(error) => Heard::Incoming(Incoming::SendFailed { session: session.clone(), id, error }),
+                stopped => Heard::NotSent { session: session.clone(), id, why: stopped.why() },
+            });
+            if is_lost { Vec::new() } else { take_away(server, &session, made).await.into_iter().collect() }
+        }
     }
 }
 
-/// The new session, and what else the window hears of it.
+/// What was made for a first message.
+#[derive(Default)]
+struct Made {
+    /// The project and the folder of a new worktree.
+    worktree: Option<(String, String)>,
+    /// The server was asked for the conversation, and has it.
+    is_asked_for: bool,
+    is_there: bool,
+}
+
+/// Takes away what was `made` for a first message that didn't go, unless somebody has used it since.
+async fn take_away(server: &Server, session: &str, made: Made) -> Option<Heard> {
+    if made.is_there && !(is_empty(server, session).await && server.delete_session(session).await.is_ok()) {
+        return None;
+    }
+    let (project, directory) = made.worktree?;
+    let others = format!("/api/session?directory={}&limit=1", crate::server::encode(&directory));
+    if !has_none(server, &others, Instant::now() + guard::QUICK).await {
+        return None;
+    }
+    // Not by force, so the server refuses when a file was added or changed.
+    let error = server.remove_worktree_force(&project, &directory, false).await.err()?;
+    let why = format!(
+        "The new worktree {directory} wasn't needed, but it is still there: {}.",
+        plain(&error).trim_end_matches('.')
+    );
+    Some(refused(None, Refusal::Failed(why)))
+}
+
+/// The new session, and what else the window hears of it. Notes in `made` what is there when it fails.
 async fn create(
     server: &Server,
     shared: &Shared,
     new: New,
+    made: &mut Made,
 ) -> Result<(theirs::SessionInfo, Option<Looked>, Option<Heard>), Stopped> {
     let New { session, place, parent, permissions, mut prompt } = new;
     let id = prompt.id.clone().expect("every message has one");
-    if let Some(agent) = &prompt.agent {
-        // Before anything is made, because a worktree isn't taken back.
+    // Before anything is made, because a worktree takes its time. Only one of another branch can have agents of its own.
+    let of_branch = matches!(&place, Place::NewWorktree { branch: Some(_), .. });
+    if let Some(agent) = prompt.agent.as_ref().filter(|_| !of_branch) {
         let (Place::Folder(directory) | Place::NewWorktree { of: directory, .. }) = &place;
         guard::is_there(server, shared, directory, agent, &id).await?;
     }
     let directory = match place {
         Place::Folder(directory) => directory,
         Place::NewWorktree { of, branch } => {
-            if let Some(mode) = permissions {
-                // Before anything is made, because a worktree isn't taken back.
+            if let Some(mode) = permissions.filter(|_| !of_branch) {
                 guard::for_new(server, shared, &of, mode, prompt.agent.as_deref(), &id).await?;
             }
             let place = server.resolve_location(&of).await?;
-            server.create_worktree(&place.project_id, &of, branch.as_deref()).await?
+            let directory = server.create_worktree(&place.project_id, &of, branch.as_deref()).await?;
+            made.worktree = Some((place.project_id.to_string(), directory.clone()));
+            directory
         }
     };
+    if let Some(agent) = prompt.agent.as_ref().filter(|_| of_branch) {
+        guard::is_there(server, shared, &directory, agent, &id).await?;
+    }
     let (mut looked, mut answers) = (None, None);
     let mut body = json!({"id": session, "location": {"directory": directory}});
     if let Some(parent) = &parent {
@@ -1014,36 +1062,53 @@ async fn create(
     if let Some(agent) = prompt.agent.take() {
         body["agent"] = agent.into();
     }
+    if parent.is_none() {
+        // Every window sees the conversation once it is made, so it is made when its first message can go. A thread can get
+        // its model from its parent, which only the server knows.
+        let named = prompt.model.as_ref().map(|model| (&*model.provider, &*model.id));
+        may_go(shared, &id, has_model_in(server, shared, &directory, named, MODEL_SOON, &id).await)?;
+    }
     if let Some(model) = prompt.model.take() {
         body["model"] = translate::model_body(&model);
     }
     if shared.is_stopped(&id) {
         return Err(Stopped::ByPerson);
     }
+    made.is_asked_for = true;
     let created = server.write("POST", "/api/session", Some(body)).await?;
-    let first = async {
-        if created["data"]["location"]["directory"] != *directory {
-            // A session with a parent begins in its parent's folder.
-            server.move_session(&session, &directory).await?;
-        }
-        if permissions.is_none() && parent.is_some() {
-            // It has its parent's rules, but not its parent's agent.
-            looked = guard(server, shared, &session, None, None, Instant::now(), Some(&id)).await?;
-        }
+    made.is_there = true;
+    if created["data"]["location"]["directory"] != *directory {
+        // A session with a parent begins in its parent's folder.
+        server.move_session(&session, &directory).await?;
+    }
+    if permissions.is_none() && parent.is_some() {
+        // It has its parent's rules, but not its parent's agent.
+        looked = guard(server, shared, &session, None, None, Instant::now(), Some(&id)).await?;
+    }
+    if parent.is_some() {
         may_be_sent(server, shared, &session, &id).await?;
-        post(server, &session, &prompt).await?;
-        Ok(server.get(&at(&session, "")).await?)
-    };
-    match first.await {
-        Ok(info) => Ok((parse_session(&info["data"]), looked, answers)),
-        Err(stopped) => {
-            // Nothing was said in it. When the answer got lost, the message may be there, so it stays.
-            if !matches!(&stopped, Stopped::Wire(error) if !never_arrived(error)) {
-                server.delete_session(&session).await.ok();
-            }
-            Err(stopped)
+    }
+    post(server, &session, &prompt).await?;
+    let info = server.get(&at(&session, "")).await?;
+    Ok((parse_session(&info["data"]), looked, answers))
+}
+
+/// Whether certainly nothing was written in `session`. Every window sees it before its first message is there, so somebody
+/// can have written in it from another one.
+async fn is_empty(server: &Server, session: &str) -> bool {
+    let end = Instant::now() + guard::QUICK;
+    for rest in ["/inbox", "/message?limit=1"] {
+        if !has_none(server, &at(session, rest), end).await {
+            return false;
         }
     }
+    true
+}
+
+/// Whether the server says for sure that the list at `path` is empty.
+async fn has_none(server: &Server, path: &str, end: Instant) -> bool {
+    let rows = guard::quick(server, "GET", path, None, end).await;
+    rows.is_some_and(|rows| rows["data"].as_array().is_some_and(Vec::is_empty))
 }
 
 /// Sends what the user wrote, with a mark that says so. A shortcut has no place for one.
@@ -1198,7 +1263,10 @@ async fn stop(
     // One that isn't there was never sent, or the agent has read it: then it stands in the conversation.
     for message in on_way.into_iter().filter(|message| waiting.iter().any(|row| row["id"] == *message.id)) {
         match server.cancel_inbox(&session, &message.id).await {
-            Ok(()) => heard.push(Heard::TakenBack { session: session.clone(), message }),
+            Ok(()) => {
+                let why = Refusal::Failed(guard::STOPPED.into());
+                heard.push(Heard::TakenBack { session: session.clone(), message, why });
+            }
             Err(error) => return heard.into_iter().chain(done::<()>(ticket, Err(error))).collect(),
         }
     }
@@ -1343,7 +1411,12 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
 /// Waits until the server can work on the person's `message`. When it has no model although it has loaded the folder, the
 /// message is sent all the same, and the server says why it can't be answered.
 async fn may_be_sent(server: &Server, shared: &Shared, session: &str, message: &str) -> Result<(), Stopped> {
-    match has_model(server, shared, session, None, MODEL_SOON, message).await {
+    may_go(shared, message, has_model(server, shared, session, None, MODEL_SOON, message).await)
+}
+
+/// The same with what came of the wait for a model.
+fn may_go(shared: &Shared, message: &str, model: Result<(), Stopped>) -> Result<(), Stopped> {
+    match model {
         Err(stopped @ (Stopped::Starting | Stopped::ByPerson)) => Err(stopped),
         // When the server can't be asked, it doesn't take the message either.
         _ if shared.is_stopped(message) => Err(Stopped::ByPerson),
@@ -1364,10 +1437,22 @@ async fn has_model(
 ) -> Result<(), Stopped> {
     let info = server.get(&at(session, "")).await?["data"].take();
     let directory = info["location"]["directory"].as_str().unwrap_or_default();
-    let query = location_query(Some(directory));
     let own = &info["model"];
     let named = model.map(|model| (&*model.provider, &*model.id));
     let named = named.or_else(|| Some((own["providerID"].as_str()?, own["id"].as_str()?)));
+    has_model_in(server, shared, directory, named, tries, message).await
+}
+
+/// The same for the model `named` by its provider and its id, or the default one, in `directory`.
+async fn has_model_in(
+    server: &Server,
+    shared: &Shared,
+    directory: &str,
+    named: Option<(&str, &str)>,
+    tries: usize,
+    message: &str,
+) -> Result<(), Stopped> {
+    let query = location_query(Some(directory));
     let mut loading = Loading::new(shared, directory, Some(message));
     let mut tried = 0;
     loop {
@@ -1442,9 +1527,8 @@ async fn requeue(
         let body = Some(prompt_again(row, wakes));
         if let Err(error) = put_back(server, &session, body).await {
             // It's nowhere now, so it goes back to the person.
-            let UserMessage { id, text, files, .. } = lost(row);
-            let (session, why) = (session.clone(), refusal(&error));
-            heard.push(Heard::Update(Update::NotSent { session, message: id, text, files, why }));
+            let (session, message, why) = (session.clone(), lost(row), refusal(&error));
+            heard.push(Heard::TakenBack { session, message, why });
             failed = Some(error);
         }
     }
@@ -1680,7 +1764,13 @@ pub(crate) mod tests {
         let first = heard.recv_timeout(Duration::from_secs(20)).unwrap();
         assert!(matches!(first, Heard::Requeued { .. }), "the queue is read again, however it ended");
         loop {
-            let Heard::Update(update) = heard.recv_timeout(Duration::from_secs(20)).unwrap() else { continue };
+            let update = match heard.recv_timeout(Duration::from_secs(20)).unwrap() {
+                Heard::Update(update) => update,
+                Heard::TakenBack { session, message: UserMessage { id, text, files, .. }, why } => {
+                    Update::NotSent { session, message: id, text, files, why }
+                }
+                _ => continue,
+            };
             let last = matches!(update, Update::Done(_) | Update::Refused { .. });
             told.push(update);
             if last {
@@ -1853,6 +1943,213 @@ pub(crate) mod tests {
                 }
             }
             assert_eq!(*bodies.lock().unwrap(), [json!("lead")], "{case}");
+        }
+    }
+
+    /// Picked for a new conversation, picked for one that is there, and the one that it has.
+    #[test]
+    fn a_message_whose_agent_is_missing_goes_nowhere() {
+        let prompt = |agent: Option<&str>| {
+            let agent = agent.map(|agent| agent.into());
+            TheirPrompt { id: Some("m".into()), text: "Go".into(), agent, ..TheirPrompt::default() }
+        };
+        let place = Place::Folder("/work".into());
+        let gone = prompt(Some("gone"));
+        let new = New { session: "s".into(), place, parent: None, permissions: None, prompt: gone.clone() };
+        let send = |prompt: TheirPrompt| {
+            let prompt = Box::new(prompt);
+            What::Send { session: "s".into(), permissions: None, prompt, unnamed: false }
+        };
+        for what in [What::Start(Box::new(new)), send(gone), send(prompt(None))] {
+            let (server, asked) = played(|_, words| match words.split(['?', ' ']).nth(1).unwrap() {
+                "/api/session/s" => {
+                    Some((200, json!({"data": {"id": "s", "agent": "gone", "location": {"directory": "/work"}}})))
+                }
+                _ => careful(words),
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            calls(Call { ticket: None, what });
+            let told = loop {
+                match heard.recv_timeout(Duration::from_secs(20)).unwrap() {
+                    Heard::Loads { .. } => {}
+                    told => break told,
+                }
+            };
+            let Heard::NotSent { why, .. } = told else { panic!("it was sent") };
+            assert!(why.words().contains("\"gone\" isn't there"), "{why:?}");
+            assert!(!asked.lock().unwrap().iter().any(|words| words.starts_with("POST")));
+        }
+    }
+
+    /// Otherwise it would stand there without a message for as long as that takes, and somebody could write in it.
+    #[test]
+    fn a_conversation_is_only_made_when_its_first_message_can_go() {
+        for stops in [false, true] {
+            let looks = std::sync::atomic::AtomicUsize::new(0);
+            let (waits, is_waiting) = channel();
+            let (server, asked) = played(move |_, words| match words.split(['?', ' ']).nth(1).unwrap() {
+                "/api/model/default" => {
+                    waits.send(()).ok();
+                    let is_there = looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) > 2;
+                    Some((200, json!({"data": if is_there { json!({"id": "m"}) } else { Value::Null }})))
+                }
+                "/api/session" | "/api/session/s" | "/api/session/s/prompt" => {
+                    Some((200, json!({"data": {"id": "s", "location": {"directory": "/work"}}})))
+                }
+                "/api/agent" => Some((200, json!({"data": [{"id": "careful", "mode": "primary"}]}))),
+                _ => careful(words),
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
+            let place = Place::Folder("/work".into());
+            let new = New { session: "s".into(), place, parent: None, permissions: None, prompt };
+            calls(Call { ticket: None, what: What::Start(Box::new(new)) });
+            is_waiting.recv_timeout(Duration::from_secs(20)).unwrap();
+            if stops {
+                let message = UserMessage { id: "m".into(), ..UserMessage::default() };
+                let (on_way, going) = (vec![message], Vec::new());
+                calls(Call { ticket: None, what: What::Stop { session: "s".into(), on_way, going, mark: None } });
+            }
+            let told = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert_eq!(matches!(told, Heard::NotSent { .. }), stops);
+            let asked = asked.lock().unwrap();
+            let made = asked.iter().position(|words| words.starts_with("POST /api/session "));
+            let looked = asked.iter().rposition(|words| words.contains("/api/model/default")).unwrap();
+            assert!(if stops { made.is_none() } else { looked < made.unwrap() }, "{asked:?}");
+            assert!(!asked.iter().any(|words| words.starts_with("DELETE")), "{asked:?}");
+        }
+    }
+
+    /// It is there for every window before its first message is, and somebody can write in it from another one.
+    #[test]
+    fn a_conversation_whose_first_message_fails_goes_only_when_it_is_empty() {
+        let (one, none) = (json!([row("a")]), json!([]));
+        for (messages, inbox, goes) in [
+            (Some(none.clone()), Some(none.clone()), true),
+            (Some(one.clone()), Some(none.clone()), false),
+            (Some(none.clone()), Some(one), false),
+            // Nobody knows.
+            (None, Some(none.clone()), false),
+            (Some(none), None, false),
+        ] {
+            let case = format!("{messages:?} {inbox:?}");
+            let (tells, is_told) = channel();
+            let (goes_first, first) = channel();
+            let (server, asked) = played(move |_, words| {
+                if words.starts_with("DELETE") {
+                    goes_first.send(is_told.recv_timeout(Duration::from_secs(5)).is_err()).unwrap();
+                }
+                let rows = |rows: &Option<Value>| {
+                    Some(rows.as_ref().map_or((500, Value::Null), |rows| (200, json!({"data": rows}))))
+                };
+                match words.split(['?', ' ']).nth(1).unwrap() {
+                    "/api/session/s/prompt" => Some((400, json!({"message": "No."}))),
+                    "/api/session/s/message" => rows(&messages),
+                    "/api/session/s/inbox" => rows(&inbox),
+                    "/api/session" | "/api/session/s" => {
+                        Some((200, json!({"data": {"id": "s", "location": {"directory": "/work"}}})))
+                    }
+                    "/api/model/default" => Some((200, json!({"data": {"id": "m"}}))),
+                    "/api/agent" => Some((200, json!({"data": [{"id": "careful", "mode": "primary"}]}))),
+                    _ => careful(words),
+                }
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
+            let place = Place::Folder("/work".into());
+            let new = New { session: "s".into(), place, parent: None, permissions: None, prompt };
+            calls(Call { ticket: None, what: What::Start(Box::new(new)) });
+            let told = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert!(matches!(told, Heard::Incoming(Incoming::SendFailed { .. })), "{case}");
+            tells.send(()).unwrap();
+            until_done(&mut calls, &heard);
+            assert_eq!(first.try_recv().ok(), goes.then_some(false), "the window hears why before the end: {case}");
+            let asked = asked.lock().unwrap();
+            assert_eq!(asked.iter().any(|words| words.starts_with("DELETE")), goes, "{case} {asked:?}");
+        }
+    }
+
+    /// Waits until everything that session `s` was to do is done, and returns what was told meanwhile.
+    fn until_done(calls: &mut Calls, heard: &Receiver<Heard>) -> Vec<Heard> {
+        let (ticket, what) = (Some(Ticket(9)), What::Withdraw { session: "s".into(), message: "none".into() });
+        calls(Call { ticket, what });
+        let mut told = Vec::new();
+        loop {
+            match heard.recv_timeout(Duration::from_secs(20)).unwrap() {
+                Heard::Update(Update::Refused { ticket: Ticket(9), .. }) => return told,
+                other => told.push(other),
+            }
+        }
+    }
+
+    /// Only the branch says which agents are there. A worktree that turns out to be for nothing doesn't stay.
+    #[test]
+    fn a_new_worktree_has_the_agents_of_its_branch_and_goes_when_it_is_not_used() {
+        let (yes, no) = (Some((204, Value::Null)), |why: &str| Some((400, json!({"data": {"message": why}}))));
+        for (agent, others, made, removed, is_sent, goes) in [
+            ("branch", json!([]), true, yes.clone(), true, false),
+            ("nowhere", json!([]), true, yes.clone(), false, true),
+            ("nowhere", json!([]), true, no("It has files."), false, true),
+            // Somebody works there already.
+            ("nowhere", json!([{"id": "t"}]), true, yes.clone(), false, false),
+            // Nobody knows whether the conversation is there.
+            ("branch", json!([]), false, yes, false, false),
+        ] {
+            let case = format!("{agent} {others} {made} {removed:?}");
+            let stays = removed.as_ref().is_some_and(|(status, _)| *status == 400);
+            let (server, asked) = heard_by(move |_, words, body| {
+                let (method, path) = words.split_once(' ').unwrap();
+                let data = match (method, path.split(['?', ' ']).next().unwrap()) {
+                    ("GET", "/api/location") => {
+                        let project = json!({"id": "p", "directory": "/work", "canonical": "/work"});
+                        return Some((200, json!({"directory": "/work", "project": project})));
+                    }
+                    ("POST", "/api/worktree") => json!({"directory": "/new"}),
+                    ("DELETE", "/api/worktree") => {
+                        assert_eq!(*body, json!({"projectID": "p", "directory": "/new", "force": false}));
+                        return removed.clone();
+                    }
+                    ("GET", "/api/session") => others.clone(),
+                    ("POST", "/api/session") if !made => return None,
+                    ("GET", "/api/agent") if path.contains("new") => {
+                        json!([{"id": "branch", "mode": "primary", "permissions": []}])
+                    }
+                    (_, "/api/session" | "/api/session/s") => {
+                        json!({"id": "s", "location": {"directory": "/new"}})
+                    }
+                    (_, "/api/model/default" | "/api/session/s/prompt") => json!({"id": "m"}),
+                    _ => return careful(words),
+                };
+                Some((200, json!({"data": data})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let (id, agent) = (Some("m".into()), Some(agent.into()));
+            let prompt = TheirPrompt { id, text: "Go".into(), agent, ..TheirPrompt::default() };
+            let place = Place::NewWorktree { of: "/work".into(), branch: Some("lamps".into()) };
+            let permissions = Some(PermissionMode::AcceptEdits);
+            let new = New { session: "s".into(), place, parent: None, permissions, prompt };
+            calls(Call { ticket: None, what: What::Start(Box::new(new)) });
+            let told = until_done(&mut calls, &heard);
+            let sent = told.iter().any(|told| matches!(told, Heard::Incoming(Incoming::PromptAccepted { .. })));
+            let asked = asked.lock().unwrap();
+            assert_eq!(sent, is_sent, "{case} {asked:?}");
+            assert_eq!(asked.iter().any(|words| words.starts_with("DELETE /api/worktree")), goes, "{case} {asked:?}");
+            let said = told.iter().find_map(|told| match told {
+                Heard::Update(Update::Problem(why)) => Some(why.as_str()),
+                _ => None,
+            });
+            let why = "The new worktree /new wasn't needed, but it is still there: It has files.";
+            assert_eq!(said, stays.then_some(why), "{case}");
+        }
+    }
+
+    /// The person can try that again with what waits now, unlike what went wrong.
+    #[test]
+    fn a_message_that_was_read_meanwhile_is_told_from_one_that_can_not_be_changed() {
+        for (message, is_changed) in [("Pending input cannot change to steer: msg_a", true), ("No.", false)] {
+            let kind = WireKind::Status { status: 409, tag: None, message: Some(message.into()) };
+            let why = refusal(&WireError::new("POST", "/api/session/s/inbox", kind));
+            assert_eq!(matches!(why, Refusal::Changed(_)), is_changed, "{why:?}");
         }
     }
 

@@ -12,6 +12,7 @@ approvals.workspace = true
 conversation.workspace = true
 delivery.workspace = true
 display.workspace = true
+duel.workspace = true
 editors.workspace = true
 host.workspace = true
 look.workspace = true
@@ -41,3 +42,4 @@ session-view.workspace = true
 [dev-dependencies]
 base64 = "0.23"
 opencode = { workspace = true, features = ["testing"] }
+pdf = { workspace = true, features = ["testing"] }

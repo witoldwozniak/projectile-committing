@@ -140,6 +140,7 @@ fn why_nobody_is_known_to_answer_stands_in_the_conversations_of_its_folder_only(
 #[test]
 fn a_question_nobody_can_answer_here_is_said() {
     let mut app = app();
+    knows(&mut app, session(ROOT, None, "/work", 1));
     assert!(app.chat_trouble().is_empty());
     event(&mut app, "form.created", json!({"id": "frm_1", "sessionID": ROOT, "fields": []}));
     assert_eq!(app.chat_trouble().len(), 1);
@@ -341,6 +342,50 @@ fn text_written_in_a_conversation_that_was_deleted_moves_to_a_new_one() {
     delete(&mut app, ROOT);
     let drafts: Vec<String> = app.drafts_in("/work").into_iter().map(|draft| draft.unarrived_text()).collect();
     assert_eq!(drafts, ["another thought", "on its way\n\nhalf a thought"]);
+}
+
+/// The server had it, so only the news that it comes back says that nobody read it. Another window can delete the
+/// conversation, also while this one shows another.
+#[test]
+fn a_message_that_nobody_read_moves_too_when_its_conversation_is_deleted() {
+    for is_open in [true, false] {
+        let mut app = app();
+        exists(&mut app);
+        event(&mut app, "session.execution.started", json!({}));
+        let id = say(&mut app, "Also this");
+        hear(&mut app, Incoming::PromptAccepted { session: ROOT.into(), id });
+        if !is_open {
+            knows(&mut app, session("ses_other", None, "/work", 2));
+            app.open("ses_other", &mut Tx::default());
+        }
+        event(&mut app, "session.deleted", json!({}));
+        app.leave_deleted(&mut Tx::default());
+        let moved: Vec<_> = app.text_box.state.drafts().filter(|draft| draft.edit.text == "Also this").collect();
+        assert_eq!(moved.len(), 1, "open: {is_open}");
+        assert_ne!(moved[0].session, ROOT);
+        assert_eq!(app.here() == moved[0].session, is_open);
+    }
+}
+
+/// The window asks for something while it hears of the first, and what comes in then is heard later.
+#[test]
+fn a_message_that_nobody_read_moves_too_when_two_conversations_are_deleted_one_after_the_other() {
+    let mut app = app();
+    exists(&mut app);
+    knows(&mut app, session("ses_other", None, "/work", 2));
+    app.text_box.state.insert(Draft::new("ses_other".into(), "/work".into()));
+    event(&mut app, "session.execution.started", json!({}));
+    let id = say(&mut app, "Also this");
+    hear(&mut app, Incoming::PromptAccepted { session: ROOT.into(), id });
+    app.agents.hear_event("session.deleted", &json!({"sessionID": "ses_other"}));
+    app.take_in();
+    app.agents.hear_event("session.deleted", &json!({"sessionID": ROOT}));
+    app.hear_news(&mut Tx::default());
+    assert!(app.gone.contains(&ROOT.to_owned()), "it came in while the window heard of the other one");
+    listen(&mut app);
+    app.leave_deleted(&mut Tx::default());
+    assert_eq!(app.writing().edit.text, "Also this");
+    assert_ne!(app.here(), ROOT);
 }
 
 #[test]
@@ -1059,6 +1104,60 @@ fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_te
     }
 }
 
+/// In the first seconds the server's lists come in, the first one of the models can be empty, and what is wrong is said. None
+/// of it may take the button away that a new user is about to click.
+#[test]
+fn nothing_that_is_heard_at_the_start_moves_or_takes_away_the_first_button() {
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![]);
+    app.store.waits = types::Waits::Known;
+    app.open_start(&mut Tx::default());
+    _ = app.agents.send(types::Command::Catalog { directory: "/work".into() });
+    // Nobody answers at the server's address, which is heard at some moment and would take the place of what is said here.
+    hears_of_no_server(&mut app);
+    let mut drawn = in_window(app, (1300.0, 900.0));
+    let button = |drawn: &rune::Runtime<App>| drawn.presented("first-conversation").expect("it is there").0;
+    let catalog = |drawn: &mut rune::Runtime<App>, models: Vec<types::Model>| {
+        let catalog = Ok(types::Catalog { models, ..types::Catalog::default() });
+        let update = types::Update::Catalog { directory: "/work".into(), catalog };
+        drawn.update(|s, tx| {
+            s.store.apply(update.clone());
+            s.hear(&update, tx);
+        });
+    };
+    let frames = |drawn: &mut rune::Runtime<App>, seconds: usize| {
+        (0..60 * seconds).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    frames(&mut drawn, 1);
+    let place = button(&drawn);
+    // Empty for a moment, and nobody says that no provider is connected.
+    catalog(&mut drawn, Vec::new());
+    frames(&mut drawn, 1);
+    assert_eq!(button(&drawn), place);
+    assert!(!host::words(&mut drawn).contains("Connect a model provider"));
+    let model = types::Model { provider: "p".into(), id: "m".into(), name: "M".into(), ..Default::default() };
+    catalog(&mut drawn, vec![model]);
+    frames(&mut drawn, 3);
+    assert!(!host::words(&mut drawn).contains("Connect a model provider"));
+    assert_eq!(button(&drawn), place);
+    // It stays empty.
+    catalog(&mut drawn, Vec::new());
+    frames(&mut drawn, 3);
+    assert!(host::words(&mut drawn).contains("Connect a model provider"));
+    assert_eq!(button(&drawn), place);
+    // The tracker is away for longer than a moment.
+    told.borrow_mut().news.push(types::tracker::Update::Offline("Nobody answers.".into()));
+    frames(&mut drawn, 4);
+    assert!(host::words(&mut drawn).contains("don't work right now"), "{}", host::words(&mut drawn));
+    assert_eq!(button(&drawn), place);
+    let [x, y, w, h] = place;
+    drawn.pointer_down(x + w / 2.0, y + h / 2.0);
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(drawn.state.page, Page::Talk, "it does something at once");
+}
+
 /// The thread's chat can stand on the display, beside the conversation that it belongs to.
 #[test]
 fn the_card_of_a_worker_stands_in_its_chat_on_the_display_too() {
@@ -1225,6 +1324,16 @@ fn the_text_box_stays_in_sight_in_a_low_window() {
     assert!(low < high && high == higher, "it scrolls only where it has to: {low} {high} {higher}");
 }
 
+/// Waits until the window heard that nobody can say what there is in the folder.
+fn hears_of_no_server(app: &mut App) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while app.store.catalog("/work").is_none() {
+        assert!(Instant::now() < until, "nobody read what the server can do there");
+        std::thread::sleep(Duration::from_millis(10));
+        app.poll(0.0, &mut Tx::default());
+    }
+}
+
 /// How much room there is above the text box of a Worker that asks, for all that can stand there.
 fn above_the_text_box(size: (f32, f32)) -> f32 {
     let mut app = app();
@@ -1234,12 +1343,7 @@ fn above_the_text_box(size: (f32, f32)) -> f32 {
     told.borrow_mut().news.push(types::tracker::Update::All(worker_that_asks(types::tracker::TaskState::NeedsUser)));
     app.go(Place::Session(THREAD.into()), &mut Tx::default());
     // Nobody answers at the server's address, which is heard at some moment and would take the place of what is said here.
-    let until = Instant::now() + Duration::from_secs(20);
-    while app.store.catalog("/work").is_none() {
-        assert!(Instant::now() < until, "nobody read what the server can do there");
-        std::thread::sleep(Duration::from_millis(10));
-        app.poll(0.0, &mut Tx::default());
-    }
+    hears_of_no_server(&mut app);
     // No provider is connected, and three messages came back.
     let catalog = types::Update::Catalog { directory: "/work".into(), catalog: Ok(types::Catalog::default()) };
     let back = [("msg_1", "One"), ("msg_2", "Two"), ("msg_3", "Three")].map(|(id, text)| {
@@ -1252,7 +1356,7 @@ fn above_the_text_box(size: (f32, f32)) -> f32 {
         app.hear(&update, &mut Tx::default());
     }
     let mut drawn = in_window(app, size);
-    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    (0..180).for_each(|_| _ = drawn.frame(1.0 / 60.0));
     let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there")).0;
     place(&format!("connect-{THREAD}"));
     place(&format!("unsent-panel-{THREAD}"));
@@ -2805,6 +2909,32 @@ fn a_pdf_on_the_display_is_opened_by_its_part() {
     assert!(app.pdf(&key("/two")).is_some() && app.pdf(&key("/work")).is_some());
 }
 
+// Duels
+
+#[test]
+fn nothing_in_the_window_names_the_model_of_an_attempt() {
+    let mut app = asking_in("/work", true).0;
+    let attempt = json!({
+        "id": "ses_duel_a", "title": "Attempt A: Light it", "location": {"directory": "/work"},
+        "model": {"providerID": "pond", "id": "heron-2"}, "cost": 1.25, "agent": "builder",
+        "time": {"created": 1, "updated": 9, "busy": 2, "idle": 9}, "outcome": "succeeded"
+    });
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1), parse_session(&attempt)]);
+    let known = app.store.session("ses_duel_a").expect("it is in the store");
+    assert_eq!((&known.model, known.cost, known.idle), (&None, 0.0, None));
+    let mut shown = String::new();
+    for place in [Place::Home, Place::Usage, Place::Session("ses_duel_a".into())] {
+        app.go(place, &mut Tx::default());
+        listen(&mut app);
+        let mut drawn = host::draw(app, (1200.0, 1600.0), crate::view::view);
+        shown += &host::words(&mut drawn);
+        app = drawn.state;
+    }
+    assert!(shown.contains("Attempt A: Light it"), "{shown}");
+    assert!(!shown.to_lowercase().contains("heron") && !shown.contains("pond") && !shown.contains("1.25"), "{shown}");
+    assert!(!app.writes(), "who writes to an attempt would choose its model");
+}
+
 /// The overview is asked for while the window shows Home, kept in `window.json`, and says by itself what went wrong.
 #[test]
 fn the_overview_is_written_while_the_user_looks_at_home() {
@@ -3173,6 +3303,49 @@ fn what_was_open_in_a_page_is_there_after_a_crash_and_after_closing() {
     let last = next_window(&folder);
     let left = ::editors::words::to_keep(&last.display.editors.state);
     assert_eq!((&left[0]["where"], &left[0]["text"]), (&json!("cell B4"), &json!("half a number")));
+}
+
+/// Whoever keeps a new file, its tab stays the same one and gets the new path.
+#[test]
+fn words_that_were_open_in_a_new_file_go_with_it_when_it_is_kept() {
+    let (new, kept) = (".projectile/new/Sheet.sheet.json", "Sheet.sheet.json");
+    let where_they_are = |app: &App| {
+        let left = ::editors::words::to_keep(&app.display.editors.state);
+        left.as_array().unwrap().iter().map(|one| one["path"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    let left = json!([{"directory": "/work", "path": new, "where": "cell B4", "text": "half a number", "was": 0}]);
+    let mut app = self::app();
+    app.keep(::editors::words::OPEN, left);
+    hear(&mut app, Incoming::Opened);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    canvas_event(&mut app, 1, new);
+    app.poll(0.0, &mut Tx::default());
+    assert_eq!(where_they_are(&app), [new]);
+    canvas_event(&mut app, 2, kept);
+    app.poll(0.1, &mut Tx::default());
+    assert_eq!(where_they_are(&app), [kept]);
+    let folder = app.kept.folder().to_owned();
+    within(&mut app, 1.0, |_| copied(&folder, "half a number") && !copied(&folder, new));
+
+    // Another file under the old name has nothing of it, and what is open in that one stays there.
+    canvas_event(&mut app, 3, new);
+    app.poll(9.0, &mut Tx::default());
+    let place = ("/work".to_owned(), new.to_owned());
+    let words = ::editors::words::Words { place: "cell A1".into(), text: "of another file".into() };
+    ::editors::words::found(&mut app.display.editors.state, &place, vec![words]);
+    assert_eq!(where_they_are(&app), [kept, new]);
+}
+
+/// An agent can keep a file while somebody types in it. Its page is gone after the move.
+#[test]
+fn words_of_a_page_that_goes_after_the_move_belong_to_the_file_in_its_new_place() {
+    let (new, kept) = (".projectile/new/Sheet.sheet.json", "Sheet.sheet.json");
+    let (mut app, _) = shows(new);
+    canvas_event(&mut app, 2, kept);
+    app.poll(0.1, &mut Tx::default());
+    let words = ::editors::words::Words { place: "cell B4".into(), text: "half a number".into() };
+    ::editors::words::found(&mut app.display.editors.state, &("/work".into(), new.into()), vec![words]);
+    assert_eq!(::editors::words::to_keep(&app.display.editors.state)[0]["path"], kept);
 }
 
 /// The process of [`what_was_typed_is_there_after_a_kill`].

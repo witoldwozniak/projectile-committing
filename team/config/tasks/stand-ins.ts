@@ -9,8 +9,8 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
-import { testPort } from "../../test-port.ts"
-import type { Author, Kept, Task } from "./tracker.ts"
+import { mustRun, onFreePort, testPort } from "../../test-port.ts"
+import { type Author, type Kept, newId, type Task } from "./tracker.ts"
 import { quoted } from "./words.ts"
 
 const PASSWORD = "stand-in-password-of-the-server"
@@ -296,17 +296,31 @@ export class World {
 		return { PATH: `${join(this.home, "bin")}:${process.env.PATH}`, HOME: this.home, TMPDIR: join(this.home, "tmp") }
 	}
 
-	async serve() {
-		this.#port ||= await testPort()
-		this.#url = `http://127.0.0.1:${this.#port}`
+	/** On the same port as before, unless somebody took it while the server was gone. */
+	serve() {
+		let last = this.#port
+		return onFreePort(
+			(port) => this.#serveOn(port),
+			async () => {
+				if (last === 0 && REAL.delivery && this.#delivery) throw new Error(`Delivery knows the server at port ${this.#port}, which somebody else has now.`)
+				const port = last || (await testPort())
+				last = 0
+				return port
+			},
+		)
+	}
+
+	async #serveOn(port: number) {
+		this.#port = port
+		this.#url = `http://127.0.0.1:${port}`
 		const log = Bun.file(join(this.home, "server.log"))
 		const provider = (name: string) => ({
 			name,
 			package: "@opencode/ai/providers/openai-compatible",
 			settings: { baseURL: this.#model.url, apiKey: "none" },
-			models: { standin: { name: "Stand-in", variants: ["low", "high"].map((id) => ({ id, settings: { reasoningEffort: id } })) }, other: { name: "Other stand-in" } },
+			models: { standin: { name: "Stand-in", variants: ["low", "high"].map((id) => ({ id, settings: { reasoningEffort: id } })) }, other: { name: "Other stand-in" }, "heron-2": { name: "Heron 2" }, "wagtail-3": { name: "Wagtail 3" }, "reed-4": { name: "Reed 4" } },
 		})
-		this.#server = Bun.spawn([join(CONFIG, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--print-logs", "--port", String(this.#port)], {
+		this.#server = Bun.spawn([join(CONFIG, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--print-logs", "--port", String(port)], {
 			cwd: this.home,
 			env: {
 				...this.#env,
@@ -317,12 +331,13 @@ export class World {
 				OPENCODE_SERVER_PASSWORD: PASSWORD,
 				GH_TOKEN: "github-token",
 				PROJECTILE_COMMITTING_GITHUB_API: this.github.url,
-				OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: "first/standin", providers: { first: provider("First"), second: provider("Second") } }),
+				OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: "first/standin", providers: { first: provider("First"), second: provider("Second Meadow") } }),
 			},
 			stdout: log,
 			stderr: log,
 		})
 		await until("the server", async () => {
+			mustRun(this.#server!, port, () => this.log())
 			const plugins = (await this.call("GET", "plugin").catch(() => undefined))?.data ?? []
 			const failed = plugins.find((one: any) => one.state.status === "failed")
 			if (failed) throw new Error(`A plugin doesn't load: ${failed.id} ${failed.state.error}`)
@@ -349,6 +364,10 @@ export class World {
 		return true
 	}
 
+
+	get port() {
+		return this.#port
+	}
 
 	get gone() {
 		return this.#server!.exitCode !== null || this.#server!.signalCode !== null
@@ -486,6 +505,23 @@ export class World {
 
 	async events(task?: string) {
 		return (await this.records("event")).filter(({ fields }) => !task || fields.task === task).map(({ fields }) => fields)
+	}
+
+	/** What the window saves when the user starts a duel, in its order: the duel, the task, and one for each model, the first
+	 * of which is A. */
+	async duel(project: string, folder: string, goal: string, models: { provider: string; id: string }[], more: object = {}) {
+		const ids = { duel: newId("duel"), task: newId("task"), attempts: models.map(() => newId("task")) }
+		const task = { project, goal, agent: "builder", check: "It is lit", place: { new_worktree: { of: folder } }, state: "working", position: 1, ...more }
+		await this.save(ids.duel, { project, task: ids.task, attempts: ids.attempts, kind_of_work: "tests" })
+		await this.save(ids.task, task)
+		for (const [at, model] of models.entries()) await this.save(ids.attempts[at]!, { ...task, model })
+		return ids
+	}
+
+	/** The user picks. */
+	async choose(duel: string, choice: "tie" | "none" | { winner: string }) {
+		const record = (await this.records("duel")).find(({ id }) => id === duel)!
+		return this.save(duel, { ...record.fields, choice }, record.revision)
 	}
 
 	// Sessions

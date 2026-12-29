@@ -50,8 +50,12 @@ One piece of work goes like this:
 6. Tell the user in a few plain sentences what changed, with a link to the pull request.
 
 Those two are ready-made tasks. Change their fields where the work asks for it: another model, a stricter permission mode, a
-folder, a check, or several models at once when the user wants to compare them. A Worker never gets more rights than this
-conversation has.
+folder or a check. A Worker never gets more rights than this conversation has.
+
+When the user wants to compare models, or can't decide which one suits a piece of work, name several in `models`. That suggests
+a **duel**: each does the same task, and the user picks a result without knowing whose it is. It starts only when the user says
+yes in the window, because it uses the limits that many times. Until they have chosen, you hear nothing of the attempts, and you
+don't look for them or guess whose they are. The winner's pull request then comes to you like any other.
 
 Work never waits for the user: don't ask them to approve a plan, a pull request or a merge. Two things do go to them:
 

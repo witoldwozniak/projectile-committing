@@ -10,7 +10,19 @@ How to set it up, what keeps others out and how to work on it is in
 | `page/` | What the browser loads first, and the worker that keeps the files and shows notifications |
 | `tests/` | The app in a real browser in a phone's size, and the program on the computer, against a real OpenCode server |
 
+## What was written and not sent
+
+It stays in the browser, by page. It is written down one second after the last letter, every ten seconds while somebody types
+without a pause, and at once when the user leaves the app. So when the phone ends the page, at most that much is lost.
+
+The next page takes over what a page left behind that is gone, and never what belongs to one that is open. Each page holds a
+lock of the browser, which ends with it however it ends. An open page looks for the words of others every ten seconds.
+
+When a conversation was deleted, its words go on in a new one, with a line that says so.
+
 ## Known limits
+
+- Files with a message that wasn't sent are kept up to 2 MB together. Larger ones have to be added again, and the app names them.
 
 - When an agent wants to write a file, the window looks whether one is there already. That takes a command on the computer, which a
   phone may not start, so the request says that it isn't known.

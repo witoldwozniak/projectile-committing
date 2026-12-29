@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 use host::Place;
 use look::{corner, motion, size, space, text};
 use rune::{Color, El, Tx, col, el, row, spacer};
-use types::tracker::{Change, Content, Happened, MessageRef, Record, Reminder, Task, TaskState};
+use types::blind::Role;
+use types::tracker::{Author, Change, Content, Happened, MessageRef, Record, Reminder, Task, TaskState};
 use types::{Message, State as Doing, Waits};
 
 use crate::asks::Stops;
@@ -47,16 +48,21 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     let without = asks::without_record(s).map(|words| bits::note(look, words).wrap());
     let projects: Vec<El> = cards(s).into_iter().chain(without).collect();
     let mut all = if first {
-        let unsure = asks::unsure(s).map(|words| bits::note(look, words).wrap());
-        let steps = first::steps(s, provider).into_iter().chain(unsure).collect();
-        vec![section("first", "First steps", steps)]
+        vec![section("first", "First steps", first::steps(s, provider))]
     } else {
         vec![section("waits", "Waits for you", waits(s))]
     };
     // What is going on comes before the projects: with many of them it would be out of sight below their cards. Where nobody
     // wrote a report, there is only the button to ask for one.
     let written = s.store().records.iter().any(|record| matches!(record.content, Content::Report(_)));
-    let goes_on = |key: &str| matches!(key, "overview" | "tasks") || key == "reports" && written;
+    let duel = |record: &Record| matches!(&record.content, Content::Duel(duel) if types::blind::is_open(record, duel));
+    let duels = s.store().records.iter().any(duel);
+    let goes_on = |key: &str| match key {
+        "overview" | "tasks" => true,
+        "reports" => written,
+        "duels" => duels,
+        _ => false,
+    };
     let (before, after): (Vec<_>, Vec<_>) = places.filled().into_iter().partition(|(key, ..)| goes_on(key));
     let filled = |places: Vec<(&'static str, &'static str, El)>| {
         places.into_iter().map(|(key, title, content)| section(key, title, vec![content])).collect::<Vec<_>>()
@@ -66,6 +72,8 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
         all.push(section("projects", "Projects", projects));
     }
     all.extend(filled(after));
+    // It comes and goes in the first seconds, and moves nothing down here.
+    all.extend(asks::unsure(s).filter(|_| first).map(|words| bits::note(look, words).wrap()));
     timeline::watch(s, bits::page(look, "home", all))
 }
 
@@ -126,6 +134,8 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
                 .child(rune::text(sum.words()).font(text::SMALL).color(color).truncate()),
         )
         .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Project(folder.clone()), tx));
+    // What is heard in the first seconds can still move the cards of a new user.
+    let head = if first::begins(s) { head.press_on_down() } else { head };
     let card = card(look).key(format!("card-{home}")).role("group").min_w(0.0).padding(space::XS);
     if s.store().projects.order().len() > MANY {
         return card.child(head);
@@ -190,8 +200,17 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
     let waiting: HashSet<&str> = waiting.map(|(record, ..)| &*record.id).collect();
     let mut all: Vec<Listed> = Vec::new();
     work::did("records");
+    let duels = types::blind::parts(&s.store().records);
+    // An attempt stands under "Duels", also one that lost, and so does all of a duel that is only suggested.
+    let stands_there = |record: &Record| {
+        let role = duels.get(&*record.id);
+        matches!(role, Some(Role::Attempt | Role::Lost)) || (role.is_some() && record.made.by != Author::User)
+    };
     for record in s.store().records.iter() {
         let Content::Task(task) = &record.content else { continue };
+        if stands_there(record) {
+            continue;
+        }
         let task: &Task = task;
         let starting = asks::starting(s, record);
         let place = task.position;
