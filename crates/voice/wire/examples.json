@@ -45,7 +45,7 @@
     },
     { "tell": "state", "state": "listening" },
     { "tell": "microphone", "open": true },
-    { "tell": "turn", "to": "1 ses_first", "text": "Stop, run only the first one.", "heard": { "answer": "msg_1", "text": "The tests" }, "check": false },
+    { "tell": "turn", "to": "1 ses_first", "text": "Stop, run only the first one.", "heard": { "answer": "msg_1", "text": "The tests" }, "check": false, "follows": false },
     { "tell": "checked", "send": true },
     { "tell": "interrupted", "heard": { "answer": "msg_1", "text": "The tests" } },
     { "tell": "went_on" },
