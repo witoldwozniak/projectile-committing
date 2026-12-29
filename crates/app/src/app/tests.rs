@@ -985,8 +985,8 @@ fn in_window(app: App, size: (f32, f32)) -> rune::Runtime<App> {
 /// Whatever stands above the text box scrolls, so that it stays in sight.
 #[test]
 fn the_text_box_stays_in_sight_in_a_low_window() {
-    let low = above_the_text_box((640.0, 420.0));
-    let (high, higher) = (above_the_text_box((640.0, 900.0)), above_the_text_box((640.0, 1800.0)));
+    // So narrow that the words take many lines. The list of conversations is folded.
+    let [low, high, higher] = [420.0, 900.0, 1800.0].map(|height| above_the_text_box((390.0, height)));
     assert!(low < high && high == higher, "it scrolls only where it has to: {low} {high} {higher}");
 }
 
