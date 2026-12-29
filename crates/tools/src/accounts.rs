@@ -14,6 +14,9 @@ use crate::page::{WIDTH, line, section, small_button, words};
 use crate::scenes::Window;
 use crate::{Run, ToolsHost};
 
+mod report;
+use report::report;
+
 /// What most people have, in the order in which they are offered. The others show to who looks for one.
 const FIRST: [&str; 8] =
     ["claude-agent", "opencode", "openai", "anthropic", "google", "github-copilot", "xai", "openrouter"];
@@ -40,6 +43,10 @@ pub(crate) struct State {
     removing: Option<String>,
     /// What was done last, for the user.
     done: Option<String>,
+    /// What was asked for last, in words that anybody may read.
+    tried: String,
+    /// What to paste to somebody who helps, after that went wrong.
+    report: Option<String>,
     waits: Option<(Ticket, Doing)>,
     browser: Option<Browser>,
 }
@@ -102,6 +109,25 @@ impl State {
         self.service(id).map_or_else(|| id.to_owned(), |one| one.name.clone())
     }
 
+    /// Names of services and of their ways in, and nothing that the user typed or is called.
+    fn tried(&self, ask: &Ask) -> Option<String> {
+        let at = |id: &str| format!("{} ({id})", self.name(id));
+        let of = |id: &str| {
+            let has = |one: &&Service| one.accounts.iter().any(|by| by.id == id);
+            let all = self.services.as_ref().and_then(|all| all.as_ref().ok());
+            all.and_then(|all| all.iter().find(has)).map_or_else(|| "a service".to_owned(), |one| at(&one.id))
+        };
+        Some(match ask {
+            Ask::Save { service, .. } => format!("to save a key for {}", at(service)),
+            Ask::Use { service, way, .. } => format!("to connect {} by {way}", at(service)),
+            Ask::Begin { service, way, .. } => format!("to sign in at {} by {way}", at(service)),
+            Ask::Remove { account } => format!("to remove an account at {}", of(account)),
+            Ask::Prefer { account } => format!("to use an account at {}", of(account)),
+            // They belong to what was begun.
+            Ask::Look | Ask::HowIs { .. } | Ask::Code { .. } | Ask::Cancel { .. } => return None,
+        })
+    }
+
     /// Something is on its way, so no button does more until that is answered.
     fn is_busy(&self) -> bool {
         self.waits.as_ref().is_some_and(|(_, doing)| *doing != Doing::HowIs)
@@ -109,6 +135,11 @@ impl State {
 }
 
 fn send<H: ToolsHost>(s: &mut H, ask: Ask, doing: Doing) {
+    let state = &mut s.tools_mut().accounts;
+    if let Some(tried) = state.tried(&ask) {
+        state.tried = tried;
+        state.report = None;
+    }
     let ticket = s.send(Command::Accounts(ask));
     s.tools_mut().accounts.waits = Some((ticket, doing));
 }
@@ -118,6 +149,7 @@ pub fn open<H: ToolsHost>(s: &mut H, service: Option<&str>) {
     let state = &mut s.tools_mut().accounts;
     state.asked = false;
     state.done = None;
+    state.report = None;
     if let Some(service) = service {
         state.search = TextEdit::new("");
         state.open = Some(Open::new(service, 0));
@@ -210,6 +242,11 @@ fn answered(state: &mut State, doing: Doing, update: &Update, now: f64, tx: &mut
             let Some(browser) = state.browser.take() else { return };
             let name = state.name(&browser.service);
             state.asked = false;
+            state.report = match goes {
+                Goes::Failed(why) => Some(report(&state.tried, why)),
+                Goes::Expired => Some(report(&state.tried, "It took too long.")),
+                _ => None,
+            };
             state.done = Some(match goes {
                 Goes::Failed(why) => format!("The sign-in at {name} didn't work: {why}"),
                 Goes::Expired => format!("The sign-in at {name} took too long. Start it again."),
@@ -217,7 +254,11 @@ fn answered(state: &mut State, doing: Doing, update: &Update, now: f64, tx: &mut
             });
         }
         // It ended without anybody hearing how, such as with the server.
-        (Doing::HowIs, Update::Refused { .. }) => state.browser = None,
+        (Doing::HowIs, Update::Refused { why, .. }) => {
+            state.browser = None;
+            state.report = Some(report(&state.tried, why.words()));
+        }
+        (_, Update::Refused { why, .. }) => state.report = Some(report(&state.tried, why.words())),
         _ => {}
     }
 }
@@ -315,7 +356,7 @@ pub fn view<H: ToolsHost>(s: &H) -> El {
         Some(Ok(all)) => vec![signed_in(s, all), others(s, all)],
     };
     let inside = col().w_full().max_w(WIDTH).px(space::XL).pt(space::L).pb(space::XL).gap(space::XL);
-    let inside = inside.children(done).children(waiting(s)).children(body);
+    let inside = inside.children(done).children(to_paste(s)).children(waiting(s)).children(body);
     col()
         .key("accounts-page")
         .role("main")
@@ -325,6 +366,24 @@ pub fn view<H: ToolsHost>(s: &H) -> El {
         .child(head)
         .child(look::line_across(look))
         .child(col().key("accounts-scroll").grow(1.0).min_h(0.0).w_full().scroll(ScrollSpec::default()).child(inside))
+}
+
+/// What somebody who helps needs to know, to read before it is copied.
+fn to_paste<H: ToolsHost>(s: &H) -> Option<El> {
+    let look = s.look();
+    let report = s.tools().accounts.report.clone()?;
+    let head = words("To ask for help, paste this".into(), text::NAME, look.text).role("heading");
+    let about = "What looks like a key, a code or an address is left out. Read it before you send it: a name can still stand in it.";
+    let about = words(about.into(), text::SMALL, look.muted).w_full().wrap();
+    let shown = words(report.clone(), text::SMALL, look.text).key("accounts-report").w_full().wrap_anywhere();
+    let copy =
+        small_button(look, "copy-report", "Copy it").on_press(move |_: &mut H, tx: &mut Tx| tx.copy(report.clone()));
+    let close = small_button(look, "close-report", "Close")
+        .on_press(|s: &mut H, _: &mut Tx| s.tools_mut().accounts.report = None);
+    let buttons = row().w_full().gap(space::S).child(copy).child(close);
+    let panel = col().key("to-paste").role("group").w_full().padding(space::M).gap(space::S);
+    let panel = panel.radius(corner::ROW).border(size::LINE, look.line).fill(look.sunken);
+    Some(panel.child(head).child(about).child(shown).child(buttons))
 }
 
 /// The sign-in that waits for the browser.
@@ -434,8 +493,14 @@ fn account<H: ToolsHost>(s: &H, service: &Service, by: &Account, at: usize) -> E
         .child(words(how, text::SMALL, look.muted).truncate().shrink())
         .children(used)
         .child(acts.children(prefer).children(signs).children(again).children(remove).grow(1.0).min_w(0.0));
-    let trouble =
-        by.trouble.clone().map(|why| words(why, text::SMALL, look.waits).role("alert").w_full().wrap_anywhere());
+    let trouble = by.trouble.clone().map(|why| {
+        let tried = format!("an account at {} ({}) that is connected", service.name, service.id);
+        let to_paste = report(&tried, &why);
+        let help = small_button(look, &format!("help-{}", by.id), "Ask for help…")
+            .on_press(move |s: &mut H, _: &mut Tx| s.tools_mut().accounts.report = Some(to_paste.clone()));
+        let why = words(why, text::SMALL, look.waits).role("alert").grow(1.0).min_w(0.0).wrap_anywhere();
+        row().w_full().items_center().gap(space::S).child(why).child(help)
+    });
     let sure = leaving.then(|| {
         let still = match by.from {
             From::Key => format!(
@@ -776,6 +841,16 @@ fn in_the_browser(look: Look) -> Window {
     stage
 }
 
+/// A sign-in that failed, with what to paste about it.
+fn went_wrong(look: Look) -> Window {
+    let mut stage = stage(look, services());
+    let state = &mut stage.tools_mut().accounts;
+    let why = "Token exchange failed: 401 Unauthorized (invalid_grant) for someone@example.com";
+    state.done = Some(format!("The sign-in at OpenAI didn't work: {why}"));
+    state.report = Some(report("to sign in at OpenAI (openai) by chatgpt", why));
+    stage
+}
+
 pub(crate) fn drawn(s: &Window, _: &mut rune::Cx<Window>) -> El {
     view(s)
 }
@@ -787,6 +862,7 @@ pub(crate) fn scenes() -> Vec<Scene> {
         scene("accounts/key", "A key is typed for a service", (900.0, 680.0), typing),
         scene("accounts/asks", "A service that wants to know more first", (900.0, 760.0), asking),
         scene("accounts/browser", "A sign-in that waits for the browser", (900.0, 900.0), in_the_browser),
+        scene("accounts/wrong", "A sign-in that didn't work", (900.0, 760.0), went_wrong),
         scene("accounts/several", "Several accounts, one of them with trouble", (900.0, 760.0), several),
         scene("accounts/narrow", "The same in a narrow window", (420.0, 900.0), several),
     ]
@@ -931,6 +1007,45 @@ mod tests {
         answer(&mut drawn, |ticket| Update::Accounts { ticket, told: Told::Goes(Goes::Done) });
         let said = said_on(&mut drawn);
         assert!(said.contains("You are signed in at OpenAI.") && !said.contains("in your browser"), "{said}");
+    }
+
+    #[test]
+    fn whatever_goes_wrong_can_be_pasted_without_a_secret() {
+        let pasted = |drawn: &Runtime<Window>| drawn.state.tools().accounts.report.clone();
+        let failed = |ticket| Update::Refused { ticket, why: Refusal::Failed(format!("401 for {KEY}")) };
+        let mut drawn = page(stage(Look::dark(), services()));
+        click(&mut drawn, "way-anthropic-0");
+        type_key(&mut drawn, "service-key", KEY);
+        click(&mut drawn, "do-way");
+        answer(&mut drawn, failed);
+        let said = said_on(&mut drawn);
+        assert!(said.contains("Tried: to save a key for Anthropic (anthropic)"), "{said}");
+        assert!(said.contains("Answer: 401 for [left out]") && !said.contains("lamp-oil"), "{said}");
+        click(&mut drawn, "copy-report");
+        let copied = drawn.take_copy_request().expect("it was copied").to_string();
+        assert_eq!(Some(copied), pasted(&drawn));
+        // What is tried next has a report of its own, at each step.
+        for goes in [Some(Goes::Failed(format!("No {KEY}"))), Some(Goes::Expired), None] {
+            click(&mut drawn, "way-openai-0");
+            click(&mut drawn, "do-way");
+            assert_eq!(pasted(&drawn), None);
+            answer(&mut drawn, |ticket| Update::Accounts { ticket, told: Told::SignIn(sign_in("con_1", false)) });
+            drawn.state.tools_mut().accounts.browser.as_mut().unwrap().next = 0.0;
+            drawn.update(|s, tx| _ = poll(s, tx));
+            answer(&mut drawn, |ticket| match goes {
+                Some(goes) => Update::Accounts { ticket, told: Told::Goes(goes) },
+                None => failed(ticket),
+            });
+            let report = pasted(&drawn).expect("something to paste");
+            assert!(report.contains("to sign in at OpenAI (openai) by chatgpt") && !report.contains(KEY), "{report}");
+        }
+        // An account that doesn't work has one too, without what the user calls it.
+        let mut drawn = page(several(Look::dark()));
+        click(&mut drawn, "help-cred_claude");
+        let report = pasted(&drawn).expect("something to paste");
+        assert!(report.contains("Claude Agent (claude-agent)") && report.contains("isn't signed in"), "{report}");
+        click(&mut drawn, "close-report");
+        assert_eq!(pasted(&drawn), None);
     }
 
     #[test]
