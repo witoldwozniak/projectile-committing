@@ -269,6 +269,14 @@ impl App {
             if !matches!(update, Update::Offline(_) | Update::Refused { .. } | Update::Trouble(_)) {
                 self.last = Some(now_ms());
             }
+            // One whose first message was refused never was on the server. It stays open, with the words and the reason.
+            if let Update::Gone(session) = &update
+                && self.open.as_ref() == Some(session)
+                && self.heard.session(session).is_none()
+                && !self.heard.is_gone(session)
+            {
+                continue;
+            }
             self.heard.apply(update.clone());
             self.news.push(update);
         }
@@ -538,6 +546,16 @@ impl App {
 
     pub(crate) fn trouble(&self) -> &[String] {
         &self.heard.trouble
+    }
+
+    /// What to say above the text box of `session`: why its message came back, why older messages are missing, and why the
+    /// display may be out of date.
+    pub(crate) fn chat_trouble(&self, session: &str) -> Vec<String> {
+        // Before the messages are here, the list of them says why they aren't.
+        let missing = self.heard.talk(session).filter(|talk| talk.loaded).and_then(|talk| talk.problem.clone());
+        let draft = self.text_box.draft(session);
+        let ours = draft.map(|draft| [draft.problem.clone(), draft.notice.clone()]).into_iter().flatten().flatten();
+        missing.into_iter().chain(ours).chain(display::trouble(self)).collect()
     }
 
     /// Tells the harness that the user has the latest reply of the open conversation on screen.
