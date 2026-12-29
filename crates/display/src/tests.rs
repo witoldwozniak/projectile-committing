@@ -2013,9 +2013,11 @@ fn point_at(page: &mut Runtime<Window>, words: &str) {
 
 /// Does `act`, and draws on as the window does.
 fn then(page: &mut Runtime<Window>, act: impl FnOnce(&mut Window, &mut Tx)) {
+    // Longer than what closes takes to fade out. Until then it is still drawn, and the wheel can reach it.
     let draws = |page: &mut Runtime<Window>| {
-        for _ in 0..4 {
+        for _ in 0..30 {
             page.update(|s, tx| _ = poll(s, tx));
+            page.wheel(300.0, 300.0, -900.0);
             page.frame(1.0 / 60.0);
         }
     };
