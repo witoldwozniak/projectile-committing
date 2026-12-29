@@ -240,6 +240,31 @@ test("a message whose answer got lost is there once, whatever the user touches t
 	await context.close()
 })
 
+test("a first message that the computer refuses comes back with the reason, and can be sent again", async () => {
+	await world.say("Hello")
+	const { page, context } = await world.paired()
+	await touch(page, "tab", /Projects/)
+	await touch(page, "button", /^lighthouse: \d|^lighthouse$/)
+	await touch(page, "button", "lighthouse: menu")
+	await touch(page, "menuitem", "New conversation")
+	await touch(page, "textbox", /Message #/)
+	await page.keyboard.insertText("Paint the door")
+	const refuse = (url: URL) => url.pathname.endsWith("/api/session")
+	await page.route(refuse, (route) => (route.request().method() === "POST" ? route.fulfill({ status: 403, json: { _tag: "ForbiddenError", message: "No room for a door." } }) : route.continue()))
+	await touch(page, "button", /^Send/)
+	await says(page, "No room for a door.")
+	// The app then asks whether the computer has the conversation after all.
+	await Bun.sleep(1500)
+	const now = await words(page)
+	expect(now).toContain("No room for a door.")
+	expect(now).toContain("Paint the door")
+	expect(now).not.toContain("deleted")
+	await page.unroute(refuse)
+	await touch(page, "button", /^Send/)
+	await until("the message", () => world.model.calls.some(({ messages }) => messages.some(({ text }) => text.includes("Paint the door"))))
+	await context.close()
+})
+
 test("an answer is followed while it is written, and the agent is stopped", async () => {
 	const { page, context } = await world.paired()
 	const session = await world.say("Hello")

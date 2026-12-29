@@ -46,6 +46,8 @@ enum Message {
 enum Said {
     /// They can't be written, and why.
     Failed(String),
+    /// After that, they can be written again.
+    Works,
     /// All that was taken over has copies here.
     Written,
 }
@@ -59,22 +61,31 @@ pub struct Copies {
     /// What it took over from, until that is handed on.
     dead: Vec<Dead>,
     writer: Option<Writer>,
+    /// Why no copies can be written.
+    failed: Option<String>,
 }
 
 #[cfg(test)]
 impl Copies {
-    /// What the system does when the process ends. Here the thread would live on for a moment.
+    /// What the system does when the process ends. Here the thread would live on for a moment, and so would the lock: a
+    /// program that another test starts just now has it too, until it runs.
     pub fn ends_with_the_process(&mut self) {
         let Some(Writer { to, thread, .. }) = self.writer.take() else { return };
         drop(to);
-        thread.join().unwrap();
+        let Some(folder) = thread.join().unwrap() else { return };
+        let start = Instant::now();
+        while File::create(folder.join(LOCK)).unwrap().try_lock().is_err() {
+            assert!(start.elapsed() < Duration::from_secs(30), "somebody holds {}", folder.display());
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
 struct Writer {
     to: Sender<Message>,
     said: Receiver<Said>,
-    thread: JoinHandle<()>,
+    /// Gives the window's folder, which nobody holds then.
+    thread: JoinHandle<Option<PathBuf>>,
 }
 
 /// The folder of a window that isn't there any more. This one holds it now.
@@ -125,12 +136,14 @@ fn waits(s: &App) -> bool {
     display::copies::waits(s) || editors::copies::waits(&s.display.editors.state)
 }
 
-/// Has copies written of what changed.
-pub fn poll(s: &mut App, tx: &mut Tx) {
+/// Has copies written of what changed. Returns whether something is to be said, or no more.
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let before = s.crash.failed.clone();
     let said: Vec<Said> = s.crash.writer.iter().flat_map(|writer| writer.said.try_iter()).collect();
     for said in said {
         match said {
-            Said::Failed(why) => unkept(s, &why),
+            Said::Failed(why) => s.crash.failed = Some(why),
+            Said::Works => s.crash.failed = None,
             Said::Written => {
                 display::copied(s);
                 editors::copies::written(s);
@@ -143,10 +156,11 @@ pub fn poll(s: &mut App, tx: &mut Tx) {
         if waits(s) {
             tx.wake_after(Duration::from_secs_f64(s.crash.next - now));
         }
-        return;
+    } else {
+        s.crash.next = now + EVERY;
+        look(s);
     }
-    s.crash.next = now + EVERY;
-    look(s);
+    s.crash.failed != before
 }
 
 /// Hands on what changed since the last look.
@@ -179,18 +193,20 @@ fn send(s: &mut App, message: Message) {
         Some(writer) => writer,
         None => match start(s.kept.folder(), s.waker.clone()) {
             Ok(writer) => writer,
-            Err(why) => return unkept(s, &why),
+            Err(why) => return s.crash.failed = Some(why),
         },
     };
     match writer.to.send(message) {
         Ok(()) => s.crash.writer = Some(writer),
         // The next copy starts another one.
-        Err(_) => unkept(s, "What writes the copies broke."),
+        Err(_) => s.crash.failed = Some("What writes the copies broke.".to_owned()),
     }
 }
 
-fn unkept(s: &mut App, why: &str) {
-    tell(s, format!("If the app crashes now, what isn't saved in a file is lost. {why}"));
+/// What to say for as long as nothing can be written. Other messages come and go meanwhile.
+pub fn trouble(s: &App) -> Option<String> {
+    let why = s.crash.failed.as_ref()?;
+    Some(format!("If the app crashes now, what isn't saved in a file is lost. {why}"))
 }
 
 /// Beside what is said already.
@@ -209,7 +225,10 @@ fn start(folder: &Path, waker: Option<Waker>) -> Result<Writer, String> {
             waker.iter().for_each(|waker| waker());
         }),
     );
-    let thread = std::thread::Builder::new().name("copies".to_owned()).spawn(move || writes.run(&messages));
+    let thread = std::thread::Builder::new().name("copies".to_owned()).spawn(move || {
+        writes.run(&messages);
+        writes.own.take().map(|(folder, _)| folder)
+    });
     Ok(Writer { to, said, thread: thread.map_err(|why| format!("No thread started for it: {why}."))? })
 }
 
@@ -271,10 +290,17 @@ impl Writes {
         }
     }
 
+    /// The names of what waits to be written, or else of what goes. What somebody typed can move from one copy to another,
+    /// such as from an open cell into its file. So nothing goes before all is written: it would be in neither.
+    fn next(&self) -> Vec<&String> {
+        let writes: Vec<_> = self.pending.iter().filter(|(_, what)| what.is_some()).map(|(name, _)| name).collect();
+        if writes.is_empty() { self.pending.keys().collect() } else { writes }
+    }
+
     /// When there is something to do without another message.
     fn due(&self) -> Option<Instant> {
         let rests = |name: &String| self.rests.get(name).copied().unwrap_or_else(Instant::now);
-        let first = self.pending.keys().map(rests).min()?;
+        let first = self.next().into_iter().map(rests).min()?;
         Some(self.failed.as_ref().map_or(first, |(_, again)| first.max(*again)))
     }
 
@@ -283,7 +309,7 @@ impl Writes {
             return;
         }
         let awake = |name: &&String| self.rests.get(*name).is_none_or(|until| now >= *until);
-        let names: Vec<String> = self.pending.keys().filter(awake).cloned().collect();
+        let names: Vec<String> = self.next().into_iter().filter(awake).cloned().collect();
         for name in names {
             let what = self.pending.remove(&name).expect("it is there");
             let start = Instant::now();
@@ -295,7 +321,9 @@ impl Writes {
                 self.failed = Some((why, Instant::now() + AGAIN));
                 return;
             }
-            self.failed = None;
+            if self.failed.take().is_some() {
+                (self.say)(Said::Works);
+            }
             self.rests.insert(name, Instant::now() + start.elapsed() * RESTS);
         }
         if self.pending.is_empty()
@@ -354,6 +382,8 @@ impl Writes {
             // Whatever rests or failed gets its last chance.
             self.rests.clear();
             self.failed = None;
+            self.write(Instant::now());
+            // Then what goes.
             self.write(Instant::now());
             return;
         }
@@ -480,6 +510,7 @@ mod tests {
         let say = move |what| {
             hears.lock().unwrap().push(match what {
                 Said::Failed(why) => why,
+                Said::Works => "works".to_owned(),
                 Said::Written => "written".to_owned(),
             });
         };
@@ -549,6 +580,56 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_goes_only_when_what_was_in_it_is_in_another_one() {
+        let (mut writes, _) = writes();
+        let now = Instant::now();
+        put(&mut writes, "editors words a", Some(json!("half")));
+        writes.write(now);
+        writes.rests.clear();
+        // It was taken in. The file is large, and its last copy took long.
+        let later = now + Duration::from_secs(5);
+        writes.rests.insert("editors file a".into(), later);
+        put(&mut writes, "editors file a", Some(json!("half a word")));
+        put(&mut writes, "editors words a", None);
+        writes.write(now);
+        assert_eq!((files(&writes, "").len(), writes.due()), (2, Some(later)), "the lock and the words");
+        writes.write(later);
+        assert_eq!(files(&writes, "").len(), 3, "both, for a moment");
+        writes.write(writes.due().expect("the words still go"));
+        assert_eq!((files(&writes, "").len(), writes.due()), (2, None), "the lock and the file");
+    }
+
+    #[test]
+    fn a_window_that_crashed_keeps_its_copies_until_all_of_ours_are_written() {
+        let (mut writes, said) = writes();
+        let folder = writes.folder.join("dead");
+        fs::create_dir_all(&folder).unwrap();
+        let lock = File::create(folder.join(LOCK)).unwrap();
+        writes.dead = Some(vec![Dead { folder: folder.clone(), files: Vec::new(), _lock: lock }]);
+        let later = Instant::now() + Duration::from_secs(5);
+        writes.rests.insert("large".into(), later);
+        put(&mut writes, "large", Some(json!(1)));
+        put(&mut writes, "small", Some(json!(2)));
+        writes.write(Instant::now());
+        assert!(folder.exists() && said.lock().unwrap().is_empty(), "the large one may only be there");
+        writes.write(later);
+        assert!(!folder.exists() && *said.lock().unwrap() == ["written"]);
+    }
+
+    #[test]
+    fn of_several_windows_that_crashed_the_newest_comes_first() {
+        let folder = kept::tests::nowhere();
+        for name in ["1798508590063649690-9", "1798508661816184745-3", "1798508600000000000-7"] {
+            fs::create_dir_all(folder.join(FOLDER).join(name)).unwrap();
+        }
+        let names = dead(&folder).0.into_iter().map(|(dead, _)| dead.folder.file_name().unwrap().to_owned());
+        assert_eq!(
+            names.collect::<Vec<_>>(),
+            ["1798508661816184745-3", "1798508600000000000-7", "1798508590063649690-9"]
+        );
+    }
+
+    #[test]
     fn a_full_disk_is_tried_again_and_nothing_taken_over_goes_before() {
         let (mut writes, said) = writes();
         fs::create_dir_all(&writes.folder).unwrap();
@@ -568,6 +649,6 @@ mod tests {
         fs::remove_file(blocks).unwrap();
         writes.write(writes.due().unwrap());
         assert!(!folder.exists() && writes.failed.is_none());
-        assert_eq!(said.lock().unwrap().last().unwrap(), "written");
+        assert_eq!(said.lock().unwrap()[1..], ["works", "written"]);
     }
 }
