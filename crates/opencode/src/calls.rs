@@ -468,9 +468,9 @@ pub(crate) fn never_arrived(error: &WireError) -> bool {
 }
 
 /// A browser says the same of a call that found no server and of one whose answer got lost, and the client calls both
-/// `Unreachable`.
+/// `Unreachable`. One that only reads changed nothing either way.
 fn certainly_failed(error: &WireError, in_browser: bool) -> bool {
-    error.failed_for_sure() && !(in_browser && matches!(error.kind, WireKind::Unreachable(_)))
+    error.failed_for_sure() && !(in_browser && error.method != "GET" && matches!(error.kind, WireKind::Unreachable(_)))
 }
 
 pub(crate) fn refusal(error: &WireError) -> Refusal {
@@ -1430,6 +1430,8 @@ pub(crate) mod tests {
         let broken = |kind| WireError::new("POST", "/api/session/s/prompt", kind);
         let lost = broken(WireKind::Unreachable("connection failed".into()));
         assert!(certainly_failed(&lost, false) && !certainly_failed(&lost, true));
+        let read = WireError::new("GET", "/api/session/s/inbox", WireKind::Unreachable("connection failed".into()));
+        assert!(certainly_failed(&read, true), "nothing was to be written");
         let refused = broken(WireKind::Status { status: 400, tag: None, message: None });
         assert!(certainly_failed(&refused, false) && certainly_failed(&refused, true));
     }
