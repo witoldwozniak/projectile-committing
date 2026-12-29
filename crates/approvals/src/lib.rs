@@ -222,12 +222,23 @@ impl State {
 pub trait ApprovalsHost: Host {
     fn approvals(&self) -> &State;
     fn approvals_mut(&mut self) -> &mut State;
+    /// Whether `request` doesn't stand in the chat of `session`, although it would, because another chat that is nearer to
+    /// whoever asks is on screen beside it.
+    fn stands_elsewhere(&self, _session: &str, _request: &Request) -> bool {
+        false
+    }
+    /// The user typed while a card had the keyboard in the place of the text box of `session`. They were in the middle of a
+    /// message, so that goes on. Returns whether the key did something there.
+    fn typed(&mut self, _session: &str, _ev: &KeyEvent) -> bool {
+        false
+    }
 }
 
 /// The requests to answer in `session`, which works in `directory`, in the order they came.
 pub fn waiting<'a, H: ApprovalsHost>(s: &'a H, session: &str, directory: &str) -> Vec<&'a Request> {
     let store = s.store();
-    store.requests().iter().filter(|request| store.shows(session, directory, request)).collect()
+    let here = |request: &&Request| store.shows(session, directory, request) && !s.stands_elsewhere(session, request);
+    store.requests().iter().filter(here).collect()
 }
 
 /// The limits that stopped `session` or a thread that it started.

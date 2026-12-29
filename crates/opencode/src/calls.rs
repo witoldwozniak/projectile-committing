@@ -30,7 +30,7 @@ use crate::computer::Computer;
 use crate::engine::{PAGE, now, plain};
 use crate::files;
 use crate::going_back::{self, Lost};
-use crate::guard::{self, Loading, Looked, Shared, Stopped, guard};
+use crate::guard::{self, Answers, Loading, Looked, Shared, Stopped, guard};
 use crate::halts::{Details, Note};
 use crate::outdated;
 use crate::permissions;
@@ -156,6 +156,10 @@ pub(crate) enum What {
         answer: Answer,
         /// Whether it would allow a change of files, which may have been changed since.
         changes: bool,
+    },
+    /// Whether it is known by now who answers in `directory`.
+    WhoAnswers {
+        directory: String,
     },
     /// The person read `session` until then.
     Viewed {
@@ -291,6 +295,20 @@ pub(crate) enum Why {
 /// What came back.
 pub(crate) enum Heard {
     Update(Update),
+    /// A message went out in `session` with an agent that the person picked.
+    Picked {
+        session: String,
+    },
+    /// Who would answer in `directory` now.
+    AnswersNow {
+        directory: String,
+        answers: Answers,
+    },
+    /// Who answers in a new conversation of the person in `directory`.
+    Answers {
+        directory: String,
+        answers: Answers,
+    },
     /// The message `id` wasn't sent.
     NotSent {
         session: String,
@@ -330,6 +348,10 @@ pub(crate) enum Heard {
         ticket: Ticket,
         session: String,
         answer: Result<Messages, WireError>,
+    },
+    /// A change of the messages that wait came to its end, well or not.
+    Requeued {
+        session: String,
     },
     Queue {
         session: String,
@@ -636,8 +658,9 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             let id = prompt.id.clone().expect("every message has one");
             match send(server, shared, &session, permissions, &prompt, unnamed).await {
                 Ok(looked) => {
+                    let picked = prompt.agent.is_some().then(|| Heard::Picked { session: session.clone() });
                     let accepted = Heard::Incoming(Incoming::PromptAccepted { session, id });
-                    std::iter::once(accepted).chain(looked.map(Heard::Settings)).collect()
+                    std::iter::once(accepted).chain(looked.map(Heard::Settings)).chain(picked).collect()
                 }
                 Err(Stopped::Wire(error)) => vec![Heard::Incoming(Incoming::SendFailed { session, id, error })],
                 Err(stopped) => vec![Heard::NotSent { session, id, why: stopped.why() }],
@@ -659,7 +682,14 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             }
             done(ticket, server.cancel_inbox(&session, &message).await)
         }
-        What::Requeue { session, change, runs } => requeue(server, ticket, session, change, runs).await,
+        What::WhoAnswers { directory } => {
+            let answers = guard::who_answers_now(server, &directory).await;
+            vec![Heard::AnswersNow { directory, answers }]
+        }
+        What::Requeue { session, change, runs } => {
+            let done = Heard::Requeued { session: session.clone() };
+            [done].into_iter().chain(requeue(server, ticket, session, change, runs).await).collect()
+        }
         What::Tell { session, id, text, label, wake } => {
             if let Err(stopped) = guard(server, shared, &session, None, None, Instant::now(), Some(&id)).await {
                 return vec![refused(ticket, stopped.why())];
@@ -911,16 +941,22 @@ async fn read_already(server: &Server, session: &str, message: &str) -> Option<R
 async fn start(server: &Server, shared: &Shared, new: New) -> Vec<Heard> {
     let (session, id) = (new.session.clone(), new.prompt.id.clone().expect("every message has one"));
     match create(server, shared, new).await {
-        Ok((info, looked)) => {
+        Ok((info, looked, answers)) => {
             let told = [Incoming::Created(info, None), Incoming::PromptAccepted { session, id }];
-            told.map(Heard::Incoming).into_iter().chain(looked.map(Heard::Settings)).collect()
+            let told = told.map(Heard::Incoming).into_iter().chain(looked.map(Heard::Settings));
+            told.chain(answers).collect()
         }
         Err(Stopped::Wire(error)) => vec![Heard::Incoming(Incoming::SendFailed { session, id, error })],
         Err(stopped) => vec![Heard::NotSent { session, id, why: stopped.why() }],
     }
 }
 
-async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::SessionInfo, Option<Looked>), Stopped> {
+/// The new session, and what else the window hears of it.
+async fn create(
+    server: &Server,
+    shared: &Shared,
+    new: New,
+) -> Result<(theirs::SessionInfo, Option<Looked>, Option<Heard>), Stopped> {
     let New { session, place, parent, permissions, mut prompt } = new;
     let id = prompt.id.clone().expect("every message has one");
     let directory = match place {
@@ -934,7 +970,7 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
             server.create_worktree(&place.project_id, &of, branch.as_deref()).await?
         }
     };
-    let mut looked = None;
+    let (mut looked, mut answers) = (None, None);
     let mut body = json!({"id": session, "location": {"directory": directory}});
     if let Some(parent) = &parent {
         body["parentID"] = parent.as_str().into();
@@ -947,8 +983,15 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
     }
     // OpenCode takes its default agent for a session without one, and never says which that is. The window has to know it. A
     // thread isn't the person's to talk in, so that agent isn't meant for it.
-    if prompt.agent.is_none() && parent.is_none() && guard::loaded(server, shared, &directory, &id).await? {
-        prompt.agent = guard::default_agent(server, shared, &directory, Instant::now() + guard::QUICK).await;
+    if parent.is_none() {
+        let told = match &prompt.agent {
+            Some(picked) => Answers::Agent(picked.to_string()),
+            None => guard::agent_for_new(server, shared, &directory, &id).await?,
+        };
+        if let Answers::Agent(agent) = &told {
+            prompt.agent = Some(agent.as_str().into());
+        }
+        answers = Some(Heard::Answers { directory: directory.clone(), answers: told });
     }
     if let Some(agent) = prompt.agent.take() {
         body["agent"] = agent.into();
@@ -974,7 +1017,7 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
         Ok(server.get(&at(&session, "")).await?)
     };
     match first.await {
-        Ok(info) => Ok((parse_session(&info["data"]), looked)),
+        Ok(info) => Ok((parse_session(&info["data"]), looked, answers)),
         Err(stopped) => {
             // Nothing was said in it. When the answer got lost, the message may be there, so it stays.
             if !matches!(&stopped, Stopped::Wire(error) if !never_arrived(error)) {
@@ -1019,7 +1062,7 @@ async fn send(
     }
     may_be_sent(server, shared, session, id).await?;
     if unnamed && prompt.agent.is_none() {
-        name_agent(server, shared, session).await;
+        name_agent(server, session).await;
         if shared.is_stopped(id) {
             return Err(Stopped::ByPerson);
         }
@@ -1030,7 +1073,7 @@ async fn send(
 
 /// Gives `session` the agent that OpenCode takes for it anyway, when it is a conversation of the person that has none. When
 /// that can't be told in a moment, it stays as it is until the next message.
-async fn name_agent(server: &Server, shared: &Shared, session: &str) {
+async fn name_agent(server: &Server, session: &str) {
     let end = Instant::now() + guard::QUICK;
     let Some(info) = guard::quick(server, "GET", &at(session, ""), None, end).await else { return };
     let info = &info["data"];
@@ -1045,7 +1088,7 @@ async fn name_agent(server: &Server, shared: &Shared, session: &str) {
     if matches!(authors::named(&first["data"][0]["metadata"]), Author::Agent(_) | Author::Program(_)) {
         return;
     }
-    if let Some(agent) = guard::default_agent(server, shared, directory, end).await {
+    if let Some(agent) = guard::default_agent(server, directory, end).await {
         guard::quick(server, "POST", &at(session, "/agent"), Some(json!({"agent": agent})), end).await;
     }
 }
@@ -1586,6 +1629,8 @@ pub(crate) mod tests {
         let change = Requeue::Order(vec!["b".into(), "a".into()]);
         calls(Call { ticket: Some(Ticket(1)), what: What::Requeue { session: "s".into(), change, runs: true } });
         let mut told = Vec::new();
+        let first = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(first, Heard::Requeued { .. }), "the queue is read again, however it ended");
         loop {
             let Heard::Update(update) = heard.recv_timeout(Duration::from_secs(20)).unwrap() else { continue };
             let last = matches!(update, Update::Done(_) | Update::Refused { .. });
@@ -1640,13 +1685,15 @@ pub(crate) mod tests {
     #[test]
     fn a_conversation_names_the_agent_that_opencode_takes_and_no_answer_holds_it_up() {
         let is = |words: &str, path: &str| words.split(['?', ' ']).nth(1) == Some(path);
-        // What of it isn't answered, or how else; whether the session has the agent; and how long it may take.
+        // What of it isn't answered, or how else, and whether the session has the agent.
         for (trouble, parent, named) in [
             (None, None, true),
             (None, Some("p"), false),
             (Some(("/api/agent", Some((HANGS, Value::Null)))), None, false),
             (Some(("/api/config", Some((HANGS, Value::Null)))), None, false),
+            (Some(("/api/fs/list", Some((HANGS, Value::Null)))), None, false),
             (Some(("/api/plugin", Some((HANGS, Value::Null)))), None, false),
+            (Some(("/api/plugin", Some((200, json!({"data": []}))))), None, false),
             (Some(("/api/agent", None)), None, false),
             (Some(("/api/agent", Some((500, Value::Null)))), None, false),
             (Some(("/api/agent", Some((200, json!({"data": []}))))), None, false),
@@ -1679,14 +1726,85 @@ pub(crate) mod tests {
             let new = New { session: "s".into(), place, parent, permissions: None, prompt };
             let began = Instant::now();
             calls(Call { ticket: None, what: What::Start(Box::new(new)) });
-            let told = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            let told = loop {
+                match heard.recv_timeout(Duration::from_secs(20)).unwrap() {
+                    Heard::Loads { .. } => {}
+                    told => break told,
+                }
+            };
             assert!(matches!(told, Heard::Incoming(Incoming::Created(..))), "{trouble:?}");
-            assert!(began.elapsed() < Duration::from_millis(1800), "{trouble:?} {:?}", began.elapsed());
+            // One that loads for ever holds it up for as long as any message.
+            let loads = matches!(&trouble, Some(("/api/plugin", Some((200, _)))));
+            // Settings that name nobody who is there stay so.
+            let is_settled = matches!(&trouble, Some(("/api/agent", Some((200, _)))));
+            let most = match (loads, is_settled) {
+                (true, _) => guard::STARTING,
+                (_, true) => Duration::from_secs(1),
+                _ => Duration::from_secs(3),
+            } + Duration::from_millis(900);
+            assert!(began.elapsed() < most, "{trouble:?} {:?}", began.elapsed());
             let bodies = bodies.lock().unwrap();
             let of = |path: &str| bodies.iter().filter(|(asked, _)| asked == path).collect::<Vec<_>>();
             let agent = if named { json!("lead") } else { Value::Null };
             assert_eq!((of("/api/session").len(), of("/api/session/s/prompt").len()), (1, 1), "{trouble:?}");
             assert_eq!(of("/api/session")[0].1["agent"], agent, "{trouble:?} {:?}", asked.lock().unwrap());
+        }
+    }
+
+    /// Right after the start of a computer everything takes its time, or fails once.
+    #[test]
+    fn a_new_conversation_gets_its_agent_from_a_slow_server_too() {
+        let is = |words: &str, path: &str| words.split(['?', ' ']).nth(1) == Some(path);
+        let build = json!({"data": [{"id": "build", "mode": "primary"}]});
+        // How the first two answers about something are.
+        for (path, first) in [
+            ("/api/plugin", Some((HANGS, Value::Null))),
+            ("/api/plugin", Some((503, Value::Null))),
+            ("/api/plugin", Some((200, json!({"data": []})))),
+            ("/api/agent", Some((500, Value::Null))),
+            ("/api/agent", None),
+            // The settings are there, but not yet in the agents.
+            ("/api/agent", Some((200, build))),
+            ("/api/config", Some((500, Value::Null))),
+            ("/api/fs/list", None),
+        ] {
+            let case = format!("{path} {first:?}");
+            let (kept, count) = (Arc::new(std::sync::Mutex::new(Vec::new())), Arc::new(std::sync::Mutex::new(0)));
+            let bodies = kept.clone();
+            let (server, _) = heard_by(move |_, words, body| {
+                if words.starts_with("POST") && is(words, "/api/session") {
+                    kept.lock().unwrap().push(body["agent"].clone());
+                }
+                if is(words, path) {
+                    let mut count = count.lock().unwrap();
+                    *count += 1;
+                    // One that hangs takes the whole of its time.
+                    if *count <= if matches!(first, Some((HANGS, _))) { 1 } else { 2 } {
+                        return first.clone();
+                    }
+                }
+                let data = match words.split(['?', ' ']).nth(1).unwrap() {
+                    "/api/agent" => json!([{"id": "lead", "mode": "primary", "permissions": []}]),
+                    "/api/config" => return Some((200, json!([{"info": {"default_agent": "lead"}}]))),
+                    "/api/model/default" | "/api/session/s/prompt" => json!({"id": "m"}),
+                    "/api/plugin" | "/api/fs/list" => return careful(words),
+                    _ => json!({"id": "s", "location": {"directory": "/work"}}),
+                };
+                Some((200, json!({"data": data})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
+            let place = Place::Folder("/work".into());
+            let new = New { session: "s".into(), place, parent: None, permissions: None, prompt };
+            calls(Call { ticket: None, what: What::Start(Box::new(new)) });
+            loop {
+                match heard.recv_timeout(Duration::from_secs(20)).unwrap() {
+                    Heard::Incoming(Incoming::Created(..)) => break,
+                    Heard::Loads { .. } => {}
+                    _ => panic!("{case}: it wasn't created"),
+                }
+            }
+            assert_eq!(*bodies.lock().unwrap(), [json!("lead")], "{case}");
         }
     }
 

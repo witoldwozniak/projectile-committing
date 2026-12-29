@@ -1309,6 +1309,53 @@ fn a_terminal_shows_what_its_program_printed() {
 }
 
 #[test]
+fn a_click_anywhere_in_a_terminal_gives_it_the_keyboard() {
+    let insert = KeyEvent { key: rune::Key::Insert, mods: rune::Mods { shift: true, ..rune::Mods::NONE } };
+    for part in 0..10 {
+        let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+        poll(&mut stage, &mut Tx::default());
+        let mut drawn = drawn(stage, LONE);
+        let all = drawn.elements();
+        let [x, y, wide, high] = all.iter().find(|one| one.key.as_deref() == Some("terminal-pty_1")).unwrap().rect;
+        let at = (x + wide / 2.0, y + high * (part as f32 + 0.5) / 10.0);
+        drawn.pointer_down(at.0, at.1);
+        drawn.pointer_up(at.0, at.1);
+        drawn.frame(1.0 / 60.0);
+        drawn.key(insert.clone());
+        drawn.frame(1.0 / 60.0);
+        // It asks for what was copied, so the key went to it.
+        assert_eq!(drawn.take_clipboard_read_requests().len(), 1, "a click at {at:?}");
+    }
+}
+
+/// The harness has a conversation only after its first message.
+#[test]
+fn a_terminal_of_a_new_conversation_opens_at_once_and_stays() {
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    let talk = stage.store.session(ROOT).unwrap().clone();
+    let terminals = stage.store.talk(ROOT).unwrap().terminals.clone();
+    let (session, directory) = (ROOT.to_owned(), talk.directory.clone());
+    stage.hear(Update::Gone(ROOT.into()));
+    stage.drafts.push(types::Draft { session, directory, words: None, unsent: false });
+    stage.hear(Update::Terminals { session: ROOT.into(), terminals });
+    poll(&mut stage, &mut Tx::default());
+    assert!(term::is_open(&stage, "pty_1"), "nobody ended it");
+    let mut drawn = drawn(stage, LONE);
+    assert!(words(&mut drawn).contains("running 3 tests"));
+    click(&mut drawn, "terminal-pty_1");
+    drawn.update(|s, tx| {
+        s.hear(Update::Session(Box::new(talk)));
+        poll(s, tx);
+    });
+    assert!(term::is_open(&drawn.state, "pty_1"), "it stays when the conversation begins");
+    drawn.update(|s, tx| {
+        s.hear(Update::Terminals { session: ROOT.into(), terminals: Vec::new() });
+        poll(s, tx);
+    });
+    assert!(!term::is_open(&drawn.state, "pty_1"), "it was ended");
+}
+
+#[test]
 fn a_new_terminal_gets_a_name_that_is_free() {
     let mut stage = shows(Look::dark(), &[]);
     let terminals = vec![Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true }];

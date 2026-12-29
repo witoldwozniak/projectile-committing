@@ -9,6 +9,17 @@ const BREAKS = /\r\n|[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029\u202a-
 
 export const quoted = (text: string) => text.trim().split(BREAKS).map((line) => `> ${line}`).join("\n")
 
+/** The most of a question that the timeline takes. Whoever can't read it to its end can't answer it. */
+const QUESTION = 8000
+
+/** A question to the user with all its lines, and without characters that turn text around. One that is longer says where the rest
+ * is. */
+export function question(text: string): string {
+	const clean = text.split(BREAKS).join("\n").trim()
+	const all = [...clean]
+	return all.length > QUESTION ? `${all.slice(0, QUESTION).join("").trimEnd()}…\n\n(This is cut here. The whole question is in the Worker's conversation.)` : clean
+}
+
 /** In one line, and not more than `most` characters. */
 export function line(text: string, most = 120): string {
 	const one = text.split(BREAKS).map((part) => part.trim()).filter(Boolean).join(" ")
@@ -31,14 +42,19 @@ function parts({ goal, check, agent, permissions, model, place, issue }: Task): 
 	]
 }
 
-/** What the user is asked before a task starts that an agent may have changed: each part that differs from their own last word,
- * or all of it when none is known. */
+const all = (now: Task) => `This is all it says now. ${parts(now).map(([name, says]) => `The ${name}: ${says}.`).join(" ")}`
+
+/** What the user is asked when somebody changed a task just as they started it. What they saw isn't known, so nothing is compared. */
+export const crossed = (now: Task, by: string | undefined) => `Nothing was started, because ${by ? `${by} changed this task just when you started it` : "this task was changed again right after you started it, and an agent's change may lie in between"}. It may say something else than what you saw. ${all(now)}`
+
+/** What the user is asked before a task starts that an agent may have changed: each part that differs from the last of their words
+ * that was seen, or all of it when none was. They may have changed it since without that being seen, so nothing is said about that. */
 export function changed(now: Task, before: Task | undefined): string {
-	if (!before) return `An agent wrote this task or may have changed it. This is all it says. ${parts(now).map(([name, says]) => `The ${name}: ${says}.`).join(" ")}`
+	if (!before) return `An agent wrote this task or may have changed it. ${all(now)}`
 	const old = new Map(parts(before))
 	const differs = parts(now).filter(([name, says]) => old.get(name) !== says)
-	if (differs.length === 0) return `Somebody changed this task since you did. It says what it said then: ${parts(now).map(([name, says]) => `the ${name}: ${says}`).join("; ")}.`
-	return `An agent may have changed this task since you last did. ${differs.map(([name, says]) => `The ${name} is now ${says}, and was ${old.get(name)}.`).join(" ")} The rest is as you left it.`
+	if (differs.length === 0) return `Somebody changed this task, and it may say something else than what you last wrote. ${all(now)}`
+	return `An agent may have changed this task since the last change of yours that was seen here. ${differs.map(([name, says]) => `The ${name} is now ${says}, and was ${old.get(name)}.`).join(" ")} The rest is as it was then.`
 }
 
 const FROM = "From: the program that runs tasks, not the user"
@@ -66,6 +82,7 @@ export function brief({ id, task, from, parent, prepared, added }: Brief): strin
 		...(prepared ? [prepared] : []),
 		"Do the check yourself before you say that the task is done. When you are through, call `task_end` once, with `done` or `failed`, or with `needs_user` when only the user can answer something. " +
 			(parent ? "What you say there goes to the Coordinator, who sees nothing else of this conversation." : "What you say there is what the user reads first.") +
+			" Never repeat a password, a key or another secret there, not even when the user gave it to you." +
 			" Another Worker of this project can be asked with `message_send`, and `task_list` shows who does what.",
 	].join("\n\n")
 }
@@ -102,6 +119,11 @@ export function happened(record: Kept<Task>, what: string, why: string): string 
 	return `${FROM}\nThe task ${record.id}, which the Worker ${record.fields.session} has, ${what}. The goal was:\n${quoted(line(record.fields.goal, 300))}\nThe reason:\n${quoted(why)}\n${QUIET}`
 }
 
+/** For the Coordinator, when a Worker's question is answered where it was asked. Nothing of the answer: it may be a password, and what
+ * was copied once can't be taken back. */
+export const answered = (record: Kept<Task>) =>
+	`${FROM}\nThe question of the task ${record.id} was answered in the conversation of its Worker ${record.fields.session}, where the user writes. The Worker goes on, and says at the end what matters of it.\n${QUIET}`
+
 /** The task of a Worker was removed, so there is no record to name any more. */
 export const removed = (id: string, session: string, goal: string, why: string) =>
 	`${FROM}\nThe Worker ${session} of the task ${id} was stopped. The task was called:\n${quoted(line(goal, 300))}\nThe reason:\n${quoted(why)}\n${QUIET}`
@@ -125,3 +147,6 @@ export function prepared(branch: string, done: string[], left: string[]): string
 	const made = done.length > 0 ? `The branch ${branch} is checked out in your folder, and a commit on it takes back ${done.join(", ")} already. Don't change that commit.` : `The branch ${branch} is checked out in your folder.`
 	return left.length === 0 ? made : `${made} These didn't go by themselves, because later work changed the same lines: ${left.join(", ")}. Take them back by hand, in this order, with \`git revert\`, and keep what the later work added.`
 }
+
+/** What this program did by itself, in the words of another part of it, which may hold those of agents. */
+export const noticed = (text: string) => `${FROM}\n${quoted(text)}\n${QUIET}`

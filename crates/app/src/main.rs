@@ -28,9 +28,10 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     s.poll(now, tx) | popup::poll(s, tx) | session_view::poll(s, now, tx)
 }
 
-/// Keys the focused control left alone: the topmost thing that's open gets them first.
+/// Keys the focused control left alone: the topmost thing that's open gets them first. While the window asks whether it may
+/// close, they do nothing.
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    parts::display::presenting(s, ev, tx) || popup::key(s, ev, tx) || s.key(ev, tx)
+    closing::layer(s).is_some() || parts::display::presenting(s, ev, tx) || popup::key(s, ev, tx) || s.key(ev, tx)
 }
 
 fn main() -> ExitCode {

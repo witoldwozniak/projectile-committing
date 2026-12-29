@@ -353,6 +353,7 @@ fn a_letter_that_is_given_up_is_said_whatever_the_settings_are() {
             what: types::tracker::Happened::Failed,
             text: words.into(),
             why: None,
+            asks: None,
             leads_to: None,
             at: world.now,
         };

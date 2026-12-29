@@ -227,12 +227,12 @@ fn answers(look: Look) -> Window {
     with(look, THREAD, "The long way round.")
 }
 
-fn draw_left(s: &Window, _: &mut Cx<Window>) -> El {
+pub(crate) fn draw_left(s: &Window, _: &mut Cx<Window>) -> El {
     let look = &s.look;
     col().w_full().h_full().justify_end().padding(space::S).fill(look.chat).children(crate::left(s, THREAD))
 }
 
-fn left_behind(look: Look) -> Window {
+pub(crate) fn left_behind(look: Look) -> Window {
     let mut stage =
         with(look, THREAD, "The long way round, past the harbor.\n\nOnly at night it may be the short one.");
     let draft = stage.part.draft_mut(THREAD).expect("just made");

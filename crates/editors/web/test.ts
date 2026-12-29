@@ -30,6 +30,7 @@ export async function open(name: string, text?: string, clipboard?: string) {
   const child = spawn(program, [folder, name], { stdio: ["pipe", "pipe", "inherit"], env })
   let file: Stands = { stands: "reads" }
   let address: string | undefined
+  let typed: { path: string; where: string; text: string }[] = []
   const heard: any[] = []
   const said: string[] = []
   let ended: string | undefined
@@ -40,6 +41,7 @@ export async function open(name: string, text?: string, clipboard?: string) {
     rest = lines.pop()!
     for (const line of lines.map((line) => JSON.parse(line))) {
       if (line.file) ({ file, address } = line)
+      else if (line.open) typed = line.open
       else heard.push(line)
       if (line.said) said.push(line.said)
     }
@@ -83,6 +85,8 @@ export async function open(name: string, text?: string, clipboard?: string) {
     page: undefined as unknown as Page,
     view,
     stands: () => file,
+    /** What the window knows of what is typed and in no change yet. */
+    typed: () => typed.map(({ where, text }) => `${where}: ${text}`),
     /** What was said to the user. */
     said: () => said,
     address: () => address,
@@ -111,7 +115,7 @@ export async function open(name: string, text?: string, clipboard?: string) {
   }
   const about = () => {
     const text = existsSync(path) ? it.text() : "There is no file."
-    const seen = [`${name}: ${JSON.stringify(file)}`, ended ?? "the program runs", ...said, text, ...log, ...problems]
+    const seen = [`${name}: ${JSON.stringify(file)}`, `typed: ${JSON.stringify(typed)}`, ended ?? "the program runs", ...said, text, ...log, ...problems]
     return seen.join("\n")
   }
   files.add(about)

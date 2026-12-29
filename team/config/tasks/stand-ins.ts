@@ -53,7 +53,21 @@ export class Tracker {
 	away = false
 	/** Called before a change is saved, to do something in between. With `false` the change never arrives. */
 	before: ((id: string, fields: any) => boolean | void) | undefined
+	/** Whoever lists something waits for this. */
+	#unseen: Promise<void> | undefined
 	readonly #server: Bun.Server<undefined>
+
+	/** Does several changes of which the plugin sees only the last, however fast it looks. */
+	async unseen(changes: () => Promise<unknown>) {
+		const over = Promise.withResolvers<void>()
+		this.#unseen = over.promise
+		try {
+			await changes()
+		} finally {
+			this.#unseen = undefined
+			over.resolve()
+		}
+	}
 
 	constructor() {
 		this.#server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
@@ -114,6 +128,9 @@ export class Tracker {
 			if (!session) return say("This call doesn't say which agent makes it, so nothing was done.", true)
 			const { kind, skip = 0, limit = 100, revision, fields, id: record } = params.arguments
 			if (params.name === "list") {
+				await this.#unseen
+				// What it is now, and not when it was asked for.
+				const all = [...this.records.values()]
 				const found = all.filter((one) => !kind || one.kind === kind)
 				if (kind === "event") found.sort((a, b) => (a.fields as any).at - (b.fields as any).at || (a.id < b.id ? -1 : 1))
 				const end = skip + Math.min(limit, 100)
@@ -308,6 +325,7 @@ export class World {
 			if (failed) throw new Error(`A plugin doesn't load: ${failed.id} ${failed.state.error}`)
 			return ["command-center.pull-requests", "projectile-committing.setups", "projectile-committing.tasks"].every((id) => plugins.some((one: any) => one.id === id && one.state.status === "active"))
 		}, 40_000)
+		if (!REAL.delivery && this.#delivery) await this.#readsOn()
 	}
 
 	/** The server ends itself as a crash does at its `nth` write into the plugin's storage from now on, before and after each of
@@ -319,10 +337,15 @@ export class World {
 	/** Whether it did, after which it is started again. Otherwise it doesn't happen any more. */
 	async wasKilled(): Promise<boolean> {
 		rmSync(join(this.home, "kill"), { force: true })
-		if (this.#server!.exitCode === null && this.#server!.signalCode === null) return false
+		// Whoever answers now didn't read the file just before. This process may hear only later that the server is gone.
+		const lives = await this.call("GET", "plugin").then(() => true, () => false)
+		if (lives) return false
+		await this.#server!.exited
+		if (this.#server!.signalCode !== "SIGKILL") throw new Error(`The server ended by itself, with ${this.#server!.exitCode}:\n${this.log().slice(-3000)}`)
 		await this.serve()
 		return true
 	}
+
 
 	get gone() {
 		return this.#server!.exitCode !== null || this.#server!.signalCode !== null
@@ -364,6 +387,19 @@ export class World {
 			await this.#passOn().catch(() => {})
 			busy = false
 		}, 50)
+	}
+
+	/** What Delivery does after a restart for a Coordinator that was cut off before it got to its letters: it has the run go on, which
+	 * reads them (`go_on` in crates/opencode/src/calls.rs). OpenCode leaves them lying there. Delivery does it for everybody who was
+	 * cut off. Here the plugin alone looks after the Workers, so that the tests see what it does. */
+	async #readsOn() {
+		const settings = join(this.home, ".config/projectile-committing/settings.json")
+		if (existsSync(settings) && JSON.parse(readFileSync(settings, "utf8")).go_on === false) return
+		for (const { id, agent, time } of await this.sessions()) {
+			if (agent !== "coordinator" || !(time.busy > (time.idle ?? 0))) continue
+			const unread = (await this.call("GET", `session/${id}/inbox`)).data ?? []
+			if (unread.length > 0 && !(await this.active()).includes(id)) await this.call("POST", `session/${id}/synthetic`, { text: "Your work was interrupted. Continue from where you left off, without repeating what is done." })
+		}
 	}
 
 	/** What Delivery does with a post, in few words: it hands it on once, and holds back too many between the same two. */
@@ -432,6 +468,13 @@ export class World {
 	/** As the user does it in the window. */
 	save(id: string, fields: object, revision = 0): Promise<Kept> {
 		return this.#ask("PUT", `records/${id}`, { kind: id.split("_")[0], revision, fields })
+	}
+
+	#started = 0
+	/** The user starts a task in the window, which writes down their word first. */
+	async start(id: string, fields: { project?: string; [name: string]: unknown }, revision: number): Promise<Kept> {
+		await this.save(`event_start${++this.#started}`, { project: fields.project, task: id, who: "user", what: "started", text: "Started it.", at: Date.now() })
+		return this.save(id, { ...fields, state: "working" }, revision)
 	}
 
 	async task(id: string): Promise<Kept<Task>> {

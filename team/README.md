@@ -56,7 +56,9 @@ stands in the timeline, and the home screen shows the tasks and how the project 
 stop them, and ask the coordinator in plain words to take a merged task back. How all of this works is in
 [config/tasks/](config/tasks/README.md). When you close the window, the team finishes what it's working on and then ends. Opening the app before that
 brings you back to the same team. A team that waits for your answer hasn't finished, and neither has one with a command
-running in the background, such as a development server, so both stay. **Stop the team** ends them. What goes wrong
+that an agent left running in the background, such as a development server, so both stay. What you run yourself in a terminal
+on the display doesn't keep the team: the last window asks before it closes, and names what still runs there. **Stop the
+team** ends all of it without a question. What goes wrong
 shows in a window, such as a Proton Pass that is signed out.
 
 When the team's process is killed, everything ends with it but the window. That one stays for what you wrote in it, says so,

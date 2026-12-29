@@ -20,7 +20,6 @@ use crate::server::encode;
 const FOUND: usize = 50;
 /// How many unchanged lines stand around a change.
 const AROUND: usize = 3;
-
 pub(crate) enum What {
     Find {
         directory: String,
@@ -51,10 +50,17 @@ pub(crate) enum What {
     Terminals {
         session: String,
     },
+    /// `folder` is where a conversation will work that the server doesn't have yet. It takes the terminal by the id that the
+    /// conversation will have.
     StartTerminal {
         session: String,
+        folder: Option<String>,
         name: String,
         command: Option<String>,
+    },
+    Running {
+        #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
+        sessions: Vec<String>,
     },
     /// `session` is where it runs, when that is known.
     EndTerminal {
@@ -66,7 +72,7 @@ pub(crate) enum What {
 pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Ticket>, what: What) -> Vec<Heard> {
     let result = match what {
         What::Terminals { session } => return terminals(server, shared, ticket, session).await,
-        What::StartTerminal { session, name, command } => {
+        What::StartTerminal { session, folder, name, command } => {
             let terminal = TerminalCreate::new(name);
             let terminal = match command {
                 // The server ends a terminal with its program, so the person's shell follows.
@@ -77,11 +83,15 @@ pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Tick
                 None => terminal,
             };
             // Without a folder the server starts it in the root of the file system.
-            let started = match server.get(&format!("/api/session/{session}")).await {
-                Ok(info) => {
-                    let folder = info["data"]["location"]["directory"].as_str().map(str::to_owned);
-                    server.terminal_create(&session, &terminal.cwd(folder)).await
+            let folder = match folder {
+                Some(folder) => Ok(Some(folder)),
+                None => {
+                    let info = server.get(&format!("/api/session/{session}")).await;
+                    info.map(|info| info["data"]["location"]["directory"].as_str().map(str::to_owned))
                 }
+            };
+            let started = match folder {
+                Ok(folder) => server.terminal_create(&session, &terminal.cwd(folder)).await,
                 Err(error) => Err(error),
             };
             return changed_terminals(server, shared, ticket, started.map(|_| ()), Some(session)).await;
@@ -177,6 +187,13 @@ async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Ref
                 rows.as_array().ok_or_else(|| Refusal::Failed("OpenCode's list of changes isn't one.".into()))?;
             Update::Changes { ticket, changes: rows.iter().filter_map(change).collect() }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        What::Running { sessions } => {
+            Update::Running { ticket, programs: crate::running::in_terminals(server, &sessions)? }
+        }
+        // The phone refuses the command itself.
+        #[cfg(target_arch = "wasm32")]
+        What::Running { .. } => return Err(Refusal::NotSupported("Terminals run on the computer.".into())),
         _ => unreachable!("answered before"),
     })
 }
