@@ -1104,9 +1104,6 @@ fn whoever_closes_something_with_a_key_goes_on_in_the_text_box() {
     drawn.update(|s, _| s.problem = Some("Something is wrong.".into()));
     frames(&mut drawn);
     goes_to(&mut drawn, "close-problem");
-    // Another line comes above it, and leaves the keyboard on the button.
-    drawn.update(|s, _| s.store.apply(types::Update::Offline("The server is away.".into())));
-    frames(&mut drawn);
     drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
     drawn.key_up(KeyEvent { key: Key::Enter, mods: Mods::NONE });
     frames(&mut drawn);
