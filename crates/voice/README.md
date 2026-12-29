@@ -144,7 +144,9 @@ else of the app knows them.
   "Listen" to "Stop", with the thread's name in it, and the system lets go of it when the program dies. Another window says
   where voice is on, and can move it to itself. A dictation takes the same lock before it records, in whichever window:
   voice stops then and says why, and can't be switched on until the dictation has ended. When voice doesn't let go within
-  3 seconds, nobody dictates.
+  3 seconds, nobody dictates. A window never waits for a dictation of its own that was thrown away and that Hex still ends:
+  the next one and voice take over from it. With a path of more than about 100 letters to that folder nobody can be asked,
+  because the system takes only short ones for a socket, and voice has to be switched off where it is on.
 - **The held key** works everywhere in the window. It counts as let go when the window loses the focus. After one turn of 5
   minutes it does nothing until it was really let go, because something may lie on it.
 - **The sign** that the microphone is on stands wherever the bar can't be seen: over every other page and thread, and above

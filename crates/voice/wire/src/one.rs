@@ -44,8 +44,8 @@ const DICTATION: &str = "dictation";
 
 /// This program is the one that listens, until this is dropped.
 pub struct Only {
-    ended: Arc<AtomicBool>,
-    socket: PathBuf,
+    /// Where voice can be asked to stop, and what ends that. A dictation can't be asked.
+    asked: Option<(Arc<AtomicBool>, PathBuf)>,
     lock: File,
 }
 
@@ -103,15 +103,25 @@ pub fn take(path: &Path, who: &Who, patience: Duration, moved: impl Fn(Who) + Se
         .and_then(|()| lock.rewind())
         .and_then(|()| lock.write_all(who.written().as_bytes()))
         .map_err(failed)?;
+    if *who == Who::Dictation {
+        return Ok(Taken::Here(Only { asked: None, lock }));
+    }
     let socket = socket(path);
     // A program that was killed leaves it behind. Nobody else has the lock.
     match fs::remove_file(&socket) {
+        // A path that is too long for a socket can still be one for a file.
         Err(why) if why.kind() != ErrorKind::NotFound => return Err(failed(why)),
         _ => {}
     }
+    let listener = match UnixListener::bind(&socket) {
+        Ok(listener) => listener,
+        // The system takes only short paths for a socket. Then nobody can ask, and whoever would hears that this one doesn't
+        // stop.
+        Err(why) if why.kind() == ErrorKind::InvalidInput => return Ok(Taken::Here(Only { asked: None, lock })),
+        Err(why) => return Err(failed(why)),
+    };
     let ended = Arc::new(AtomicBool::new(false));
-    let only = Only { ended: ended.clone(), socket: socket.clone(), lock };
-    let listener = UnixListener::bind(&socket).map_err(failed)?;
+    let only = Only { asked: Some((ended.clone(), socket.clone())), lock };
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(failed)?;
     thread::spawn(move || {
         for stream in listener.incoming() {
@@ -138,10 +148,12 @@ pub fn take(path: &Path, who: &Who, patience: Duration, moved: impl Fn(Who) + Se
 
 impl Drop for Only {
     fn drop(&mut self) {
-        self.ended.store(true, Ordering::SeqCst);
-        // It waits for somebody to come.
-        UnixStream::connect(&self.socket).ok();
-        fs::remove_file(&self.socket).ok();
+        if let Some((ended, socket)) = &self.asked {
+            ended.store(true, Ordering::SeqCst);
+            // It waits for somebody to come.
+            UnixStream::connect(socket).ok();
+            fs::remove_file(socket).ok();
+        }
         // Last, so that nobody else has the socket's place before it is free. Closing the file isn't enough: a program that is
         // just being started has a copy of it for a moment, and the lock with it. When this fails, closing it is what is left.
         self.lock.unlock().ok();
@@ -197,6 +209,18 @@ mod tests {
         let _copy = first.lock.try_clone().unwrap();
         drop(first);
         drop(here(take(&path, &voice("rooms"), AT_ONCE, |_| {})));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// The system takes no more than 107 bytes for a socket.
+    #[test]
+    fn a_very_long_path_only_means_that_nobody_can_ask() {
+        let path = place(&"deep".repeat(40));
+        for who in [Who::Dictation, voice("lamps")] {
+            let only = here(take(&path, &who, AT_ONCE, |_| {}));
+            assert_eq!(elsewhere(&path, &voice("rooms"), Duration::from_millis(50)), who);
+            drop(only);
+        }
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

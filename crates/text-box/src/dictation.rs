@@ -325,6 +325,15 @@ mod tests {
         what
     }
 
+    /// What is held while something is recorded. It says when it is let go of.
+    struct Held(mpsc::Sender<()>);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.send(()).unwrap();
+        }
+    }
+
     #[test]
     fn hexs_words_arrive_as_they_are_spoken() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -343,12 +352,17 @@ mod tests {
         let (heard, hears) = mpsc::channel();
         let at = folder.clone();
         let wake: Waker = std::sync::Arc::new(|| {});
-        std::thread::spawn(move || hex::dictate(None, &file, &at, &told, &heard, &wake));
+        let (ends, ended) = mpsc::channel();
+        let first: First = Arc::new(move || Ok(Box::new(Held(ends.clone()))));
+        let work = std::thread::spawn(move || hex::dictate(Some(first), &file, &at, &told, &heard, &wake));
         let next = || hears.recv_timeout(std::time::Duration::from_secs(10)).expect("Hex says something");
         assert_eq!(next(), Heard::Ready);
         assert_eq!(next(), Heard::SoFar("Light the lamb".into()));
+        assert!(ended.try_recv().is_err(), "it is held while something is recorded");
         tells.send(hex_client::Cmd::Stop).unwrap();
         assert_eq!(next(), Heard::All("Light the lamp.".into()));
+        work.join().unwrap();
+        ended.try_recv().expect("nothing is recorded any more");
         std::fs::remove_dir_all(folder).unwrap();
     }
 

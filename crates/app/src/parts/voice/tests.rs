@@ -426,3 +426,28 @@ fn voice_that_does_not_answer_keeps_the_microphone_and_nobody_dictates() {
     let words = host::words(&mut drawn);
     assert!(words.contains("“lamps”") && words.contains("doesn't stop"), "{words}");
 }
+
+/// Hex can take seconds to end a dictation that was thrown away, and holds what it was given until then.
+#[test]
+fn a_window_is_never_in_the_way_of_its_own_next_dictation_or_voice() {
+    let (mut drawn, _) = window(program(""));
+    let path = drawn.state.kept.folder().join("voice.lock");
+    let other = || match one::take(&path, &Who::Dictation, Duration::ZERO, |_| {}).unwrap() {
+        Taken::Here(_) => None,
+        Taken::Elsewhere(who) => Some(who),
+    };
+    let dictate = |drawn: &Runtime<App>| before_dictation(&drawn.state)();
+    let slow = dictate(&drawn).unwrap();
+    let second = dictate(&drawn).expect("the one before doesn't count");
+    drop(slow);
+    assert_eq!(other(), Some(Who::Dictation), "the second one still records");
+    drop(second);
+    assert_eq!(other(), None);
+
+    let slow = dictate(&drawn).unwrap();
+    let late = before_dictation(&drawn.state);
+    talk(&mut drawn);
+    assert_eq!(other(), None, "voice in this window can have it at once");
+    assert!(late().is_err(), "it was pressed before voice, and must not end that");
+    drop(slow);
+}
