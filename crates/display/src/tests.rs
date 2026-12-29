@@ -1114,7 +1114,7 @@ fn a_display_that_is_not_loaded_says_nothing_about_its_files() {
     assert_eq!(shown(&stage)[0].1.as_ref().unwrap().last(), Some(&id("docs/map.svg")), "the dialog counts too");
     hear(&mut stage, &Update::Connected, &mut Tx::default());
     assert_eq!(shown(&stage), [(ROOT.to_owned(), None)], "nobody knows what changed meanwhile");
-    forget(&mut stage, ROOT);
+    assert_eq!(forget(&mut stage, ROOT), []);
     assert_eq!(shown(&stage), []);
 }
 

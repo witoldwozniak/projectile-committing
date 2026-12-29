@@ -16,6 +16,15 @@ pub struct Writing {
     pub words: TextEdit,
 }
 
+impl Writing {
+    /// As it goes into the text box. `None` for one without words.
+    fn insert(self) -> Option<Insert> {
+        let Writing { path, lines, words, .. } = self;
+        let text = words.text.trim().to_owned();
+        (!text.is_empty()).then_some(Insert::Comment { path, lines, text })
+    }
+}
+
 /// The same, to keep it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Words {
@@ -45,9 +54,10 @@ impl Comments {
         Some(self.0.remove(at))
     }
 
-    /// `session` was deleted.
-    pub fn forget(&mut self, session: &str) {
-        self.0.retain(|comment| comment.session != session);
+    /// `session` was deleted. Returns what the user wrote there, for the text box.
+    pub fn forget(&mut self, session: &str) -> Vec<Insert> {
+        let gone = self.0.extract_if(.., |comment| comment.session == session);
+        gone.filter_map(Writing::insert).collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -92,10 +102,8 @@ pub fn begin<H: DisplayHost>(s: &mut H, session: &str, path: &str, lines: (u32, 
 
 /// Puts the comment into the text box of its session.
 fn add<H: DisplayHost>(s: &mut H, session: &str, tx: &mut Tx) {
-    let Some(Writing { session, path, lines, words }) = s.display_mut().comments.take(session) else { return };
-    let text = words.text.trim().to_owned();
-    if !text.is_empty() {
-        s.insert(&session, Insert::Comment { path, lines, text }, tx);
+    if let Some(comment) = s.display_mut().comments.take(session).and_then(Writing::insert) {
+        s.insert(session, comment, tx);
     }
 }
 

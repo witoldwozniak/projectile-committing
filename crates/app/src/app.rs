@@ -59,6 +59,14 @@ enum Tracked {
     Missed,
 }
 
+/// A session that was deleted, with what the store knew of it.
+struct Gone {
+    session: String,
+    was: Deleted,
+    /// `None`: only a draft of the window was about it.
+    directory: Option<String>,
+}
+
 pub struct App {
     /// Whatever runs the agents. It is named here and in `launch.rs` only, and by OpenCode's own views in `parts/`.
     pub agents: Opencode,
@@ -108,7 +116,7 @@ pub struct App {
     /// Whether all projects and all conversations were listed once.
     pub lists: (bool, bool),
     /// Sessions that were deleted, and what was said, that the window has yet to act on. The store knows of both.
-    gone: Vec<(String, Deleted)>,
+    gone: Vec<Gone>,
     news: Vec<Update>,
     /// What to show in place of the open conversation, which was deleted.
     instead: Option<String>,
@@ -359,7 +367,7 @@ impl App {
     /// Takes in what the harness and the tracker said, and lets each part act on it. Returns whether there was anything.
     fn listen(&mut self, tx: &mut Tx) -> bool {
         self.take_in();
-        std::mem::take(&mut self.gone).into_iter().for_each(|(session, was)| self.deleted(&session, was));
+        std::mem::take(&mut self.gone).into_iter().for_each(|gone| self.deleted(gone, tx));
         let news = std::mem::take(&mut self.news);
         let mut changed = !news.is_empty();
         news.iter().for_each(|update| self.hear(update, tx));
@@ -425,11 +433,13 @@ impl App {
             let begun = |session: &str| self.text_box.state.draft(session).is_some_and(Draft::has_begun);
             if let Update::Gone(session) = &update
                 && (self.store.session(session).is_some() || begun(session))
-                && !self.gone.iter().any(|(gone, _)| gone == session)
+                && !self.gone.iter().any(|gone| gone.session == *session)
             {
-                // The store lets go of its name.
-                let title = self.store.session(session).map(|info| info.title.trim().to_owned());
-                self.gone.push((session.clone(), Deleted { name: title.filter(|title| !title.is_empty()) }));
+                // The store lets go of these.
+                let info = self.store.session(session);
+                let title = info.map(|info| info.title.trim().to_owned()).filter(|title| !title.is_empty());
+                let directory = info.map(|info| info.directory.clone());
+                self.gone.push(Gone { session: session.clone(), was: Deleted { name: title }, directory });
             }
             self.store.apply(update.clone());
             self.news.push(update);
@@ -705,8 +715,18 @@ impl App {
 
     /// Lets go of the session `session`, which the harness no longer has. What the person wrote in it and nobody
     /// received moves into a new conversation.
-    fn deleted(&mut self, session: &str, was: Deleted) {
-        display::forget(self, session);
+    fn deleted(&mut self, Gone { session, was, directory }: Gone, tx: &mut Tx) {
+        let session = &*session;
+        let comments = display::forget(self, session);
+        // Comments that another window left are here before their conversation is opened.
+        if let Some(directory) =
+            directory.filter(|_| !comments.is_empty() && self.text_box.state.draft(session).is_none())
+        {
+            self.text_box.state.insert(Draft::new(session.to_owned(), directory));
+        }
+        for comment in comments {
+            text_box::insert(self, session, comment, tx);
+        }
         pointing::forget(self, session);
         self.last.retain(|_, last| last != session);
         let Some(draft) = self.text_box.state.draft(session) else { return };

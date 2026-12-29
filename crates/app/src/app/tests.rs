@@ -323,6 +323,36 @@ fn text_written_in_a_conversation_that_was_deleted_moves_to_a_new_one() {
     assert_eq!(drafts, ["another thought", "on its way\n\nhalf a thought"]);
 }
 
+/// Words of the user are never thrown away, also those that aren't in the text box yet.
+#[test]
+fn a_comment_that_is_being_written_moves_with_the_words_of_a_deleted_conversation() {
+    let comment =
+        |session: &str, text: &str| json!({"session": session, "path": "src/lamp.rs", "lines": [16, 18], "text": text});
+    let comments =
+        [comment(ROOT, "Brighter "), comment(ROOT, " "), comment(ROOT, "And round"), comment("ses_other", "Stays")];
+    for (opened, words) in [(true, "half a thought"), (true, ""), (false, "")] {
+        let mut app = app();
+        arrive(&mut app, vec![session("ses_other", None, "/work", 2), session(ROOT, None, "/work", 1)]);
+        if opened {
+            app.open(ROOT, &mut Tx::default());
+            app.writing_mut().edit = TextEdit::new(words);
+        } else {
+            app.text_box.state.remove(ROOT);
+        }
+        app.open("ses_other", &mut Tx::default());
+        ::display::copies::take_over(&mut app, json!({ "comments": comments })).unwrap();
+        delete(&mut app, ROOT);
+        let drafts = app.drafts_in("/work");
+        assert_eq!(drafts.len(), 1, "{opened} {words}");
+        let moved = "src/lamp.rs:16-18: Brighter\nsrc/lamp.rs:16-18: And round";
+        let wanted = if words.is_empty() { moved.to_owned() } else { format!("{words}\n{moved}") };
+        assert_eq!(drafts[0].unarrived_text(), wanted);
+        assert_eq!(drafts[0].summary().was_in, Some(types::Deleted { name: Some(ROOT.into()) }));
+        let left = [ROOT, "ses_other"].map(|session| display::forget(&mut app, session).len());
+        assert_eq!(left, [0, 1], "those of others stay");
+    }
+}
+
 /// Nobody sees where the words go while they are on another page.
 #[test]
 fn words_of_a_conversation_that_was_deleted_elsewhere_are_found_on_home() {
@@ -2445,7 +2475,7 @@ fn a_page_lives_as_long_as_its_file_and_is_shown_by_the_display() {
     assert_eq!(pages[0].file, ("/work".to_owned(), "a.excalidraw".to_owned()));
     canvas_event(&mut app, 2, "b.rs");
     // Its file is closed first, because `poll` of the display would start a browser.
-    display::forget(&mut app, ROOT);
+    _ = display::forget(&mut app, ROOT);
     app.poll(0.1, &mut Tx::default());
     assert!(::display::DisplayHost::own_pages(&app).is_empty());
 }
@@ -2476,7 +2506,7 @@ fn a_page_that_presents_has_the_window_until_it_ends_or_is_closed() {
             "two times Escape" => drop([(); 2].map(|()| display::presenting(app, &escape, &mut tx))),
             _ => {
                 canvas_event(app, 2, "b.rs");
-                display::forget(app, ROOT);
+                _ = display::forget(app, ROOT);
                 app.poll(0.1, &mut tx);
             }
         }
