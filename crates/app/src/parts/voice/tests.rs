@@ -86,7 +86,7 @@ fn window_of(program: PathBuf, size: (f32, f32)) -> (Runtime<App>, Asked) {
 
 fn frame(drawn: &mut Runtime<App>) {
     for _ in 0..3 {
-        let now = drawn.state.clock + 0.1;
+        let now = drawn.state.frame.0 + 0.1;
         drawn.update(|s, tx| {
             s.poll(now, tx);
         });
@@ -386,11 +386,69 @@ fn the_program_that_makes_the_sounds_hears_when_it_has_to_be_silent() {
 /// A window that listens while another one takes over, with what the real program tells.
 #[test]
 fn a_window_whose_voice_was_moved_away_shows_its_text_box_again() {
-    let moves = r#"*'"quiet"'*) echo '{"tell":"moved"}'; echo '{"tell":"microphone","open":false}' ;;"#;
+    let moves =
+        r#"*'"quiet"'*) echo '{"tell":"moved","dictates":false}'; echo '{"tell":"microphone","open":false}' ;;"#;
     let (mut drawn, _) = window(program(moves));
     talk(&mut drawn);
     drawn.update(|s, _| s.ask_voice(Ask::Quiet));
     until(&mut drawn, "it is moved", |drawn| drawn.state.voice.state.session().is_none());
     assert!(drawn.state.problem.as_deref().is_some_and(|why| why.contains("Another window")));
     assert!(drawn.find("prompt").is_some());
+}
+
+/// With "Just talk" on, voice there would take what is dictated here for the user's words to its agent.
+#[test]
+fn a_dictation_ends_voice_in_another_window_before_it_records() {
+    let (mut drawn, _) = window(program(""));
+    let lock = drawn.state.kept.folder().join("voice.lock");
+    let (asked, asks) = std::sync::mpsc::channel();
+    let who = Who::Voice("lamps".into());
+    let Taken::Here(other) = one::take(&lock, &who, Duration::ZERO, move |who| _ = asked.send(who)).unwrap() else {
+        panic!("nobody listens yet");
+    };
+    click(&mut drawn, &format!("dictate-{HERE}"));
+    let asks = asks.recv_timeout(Duration::from_secs(10)).expect("the other window hears of it");
+    assert_eq!(asks, Who::Dictation);
+    assert!(host::words(&mut drawn).contains("Starting the microphone"), "nothing is recorded yet");
+    drop(other);
+    // Hex isn't there in this test, and is looked for only now.
+    until(&mut drawn, "it went on", |drawn| !dictation::goes_on(&drawn.state));
+    let words = host::words(&mut drawn);
+    assert!(words.contains("Hex"), "{words}");
+}
+
+#[test]
+fn voice_that_does_not_answer_keeps_the_microphone_and_nobody_dictates() {
+    let (mut drawn, _) = window(program(""));
+    let lock = drawn.state.kept.folder().join("voice.lock");
+    let _silent = one::take(&lock, &Who::Voice("lamps".into()), Duration::ZERO, |_| {}).unwrap();
+    click(&mut drawn, &format!("dictate-{HERE}"));
+    until(&mut drawn, "it gives up", |drawn| !dictation::goes_on(&drawn.state));
+    let words = host::words(&mut drawn);
+    assert!(words.contains("“lamps”") && words.contains("doesn't stop"), "{words}");
+}
+
+/// Hex can take seconds to end a dictation that was thrown away, and holds what it was given until then.
+#[test]
+fn a_window_is_never_in_the_way_of_its_own_next_dictation_or_voice() {
+    let (mut drawn, _) = window(program(""));
+    let path = drawn.state.kept.folder().join("voice.lock");
+    let other = || match one::take(&path, &Who::Dictation, Duration::ZERO, |_| {}).unwrap() {
+        Taken::Here(_) => None,
+        Taken::Elsewhere(who) => Some(who),
+    };
+    let dictate = |drawn: &Runtime<App>| before_dictation(&drawn.state)();
+    let slow = dictate(&drawn).unwrap();
+    let second = dictate(&drawn).expect("the one before doesn't count");
+    drop(slow);
+    assert_eq!(other(), Some(Who::Dictation), "the second one still records");
+    drop(second);
+    assert_eq!(other(), None);
+
+    let slow = dictate(&drawn).unwrap();
+    let late = before_dictation(&drawn.state);
+    talk(&mut drawn);
+    assert_eq!(other(), None, "voice in this window can have it at once");
+    assert!(late().is_err(), "it was pressed before voice, and must not end that");
+    drop(slow);
 }

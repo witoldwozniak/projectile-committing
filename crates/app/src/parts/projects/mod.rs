@@ -19,7 +19,7 @@ mod records;
 
 use host::Host as _;
 
-use crate::app::App;
+use crate::app::{App, Page};
 use crate::view::{button, troubles};
 
 #[cfg(test)]
@@ -43,6 +43,8 @@ pub struct Part {
     catalogs: HashSet<String>,
     /// Something came or changed, so a catalog may be missing.
     look_for_tasks: bool,
+    /// The thread that is open and has a text box, because it asked something.
+    answers: Option<String>,
 }
 
 impl Part {
@@ -192,7 +194,26 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let ours = ::projects::poll(s, tx);
     // Such as a task that nobody took in time, which can be started again.
     s.projects.look_for_tasks |= ours;
-    changed | ours
+    changed | ours | swap(s, tx)
+}
+
+/// Follows whether the open thread has a text box, which comes with a question and goes with its answer.
+fn swap(s: &mut App, tx: &mut Tx) -> bool {
+    let here = s.page == Page::Talk && projects::answers(s, s.here());
+    let now = here.then(|| s.here().to_owned());
+    let before = std::mem::replace(&mut s.projects.answers, now);
+    if before == s.projects.answers {
+        return false;
+    }
+    // Whoever opens it gets the keyboard there. One that comes by itself takes it from nobody, and one that goes lets it go.
+    if let Some(gone) = before {
+        // Nobody could end that any more.
+        text_box::dictation::finish(s, &gone);
+        if gone == s.here() && std::mem::take(&mut s.writing_mut().edit.focused) {
+            tx.blur();
+        }
+    }
+    true
 }
 
 /// Runs the command that lets the Coordinator write a report, after what it does now.
@@ -265,7 +286,7 @@ impl PopupHost for App {
         &self.conversation.knobs
     }
     fn clock(&self) -> f64 {
-        self.clock
+        host::Host::clock(self)
     }
     fn project_badge(&self, _: &Pal, home: &str) -> Option<El> {
         Some(::projects::icon(self, home, 16.0))

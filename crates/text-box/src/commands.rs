@@ -9,7 +9,7 @@ use types::{Catalog, Command as Ask, Item, Message, Profile, ShortcutFrom, Short
 
 use crate::menu::{self, Does, Kind, Row};
 use crate::written::{Chip, Written};
-use crate::{Asked, TextBoxHost, focus, has_begun, is_there, ready, submit};
+use crate::{Asked, ONLY_ANSWERS, TextBoxHost, focus, has_begun, is_there, ready, submit};
 
 /// The app's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,7 +81,10 @@ impl Own {
     }
 
     /// Whether it can do something in `session` now, or why not.
-    fn fits<H: TextBoxHost>(self, s: &H, session: &str) -> Result<(), &'static str> {
+    pub(crate) fn fits<H: TextBoxHost>(self, s: &H, session: &str) -> Result<(), &'static str> {
+        if matches!(self, Own::Model | Own::Effort | Own::Rewind) && s.only_answers(session) {
+            return Err(ONLY_ANSWERS);
+        }
         let (fits, why) = match self {
             Own::Stop => (s.store().works(session), "The agent isn't working."),
             Own::Compact | Own::Fork => (has_begun(s, session), "This conversation hasn't begun yet."),
@@ -132,7 +135,9 @@ pub(crate) fn every<H: TextBoxHost>(s: &H, session: &str) -> Vec<Command> {
         says: own.says().to_owned(),
         from: "This app",
     });
-    let shortcuts = catalog(s, session).map_or(&[][..], |catalog| &catalog.shortcuts);
+    // One of the harness's can bring its own agent and model.
+    let catalog = catalog(s, session).filter(|_| !s.only_answers(session));
+    let shortcuts = catalog.map_or(&[][..], |catalog| &catalog.shortcuts);
     let theirs = shortcuts.iter().map(|shortcut| Command {
         what: What::Shortcut(shortcut.id.clone()),
         name: shortcut.name.clone(),

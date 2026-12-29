@@ -26,7 +26,7 @@ const CTRL: Mods = Mods { cmd: true, ctrl: true, ..Mods::NONE };
 struct Voice(std::rc::Rc<std::cell::RefCell<Vec<Heard>>>);
 
 impl Ears for Voice {
-    fn listen(&mut self, _: rune::Waker) {}
+    fn listen(&mut self, _: Option<crate::dictation::First>, _: rune::Waker) {}
     fn finish(&mut self) {}
     fn discard(&mut self) {
         self.0.borrow_mut().clear();

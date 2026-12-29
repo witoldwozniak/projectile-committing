@@ -8,6 +8,7 @@ it, asks for the content through `host::Host`, and says when the user types.
 |---|---|
 | `lib.rs` | `State`, `DisplayHost`, and what the window calls: `hear`, `poll`, `key`, `show`, `read`, `forget` |
 | `canvas.rs` | What is on the display, as the plugin says ([format](../../format/README.md), "The display") |
+| `copies.rs` | What changed of what was typed and isn't saved, for the copies that survive a crash |
 | `frame.rs` | Tabs, the two sides, the sheet behind "+", and the dialog |
 | `kind.rs`, `files.rs` | Which view shows a file, and those views |
 | `shared.rs`, `merge.rs` | The user and an agent change the same file |
@@ -90,6 +91,9 @@ What the user typed is never dropped. When it can't be saved (the answer is miss
 more), closing the tab says so, the text stays and is found under "+", and agents stop waiting. The window writes
 what it can when it closes and keeps the rest (`quit`, `to_keep`). The next one reads the file and saves it, or asks. What
 several windows left of one file comes in one after the other, each against the version it was made from.
+
+The same survives a crash. While the window is open, it has copies written of whatever isn't in its file, and of comments that
+aren't in a message, within about a second (`copies.rs` says what changed, and `crates/app/src/crash.rs` writes it).
 
 ## A change that waits for an answer
 

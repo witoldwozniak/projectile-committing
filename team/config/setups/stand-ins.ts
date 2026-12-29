@@ -222,10 +222,17 @@ export class Server {
 		return (await this.call("POST", "session", { location: { directory }, permissions, ...(agent && { agent }) })).data.id
 	}
 
+	/** The number of the last thing that was said to each session. */
+	readonly #last = new Map<string, number>()
+	#next(session: string) {
+		this.#last.set(session, ++this.#said)
+		return this.#said
+	}
+
 	/** Says something, to which the model answers with `turns`. Returns right away. */
 	async say(session: string, ...turns: Turn[]) {
-		const words = `Message number ${++this.#said}.`
-		this.answers.push({ said: words, turns: [...turns, { text: `Done with ${this.#said}.` }] })
+		const words = `Message number ${this.#next(session)}.`
+		this.answers.push({ said: words, turns: [...turns, { text: `Done with ${this.#last.get(session)}.` }] })
 		const { status } = await this.call("POST", `session/${session}/prompt`, { text: words })
 		if (status !== 200) throw new Error(`The message was answered with ${status}`)
 		return words
@@ -233,8 +240,8 @@ export class Server {
 
 	/** Wakes a session without a message of the user, and has it run a command. */
 	async wake(session: string, command: string) {
-		const words = `Woken up, number ${++this.#said}.`
-		this.answers.push({ said: words, turns: [{ tools: [{ name: "shell", input: { command, description: "Try it" } }] }, { text: `Done with ${this.#said}.` }] })
+		const words = `Woken up, number ${this.#next(session)}.`
+		this.answers.push({ said: words, turns: [{ tools: [{ name: "shell", input: { command, description: "Try it" } }] }, { text: `Done with ${this.#last.get(session)}.` }] })
 		await this.call("POST", `session/${session}/synthetic`, { text: words })
 		return this.outcome(session)
 	}
@@ -249,7 +256,7 @@ export class Server {
 	async outcome(session: string): Promise<{ asked?: string; asks?: boolean; output: string }> {
 		let asked: any
 		let step: any
-		const end = `Done with ${this.#said}.`
+		const end = `Done with ${this.#last.get(session)}.`
 		await until("the call to end or to ask", async () => {
 			asked = (await this.call("GET", `session/${session}/permission`)).data[0]
 			const messages = await this.messages(session)

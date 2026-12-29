@@ -66,7 +66,7 @@ impl TimelineHost for App {
         &self.conversation.knobs
     }
     fn clock(&self) -> f64 {
-        self.clock
+        host::Host::clock(self)
     }
     fn now_ms(&self) -> i64 {
         now_ms()
