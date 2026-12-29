@@ -2695,6 +2695,14 @@ fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
     later(&mut sends, 0.0);
     assert!(words(&mut sends).contains("no model provider is connected"));
     later(&mut drawn, 1.0);
+    assert!(words(&mut drawn).contains("no model provider is connected"));
+    // They were there, and are gone for a moment.
+    drawn.update(|s, _| hear(s, known.models.clone()));
+    later(&mut drawn, 1.0);
+    drawn.update(|s, _| hear(s, Vec::new()));
+    later(&mut drawn, 1.0);
+    assert!(!words(&mut drawn).contains("no model provider is connected"));
+    later(&mut drawn, 2.5);
     let shown = words(&mut drawn);
     assert!(shown.contains("no model provider is connected") && shown.contains("start.ts connect"), "{shown}");
     press(&mut drawn, Key::Enter);
