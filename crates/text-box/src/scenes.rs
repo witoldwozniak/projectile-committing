@@ -11,7 +11,7 @@ use types::{
 };
 
 use super::*;
-use crate::dictation::{Ears, Heard};
+use crate::dictation::{Ears, First, Heard};
 use crate::draft::Stands;
 
 pub(crate) type Window = Stage<State>;
@@ -409,7 +409,7 @@ fn deaf(look: Look) -> Window {
 pub(crate) struct Script(pub Vec<Heard>);
 
 impl Ears for Script {
-    fn listen(&mut self, _: Waker) {}
+    fn listen(&mut self, _: Option<First>, _: Waker) {}
     fn finish(&mut self) {
         self.0.push(Heard::All("Light it when the sun is down.".into()));
     }

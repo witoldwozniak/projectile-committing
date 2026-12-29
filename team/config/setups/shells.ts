@@ -2,8 +2,7 @@
 // commands, with nothing secret in it and no end, because a command can wait for the user's yes for hours.
 //
 // Whoever starts that script can ask for secrets, an agent of another project too. So the plugin looks at the process that
-// asks: OpenCode itself has to have started it, for a command that was announced here, of the same session and in the same
-// folder, and not twice. And it has to have the key of that call among its variables. OpenCode gets the key before it asks the
+// asks: OpenCode itself has to have started it, for a command that was announced here, and in the same folder, and not twice. And it has to have the key of that call among its variables. OpenCode gets the key before it asks the
 // user, keeps it in its memory, and hands it to the command that it starts after the yes. So before the yes nobody has it, also
 // no automation that runs the same command, which OpenCode starts too. The values go into a pipe of that very process, so a process that
 // claims to be another one gets nothing.
@@ -27,8 +26,8 @@ export interface Handed {
 export interface Announced {
 	command: string
 	cwd: string
-	/** Of the agent. A command that the user runs has none. */
-	session?: string
+	/** It is an agent's, and may wait for the user's yes. One that the user runs starts at once. */
+	waits: boolean
 }
 
 /** The folder's name begins with this, and the guard keeps agents away from it. */
@@ -61,7 +60,7 @@ export class Shells {
 		this.#waiting.add(waiting)
 		const forget = () => this.#waiting.delete(waiting)
 		const later = (ms: number) => void setTimeout(forget, ms).unref()
-		if (about.session === undefined) later(AT_ONCE_MS)
+		if (!about.waits) later(AT_ONCE_MS)
 		const mask = join(import.meta.dir, "mask.ts")
 		const path = this.script("shell", basename(shell), `BUN_BE_BUN=1 PROJECTILE_COMMITTING_SOCKET=${quoted(this.#serving())} exec ${quoted(process.execPath)} ${quoted(mask)} "$@"`)
 		return { path, key, ended: (well) => (well ? later(STARTING_MS) : void forget()) }
@@ -126,9 +125,8 @@ export class Shells {
 			if (!basename(join(readlinkSync(`/proc/${pid}/fd/${pipe}`), "..")).startsWith(PIPE)) return "it named no pipe of its own"
 			const which = `${pid} ${started}`
 			if (this.#served.has(which)) return "it had them already"
-			const session = variables.find((one) => one.startsWith("OPENCODE_SESSION_ID="))?.slice("OPENCODE_SESSION_ID=".length)
 			const cwd = readlinkSync(`/proc/${pid}/cwd`)
-			const found = [...this.#waiting].find((one) => words.includes(one.command) && one.session === session && one.cwd === cwd && variables.includes(`${KEY}=${one.key}`))
+			const found = [...this.#waiting].find((one) => words.includes(one.command) && one.cwd === cwd && variables.includes(`${KEY}=${one.key}`))
 			if (!found) return "it isn't the command that was announced, or that ran already"
 			this.#waiting.delete(found)
 			this.#served.add(which)
