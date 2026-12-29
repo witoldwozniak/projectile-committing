@@ -21,13 +21,13 @@ const WORD: usize = 5;
 /// out here when that is there and passes.
 #[derive(Clone, Copy, PartialEq)]
 enum Known {
-    /// `whoever_typed_under_a_card_that_came_goes_back_there`: they stay in the other chat.
-    CardCameOverThem,
+    /// `letters_are_not_lost_when_a_thread_on_the_display_goes_on`: nothing has the keyboard after that.
+    ThreadOnTheDisplayGoesOn,
     /// `a_key_has_no_hole_when_the_services_are_refused_meanwhile`, in `app/tests.rs`: its last letters go with the list.
     KeyGoesWithTheList,
 }
 
-const KNOWN: &[Known] = &[Known::CardCameOverThem, Known::KeyGoesWithTheList];
+const KNOWN: &[Known] = &[Known::ThreadOnTheDisplayGoesOn, Known::KeyGoesWithTheList];
 
 /// Whether `fault` isn't mended yet.
 fn waits(fault: Known) -> bool {
@@ -535,8 +535,7 @@ impl Writer {
         }
         // Whoever is on a card and typed nothing has no place there to come back to.
         let on_a_card = self.focus().is_some_and(|path| path.contains("/waits-in-"));
-        let over_it = self.before.as_ref().is_some_and(|before| before.contains("/waits-in-"));
-        let no_place = on_a_card && (!self.wrote || waits(Known::CardCameOverThem) && !over_it);
+        let no_place = on_a_card && !self.wrote;
         let before = self.writes.take().filter(|_| !no_place);
         host::click(&mut self.used.drawn, &key);
         self.settle();
@@ -639,6 +638,9 @@ impl Writer {
                 let ty = self.used.dice.of(&["session.execution.started", "session.execution.succeeded"]);
                 let writes =
                     self.writes == Some(At::Draft(session.into())) && self.app().store.family.parent(session).is_some();
+                if writes && self.writes_on_the_display() && waits(Known::ThreadOnTheDisplayGoesOn) {
+                    return;
+                }
                 if self.app().store.session(session).is_some() {
                     self.event(session, ty, json!({}));
                 }
