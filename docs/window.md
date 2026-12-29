@@ -1,0 +1,77 @@
+# The window, in detail
+
+What each area of the window does today. What the app is and how to install it is in the [README](../README.md), and what it should
+become in the [plan](plan.md).
+
+- **Home.** It opens on what waits for you in any project (approvals and questions), then has a card for each project
+  with what goes on in each: what's working, what stopped with an error, new replies, and what you wrote and didn't
+  send. The overview below them says in a few sentences how each project stands. A model writes it from what the project's
+  agents reported, with the model that those agents use, while you look at Home and there is something new, or only when you
+  ask. It has no tools, so it can do nothing but write.
+  While the [work tracker](../format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
+  "Update now" asks a project's coordinator for a report. Both need the team's plugin for tasks, and the window says so
+  when the server doesn't have it. A task that gives an agent more than the coordinator may give has to be started twice:
+  the second time stands under "Waits for you" beside what it gives. "Stop" ends the work on a task at once and removes
+  nothing. For a day after a task was stopped or failed, "Start again" gives it back to the same agent.
+- **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
+  put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
+  conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it
+  has in OpenCode, or an icon file in its folder, such as `icon.png` or `public/favicon.svg`, or its first letters.
+- **Duels.** One task goes to several models at once, each in a worktree of its own. You compare what they did without knowing
+  whose it is, and choose one, whose work goes on to review ([more](../crates/duel/README.md)).
+- **Channels.** Beside the strip are the project's conversations: the one with its coordinator on top, below it the
+  threads that it started (OpenCode's subagents), each with what it is up to, then the other conversations. Finished
+  threads go out of sight after a day or by a click, and come back when something happens in them. A thread takes its
+  work from the conversation that started it. You can answer its requests there, and it has a text box only while its task
+  waits for an answer from you.
+- **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
+  Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
+  new one if the conversation is deleted. Finished work folds into one line, and older messages load while you scroll up.
+- **With a message** you can react, reply in a thread, pass it on, bookmark it, correct or delete your own, and get
+  reminded of it: in the bar under the pointer, or with a right click. "Rewind to here" goes back to it, with or without
+  the files, and asks first when that would overwrite files that may hold changes of yours.
+- **The display.** The column beside the chat. You and the agent open files, pages and more there while you talk, also side by side,
+  and each conversation and thread has a display of its own. Markdown, web pages, tables, drawings and pictures show formatted,
+  code shows at the lines the agent names, and a file that changes on disk changes on screen. You can close a pane, drag
+  the dividers (a double-click centers one), switch to a file's source, and follow a link to another file of the project.
+  Chat and display swap places with a button or `Ctrl+\`. In a narrow window the list of conversations folds
+  behind a button, and a narrower one shows the chat or the display, with a button to switch.
+- **Two chats at once.** A thread's card, and "+" on the display, open its chat there, beside the conversation that you are in.
+  Both work at the same time: keys go where you clicked, and a request of the thread stands in its own chat, so you can go on
+  writing in the other. A file from a thread that works in a folder of its own opens over the window, from that folder.
+  A comment on a thread's changes goes into your message to the conversation that started it, with the thread's name, and a
+  line under the thread says so.
+- **Size.** Everything in the window is as large as the text on your desktop: by the text size of GNOME, and on KDE Plasma by the
+  size of the general font, which counts from the next start of the window. You can also pick a size in the settings.
+- **Editors.** Documents, sheets, whiteboards, slides, tables of data, designs and 3D builds open on the display and can be
+  changed there, by you and by an agent at the same time. Each is an ordinary file, and `+` on the display makes a new one.
+- **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists
+  the app's commands with what each does. Ctrl+S puts a draft aside for later, and the up arrow brings back earlier
+  messages. What you wrote and didn't send is still there after the window was closed or crashed, and so is what you
+  typed in a file that isn't saved. The microphone dictates through [Hex](https://anoma.ly/hex/), when that runs on this
+  computer.
+- **Voice.** Beside the microphone is a button that switches a conversation to voice: you talk, and the agent's answers are
+  read out. A bar takes the text box's place, and while the microphone is on, a line over every other page says so. All of
+  it runs on your computer. It needs [Hex](https://anoma.ly/hex/), PipeWire, and a voice, which the settings download when you
+  ask for it, with its size and license shown before ([more](../crates/voice/README.md)). Approvals are read out and never
+  given by voice.
+- **Pointing.** Record the screen with Hex's Annotate while you speak and draw on it. A card above the text box then shows
+  the words, the marked pictures, and the file and line of each mark where that is known. You decide whether it goes into
+  the message, and nothing is sent before you send that.
+- **Search and commands.** Ctrl+K opens the command palette, which has the text box's commands too. Ctrl+F searches
+  channels and the messages of the conversations that you opened since the window started. F6 moves the keyboard between
+  the areas of the window, and Alt+Up and Alt+Down go from channel to channel.
+- **Settings and usage** have pages of their own, behind the buttons at the bottom of the strip of projects and in the
+  palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
+  What nobody tells is "unknown". The settings page also shows new versions of OpenCode, Claude Code and Codex, and new
+  models. The app looks for them once a day, unless you switch that off, and installs nothing.
+- **Notes.** While the program that [delivers to agents](../crates/delivery/README.md) runs, small notes in the window say
+  what happened elsewhere, instead of the system's notifications. One that asks something has the answers as buttons, and
+  waits on Home too until it is answered. When nothing is heard of that program for ten seconds, the window says that
+  reactions, replies and the like reach no agent.
+- **Agent, model and effort** are picked in the text box, also in the middle of a conversation, and the list keeps your
+  favorite models. A new choice goes to the server with the next message.
+- **Approvals and questions** take the text box's place until they're answered. The requests of threads also show up in
+  the conversation that started them.
+- **When something fails,** the window says so. If the server goes away, it reconnects by itself, and a message that
+  wasn't sent comes back into the text box, or into a list above it while you write something else.
