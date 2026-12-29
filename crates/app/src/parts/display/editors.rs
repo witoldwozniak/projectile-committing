@@ -116,6 +116,10 @@ pub fn buttons(s: &App, session: &str) -> Vec<El> {
     directory.map_or_else(Vec::new, |directory| editors::buttons(s, session, &directory))
 }
 
+pub fn notice(s: &App, session: &str) -> Option<El> {
+    editors::notice(s, session, &display::DisplayHost::directory(s, session)?)
+}
+
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
     editors::hear(s, update, tx);
     if let Update::Connected = update {

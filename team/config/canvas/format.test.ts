@@ -18,15 +18,16 @@ beforeAll(async () => {
 	mkdirSync(thrown, { recursive: true })
 	writeFileSync(join(thrown, "file"), "# Lamps")
 	const made = { directory: server.home, home: server.home, path: ".projectile/new/Lamps.md", session: "ses_gone" }
-	writeFileSync(join(thrown, "about.json"), JSON.stringify({ ...made, at: 4_102_444_800_000 }))
+	writeFileSync(join(thrown, "about.json"), JSON.stringify({ ...made, at: 1_800_000_000_000 }))
 }, 40_000)
 afterAll(() => server?.stop())
 
 test("the plugin answers as the format says", async () => {
-	for (const name of ["read", "show", "show-tab", "show-beside", "resize", "open", "typing", "beside", "close", "keep", "trash", "back", "refused"]) {
+	for (const name of ["read", "show", "show-tab", "show-beside", "resize", "open", "typing", "beside", "close", "keep", "trash", "told", "back", "refused"]) {
 		const { request, response } = await Bun.file(join(import.meta.dir, `../../../format/display/${name}.json`)).json()
 		const path = request.path.replace(/^\/api\//, "").replace(encodeURIComponent("/work/lighthouse"), encodeURIComponent(server.home))
 		const answer = await server.call(request.method, path, request.body)
-		expect({ name, status: answer.status, body: await answer.json() }).toMatchObject({ name, ...response })
+		const text = (await answer.text()).replaceAll(server.home, "/work/lighthouse")
+		expect({ name, status: answer.status, body: JSON.parse(text) }).toMatchObject({ name, ...response })
 	}
 })

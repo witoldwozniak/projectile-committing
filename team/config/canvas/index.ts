@@ -38,7 +38,8 @@ const RPC = {
 		beside: { input: object({ path: text }), output: object({ data: { type: "string" } }), errors: refused },
 		typing: { input: object({ session: text, path: text, until: { type: "integer" } }), output: layout, errors: refused },
 		keep: { input: object({ session: text, path: text }), output: object({ path: text }), errors: refused },
-		trash: { input: object({}), output: object({ files: { type: "array" } }) },
+		trash: { input: object({}), output: object({ folder: text, days: { type: "number" }, files: { type: "array" } }) },
+		told: { input: object({ ids: { type: "array", items: text } }), output: object({ folder: text, days: { type: "number" }, files: { type: "array" } }) },
 		back: { input: object({ session: text, id: text }), output: object({ path: text }), errors: refused },
 	},
 	events: { changed: { schema: object({ session: text, canvas: layout }) } },
@@ -157,7 +158,11 @@ const plugin: Plugin.Plugin = {
 				const { session, path } = input as { session: string; path: string }
 				return told(keep(session, path).then((path) => ({ path })), failures)
 			},
-			trash: async () => ({ files: await trash.list() }),
+			trash: () => trash.list(),
+			told: async (input) => {
+				await trash.told((input as { ids: string[] }).ids)
+				return trash.list()
+			},
 			back: (input, failures) => {
 				const { session, id } = input as { session: string; id: string }
 				return told(trash.back(session, id).then((path) => ({ path })), failures)

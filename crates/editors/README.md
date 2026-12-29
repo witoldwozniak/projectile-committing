@@ -30,14 +30,18 @@ makes the file and refuses a second one of the same name, so two windows never g
 and then writes, so there two windows could, if both ask in the same moment. Baku makes a new build by itself, in the
 same folder.
 
-**What becomes of it:** a new file goes to the trash when its conversation is deleted or put away, and is deleted there a
-week later. It stays while another conversation shows it, and while an issue or a report has its path in it: it isn't moved
-then, so the link goes on working. While the tracker can't be asked, nothing goes to the trash. "Keep" above the editor moves
-the file into the project's folder, once its page has finished and all is saved, and `canvas_keep` does it for an agent.
-The file opens anew under its new place, so what was done before can't be undone there any more. "Trash" under "+" shows
-what is in it, and a click takes a file back. The display's plugin does all of this (`team/config/canvas/trash.ts`), and
-`src/temporary.rs` is the window's side. The trash is in the project's main folder, so it outlives a worktree. It is only
-emptied while somebody works in the project.
+**What becomes of it:** a new file goes to the trash when its conversation is deleted or put away. The display then says
+which files went, where they are and for how long, until the user clicks "OK". A week after that they are deleted, and never
+before anybody was told. A file doesn't go while another conversation shows it, or while an issue or a report has its path in
+it: it isn't moved then, so the link goes on working. While the tracker can't be asked, nothing goes to the trash. A
+conversation has a display before its first message, and OpenCode doesn't know of it until then. Such a file goes when nobody
+has changed it for a week.
+
+"Keep" above the editor moves the file into the project's folder, once its page has finished and all is saved, and
+`canvas_keep` does it for an agent. The file opens anew in its new place, so what was done before can't be undone there any
+more. "Trash" under "+" shows what is in the trash, and a click takes a file back. The display's plugin does all of this
+(`team/config/canvas/trash.ts`), and `src/temporary.rs` is the window's side. The trash is in the project's main folder, so
+it outlives a worktree. It is only emptied while somebody works in the project.
 
 **The clipboard** of a page goes through the window (`web/clipboard.ts`). The display's browser can't do it: it only knows
 text, asks for a permission that pages don't get, and on Wayland its clipboard isn't the user's. `navigator.clipboard` and

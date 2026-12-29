@@ -48,6 +48,7 @@ pub use new::{FOLDER, buttons, make};
 pub use scenes::scenes;
 #[cfg(not(target_arch = "wasm32"))]
 pub use server::Clip;
+pub use temporary::notice;
 
 /// Every editor there is.
 pub const EDITORS: &[&dyn Editor] = &[

@@ -55,7 +55,7 @@ function write(directory: string, path: string, text = path) {
 }
 const read = (directory: string, path: string) => readFileSync(join(directory, path), "utf8")
 
-test("a new file goes to the trash after its conversation, and is deleted a week later", async () => {
+test("a new file goes to the trash after its conversation, and is deleted a week after the user knows", async () => {
 	write(home, PLAN, "words")
 	const it = trash()
 	await it.made("ses_a", PLAN)
@@ -67,14 +67,22 @@ test("a new file goes to the trash after its conversation, and is deleted a week
 	ended.add("ses_a")
 	await it.sweep(DAY)
 	expect(existsSync(join(home, PLAN))).toBe(false)
-	const [file, ...more] = await it.list()
-	expect([file!.path, file!.until, more]).toEqual([PLAN, 8 * DAY, []])
-	expect(read(home, `.projectile/trash/${file!.id}/file`)).toBe("words")
+	const { folder, days, files } = await it.list()
+	expect([folder, days, files]).toEqual([join(home, ".projectile/trash"), 7, [{ id: files[0]!.id, path: PLAN }]])
+	const { id } = files[0]!
+	expect(readFileSync(join(folder, id, "file"), "utf8")).toBe("words")
 	expect(read(home, ".projectile/trash/.gitignore")).toBe("*\n")
-	await it.sweep(8 * DAY - 1)
-	expect(await it.list()).toHaveLength(1)
-	await it.sweep(8 * DAY)
-	expect(readdirSync(join(home, ".projectile/trash"))).toEqual([".gitignore"])
+	// Nobody was told for a year.
+	await it.sweep(365 * DAY)
+	expect((await it.list()).files).toHaveLength(1)
+	await it.told([id, "another"], 366 * DAY)
+	// The first time counts.
+	await it.told([id], 370 * DAY)
+	expect((await it.list()).files).toEqual([{ id, path: PLAN, until: 373 * DAY }])
+	await it.sweep(373 * DAY - 1)
+	expect((await it.list()).files).toHaveLength(1)
+	await it.sweep(373 * DAY)
+	expect(readdirSync(folder)).toEqual([".gitignore"])
 })
 
 test("nothing else is touched", async () => {
@@ -88,7 +96,7 @@ test("nothing else is touched", async () => {
 	await it.sweep(100 * DAY)
 	// Nobody knows whose the new one is.
 	for (const path of [PLAN, "docs/guide.md", theirs]) expect(read(home, path)).toBe(path)
-	expect(await it.list()).toEqual([])
+	expect((await it.list()).files).toEqual([])
 })
 
 test("a file stays while an issue or a report leads to it, and while nobody can say", async () => {
@@ -161,15 +169,15 @@ test("what was made in a worktree outlives it", async () => {
 	await trash(home).sweep()
 	rmSync(tree, { recursive: true })
 	write(home, PLAN, "another")
-	const [file] = await trash(home).list()
+	const [file] = (await trash(home).list()).files
 	expect(await trash(home).back("ses_b", file!.id)).toBe(".projectile/new/Document 2.md")
 	expect([read(home, PLAN), read(home, ".projectile/new/Document 2.md")]).toEqual(["another", "words"])
-	expect(await trash(home).list()).toEqual([])
+	expect((await trash(home).list()).files).toEqual([])
 	await expect(trash(home).back("ses_b", file!.id)).rejects.toThrow("isn't in the trash any more")
 	// It is that conversation's now.
 	ended.add("ses_b")
 	await trash(home).sweep()
-	expect(await trash(home).list()).toHaveLength(1)
+	expect((await trash(home).list()).files).toHaveLength(1)
 })
 
 test("a conversation that goes on has its files again", async () => {
@@ -182,7 +190,7 @@ test("a conversation that goes on has its files again", async () => {
 	ended.clear()
 	await it.sweep()
 	expect(read(tree, PLAN)).toBe("words")
-	expect(await it.list()).toEqual([])
+	expect((await it.list()).files).toEqual([])
 })
 
 test("two folders of a project that look at once lose nothing", async () => {
@@ -192,7 +200,7 @@ test("two folders of a project that look at once lose nothing", async () => {
 	}
 	ended.add("ses_a")
 	await Promise.all([trash(tree).sweep(), trash(home).sweep()])
-	const files = await trash(home).list()
+	const { files } = await trash(home).list()
 	expect(new Set(files.map(({ path }) => path)).size).toBe(20)
 	expect(readdirSync(join(home, ".projectile/trash"))).toHaveLength(21)
 })
@@ -214,7 +222,7 @@ test("a file is kept in the project, and never over another one", async () => {
 	// The trash has nothing to do with them any more.
 	ended.add("ses_a")
 	await it.sweep()
-	expect(await it.list()).toEqual([])
+	expect((await it.list()).files).toEqual([])
 })
 
 test("what can't be kept stays and is said", async () => {

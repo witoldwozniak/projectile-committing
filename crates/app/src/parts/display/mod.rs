@@ -71,6 +71,9 @@ impl DisplayHost for App {
     fn more(&self, session: &str) -> Vec<El> {
         editors::buttons(self, session)
     }
+    fn notice(&self, session: &str) -> Option<El> {
+        editors::notice(self, session)
+    }
     fn draws(&self, path: &str) -> bool {
         pdf::is(path)
     }

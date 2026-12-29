@@ -1,6 +1,6 @@
 // New files on the display are temporary (docs/plan.md, "Files made on the display"). They start in a folder that Git
-// doesn't see, and go to the project's trash when the conversation they were made in has ended. After some days they are
-// deleted there. Until then the user can take one back, and at any time a file can be kept, which moves it into the project.
+// doesn't see, and go to the project's trash when the conversation they were made in has ended. The window tells the user, and
+// some days after they said that they know, the files are deleted there. Until then the user can take one back, and at any time a file can be kept, which moves it into the project.
 
 import { randomBytes } from "node:crypto"
 import { constants, type Dirent } from "node:fs"
@@ -34,14 +34,16 @@ interface Made {
 interface About extends Made {
 	/** When it was put there, in milliseconds since 1970. */
 	at: number
+	/** When the user said that they know of it. Without that it is never deleted. */
+	told?: number
 }
 
 /** A file in the trash, for the window. */
 export interface Trashed {
 	id: string
 	path: string
-	/** When it is deleted. */
-	until: number
+	/** When it is deleted. Not before the user knows of it. */
+	until?: number
 }
 
 /** What is asked of OpenCode and the tracker. */
@@ -90,7 +92,7 @@ export class Trash {
 			for (const { id, about } of await this.#thrown())
 				// A conversation that goes on after all has its files again.
 				if (about.directory === this.directory && (await this.world.stands(about.session)) === "goes on") await this.#return(id, about, about.session)
-				else if (about.at + this.days * DAY <= now) await rm(join(this.home, TRASH, id), { recursive: true, force: true })
+				else if (about.told !== undefined && about.told + this.days * DAY <= now) await rm(join(this.home, TRASH, id), { recursive: true, force: true })
 			let written: string | undefined
 			for (const [key, made] of await this.#all()) {
 				const file = join(made.directory, made.path)
@@ -118,10 +120,24 @@ export class Trash {
 		})
 	}
 
-	/** What is in the project's trash, the newest first. */
-	async list(): Promise<Trashed[]> {
-		const all = await this.#thrown()
-		return all.toSorted((a, b) => b.about.at - a.about.at).map(({ id, about }) => ({ id, path: about.path, until: about.at + this.days * DAY }))
+	/** The project's trash, the newest first. */
+	async list(): Promise<{ folder: string; days: number; files: Trashed[] }> {
+		const all = (await this.#thrown()).toSorted((a, b) => b.about.at - a.about.at)
+		const files = all.map(({ id, about: { path, told } }) => ({ id, path, ...(told !== undefined && { until: told + this.days * DAY }) }))
+		return { folder: join(this.home, TRASH), days: this.days, files }
+	}
+
+	/** The user knows of these files, so their days begin. */
+	told(ids: string[], now = Date.now()): Promise<void> {
+		return this.#inTurn(async () => {
+			for (const { id, about } of await this.#thrown()) {
+				if (!ids.includes(id) || about.told !== undefined) continue
+				const [file, next] = [join(this.home, TRASH, id, ABOUT), join(this.home, TRASH, id, `${ABOUT}.next`)]
+				// Whole or not at all: without it, nobody would find the file again.
+				await writeFile(next, JSON.stringify({ ...about, told: now } satisfies About))
+				await rename(next, file)
+			}
+		})
 	}
 
 	/** Takes a file out of the trash. It belongs to `session` then. Returns its path. */

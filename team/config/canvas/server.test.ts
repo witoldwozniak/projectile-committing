@@ -125,7 +125,7 @@ async function until(holds: () => Promise<boolean> | boolean) {
 		await Bun.sleep(50)
 	}
 }
-const trash = async () => (await rpc("trash", {})).body.output.files as { id: string; path: string; until: number }[]
+const trash = async () => (await rpc("trash", {})).body.output.files as { id: string; path: string; until?: number }[]
 
 test("a new file goes to the trash with its conversation and comes back", async () => {
 	const [linked, archived, deleted] = [await withNew("Linked.md"), await withNew("Archived.md"), await withNew("Deleted.md")]
@@ -152,7 +152,9 @@ test("a new file goes to the trash with its conversation and comes back", async 
 		expect((await rpc("read", { session: "ses_draft" })).body.output.sides[0].tabs[0].item.path).toBe("Draft.md")
 		const files = await trash()
 		expect(files.map(({ path }) => path).sort()).toEqual([archived.path, deleted.path, last.path].sort())
-		for (const { until } of files) expect(Math.abs(until - Date.now() - 7 * 24 * 60 * 60_000)).toBeLessThan(60_000)
+		expect(files.some((file) => "until" in file)).toBe(false)
+		const { output } = (await rpc("told", { ids: files.map(({ id }) => id) })).body
+		for (const { until } of output.files) expect(Math.abs(until - Date.now() - 7 * 24 * 60 * 60_000)).toBeLessThan(60_000)
 
 		await server.call("PATCH", `session/${archived.session}`, { archived: false })
 		await until(archived.isThere)

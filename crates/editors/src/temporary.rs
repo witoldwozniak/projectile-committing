@@ -3,7 +3,9 @@
 //! server is, also while no window is open (`team/config/canvas/trash.ts`).
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
+use host::Place;
 use look::{space, text};
 use rune::{El, Tx, col, row};
 use serde::Deserialize;
@@ -16,32 +18,59 @@ use crate::{EditorsHost, State};
 
 /// How long a file may take to be saved before it is kept, in seconds.
 const SAVES: f64 = 10.0;
+/// How often the window looks into the trash, and how soon after a conversation has ended, in seconds.
+const LOOKS: f64 = 10.0 * 60.0;
+const SOON: f64 = 3.0;
+/// How many names a notice has at most.
+const NAMED: usize = 5;
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
-type Place = (String, String);
+/// The folder of a file, and its path there.
+type At = (String, String);
 
 #[derive(Default)]
 pub struct Temporary {
     asked: BTreeMap<Ticket, Asked>,
     /// The files that are kept as soon as they are saved, on whose display, and until when that may take.
-    waits: BTreeMap<Place, (String, f64)>,
-    /// The trash that is shown under "+", of which session.
-    trash: Option<(String, Vec<Trashed>)>,
+    waits: BTreeMap<At, (String, f64)>,
+    /// The trash of each folder, as it was last asked for.
+    trash: BTreeMap<String, Trash>,
+    /// The session that has it open under "+".
+    open: Option<String>,
+    /// For which folder it was last asked for by itself, and when it is again.
+    looks: Option<(String, f64)>,
 }
 
 enum Asked {
-    Keep(Place),
-    Trash { session: String },
-    Back { session: String, directory: String, id: String },
+    Keep(At),
+    /// The user wants to see it, or nobody asked.
+    Trash {
+        directory: String,
+        wanted: bool,
+    },
+    Back {
+        session: String,
+        directory: String,
+        id: String,
+    },
 }
 
-/// A file in the trash (format/README.md, "The display").
-#[derive(Clone, Deserialize)]
+/// The trash of a project (format/README.md, "The display").
+#[derive(Deserialize)]
+struct Trash {
+    /// Where it is.
+    folder: String,
+    /// How many days a file stays there once the user knows of it.
+    days: f64,
+    files: Vec<Trashed>,
+}
+
+#[derive(Deserialize)]
 struct Trashed {
     id: String,
     path: String,
-    /// When it is deleted.
-    until: Time,
+    /// When it is deleted. `None`: the user doesn't know of it yet.
+    until: Option<Time>,
 }
 
 /// Whether `path` is a new file that goes to the trash one day.
@@ -56,7 +85,7 @@ fn ask<H: EditorsHost>(s: &mut H, session: &str, directory: &str, method: &str, 
 }
 
 /// Moves the file into the project once all that the user did is in it. Its page finishes what is open, such as a cell.
-fn keep<H: EditorsHost>(s: &mut H, session: &str, place: &Place, tx: &mut Tx) {
+fn keep<H: EditorsHost>(s: &mut H, session: &str, place: &At, tx: &mut Tx) {
     let until = s.clock() + SAVES;
     let state = s.editors_mut();
     state.temporary.waits.insert(place.clone(), (session.to_owned(), until));
@@ -68,13 +97,13 @@ fn keep<H: EditorsHost>(s: &mut H, session: &str, place: &Place, tx: &mut Tx) {
 }
 
 #[cfg_attr(target_arch = "wasm32", expect(unused_variables))]
-fn finish(state: &State, place: &Place, finish: bool) {
+fn finish(state: &State, place: &At, finish: bool) {
     #[cfg(not(target_arch = "wasm32"))]
     state.page(place).into_iter().filter(|page| page.is_seen()).for_each(|page| page.ask_to_finish(finish));
 }
 
 /// Whether nothing of the user's is on its way to the file.
-fn is_done(state: &State, place: &Place) -> bool {
+fn is_done(state: &State, place: &At) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let page = state.page(place).filter(|page| page.is_seen());
@@ -87,8 +116,24 @@ fn is_done(state: &State, place: &Place) -> bool {
     state.files.get(place).is_none_or(|file| file.is_saved() && !file.is_saving())
 }
 
+/// Looks from time to time what is in the trash of the project that is open, so that [`notice`] can tell of it.
+fn look<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
+    let Place::Session(session) = s.place() else { return };
+    let Some(directory) = s.store().session(&session).map(|session| session.directory.clone()) else { return };
+    let now = s.clock();
+    if let Some((of, at)) = &s.editors().temporary.looks
+        && *of == directory
+        && now < *at
+    {
+        return tx.wake_after(Duration::from_secs_f64(at - now));
+    }
+    s.editors_mut().temporary.looks = Some((directory.clone(), now + LOOKS));
+    ask(s, &session, &directory, "trash", json!({}), Asked::Trash { directory: directory.clone(), wanted: false });
+}
+
 /// Keeps what is saved by now.
 pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
+    look(s, tx);
     let now = s.clock();
     for (place, (session, until)) in s.editors().temporary.waits.clone() {
         let (directory, path) = &place;
@@ -102,14 +147,25 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
             finish(s.editors(), &place, false);
             s.say(format!("{} isn't kept yet, because not all of it is saved. Try again once it is.", name(path)));
         } else {
-            tx.wake_after(std::time::Duration::from_secs_f64(until - now));
+            tx.wake_after(Duration::from_secs_f64(until - now));
         }
     }
 }
 
 /// Takes in what the plugin answered.
 pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
+    let now = s.clock();
+    let ended = match update {
+        Update::Gone(_) => true,
+        Update::Session(session) => session.archived.is_some(),
+        _ => false,
+    };
+    if ended && let Some((_, at)) = &mut s.editors_mut().temporary.looks {
+        // The plugin hears of it now too, and needs a moment.
+        *at = at.min(now + SOON);
+    }
     if let Update::Connected = update {
+        s.editors_mut().temporary.looks = None;
         // No answer comes any more to what was asked before.
         for asked in std::mem::take(&mut s.editors_mut().temporary.asked).into_values() {
             if let Asked::Keep(place) = asked {
@@ -136,14 +192,16 @@ pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             finish(s.editors(), &place, false);
             s.say(format!("{} isn't kept: {why}", name(&place.1)));
         }
-        (Asked::Trash { session }, Ok(answer)) => match Vec::deserialize(&answer["files"]) {
-            Ok(files) => s.editors_mut().temporary.trash = Some((session, files)),
+        (Asked::Trash { directory, .. }, Ok(answer)) => match Trash::deserialize(answer) {
+            Ok(trash) => drop(s.editors_mut().temporary.trash.insert(directory, trash)),
             Err(_) => s.say(odd(answer)),
         },
-        (Asked::Trash { .. }, Err(why)) => s.say(format!("The trash can't be shown: {why}")),
+        // A server without the plugin says so on the display.
+        (Asked::Trash { wanted: false, .. }, Err(_)) => {}
+        (Asked::Trash { .. }, Err(why)) => s.say(format!("The trash can't be read: {why}")),
         (Asked::Back { session, directory, id }, Ok(answer)) => {
-            if let Some((_, files)) = &mut s.editors_mut().temporary.trash {
-                files.retain(|file| file.id != id);
+            if let Some(trash) = s.editors_mut().temporary.trash.get_mut(&directory) {
+                trash.files.retain(|file| file.id != id);
             }
             match answer["path"].as_str() {
                 Some(path) => s.show_file(Some(&session), &directory, path, tx),
@@ -189,19 +247,25 @@ pub fn trash<H: EditorsHost>(s: &H, session: &str, directory: &str) -> Vec<El> {
     let button = look::button(look, "trash", "Trash").on_press({
         let (session, directory) = of.clone();
         move |s: &mut H, _: &mut Tx| {
-            let trash = &mut s.editors_mut().temporary.trash;
-            if trash.take_if(|(shown, _)| *shown == session).is_none() {
-                ask(s, &session, &directory, "trash", json!({}), Asked::Trash { session: session.clone() });
+            if s.editors_mut().temporary.open.take_if(|open| *open == session).is_none() {
+                s.editors_mut().temporary.open = Some(session.clone());
+                let asked = Asked::Trash { directory: directory.clone(), wanted: true };
+                ask(s, &session, &directory, "trash", json!({}), asked);
             }
         }
     });
-    let Some((_, files)) = s.editors().temporary.trash.as_ref().filter(|(shown, _)| shown == session) else {
+    let temporary = &s.editors().temporary;
+    let open = temporary.open.as_deref() == Some(session);
+    let Some(Trash { files, .. }) = temporary.trash.get(directory).filter(|_| open) else {
         return vec![button];
     };
     let now = s.now();
     let file = |file: &Trashed| {
-        let days = ((file.until - now + DAY - 1) / DAY).max(1);
-        let words = format!("{}, {days} {} left", name(&file.path), if days == 1 { "day" } else { "days" });
+        let left = file.until.map(|until| {
+            let days = ((until - now + DAY - 1) / DAY).max(1);
+            format!(", {days} {} left", if days == 1 { "day" } else { "days" })
+        });
+        let words = format!("{}{}", name(&file.path), left.unwrap_or_default());
         let ((session, directory), id) = (of.clone(), file.id.clone());
         look::button(look, &format!("back-{id}"), &words).on_press(move |s: &mut H, _: &mut Tx| {
             let asked = Asked::Back { session: session.clone(), directory: directory.clone(), id: id.clone() };
@@ -212,6 +276,37 @@ pub fn trash<H: EditorsHost>(s: &H, session: &str, directory: &str) -> Vec<El> {
     let words = rune::text(words).font(text::SMALL).color(look.muted);
     let files = row().w_full().flex_wrap().gap(space::XS).children(files.iter().map(file));
     vec![button, col().key("in-the-trash").w_full().gap(space::S).child(words).child(files)]
+}
+
+/// Tells the user which files went to the trash since they last said that they know, where they are and for how long.
+pub fn notice<H: EditorsHost>(s: &H, session: &str, directory: &str) -> Option<El> {
+    let look = s.look();
+    let trash = s.editors().temporary.trash.get(directory)?;
+    let new: Vec<&Trashed> = trash.files.iter().filter(|file| file.until.is_none()).collect();
+    if new.is_empty() {
+        return None;
+    }
+    let mut names: Vec<_> = new.iter().take(NAMED).map(|file| name(&file.path).to_owned()).collect();
+    names.extend((new.len() > NAMED).then(|| format!("{} more", new.len() - NAMED)));
+    let they = if new.len() == 1 { "It stays" } else { "They stay" };
+    let days = if trash.days == 1.0 { "a day".to_owned() } else { format!("{} days", trash.days) };
+    let words = format!(
+        "{} went to the trash, because the conversation ended. {they} in {} for {days} after you click OK. \"Trash\" under \
+         \"+\" takes files back.",
+        names.join(", "),
+        trash.folder,
+    );
+    let words = rune::text(words).font(text::SMALL).color(look.text).wrap_anywhere().w_full();
+    let ids: Vec<String> = new.iter().map(|file| file.id.clone()).collect();
+    let (session, directory) = (session.to_owned(), directory.to_owned());
+    let button = look::button(look, "trash-known", "OK").fill(look.selected).on_press(move |s: &mut H, _: &mut Tx| {
+        let asked = Asked::Trash { directory: directory.clone(), wanted: true };
+        ask(s, &session, &directory, "told", json!({"ids": ids}), asked);
+    });
+    let words = col().grow(1.0).min_w(0.0).child(words);
+    let bar = row().w_full().items_center().gap(space::S).px(space::L).py(space::S).fill(look.raised);
+    let bar = bar.role("status").child(words).child(row().shrink_by(0.0).child(button));
+    Some(col().key("trashed").w_full().shrink_by(0.0).child(look::line_across(look)).child(bar))
 }
 
 fn name(path: &str) -> &str {

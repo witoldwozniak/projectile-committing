@@ -195,6 +195,11 @@ pub trait DisplayHost: Host {
         Vec::new()
     }
 
+    /// What another part has to tell the user on the display of `session`. It stands below what is open.
+    fn notice(&self, _session: &str) -> Option<El> {
+        None
+    }
+
     /// The user opened something on the display. A window with room for one column shows the display now.
     fn bring_forward(&mut self) {}
 

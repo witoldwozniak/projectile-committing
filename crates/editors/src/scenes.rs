@@ -51,6 +51,13 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("editors/shut", "A whiteboard that can't be changed without a loss", (740.0, 300.0), shut, board),
         Scene::new("editors/page", "The place for an editor that runs in a browser", (740.0, 300.0), page, board),
         Scene::new("editors/new", "A new document, which goes to the trash unless it is kept", size, fresh, new_doc),
+        Scene::new(
+            "editors/trashed",
+            "New files that went to the trash, and the user doesn't know yet",
+            size,
+            gone,
+            told,
+        ),
         Scene::new("editors/trash", "What \"+\" offers, with the trash open", (740.0, 300.0), thrown, plus),
     ]
 }
@@ -71,13 +78,35 @@ fn plus(s: &Window, _: &mut Cx<Window>) -> El {
     rune::col().w_full().padding(look::space::L).child(buttons)
 }
 
+/// The answer of the display's plugin about a trash with `files`: an id, a name, and how many days are left.
+fn trash_of(files: &[(&str, &str, Option<i64>)], now: types::Time) -> serde_json::Value {
+    let day = 24 * 60 * 60 * 1000;
+    let files = files.iter().map(|(id, name, days)| {
+        let mut file = json!({"id": id, "path": format!(".projectile/new/{name}")});
+        days.iter().for_each(|days| file["until"] = json!(now + days * day));
+        file
+    });
+    json!({"folder": format!("{FOLDER}/.projectile/trash"), "days": 7, "files": files.collect::<Vec<_>>()})
+}
+
+fn gone(look: Look) -> Window {
+    let mut stage = opened(look, DOC, DOC_TEXT);
+    let files = [("a", "Lamps.sheet.json", None), ("b", "Document 2.md", None), ("c", "Old.md", Some(3))];
+    let answer = trash_of(&files, stage.now);
+    answers(&mut stage, Ok(answer));
+    stage
+}
+
+fn told(s: &Window, cx: &mut Cx<Window>) -> El {
+    let doc = rune::col().w_full().h(0.0).grow(1.0).min_h(0.0).child(doc(s, cx));
+    rune::col().w_full().h_full().child(doc).children(notice(s, LIGHTHOUSE_COORDINATOR, FOLDER))
+}
+
 fn thrown(look: Look) -> Window {
     let stage = opened(look, DOC, DOC_TEXT);
-    let day = 24 * 60 * 60 * 1000;
-    let file = |id: &str, name: &str, days: i64| json!({"id": id, "path": format!(".projectile/new/{name}"), "until": stage.now + days * day});
     let files =
-        [file("a", "Lamps.sheet.json", 7), file("b", "Document 2.md", 3), file("c", "Whiteboard.excalidraw", 1)];
-    let answer = json!({"files": files});
+        [("a", "Lamps.sheet.json", Some(7)), ("b", "Document 2.md", Some(3)), ("c", "Whiteboard.excalidraw", Some(1))];
+    let answer = trash_of(&files, stage.now);
     let mut drawn = host::draw(stage, (740.0, 300.0), plus);
     host::click(&mut drawn, "trash");
     let mut stage = drawn.state;
@@ -620,6 +649,11 @@ mod tests {
         }
     }
 
+    /// What the display's plugin was asked, and with what, apart from the looks into the trash that nobody asked for.
+    fn wanted(s: &Window) -> Vec<(&str, &serde_json::Value)> {
+        asked(s).into_iter().filter(|(method, _)| *method != "trash").collect()
+    }
+
     /// What the display's plugin was asked, and with what.
     fn asked(s: &Window) -> Vec<(&str, &serde_json::Value)> {
         let asked = s.done.iter().filter_map(|done| match done {
@@ -642,13 +676,13 @@ mod tests {
         drawn.state.part.file_mut(FOLDER, NEW).unwrap().change("typed\n".into(), 1, 0.0);
         host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
         assert_eq!(last_write(&drawn.state).1, "typed\n");
-        assert_eq!(asked(&drawn.state), []);
+        assert_eq!(wanted(&drawn.state), []);
         assert!(host::words(&mut drawn).contains("Keeping it"));
         taken(&mut drawn.state, Ok(()));
         let example = example("keep");
         let mut input = example["request"]["body"]["input"].clone();
         input["session"] = json!(LIGHTHOUSE_COORDINATOR);
-        assert_eq!(asked(&drawn.state), [("keep", &input)]);
+        assert_eq!(wanted(&drawn.state), [("keep", &input)]);
         answers(&mut drawn.state, Ok(example["response"]["body"]["output"].clone()));
         assert!(!drawn.state.done.iter().any(|done| matches!(done, host::Done::Said(_))));
     }
@@ -662,7 +696,7 @@ mod tests {
         taken(&mut drawn.state, Err(types::Refusal::Failed("the disk is full".into())));
         drawn.state.clock = 60.0;
         poll(&mut drawn.state, &mut Tx::default());
-        assert_eq!(asked(&drawn.state), []);
+        assert_eq!(wanted(&drawn.state), []);
         let said = "Document.md isn't kept yet, because not all of it is saved. Try again once it is.";
         assert_eq!(drawn.state.done.last(), Some(&host::Done::Said(said.into())));
 
@@ -688,13 +722,13 @@ mod tests {
     fn a_file_comes_back_out_of_the_trash() {
         let (trash, back) = (example("trash"), example("back"));
         let mut stage = thrown(Look::dark());
-        assert_eq!(asked(&stage), [("trash", &trash["request"]["body"]["input"])]);
+        assert_eq!(asked(&stage).last(), Some(&("trash", &trash["request"]["body"]["input"])));
         stage.part.temporary = Default::default();
         let mut drawn = host::draw(stage, (740.0, 300.0), plus);
         host::click(&mut drawn, "trash");
         answers(&mut drawn.state, Ok(trash["response"]["body"]["output"].clone()));
         let mut drawn = host::draw(drawn.state, (740.0, 300.0), plus);
-        assert!(host::words(&mut drawn).contains("Lamps.md, "));
+        assert!(host::words(&mut drawn).contains("Lamps.md"));
         host::click(&mut drawn, "back-2099-12-31-0a1b2c3d4e5f");
         let mut input = back["request"]["body"]["input"].clone();
         input["session"] = json!(LIGHTHOUSE_COORDINATOR);
@@ -706,6 +740,46 @@ mod tests {
         assert!(host::words(&mut drawn).contains("The trash is empty"));
         host::click(&mut drawn, "trash");
         assert!(!host::words(&mut drawn).contains("The trash is empty"));
+    }
+
+    #[test]
+    fn the_user_is_told_of_the_trash_until_they_know() {
+        let told_of = example("told");
+        let mut stage = opened(Look::dark(), DOC, DOC_TEXT);
+        assert_eq!(asked(&stage).len(), 1, "it looks by itself");
+        answers(&mut stage, Ok(told_of["response"]["body"]["output"].clone()));
+        let mut drawn = host::draw(stage, SIZE, told);
+        let words = host::words(&mut drawn);
+        for part in ["Lamps.md went to the trash", "It stays in /work/lighthouse/.projectile/trash for 7 days"] {
+            assert!(words.contains(part), "{words}");
+        }
+        // It stays however long that takes.
+        drawn.state.clock = 1e6;
+        drawn.frame(1.0);
+        host::click(&mut drawn, "trash-known");
+        assert_eq!(asked(&drawn.state).last(), Some(&("told", &told_of["request"]["body"]["input"])));
+        let answer = trash_of(&[("a", "Lamps.md", Some(7))], drawn.state.now);
+        answers(&mut drawn.state, Ok(answer));
+        let mut drawn = host::draw(drawn.state, SIZE, told);
+        assert!(!host::words(&mut drawn).contains("went to the trash"));
+    }
+
+    #[test]
+    fn the_window_looks_into_the_trash_when_a_conversation_has_ended() {
+        let mut stage = opened(Look::dark(), DOC, DOC_TEXT);
+        let looks = |stage: &mut Window, clock: f64| {
+            stage.clock = clock;
+            poll(stage, &mut Tx::default());
+            asked(stage).len()
+        };
+        assert_eq!(looks(&mut stage, 60.0), 1);
+        hear(&mut stage, &Update::Gone("ses_another".into()), &mut Tx::default());
+        assert_eq!(looks(&mut stage, 61.0), 1, "the plugin has only just heard of it");
+        assert_eq!(looks(&mut stage, 64.0), 2);
+        assert_eq!(looks(&mut stage, 600.0), 2);
+        assert_eq!(looks(&mut stage, 700.0), 3, "it may have ended elsewhere");
+        hear(&mut stage, &Update::Connected, &mut Tx::default());
+        assert_eq!(asked(&stage).len(), 4);
     }
 
     #[test]

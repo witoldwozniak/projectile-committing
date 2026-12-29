@@ -182,6 +182,7 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .child(strip)
         .child(look::line_across(look))
         .child(col().w_full().h(0.0).grow(1.0).min_h(0.0).child(content))
+        .children((at == 0).then(|| s.notice(session)).flatten())
         .children(sheet)
 }
 
