@@ -2247,3 +2247,27 @@ fn whoever_loses_their_chat_on_the_display_hears_where_their_words_are() {
         assert_eq!(text(&drawn, HERE), "Half a\ne sk", "card: {card}");
     }
 }
+
+/// They close the line above the text box with a click, and go on with Tab, or back with Shift+Tab. "Send" is no place to go to by
+/// that, either: the next Enter would send what they were writing.
+#[test]
+fn tab_after_a_click_never_leads_to_send() {
+    for shift in [false, true] {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "Half a");
+        drawn.update(|s, _| s.problem = Some("Something is wrong.".into()));
+        frames(&mut drawn);
+        clicks(&mut drawn, "close-problem");
+        for key in [
+            KeyEvent { key: Key::Tab, mods: Mods { shift, ..Mods::NONE } },
+            KeyEvent { key: Key::Enter, mods: Mods::NONE },
+        ] {
+            drawn.key(key);
+            frames(&mut drawn);
+        }
+        assert_eq!(text(&drawn, HERE), "Half a", "it isn't sent, with shift: {shift}");
+        let keyboard = has_keyboard(&drawn).map(|(path, _)| path).unwrap_or_default();
+        assert!(!keyboard.contains("/foot-of-"), "with shift: {shift}: {keyboard}");
+    }
+}
