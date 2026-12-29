@@ -232,8 +232,7 @@
 			"renew": "Agents have a sign-in of their own at Proton Pass, so signing in yourself changes nothing. Make a token for them with `pass-cli agent create`, save it at the place that the page for all projects names under \"Secrets\", and start the team again. team/config/setups/README.md says how.",
 			"source": "https://protonpass.github.io/pass-cli/commands/agent/"
 		},
-		"by_name": "Agents use `pass-cli` with a sign-in of their own, and never with the user's. Call it as `pass-cli`, not by a path or a link, and leave its variables as they are.",
-		"keeps": ["PROTON_PASS_SESSION_DIR", "PROTON_PASS_PERSONAL_ACCESS_TOKEN"],
+		"by_name": "Agents use `pass-cli` with a sign-in of their own, and never with the user's. Call it as `pass-cli`, not by a path or a link, in a command of its own that leaves `PATH` and its variables as they are.",
 		"looks": ["info", "vault list", "--version"],
 		"help": true,
 		"sources": ["https://protonpass.github.io/pass-cli/commands/item/", "https://protonpass.github.io/pass-cli/commands/agent/"]

@@ -50,10 +50,9 @@ export interface Known {
 	always?: (string | { words: string; /** Unless the next word fits this. */ unless: string })[]
 	/** The same in words, for the page. */
 	always_says?: string
-	/** Why it has to be called by its name alone. Then our own program stands in front of it (shims.ts). */
+	/** Why it has to be called by its name alone, in a command that leaves its surroundings as they are. Then our own program stands in
+	 * front of it (shims.ts). */
 	by_name?: string
-	/** Variables that a command which uses it may not name. */
-	keeps?: string[]
 	/** Whether `--help` behind a command only explains it. */
 	help?: boolean
 	/** Where the above comes from. */
@@ -116,6 +115,17 @@ export function judge(question: Question): Verdict {
 	}
 }
 
+/** What can give a program another `PATH` or other variables, or find it elsewhere, in the text of a command. */
+const SURROUNDINGS = new RegExp(
+	[
+		String.raw`\bPATH\+?=|\$\{!|\bBASH_ENV\b`,
+		String.raw`\benv\s+-(?!-help|-version)|--ignore-environment|\bexec\s+-|\bcommand\s+-\w*p|-(exec|ok)(dir)?\b`,
+		String.raw`(^|[\s;&|({])(source|\.|unset|hash|alias)\s`,
+		String.raw`\b(ba|z|k|mk|da|fi|c|tc)?sh\s([^;|&\n]*\s)?(-\w*l\w*|--login)\b`,
+	].join("|"),
+	"m",
+)
+
 class Judge {
 	readonly #reaches = new Map<string, { tool: string; reach: Reach }>()
 	readonly #budget = new Budget()
@@ -130,20 +140,25 @@ class Judge {
 			for (const name of [tool, ...(KNOWN.find((one) => one.name === tool)?.also ?? [])]) this.#reaches.set(name.toLowerCase(), { tool, reach })
 	}
 
+	/** All words of all commands, without their quotes. */
+	#plain = ""
+
 	script(source: string): Found {
 		const itself = (program: string) => {
 			const found = this.#reaches.get(program)
 			return found !== undefined && !START.has(found.tool)
 		}
+		const steps = walk(source, { itself, whole: this.whole, budget: this.#budget })
+		this.#plain = steps.map((step) => (step.kind === "command" ? step.words.map(({ text }) => text).join(" ") : step.kind === "unclear" ? "" : step.text)).join("\n")
 		return worst(
-			walk(source, { itself, whole: this.whole, budget: this.#budget }).map((step) => {
+			steps.map((step) => {
 				if (startsItself(step, this.real)) return { rank: DENY, why: ITSELF }
 				if (step.kind === "unclear") return this.limited ? this.unclear() : FREE
 				if (step.kind !== "command") return this.#mention(step.text)
 				const [head, ...rest] = step.words
 				const found = head!.sure ? this.#tool(head!.text, true) : undefined
-				const own = found ? this.#reach(found, rest, head!.text) : FREE
-				return step.speaks ? own : worst([own, this.#within(rest, step.more)])
+				const own = found ? this.#reach(found, rest, head!.text, true) : FREE
+				return step.speaks || step.names ? own : worst([own, this.#within(rest, step.more)])
 			}),
 		)
 	}
@@ -166,7 +181,7 @@ class Judge {
 			const tool = word.sure ? this.#tool(word.text.replace(/(?<=.)@[^/]*$/, ""), word.text.includes("/")) : undefined
 			if (!tool) return FREE
 			this.#budget.spend(words.length)
-			return this.#reach(tool, [...words.slice(index + 1), ...(more ? [{ text: HOLE, fixed: false, sure: false }] : [])], word.text)
+			return this.#reach(tool, [...words.slice(index + 1), ...(more ? [{ text: HOLE, fixed: false, sure: false }] : [])], word.text, false)
 		})
 		return worst(found)
 	}
@@ -188,12 +203,17 @@ class Judge {
 		return real === undefined ? undefined : this.#reaches.get(basename(real).toLowerCase())
 	}
 
-	/** `program` is how it is called. */
-	#reach({ tool, reach }: { tool: string; reach: Reach }, words: Word[], program: string): Found {
+	/** `program` is how it is called, and `head` that it is the command itself, and not a word of another one. */
+	#reach({ tool, reach }: { tool: string; reach: Reach }, words: Word[], program: string, head: boolean): Found {
 		if (reach === "never") return { rank: DENY, why: says(tool, reach) }
-		const { by_name, keeps = [] } = KNOWN.find((one) => one.name === tool) ?? {}
-		// By its path, by a link to it, or with other variables it would go around the program in front.
-		if (by_name && (program !== tool || keeps.some((name) => this.whole.includes(name)))) return { rank: DENY, why: by_name }
+		const { by_name } = KNOWN.find((one) => one.name === tool) ?? {}
+		if (by_name) {
+			// By its path, by a link to it, or without the variable it would go around the program in front.
+			const text = `${this.whole}\n${this.#plain}`
+			if (program === tool ? text.includes("PROTON_PASS") : head || this.real(program) !== undefined) return { rank: DENY, why: by_name }
+			// Here it may, and there are good reasons for a clean shell.
+			if (SURROUNDINGS.test(text)) return { rank: ASK, why: `This also changes what surrounds \`${tool}\`, so it could run with your own sign-in and not with the agents'. ${by_name}` }
+		}
 		if (reach === "freely") return always(tool, words) ? { rank: ASK, why: `This is always asked for, however far agents may go with \`${tool}\`.` } : FREE
 		if (reach === "look_only" && looks(tool, words)) return FREE
 		return { rank: ASK, why: says(tool, reach) }

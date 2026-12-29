@@ -286,3 +286,19 @@ test("pass-cli is called by its name alone, because our own program stands in fr
 	// A link counts for the other tools too, wherever it stands.
 	expect(judge({ parts: ["env /home/x/hub pr merge 7"], tools: reaches({ ...none, gh: "never" }), real: (program) => (program === "/home/x/hub" ? "/usr/bin/gh" : undefined) }).effect).toBe("deny")
 })
+
+test("a name that only looks like pass-cli is only a name, and where its surroundings are changed, the user is asked", () => {
+	const real = (program: string) => (program === "/home/x/.local/bin/pass-cli" ? "/home/x/.local/bin/pass-cli" : undefined)
+	const by = (command: string, reach: Reach) => judge({ parts: [command], whole: command, tools: reaches({ ...none, "pass-cli": reach }), real }).effect
+	const names = ["git push origin fix/pass-cli", "git push -u origin fix/pass-cli", "git switch -c fix/pass-cli", "git checkout -b fix/pass-cli", "git clone https://github.com/protonpass/pass-cli", "cd ~/src/pass-cli", "git add tools/pass-cli", "curl https://protonpass.github.io/pass-cli/"]
+	for (const command of [...names, "cat docs/pass-cli.md", "rg pass-cli", "ls ~/.local/bin/pass-cli"]) for (const reach of LEVELS) expect([command, reach, by(command, reach)]).toEqual([command, reach, undefined])
+	// Where it isn't certain that nothing is started, the user is asked, as for each tool.
+	const perhaps = ["git clone -u x/pass-cli y", "git push --receive-pack=x/pass-cli origin", "git clone ext::x/pass-cli", "git -c core.pager=x log x/pass-cli", "make x/pass-cli"]
+	for (const command of perhaps) expect([command, by(command, "look_only")]).toEqual([command, "ask"])
+	const plain = ["pass-cli info", "cd x && pass-cli info | head -3", "bash -c 'pass-cli info'", "LANG=C pass-cli info", "export LANG=C; pass-cli vault list > vaults.txt", "echo pass-cli | xargs echo"]
+	for (const command of plain) expect([command, by(command, "freely")]).toEqual([command, undefined])
+	const changed = ["PATH=/x:$PATH pass-cli info", "export PATH=/x; pass-cli info", "env - pass-cli info", "env -i pass-cli info", "e'n'v --ignore-environment pass-cli info", "bash -lc 'pass-cli info'", "bash --login -c 'pass-cli info'", "source x.sh; pass-cli info", ". ./x.sh && pass-cli info", "exec -c pass-cli info", "command -p pass-cli info", "unset X; pass-cli info", "hash -p /x/y pass-cli; pass-cli info", "BASH_ENV=x bash -c 'pass-cli info'", "find /x -name pass-cli -exec {} info ';'", "env -i HOME=$HOME bash -lc 'pass-cli info'"]
+	for (const command of changed) for (const reach of LEVELS) expect([command, reach, by(command, reach)]).toEqual([command, reach, reach === "never" ? "deny" : "ask"])
+	expect(judge({ parts: ["env -i pass-cli info"], tools: reaches({ ...none }) }).why).toContain("your own sign-in")
+	for (const reach of LEVELS) expect(by("env /home/x/.local/bin/pass-cli info", reach)).toBe("deny")
+})
