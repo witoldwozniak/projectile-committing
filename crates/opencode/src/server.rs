@@ -2,12 +2,37 @@
 //! reached is said in the terminal instead of in an empty window.
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use opencode_kit::client::Server;
 use opencode_kit::local_service::discover_local_server;
 
 /// Where a server listens when nothing says otherwise.
 const DEFAULT_SERVER: &str = "http://127.0.0.1:4096";
+
+/// The variable with the server's password.
+pub const PASSWORD: &str = "OPENCODE_SERVER_PASSWORD";
+
+/// What it held when the program started.
+static KEPT: OnceLock<Option<String>> = OnceLock::new();
+
+/// Reads the server's password and takes it out of the variables, so that no program that is started from here gets it. One
+/// that needs it is given [`password`] by name.
+///
+/// # Safety
+///
+/// It has to be the first thing that a program does: no other thread may read or change the variables meanwhile.
+pub unsafe fn take_password() {
+    let kept = std::env::var(PASSWORD).ok();
+    assert!(KEPT.set(kept).is_ok(), "it was taken already");
+    // SAFETY: there is no other thread, as this function asks for.
+    unsafe { std::env::remove_var(PASSWORD) };
+}
+
+/// The password that [`take_password`] took.
+pub fn password() -> Option<&'static str> {
+    KEPT.get()?.as_deref()
+}
 
 /// The server's address to show a person: without a name and password that may stand in it.
 pub fn address(server: &Server) -> String {
@@ -20,9 +45,10 @@ pub fn address(server: &Server) -> String {
 /// The OpenCode service running on this computer, or the one that `OPENCODE_SERVER_URL` names.
 pub fn find_server() -> Result<Server, String> {
     let named = std::env::var("OPENCODE_SERVER_URL").ok().filter(|url| !url.is_empty());
-    let server = match &named {
-        Some(url) => Server::new(url),
-        None => discover_local_server(&Server::new(DEFAULT_SERVER)),
+    let server = match (&named, password()) {
+        (Some(url), Some(password)) => Server::new(url).with_password(password),
+        (Some(url), None) => Server::new(url),
+        (None, password) => here(password),
     };
     if server.reachable() {
         return Ok(server);
@@ -33,6 +59,25 @@ pub fn find_server() -> Result<Server, String> {
         "Start one with `opencode serve`, or name a running one with OPENCODE_SERVER_URL and OPENCODE_SERVER_PASSWORD."
     };
     Err(format!("No OpenCode server answers at {}. {hint}", address(&server)))
+}
+
+/// The server of this computer. A service has its own password in a file, and `password` is for any other.
+fn here(password: Option<&str>) -> Server {
+    let found = discover_local_server(&Server::new(DEFAULT_SERVER));
+    let Some(password) = password else { return found };
+    // A browser has no variables, so it never comes here.
+    #[cfg(target_arch = "wasm32")]
+    let answers = |_: &Server| false;
+    #[cfg(not(target_arch = "wasm32"))]
+    let answers = |server: &Server| {
+        server.reachable() && opencode_kit::async_task::block_on_fast(server.get("/api/info")).is_ok()
+    };
+    if answers(&found) {
+        return found;
+    }
+    // OpenCode's client looks for the password in the variables, where it isn't any more.
+    let given = Server::anonymous(DEFAULT_SERVER).with_password(password);
+    if given.base == found.base || answers(&given) { given } else { found }
 }
 
 /// The directory as the server knows it. Only a server on this computer shares our files, so a relative path means
