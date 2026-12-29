@@ -221,7 +221,9 @@ pub fn troubles(s: &App, p: &Pal, words: Vec<String>) -> Vec<El> {
     if let Some(problem) = &s.problem {
         let close = icon_button(p, "close-problem", "Close this message", &icons::CLOSE_SMALL)
             .on_press(|s: &mut App, _: &mut Tx| s.problem = None);
-        lines.extend(said(p, vec![problem.clone()]).into_iter().map(|line| line.child(close.clone())));
+        // It stays the same line when another one comes above it, and whoever is on its button stays there.
+        let line = |line: El| line.key("problem").child(close.clone());
+        lines.extend(said(p, vec![problem.clone()]).into_iter().map(line));
     }
     lines
 }
