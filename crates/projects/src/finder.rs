@@ -446,6 +446,23 @@ impl Finder {
     }
 }
 
+const WIDE: &str = "Your home folder is in there. Agents could read and change everything in it, such as your keys and \
+                    documents. Enter opens it anyway. A folder for each project is safer.";
+
+/// Starts a conversation in `folder`. One that holds everything the user has is named first, and opens the second time.
+fn open_folder<H: ProjectsHost>(s: &mut H, folder: String, tx: &mut Tx) {
+    if s.same_folders()
+        && host::holds_home(std::path::Path::new(&folder))
+        && let Some(finder) = &mut s.projects_mut().finder
+        && !finder.problem.as_ref().is_some_and(|problem| problem.why == WIDE && problem.typed == folder)
+    {
+        finder.query = TextEdit::new(&folder);
+        finder.fails(WIDE.into());
+        return tx.focus("finder-field", false);
+    }
+    run(s, Act::Go(Place::New(folder)), tx);
+}
+
 /// Has the user pick the folder of a project in a window of the system.
 fn pick<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
     if std::mem::replace(&mut s.projects_mut().picks, true) {
@@ -468,7 +485,7 @@ fn pick<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
             })
         };
         match folder.and_then(name) {
-            Ok(folder) => run(s, Act::Go(Place::New(folder)), tx),
+            Ok(folder) => open_folder(s, folder, tx),
             // Where the path can still be typed.
             Err(problem) => match &mut s.projects_mut().finder {
                 Some(finder) if finder.mode == Mode::Folder => {
@@ -489,7 +506,7 @@ fn enter<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
         let whole = query.starts_with('/') || query.as_bytes().get(1) == Some(&b':');
         if whole {
             let folder = if query.len() > 1 { query.trim_end_matches('/') } else { &query };
-            run(s, Act::Go(Place::New(folder.to_owned())), tx);
+            open_folder(s, folder.to_owned(), tx);
         } else if let Some(finder) = &mut s.projects_mut().finder {
             finder.fails("Write the whole path, such as /home/me/project.".into());
         }

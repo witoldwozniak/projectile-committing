@@ -89,6 +89,8 @@ pub struct App {
     last: HashMap<String, String>,
     /// The folder the window was started in. Its project is always shown.
     directory: String,
+    /// [`Launch::by_chance`].
+    by_chance: bool,
     /// The last thing that went wrong outside a conversation.
     pub problem: Option<String>,
     pub missing: crate::missing::Part,
@@ -158,6 +160,7 @@ impl App {
             open: id.clone(),
             last: HashMap::new(),
             directory: launch.directory.clone(),
+            by_chance: launch.by_chance,
             problem,
             focused: false,
             lists: (false, false),
@@ -759,7 +762,9 @@ impl App {
         let open: HashSet<String> = drafts.filter(|home| *home != around).collect();
         let mut open: Vec<String> = open.into_iter().collect();
         open.sort_unstable();
-        open.insert(0, around);
+        if !self.by_chance {
+            open.insert(0, around);
+        }
         self.store.arrange(&open);
     }
 

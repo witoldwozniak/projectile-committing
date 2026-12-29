@@ -27,6 +27,7 @@ fn asking_in(directory: &str, start: bool) -> (App, Asked) {
         directory: directory.into(),
         conversation,
         start,
+        by_chance: false,
         kept,
     });
     app.attach(std::sync::Arc::new(|| {}));
@@ -358,7 +359,7 @@ fn files_and_chips_of_a_conversation_that_was_deleted_move_too() {
 fn window_with(conversation: Conversation, kept: Kept) -> App {
     let (agents, _) = opencode::testing::opencode();
     let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
-    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, by_chance: false, kept });
     app.attach(std::sync::Arc::new(|| {}));
     app
 }
@@ -414,7 +415,7 @@ fn a_message_to_a_conversation_that_exists_never_starts_one() {
     let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
     let kept = Kept::read(crate::kept::tests::nowhere()).unwrap();
     let conversation = Conversation::Open(ROOT.into());
-    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, by_chance: false, kept });
     app.attach(std::sync::Arc::new(|| {}));
     asked.take(&app.agents);
     let id = say(&mut app, "Hello");
@@ -476,7 +477,8 @@ fn a_conversation_that_is_not_listed_is_looked_up_when_it_is_opened() {
     let window = |conversation, kept| {
         let (agents, asked) = opencode::testing::opencode();
         let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
-        let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+        let mut app =
+            App::new(Launch { agents, tracker, directory, conversation, start: false, by_chance: false, kept });
         app.attach(std::sync::Arc::new(|| {}));
         (app, asked)
     };
@@ -854,6 +856,19 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     assert!(
         missing.says.starts_with("Reactions, replies, tasks") && missing.why.starts_with("The work tracker stopped.")
     );
+}
+
+#[test]
+fn a_home_folder_that_nobody_named_is_no_project() {
+    let shown = |by_chance: bool| {
+        let mut app = app();
+        app.by_chance = by_chance;
+        arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+        app.arrange();
+        app.store.projects.order().to_vec()
+    };
+    assert_eq!(shown(false), ["/lamp", "/work"]);
+    assert_eq!(shown(true), ["/lamp"]);
 }
 
 /// Somebody else changed the task just then. The window stops it again, so there is nothing to tell.

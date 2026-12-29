@@ -330,6 +330,25 @@ fn a_folder_becomes_a_project_by_its_whole_path() {
     assert_eq!(drawn.state.done, [Done::Went(Place::New("/work/new".into()))]);
 }
 
+#[test]
+fn a_folder_with_everything_in_it_opens_only_when_the_user_means_it() {
+    let mut drawn = drawn(project(Look::dark()));
+    let mut enter = |typed: &str| {
+        drawn.update(|s, tx| {
+            finder::open(s, Mode::Folder, tx);
+            finder::write(s, typed);
+        });
+        drawn.frame(0.1);
+        press(&mut drawn, Key::Enter, Mods::NONE);
+        (words(&mut drawn).contains("Your home folder is in there"), drawn.state.done.clone())
+    };
+    let home = std::env::home_dir().unwrap().to_str().unwrap().to_owned();
+    assert_eq!(enter(&home), (true, Vec::new()));
+    assert_eq!(enter("/"), (true, Vec::new()));
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    assert_eq!(drawn.state.done, [Done::Went(Place::New("/".into()))]);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_folder_that_is_picked_opens_under_its_own_name() {

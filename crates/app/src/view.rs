@@ -162,6 +162,7 @@ mod tests {
             directory: "/work".into(),
             conversation: Conversation::New("ses_new".into()),
             start: false,
+            by_chance: false,
             kept: Kept::read(crate::kept::tests::nowhere()).unwrap(),
         });
         app.attach(std::sync::Arc::new(|| {}));
