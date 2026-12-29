@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use look::{Look, corner, motion, size, space, text};
+use look::{Look, Ringed, corner, motion, size, space, text};
 use rune::{Align, El, Icon, Side, TextEdit, Tx, col, el, icon, row};
 use rune_kit::{Kit, TextArea};
 use rune_theme_opencode::icons as shared;
@@ -357,7 +357,7 @@ pub(crate) fn bar<H: ConversationHost>(s: &H, on: &On, marks: Option<&Marks>) ->
                 .radius(corner::ROW)
                 .hover(look.selected)
                 .press_scale(motion::PRESSED)
-                .focus_ring(2.0, 0.0, look.accent)
+                .ring(look)
                 .child(rune::text(YES).font(text::BODY))
                 .on_press(move |s: &mut H, _: &mut Tx| react(s, &yes, YES)),
         )
@@ -443,7 +443,7 @@ fn item<H: ConversationHost>(
         .radius(corner::ROW)
         .hover(look.selected)
         .press(look.line)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .children(glyph.map(|glyph| icon(glyph, 16.0).color(look.muted)))
         .child(rune::text(words.to_owned()).font(text::BODY).color(look.text).truncate().shrink().min_w(0.0))
         .on_press(move |s: &mut H, tx: &mut Tx| {
@@ -464,7 +464,7 @@ fn emoji<H: ConversationHost>(look: &Look, on: &On) -> El {
             .radius(corner::ROW)
             .hover(look.selected)
             .press_scale(motion::PRESSED)
-            .focus_ring(2.0, 0.0, look.accent)
+            .ring(look)
             .child(rune::text(emoji).font(text::TITLE))
             .on_press(move |s: &mut H, _: &mut Tx| {
                 close(s);
@@ -582,7 +582,7 @@ fn passes_on<H: ConversationHost>(s: &H, on: &On, kit: &Arc<Kit>) -> Vec<El> {
                 .radius(corner::ROW)
                 .hover(look.selected)
                 .press(look.line)
-                .focus_ring(2.0, 0.0, look.accent)
+                .ring(look)
                 .child(rune::text(words).font(text::BODY).color(look.text).truncate().shrink().min_w(0.0))
                 .on_press(move |s: &mut H, _: &mut Tx| {
                     close(s);
