@@ -1044,6 +1044,29 @@ fn why_nobody_is_known_to_answer_is_told_until_it_is_over() {
         assert_eq!(window.hear(&mut code).unanswered("/work").is_some(), is_unknown, "{words}");
         code.hear_call(new(lead()));
     }
+    // Another window knows of it. This one asks when a conversation without an agent is opened, once.
+    let looks =
+        |asked: &Asked, code: &Opencode| asked.take(code).iter().filter(|a| *a == "who answers in /work").count();
+    let page = || Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) };
+    asked.take(&code);
+    exists(&mut code);
+    code.hear_call(page());
+    code.hear_call(page());
+    assert_eq!(looks(&asked, &code), 1);
+    code.hear_call(now(Answers::Unknown));
+    assert!(window.hear(&mut code).unanswered("/work").is_none(), "nobody can tell that later");
+    open(&mut code, ROOT, "/work");
+    code.hear_call(page());
+    code.hear_call(now(Answers::Unfit));
+    assert!(window.hear(&mut code).unanswered("/work").is_some());
+    code.hear_call(new(lead()));
+    let led = json!({"id": "ses_led", "agent": "lead", "location": {"directory": "/work"}, "time": {"created": 1, "updated": 1}});
+    code.hear_info(theirs::parse_session(&led));
+    open(&mut code, "ses_led", "/work");
+    code.hear_call(Heard::Page { session: "ses_led".into(), asked: 1, messages: page_of(Vec::new(), None) });
+    asked.take(&code);
+    code.hear_call(now(Answers::Unfit));
+    assert!(window.hear(&mut code).unanswered("/work").is_none(), "that one has its agent");
     // It is looked at again from time to time, and a late answer brings nothing back.
     code.hear_call(new(file()));
     code.hear_call(Heard::Picked { session: "ses_a".into() });

@@ -17,7 +17,7 @@ use types::Ticket;
 use types::agents::DisplayRefusal;
 
 use crate::guard;
-use crate::reasons::plain;
+use crate::reasons::{note, of_server, plain};
 
 /// The name of the plugin's calls. OpenCode keeps what each session shows under the plugin's id, which is the same, so
 /// it has the program's old name: with another one, every canvas would be empty.
@@ -125,7 +125,10 @@ fn refusal(error: &WireError) -> DisplayRefusal {
         WireKind::Status { status: 404, .. } => DisplayRefusal::NoPlugin,
         _ if is_unavailable(error) => DisplayRefusal::NoPlugin,
         // The words of the plugin when it refused, without the transport's.
-        WireKind::Status { status: 400, message: Some(message), .. } => DisplayRefusal::Refused(message.clone()),
+        WireKind::Status { status: 400, message: Some(message), .. } => {
+            note(message);
+            DisplayRefusal::Refused(of_server(message))
+        }
         _ => DisplayRefusal::Failed(plain(error)),
     }
 }
