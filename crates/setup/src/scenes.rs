@@ -18,6 +18,7 @@ pub(crate) struct Window {
     pub starts: bool,
     pub started: u32,
     pub ran: Vec<String>,
+    pub went: Vec<crate::Page>,
 }
 
 impl SetupHost for Window {
@@ -39,11 +40,14 @@ impl SetupHost for Window {
     fn start(&mut self, _: &mut Tx) {
         self.started += 1;
     }
-    fn has_terminal(&self) -> bool {
+    fn has_team(&self) -> bool {
         !self.starts
     }
     fn run(&mut self, command: &str, _: &mut Tx) {
         self.ran.push(command.to_owned());
+    }
+    fn open_page(&mut self, page: crate::Page, _: &mut Tx) {
+        self.went.push(page);
     }
     fn say(&mut self, why: String) {
         panic!("{why}");
@@ -62,7 +66,15 @@ pub(crate) fn tell(name: &str) -> Tell {
 
 /// Before anything is known.
 pub(crate) fn empty(look: Look) -> Window {
-    Window { look, state: State::default(), asked: Vec::new(), starts: true, started: 0, ran: Vec::new() }
+    Window {
+        look,
+        state: State::default(),
+        asked: Vec::new(),
+        starts: true,
+        started: 0,
+        ran: Vec::new(),
+        went: Vec::new(),
+    }
 }
 
 pub(crate) fn first(look: Look) -> Window {

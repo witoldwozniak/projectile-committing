@@ -66,6 +66,13 @@ test("settings for Bun in the project run nothing beside the secrets, and change
 	}
 })
 
+test("what the system loads into programs is loaded into none that holds a secret", async () => {
+	const { out, errors } = await masked('echo "$LD_PRELOAD"', { S: "x-x-x" }, [], undefined, { LD_PRELOAD: "/nowhere/first.so" })
+	expect(out).toBe("/nowhere/first.so\n")
+	// The system says it for each: the script, `env` and the command's shell. The two in between, and what they start, don't get it.
+	expect(errors.match(/cannot be preloaded/g)?.length).toBe(3)
+})
+
 test("a sign-in of the server is hidden too, and the command doesn't get it", async () => {
 	expect((await masked("echo a server-password b; env", {}, ["server-password", "another-one"])).out).toMatch(/^a \[hidden\] b\n(?!.*(another-one|\[hidden\]))/s)
 })

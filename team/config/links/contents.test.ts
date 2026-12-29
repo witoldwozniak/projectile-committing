@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Rule } from "../setups/denied.ts"
 import { rules } from "../tasks/modes.ts"
-import { kept, moved, reading, renamed, searched, shown } from "./contents.ts"
+import { closed, kept, moved, reading, renamed, searched, shown } from "./contents.ts"
 import type { Match } from "./search.ts"
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-contents-")))
@@ -14,6 +14,7 @@ mkdirSync(join(folder, "deep"), { recursive: true })
 for (const name of [".env", ".env.local", ".env.example", "notes", "deep/app.env"]) writeFileSync(join(folder, name), "x")
 symlinkSync(".env", join(folder, "settings"))
 const place = { folder, project: folder, rules: rules("accept_edits", []) }
+const rule = (action: string, resource: string, effect: Rule["effect"]): Rule => ({ action, resource, effect })
 const secrets = [".env", ".env.local", "deep/app.env", "settings"]
 
 test("a file counts under the name it has and under the one it really is", () => {
@@ -23,6 +24,25 @@ test("a file counts under the name it has and under the one it really is", () =>
 	expect(reading("notes", { ...place, rules: rules("full_access", [{ action: "read", resource: "notes", effect: "deny" }]) })).toBe("deny")
 	// A folder in no repository.
 	expect(reading(".env", { ...place, project: "/" })).toBe("ask")
+})
+
+test("very many files at once count like each by itself", () => {
+	const names = [".env", ".env.local", ".env.example", "notes", "a.env/b", "ENV", ".envrc", "deep/app.env"]
+	mkdirSync(join(folder, "deep/work"), { recursive: true })
+	symlinkSync("deep", join(folder, "down"))
+	const read = (resource: string, effect: Rule["effect"]) => rule("read", resource, effect)
+	const all = [place.rules, rules("ask_first", []), rules("full_access", [read("deep/*", "deny")]), [read("*", "allow"), read("deep/?otes", "ask"), rule("re*", "../*", "deny")], []]
+	for (const [at, one] of all.entries())
+		for (const [here, project] of [[folder, folder], [join(folder, "deep"), folder], [folder, "/"], [join(folder, "deep/work"), join(folder, "deep")]])
+			for (const root of [folder, join(folder, "deep"), join(folder, "down"), home]) {
+				const where = { folder: here!, project: project!, rules: one }
+				const paths = names.map((path) => ({ path }))
+				expect([at, here, project, root, closed(paths, root, where)]).toEqual([at, here, project, root, paths.filter(({ path }) => reading(join(root, path), where) !== "allow")])
+			}
+	const many = Array.from({ length: 200_000 }, (_, at) => ({ path: `packages/one/src/deep/file${at}.ts` }))
+	const before = performance.now()
+	expect(closed([...many, { path: "x/.env" }], folder, place)).toEqual([{ path: "x/.env" }])
+	expect(performance.now() - before).toBeLessThan(2000)
 })
 
 test("the names that are kept are those the rules still ask about", () => {
