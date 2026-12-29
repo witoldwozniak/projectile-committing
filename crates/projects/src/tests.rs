@@ -2347,3 +2347,32 @@ fn an_agents_duel_hides_no_task_of_the_user_and_the_users_own_counts_what_waits(
     // What an attempt needs is said under "Duels", and counts all the same.
     assert_eq!(with(tracker::Author::User, Some("ses_duel_1")), (one, false));
 }
+
+/// Under "Tasks", a failed one would stand there with its model, and starting or stopping it goes past the duel.
+#[test]
+fn an_attempt_has_no_row_no_stop_and_no_new_start_among_the_tasks() {
+    use tracker::{TaskState, Verdict};
+    let with = |by: tracker::Author, choice: Option<Verdict>, state: TaskState| {
+        let duel = tracker::Duel {
+            project: "project_1".into(),
+            task: "task_none".into(),
+            attempts: vec!["task_next_0".into()],
+            kind_of_work: "tests".into(),
+            choice,
+        };
+        let duel = tracker::sample("duel_1", by, 1, tracker::Content::Duel(duel));
+        let change = |task: &mut tracker::Task| (task.state, task.session) = (state, Some("ses_duel_1".to_owned()));
+        let mut drawn = drawn_in(waiting_task(change, vec![duel]), (1300.0, 3000.0));
+        settle(&mut drawn);
+        ["task", "stop", "start"].map(|what| drawn.find(&format!("{what}-task_next_0")).is_some())
+    };
+    let user = || tracker::Author::User;
+    for state in [TaskState::Working, TaskState::NeedsUser, TaskState::Failed] {
+        let bare = with(tracker::Author::Agent("ses_any".into()), None, state);
+        assert!(bare.contains(&true), "an agent's duel hides nothing of the user's: {state:?} {bare:?}");
+        assert_eq!(with(user(), None, state), [false; 3], "{state:?}");
+        assert_eq!(with(user(), Some(Verdict::Tie), state), [false; 3], "it lost: {state:?}");
+        let winner = Some(Verdict::Winner("task_next_0".into()));
+        assert_eq!(with(user(), winner, state), bare, "the winner is a task like any other: {state:?}");
+    }
+}
