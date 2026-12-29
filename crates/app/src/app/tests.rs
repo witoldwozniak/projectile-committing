@@ -2186,10 +2186,21 @@ fn a_window_whose_server_does_not_say_what_runs_asks_too() {
     assert!(closing::layer(&app).is_some() && app.problem.is_none(), "only the dialog says it");
     let (mut app, _) = closes_with_the_team();
     let long_ago = Instant::now().checked_sub(Duration::from_secs(3)).unwrap();
-    let Some(closing::Leaves::Asked(_, since)) = &mut app.leaves else { panic!("it asked") };
-    *since = long_ago;
+    let since = |app: &mut App, at: Instant| {
+        let Some(closing::Leaves::Asked(_, since)) = &mut app.leaves else { panic!("it asked") };
+        *since = at;
+    };
+    since(&mut app, long_ago + Duration::from_secs(2));
     app.poll(0.0, tx);
-    assert!(!closing::ends(&app) && closing::layer(&app).is_some());
+    assert!(matches!(app.leaves, Some(closing::Leaves::Asked(..))) && closing::layer(&app).is_some(), "it says so");
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close, "who sees that may close it at once");
+    let shortcut = rune::KeyEvent { key: rune::Key::Command('k'), mods: rune::Mods { ctrl: true, ..rune::Mods::NONE } };
+    let mut other = self::app();
+    assert!(crate::on_key(&mut other, &shortcut, tx) && ::projects::covers(&other), "it opens the search");
+    assert!(crate::on_key(&mut app, &shortcut, tx) && !::projects::covers(&app), "no shortcut works behind it");
+    since(&mut app, long_ago);
+    app.poll(0.0, tx);
+    assert!(matches!(app.leaves, Some(closing::Leaves::Runs(None))) && closing::layer(&app).is_some());
 }
 
 /// The dialog, as somebody uses it.
@@ -2209,6 +2220,44 @@ fn the_question_about_terminals_names_what_runs_and_both_answers_do_what_they_sa
         host::click(&mut drawn, key);
         assert!(drawn.find("closing").is_none() && drawn.state.leaves.is_none());
         assert_eq!((drawn.state.closing.is_some(), closing::ends(&drawn.state)), (ends, ends), "{key}");
+    }
+}
+
+/// Many press Enter on a question. In the text box behind it, that would send what isn't finished.
+#[test]
+fn nothing_behind_the_question_takes_keys_or_clicks() {
+    let asks = |app: &mut App| app.leaves = Some(closing::Leaves::Runs(Some(vec![runs("Terminal 1", "bun")])));
+    let saves = |app: &mut App| app.closing = Some(Instant::now() - Duration::from_secs(2));
+    for comes in [asks as fn(&mut App), saves] {
+        let mut app = closes_with_a_change(Default::default());
+        exists(&mut app);
+        app.page = Page::Talk;
+        text_box::insert(&mut app, ROOT, host::Insert::Text("not finished".into()), &mut Tx::default());
+        app.writing_mut().edit.focused = true;
+        let mut drawn = host::draw(app, (1200.0, 700.0), crate::view::view);
+        let press = |drawn: &mut rune::Runtime<App>, key: rune::Key| {
+            drawn.key(rune::KeyEvent { key, mods: rune::Mods::NONE });
+            drawn.frame(1.0 / 60.0);
+        };
+        let words = |drawn: &rune::Runtime<App>| drawn.state.writing().edit.text.to_string();
+        press(&mut drawn, rune::Key::Text("!".into()));
+        assert_eq!(words(&drawn), "not finished!", "the cursor is in the text box");
+
+        drawn.update(|s, _| comes(s));
+        drawn.frame(1.0 / 60.0);
+        assert!(drawn.find("closing").is_some());
+        press(&mut drawn, rune::Key::Text("x".into()));
+        let before = drawn.state.asked.len();
+        host::click(&mut drawn, "to-home");
+        assert!(drawn.state.page == Page::Talk && drawn.find("closing").is_some(), "a click behind it does nothing");
+        press(&mut drawn, rune::Key::Enter);
+        assert_eq!(words(&drawn), "not finished!");
+        let sends = |(_, asked): &(Ticket, Command)| matches!(asked, Command::Send { .. } | Command::Start(_));
+        assert!(!drawn.state.asked[before..].iter().any(sends), "and Enter sends nothing");
+        press(&mut drawn, rune::Key::Escape);
+        assert!(drawn.find("closing").is_none() && drawn.state.closing.is_none(), "Escape keeps the window");
+        press(&mut drawn, rune::Key::Text("?".into()));
+        assert_eq!(words(&drawn), "not finished!?", "the cursor is back");
     }
 }
 

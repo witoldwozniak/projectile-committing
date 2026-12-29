@@ -25,7 +25,7 @@ const EVERY: f64 = 0.7;
 /// One that took long to write rests this many times as long, so that a large file isn't written all the time.
 const RESTS: u32 = 10;
 /// But no longer than this, because what was typed meanwhile is in no copy. The disk may only have been busy.
-const LONGEST_REST: Duration = Duration::from_secs(10);
+const LONGEST_REST: Duration = Duration::from_secs(5);
 /// How long to wait when nothing could be written: the disk may be full.
 const AGAIN: Duration = Duration::from_secs(10);
 
@@ -634,8 +634,8 @@ mod tests {
         put(&mut writes, "large", Some(json!(2)));
         assert_eq!(writes.due(), Some(later));
         let seconds = Duration::from_secs_f64;
-        let rests = [0.01, 0.5, 4.0].map(|took| rest_after(seconds(took)));
-        assert_eq!(rests, [0.1, 5.0, 10.0].map(seconds));
+        let rests = [0.01, 0.4, 4.0].map(|took| rest_after(seconds(took)));
+        assert_eq!(rests, [0.1, 4.0, 5.0].map(seconds));
     }
 
     #[test]

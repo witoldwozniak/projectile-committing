@@ -82,6 +82,7 @@ beforeEach(async () => {
 		`if [ "$1" = --problem ]; then printf '%s\\n' "$2" >> "$HOME/problems"; exit; fi
 		echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"
 		echo "$PROJECTILE_COMMITTING_CONNECT" > "$HOME/connect"
+		echo $$ >> "$HOME/pids"
 		echo "$*" >> "$HOME/windows"
 		if [ -e "$HOME/crash" ]; then echo "the reason" >&2; exit 101; fi
 		while [ ! -e "$HOME/close" ]; do sleep 0.05; done`,
@@ -140,6 +141,8 @@ function standIn(does: string) {
 }
 
 const written = (name: string) => (existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "")
+/** The processes of the windows. */
+const pids = () => written("pids").split("\n").filter(Boolean).map(Number)
 const windows = () => written("windows").split("\n").filter(Boolean)
 const project = () => join(home, ".local/share/projectile-committing/project")
 const serverRuns = () =>
@@ -158,10 +161,10 @@ async function ask(path: string, body?: object) {
 }
 
 /** What the team says to a window that asks whether all ends with it (`crates/app/src/team.rs`). */
-function ends() {
+function ends(window: number) {
 	return new Promise<string>((resolve, reject) => {
 		let said = ""
-		const socket = reach(join(home, ".local/share/projectile-committing/control.sock"), () => socket.write('{"kind":"ends"}\n'))
+		const socket = reach(join(home, ".local/share/projectile-committing/control.sock"), () => socket.write(`{"kind":"ends","window":${window}}\n`))
 		socket.on("data", (data) => (said += data))
 		socket.on("error", reject)
 		socket.on("close", () => resolve(said))
@@ -196,12 +199,16 @@ async function until(what: string, check: () => boolean | Promise<boolean>) {
 test("from the app menu: later starts open windows of the same team, which ends when they're closed", async () => {
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
-	expect(await ends()).toBe("yes\n")
+	expect(await ends(pids()[0]!)).toBe("yes\n")
 	const later = start("--desktop", "--new")
 	expect(await later.exited).toBe(0)
 	await until("the second window", () => windows().length === 2)
 	// What runs in terminals stays with the other one.
-	expect(await ends()).toBe("no\n")
+	const [first, second] = pids()
+	expect(await ends(first!)).toBe("no\n")
+	// That one is closed at the same moment, before the first is gone, and the first is asked to close again.
+	expect(await ends(second!)).toBe("yes\n")
+	expect(await ends(first!)).toBe("no\n")
 	expect(windows()).toEqual([project(), `--new ${project()}`])
 	expect(await serverRuns()).toBe(true)
 
@@ -819,7 +826,7 @@ test("in a terminal: the team outlives its window, Enter opens it again, and the
 	const team = start()
 	const input = team.stdin as Bun.FileSink
 	await until("the window", () => windows().length === 1)
-	expect(await ends()).toBe("no\n")
+	expect(await ends(pids()[0]!)).toBe("no\n")
 	writeFileSync(join(home, "close"), "")
 	await Bun.sleep(3000)
 	expect(await serverRuns()).toBe(true)

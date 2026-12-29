@@ -111,12 +111,14 @@ fn says_no(control: &Path) -> bool {
         let mut team = UnixStream::connect(control)?;
         team.set_read_timeout(Some(ANSWERS))?;
         team.set_write_timeout(Some(ANSWERS))?;
-        team.write_all(b"{\"kind\":\"ends\"}\n")?;
-        let mut answer = [0; 3];
-        team.read_exact(&mut answer)?;
+        // Its number, because two windows can close at the same time.
+        writeln!(team, "{{\"kind\":\"ends\",\"window\":{}}}", std::process::id())?;
+        let mut answer = String::new();
+        // All of it, or the team's end of the socket breaks.
+        team.read_to_string(&mut answer)?;
         Ok::<_, std::io::Error>(answer)
     };
-    ask().is_ok_and(|answer| answer == *b"no\n")
+    ask().is_ok_and(|answer| answer == "no\n")
 }
 
 #[cfg(test)]
@@ -133,8 +135,8 @@ mod tests {
             let team = std::os::unix::net::UnixListener::bind(&control).unwrap();
             let answers = std::thread::spawn(move || {
                 let (mut window, _) = team.accept().unwrap();
-                let mut asks = [0; 15];
-                window.read_exact(&mut asks).unwrap();
+                let mut asks = String::new();
+                std::io::BufRead::read_line(&mut std::io::BufReader::new(&window), &mut asks).unwrap();
                 match answer {
                     Some(answer) => window.write_all(answer.as_bytes()).unwrap(),
                     None => std::thread::sleep(2 * ANSWERS),
@@ -142,7 +144,8 @@ mod tests {
                 asks
             });
             assert_eq!(Team::gone(control).ends_with_the_window(), ends, "{answer:?}");
-            assert_eq!(&answers.join().unwrap(), b"{\"kind\":\"ends\"}");
+            let asks = format!("{{\"kind\":\"ends\",\"window\":{}}}\n", std::process::id());
+            assert_eq!(answers.join().unwrap(), asks);
         }
         assert!(Team::gone(folder.join("nobody.sock")).ends_with_the_window());
     }

@@ -44,8 +44,8 @@ fn waits_for(s: &App) -> Vec<String> {
 pub fn asked(s: &mut App, tx: &mut Tx) -> CloseResponse {
     match s.leaves {
         // Nothing was said yet, so a second time can't mean that it may end.
-        Some(Leaves::Asked(..)) => return CloseResponse::Defer,
-        Some(Leaves::Runs(_)) => return CloseResponse::Close,
+        Some(Leaves::Asked(_, since)) if since.elapsed() < SAYS => return CloseResponse::Defer,
+        Some(_) => return CloseResponse::Close,
         None if s.closing.is_some() => return CloseResponse::Close,
         None => {}
     }
@@ -104,7 +104,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     match &s.leaves {
         Some(Leaves::Asked(_, since)) if since.elapsed() < TELLS => {
             tx.wake_after(Duration::from_millis(50));
-            return false;
+            return since.elapsed() >= SAYS;
         }
         Some(Leaves::Asked(..)) => {
             s.leaves = Some(Leaves::Runs(None));
@@ -129,8 +129,14 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 
 /// What the window asks or waits for, above everything else.
 pub fn layer(s: &App) -> Option<El> {
-    if let Some(Leaves::Runs(programs)) = &s.leaves {
-        return ends_in_terminals(s, programs.as_deref());
+    match &s.leaves {
+        Some(Leaves::Asked(_, since)) if since.elapsed() >= SAYS => {
+            let words = "Whatever it is ends when the app closes.";
+            return Some(dialog(s, "Looking at what runs in your terminals", Vec::new(), words, goes_on));
+        }
+        Some(Leaves::Asked(..)) => return None,
+        Some(Leaves::Runs(programs)) => return ends_in_terminals(s, programs.as_deref()),
+        None => {}
     }
     s.closing.filter(|since| since.elapsed() >= SAYS)?;
     let words = "What isn't saved when the window closes is kept, and the next window saves it.";
@@ -191,6 +197,8 @@ fn dialog(s: &App, title: &str, lines: Vec<String>, words: &str, anyway: fn(&mut
         .children(lines)
         .child(rune::text(words).font(text::SMALL).color(look.muted).wrap())
         .child(buttons);
+    // Nothing behind it takes keys or clicks: Enter would send what isn't finished.
+    let card = card.modal_tx(false, stays);
     let ground = col().key("closing-ground").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center();
-    ground.fill(rune::Color::BLACK.alpha(0.6)).child(card.on_escape(stays))
+    ground.fill(rune::Color::BLACK.alpha(0.6)).child(card)
 }
