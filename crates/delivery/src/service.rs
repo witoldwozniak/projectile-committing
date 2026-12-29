@@ -993,18 +993,8 @@ impl Service {
 
     /// A phone was paired. Whoever says it hears that it is kept only when it is, and says it again until then.
     fn paired(&mut self, who: Who, id: &str, phone: Pairing, now: Time) {
-        let news = match self.known().phones.get_mut(id) {
-            Some(known) if known.let_in || !phone.let_in => false,
-            Some(known) => {
-                known.comes_in();
-                true
-            }
-            None => {
-                self.known().phones.insert(id.to_owned(), phone);
-                true
-            }
-        };
-        if news {
+        if !self.memory.now.phones.contains_key(id) {
+            self.known().phones.insert(id.to_owned(), phone);
             self.tell_of_phone(id, now);
             // The settings decide about the sound, and about nothing else here.
             if let Some(sound) = notices::sound(&self.phone_notice(id), &self.settings, Looking::default()) {
@@ -1061,8 +1051,6 @@ impl Service {
             (phones::Asked::Keep(_), Stage::Keeps, Ok(true)) | (phones::Asked::Remove(_), Stage::Removes, Ok(_)) => {
                 self.forget_phone(id);
             }
-            // It was in, so it didn't end by itself: the user removed it elsewhere.
-            (phones::Asked::Keep(_), Stage::Keeps, Ok(false)) if phone.let_in => self.forget_phone(id),
             (phones::Asked::Keep(_), Stage::Keeps, Ok(false)) => {
                 self.known().phones.get_mut(id).expect("it was just there").stage = Stage::Ended;
                 self.tell_of_phone(id, now);
@@ -2044,8 +2032,8 @@ impl Service {
             }
             windows::News::Said(who, Said::Talks(talks)) => self.windows.entry(who).or_default().talks = talks,
             windows::News::Said(_, Said::Chose { key, choice }) => self.chosen(&key, &choice),
-            windows::News::Said(who, Said::Paired { id, name, at, let_in }) => {
-                self.paired(who, &id, Pairing::new(&name, at, let_in, self.wall), now);
+            windows::News::Said(who, Said::Paired { id, name, at }) => {
+                self.paired(who, &id, Pairing::new(&name, at, self.wall), now);
             }
             windows::News::Left(who) => {
                 let left = self.windows.remove(&who);

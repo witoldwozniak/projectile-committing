@@ -93,9 +93,6 @@ with a notification, whatever the settings are, with "Remove it" and "It's mine"
 After ten minutes without an answer the pairing ends, also when nothing ran meanwhile, and the note says that nothing got in.
 The program for phones counts them too and decides: a `keep` that comes too late gets `{"kept":false}`.
 
-A command in a terminal can let a phone in too, for when this program doesn't run. The program for phones then says `paired` with
-`let_in`. The note says that, and doesn't end by itself.
-
 The limit of this: a command of an agent runs as the same user. It can say on `delivery.sock` that the user chose "It's mine", or
 stop either program. Without a sandbox for such commands nothing here can prevent that.
 

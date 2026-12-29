@@ -15,11 +15,11 @@ const KEY: &str = "phone a";
 const PHONES: Who = 9;
 
 fn paired(world: &mut World) {
-    pair(world, "a", "iPhone", false);
+    pair(world, "a", "iPhone");
 }
 
-fn pair(world: &mut World, id: &str, name: &str, let_in: bool) {
-    let said = Said::Paired { id: id.into(), name: name.into(), at: START, let_in };
+fn pair(world: &mut World, id: &str, name: &str) {
+    let said = Said::Paired { id: id.into(), name: name.into(), at: START };
     world.hear(Heard::Windows(windows::News::Came(PHONES)));
     world.hear(Heard::Windows(windows::News::Said(PHONES, said)));
     world.hear(Heard::Windows(windows::News::Left(PHONES)));
@@ -98,7 +98,7 @@ fn the_same_pairing_is_one_question_and_two_with_one_name_are_two() {
     let did = world.done();
     assert!(shown(&did).is_empty());
     assert!(did.contains(&Did::Told(PHONES, Told::Paired("a".into()))), "it may not have heard it the first time");
-    pair(&mut world, "b", "iPhone", false);
+    pair(&mut world, "b", "iPhone");
     assert!(world.done().iter().any(|did| matches!(did, Did::Shown { key, .. } if key == "phone b")));
 }
 
@@ -223,41 +223,6 @@ fn a_yes_that_came_too_late_says_that_nothing_got_in() {
     world.done();
     world.hear(Heard::Phones(keep(), Ok(false)));
     assert_eq!(notes(&world.done(), 1)[0].title, "A device wasn't let in");
-}
-
-#[test]
-fn a_phone_that_a_command_let_in_is_told_as_that_and_never_as_one_that_stayed_out() {
-    // At once, while the user is asked, and after it was said that nothing got in.
-    for before in [None, Some(policy::MINUTE), Some(policy::HOUR)] {
-        let mut world = World::new(Settings::default());
-        world.window(1, true, &[]);
-        if let Some(time) = before {
-            paired(&mut world);
-            world.pass(time);
-        }
-        world.done();
-        pair(&mut world, "a", "iPhone", true);
-        let did = world.done();
-        assert!(did.contains(&Did::Told(PHONES, Told::Paired("a".into()))));
-        assert!(notes(&did, 1)[0].text.contains("can see and do everything"), "{}", notes(&did, 1)[0].text);
-        assert_eq!(shown(&did), [(ASKS.0, ASKS.1.to_vec())]);
-        // An older line that comes late takes nothing back.
-        paired(&mut world);
-        world.pass(policy::HOUR);
-        assert!(shown(&world.done()).is_empty());
-        chooses(&mut world, "remove");
-        assert_eq!(asked(&world.done()), [&remove()]);
-        world.hear(Heard::Phones(remove(), Err("It broke.".into())));
-        assert!(notes(&world.done(), 1)[0].text.contains("can see and do everything"));
-        world.hear(Heard::Phones(remove(), Ok(true)));
-        // Removed in the settings before the user says yes here.
-        pair(&mut world, "a", "iPhone", true);
-        chooses(&mut world, "keep");
-        world.done();
-        world.hear(Heard::Phones(keep(), Ok(false)));
-        let did = world.done();
-        assert!(is_gone(&did) && notes(&did, 1).is_empty());
-    }
 }
 
 #[test]

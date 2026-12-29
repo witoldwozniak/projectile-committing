@@ -30,17 +30,13 @@ pub const KEEP: &str = "keep";
 /// Read what became of it.
 pub const SEEN: &str = "seen";
 
-/// A phone that isn't dealt with yet. It sees and does nothing until the user said that it is theirs, here or with a command
-/// of the program for phones.
+/// A phone that isn't dealt with yet. It sees and does nothing until the user said that it is theirs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pairing {
     /// What the phone calls itself, in one short line.
     pub name: String,
     pub at: Time,
     pub stage: Stage,
-    /// That command let it in.
-    #[serde(default)]
-    pub let_in: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,7 +52,7 @@ pub enum Stage {
 }
 
 impl Pairing {
-    pub fn new(name: &str, at: Time, let_in: bool, now: Time) -> Pairing {
+    pub fn new(name: &str, at: Time, now: Time) -> Pairing {
         // Characters that nobody sees, or that turn the text around, could make the note say something else.
         let plain = |c: &char| {
             !c.is_control()
@@ -68,18 +64,9 @@ impl Pairing {
             name: if name.is_empty() { "no name".into() } else { name },
             at: at.min(now),
             stage: Stage::Asks,
-            let_in,
         };
         pairing.end(now);
         pairing
-    }
-
-    /// The command let it in, so nothing ends by itself any more.
-    pub fn comes_in(&mut self) {
-        self.let_in = true;
-        if self.stage == Stage::Ended {
-            self.stage = Stage::Asks;
-        }
     }
 
     /// Without an answer it ends by itself. Whether it did.
@@ -93,14 +80,13 @@ impl Pairing {
 
     /// When it ends by itself, if it does.
     pub fn until(&self) -> Option<Time> {
-        (self.stage == Stage::Asks && !self.let_in).then_some(self.at + policy::PAIRING)
+        (self.stage == Stage::Asks).then_some(self.at + policy::PAIRING)
     }
 
     /// How the user is asked, and told what became of the answer. `trouble` is why that didn't work yet.
     pub fn notice(&self, id: &str, trouble: Option<&str>) -> Notice {
         let choice = |id: &str, label: &str| Choice { id: id.into(), label: label.into() };
         let device = format!("\"{}\", paired {}", self.name, day_and_time(self.at));
-        let now = if self.let_in { "It can see and do everything." } else { "It sees and does nothing." };
         let (title, text, choices) = match (self.stage, trouble) {
             (Stage::Ended, _) => (
                 "A device wasn't let in",
@@ -116,15 +102,8 @@ impl Pairing {
             ),
             (Stage::Removes, Some(why)) => (
                 "A device isn't removed yet",
-                format!("{device}. {now} {why} The app keeps trying."),
+                format!("{device}. It sees and does nothing. {why} The app keeps trying."),
                 vec![choice(REMOVE, "Try now")],
-            ),
-            _ if self.let_in => (
-                "Is this device yours?",
-                format!(
-                    "{device}. A command in a terminal let it in, so it can see and do everything. If that wasn't you, remove it."
-                ),
-                vec![choice(REMOVE, "Remove it"), choice(KEEP, "It's mine")],
             ),
             _ => (
                 "Is this device yours?",
@@ -296,7 +275,7 @@ mod tests {
 
     #[test]
     fn a_name_is_one_short_line_that_everybody_sees() {
-        let name = |given: &str| Pairing::new(given, 0, false, 0).name;
+        let name = |given: &str| Pairing::new(given, 0, 0).name;
         assert_eq!(name("  My\nphone "), "My phone");
         assert_eq!(name("My\u{202e}enohp\u{200b}"), "My enohp");
         assert_eq!(name("\u{200b}\n"), "no name");

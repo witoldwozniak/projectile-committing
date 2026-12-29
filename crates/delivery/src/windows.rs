@@ -39,14 +39,7 @@ pub enum Said {
     Chose { key: String, choice: String },
     /// A phone was paired. The program for phones says it, again and again until it reads [`Told::Paired`]. `id` names the
     /// pairing and is never used again.
-    Paired {
-        id: String,
-        name: String,
-        at: Time,
-        /// A command in a terminal let it in, without the user's answer here.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        let_in: bool,
-    },
+    Paired { id: String, name: String, at: Time },
 }
 
 /// What it is told.
@@ -397,7 +390,7 @@ mod tests {
             }
             lines.len()
         }
-        assert_eq!(same::<Said>(include_str!("../format/said.json")), 5);
+        assert_eq!(same::<Said>(include_str!("../format/said.json")), 4);
         assert_eq!(same::<Told>(include_str!("../format/told.json")), 10);
         let newer: Problem = serde_json::from_str(r#"{"about": "weather", "words": "Rain"}"#).unwrap();
         assert_eq!(newer.about, About::Other);

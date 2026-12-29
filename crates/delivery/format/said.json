@@ -2,6 +2,5 @@
   { "window": { "focused": true, "shows": ["ses_lighthouse"] } },
   { "talks": true },
   { "chose": { "key": "talk between ses_harbor ses_lighthouse", "choice": "stop" } },
-  { "paired": { "id": "pairing_1", "name": "iPhone", "at": 1798468545000 } },
-  { "paired": { "id": "pairing_1", "name": "iPhone", "at": 1798468545000, "let_in": true } }
+  { "paired": { "id": "pairing_1", "name": "iPhone", "at": 1798468545000 } }
 ]
