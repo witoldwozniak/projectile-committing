@@ -50,6 +50,8 @@ async function start(api: ExcalidrawImperativeAPI) {
       ;(document.activeElement as HTMLElement | null)?.blur()
       if (api.getAppState().multiElement) document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
     },
+    // A text is on the board, and so in `text`, while it is typed.
+    open: () => [],
     busy() {
       const state = api.getAppState()
       const { newElement, resizingElement, multiElement, editingTextElement, selectionElement } = state

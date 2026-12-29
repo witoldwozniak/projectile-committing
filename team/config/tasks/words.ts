@@ -9,6 +9,17 @@ const BREAKS = /\r\n|[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029\u202a-
 
 export const quoted = (text: string) => text.trim().split(BREAKS).map((line) => `> ${line}`).join("\n")
 
+/** The most of a question that the timeline takes. Whoever can't read it to its end can't answer it. */
+const QUESTION = 8000
+
+/** A question to the user with all its lines, and without characters that turn text around. One that is longer says where the rest
+ * is. */
+export function question(text: string): string {
+	const clean = text.split(BREAKS).join("\n").trim()
+	const all = [...clean]
+	return all.length > QUESTION ? `${all.slice(0, QUESTION).join("").trimEnd()}…\n\n(This is cut here. The whole question is in the Worker's conversation.)` : clean
+}
+
 /** In one line, and not more than `most` characters. */
 export function line(text: string, most = 120): string {
 	const one = text.split(BREAKS).map((part) => part.trim()).filter(Boolean).join(" ")
@@ -130,3 +141,6 @@ export function prepared(branch: string, done: string[], left: string[]): string
 	const made = done.length > 0 ? `The branch ${branch} is checked out in your folder, and a commit on it takes back ${done.join(", ")} already. Don't change that commit.` : `The branch ${branch} is checked out in your folder.`
 	return left.length === 0 ? made : `${made} These didn't go by themselves, because later work changed the same lines: ${left.join(", ")}. Take them back by hand, in this order, with \`git revert\`, and keep what the later work added.`
 }
+
+/** What this program did by itself, in the words of another part of it, which may hold those of agents. */
+export const noticed = (text: string) => `${FROM}\n${quoted(text)}\n${QUIET}`

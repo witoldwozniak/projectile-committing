@@ -163,5 +163,7 @@ pub fn keeps_all(s: &App) -> bool {
 /// What to keep for the next window, and under which name.
 pub fn to_keep(s: &App) -> Vec<(&'static str, Value)> {
     let edited = ::editors::to_keep(&s.display.editors.state).map(|kept| (::editors::UNSAVED, kept));
-    display::to_keep(s).into_iter().chain(edited).collect()
+    // Written also when it is empty, so that what an earlier window kept goes. Without a connection nothing was taken in.
+    let words = edited.is_some().then(|| (::editors::words::OPEN, ::editors::words::to_keep(&s.display.editors.state)));
+    display::to_keep(s).into_iter().chain(edited).chain(words).collect()
 }
