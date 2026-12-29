@@ -340,8 +340,8 @@ async function run() {
 	document.addEventListener("visibilitychange", lookForNewer)
 	setInterval(lookForNewer, 60_000)
 	window.addEventListener("waits", async (event) => {
-		const { known, waits } = (event as CustomEvent<{ known: string[]; waits: string[] }>).detail
-		navigator.setAppBadge?.(waits.length).catch(() => {})
+		const { known, waits, all } = (event as CustomEvent<{ known: string[]; waits: string[]; all: number }>).detail
+		navigator.setAppBadge?.(all).catch(() => {})
 		const notes = (await (await worker?.getRegistration(base))?.getNotifications()) ?? []
 		for (const note of notes) if (known.some((kind) => note.tag.startsWith(kind)) && !waits.includes(note.tag)) note.close()
 	})

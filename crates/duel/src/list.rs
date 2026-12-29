@@ -1,7 +1,7 @@
 //! The duels on the start screen: what is suggested, what runs, what waits for the choice, and the table.
 
 use host::Host;
-use look::{Mark, corner, space};
+use look::{Mark, Ringed, corner, space};
 use rune::{El, Tx, col, row, spacer};
 use types::blind::{is_open, is_part};
 use types::tracker::{Change, Content, Duel, Record, TaskState};
@@ -136,7 +136,7 @@ fn line<H: DuelHost>(s: &H, record: &Record, duel: &Duel) -> El {
         .label(format!("Duel: {}, {said}", bits::line(goal(s, duel))))
         .focusable(true)
         .hover(look.selected)
-        .focus_ring(2.0, -2.0, look.accent)
+        .ring_inside(look)
         .on_press(move |s: &mut H, tx: &mut Tx| {
             crate::open(s, &id, tx);
         })
