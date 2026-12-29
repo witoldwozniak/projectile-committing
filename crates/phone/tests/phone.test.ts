@@ -258,7 +258,7 @@ test("without a connection it shows what it last knew and says so, and catches u
 	await until("what it knows to be kept", async () => (await kept())?.includes("Hello before"))
 
 	world.front.stop()
-	await says(page, "No connection to the computer.", 60_000)
+	await says(page, "No connection to the computer", 60_000)
 	expect(await words(page)).toContain("Hello before")
 
 	await page.reload()

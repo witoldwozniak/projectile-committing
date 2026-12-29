@@ -59,7 +59,15 @@ fn socket(folder: &Path) -> PathBuf {
 
 /// Asks the program that runs.
 pub fn ask(folder: &Path, ask: &Ask) -> Result<Said, String> {
-    let nobody = |_| "The program for the phones isn't running. Start it with `projectile-committing-phone serve`.";
+    let nobody = |_| {
+        let log = folder.join("phone.log");
+        let known = "The phone's side isn't running. After `setup`, stop the team and open the app again.";
+        if log.exists() {
+            format!("{known} If it still isn't, the reason is in {}.", log.display())
+        } else {
+            known.into()
+        }
+    };
     let mut stream = UnixStream::connect(socket(folder)).map_err(nobody)?;
     let line = serde_json::to_string(ask).expect("all keys are text") + "\n";
     stream.write_all(line.as_bytes()).map_err(|problem| problem.to_string())?;

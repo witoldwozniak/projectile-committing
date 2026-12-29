@@ -15,7 +15,7 @@ mod push;
 mod server;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
@@ -43,7 +43,8 @@ Options of both:
   --address URL     an address that the phone opens, such as https://computer.example.ts.net/
                     Name it again for another one. Without any, only this computer can open it.
   --listen IP:PORT  where to listen, 127.0.0.1:4180 by default
-  --page FOLDER     the page that `bun crates/phone/build.ts` made, target/phone by default
+  --page FOLDER     the page that `bun crates/phone/build.ts` made. By default the one that was installed with this
+                    program, and otherwise target/phone
   --push-service URL  one more service that takes notifications, for tests
 
 The server is the OpenCode service running on this computer, or the one these name:
@@ -72,6 +73,12 @@ struct Options {
 /// What `setup` keeps, in the data folder. The team starts this program when it is there (`team/start.ts`).
 const KEPT: &str = "phone-serve.json";
 
+/// The page that `team/install.ts` puts beside the programs, for the program at `exe`.
+fn page_beside(exe: Option<&Path>) -> PathBuf {
+    let app = exe.and_then(Path::parent).filter(|bin| bin.ends_with("bin")).and_then(Path::parent);
+    app.map(|app| app.join("phone")).filter(|page| page.is_dir()).unwrap_or_else(|| "target/phone".into())
+}
+
 fn parse(args: &[String]) -> Result<Command, String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words[..] {
@@ -84,7 +91,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
             let mut found = Options {
                 addresses: Vec::new(),
                 listen: ([127, 0, 0, 1], 4180).into(),
-                page: "target/phone".into(),
+                page: page_beside(std::env::current_exe().ok().as_deref()),
                 push_service: None,
             };
             for option in options.chunks(2) {
@@ -235,6 +242,16 @@ mod tests {
         assert!(with("OPENCODE", "1"));
         assert!(with("PATH", "/tmp/projectile-committing-shells-12-ab/never-x:/usr/bin"));
         assert!(!with("PATH", "/usr/bin") && !with("OPENCODE_SERVER_URL", "http://127.0.0.1:1"));
+    }
+
+    #[test]
+    fn the_page_that_was_installed_with_it_is_found() {
+        let app = crate::phones::tests::Folder::new();
+        let exe = app.0.join("bin/projectile-committing-phone");
+        assert_eq!(page_beside(Some(&exe)), Path::new("target/phone"));
+        std::fs::create_dir(app.0.join("phone")).unwrap();
+        assert_eq!(page_beside(Some(&exe)), app.0.join("phone"));
+        assert_eq!(page_beside(Some(&app.0.join("debug/projectile-committing-phone"))), Path::new("target/phone"));
     }
 
     #[test]

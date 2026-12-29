@@ -503,7 +503,11 @@ impl App {
         if self.connected && self.heard.offline.is_none() && self.before.is_none() {
             return None;
         }
-        let why = if self.heard.offline.is_some() { "No connection to the computer." } else { "Connecting…" };
+        let why = if self.heard.offline.is_some() {
+            "No connection to the computer, or the app isn't running there."
+        } else {
+            "Connecting…"
+        };
         let Some(last) = self.last else { return Some(why.to_owned()) };
         let ago = match (now_ms() - last).max(0) / 60_000 {
             0 => "less than a minute ago".to_owned(),

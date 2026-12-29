@@ -140,7 +140,7 @@ async function pair() {
 				localStorage.setItem(SECRET, secret)
 				paired()
 			} catch (problem) {
-				wrong.textContent = problem instanceof Refused ? problem.message : "The computer doesn't answer. Is it on?"
+				wrong.textContent = problem instanceof Refused ? problem.message : "The computer doesn't answer. Is it on, with the app open?"
 				code.select()
 			} finally {
 				send.disabled = false
@@ -273,7 +273,9 @@ async function look(waits = false): Promise<State | undefined> {
 				continue
 			}
 			if (localStorage.getItem(SETTINGS)) return undefined
-			await choose(["Try again"], element("h1", "The computer doesn't answer"), element("p", "It has to be on, and the program for the phone has to run there."))
+			// The server in front answers, but nobody behind it.
+			const runs = problem.message.startsWith("5") ? "The app isn't running on your computer" : "The computer doesn't answer"
+			await choose(["Try again"], element("h1", runs), element("p", "The phone works only while the app runs there. Is the computer on, and Projectile Committing open?"))
 		}
 	}
 }
