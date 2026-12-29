@@ -18,13 +18,15 @@ const program = join(import.meta.dirname, "../../../target/debug/examples/open")
 const files = new Set<() => string>()
 let browser: Promise<Browser> | undefined
 
-/** Opens the file `name` with `text`, or a new one, and its page. */
-export async function open(name: string, text?: string) {
+/** Opens the file `name` with `text`, or a new one, and its page. `clipboard`: it is drawn in the window, whose clipboard
+ * holds that. Otherwise it is in a browser of its own. */
+export async function open(name: string, text?: string, clipboard?: string) {
   const folder = mkdtempSync(join(tmpdir(), "editors-"))
   const path = join(folder, name)
   if (text !== undefined) writeFileSync(path, text)
   // What it keeps for itself goes with the folder.
-  const env = { ...process.env, RUNE_DIRS_ROOT: join(folder, "kept") }
+  const kept = { RUNE_DIRS_ROOT: join(folder, "kept") }
+  const env = { ...process.env, ...kept, ...(clipboard !== undefined && { CLIPBOARD: clipboard }) }
   const child = spawn(program, [folder, name], { stdio: ["pipe", "pipe", "inherit"], env })
   let file: Stands = { stands: "reads" }
   let address: string | undefined
@@ -44,7 +46,8 @@ export async function open(name: string, text?: string) {
   })
   browser ??= chromium.launch({ executablePath: process.env.CHROMIUM })
   const context = await (await browser).newContext({ viewport: { width: 960, height: 700 } })
-  await context.grantPermissions(["clipboard-read", "clipboard-write"])
+  // The display's browser gives nobody a permission.
+  if (clipboard === undefined) await context.grantPermissions(["clipboard-read", "clipboard-write"])
   const problems: string[] = []
   // Also what no test looks for: `close` says it.
   const thrown: string[] = []

@@ -1,0 +1,67 @@
+[
+  {
+    "name": "document",
+    "endings": [
+      ".md",
+      ".markdown"
+    ],
+    "about": "Markdown.",
+    "start": "# Untitled\n\n"
+  },
+  {
+    "name": "whiteboard",
+    "endings": [
+      ".excalidraw",
+      ".excalidraw.json"
+    ],
+    "about": "Excalidraw's JSON: {\"type\": \"excalidraw\", \"elements\": [...]}. Every element needs an \"id\" of its own, a \"type\" (rectangle, ellipse, diamond, line, arrow, text), \"x\", \"y\", \"width\" and \"height\". A line or an arrow also has \"points\" from [0, 0]. A text has \"text\" and \"originalText\", which are the same unless it is wrapped, and \"fontSize\". Colors are \"strokeColor\" and \"backgroundColor\". Everything else may be left out. The board shows light colors dark and dark ones light.",
+    "start": "{\n  \"type\": \"excalidraw\",\n  \"version\": 2,\n  \"source\": \"https://github.com/witoldwozniak/projectile-committing\",\n  \"elements\": [],\n  \"appState\": {\n    \"viewBackgroundColor\": \"#ffffff\"\n  },\n  \"files\": {}\n}\n"
+  },
+  {
+    "name": "sheet",
+    "endings": [
+      ".sheet.json",
+      ".univer.json"
+    ],
+    "about": "Univer's JSON. \"sheets\" has each sheet under its id, with the same \"id\" and a \"name\" inside, and \"sheetOrder\" names all of them. \"cellData\" has the cells by row and column, both counted from 0: {\"0\": {\"1\": {\"v\": 5}}} is B1. A cell has a value \"v\", or a formula \"f\" such as \"=SUM(B1:B3)\". Leave out the \"v\" of a formula: it is calculated when the sheet is open and saved with the user's next change. A style \"s\" can be {\"bl\": 1} for bold.",
+    "start": "{\n  \"id\": \"book\",\n  \"name\": \"\",\n  \"sheetOrder\": [\n    \"sheet1\"\n  ],\n  \"styles\": {},\n  \"sheets\": {\n    \"sheet1\": {\n      \"id\": \"sheet1\",\n      \"name\": \"Sheet1\",\n      \"rowCount\": 200,\n      \"columnCount\": 26,\n      \"cellData\": {}\n    }\n  }\n}\n"
+  },
+  {
+    "name": "presentation",
+    "endings": [
+      ".slides.html"
+    ],
+    "about": "HTML. Each <section> is one slide of 1280 by 720, and nothing else is shown. Styles go into a <style> in the head. Scripts don't run and nothing loads, not even a file beside it: put pictures in as data: addresses or as SVG. Close every element, and give each text an element of its own, so that the user can change it. For the PDF, give the page the same size with @page { size: 1280px 720px; margin: 0 }.",
+    "start": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<title>Slides</title>\n<style>\n/* Each section is one slide. No scripts, and nothing from the network: pictures go in as data: addresses. */\n@page { size: 1280px 720px; margin: 0 }\nbody { margin: 0; font-family: system-ui, sans-serif; color: #1d1f24 }\nsection { box-sizing: border-box; width: 1280px; height: 720px; padding: 80px 96px; overflow: hidden; background: #fff;\n  break-after: page }\nh1 { font-size: 72px; line-height: 1.1; margin: 180px 0 24px }\nh2 { font-size: 48px; line-height: 1.15; margin: 0 0 40px }\np, li { font-size: 28px; line-height: 1.5; margin: 0 0 16px }\n</style>\n</head>\n<body>\n<section>\n  <h1>Title</h1>\n  <p>Double-click a text to change it.</p>\n</section>\n</body>\n</html>\n"
+  },
+  {
+    "name": "design",
+    "endings": [
+      ".design.html"
+    ],
+    "about": "One HTML page, which the user looks at 390, 820 and 1280 wide. Styles go into a <style> in the head. Scripts don't run and nothing loads, not even a file beside it: put pictures in as data: addresses or as SVG. Close every element, and give each text an element of its own, so that the user can change it.",
+    "start": "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width\">\n<title>Design</title>\n<style>\n/* One page. No scripts, and nothing from the network: pictures go in as data: addresses or as SVG. It is looked at 390,\n   820 and 1280 wide. */\nbody { margin: 0; padding: 48px 24px; font-family: system-ui, sans-serif; color: #1d1f24; background: #fff }\nmain { max-width: 640px; margin: 0 auto }\nh1 { font-size: 40px; line-height: 1.15; margin: 0 0 16px }\np { font-size: 17px; line-height: 1.55; margin: 0 }\n</style>\n</head>\n<body>\n<main>\n  <h1>New design</h1>\n  <p>Double-click a text to change it.</p>\n</main>\n</body>\n</html>\n"
+  },
+  {
+    "name": "3D build",
+    "endings": [
+      ".blend"
+    ],
+    "about": "A Blender file, which you make and change with Baku, in a session of your own. The user sees what you have saved, and can rename, move, turn, resize and remove objects, so give them names that say what they are. Open the file again before you change it: saving an older one takes the user's changes away.",
+    "start": null
+  },
+  {
+    "name": "table of data",
+    "endings": [
+      ".csv",
+      ".tsv",
+      ".jsonl",
+      ".ndjson",
+      ".sqlite",
+      ".sqlite3",
+      ".db"
+    ],
+    "about": "CSV with the names of the columns in the first row, a JSON list of objects, JSON with one object on each line, or a SQLite database. The user sees a table and can draw charts by any column. Write numbers without separators for thousands, and dates like 2026-12-28. The user can change CSV and JSON up to 8 MB, and only look at a database.",
+    "start": "Name,Value\nFirst,1\n"
+  }
+]

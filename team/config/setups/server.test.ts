@@ -1,7 +1,7 @@
 // The setup as agents meet it: on OpenCode itself, with stand-ins for the model, the tools and the tracker.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { KNOWN } from "./judge.ts"
 import { PASS_TOKEN, PASSWORD, SECRET, Server, until } from "./stand-ins.ts"
@@ -388,6 +388,14 @@ test("a new worktree runs its commands before an agent can start in it, and says
 	expect((await server.shell(await server.session(made), "echo [$LAMP]")).output).toContain("[lit]")
 	const kept = await server.call("DELETE", "worktree", { projectID, directory: made, force: false })
 	expect([kept.status, kept.data.message]).toEqual([400, expect.stringContaining("aren't committed")])
+	// Git doesn't see what the user made on the display, and it isn't lost without their yes.
+	rmSync(join(made, "ready"))
+	mkdirSync(join(made, ".projectile/new"), { recursive: true })
+	writeFileSync(join(made, ".projectile/new/.gitignore"), "*\n")
+	writeFileSync(join(made, ".projectile/new/Document.md"), "mine")
+	const holds = await server.call("DELETE", "worktree", { projectID, directory: made, force: false })
+	expect([holds.status, holds.data.message]).toEqual([400, expect.stringContaining(".projectile/new/Document.md")])
+	writeFileSync(join(made, "ready"), "again")
 	expect((await server.call("DELETE", "worktree", { projectID, directory: made, force: true })).status).toBeLessThan(300)
 	expect([existsSync(made), existsSync(join(server.home, "gone-tree-a"))]).toEqual([false, true])
 	line(["echo installing; echo no network >&2; exit 4", "touch never"])
