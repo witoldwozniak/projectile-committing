@@ -864,16 +864,14 @@ fn what_a_card_asks_is_whole_on_a_phone() {
         ["asks", "stop-task_next_0", "start-task_next_0"].map(place)
     };
     let [asks, ..] = at(1300.0);
-    for width in [600.0, 375.0, 320.0, 268.0, 229.0] {
+    for width in (229..=600).step_by(3).map(|width| width as f32) {
         let [here, stop, start] = at(width);
         assert_eq!(here[2..], asks[2..], "the question is cut or broken at {width}");
         let ends = |[x, _, w, _]: [f32; 4]| x + w;
         assert!(ends(here).max(ends(stop)).max(ends(start)) <= width, "{width}: {here:?} {stop:?} {start:?}");
         let is_beside = stop[1] < here[1] + here[3];
-        assert!(
-            is_beside == (width >= 375.0) || width == 320.0,
-            "the buttons go below it for want of room, at {width}"
-        );
+        assert!(!is_beside || ends(here) <= stop[0], "they lie over each other at {width}");
+        assert!(is_beside || width < 420.0, "there is room beside it at {width}");
     }
 }
 
