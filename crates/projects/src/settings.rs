@@ -14,6 +14,15 @@ use crate::kept::Program;
 use crate::menu::{self, Of};
 use crate::{ProjectsHost, bits, icons, keep, work};
 
+/// How large everything can be, in percent.
+const SIZES: [(Option<u16>, &str); 6] = [
+    (None, "As the desktop"),
+    (Some(90), "90%"),
+    (Some(100), "100%"),
+    (Some(110), "110%"),
+    (Some(125), "125%"),
+    (Some(150), "150%"),
+];
 const SOUNDS: [(Sound, &str); 5] = [
     (Sound::Merge, "A merge"),
     (Sound::Question, "A question"),
@@ -223,6 +232,14 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
                     is.colors,
                     |s: &mut H, colors, _| change(s, |settings| settings.colors = colors),
                 ),
+            ),
+            line(
+                s,
+                "Size",
+                "Of everything in the window, not only its text.",
+                bits::choice(look, "size", &SIZES, is.size, |s: &mut H, size, _| {
+                    change(s, |settings| settings.size = size);
+                }),
             ),
             turns(s, "less-motion", "Less motion", "Things fade instead of moving.", |s| &mut s.less_motion),
         ],

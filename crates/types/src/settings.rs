@@ -38,6 +38,8 @@ pub struct Settings {
     /// Movement becomes a short fade, also when the system doesn't ask for it.
     pub less_motion: bool,
     pub colors: Colors,
+    /// How large everything in the window is, in percent. `None` is as large as the text on the desktop.
+    pub size: Option<u16>,
 
     /// The computer stays awake while an agent works.
     pub stay_awake: bool,
@@ -68,6 +70,7 @@ impl Default for Settings {
             silent: BTreeSet::new(),
             less_motion: false,
             colors: Colors::Dark,
+            size: None,
             stay_awake: true,
             go_on: true,
             look_for_updates: true,

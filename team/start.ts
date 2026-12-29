@@ -4,6 +4,7 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { join } from "node:path"
+import { marked } from "./config/setups/ours.ts"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, ended, send, works, type Request, type Work } from "./control.ts"
 import { HOME as home, moveOldHome, OLD_HOME } from "./home.ts"
@@ -57,6 +58,8 @@ const SURE_MS = 60_000
 const TELLS_MS = 3000
 /** How long Proton Pass may take from the app menu, where nobody sees it wait. It may ask to unlock the wallet. */
 const PASS_MS = 120_000
+/** How long the start waits for the day on which the agents' token ends. Only the page needs it. */
+const DAY_MS = 5000
 /** How long the server may take for an answer while it starts. */
 const ANSWER_MS = 10_000
 /** How long a program may take to end when it is asked to. The program that delivers gives the tracker five seconds. */
@@ -130,19 +133,19 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	need("gh", "Install it with `sudo dnf install gh`.")
 	const password = crypto.randomUUID()
 	const env = await environment(await token(signal), password)
-	const { found: agentsPass, says } = await passToken(signal)
+	const { found: agentsPass, agents, says } = await passToken(signal)
 	if (!existsSync(project)) {
 		console.log(`Getting a working copy of ${REPOSITORY} for the team`)
 		// Under its own name only when it's complete.
 		const partial = `${project}.new`
 		rmSync(partial, { recursive: true, force: true })
-		await run(["git", "clone", "--quiet", `https://github.com/${REPOSITORY}.git`, partial], { env, signal, group: true })
+		await run(["git", "clone", "--quiet", `https://github.com/${REPOSITORY}.git`, partial], { env: { ...env, OPENCODE_SERVER_PASSWORD: undefined }, signal, group: true })
 		renameSync(partial, project)
 	}
 	await free(signal)
 	await before?.(password)
-	// Only the server gets it, and none of the other programs.
-	return { server: serve({ ...env, PROJECTILE_COMMITTING_PASS_TOKEN: agentsPass }), env, password, says }
+	const pass = agentsPass === undefined ? undefined : { token: agentsPass, ...(agents !== undefined && { agents }) }
+	return { server: serve(env), env, password, says, pass }
 }
 
 /** Opens a window of the team that runs already, or starts the team and stays until it's stopped. */
@@ -228,7 +231,7 @@ class Team {
 	}
 
 	async #start(signal: AbortSignal) {
-		const { server, password, says } = await start(signal, async (password) => {
+		const { server, password, says, pass } = await start(signal, async (password) => {
 			void this.#keep(["projectile-committing-delivery"], deliveryLog, password, true).catch(this.#end.reject)
 			if (!(await tracked(signal))) console.error(NO_TRACKER)
 		})
@@ -237,6 +240,7 @@ class Team {
 		void server.exited.then(() => this.#end.reject(stopped(ran)))
 		await ready(server, password, signal)
 		ran = true
+		if (pass) await handOver(pass, password, signal)
 		this.#says = says
 		// After the server, because it looks for that at once. The system ends it when this process is killed.
 		if (existsSync(PHONE)) {
@@ -521,15 +525,17 @@ async function token(signal?: AbortSignal) {
 }
 
 /** The agents' own token for Proton Pass, with which they read the secrets of projects and only those. It is for the plugin in config/setups, which keeps it from every command. Without one
- * the team works, and a project with secrets says what is missing (config/setups/secrets.ts). */
-async function passToken(signal?: AbortSignal): Promise<{ found?: string; says?: string }> {
+ * the team works, and a project with secrets says what is missing (config/setups/secrets.ts). `agents` is what Proton Pass lists of
+ * all agents, with the days on which their tokens end: only the user's own sign-in can ask for that, and it is used for nothing
+ * else than what stands here and in `Secrets.check`. */
+async function passToken(signal?: AbortSignal): Promise<{ found?: string; agents?: string; says?: string }> {
 	const given = process.env.PROJECTILE_COMMITTING_PASS_TOKEN
 	if (given) return { found: given }
 	if (!Bun.which("pass-cli")) return {}
 	let needed = true
 	/** Says it in the window too, but only when a project has secrets: without any, nothing is missing. */
 	const without = (why: string) => {
-		const says = `Projects can't use secrets: ${why} team/config/setups/README.md says how to set it up.`
+		const says = `Projects can't use secrets: ${why} The page "What agents have to work with" says under "Secrets" what to do.`
 		console.error(says)
 		return needed ? { says } : {}
 	}
@@ -538,7 +544,14 @@ async function passToken(signal?: AbortSignal): Promise<{ found?: string; says?:
 		needed = [general, ...Object.values(projects)].some(({ secrets }) => Object.keys(secrets).length > 0)
 		// The page for all projects says where it is.
 		const found = (await run(["pass-cli", "item", "view", place], { capture: true, limit: desktop ? PASS_MS : undefined, signal })).trim()
-		if (/^(PROTON_PASS_PERSONAL_ACCESS_TOKEN=)?pst_\S+$/.test(found)) return { found }
+		if (/^(PROTON_PASS_PERSONAL_ACCESS_TOKEN=)?pst_\S+$/.test(found)) {
+			const agents = await run(["pass-cli", "agent", "list", "--output", "human"], { capture: true, limit: DAY_MS, signal }).catch((problem) => {
+				if (signal?.aborted) throw problem
+				// Only the page needs it, and says when the day isn't known.
+				return undefined
+			})
+			return { found, agents }
+		}
 		return without(`${place} doesn't hold a token of \`pass-cli agent create\`.`)
 	} catch (problem) {
 		if (!(problem instanceof Problem || problem instanceof SetupProblem) || signal?.aborted) throw problem
@@ -560,8 +573,7 @@ async function environment(token: string, password: string): Promise<Env> {
 			"[credential]\n\thelper =\n\thelper = !gh auth git-credential\n" +
 			'[url "https://github.com/"]\n\tinsteadOf = git@github.com:\n',
 	)
-	return {
-		...process.env,
+	const given = marked({
 		OPENCODE_CONFIG_DIR: join(import.meta.dir, "config"),
 		// The working copy holds what a builder wrote. A config file in it could hand a role the tools of another one.
 		OPENCODE_CONFIG_PROJECT_DISABLE: "1",
@@ -582,7 +594,8 @@ async function environment(token: string, password: string): Promise<Env> {
 		SSH_AUTH_SOCK: undefined,
 		// With a key here, Claude Code would bill the key instead of the subscription.
 		ANTHROPIC_API_KEY: undefined,
-	}
+	})
+	return { ...process.env, ...given }
 }
 
 const TAKEN = `Something already runs on ${url}. If a team or \`bun start connect\` is open in a terminal, end it there with Ctrl+C. After a crash, \`fuser -k ${PORT}/tcp\` ends the server that it left behind.`
@@ -693,6 +706,27 @@ async function ask<T>(path: string, password: string, signal?: AbortSignal): Pro
 	})
 	if (!response.ok) throw new Error(`The server answered ${response.status} to ${path}: ${await response.text()}`)
 	return ((await response.json()) as { data: T }).data
+}
+
+/** Gives the plugin for setups the agents' token for Proton Pass. Not in the server's surroundings, which every MCP server gets
+ * too, and in no file. The plugin keeps it in memory. */
+async function handOver(input: { token: string; agents?: string }, password: string, signal: AbortSignal) {
+	const query = new URLSearchParams({ "location[directory]": project })
+	const end = Date.now() + ANSWER_MS
+	let response: Response
+	do {
+		response = await fetch(`${url}/api/rpc/projectile-committing.setups/take_sign_in?${query}`, {
+			method: "POST",
+			signal: AbortSignal.any([AbortSignal.timeout(ANSWER_MS), signal]),
+			headers: { authorization: `Basic ${btoa(`opencode:${password}`)}`, "content-type": "application/json" },
+			body: JSON.stringify({ input }),
+		})
+		if (response.ok) return
+		// The plugin still starts in this folder.
+		if (((await response.json().catch(() => ({}))) as { type?: string }).type !== "rpc.unavailable") break
+		await Bun.sleep(100)
+	} while (Date.now() < end)
+	throw new Problem(`The server didn't take the agents' token for Proton Pass. It answered ${response.status}. Its log is in ${log}`)
 }
 
 /** Waits for the server, and makes sure that it has the roles and their tools. OpenCode itself starts without them. */

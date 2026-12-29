@@ -7,6 +7,7 @@ import { basename, dirname } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { rescue } from "../canvas/trash.ts"
 import { made, names } from "./made.ts"
+import { forCommands } from "./ours.ts"
 import { type Env, type Ran, run } from "./run.ts"
 import { Problem } from "./setup.ts"
 import { alone, patient } from "./turns.ts"
@@ -71,7 +72,7 @@ export function worktrees(around: Around): Definition {
 	}
 }
 
-const environment = (): Env => ({ ...process.env, GIT_TERMINAL_PROMPT: "0" })
+const environment = (): Env => ({ ...process.env, ...forCommands(), GIT_TERMINAL_PROMPT: "0" })
 
 async function git(cwd: string, signal: AbortSignal, ...words: string[]) {
 	const options = { cwd, env: environment(), signal }

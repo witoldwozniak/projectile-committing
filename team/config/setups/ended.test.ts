@@ -67,9 +67,8 @@ test("it runs while the task does, and not after the user stopped it, and the us
 	await run(automation)
 	await Bun.sleep(6000)
 	expect((await events()).map(({ fields }) => fields)).toEqual([expect.objectContaining({ what: "asked", who: { agent: worker }, leads_to: { session: worker }, why: expect.stringContaining(`It would run every 1 minute: echo x >> ${beats}`) })])
-	// The Coordinator isn't woken for it. It reads it with its next turn, and then the conversation shows it too.
+	// The Coordinator reads it with its next turn, and then the conversation shows it too. That may be the turn for the stop.
 	const notices = async () => (await world.messages(coordinator)).filter(({ text }) => text?.startsWith('The automation "Beat of stopped" is held back.'))
-	expect(await notices()).toEqual([])
 	await world.say(coordinator, { text: "Hello" })
 	await until("the notice", async () => (await notices()).length > 0)
 	expect((await notices()).map(({ text }) => text)).toEqual([expect.stringContaining('The Worker of the task "Work on stopped" made it.')])

@@ -9,7 +9,7 @@ import { join, resolve } from "node:path"
 import { GitHubStandIn } from "../team/config/tasks/stand-ins.ts"
 import { testPort } from "../team/test-port.ts"
 import { type Rule, standIn, type Turn } from "./model.ts"
-import { until, Window } from "./window.ts"
+import { PATIENCE_MS, until, Window } from "./window.ts"
 
 const USAGE = "bun dev/whole.ts PROGRAMS PICTURES   uses the window, the tracker and the program that delivers in the folder PROGRAMS"
 const [programs, pictures] = process.argv.slice(2).map((path) => resolve(path))
@@ -157,7 +157,7 @@ async function start(display: string) {
 /** The tracker's records, as the window reads them. */
 async function records(kind: string): Promise<any[]> {
 	const { url, tokens } = JSON.parse(readFileSync(join(data, "tracker.json"), "utf8"))
-	const response = await fetch(`${url}/v1/records`, { headers: { authorization: `Bearer ${tokens.window}` }, signal: AbortSignal.timeout(120_000) })
+	const response = await fetch(`${url}/v1/records`, { headers: { authorization: `Bearer ${tokens.window}` }, signal: AbortSignal.timeout(PATIENCE_MS) })
 	return ((await response.json()) as any).records.filter((record: any) => record.kind === kind)
 }
 
@@ -229,10 +229,21 @@ async function run() {
 		await window.click({ key: "to-coordinator" })
 		await window.press("Return")
 		await window.see({ text: `${PLACE}: ${COMMENT}` })
+		await window.see({ text: QUESTION })
+	})
+	await step("A question, answered in the user's own words", async () => {
+		await window.click({ label: "Or your own answer" })
+		await window.type(ANSWER)
+		await window.click({ label: "Send answer" })
+		await until("the answer at the Coordinator", async () => model.calls.some(({ messages }) => messages.some(({ role, text }) => role === "tool" && text.includes(ANSWER))))
 		await until("the second commit", async () => git(server, "log", "--format=%s", branch).includes("Brighter still"))
+		if ((await window.all({ text: "The question is gone" })).length > 0) throw new Error("the window says that the question is gone, but it was answered")
 	})
 	await step("The same approval again, because it was allowed once", async () => {
 		await window.click({ label: "Allow once" })
+		// The text box is back, and the answer isn't in it to be sent again.
+		await window.see({ key: "prompt" })
+		if ((await window.all({ text: ANSWER, within: "prompt" })).length > 0) throw new Error("the answer to the question is in the text box")
 	})
 	await step("A review and a merge", async () => {
 		await until("the merge", async () => github.merges.length === 1)
@@ -259,6 +270,8 @@ const GOAL = "Make the lamp brighter"
 /** The changed line, as an agent reads it. */
 const PLACE = "lamp.txt:3-3"
 const COMMENT = "Even brighter, please."
+const QUESTION = "How bright may it be?"
+const ANSWER = "As bright as the moon."
 const ONCE_MORE = "Go up to 30"
 const commit = (brightness: number, words: string) =>
 	`sed -i "s/^brightness.*/brightness = ${brightness}/" lamp.txt && git commit -qam "${words}" --trailer "Role: builder" --trailer "Session: $OPENCODE_SESSION_ID" && git push -q origin ${branch}`
@@ -294,7 +307,12 @@ function coordinator(task: string) {
 	)
 	answers("is done: Review pull request 1", use("merge_pull", { pull: 1, why: "The lamp was dim" }), { text: "It is merged." })
 	// With the thread's name before it.
-	answers(`${PLACE}: ${COMMENT}`, use("task_go_on", { task, text: `${ONCE_MORE}: the user finds it still too dim.` }), { text: "The Worker makes it brighter still." })
+	const options = [{ label: "Twice", description: "As it is" }, { label: "Three times", description: "The most that the lamp can" }]
+	answers(`${PLACE}: ${COMMENT}`,
+		use("question", { questions: [{ header: "Brightness", question: QUESTION, options }] }),
+		use("task_go_on", { task, text: `${ONCE_MORE}: the user finds it still too dim.` }),
+		{ text: "The Worker makes it brighter still." },
+	)
 	answers("how the project stands now", use("project_report", { now: "The lamp shines three times as bright.", waits: "", next: "Nothing." }), { text: "(quiet)" })
 }
 
