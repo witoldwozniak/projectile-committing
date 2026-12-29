@@ -149,8 +149,6 @@ mod tests {
             conversation: Conversation::Open(HERE.into()),
             start: false,
             kept: crate::kept::Kept::read(crate::kept::tests::nowhere()).unwrap(),
-            team: None,
-            says: None,
         });
         app.attach(std::sync::Arc::new(|| {}));
         app.agents.hear_info(session(HERE, None, "/harbor", 1));

@@ -13,6 +13,11 @@ const ENDED: &str = "The team ended. Open the app again. What you wrote here can
 const AGAIN: &str =
     "The team was started again, in a window of its own. Copy what you still need from this one, then close it.";
 
+/// What went wrong while the team started, in words for the person.
+pub fn says() -> Option<String> {
+    std::env::var("PROJECTILE_COMMITTING_SAYS").ok().filter(|says| !says.is_empty())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Runs,

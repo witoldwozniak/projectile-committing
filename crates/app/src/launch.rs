@@ -9,7 +9,6 @@ use types::Agents;
 use types::tracker::Tracker;
 
 use crate::kept::{self, Kept};
-use crate::team::Team;
 
 pub const USAGE: &str = "\
 Usage: projectile-committing [--new] [DIRECTORY]
@@ -60,9 +59,6 @@ pub struct Launch {
     /// Whether the window opens on the start screen instead of the conversation.
     pub start: bool,
     pub kept: Kept,
-    pub team: Option<Team>,
-    /// What went wrong while the team started and doesn't keep it from working.
-    pub says: Option<String>,
 }
 
 /// What the server and the tracker's file say before the window opens.
@@ -88,16 +84,7 @@ pub fn launch(options: &Options) -> Result<Launch, String> {
 /// Reads what was kept last: the server can take its time, and another window writes there meanwhile.
 fn launch_with(folder: &Path, start: bool, find: impl FnOnce() -> Result<Found, String>) -> Result<Launch, String> {
     let Found { agents, tracker, directory, conversation } = find()?;
-    Ok(Launch {
-        agents,
-        tracker,
-        directory,
-        conversation,
-        start,
-        kept: Kept::read(folder.to_owned())?,
-        team: Team::new(),
-        says: std::env::var("PROJECTILE_COMMITTING_SAYS").ok().filter(|says| !says.is_empty()),
-    })
+    Ok(Launch { agents, tracker, directory, conversation, start, kept: Kept::read(folder.to_owned())? })
 }
 
 #[cfg(test)]

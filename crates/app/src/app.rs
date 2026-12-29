@@ -123,8 +123,7 @@ fn colors(settings: &Settings) -> Look {
 
 impl App {
     pub fn new(launch: Launch) -> App {
-        let problem: Vec<String> = launch.kept.problem.iter().chain(&launch.says).cloned().collect();
-        let problem = (!problem.is_empty()).then(|| problem.join(" "));
+        let problem = launch.kept.problem.clone();
         let page = if launch.start { Page::Start } else { Page::Talk };
         let mut agents = launch.agents;
         let (id, begun) = match launch.conversation {
@@ -152,7 +151,7 @@ impl App {
             pointing: pointing::Part::default(),
             clock: 0.0,
             tracker_there: Tracked::There,
-            team: launch.team,
+            team: None,
             team_looked: f64::NEG_INFINITY,
             page,
             open: id.clone(),
@@ -218,6 +217,14 @@ impl App {
         };
         if let Some(told) = told.filter(|_| !projects::records::says_itself(self, update)) {
             self.problem = Some(told);
+        }
+    }
+
+    /// The team that opened this window, and what went wrong while it started that doesn't keep it from working.
+    pub fn opened_by(&mut self, team: Option<Team>, says: Option<String>) {
+        self.team = team;
+        if let Some(says) = says {
+            self.problem = Some(self.problem.take().map_or(says.clone(), |problem| format!("{problem} {says}")));
         }
     }
 

@@ -109,8 +109,6 @@ mod tests {
             conversation,
             start: false,
             kept,
-            team: None,
-            says: None,
         });
         app.attach(std::sync::Arc::new(|| {}));
         app.agents.hear_info(session(ROOT, None, "/work", 1));
