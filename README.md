@@ -77,7 +77,8 @@ You can also leave the team out and only talk with one agent.
   But a command of an agent runs as you, so it could start the same installers itself. What stands in between is your answer
   to the command, and the password that your desktop asks for.
 - **"Always allow" allows more than the command you see,** for every agent in the project, and can't be taken back in the app. The card shows
-  the rule. It doesn't offer it when it isn't known what the rule covers or what will run.
+  the rule. It doesn't offer it when it isn't known what the rule covers or what will run. For one file it covers all files,
+  except those with secrets such as `.env`: those are asked about each time, but not in "ask first".
 - **What you write goes to the provider of the model** that you picked, as in any other program for agents. Who that is stands in the list
   of models.
 - **A page from the web** in the built-in browser can send requests to programs on this computer. Those of this app give away nothing

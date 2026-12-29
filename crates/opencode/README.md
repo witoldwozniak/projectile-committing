@@ -173,8 +173,10 @@ What to know about the rest:
 - **A reason** says what happened and what to do, without the method, the address or the status of a call
   (`reasons.rs`). Those go to the terminal. When the server gives a sentence of its own, that sentence is the reason.
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass.
-  "Accept edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask. Rules that are
-  none of the three show as `None`.
+  "Accept edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask, for looking and
+  for changes. Rules that are none of the three show as `None`.
+- **"Always allow" isn't offered** when the words of an approval end as in `format/each-time.json`: the team's plugin asks
+  about that file or link each time.
 - **What the settings or the agent deny stays denied in every mode.** In OpenCode a session's rules win over both, so
   the adapter repeats those denials behind the mode's rules. It brings them up to date with everything it sends, when
   the agent changes, when the settings change, and with each connection. A session that nobody used for a week gets them
