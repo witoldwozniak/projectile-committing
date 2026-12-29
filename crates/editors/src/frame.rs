@@ -171,7 +171,7 @@ impl File {
 
     /// What the user did and isn't on disk.
     pub(crate) fn to_keep(&self) -> Option<Left> {
-        let nothing = self.mine == self.base.0 || matches!(self.stands, Stands::Reads | Stands::Shut(_));
+        let nothing = self.is_unchanged() || matches!(self.stands, Stands::Reads | Stands::Shut(_));
         // Two changes of the same can stand against each other with the user's text in both places.
         let (torn, version) = match &self.stands {
             Stands::Torn { why, theirs, version } => (Some((why.clone(), theirs.clone())), version),
@@ -259,7 +259,14 @@ impl File {
 
     /// Whether what is known here is on disk.
     pub(crate) fn is_on_disk(&self) -> bool {
-        self.stands != Stands::Reads && self.mine == self.base.0 && self.base.1.is_some()
+        self.stands != Stands::Reads && self.is_unchanged() && self.base.1.is_some()
+    }
+
+    /// Whether the user has nothing that the disk doesn't. They can also have taken back what is on its way there, or may
+    /// have arrived there.
+    fn is_unchanged(&self) -> bool {
+        let writes = matches!(&self.asked, Some(Asked::Write(_, text)) if *text != self.mine);
+        self.mine == self.base.0 && !writes && self.unsure.is_none()
     }
 
     /// Whether it isn't on the disk, as far as is known. Nothing but its editor can show it then.
@@ -355,7 +362,7 @@ impl File {
         self.stands = if self.base.1.is_some() { Stands::Open } else { Stands::Shut(why.clone()) };
         self.give(self.base.0.clone());
         (self.changed, self.first) = (None, None);
-        (self.busy, self.given_up, self.unheard) = (false, true, None);
+        (self.busy, self.given_up, self.unheard, self.unsure) = (false, true, None, None);
     }
 
     /// Ends [`Stands::Torn`]. Does nothing when there is nothing to pick from.
@@ -436,7 +443,7 @@ impl File {
     pub(crate) fn close(&mut self, there: bool, now: f64) -> Result<(), String> {
         match &self.stands {
             Stands::Torn { why, .. } => Err(why.clone()),
-            Stands::Unsaved(why) if self.mine != self.base.0 => Err(why.clone()),
+            Stands::Unsaved(why) if !self.is_unchanged() => Err(why.clone()),
             // It is gone, and nobody wants it back, unless something is still open in the page.
             Stands::Unsaved(_) => {
                 self.closing = true;
@@ -466,13 +473,13 @@ impl File {
             && self.page.is_none()
             && !writes
             && !is_new
-            && (shut || self.mine == self.base.0)
+            && (shut || self.is_unchanged())
     }
 
     /// Why a file that was closed has to be shown again. Says it once.
     pub(crate) fn comes_back(&mut self) -> Option<String> {
         let (Stands::Torn { why, .. } | Stands::Unsaved(why)) = &self.stands else { return None };
-        if matches!(self.stands, Stands::Unsaved(_)) && self.mine == self.base.0 && self.unheard.is_none() {
+        if matches!(self.stands, Stands::Unsaved(_)) && self.is_unchanged() && self.unheard.is_none() {
             return None;
         }
         self.page = None;
@@ -570,6 +577,10 @@ impl File {
                         (self.stale, self.unsure) = (true, Some(text));
                     }
                     (Some(Asked::Read(_)), why) | (_, why @ Refusal::NoFile { .. }) => {
+                        if let Refusal::NoFile { .. } = why {
+                            // Whatever was written is gone with it.
+                            self.unsure = None;
+                        }
                         // It may be gone. If it isn't, writing it as a new one is refused, and it is read again.
                         self.base.1 = None;
                         self.failed(why.words().to_owned());
@@ -602,7 +613,8 @@ impl File {
             // It was written after all.
             self.base.0.clone_from(&theirs);
         }
-        let untouched = matches!(self.stands, Stands::Reads | Stands::Shut(_)) || self.mine == self.base.0;
+        let untouched =
+            matches!(self.stands, Stands::Reads | Stands::Shut(_)) || self.mine == self.base.0 && unsure.is_none();
         if untouched || self.mine == theirs {
             self.stands = checked.map_or_else(Stands::Shut, |()| Stands::Open);
             self.give(theirs.clone());
@@ -622,9 +634,14 @@ impl File {
             self.stands = Stands::Open;
             return;
         }
-        let merge = |base: &str| self.editor.merge(base, &self.mine, &theirs);
-        // Somebody may have changed what was written when the connection broke.
-        let merged = checked.and_then(|()| merge(&self.base.0).or_else(|why| merge(unsure.as_ref().ok_or(why)?)));
+        let merge = |base: &str, theirs: &str| self.editor.merge(base, &self.mine, theirs);
+        // What was written when the connection broke may be in it, and the user may have taken that back since. So it is
+        // taken out first, which changes nothing when it isn't there.
+        let without = unsure.as_ref().and_then(|wrote| self.editor.merge(wrote, &self.base.0, &theirs).ok());
+        let merged = checked.and_then(|()| {
+            let merged = merge(&self.base.0, without.as_ref().unwrap_or(&theirs));
+            merged.or_else(|why| merge(unsure.as_ref().ok_or(why)?, &theirs))
+        });
         match merged {
             Ok(both) => {
                 self.stands = Stands::Open;
@@ -1347,6 +1364,121 @@ mod tests {
                     assert_eq!(end[at], mine[at], "run {run}, line {at}: the user's word is lost");
                 }
             }
+        }
+    }
+
+    /// The user takes back what is on its way to the disk, and its answer never comes. `there`: it was written all the same.
+    fn taken_back(there: bool) -> Disk {
+        let mut disk = opened();
+        disk.typed(&TEXT.replace("one", "998"));
+        disk.now += REST;
+        let (command, ticket) = disk.ask().unwrap();
+        disk.typed(TEXT);
+        assert!(!disk.file.is_saved(), "what is on the disk isn't known");
+        let Command::Write { text, .. } = command else { panic!("not a write") };
+        if there {
+            disk.text = Some(text);
+        }
+        disk.file.hear(&Update::Refused { ticket, why: Refusal::Unsure("the connection broke".into()) });
+        disk
+    }
+
+    #[test]
+    fn what_was_taken_back_while_it_was_written_doesnt_come_back() {
+        for there in [true, false] {
+            // Somebody else changes another line before it is read.
+            let mut disk = taken_back(there);
+            let theirs = disk.text.clone().unwrap().replace("three", "four");
+            disk.others(&theirs);
+            disk.rest();
+            let wanted = TEXT.replace("three", "four");
+            assert_eq!(disk.both(), (&*wanted, &*wanted), "{there}");
+            // The file is closed at once.
+            let mut disk = taken_back(there);
+            assert_eq!(disk.file.close(false, disk.now), Ok(()));
+            assert!(!disk.file.is_closed(), "{there}");
+            disk.run();
+            assert!(disk.file.is_closed());
+            assert_eq!(disk.both(), (TEXT, TEXT), "{there}");
+            // The window ends, before the answer or after it.
+            let mut disk = next_window(taken_back(there));
+            disk.rest();
+            assert_eq!(disk.both(), (TEXT, TEXT), "{there}");
+            assert!(disk.file.is_saved());
+        }
+        let mut disk = opened();
+        disk.typed("998\n");
+        disk.now += REST;
+        let (Command::Write { text, .. }, _) = disk.ask().unwrap() else { panic!("not a write") };
+        disk.typed(TEXT);
+        disk.text = Some(text);
+        let mut disk = next_window(disk);
+        disk.rest();
+        assert_eq!(disk.both(), (TEXT, TEXT));
+    }
+
+    #[test]
+    fn a_file_that_is_gone_after_a_lost_answer_still_closes() {
+        let mut disk = taken_back(true);
+        disk.others_deleted();
+        disk.rest();
+        assert!(matches!(disk.file.stands(), Stands::Unsaved(_)));
+        assert_eq!(disk.file.close(false, disk.now), Ok(()));
+        assert!(disk.file.is_closed());
+    }
+
+    /// As in [`nothing_is_lost_in_any_order`], but the user's line goes back and forth between two words.
+    #[test]
+    fn the_last_of_two_words_is_on_the_disk_in_any_order() {
+        for run in 0..3000_u64 {
+            let mut seed = run;
+            let mut next = |below: u64| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                (seed >> 33) % below
+            };
+            let text = |mine: u64, theirs: u64| format!("{mine}\n\nbetween\n\n{theirs}\n");
+            let line = |text: &str, at: usize| text.split_whitespace().nth(at).unwrap().parse::<u64>().unwrap();
+            let mut disk = Disk::new(Some(&text(7, 0)));
+            disk.run();
+            let (mut mine, mut theirs) = (7, 0);
+            for _ in 0..30 {
+                match next(6) {
+                    0 | 1 => {
+                        mine = 7 + next(2);
+                        let now = text(mine, line(disk.file.text(), 2));
+                        disk.typed(&now);
+                    }
+                    2 => {
+                        theirs += 1;
+                        let now = text(line(disk.text.as_deref().unwrap(), 0), theirs);
+                        disk.others(&now);
+                    }
+                    3 => disk.rest(),
+                    4 if disk.file.to_keep().is_some() => disk = next_window(disk),
+                    _ => {
+                        // It is typed on while the answer to a write is lost, and then it was written or it wasn't.
+                        disk.now += REST;
+                        match disk.ask() {
+                            Some((Command::Write { text: wrote, from, .. }, ticket)) => {
+                                mine = 7 + next(2);
+                                let now = text(mine, line(disk.file.text(), 2));
+                                disk.typed(&now);
+                                if from == disk.version() && next(2) == 0 {
+                                    disk.text = Some(wrote);
+                                }
+                                disk.file.hear(&Update::Refused { ticket, why: Refusal::Unsure("".into()) });
+                            }
+                            Some(asked) => disk.answer(asked),
+                            None => {}
+                        }
+                    }
+                }
+            }
+            assert_eq!(disk.file.close(false, disk.now), Ok(()), "run {run}: {:?}", disk.file.stands());
+            disk.rest();
+            assert!(disk.file.is_closed(), "run {run}: {:?}", disk.file.stands());
+            let wanted = text(mine, theirs);
+            assert_eq!(disk.both(), (&*wanted, &*wanted), "run {run}");
         }
     }
 

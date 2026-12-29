@@ -140,6 +140,8 @@ pub enum Told {
     Say(String),
     /// Something small that the page gets back the next time that this file is opened.
     Keep(Value),
+    /// The page wants the whole screen for itself, or no more.
+    Present(bool),
 }
 
 /// A file of a page, compressed with gzip.
@@ -255,6 +257,13 @@ pub trait EditorsHost: Host {
     /// Whether the window has the clipboard for pages, with [`Self::copy`] and [`Self::paste`]. A browser of the user's own
     /// needs nobody for that.
     fn has_clipboard(&self) -> bool {
+        false
+    }
+
+    /// Gives the page of the file at `place` the whole screen, or takes it back. Returns whether it can. A browser of the
+    /// user's own does this without anybody.
+    fn present(&mut self, place: &(String, String), on: bool, tx: &mut Tx) -> bool {
+        let _ = (place, on, tx);
         false
     }
 
