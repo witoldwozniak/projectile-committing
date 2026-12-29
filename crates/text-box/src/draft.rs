@@ -197,7 +197,7 @@ pub(crate) enum Stands {
 }
 
 impl Unsent {
-    fn is_thrown(&self) -> bool {
+    pub(crate) fn is_thrown(&self) -> bool {
         matches!(self.stands, Stands::Thrown(_))
     }
 }
@@ -224,6 +224,8 @@ const LOOK: &str = "Look for it in the conversation before you send it again.";
 
 /// What a reason begins with where nothing else says it.
 pub(crate) const NOT_SENT: &str = "Your message wasn't sent: ";
+/// The same for what the user never sent.
+pub(crate) const NOT_TRIED: &str = "You didn't send this.";
 
 /// Why something can't be done with the text box now.
 pub(crate) const CHANGES: &str = "Finish the change to the message that waits first.";
@@ -415,6 +417,14 @@ impl Draft {
         (self.problem, self.recalled) = (None, None);
         self.touched = true;
         written
+    }
+
+    /// Puts what is in the text box into the list as thrown away, so that it can be taken back.
+    pub(crate) fn throw_away(&mut self) {
+        let why = self.problem.clone().unwrap_or_else(|| NOT_TRIED.into());
+        let written = self.take();
+        self.list(written, why, None);
+        self.unsent.last_mut().expect("just listed").stands = Stands::Thrown(None);
     }
 
     /// Takes a command that was typed out of the text box. The files stay.

@@ -10,11 +10,13 @@
 //! - `scenes()` lists its scenes for the gallery;
 //! - `crates/app/src/parts/<part>.rs` implements the trait for the real window and calls those functions.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod random;
 mod scene;
 mod stage;
 
 pub use scene::Scene;
-pub use stage::{Done, Stage, click, draw, words};
+pub use stage::{Done, Drawn, Stage, click, draw, words};
 
 use look::Look;
 use rune::Tx;
@@ -98,6 +100,13 @@ pub trait Host: Sized + 'static {
         };
         title.unwrap_or_else(|| "New conversation".to_owned())
     }
+}
+
+/// Whether the home folder of the person is in `folder`, or is it.
+pub fn holds_home(folder: &std::path::Path) -> bool {
+    // On some systems the home folder's usual name is a link.
+    let homes = std::env::home_dir().into_iter().flat_map(|home| [home.canonicalize().ok(), Some(home)]);
+    homes.flatten().any(|home| !home.as_os_str().is_empty() && home.starts_with(folder))
 }
 
 /// Somewhere in the window.
