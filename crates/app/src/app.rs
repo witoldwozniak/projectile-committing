@@ -538,6 +538,15 @@ impl App {
         self.store.family.parent(session).is_none() || ::projects::answers(self, session)
     }
 
+    /// Where words for `session` go: there, or to the nearest one above it that has a text box.
+    pub fn takes_words_for<'a>(&'a self, session: &'a str) -> &'a str {
+        let mut at = session;
+        while !self.writes_in(at) {
+            at = self.store.family.parent(at).expect("only a thread has no text box");
+        }
+        at
+    }
+
     /// The sessions whose chat is on screen: the open one first, then those on the display. A narrow window that shows the
     /// display doesn't draw the open one.
     pub fn chats(&self) -> Vec<String> {
@@ -987,8 +996,14 @@ impl Host for App {
     fn show(&mut self, item: Item, how: Beside, tx: &mut Tx) {
         display::show(self, item, how, tx);
     }
+    /// A thread mostly has no text box. Then it goes where it can be sent, with the thread's name in front.
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx) {
-        text_box::insert(self, session, insert, tx);
+        let to = self.takes_words_for(session).to_owned();
+        // It may not be known yet. Under the thread it stays in sight at least.
+        if to == session || !self.has_draft(&to) {
+            return text_box::insert(self, session, insert, tx);
+        }
+        text_box::insert_about(self, &to, session, insert, tx);
     }
     fn follow(&mut self, session: &str, link: &str, in_file: Option<&str>, other: bool, tx: &mut Tx) {
         display::follow(self, session, link, in_file, other, tx);

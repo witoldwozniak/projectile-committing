@@ -1094,6 +1094,45 @@ fn the_card_of_a_worker_stands_in_its_chat_on_the_display_too() {
     }
 }
 
+/// The Worker still works, or an approval waits, so its thread has no text box. From top to bottom: the card, the note about
+/// what the user wrote about it, and the approval or the bar.
+#[test]
+fn the_card_of_a_worker_and_the_note_about_waiting_comments_stand_in_order() {
+    use types::tracker::{Asks, Content, TaskState, Update};
+    for waits in [true, false] {
+        let mut app = app();
+        let (tracker, told) = Told::new();
+        app.tracker = Box::new(tracker);
+        arrive(&mut app, vec![session(ROOT, None, "/work", 1), session(THREAD, Some(ROOT), "/work", 2)]);
+        let mut records = worker_that_asks(TaskState::NeedsUser);
+        for record in &mut records {
+            if let Content::Event(event) = &mut record.content {
+                event.asks = Some(Asks::GoOn);
+            }
+        }
+        told.borrow_mut().news.push(Update::All(records));
+        event(&mut app, "session.execution.started", json!({"sessionID": THREAD}));
+        if waits {
+            event(&mut app, "permission.asked", approval(THREAD));
+        }
+        app.go(Place::Session(ROOT.into()), &mut Tx::default());
+        app.go(Place::Session(THREAD.into()), &mut Tx::default());
+        let comment = host::Insert::Comment { path: "lamp.txt".into(), lines: (3, 3), text: "Brighter.".into() };
+        app.insert(THREAD, comment, &mut Tx::default());
+        let mut drawn = in_window(app, (1300.0, 900.0));
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        assert!(drawn.find(&format!("text-box-{THREAD}")).is_none(), "{waits}");
+        let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there: {waits}")).0;
+        let below = if waits { format!("waits-in-{THREAD}") } else { "to-coordinator".to_owned() };
+        let all = ["waits-task_lamp", "notes", &below].map(place);
+        for pair in all.windows(2) {
+            assert!(pair[0][1] + pair[0][3] <= pair[1][1] + 0.5, "{all:?} {waits}");
+        }
+        // The bar leads to the same conversation.
+        assert_eq!(drawn.find("to-notes").is_some(), waits);
+    }
+}
+
 /// A window that gets too narrow for both shows the side that the user types in, and they can go on there.
 #[test]
 fn what_is_typed_while_the_window_gets_narrow_goes_where_the_cursor_was() {
