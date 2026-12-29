@@ -24,7 +24,7 @@ use crate::notices::{self, Choice, Kind, Looking, Notice, Opens, Way};
 use crate::policy;
 use crate::sounds::{self, Speaker};
 use crate::tracker::{self, Tracker};
-use crate::windows::{self, Said, Told, Who, Windows};
+use crate::windows::{self, About, Problem, Said, Told, Who, Windows};
 
 /// What this program acts on.
 pub struct Outside {
@@ -161,6 +161,8 @@ pub struct Service {
     first: Option<Time>,
     /// It should be here by now.
     list_is_late: bool,
+    /// When the windows got the last sign of life.
+    alive: Option<Time>,
     /// When the harness was asked for a conversation that isn't on that list, such as an archived one.
     looked_up: HashMap<String, Time>,
     letters: HashMap<Key, Letter>,
@@ -207,7 +209,7 @@ pub struct Service {
     /// Records that can't be read, and why.
     unreadable: BTreeMap<String, String>,
     /// What the windows were told of all that is wrong.
-    told_problems: Vec<String>,
+    told_problems: Vec<Problem>,
     /// What was said already and needn't be said again.
     logged: HashSet<String>,
 }
@@ -230,6 +232,7 @@ impl Service {
             listed: false,
             first: None,
             list_is_late: false,
+            alive: None,
             looked_up: HashMap::new(),
             letters: HashMap::new(),
             tries: HashMap::new(),
@@ -305,6 +308,10 @@ impl Service {
         self.set_clock(at);
         let now = at.steady;
         self.see_what_lasted(now);
+        if !self.windows.is_empty() && self.alive.is_none_or(|last| now - last >= policy::ALIVE) {
+            self.alive = Some(now);
+            self.outside.windows.alive();
+        }
         self.give_up_looking(now);
         self.deliver(now);
         self.save_events(now);
@@ -348,6 +355,9 @@ impl Service {
         }
         due.extend(self.saving.values().flatten().filter(|at| **at > now));
         due.extend(self.rules_again);
+        if !self.windows.is_empty() {
+            due.push(self.alive.map_or(now, |last| last + policy::ALIVE));
+        }
         due.extend(self.list_comes_until().filter(|until| *until > now));
         due.extend(self.looked_up.values().map(|at| at + policy::LOOK).filter(|until| *until > now));
         due.extend(self.out_of_reach.as_ref().map(|(since, _)| since + policy::OUT_OF_REACH));
@@ -392,7 +402,7 @@ impl Service {
     }
 
     /// All that is wrong now, in words for the user.
-    fn all_problems(&self) -> Vec<String> {
+    fn all_problems(&self) -> Vec<Problem> {
         let known = &self.memory.now;
         let asked = known.held.values().filter(|held| !held.stopped).map(|held| &held.notice.text);
         let lost = known.lost.iter().map(|lost| &lost.what);
@@ -413,7 +423,10 @@ impl Service {
             };
             format!("{letters}, because OpenCode hasn't told yet which conversations there are.")
         });
-        self.problems.values().chain(asked).chain(lost).cloned().chain(unclear).chain(unlisted).collect()
+        let parts = self.problems.iter().map(|(part, words)| (about(part), words.clone()));
+        let asked = asked.map(|words| (About::Held, words.clone()));
+        let letters = lost.cloned().chain(unclear).chain(unlisted).map(|words| (About::Letters, words));
+        parts.chain(asked).chain(letters).map(|(about, words)| Problem { about, words }).collect()
     }
 
     /// When each letter was sent the first time that nobody has confirmed yet.
@@ -425,7 +438,9 @@ impl Service {
         let problems = self.all_problems();
         if problems != self.told_problems {
             self.told_problems.clone_from(&problems);
-            self.tell_windows(&Told::Problems(problems));
+            for what in in_both_ways(problems) {
+                self.tell_windows(&what);
+            }
         }
     }
 
@@ -1840,11 +1855,11 @@ impl Service {
                 self.outside.windows.tell(who, &Told::Rests(self.rests));
                 let versions = self.versions.clone().map(Told::Versions);
                 let limits = self.store.plans.clone().map(Told::Limits);
-                let problems = Told::Problems(self.all_problems());
+                let problems = in_both_ways(self.all_problems());
                 // Also when notifications are off, this is where the user can answer.
                 let held = self.memory.now.held.values().filter(|held| !held.stopped);
                 let asked: Vec<Told> = held.map(|held| Told::Note(held.notice.clone())).collect();
-                for told in versions.into_iter().chain(limits).chain([problems]).chain(asked) {
+                for told in versions.into_iter().chain(limits).chain(problems).chain(asked) {
                     self.outside.windows.tell(who, &told);
                 }
             }
@@ -1879,6 +1894,23 @@ impl Service {
         for who in self.windows.keys().copied().collect::<Vec<_>>() {
             self.outside.windows.tell(who, what);
         }
+    }
+}
+
+/// For windows that know only the words, and for those that know what each is about.
+fn in_both_ways(problems: Vec<Problem>) -> [Told; 2] {
+    [Told::Problems(problems.iter().map(|problem| problem.words.clone()).collect()), Told::Wrong(problems)]
+}
+
+/// What a part of this program is for.
+fn about(part: &str) -> About {
+    match part {
+        "harness" => About::Agents,
+        TRACKER | "tracker" => About::Tracker,
+        "desktop" => About::Notifications,
+        "sounds" => About::Sounds,
+        "awake" => About::Sleep,
+        _ => About::Other,
     }
 }
 

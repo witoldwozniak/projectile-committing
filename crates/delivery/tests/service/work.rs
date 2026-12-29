@@ -1,7 +1,8 @@
 //! What happens while agents work.
 
 use delivery::desktop::News;
-use delivery::windows::Told;
+use delivery::service::Heard;
+use delivery::windows::{About, Problem, Told};
 use types::{Command, Message, Part, Reply, Session, Settings, Step, StepState, Ticket, Update, Versions};
 
 use crate::world::{Did, World, all, asks, session};
@@ -166,7 +167,10 @@ fn what_is_wrong_is_said_to_every_window_until_it_is_well_again() {
     world.done();
     world.hear(delivery::service::Heard::Settings(Err("a mistake".into())));
     world.hear(delivery::service::Heard::Settings(Err("a mistake".into())));
-    assert_eq!(world.done(), [Did::Told(1, Told::Problems(vec!["a mistake".into()]))]);
+    let wrong = |about, words: &str| Told::Wrong(vec![Problem { about, words: words.into() }]);
+    // Once with the words alone, for a window from before the other.
+    let both = [Told::Problems(vec!["a mistake".into()]), wrong(About::Other, "a mistake")];
+    assert_eq!(world.done(), both.map(|told| Did::Told(1, told)));
     world.window(2, true, &[]);
     assert!(world.done().contains(&Did::Told(2, Told::Problems(vec!["a mistake".into()]))));
     world.set(Settings::default());
@@ -221,4 +225,47 @@ fn a_tracker_that_is_out_of_reach_for_a_moment_is_not_mentioned() {
     world.tracker(gone("third"));
     world.tracker(all(1, vec![]));
     assert_eq!(problems(&mut world), [vec!["third".to_owned()], vec![]]);
+}
+
+#[test]
+fn a_window_gets_a_sign_of_life_every_ten_seconds() {
+    let mut world = World::new(Settings::default());
+    world.pass(60_000);
+    assert_eq!(world.signs(), 0, "nobody listens");
+    world.window(1, true, &[]);
+    world.pass(60_000);
+    assert!((6..=7).contains(&world.signs()));
+    // Also when nothing else happens and the harness is away.
+    world.agents(vec![Update::Offline("gone".into())]);
+    world.signs();
+    world.pass(600_000);
+    assert_eq!(world.signs(), 60);
+}
+
+#[test]
+fn each_problem_says_what_it_is_about() {
+    let mut world = World::new(Settings::default());
+    world.window(1, true, &[]);
+    let hear = |world: &mut World, part| world.hear(Heard::Problem(part, Some(format!("{part} is broken"))));
+    ["sounds", "awake", delivery::service::TRACKER].into_iter().for_each(|part| hear(&mut world, part));
+    world.hear(Heard::Desktop(News::Problem(Some("no notifications".into()))));
+    world.agents(vec![Update::Offline("not connected".into())]);
+    // One bad record keeps nothing else from the agents.
+    world.tracker(delivery::tracker::News::Unreadable { id: "post_1".into(), why: "a bad record".into() });
+    let last = world.done().into_iter().rev().find_map(|did| match did {
+        Did::Told(1, Told::Wrong(problems)) => Some(problems),
+        _ => None,
+    });
+    let mut told: Vec<(String, About)> =
+        last.unwrap().into_iter().map(|problem| (problem.words, problem.about)).collect();
+    told.sort_by(|one, other| one.0.cmp(&other.0));
+    let expected = [
+        ("a bad record", About::Other),
+        ("awake is broken", About::Sleep),
+        ("keeper is broken", About::Tracker),
+        ("no notifications", About::Notifications),
+        ("not connected", About::Agents),
+        ("sounds is broken", About::Sounds),
+    ];
+    assert_eq!(told, expected.map(|(words, about)| (words.to_owned(), about)));
 }

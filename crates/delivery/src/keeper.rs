@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use types::tracker::{Access, Tokens};
 
-use crate::{files, tracker};
+use crate::{files, harness, tracker};
 
 /// How often it looks whether the tracker still runs.
 const LOOK: Duration = Duration::from_millis(500);
@@ -167,6 +167,8 @@ fn start(program: &OsString, folder: &Path) -> Result<Child, String> {
     let same = log.try_clone().map_err(|problem| format!("{}: {problem}", log_file.display()))?;
     let mut command = Command::new(program);
     command.arg(folder).stdin(Stdio::null()).stdout(same).stderr(log);
+    // The tracker has nothing to do with OpenCode.
+    command.env_remove(harness::PASSWORD);
     let us = std::process::id();
     // SAFETY: it only makes two system calls, which are allowed between fork and exec.
     unsafe {
