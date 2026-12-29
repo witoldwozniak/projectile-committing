@@ -2180,6 +2180,10 @@ fn home_says_who_changed_what_the_user_agreed_to() {
             (task.state, task.permissions) = (TaskState::Working, Some(PermissionMode::AcceptEdits))
         });
     });
+    // It is said while it works too, beside "Stop".
+    settle(&mut drawn);
+    let works = words(&mut drawn);
+    assert!(drawn.find("stop-task_next_0").is_some() && works.contains("#land changed this at"), "{works}");
     drawn.update(|s, _| tells(s, Author::User, &|task| task.state = TaskState::Failed));
     settle(&mut drawn);
     let said = words(&mut drawn);
