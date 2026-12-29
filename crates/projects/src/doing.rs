@@ -115,8 +115,9 @@ pub fn sums<H: ProjectsHost>(s: &H, goings: &Goings) -> HashMap<String, Sum> {
     let store = s.store();
     let mut sums: HashMap<String, Sum> = HashMap::new();
     let mut asked: HashSet<&str> = HashSet::new();
-    for request in store.requests() {
-        asked.extend(request.session.as_deref());
+    // The state of who asks is counted with it.
+    asked.extend(store.requests().iter().filter_map(|request| request.session.as_deref()));
+    for request in waits::requests(s) {
         if let Some(home) = store.home_of_request(request) {
             sums.entry(home.to_owned()).or_default().waits += 1;
         }
