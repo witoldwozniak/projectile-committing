@@ -819,7 +819,8 @@ impl App {
         left.edit.focused = false;
         left.notice = None;
         self.open = session;
-        let writes = self.writes();
+        // The search stays over it, when what was open was deleted.
+        let writes = self.writes() && !::projects::searches(self);
         self.writing_mut().edit.focused = writes;
         // Whoever goes somewhere writes there next, and not in a chat on the display.
         self.display.keyboard = None;
@@ -836,7 +837,7 @@ impl App {
         }
         self.moved(tx);
         let here = self.talks_in().to_owned();
-        if !keyboard::to_card(self, &here, tx) && writes {
+        if !::projects::searches(self) && !keyboard::to_card(self, &here, tx) && writes {
             text_box::focus(&self.open, tx);
         }
     }
@@ -921,7 +922,7 @@ impl App {
 
     /// Something else is under the pointer now, so a click on its way isn't meant for it.
     fn moved(&mut self, tx: &mut Tx) {
-        if self.page != Page::Talk || !self.writes() {
+        if (self.page != Page::Talk || !self.writes()) && !::projects::searches(self) {
             tx.blur();
         }
         tx.instant();
@@ -1152,6 +1153,9 @@ impl Host for App {
     }
     /// A thread mostly has no text box. Then it goes where it can be sent, with the thread's name in front.
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx) {
+        // What was written in the open one is in the new one already, which comes with the next frame.
+        let instead = self.instead.clone().filter(|_| session == self.open);
+        let session = instead.as_deref().unwrap_or(session);
         let to = self.takes_words_for(session).to_owned();
         // It may not be known yet. Under the thread it stays in sight at least.
         if to == session || !self.has_draft(&to) {

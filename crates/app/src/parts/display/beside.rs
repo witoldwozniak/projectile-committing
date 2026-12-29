@@ -2090,7 +2090,10 @@ fn tab_after_a_quick_click_never_leads_to_the_text_box() {
         // Longer than an Enter waits.
         (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
         let keyboard = has_keyboard(&drawn).map(|(path, _)| path).unwrap_or_default();
-        assert!(keyboard.contains("/chat-column/") && !keyboard.contains("/prompt/"), "{button}, {back}: {keyboard}");
+        // This chat has no message to go back to, so nothing has it then.
+        let nowhere = back && keyboard.is_empty();
+        let near = keyboard.contains("/chat-column/") && !keyboard.contains("/prompt/");
+        assert!(nowhere || near, "{button}, {back}: {keyboard}");
         drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
         frames(&mut drawn);
         assert_eq!(text(&drawn, HERE), "Half a", "{button}, {back}");
@@ -2141,4 +2144,39 @@ fn a_text_box_that_got_no_keyboard_takes_none_when_its_card_goes() {
     hears(&mut drawn, THERE, "form.replied", json!({"id": "frm_1"}));
     types(&mut drawn, "two");
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("onetwo".into(), there));
+}
+
+/// The conversation behind the search is deleted in another window.
+#[test]
+fn a_search_goes_on_when_the_open_conversation_is_deleted() {
+    let mut drawn = as_it_runs(THERE);
+    drawn.key(KeyEvent { key: Key::Command('k'), mods: Mods { ctrl: true, ..Mods::NONE } });
+    frames(&mut drawn);
+    types(&mut drawn, "har");
+    hears(&mut drawn, HERE, "session.deleted", json!({}));
+    types(&mut drawn, "bor");
+    let written: String = drawn.state.text_box.state.drafts().map(|draft| draft.unarrived_text()).collect();
+    assert_eq!(written, "");
+    let tree = drawn.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_, node)| node.value() == Some("harbor")));
+    // They close it, and write in the conversation behind it.
+    drawn.key(KeyEvent { key: Key::Escape, mods: Mods::NONE });
+    frames(&mut drawn);
+    types(&mut drawn, "one");
+    let here = drawn.state.here().to_owned();
+    assert_eq!(text(&drawn, &here), "one");
+}
+
+/// The question is taken back and its conversation deleted before the next frame.
+#[test]
+fn an_answer_is_not_lost_with_the_conversation() {
+    let mut drawn = as_it_runs(THERE);
+    hears(&mut drawn, HERE, "form.created", question());
+    clicks(&mut drawn, "own-frm_1-k");
+    types(&mut drawn, "on the roof");
+    says(&mut drawn, HERE, "form.cancelled", json!({"id": "frm_1"}));
+    hears(&mut drawn, HERE, "session.deleted", json!({}));
+    let written: String = drawn.state.text_box.state.drafts().map(|draft| draft.unarrived_text()).collect();
+    let said = drawn.state.problem.clone().unwrap_or_default();
+    assert!(written.contains("on the roof") || said.contains("on the roof"), "{said}");
 }
