@@ -106,6 +106,18 @@ pub struct Pass {
     pub soon: bool,
     /// Why it doesn't work.
     pub why: Option<String>,
+    /// The items that it opens, each as `pass://vault/item`. `None`: it wasn't made on the page "Set up", so nobody can tell.
+    #[serde(default)]
+    pub opens: Option<Vec<String>>,
+}
+
+impl Pass {
+    /// Whether agents surely can't open what `reference` names.
+    pub fn is_closed(&self, reference: &str) -> bool {
+        // `pass://vault/item/field`, without the field.
+        let item = reference.rsplit_once('/').map_or(reference, |(item, _)| item);
+        self.opens.as_ref().is_some_and(|opens| !opens.iter().any(|one| one == item))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]

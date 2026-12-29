@@ -166,12 +166,19 @@ impl SetupHost for App {
         let waker = self.waker.clone();
         ask(self, |s| &mut s.setting_up, waker, server(), &what);
     }
-    fn has_terminal(&self) -> bool {
+    fn has_team(&self) -> bool {
         true
     }
     fn run(&mut self, command: &str, tx: &mut Tx) {
         let by_hand = format!("run `{command}` in a terminal of your own");
         tools::ToolsHost::terminal(self, tools::Run { name: "Set up".into(), command: command.into(), by_hand }, tx);
+    }
+    fn open_page(&mut self, page: setup::Page, tx: &mut Tx) {
+        let place = match page {
+            setup::Page::Accounts => Place::Accounts(None),
+            setup::Page::Tools => Place::Setup(None),
+        };
+        host::Host::go(self, place, tx);
     }
     fn say(&mut self, why: String) {
         host::Host::say(self, why);
@@ -179,8 +186,8 @@ impl SetupHost for App {
 }
 
 pub fn poll(s: &mut App) -> bool {
-    // Nobody sees any more that a secret stands there.
-    let forgot = s.page != Page::SetUp && s.setting_up.state.forget();
+    // Nobody sees any more that a secret stands there, or where the keyboard was.
+    let forgot = s.page != Page::SetUp && s.setting_up.state.leave();
     let changed = hear(s, |s| &mut s.setting_up) | crate::no_github::poll(s) | forgot;
     // Nobody needs it once the page is closed.
     if s.page != Page::SetUp && !s.setting_up.state.is_busy() {

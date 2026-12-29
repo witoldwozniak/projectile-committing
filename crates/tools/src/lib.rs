@@ -476,25 +476,15 @@ mod tests {
         let mut drawn = draw(stage, SIZE, project);
         // Nobody needs it yet.
         let said = words(&mut drawn);
-        assert!(said.contains("How to do that shows here when you add a secret."), "{said}");
-        assert!(!said.contains("agent create projectile"));
+        assert!(said.contains("They need that once you add a secret."), "{said}");
+        assert!(drawn.presented("set-up-pass").is_none());
         // The first letter of a new secret is enough.
         drawn.update(|s, _| *s.tools_mut().fields.edit_mut("secret-name") = TextEdit::new("L"));
         drawn.frame(0.1);
         let said = words(&mut drawn);
-        for wanted in [
-            MISSING,
-            "Do this first: once a secret stands here that can't be read, no command of an agent runs.",
-            "pass-cli login",
-            "pass-cli vault create --name 'agents'",
-            "pass-cli agent create projectile-committing --expiration 3m --vault 'agents'",
-            "a new item \"lighthouse\", in a hidden field \"token\"",
-        ] {
-            assert!(said.contains(wanted), "{wanted} is missing from:\n{said}");
-        }
-        click(&mut drawn, "copy-step-2");
-        let copied = drawn.take_copy_request().expect("something was copied").to_string();
-        assert_eq!(copied, "pass-cli agent create projectile-committing --expiration 3m --vault 'agents'");
+        assert!(said.contains(MISSING) && said.contains("Until this is done, no command of an agent runs"), "{said}");
+        click(&mut drawn, "set-up-pass");
+        assert!(drawn.state.done.contains(&Done::Went(Place::SetUp)));
         // Nothing runs by itself, and the check only asks the plugin, once at a time.
         let sent = |drawn: &Runtime<Window>| {
             let calls = drawn.state.done.iter().filter_map(|done| match done {
@@ -518,15 +508,35 @@ mod tests {
     }
 
     #[test]
-    fn a_token_that_ended_is_renewed_and_one_that_works_says_until_when() {
+    fn a_secret_that_agents_cannot_open_yet_is_said_at_once() {
+        let mut stage = stage(Look::dark());
+        let mut found = crate::scenes::found();
+        found.pass.opens = Some(vec!["pass://agents/lighthouse".into()]);
+        stage.tools_mut().found(HOME.into(), Ok(found));
+        let mut setups = stage.setups().clone();
+        let own = setups.projects.get_mut(HOME).unwrap();
+        own.secrets.clear();
+        own.secrets.insert("OPEN".into(), "pass://agents/lighthouse/key".to_owned().try_into().unwrap());
+        setups.general.secrets.clear();
+        stage.change_setups(setups);
+        let mut drawn = draw(stage, SIZE, project);
+        assert!(words(&mut drawn).contains("sign-in at Proton Pass works"));
+        // The page needs no answer of the server for it.
+        write(&mut drawn, "secret-name", "LAMP_KEY");
+        write(&mut drawn, "secret-place", "pass://agents/lamp/key");
+        click(&mut drawn, "add-secret");
+        drawn.frame(0.1);
+        let said = words(&mut drawn);
+        assert!(said.contains("Agents can't open LAMP_KEY yet"), "{said}");
+        click(&mut drawn, "set-up-pass");
+        assert!(drawn.state.done.contains(&Done::Went(Place::SetUp)));
+    }
+
+    #[test]
+    fn a_token_that_ended_is_said_and_one_that_works_says_until_when() {
         let why = "The agents' token for Proton Pass ended on 2026-12-28.";
         let said = words(&mut draw(without_pass(Look::dark(), PassState::Ended, why), SIZE, project));
-        for wanted in
-            [why, "Until this is done, no command", "pass-cli agent renew projectile-committing --expiration 3m"]
-        {
-            assert!(said.contains(wanted), "{wanted} is missing from:\n{said}");
-        }
-        assert!(!said.contains("agent create projectile"));
+        assert!(said.contains(why) && said.contains("Until this is done, no command"), "{said}");
         let mut drawn = page(project);
         assert!(words(&mut drawn).contains("works. Its token ends on 2027-03-29."));
         // A week before, the way to a new one is there while the old one still works.
@@ -534,8 +544,8 @@ mod tests {
         soon.pass.soon = true;
         drawn.update(|s, _| s.tools_mut().found(HOME.into(), Ok(soon)));
         drawn.frame(0.1);
-        let said = words(&mut drawn);
-        assert!(said.contains("ends on 2027-03-29. After that, no command") && said.contains("agent renew"), "{said}");
+        assert!(words(&mut drawn).contains("ends on 2027-03-29. After that, no command"));
+        assert!(drawn.presented("set-up-pass").is_some());
         let mut unknown = crate::scenes::found();
         unknown.pass.ends = None;
         drawn.update(|s, _| s.tools_mut().found(HOME.into(), Ok(unknown)));
