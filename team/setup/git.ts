@@ -54,7 +54,7 @@ export const git: Row = {
 	async do(at, given) {
 		const [name, email] = [given.name?.trim() ?? "", given.email?.trim() ?? ""]
 		// Git leaves these characters out of a commit, or takes the value for an option.
-		if (!name || /[<>\n]/.test(name) || name.startsWith("-")) throw new Problem("Write your name, without < and >.")
+		if (!name || /[<>\p{Cc}]/u.test(name) || name.startsWith("-")) throw new Problem("Write your name, without < and >.")
 		if (!/^[^\s<>@-][^\s<>@]*@[^\s<>@]+$/.test(email)) throw new Problem("Write an email address, such as you@example.com.")
 		// Of some names nothing is left in a commit, and then each one fails.
 		const tried = await at.run(["git", "-C", "/", "-c", `${KEYS.name}=${name}`, "-c", `${KEYS.email}=${email}`, "var", "GIT_AUTHOR_IDENT"])

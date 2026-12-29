@@ -119,7 +119,7 @@ test("where no button can do it, there is the command", async () => {
 test("Git's name and address are saved, and what can't be one isn't", async () => {
 	const { at } = having(USES)
 	expect((await rowOf(at, "git")).says).toBe("Git doesn't know your name and email address yet.")
-	for (const given of [{}, { name: " ", email: "a@b" }, { name: "Ada <x>", email: "a@b" }, { name: "--unset", email: "a@b" }, { name: "Ada\nB", email: "a@b" }, { name: "Ada", email: "ada" }, { name: "Ada", email: "-a@b" }])
+	for (const given of [{}, { name: " ", email: "a@b" }, { name: "Ada <x>", email: "a@b" }, { name: "--unset", email: "a@b" }, { name: "Ada\nB", email: "a@b" }, { name: "Ada\rB", email: "a@b" }, { name: "Ada", email: "ada" }, { name: "Ada", email: "-a@b" }])
 		expect(await click(at, "git", given as Record<string, string>)).toStartWith("Write ")
 	// Git leaves nothing of it in a commit.
 	expect(await click(at, "git", { name: '"\'"', email: "a@b" })).toContain("disallowed characters")
