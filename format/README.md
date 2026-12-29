@@ -292,9 +292,12 @@ one is the one it belongs to. When that session is deleted or archived, or never
 file for a week, the plugin moves the file to `.projectile/trash/` in the project's main folder. The window tells the user
 of what is new there, and says so with `told` once they know. The plugin deletes a file seven days after that, or as many as
 its option `trash_days` says, and never one that the user doesn't know of. A file doesn't go to the trash as long as another
-session of its folder shows it, or an issue or a report has its path in it. `trash` lists what is there, of all the project's
-worktrees, and `back` puts one into `.projectile/new/` again. `keep` moves a new file into the session's
-folder, under the next free name when its own is taken, and changes its tabs, which `changed` brings.
+session of its folder shows it, or an issue or a report of its project has its path in it.
+
+`trash` lists what is there, of all the project's worktrees, and in `new` what is in `.projectile/new/` of the session's
+folder, each with the issue or report that it stays for (`linked`), if there is one. `back` puts a file into
+`.projectile/new/` again. `keep` moves a new file into the session's folder, under the next free name when its own is taken,
+and changes its tabs, which `changed` brings.
 
 The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals and the chats of
 other sessions, with the names that `types::Item` has. A web page with the `profile` `user` gets the user's sign-ins, and

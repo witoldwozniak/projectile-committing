@@ -32,14 +32,16 @@ same folder.
 
 **What becomes of it:** a new file goes to the trash when its conversation is deleted or put away. The display then says
 which files went, where they are and for how long, until the user clicks "OK". A week after that they are deleted, and never
-before anybody was told. A file doesn't go while another conversation shows it, or while an issue or a report has its path in
-it: it isn't moved then, so the link goes on working. While the tracker can't be asked, nothing goes to the trash. A
+before anybody was told. A file doesn't go while another conversation shows it, or while an issue or a report of its project has its
+path in it: it isn't moved then, so the link goes on working, and the list under "+" says what it stays for. Only out of a
+worktree it moves, to the same place in the project's main folder, because worktrees are removed. While the tracker can't be asked, nothing goes to the trash. A
 conversation has a display before its first message, and OpenCode doesn't know of it until then. Such a file goes when nobody
 has changed it for a week.
 
 "Keep" above the editor moves the file into the project's folder, once its page has finished and all is saved, and
 `canvas_keep` does it for an agent. The file opens anew in its new place, so what was done before can't be undone there any
-more. "Trash" under "+" shows what is in the trash, and a click takes a file back. The display's plugin does all of this
+more. "Temporary files" under "+" lists the new files of the folder, which no search finds, and what
+is in the trash. A click opens one, or takes it back. The display's plugin does all of this
 (`team/config/canvas/trash.ts`), and `src/temporary.rs` is the window's side. The trash is in the project's main folder, so
 it outlives a worktree. It is only emptied while somebody works in the project.
 
@@ -52,7 +54,8 @@ very copy gets all of it back, such as formulas.
 
 A worktree takes the folder with it when it is removed, also before its conversation has ended. So the app refuses to
 remove one that holds such files unless the user says so, and an agent that runs `git worktree remove` has to ask then
-(`team/config/setups/made.ts`). Deleting the folder in another way, such as with `rm` or `git clean -x`, isn't noticed.
+(`team/config/setups/made.ts`). When the user says so, the app first moves them to the new files of the project's main
+folder. Deleting the folder in another way, such as with `rm` or `git clean -x`, isn't noticed.
 
 **A deleted file** is never made again by itself, also not when the user types on or closes its tab. What isn't saved then
 waits under "+", first in the list, until the user picks "Try again" or "Discard".

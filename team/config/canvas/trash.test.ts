@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import type { Storage } from "./store.ts"
-import { Trash } from "./trash.ts"
+import { rescue, Trash } from "./trash.ts"
 
 const DAY = 24 * 60 * 60_000
 const PLAN = ".projectile/new/Document.md"
@@ -13,7 +13,7 @@ let storage: Storage
 let ended: Set<string>
 /** Conversations that OpenCode doesn't know. */
 let unknown: Set<string>
-/** What issues and reports say. Nothing: the tracker isn't there. */
+/** What the issue "Lamps" says. Nothing: the tracker isn't there. */
 let written: string | undefined
 let heirs: Map<string, string>
 
@@ -44,9 +44,9 @@ const trash = (directory = home) =>
 	new Trash(directory, home, 7, storage, {
 		stands: async (session) => (unknown.has(session) ? "unknown" : ended.has(session) ? "ended" : "goes on"),
 		heir: async (_, path) => heirs.get(path),
-		written: async () => {
+		written: async (of) => {
 			if (written === undefined) throw new Error("no tracker")
-			return written
+			return of === home ? [{ name: 'the issue "Lamps"', text: written }] : []
 		},
 	})
 function write(directory: string, path: string, text = path) {
@@ -67,7 +67,9 @@ test("a new file goes to the trash after its conversation, and is deleted a week
 	ended.add("ses_a")
 	await it.sweep(DAY)
 	expect(existsSync(join(home, PLAN))).toBe(false)
-	const { folder, days, files } = await it.list()
+	write(home, ".projectile/new/Sheet.sheet.json")
+	const { folder, days, files, new: fresh } = await it.list()
+	expect(fresh).toEqual([{ path: ".projectile/new/Sheet.sheet.json" }])
 	expect([folder, days, files]).toEqual([join(home, ".projectile/trash"), 7, [{ id: files[0]!.id, path: PLAN }]])
 	const { id } = files[0]!
 	expect(readFileSync(join(folder, id, "file"), "utf8")).toBe("words")
@@ -107,9 +109,11 @@ test("a file stays while an issue or a report leads to it, and while nobody can 
 	ended.add("ses_a")
 	written = undefined
 	await expect(it.sweep()).rejects.toThrow("no tracker")
+	expect((await it.list()).new).toEqual([{ path }])
 	for (written of [`See ${path}.`, "[the plan](.projectile/new/Document%202.md)"]) {
 		await it.sweep()
 		expect(existsSync(join(home, path))).toBe(true)
+		expect((await it.list()).new).toEqual([{ path, linked: 'the issue "Lamps"' }])
 	}
 	written = "See .projectile/new/Document.md."
 	await it.sweep()
@@ -245,4 +249,49 @@ test("what can't be kept stays and is said", async () => {
 	}
 	await expect(it.keep("taken.md")).rejects.toThrow("in the project already")
 	await expect(it.keep(".projectile/new/none.md")).rejects.toThrow("There is no file")
+})
+
+test("a linked file leaves its worktree, so that the link still leads to it when that is removed", async () => {
+	writeFileSync(join(tree, ".git"), "gitdir: elsewhere")
+	write(tree, PLAN, "words")
+	const it = trash(tree)
+	await it.made("ses_a", PLAN)
+	written = `See ${PLAN}.`
+	await it.sweep()
+	expect(existsSync(join(tree, PLAN))).toBe(true)
+	ended.add("ses_a")
+	// Another file has the name, and it isn't replaced.
+	write(home, PLAN, "another")
+	await it.sweep()
+	expect([read(tree, PLAN), read(home, PLAN)]).toEqual(["words", "another"])
+	rmSync(join(home, PLAN))
+	await it.sweep()
+	expect([existsSync(join(tree, PLAN)), read(home, PLAN)]).toEqual([false, "words"])
+	await it.sweep()
+	expect(read(home, PLAN)).toBe("words")
+	// It is still a new file of that conversation.
+	written = ""
+	await it.sweep()
+	expect((await it.list()).files.map(({ path }) => path)).toEqual([PLAN])
+})
+
+test("a linked file stays when the link names the worktree, and in a folder of the project", async () => {
+	writeFileSync(join(tree, ".git"), "gitdir: elsewhere")
+	const inner = join(home, "docs")
+	for (const directory of [tree, inner]) {
+		write(directory, PLAN, "words")
+		await trash(directory).made("ses_a", PLAN)
+	}
+	ended.add("ses_a")
+	written = `See ${join(tree, PLAN)}.`
+	await trash().sweep()
+	expect([existsSync(join(tree, PLAN)), existsSync(join(inner, PLAN)), existsSync(join(home, PLAN))]).toEqual([true, true, false])
+})
+
+test("nothing goes with a worktree that is removed by force", async () => {
+	write(tree, PLAN, "words")
+	write(home, PLAN, "another")
+	await rescue(tree, home)
+	expect([read(home, PLAN), read(home, ".projectile/new/Document 2.md")]).toEqual(["another", "words"])
+	expect(existsSync(join(tree, PLAN))).toBe(false)
 })

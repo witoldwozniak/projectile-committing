@@ -38,8 +38,8 @@ const RPC = {
 		beside: { input: object({ path: text }), output: object({ data: { type: "string" } }), errors: refused },
 		typing: { input: object({ session: text, path: text, until: { type: "integer" } }), output: layout, errors: refused },
 		keep: { input: object({ session: text, path: text }), output: object({ path: text }), errors: refused },
-		trash: { input: object({}), output: object({ folder: text, days: { type: "number" }, files: { type: "array" } }) },
-		told: { input: object({ ids: { type: "array", items: text } }), output: object({ folder: text, days: { type: "number" }, files: { type: "array" } }) },
+		trash: { input: object({}), output: object({ folder: text, days: { type: "number" }, files: { type: "array" }, new: { type: "array" } }) },
+		told: { input: object({ ids: { type: "array", items: text } }), output: object({ folder: text, days: { type: "number" }, files: { type: "array" }, new: { type: "array" } }) },
 		back: { input: object({ session: text, id: text }), output: object({ path: text }), errors: refused },
 	},
 	events: { changed: { schema: object({ session: text, canvas: layout }) } },
@@ -196,7 +196,14 @@ const plugin: Plugin.Plugin = {
 				}
 				return undefined
 			},
-			written: async () => JSON.stringify([await tracker.all("issue"), await tracker.all("report")]),
+			async written(home) {
+				const project = (await tracker.all<{ directory: string }>("project")).find(({ fields }) => fields.directory === home)?.id
+				const of = async (kind: string, name: (fields: Record<string, unknown>) => string) => {
+					const all = (await tracker.all<Record<string, unknown>>(kind)).filter(({ fields }) => fields.project === project)
+					return all.map(({ fields }) => ({ name: name(fields), text: Object.values(fields).filter((one) => typeof one === "string").join("\n") }))
+				}
+				return project === undefined ? [] : [...(await of("issue", ({ title }) => `the issue "${title}"`)), ...(await of("report", () => "a report"))]
+			},
 		})
 
 		/** Shows `item` in the conversation `id`, which a new file belongs to from now on. */

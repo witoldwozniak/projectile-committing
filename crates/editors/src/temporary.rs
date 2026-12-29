@@ -63,6 +63,15 @@ struct Trash {
     /// How many days a file stays there once the user knows of it.
     days: f64,
     files: Vec<Trashed>,
+    /// The new files in this folder, whoever made them. No search finds them, because Git doesn't see them.
+    new: Vec<New>,
+}
+
+#[derive(Deserialize)]
+struct New {
+    path: String,
+    /// Which issue or report leads to it. It never goes to the trash then.
+    linked: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -240,11 +249,11 @@ pub fn bar<H: EditorsHost>(s: &H, session: &str, directory: &str, path: &str) ->
     col().key(format!("temporary-{directory}/{path}")).w_full().shrink_by(0.0).child(bar).child(look::line_across(look))
 }
 
-/// The button for "+" that shows the trash, and what is in it.
+/// The button for "+" that shows the new files, and what is in the trash.
 pub fn trash<H: EditorsHost>(s: &H, session: &str, directory: &str) -> Vec<El> {
     let look = s.look();
     let of = (session.to_owned(), directory.to_owned());
-    let button = look::button(look, "trash", "Trash").on_press({
+    let button = look::button(look, "trash", "Temporary files").on_press({
         let (session, directory) = of.clone();
         move |s: &mut H, _: &mut Tx| {
             if s.editors_mut().temporary.open.take_if(|open| *open == session).is_none() {
@@ -256,7 +265,7 @@ pub fn trash<H: EditorsHost>(s: &H, session: &str, directory: &str) -> Vec<El> {
     });
     let temporary = &s.editors().temporary;
     let open = temporary.open.as_deref() == Some(session);
-    let Some(Trash { files, .. }) = temporary.trash.get(directory).filter(|_| open) else {
+    let Some(Trash { files, new, .. }) = temporary.trash.get(directory).filter(|_| open) else {
         return vec![button];
     };
     let now = s.now();
@@ -272,10 +281,21 @@ pub fn trash<H: EditorsHost>(s: &H, session: &str, directory: &str) -> Vec<El> {
             ask(s, &session, &directory, "back", json!({"session": session, "id": id}), asked);
         })
     };
+    let fresh = |New { path, linked }: &New| {
+        let ((session, directory), path) = (of.clone(), path.clone());
+        let why = linked.as_ref().map(|by| format!(", linked from {by}")).unwrap_or_default();
+        let button = look::button(look, &format!("open-{path}"), &format!("{}{why}", name(&path)));
+        button.on_press(move |s: &mut H, tx: &mut Tx| s.show_file(Some(&session), &directory, &path, tx))
+    };
+    let part = |key: &str, words: &str, files: Vec<El>| {
+        let words = rune::text(words.to_owned()).font(text::SMALL).color(look.muted);
+        let files = row().w_full().flex_wrap().gap(space::XS).children(files);
+        col().key(key.to_owned()).w_full().pt(space::XS).gap(space::S).child(words).child(files)
+    };
+    let new = (!new.is_empty()).then(|| part("not-kept", "New, and not kept yet", new.iter().map(fresh).collect()));
     let words = if files.is_empty() { "The trash is empty" } else { "In the trash. Click one to take it back" };
-    let words = rune::text(words).font(text::SMALL).color(look.muted);
-    let files = row().w_full().flex_wrap().gap(space::XS).children(files.iter().map(file));
-    vec![button, col().key("in-the-trash").w_full().gap(space::S).child(words).child(files)]
+    let trash = part("in-the-trash", words, files.iter().map(file).collect());
+    std::iter::once(button).chain(new).chain([trash]).collect()
 }
 
 /// Tells the user which files went to the trash since they last said that they know, where they are and for how long.
@@ -291,7 +311,7 @@ pub fn notice<H: EditorsHost>(s: &H, session: &str, directory: &str) -> Option<E
     let they = if new.len() == 1 { "It stays" } else { "They stay" };
     let days = if trash.days == 1.0 { "a day".to_owned() } else { format!("{} days", trash.days) };
     let words = format!(
-        "{} went to the trash, because the conversation ended. {they} in {} for {days} after you click OK. \"Trash\" under \
+        "{} went to the trash, because the conversation ended. {they} in {} for {days} after you click OK. \"Temporary files\" under \
          \"+\" takes files back.",
         names.join(", "),
         trash.folder,

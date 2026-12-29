@@ -58,7 +58,7 @@ pub fn scenes() -> Vec<Scene> {
             gone,
             told,
         ),
-        Scene::new("editors/trash", "What \"+\" offers, with the trash open", (740.0, 300.0), thrown, plus),
+        Scene::new("editors/trash", "What \"+\" offers, with the temporary files open", (740.0, 300.0), thrown, plus),
     ]
 }
 
@@ -86,7 +86,8 @@ fn trash_of(files: &[(&str, &str, Option<i64>)], now: types::Time) -> serde_json
         days.iter().for_each(|days| file["until"] = json!(now + days * day));
         file
     });
-    json!({"folder": format!("{FOLDER}/.projectile/trash"), "days": 7, "files": files.collect::<Vec<_>>()})
+    json!({"folder": format!("{FOLDER}/.projectile/trash"), "days": 7, "files": files.collect::<Vec<_>>(),
+        "new": [{"path": NEW}, {"path": ".projectile/new/Rooms.md", "linked": "the issue \"Paint the rooms\""}]})
 }
 
 fn gone(look: Look) -> Window {
@@ -741,6 +742,9 @@ mod tests {
         answers(&mut drawn.state, Ok(trash["response"]["body"]["output"].clone()));
         let mut drawn = host::draw(drawn.state, (740.0, 300.0), plus);
         assert!(host::words(&mut drawn).contains("Lamps.md"));
+        host::click(&mut drawn, "open-.projectile/new/Lamps 2.md");
+        let item = types::Item::File { path: ".projectile/new/Lamps 2.md".into(), lines: None };
+        assert_eq!(drawn.state.done.last(), Some(&host::Done::Showed(item, host::Beside::Tab)));
         host::click(&mut drawn, "back-2099-12-31-0a1b2c3d4e5f");
         let mut input = back["request"]["body"]["input"].clone();
         input["session"] = json!(LIGHTHOUSE_COORDINATOR);

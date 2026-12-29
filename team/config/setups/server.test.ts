@@ -398,6 +398,7 @@ test("a new worktree runs its commands before an agent can start in it, and says
 	writeFileSync(join(made, "ready"), "again")
 	expect((await server.call("DELETE", "worktree", { projectID, directory: made, force: true })).status).toBeLessThan(300)
 	expect([existsSync(made), existsSync(join(server.home, "gone-tree-a"))]).toEqual([false, true])
+	expect(readFileSync(join(project, ".projectile/new/Document.md"), "utf8")).toBe("mine")
 	line(["echo installing; echo no network >&2; exit 4", "touch never"])
 	const failed = await make("tree-b")
 	expect(failed.status).toBe(400)

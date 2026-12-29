@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto"
 import { constants, type Dirent } from "node:fs"
 import { copyFile, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, unlink, writeFile } from "node:fs/promises"
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path"
-import { FOLDER } from "../setups/made.ts"
+import { FOLDER, made } from "../setups/made.ts"
 import { inside, isIn } from "./files.ts"
 import kinds from "./kinds.json"
 import { Refusal } from "./layout.ts"
@@ -46,6 +46,13 @@ export interface Trashed {
 	until?: number
 }
 
+/** A new file, for the window. */
+export interface New {
+	path: string
+	/** Which issue or report leads to it. It stays because of that. */
+	linked?: string
+}
+
 /** What is asked of OpenCode and the tracker. */
 export interface World {
 	/** Whether the conversation goes on, or was put away, or the one that started it was. OpenCode knows neither one that was
@@ -53,8 +60,9 @@ export interface World {
 	stands(session: string): Promise<"goes on" | "ended" | "unknown">
 	/** Another conversation in `directory` that has `path` on its display and wasn't put away. */
 	heir(directory: string, path: string): Promise<string | undefined>
-	/** All that issues and reports say. It throws when the tracker can't be asked. */
-	written(): Promise<string>
+	/** The issues and reports of the project in the folder `home`: what to call each, and what it says. It throws when the
+	 * tracker can't be asked. */
+	written(home: string): Promise<{ name: string; text: string }[]>
 }
 
 export const isNew = (path: string) => path.startsWith(`${FOLDER}/`)
@@ -93,7 +101,6 @@ export class Trash {
 				// A conversation that goes on after all has its files again.
 				if (about.directory === this.directory && (await this.world.stands(about.session)) === "goes on") await this.#return(id, about, about.session)
 				else if (about.told !== undefined && about.told + this.days * DAY <= now) await rm(join(this.home, TRASH, id), { recursive: true, force: true })
-			let written: string | undefined
 			for (const [key, made] of await this.#all()) {
 				const file = join(made.directory, made.path)
 				if (!(await isThere(file))) {
@@ -112,19 +119,47 @@ export class Trash {
 					await this.storage.set(key, { ...made, session: heir, began: false })
 					continue
 				}
-				written ??= await this.world.written()
-				// It stays where the link leads.
-				if ([made.path, encodeURI(made.path)].some((path) => written!.includes(path))) continue
+				const link = leads(await this.world.written(made.home), made.path)
+				if (link) {
+					// The link leads there from the project's main folder too, and a worktree can go.
+					if (!link.text.includes(file) && (await isInWorktree(made))) await this.#bringHome(key, made)
+					continue
+				}
 				if (await this.#throwAway(made, now)) await this.storage.remove(key)
 			}
 		})
 	}
 
-	/** The project's trash, the newest first. */
-	async list(): Promise<{ folder: string; days: number; files: Trashed[] }> {
+	/** The project's trash, the newest first, and the new files of this folder. */
+	async list(): Promise<{ folder: string; days: number; files: Trashed[]; new: New[] }> {
 		const all = (await this.#thrown()).toSorted((a, b) => b.about.at - a.about.at)
 		const files = all.map(({ id, about: { path, told } }) => ({ id, path, ...(told !== undefined && { until: told + this.days * DAY }) }))
-		return { folder: join(this.home, TRASH), days: this.days, files }
+		return { folder: join(this.home, TRASH), days: this.days, files, new: await this.#new() }
+	}
+
+	async #new(): Promise<New[]> {
+		const paths = made(this.directory)
+		// Without the tracker nobody can say why one stays, and all of them do.
+		const written = paths.length === 0 ? [] : await this.world.written(this.home).catch(() => [])
+		return paths.map((path) => {
+			const linked = leads(written, path)?.name
+			return { path, ...(linked !== undefined && { linked }) }
+		})
+	}
+
+	/** Moves a file out of its worktree to the same place in the project's main folder, unless there is one already. */
+	async #bringHome(key: string, made: Made) {
+		const folder = dirname(join(made.home, made.path))
+		await mkdir(folder, { recursive: true })
+		await hide(join(made.home, FOLDER))
+		try {
+			await place(join(made.directory, made.path), folder, basename(made.path), false)
+		} catch (problem) {
+			if (problem instanceof Refusal || (problem as NodeJS.ErrnoException).code === "ENOENT") return
+			throw problem
+		}
+		await this.storage.set(this.#key(made.path, made.home), { ...made, directory: made.home })
+		await this.storage.remove(key)
 	}
 
 	/** The user knows of these files, so their days begin. */
@@ -253,6 +288,32 @@ export class Trash {
 		const turn = this.#last.then(work)
 		this.#last = turn.catch(() => {})
 		return turn
+	}
+}
+
+/** The first of `written` that has the path of a new file in it, as it is or as a link has it. */
+function leads(written: { name: string; text: string }[], path: string) {
+	return written.find(({ text }) => [path, encodeURI(path)].some((one) => text.includes(one)))
+}
+
+/** Whether the file is in a worktree, and not just in a folder of the project. */
+async function isInWorktree({ directory, home }: Made): Promise<boolean> {
+	let root = directory
+	while (root !== home && !(await isThere(join(root, ".git")))) {
+		if (dirname(root) === root) return false
+		root = dirname(root)
+	}
+	return root !== home
+}
+
+/** Moves the new files of the worktree `directory` to those of the project's main folder `home`, before it is removed whatever
+ * is in it. Each gets the next free name there. */
+export async function rescue(directory: string, home: string) {
+	const folder = join(home, FOLDER)
+	for (const path of made(directory)) {
+		await mkdir(folder, { recursive: true })
+		await hide(folder)
+		await place(join(directory, path), folder, basename(path), true)
 	}
 }
 

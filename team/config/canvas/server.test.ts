@@ -137,7 +137,11 @@ test("a new file goes to the trash with its conversation and comes back", async 
 
 	const tracker = new Tracker()
 	try {
-		tracker.save("user", "report_1", 0, { now: "The lamps are drawn in .projectile/new/Linked.md." })
+		tracker.save("user", "project_1", 0, { name: "Lamps", directory: server.home, state: "active" })
+		tracker.save("user", "project_2", 0, { name: "Boats", directory: "/work/boats", state: "active" })
+		tracker.save("user", "report_1", 0, { project: "project_1", now: "The lamps are drawn in .projectile/new/Linked.md." })
+		// Another project has files of the same names.
+		tracker.save("user", "issue_1", 0, { project: "project_2", title: "Boats", description: ".projectile/new/Archived.md" })
 		mkdirSync(join(server.home, ".local/share/projectile-committing"), { recursive: true })
 		writeFileSync(join(server.home, ".local/share/projectile-committing/tracker.json"), JSON.stringify(tracker.access), { mode: 0o600 })
 		// A conversation begins with its first message. Until then OpenCode doesn't know the one that the window shows.
@@ -155,6 +159,8 @@ test("a new file goes to the trash with its conversation and comes back", async 
 		expect(files.some((file) => "until" in file)).toBe(false)
 		const { output } = (await rpc("told", { ids: files.map(({ id }) => id) })).body
 		for (const { until } of output.files) expect(Math.abs(until - Date.now() - 7 * 24 * 60 * 60_000)).toBeLessThan(60_000)
+
+		expect((await rpc("trash", {})).body.output.new).toEqual([{ path: linked.path, linked: "a report" }])
 
 		await server.call("PATCH", `session/${archived.session}`, { archived: false })
 		await until(archived.isThere)

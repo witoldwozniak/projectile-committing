@@ -14,6 +14,7 @@ beforeAll(async () => {
 	writeFileSync(join(server.home, "docs/map.svg"), "<svg/>")
 	mkdirSync(join(server.home, ".projectile/new"), { recursive: true })
 	writeFileSync(join(server.home, ".projectile/new/Document.md"), "# Lamps")
+	writeFileSync(join(server.home, ".projectile/new/Lamps 2.md"), "# Lamps")
 	const thrown = join(server.home, ".projectile/trash/2099-12-31-0a1b2c3d4e5f")
 	mkdirSync(thrown, { recursive: true })
 	writeFileSync(join(thrown, "file"), "# Lamps")
