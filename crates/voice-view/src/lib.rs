@@ -61,8 +61,8 @@ pub struct State {
     held: bool,
     /// It was held for as long as one message can be. Until it was let go, it counts for nothing: something may lie on it.
     stuck: bool,
-    /// Another window listens, for the thread with this name.
-    elsewhere: Option<String>,
+    /// Another window listens, for the thread with this name, or without one because the user dictates there.
+    elsewhere: Option<Option<String>>,
     /// Whether the settings stand over the bar.
     open: bool,
     /// What is about to be downloaded, once its license was seen.
@@ -250,11 +250,14 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
                 s.say("The screen was locked, so voice was switched off.".into());
             }
         }
-        Tell::Elsewhere { name } => s.voice_mut().elsewhere = s.voice().session.is_some().then_some(name),
-        Tell::Moved => {
+        Tell::Elsewhere { name, dictates } => {
+            s.voice_mut().elsewhere = s.voice().session.is_some().then_some((!dictates).then_some(name));
+        }
+        Tell::Moved { dictates } => {
             if let Some(session) = s.voice().session.clone() {
                 stop(s, &session, tx);
-                s.say("Another window listens now, so voice was switched off here.".into());
+                let why = if dictates { "You dictate in another window" } else { "Another window listens now" };
+                s.say(format!("{why}, so voice was switched off here."));
             }
         }
         Tell::Unsure => s.voice_mut().unsure = s.voice().session.is_some(),

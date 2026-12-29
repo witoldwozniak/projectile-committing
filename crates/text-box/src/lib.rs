@@ -205,6 +205,17 @@ pub trait TextBoxHost: Host {
         change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
     ) -> Result<T, String>;
 
+    /// Whether the user can only answer in `session`, because somebody else says who works there and with what: the agent,
+    /// the model, the effort and the mode stay as they are, and so does what was said.
+    fn only_answers(&self, _session: &str) -> bool {
+        false
+    }
+
+    /// What the user answers in `session`. It stands right above what they write.
+    fn answers_to(&self, _session: &str) -> Option<El> {
+        None
+    }
+
     /// What connects a model provider to the harness of this window.
     fn connects(&self) -> Connects;
 
@@ -219,6 +230,11 @@ pub trait TextBoxHost: Host {
 
     /// Why nobody can dictate now, such as that something else has the microphone.
     fn no_dictation(&self) -> Option<String> {
+        None
+    }
+
+    /// What has to be done before a dictation opens the microphone, such as that voice in another window lets go of it.
+    fn before_dictation(&self) -> Option<dictation::First> {
         None
     }
 }
@@ -237,6 +253,9 @@ fn ready<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
     }
     ready.is_ok()
 }
+
+/// Why something can't be changed where the user only answers.
+const ONLY_ANSWERS: &str = "Here you only answer. This thread goes on with what its task gives.";
 
 /// Gives the keyboard to the text box of `session`.
 pub fn focus(session: &str, tx: &mut Tx) {
@@ -309,6 +328,7 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .children(queue::unsent(s, session))
         .children(queue::view(s, session))
         .children(provider::view(s, session))
+        .children(s.answers_to(session))
         .children(menu)
         .child(field)
         .children(below(s, draft))
@@ -453,6 +473,9 @@ fn group(look: &Look, key: String) -> El {
 fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let look = s.look();
     let session = &draft.session;
+    if s.only_answers(session) {
+        return group(look, format!("picked-{session}")).children(fullness(s, session));
+    }
     let now = choice::now(s, session);
     let picks = |kind: Kind, name: &str, says: String, help: String| {
         let here = session.clone();

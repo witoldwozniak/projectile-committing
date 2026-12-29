@@ -3,6 +3,7 @@
 
 mod app;
 mod closing;
+mod crash;
 mod kept;
 mod launch;
 mod missing;

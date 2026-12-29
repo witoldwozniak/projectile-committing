@@ -1895,6 +1895,14 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn the_latest_conversation_is_one_with_an_id() {
+        for (rows, latest) in [(json!([{"id": "ses_a"}]), Some("ses_a")), (json!([{}]), None), (json!([]), None)] {
+            let (server, _) = played(move |_, _| Some((200, json!({"data": rows}))));
+            assert_eq!(crate::Opencode::new(server).latest_session("/work").unwrap().as_deref(), latest);
+        }
+    }
+
     /// A server that just started has neither plugins nor models. How long that takes depends on the computer.
     #[test]
     fn a_message_waits_as_long_as_the_server_is_starting() {

@@ -183,11 +183,17 @@ pub fn with_edges<S: 'static>(look: &Look, name: &str, list: El, at: Option<Scro
     col().w_full().grow(1.0).min_h(0.0).child(list).children(marks.into_iter().flatten())
 }
 
-/// The number of things that wait for the user, on the corner of an icon.
-pub fn badge(look: &Look, count: usize) -> El {
-    let words = if count > 9 { "9+".to_owned() } else { count.to_string() };
+/// The number of things that wait for the user, on the corner of an icon. `unsure`: there may be more of them.
+pub fn badge(look: &Look, count: usize, unsure: bool) -> El {
+    let words = match (count, unsure) {
+        (0, true) => "?".to_owned(),
+        (10.., _) => "9+".to_owned(),
+        (_, true) => format!("{count}+"),
+        (_, false) => count.to_string(),
+    };
+    let fill = if count > 0 { look.waits } else { look.muted };
     let words = rune::text(words).font(text::BADGE).color(look.side).nowrap();
-    row().min_w(18.0).h(18.0).px(space::XS).center().radius(9.0).fill(look.waits).border(2.0, look.side).child(words)
+    row().min_w(18.0).h(18.0).px(space::XS).center().radius(9.0).fill(fill).border(2.0, look.side).child(words)
 }
 
 /// How long ago `then` was.
