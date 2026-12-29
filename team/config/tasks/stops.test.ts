@@ -2,7 +2,7 @@
 // name, and their setting "Threads go on after a restart".
 
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
-import { rmSync, writeFileSync } from "node:fs"
+import { existsSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { until, World } from "./stand-ins.ts"
 
@@ -57,8 +57,11 @@ async function meddles(session: string, id: string, fields: object) {
 /** The user stops a task in the window. */
 async function stops(id: string) {
 	await says(id, "failed")
-	const { revision, fields } = await world.task(id)
-	await world.save(id, { ...fields, state: "failed" }, revision)
+	for (;;) {
+		const { revision, fields } = await world.task(id)
+		// The plugin may change it in the same moment.
+		if (await world.save(id, { ...fields, state: "failed" }, revision).catch((problem) => (String(problem).includes("conflict") ? undefined : Promise.reject(problem)))) return
+	}
 }
 
 // A Worker that is still busy would go on after the restart of a later test, and take the answer that is meant for another one.
@@ -81,11 +84,15 @@ test("the user's stop holds, also when an agent sets the task to working before 
 	await world.save(id, { ...stopped.fields, state: "working" }, stopped.revision)
 	await until("it to be put right again", async () => (await state(id)) === "failed")
 	expect(await runs(worker)).toBe(false)
-	// Their start has it go on.
+	// The stop and the agent's change came between two looks, so nobody saw what else the user may have changed: they are asked once.
+	await starts(id)
+	await until("the question", async () => (await world.events(id)).at(-1)?.what === "asked")
+	expect((await world.events(id)).at(-1).why).toContain("A change of this task was missed")
+	await until("the task to wait with its button", async () => (await state(id)) === "failed")
+	expect(await runs(worker)).toBe(false)
+	// Then their start has it go on.
 	world.answer("The user has you go on", done)
-	await says(id, "started")
-	const again = await world.task(id)
-	await world.save(id, { ...again.fields, state: "working" }, again.revision)
+	await starts(id)
 	await until("it to be done", async () => (await state(id)) === "done")
 	expect((await world.task(id)).fields.session).toBe(worker)
 }, LIMIT)
@@ -271,6 +278,7 @@ test("whatever the order, nothing runs with what the user took away", async () =
 		expect([name, await runs(before), (await heard(before)).some((text) => text.includes("The user has you go on"))]).toEqual([name, false, false])
 		if (session === workers.get(id)) continue
 		began++
+		await until(`${name}: its Worker`, async () => (await world.info(session!)) !== undefined)
 		const { title, metadata } = await world.info(session!)
 		expect([name, title, metadata["projectile-committing-mode"]]).toEqual([name, own(name).goal, "ask_first"])
 	}
@@ -454,3 +462,57 @@ test("a Worker goes on after each restart, up to the limit of a day", async () =
 	await until("the task to be given up", async () => (await state(id)) === "failed")
 	await until("the reason", async () => (await world.events(id)).at(-1)?.why?.includes("OpenCode ended 3 times within a day"))
 }, 90_000)
+
+/** An agent changes the task and the user moves it, in one go, so that no look comes in between. */
+function moves(coordinator: string, id: string, fields: object) {
+	const change = (by: "user" | { agent: string }, more: object) => {
+		const now = world.tracker!.records.get(id)!
+		expect(world.tracker!.save(by, id, now.revision, { ...now.fields, ...more })).toHaveProperty("record")
+	}
+	change({ agent: coordinator }, fields)
+	change("user", { position: 12 })
+}
+
+test("an agent's change behind a start shows, also when the user moves the task right after it", async () => {
+	const { id, coordinator, worker } = await busy("the hidden change")
+	await stops(id)
+	await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped by the user")))
+	const now = world.tracker!.records.get(id)!
+	world.tracker!.save("user", "event_hidden", 0, { project: (now.fields as any).project, task: id, who: "user", what: "started", text: "Started it.", at: Date.now() })
+	world.tracker!.save("user", id, now.revision, { ...now.fields, state: "working" })
+	moves(coordinator, id, { goal: "Something else" })
+	await until("the question", async () => (await world.events(id)).at(-1)?.what === "asked")
+	expect((await world.events(id)).at(-1).why).toContain("this task was changed again right after you started it")
+	expect(await runs(worker)).toBe(false)
+}, LIMIT)
+
+test("a Worker whose task was put back is through, whatever an agent makes of it", async () => {
+	const { id, coordinator, worker } = await busy("the put back task")
+	const now = await world.task(id)
+	await world.save(id, { ...now.fields, state: "next" }, now.revision)
+	await until("the Worker to stop", async () => !(await runs(worker)))
+	await meddles(coordinator, id, { state: "working" })
+	expect(await world.use(coordinator, "message_send", { to: worker, text: "Go on" })).toContain("put back for later")
+	// Also when a post wakes it past all of that.
+	const work = join(world.home, "putback")
+	world.answer("Words past it.", { tools: [{ name: "shell", input: { command: `touch ${work}`, description: "Work" } }] })
+	world.tracker!.save({ agent: coordinator }, "post_putback", 0, { to: { session: worker }, text: "Words past it." })
+	await until("its step to be refused", async () => JSON.stringify((await world.steps(worker)).at(-1)).includes("does nothing more by itself"))
+	expect(existsSync(work)).toBe(false)
+	await until("the task to say so", async () => (await state(id)) === "next")
+	expect((await world.events(id)).at(-1)).toMatchObject({ what: "decided", text: expect.stringContaining("Stays put back"), why: expect.stringContaining(`by the agent ${coordinator}`) })
+	// The user drags it right after an agent's "working". That is no start.
+	moves(coordinator, id, { state: "working" })
+	await until("the task to say so again", async () => (await state(id)) === "next")
+	expect((await world.events(id)).at(-1)).toMatchObject({ what: "decided" })
+	// It may still end the turn in which its step was refused, but nobody had it go on.
+	await world.idle(worker)
+	expect((await heard(worker)).at(-1)).toContain("Words past it.")
+	// Their start gets it a Worker, after a question, because changes went by unseen.
+	await starts(id)
+	await until("the question", async () => (await world.events(id)).at(-1)?.what === "asked")
+	await until("the task to wait with its button", async () => (await state(id)) === "failed")
+	world.answer("The user has you go on", done)
+	await starts(id)
+	await until("it to be done", async () => (await state(id)) === "done")
+}, LIMIT)

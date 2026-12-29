@@ -34,7 +34,7 @@ function parts({ goal, check, agent, permissions, model, place, issue }: Task): 
 const all = (now: Task) => `This is all it says now. ${parts(now).map(([name, says]) => `The ${name}: ${says}.`).join(" ")}`
 
 /** What the user is asked when somebody changed a task just as they started it. What they saw isn't known, so nothing is compared. */
-export const crossed = (now: Task, by: string) => `Nothing was started, because ${by} changed this task just when you started it. It may say something else than what you saw. ${all(now)}`
+export const crossed = (now: Task, by: string | undefined) => `Nothing was started, because ${by ? `${by} changed this task just when you started it` : "this task was changed again right after you started it, and an agent's change may lie in between"}. It may say something else than what you saw. ${all(now)}`
 
 /** What the user is asked before a task starts that an agent may have changed: each part that differs from the last of their words
  * that was seen, or all of it when none was. They may have changed it since without that being seen, so nothing is said about that. */

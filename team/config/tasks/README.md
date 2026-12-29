@@ -86,9 +86,18 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
 - Others wake a Worker too, without asking this plugin: the window and Delivery after a restart, a post that an agent saved with the
   tracker's own tool, or the user in its conversation. So the same place is asked again at every tool call (`holds` in
   manager.ts), also in the middle of a turn and for its subagents. When something was taken away since, each step needs the user's
-  approval. When the task was ended, put back, removed or given to another Worker, nothing is done, unless the user has just
+  approval, also with tools that ask for none by themselves, such as those that start another thread or an automation, which would
+  get the rights that the Worker began with. Only a few that show or tell the user something are free (`HARMLESS` in index.ts).
+  When the task was ended, put back, removed or given to another Worker, nothing is done, unless the user has just
   written there: then each step is asked about. When the tracker doesn't answer for five seconds, the user is asked too.
   What a step already does, such as a running command, goes on: only "Stop" ends that.
+- No answer depends on when somebody looks. Each change of a task names the one that it was made from. So every record is taken in as
+  it arrives (`#follow`): what was taken away since the Worker began stays taken away, whatever an agent puts back, until the user
+  gives it back or starts the task again. The tracker keeps only the last change. When one before it was missed, also while
+  OpenCode was off, the user is asked before each step. Two quick changes of a running task are enough for that, also harmless
+  ones. "Stop" and "Start" end it. `random.test.ts` tries all of this in random orders.
+- Only the user's `started` event starts a task, and once, or that they made it as `working`. What they save holds the whole task,
+  so an agent's "working" could stand in it when they only move it.
 - That also holds when the same Worker would go on: only with what is the user's word, or what the Coordinator may give.
 - A task that the user makes and starts within about two seconds counts as one of these, when it gives more.
 - Who starts, ends or reports is always the session that calls the tool. Nothing in a message or in a session's metadata says it.

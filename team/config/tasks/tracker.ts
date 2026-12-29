@@ -95,6 +95,9 @@ export class Tracker {
 	/** The lists of the last look, by their kind, with the change that they are from. */
 	readonly #lists = new Map<string, { at: string; records: Kept[]; read: number }>()
 
+	/** Hears of each task as it arrives, before anybody works with it. */
+	saw: (task: Kept<Task>) => void = () => {}
+
 	constructor(readonly path = join(dataFolder(), "tracker.json")) {}
 
 	/** The tracker's name for the row of changes that its revisions count, as of the last look. After a backup is put back, it is
@@ -120,6 +123,7 @@ export class Tracker {
 			const read = Date.now()
 			// Events only ever get more, and there are many: every change would have all of them read again.
 			const records = (kind === "event" && known?.at.split(" ")[0] === this.history && (await this.#readOn(kind, known.records, known.read))) || (await this.#read(kind))
+			if (kind === "task") for (const record of records) this.saw(record as unknown as Kept<Task>)
 			// Something changed while the parts came. Then one may be missing.
 			const whole = records.length <= MOST || (await this.at()) === at
 			if (!whole && tries < TRIES) continue
@@ -169,8 +173,11 @@ export class Tracker {
 	}
 
 	/** Makes or changes a record in the name of the agent of `session`. The same call twice changes it once. */
-	save<Fields>(session: string, id: string, revision: number, fields: Fields): Promise<Kept<Fields>> {
-		return this.#call(session, "save", { kind: id.split("_")[0], id, revision, fields })
+	async save<Fields>(session: string, id: string, revision: number, fields: Fields): Promise<Kept<Fields>> {
+		const [kind] = id.split("_")
+		const saved = await this.#call<Kept<Fields>>(session, "save", { kind, id, revision, fields })
+		if (kind === "task") this.saw(saved as unknown as Kept<Task>)
+		return saved
 	}
 
 	async #call<Answer>(session: string, name: string, words: object): Promise<Answer> {
