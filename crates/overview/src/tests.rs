@@ -1,7 +1,7 @@
 use host::{Done, click, words};
 use look::Look;
 use types::tracker::{Author, Content, Record, Report, TaskState, sample};
-use types::{Halt, Halted, Limit, ModelChoice, Plan, Session, Spent, UsageOf, UsedUp};
+use types::{Halt, Halted, Limit, ModelChoice, Plan, Session, UsedUp};
 
 use super::*;
 use crate::policy::{MINUTE, STATEMENT};
@@ -37,19 +37,18 @@ fn pass(stage: &mut Window, seconds: i64) {
 /// The sessions whose models are asked for and not told yet.
 fn looked_up(stage: &Window) -> Vec<(Ticket, String)> {
     let asked = stage.part.models.values().filter_map(|ran| match ran {
-        source::Ran::Asked(ticket) => Some(*ticket),
+        source::Ran::Asked(ticket, _) => Some(*ticket),
         _ => None,
     });
     let session = |ticket: Ticket| match &stage.done[ticket.0 as usize - 1] {
-        Done::Sent(Command::Usage { of: UsageOf::Session(session), .. }) => session.clone(),
+        Done::Sent(Command::RanWith { session, .. }) => session.clone(),
         other => panic!("it asked for {other:?}"),
     };
     asked.map(|ticket| (ticket, session(ticket))).collect()
 }
 
 fn ran_with(stage: &mut Window, ticket: Ticket, model: Option<ModelChoice>) {
-    let spent = model.map(|model| Spent { model, ..Spent::default() }).into_iter().collect();
-    hear(stage, &Update::Usage { ticket, spent }, &mut TX());
+    hear(stage, &Update::RanWith { ticket, model }, &mut TX());
 }
 
 fn model(provider: &str) -> Option<ModelChoice> {
@@ -74,7 +73,7 @@ fn asked(stage: &Window) -> Vec<(Ticket, String, ModelChoice)> {
         Done::Sent(Command::Compose { prompt, model }) => {
             Some((Ticket(at as u64 + 1), prompt.clone(), model.clone().expect("the model is named")))
         }
-        Done::Sent(Command::Usage { .. }) => None,
+        Done::Sent(Command::RanWith { .. }) => None,
         Done::Sent(other) => panic!("it sent {other:?}"),
         _ => None,
     });
@@ -310,8 +309,7 @@ fn only_the_provider_that_wrote_a_report_reads_it() {
     let looked = looked_up(&stage);
     assert_eq!((looked.len(), asked(&stage).len()), (1, 0), "it waits for the answer");
     let at = NOW - 5 * MINUTE;
-    let of = UsageOf::Session(coordinator("Garden"));
-    assert!(stage.done.contains(&Done::Sent(Command::Usage { of, from: at - policy::REPLY, to: at + 1 })));
+    assert!(stage.done.contains(&Done::Sent(Command::RanWith { session: coordinator("Garden"), at })));
     let high = model("ran").map(|model| ModelChoice { effort: Some("high".into()), ..model });
     ran_with(&mut stage, looked[0].0, high);
     poll(&mut stage, &mut TX());
@@ -373,12 +371,78 @@ fn who_wrote_each_report_is_known_before_one_is_left_out() {
     assert!(prompt.contains("Paths.") && prompt.contains("Map."), "{prompt}");
 }
 
+/// Its new words were written later, maybe through another provider.
+#[test]
+fn a_report_that_was_written_anew_is_looked_up_anew() {
+    let mut stage = window(Look::dark(), vec![first("Garden", "Beds.")]);
+    looks(&mut stage);
+    answer(&mut stage, "It stands.");
+    pass(&mut stage, 3600);
+    runs_with(&mut stage, "Garden", model("cloud"));
+    let mut record = first("Garden", "Paths.");
+    (record.revision, record.changed.at) = (2, stage.now);
+    tell(&mut stage, tracker::Update::Record(Box::new(record)));
+    let at = stage.now;
+    pass(&mut stage, 1);
+    assert_eq!(
+        stage.done.iter().rfind(|done| matches!(done, Done::Sent(Command::RanWith { .. }))),
+        Some(&Done::Sent(Command::RanWith { session: coordinator("Garden"), at }))
+    );
+    let (_, prompt, asked) = asked(&stage).pop().unwrap();
+    assert!(prompt.contains("Paths.") && asked.provider == "cloud");
+}
+
+#[test]
+fn a_harness_that_says_nothing_about_one_project_holds_up_no_other() {
+    let mut stage = three();
+    poll(&mut stage, &mut TX());
+    (stage.now, stage.clock) = (stage.now + 4000, 4.0);
+    poll(&mut stage, &mut TX());
+    let looked = looked_up(&stage);
+    assert_eq!((looked.len(), asked(&stage).len()), (3, 0));
+    for (ticket, session) in looked {
+        if session != coordinator("Lighthouse") {
+            ran_with(&mut stage, ticket, model("standin"));
+        }
+    }
+    poll(&mut stage, &mut TX());
+    assert_eq!(asked(&stage), [], "it keeps its turn for a moment");
+    (stage.now, stage.clock) = (stage.now + 3000, stage.clock + 3.0);
+    for _ in 0..2 {
+        poll(&mut stage, &mut TX());
+        answer(&mut stage, "It stands.");
+    }
+    assert_eq!(stage.part.kept.said.keys().collect::<Vec<_>>(), [&project_id("Garden"), &project_id("Harbor")]);
+}
+
+#[test]
+fn only_a_few_reports_are_looked_up_at_once() {
+    let mut stage = window(Look::dark(), vec![first("Garden", "Beds."), first("Harbor", "Boats.")]);
+    looks(&mut stage);
+    answer_all(&mut stage);
+    stage.place = Place::Usage;
+    pass(&mut stage, 3600);
+    for step in 0..4 {
+        for name in ["Garden", "Harbor"] {
+            says(&mut stage, &format!("report_{name}_{step}"), name, &format!("{name} {step}."));
+        }
+    }
+    stage.place = Place::Home;
+    poll(&mut stage, &mut TX());
+    (stage.now, stage.clock) = (stage.now + 4000, stage.clock + 4.0);
+    poll(&mut stage, &mut TX());
+    assert_eq!(looked_up(&stage).len(), policy::LOOKED_UP);
+    pass(&mut stage, 1);
+    answer_all(&mut stage);
+    assert_eq!(stage.part.kept.said[&project_id("Harbor")].reports, 4);
+}
+
 #[test]
 fn a_model_that_nobody_knew_is_asked_for_again() {
     let mut stage = window(Look::dark(), vec![first("Garden", "Beds.")]);
     runs_with(&mut stage, "Garden", None);
     let times =
-        |stage: &Window| stage.done.iter().filter(|done| matches!(done, Done::Sent(Command::Usage { .. }))).count();
+        |stage: &Window| stage.done.iter().filter(|done| matches!(done, Done::Sent(Command::RanWith { .. }))).count();
     looks(&mut stage);
     pass(&mut stage, 3600);
     assert_eq!(times(&stage), 1);
@@ -399,8 +463,27 @@ fn a_report_that_names_something_that_waits_is_said_whatever_the_model_writes() 
     looks(&mut stage);
     answer(&mut stage, "Nothing waits for you.");
     assert!(shown(stage).contains("The newest report names something that waits for you."));
-    let blank = report("report_1", "Garden", by("Garden"), 0, ["Beds.", " \u{200b}", ""]);
-    assert!(!shown(window(Look::dark(), vec![blank])).contains("names something"));
+    for nothing in [
+        "",
+        " \u{200b}",
+        "Nothing.",
+        "nothing",
+        "None",
+        "\u{2013}",
+        "-",
+        "n/a",
+        "**Nothing**",
+        "Nic.",
+        "Nothing waits for you.",
+    ] {
+        let blank = report("report_1", "Garden", by("Garden"), 0, ["Beds.", nothing, ""]);
+        assert!(!shown(window(Look::dark(), vec![blank])).contains("names something"), "{nothing:?}");
+    }
+    // It has to be the whole text.
+    for something in ["Nothing works before you sign in.", "Nothing. But the map needs a yes.", "No key."] {
+        let waits = report("report_1", "Garden", by("Garden"), 0, ["Beds.", something, ""]);
+        assert!(shown(window(Look::dark(), vec![waits])).contains("names something"), "{something:?}");
+    }
 }
 
 #[test]
@@ -507,9 +590,13 @@ fn nothing_waits_does_not_stand_beside_what_waits() {
         answer(&mut stage, text);
         shown(stage)
     };
-    for text in
-        ["Beds. Nothing waits for you.", "Beds, and nobody is waiting!", "It isn\u{2019}t waiting.", "Nic nie czeka."]
-    {
+    for text in [
+        "Beds. Nothing waits for you.",
+        "Beds, and nobody is waiting!",
+        "It isn\u{2019}t waiting.",
+        "You don't have to do anything.",
+        "Nic nie czeka.",
+    ] {
         let said = wrote(text, "Which map?");
         assert!(!said.contains("A model wrote") && said.contains("statement isn't shown"), "{said}");
         assert!(wrote(text, "").contains("A model wrote"), "nothing does");
@@ -521,6 +608,9 @@ fn nothing_waits_does_not_stand_beside_what_waits() {
     looks(&mut stage);
     answer(&mut stage, "Nothing waits.");
     assert!(shown(stage).contains("statement isn't shown"));
+    assert!(wrote("Nothing needs fixing in the lamp.", "Which map?").contains("A model wrote"));
+    let said = wrote("Beds.", "Which map?");
+    assert!(said.find("names something").unwrap() < said.find("A model wrote").unwrap(), "{said}");
     assert!(wrote("It asks which map to draw. Nothing goes on until then.", "Which map?").contains("A model wrote"));
 }
 
@@ -858,8 +948,17 @@ fn what_a_model_writes_and_reads_has_an_end() {
     assert!((STATEMENT - 2..=STATEMENT).contains(&long.chars().count()) && long.ends_with('…'), "{long}");
     assert_eq!(plain("abcd", 4), "abcd");
     assert_eq!(plain("abcde", 4), "abc…");
-    // Two marks can stand on a letter, and no tower of them.
-    assert_eq!(plain(&format!("a{}b", "\u{301}".repeat(20)), STATEMENT), "a\u{301}\u{301}b");
+    // A few marks can stand on a letter, and no tower of them, in any script.
+    for mark in [
+        '\u{301}', '\u{e49}', '\u{610}', '\u{5b0}', '\u{64b}', '\u{94d}', '\u{a8e0}', '\u{302a}', '\u{ebb}', '\u{f71}',
+        '\u{1cd0}',
+    ] {
+        let tower = format!("a{}b", String::from(mark).repeat(30));
+        assert_eq!(plain(&tower, STATEMENT).chars().count(), 6, "{mark:?}");
+    }
+    assert_eq!(plain("हिन्दी", STATEMENT), "हिन्दी");
+    // Somebody can write the sign for an unseen letter too.
+    assert_eq!(plain("a ⟨U+ b ⟨U+x⟩ c", STATEMENT), "a ⟨U+ b ⟨U+x⟩ c");
     // The model reads nothing that the user can't see.
     let hidden =
         Report { project: "p".into(), now: "Be\u{e0041}\u{2028}ds.\u{85}".into(), waits: "".into(), next: "".into() };

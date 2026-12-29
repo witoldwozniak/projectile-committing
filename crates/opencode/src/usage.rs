@@ -71,13 +71,43 @@ pub async fn spent(server: &Server, of: UsageOf, from: Time, to: Time) -> Result
     Ok(all)
 }
 
-fn entry(row: &Value, model: &Value) -> Spent {
+/// With which model `session` wrote the last reply that began no later than `at`.
+pub async fn ran_with(server: &Server, session: &str, at: Time) -> Result<Option<ModelChoice>, WireError> {
+    let first = format!("/api/session/{session}/message?limit={MESSAGES}&type=assistant");
+    let mut path = format!("{first}&order=desc");
+    loop {
+        let page = server.get(&path).await?;
+        let rows = page["data"].as_array().map_or(&[][..], Vec::as_slice);
+        if let Some(reply) = before(rows, at) {
+            return Ok(model_of(reply));
+        }
+        match page["cursor"]["next"].as_str().filter(|_| rows.len() == MESSAGES) {
+            Some(cursor) => path = format!("{first}&cursor={}", encode(cursor)),
+            None => return Ok(None),
+        }
+    }
+}
+
+/// The first of `replies`, which come with the newest first, that began no later than `at`.
+fn before(replies: &[Value], at: Time) -> Option<&Value> {
+    replies.iter().find(|reply| reply["time"]["created"].as_i64().is_some_and(|began| began <= at))
+}
+
+fn model_of(reply: &Value) -> Option<ModelChoice> {
+    Some(choice(&reply["model"])).filter(|model| !model.provider.is_empty() && !model.id.is_empty())
+}
+
+fn choice(model: &Value) -> ModelChoice {
     let text = |key: &str| model[key].as_str().map(str::to_owned);
-    let model = ModelChoice {
+    ModelChoice {
         provider: text("providerID").unwrap_or_default(),
         id: text("id").unwrap_or_default(),
         effort: text("variant").filter(|effort| effort != "default"),
-    };
+    }
+}
+
+fn entry(row: &Value, model: &Value) -> Spent {
+    let model = choice(model);
     Spent { model, tokens: tokens(&row["tokens"]), cost: row["cost"].as_f64(), subscription: false }
 }
 
@@ -446,16 +476,17 @@ mod tests {
     use super::*;
     use crate::testing::live::Recorded;
 
-    /// The overview takes the first one for the model that wrote a report.
+    /// The server gives the newest reply first.
     #[test]
-    fn the_model_that_a_session_ran_with_last_comes_first() {
+    fn a_reply_counts_only_when_it_began_in_time() {
         let reply = |model: &str, at: Time| json!({"model": {"providerID": model, "id": "m"}, "time": {"created": at}});
-        // As the server gives them, the newest first. The second page goes on where the first one ends.
-        let mut all = Vec::new();
-        add_up(&mut all, &[reply("later", 9), reply("last", 7), reply("first", 5)], 0, 8);
-        add_up(&mut all, &[reply("last", 4), reply("first", 3)], 0, 8);
-        let models: Vec<&str> = all.iter().map(|spent| &*spent.model.provider).collect();
-        assert_eq!(models, ["last", "first"]);
+        let rows = [reply("later", 9), reply("last", 7), reply("first", 5)];
+        let provider = |at| before(&rows, at).and_then(model_of).map(|model| model.provider);
+        assert_eq!(
+            [4, 6, 7, 8, 9].map(provider),
+            [None, Some("first"), Some("last"), Some("last"), Some("later")].map(|name| name.map(str::to_owned))
+        );
+        assert_eq!(model_of(&json!({"model": null})), None);
     }
 
     /// Notes how it was asked, and has no such program.

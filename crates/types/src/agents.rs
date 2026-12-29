@@ -197,6 +197,13 @@ pub enum Command {
         model: Option<ModelChoice>,
     },
 
+    /// Asks with which model `session` wrote the last reply that began no later than `at`. Answered by
+    /// [`Update::RanWith`].
+    RanWith {
+        session: String,
+        at: Time,
+    },
+
     // Changing sessions
     /// Makes a copy of the conversation as it was before `before`, or as it is now. Answered by [`Update::Forked`].
     Fork {
@@ -511,6 +518,12 @@ pub enum Update {
         text: String,
     },
 
+    /// The answer to [`Command::RanWith`]. `None`: there is no such reply, or it names no model.
+    RanWith {
+        ticket: Ticket,
+        model: Option<ModelChoice>,
+    },
+
     // Requests
     Asked(Request),
     /// An answer is on its way, or `false`: it didn't get through and can be given again.
@@ -532,7 +545,7 @@ pub enum Update {
     /// Every subscription, in place of those before.
     Limits(Vec<Plan>),
     Versions(Versions),
-    /// One entry for each model. For a session, the one that it ran with last in that time comes first.
+    /// One entry for each model.
     Usage {
         ticket: Ticket,
         spent: Vec<Spent>,
