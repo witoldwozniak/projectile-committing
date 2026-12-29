@@ -1622,14 +1622,13 @@ mod tests {
         assert_eq!(asked.lock().unwrap().last().unwrap(), "POST /api/session/s/permission/p/reply");
     }
 
-    /// More than OpenCode's client takes in (16 MB).
     #[test]
     fn a_file_that_is_too_large_to_compare_does_not_hold_the_answer_up() {
         let files = json!([{"file": "a.md", "patch": "@@ -1 +1 @@\n-a\n+b\n"}]);
         let row = json!([{"id": "p", "action": "edit", "sessionID": "s", "metadata": {"files": files}}]);
         let (server, asked) = played(move |_, words| match words.split('?').next().unwrap() {
             "GET /api/session/s/permission" | "GET /api/permission/request" => Some((200, json!({"data": row}))),
-            "GET /api/fs/read/a.md" => Some((200, "a\n".repeat(9_000_000).into())),
+            "GET /api/fs/read/a.md" => Some((200, "a".repeat(files::LARGEST + 1).into())),
             _ => careful(words),
         });
         let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
