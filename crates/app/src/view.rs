@@ -11,6 +11,7 @@ use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
 use crate::closing;
+use crate::larger;
 use crate::missing;
 use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box, tools, voice};
 use crate::right_click;
@@ -21,9 +22,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     // Enter presses the button that has the keyboard, as Space does.
     cx.press_on_return();
-    let scale = cx.env().scale;
-    opencode_ui::scroller::set_device_scale(scale);
     projects::less_motion(s, cx.is_reduced_motion());
+    let (larger, [width, height]) = larger::draw(cx, s.larger);
+    opencode_ui::scroller::set_device_scale(cx.env().scale * larger);
+    s.display.larger.set(larger);
     let look = s.look();
     let p = &colors(look);
     // The words beside a button that the pointer rests on.
@@ -44,7 +46,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             .children(closing::layer(s))
             .children(voice::sign(s, false, true));
     }
-    let room = ::projects::beside(s, cx.window_size().0);
+    let room = ::projects::beside(s, width);
     // Before anything is drawn, because what the main chat shows depends on the chats on the display.
     s.display.drawn.set(s.page == Page::Talk && projects::shows_display(s, room));
     s.display.alone.set(s.page == Page::Talk && !projects::shows_chat(s, room));
@@ -63,7 +65,6 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let bar = s.chats().iter().any(|session| voice::is_on(s, session));
     let line = voice::line(s, bar);
     let (overlays, popup, closing) = (session_view::overlays(s, p, cx), popup::view(s, p), closing::layer(s));
-    let (width, height) = cx.window_size();
     let covered = !overlays.is_empty()
         || !popup.is_empty()
         || closing.is_some()
@@ -299,6 +300,26 @@ mod tests {
         (0..90).for_each(|_| {
             drawn.frame(1.0 / 60.0);
         });
+    }
+
+    /// The window doesn't get larger with the text, so what doesn't fit any more makes room, and nothing is cut off.
+    #[test]
+    fn with_larger_text_less_fits_into_the_window() {
+        let both = |drawn: &Runtime<App>| drawn.find("chat").is_some() && drawn.find("display-column").is_some();
+        let within = |drawn: &Runtime<App>| {
+            let [left, _, width, _] = drawn.presented("chat").expect("it is drawn").0;
+            left + width
+        };
+        let mut plain = drawn(Page::Talk, Colors::Dark, true);
+        assert!(both(&plain));
+        plain.set_system_text_scale(1.6);
+        settle(&mut plain);
+        assert!(!both(&plain) && (within(&plain) - 750.0).abs() < 1.0, "{}", within(&plain));
+        // The font of Plasma does the same.
+        plain.set_system_text_scale(1.0);
+        plain.update(|s, _| s.larger = 1.6);
+        settle(&mut plain);
+        assert!(!both(&plain) && (within(&plain) - 750.0).abs() < 1.0, "{}", within(&plain));
     }
 
     /// Every color on screen, with where it is.

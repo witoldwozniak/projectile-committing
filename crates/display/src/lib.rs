@@ -223,8 +223,13 @@ pub trait DisplayHost: Host {
     /// The user opened something on the display. A window with room for one column shows the display now.
     fn bring_forward(&mut self) {}
 
-    /// The size of the window's content in the last frame, in points.
+    /// The size of the window's content in the last frame, in the points that things are drawn in.
     fn window(&self) -> Option<[f32; 2]>;
+
+    /// How many points of the desktop one of them is.
+    fn larger(&self) -> f32 {
+        1.0
+    }
 
     /// Whether something lay over the display in the last frame, such as a menu. The dialog of the display doesn't count.
     fn covered(&self) -> bool;

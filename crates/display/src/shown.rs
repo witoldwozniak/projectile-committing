@@ -174,7 +174,8 @@ fn shown<H: DisplayHost>(s: &H, last: Last) -> Shown {
     // Something without a rectangle wasn't drawn yet, so nothing is known of what is beside it either.
     let views: Option<Vec<View>> = last.things.into_iter().map(view).collect();
     let views = if s.covered() { Vec::new() } else { views.unwrap_or_default() };
-    Shown { at: last.at, window: s.window().unwrap_or_default(), directory: last.directory, views }
+    let window = s.window().unwrap_or_default();
+    Shown { at: last.at, window, larger: s.larger(), directory: last.directory, views }
 }
 
 /// The rows of a text that are to be seen in `rect`, each with where it begins in the text.

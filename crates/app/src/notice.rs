@@ -8,6 +8,7 @@ use rune::{AppSpec, ColorScheme, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, row
 use session_view::dock::{Variant, button};
 
 use crate::app::NAME;
+use crate::larger;
 use crate::view::colors;
 
 /// The argument that asks for this window. The message follows it.
@@ -15,6 +16,7 @@ pub const FLAG: &str = "--problem";
 
 struct Notice {
     message: String,
+    larger: f32,
 }
 
 /// The message that `args` ask to show, if they ask for one.
@@ -34,7 +36,7 @@ pub fn show(message: String) {
         ..AppSpec::new(NAME, (560.0, 320.0), || unreachable!("the state is made below"), view)
     };
     // The title bar too.
-    spec.with_state(Notice { message }).color_scheme(ColorScheme::Dark).run();
+    spec.with_state(Notice { message, larger: larger::by_plasma() }).color_scheme(ColorScheme::Dark).run();
 }
 
 fn on_key(_: &mut Notice, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -45,7 +47,8 @@ fn on_key(_: &mut Notice, ev: &KeyEvent, tx: &mut Tx) -> bool {
     closes
 }
 
-fn view(s: &Notice, _: &mut Cx<Notice>) -> El {
+fn view(s: &Notice, cx: &mut Cx<Notice>) -> El {
+    larger::draw(cx, s.larger);
     let p = &colors(&Look::dark());
     let message = readable(p, text(s.message.clone()).font(BODY).color(p.text).wrap_anywhere()).key("message");
     let close =
