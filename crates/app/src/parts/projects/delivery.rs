@@ -76,7 +76,7 @@ impl Link {
         self.problems = problems.iter().map(|&(about, words)| Problem { about, words: words.into() }).collect();
     }
 
-    fn say(&self, said: Said) {
+    pub fn say(&self, said: Said) {
         if let Some((orders, _)) = &self.ends {
             // Its thread ends only with this one.
             orders.send(Do::Say(said)).expect("the thread of the connection runs");
@@ -115,7 +115,7 @@ fn keep_connected(
         waker();
         heard
     };
-    let mut window: Option<Said> = None;
+    let (mut window, mut talks): (Option<Said>, Option<Said>) = (None, None);
     // Since when nothing is heard of it, until the user knows.
     let mut silent = Some(Instant::now());
     for number in 0.. {
@@ -137,9 +137,9 @@ fn keep_connected(
         let there = connection.is_ok();
         let why = connection.as_ref().err().map_or_else(|| "doesn't answer".into(), why_not);
         let mut connection = connection.ok();
-        if let (Some(connection), Some(window)) = (&mut connection, &window) {
+        for said in window.iter().chain(&talks) {
             // When this fails, the end of the connection is heard too.
-            connection.say(window).ok();
+            connection.iter_mut().for_each(|connection| _ = connection.say(said));
         }
         let start = Instant::now();
         loop {
@@ -158,6 +158,7 @@ fn keep_connected(
                     let arrived = to.is_some_and(|connection| connection.say(&said).is_ok());
                     match said {
                         Said::Window { .. } => window = Some(said),
+                        Said::Talks(_) => talks = Some(said),
                         Said::Chose { key, .. } if !arrived => {
                             if !news(News::NotSaid(key)) {
                                 return;

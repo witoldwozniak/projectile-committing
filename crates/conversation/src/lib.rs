@@ -56,6 +56,11 @@ fn for_fingers(look: &Look) -> bool {
     look.row >= look::size::TOUCH
 }
 
+/// Whether a menu of a message is open, which can lie over anything beside it.
+pub fn covers<H: ConversationHost>(s: &H) -> bool {
+    s.conversation().menu.is_some()
+}
+
 /// A key that nothing with the focus took. Returns whether it did something.
 pub fn key<H: ConversationHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
     false
