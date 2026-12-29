@@ -61,12 +61,13 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(display::layer(s))
         .children(popup)
         .children(closing)
-        .children(right_click::layer(s))
         .child(
             el().key(::projects::LAYER)
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .overlay_target(::projects::LAYER),
         )
+        // Last, because a text field on that layer has such a menu too.
+        .children(right_click::layer(s))
 }
 
 /// What is still drawn with OpenCode's pieces, in the colors of the app. The desktop may prefer light ones, and the app

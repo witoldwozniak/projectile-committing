@@ -2,7 +2,12 @@
   "en": {
     "on_screen": "The answer is on the screen.",
     "more": "There is more of it on the screen.",
-    "check": "I was still speaking. Check your words on the screen before you send them.",
+    "check": "I was still speaking, so I may have missed a word. I understood: {}",
+    "too_long": "I was still speaking, so I may have missed a word. Check it on the screen, it is too long to read.",
+    "send": "Should I send it?",
+    "not_sent": "I haven't sent it. It is in the text box.",
+    "yes": ["yes", "yes send it", "yes send", "send it", "yes please", "yes please send it", "ok send it", "okay send it"],
+    "no": ["no", "no thanks", "no don't", "no do not", "don't", "do not", "don't send it", "do not send it", "no don't send it", "no do not send it", "cancel"],
     "approval": "I need your approval on the screen: {}",
     "question": "I have a question. You can answer it on the screen: {}",
     "doing": {
@@ -17,7 +22,12 @@
   "pl": {
     "on_screen": "Odpowiedź jest na ekranie.",
     "more": "Reszta jest na ekranie.",
-    "check": "Jeszcze mówiłem. Sprawdź na ekranie swoje słowa, zanim je wyślesz.",
+    "check": "Mówiłem jeszcze, więc mogło mi umknąć jakieś słowo. Zrozumiałem: {}",
+    "too_long": "Mówiłem jeszcze, więc mogło mi umknąć jakieś słowo. Sprawdź tekst na ekranie, jest za długi do czytania.",
+    "send": "Czy mam to wysłać?",
+    "not_sent": "Nie wysłałem. Tekst jest w polu tekstowym.",
+    "yes": ["tak", "tak wyślij", "tak wyślij to", "wyślij", "wyślij to", "tak proszę", "tak możesz wysłać"],
+    "no": ["nie", "nie dziękuję", "nie wysyłaj", "nie wysyłaj tego", "nie nie wysyłaj", "nie nie wysyłaj tego", "anuluj"],
     "approval": "Potrzebuję twojej zgody na ekranie: {}",
     "question": "Mam pytanie. Możesz na nie odpowiedzieć na ekranie: {}",
     "doing": {
