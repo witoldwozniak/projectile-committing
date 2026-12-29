@@ -193,17 +193,29 @@ fn no_agent_is_written_down_while_the_settings_can_not_be_read() {
         live.ask("GET", &format!("/api/session/{session}"), &Value::Null)["data"].take()
     };
     let words = format!("{} can't be read, so it isn't known who answers in {project}.", file.display());
-    let is_told = |live: &Live| live.store.unanswered(&project).iter().any(|why| why.starts_with(&words));
-    let info = begin(&mut live, "Hello", None);
-    assert!(info["id"].is_string() && info["agent"].is_null(), "{info}");
-    live.until("the reason", is_told);
-    assert_eq!(begin(&mut live, "Hello, build", Some("build"))["agent"], "build");
-    live.until("the end of it", |live| live.store.unanswered(&project).is_empty());
-    begin(&mut live, "Hello again", None);
-    live.until("the reason again", is_told);
+    let is_told = |live: &Live, session: &str| {
+        live.store.unanswered_in(session, &project, false).iter().any(|why| why.starts_with(&words))
+    };
+    let id = |info: &Value| info["id"].as_str().unwrap().to_owned();
+    let first = begin(&mut live, "Hello", None);
+    assert!(first["agent"].is_null(), "{first}");
+    live.until("the reason", |live| is_told(live, &id(&first)));
+    // One that has its agent needs no notice.
+    let named = begin(&mut live, "Hello, build", Some("build"));
+    assert_eq!(named["agent"], "build");
+    assert!(!is_told(&live, &id(&named)));
+    // A new conversation without one brings it for all that have none.
+    let second = begin(&mut live, "Hello again", None);
+    live.until("the reason again", |live| is_told(live, &id(&second)) && is_told(live, &id(&first)));
+    // The person picks one there. OpenCode doesn't keep the one that answered last, and nothing is unknown any more.
+    let prompt = Prompt { agent: Some("build".into()), ..live.prompt("Hello, build again") };
+    live.send(Command::Send { session: id(&first), prompt, when: When::Now });
+    live.until("its reply", |live| replies(live, &id(&first)).len() == 2);
+    live.until("the end of it", |live| !is_told(live, &id(&first)));
+    assert!(is_told(&live, &id(&second)), "nobody was picked there");
     // The server notices a changed file by itself, a moment later.
     std::fs::write(&file, json!({"default_agent": "lead"}).to_string()).unwrap();
-    live.until("the end of the reason", |live| live.store.unanswered(&project).is_empty());
+    live.until("the end of the reason", |live| live.store.unanswered(&project).is_none());
     assert_eq!(begin(&mut live, "Hello, lead", None)["agent"], "lead");
 }
 
@@ -218,7 +230,9 @@ fn it_is_said_when_every_agent_is_switched_off() {
     let words = format!(
         "No agent can answer in {project}: all of them are switched off in the settings ({project}/opencode.json)."
     );
-    live.until("the reason", |live| live.store.unanswered(&project).iter().any(|why| why.starts_with(&words)));
+    live.until("the reason", |live| {
+        live.store.unanswered(&project).is_some_and(|unanswered| unanswered.why[0].starts_with(&words))
+    });
 }
 
 /// Those that were begun before the window named the agent get it with the next message of the person.

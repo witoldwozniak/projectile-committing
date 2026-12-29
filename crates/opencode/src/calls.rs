@@ -295,6 +295,10 @@ pub(crate) enum Why {
 /// What came back.
 pub(crate) enum Heard {
     Update(Update),
+    /// A message went out in `session` with an agent that the person picked.
+    Picked {
+        session: String,
+    },
     /// Who would answer in `directory` now.
     AnswersNow {
         directory: String,
@@ -654,8 +658,9 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             let id = prompt.id.clone().expect("every message has one");
             match send(server, shared, &session, permissions, &prompt, unnamed).await {
                 Ok(looked) => {
+                    let picked = prompt.agent.is_some().then(|| Heard::Picked { session: session.clone() });
                     let accepted = Heard::Incoming(Incoming::PromptAccepted { session, id });
-                    std::iter::once(accepted).chain(looked.map(Heard::Settings)).collect()
+                    std::iter::once(accepted).chain(looked.map(Heard::Settings)).chain(picked).collect()
                 }
                 Err(Stopped::Wire(error)) => vec![Heard::Incoming(Incoming::SendFailed { session, id, error })],
                 Err(stopped) => vec![Heard::NotSent { session, id, why: stopped.why() }],

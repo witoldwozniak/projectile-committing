@@ -555,7 +555,8 @@ impl App {
         let missing = self.heard.talk(session).filter(|talk| talk.loaded).and_then(|talk| talk.problem.clone());
         let draft = self.text_box.draft(session);
         let ours = draft.map(|draft| [draft.problem.clone(), draft.notice.clone()]).into_iter().flatten().flatten();
-        let unanswered = self.heard.unanswered(&self.directory(session)).iter().cloned();
+        let picked = draft.is_some_and(|draft| draft.pick.agent.is_some());
+        let unanswered = self.heard.unanswered_in(session, &self.directory(session), picked).iter().cloned();
         unanswered.chain(missing).chain(ours).chain(display::trouble(self)).collect()
     }
 

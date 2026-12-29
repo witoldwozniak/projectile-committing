@@ -15,7 +15,7 @@ use opencode_kit::wire_error::WireError;
 use rune_core::time::{Instant, UNIX_EPOCH, system_now};
 use serde_json::{Value, json};
 use types::agents::{
-    Agents, Command, PermissionMode, Place, Prompt, Refusal, Start, Ticket, Update, Waiting, Waker, When,
+    Agents, Command, PermissionMode, Place, Prompt, Refusal, Start, Ticket, Unanswered, Update, Waiting, Waker, When,
 };
 use types::{Answer, Ask, Author, Context, Ended, Family, Message, Part, ThreadsNote, Time, UserMessage, Waits};
 
@@ -55,12 +55,16 @@ pub(crate) fn now() -> Time {
     since.expect("the clock is before 1970").as_millis() as Time
 }
 
-/// What the person reads in the conversations in `directory` while it isn't known who answers in a new one.
+/// What the person reads in the conversations in `directory` that have no agent.
 fn unanswered(directory: &str, why: &Answers) -> Vec<String> {
+    let unreadable = |file: &String| {
+        format!(
+            "{file} can't be read, so it isn't known who answers in {directory}. Mend it and begin a new conversation, or \
+             pick an agent."
+        )
+    };
     match why {
-        Answers::Unreadable(files) => files.iter().map(|file| {
-            format!("{file} can't be read, so it isn't known who answers in {directory}. Mend it and begin a new conversation, or pick an agent.")
-        }).collect(),
+        Answers::Unreadable(files) => files.iter().map(unreadable).collect(),
         Answers::Unfit => vec![format!(
             "The settings name an agent for {directory} that isn't there, is switched off or only helps others, so another \
              one answers. Pick an agent, or mend the settings and begin a new conversation."
@@ -72,10 +76,11 @@ fn unanswered(directory: &str, why: &Answers) -> Vec<String> {
                  begin a new conversation."
             )]
         }
-        Answers::Unknown => vec![format!(
-            "It isn't known who answers in the last conversation that began in {directory}: OpenCode didn't say in time. \
-             Begin a new one, or pick an agent."
-        )],
+        Answers::Unknown => vec![
+            "It isn't known who answers in this conversation: OpenCode didn't say in time. Pick an agent, or begin a new \
+             one."
+            .into(),
+        ],
         Answers::Agent(_) | Answers::NoFolder => Vec::new(),
     }
 }
@@ -114,7 +119,7 @@ enum Touched {
 #[derive(Default)]
 struct Told {
     trouble: Vec<String>,
-    unanswered: HashMap<String, Vec<String>>,
+    unanswered: HashMap<String, Unanswered>,
     waits: Waits,
     works: HashSet<String>,
     requests: Vec<String>,
@@ -225,6 +230,8 @@ pub struct Opencode {
     unreadable: HashMap<String, Vec<String>>,
     /// Why the last new conversation got no agent, by folder.
     nameless: HashMap<String, Answers>,
+    /// Conversations where the person picked an agent for a message that went out.
+    picked: BTreeSet<String>,
     /// When the server was asked last whether that is over.
     nameless_asked: HashMap<String, Instant>,
     /// The folders where the server doesn't hold what is forbidden, and those that it was asked about.
@@ -364,6 +371,7 @@ impl Opencode {
             guards: Guards::default(),
             unreadable: HashMap::new(),
             nameless: HashMap::new(),
+            picked: BTreeSet::new(),
             nameless_asked: HashMap::new(),
             open: HashSet::new(),
             holds_asked: HashSet::new(),
@@ -1235,6 +1243,7 @@ impl Opencode {
                 self.nameless.insert(directory.clone(), answers);
                 self.nameless_asked.insert(directory, Instant::now());
             }
+            Heard::Picked { session } => _ = self.picked.insert(session),
             Heard::AnswersNow { directory, answers } => {
                 let is_over = match (self.nameless.get(&directory), &answers) {
                     (None, _) | (_, Answers::NoFolder) => true,
@@ -1853,16 +1862,21 @@ impl Opencode {
         self.told.threads = threads;
 
         let known: BTreeSet<&String> = self.nameless.keys().chain(self.told.unanswered.keys()).collect();
-        let now = |directory: &String| self.nameless.get(directory).map(|why| unanswered(directory, why));
-        let now: Vec<_> =
-            known.into_iter().map(|directory| (directory.clone(), now(directory).unwrap_or_default())).collect();
-        for (directory, why) in now {
-            if self.told.unanswered.get(&directory).map_or(&[][..], Vec::as_slice) != why {
-                self.told.unanswered.insert(directory.clone(), why.clone());
-                self.news.push(Update::Unanswered { directory, why });
+        let now = |directory: &String| {
+            let why = self.nameless.get(directory)?;
+            let except = self.picked.iter().cloned().collect();
+            Some(Unanswered { why: unanswered(directory, why), begun: *why == Answers::Unknown, except })
+        };
+        let now: Vec<_> = known.into_iter().map(|directory| (directory.clone(), now(directory))).collect();
+        for (directory, unanswered) in now {
+            if self.told.unanswered.get(&directory) != unanswered.as_ref() {
+                match unanswered.clone() {
+                    Some(now) => _ = self.told.unanswered.insert(directory.clone(), now),
+                    None => _ = self.told.unanswered.remove(&directory),
+                }
+                self.news.push(Update::Unanswered { directory, unanswered });
             }
         }
-        self.told.unanswered.retain(|_, why| !why.is_empty());
 
         let mut unlisted: Vec<_> = self.unlisted.iter().collect();
         unlisted.sort_unstable();
