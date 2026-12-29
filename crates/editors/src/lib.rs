@@ -777,7 +777,7 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
         changed |= parts::poll(s, tx);
         clipboard(s, tx);
     }
-    temporary::poll(s, tx);
+    changed |= temporary::poll(s, tx);
     let (mut commands, mut back) = (Vec::new(), Vec::new());
     for (place, file) in &mut s.editors_mut().files {
         while let Some(command) = file.next(now) {

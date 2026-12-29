@@ -522,19 +522,29 @@ export class Manager {
 		const kept = known !== undefined && known.history === now.history && known.revision === record.changed_from && known.says === now.says
 		if (!kept && !(await this.#isTheirs(record))) {
 			// It still says what they were shown, so starting it counts from here too.
-			if (shown && shown.history === now.history && shown.revision === record.changed_from && shown.says === now.says) await this.#storage.set(`shown:${record.id}`, now as any)
+			if (shown && shown.history === now.history && shown.revision === record.changed_from && shown.says === now.says) await this.#note("shown", record)
 			return false
 		}
-		await this.#storage.set(key, now as any)
+		await this.#note("theirs", record)
 		return true
 	}
 
 	/** What this plugin writes down itself leaves the user's word as it was, and what they were shown. */
 	async #carries(before: number, saved: Kept<Task>) {
-		for (const key of ["theirs", "shown"]) {
+		for (const key of ["theirs", "shown"] as const) {
 			const known = (await this.#storage.get(`${key}:${saved.id}`)) as unknown as Seen | undefined
-			if (known?.revision === before && known.history === this.tracker.history) await this.#storage.set(`${key}:${saved.id}`, this.#seenAs(saved) as any)
+			if (known?.revision === before && known.history === this.tracker.history) await this.#note(key, saved)
 		}
+	}
+
+	/** Writes down what is the user's word, or what they were shown. Whoever still has an older task doesn't write over a newer one. */
+	async #note(key: "theirs" | "shown", record: Kept<Task>) {
+		const name = `${key}:${record.id}`
+		await this.#one(name, async () => {
+			const [now, known] = [this.#seenAs(record), (await this.#storage.get(name)) as unknown as Seen | undefined]
+			if (known?.history === now.history && known.revision > now.revision) return
+			await this.#storage.set(name, now as any)
+		})
 	}
 
 	#seenAs({ revision, fields }: Kept<Task>): Seen {
@@ -613,7 +623,7 @@ export class Manager {
 			try {
 				const saved = await this.tracker.save(plan.as, plan.task, plan.revision, plan.fields)
 				await this.#sawOpen(saved)
-				if (plan.theirs) await this.#storage.set(`theirs:${plan.task}`, this.#seenAs(saved) as any)
+				if (plan.theirs) await this.#note("theirs", saved)
 			} catch (problem) {
 				if (problem instanceof Unreachable) throw problem
 				// It is ours when the answer of an earlier try got lost and somebody changed something else since.
@@ -655,6 +665,9 @@ export class Manager {
 			if ((await this.harness.home(plan.directory!)) !== plan.home) throw new Error(`${plan.directory} belongs to another project.`)
 			const agent = await this.harness.agent(plan.directory!, plan.fields.agent!)
 			await this.#passes(await still(), key)
+			// Before the conversation is there: when the server ends in between, nothing would hold back whoever goes on in it.
+			const worker: Worker = { task: plan.task, project, directory: plan.directory!, alone: "new_worktree" in plan.fields.place }
+			await this.#storage.set(`worker:${session}`, worker as any)
 			await this.harness.create({
 				id: session,
 				directory: plan.directory!,
@@ -676,8 +689,6 @@ export class Manager {
 			await this.#storage.remove(key)
 			throw new NotStarted(`The task ${plan.task} couldn't be started, and counts as failed. ${why}`)
 		}
-		const worker: Worker = { task: plan.task, project, directory: plan.directory!, alone: "new_worktree" in plan.fields.place }
-		await this.#storage.set(`worker:${session}`, worker as any)
 		const text = plan.attempt ? briefForAttempt(plan.task, plan.fields, branchOf(session)) : brief({ id: plan.task, task: plan.fields, from: plan.starter, parent: plan.parent, prepared: plan.prepared, added: plan.added })
 		await this.#do(plan.task, [
 			...(plan.undo ? [{ keep: { key: `undoes:${plan.task}`, value: { of: plan.undo.of, commits: plan.undo.look.commits } } }] : []),
@@ -803,8 +814,10 @@ export class Manager {
 		const worker = await this.#workerOf(session)
 		if (!worker) return undefined
 		try {
-			const over = await this.#isOver(worker.session, worker.task)
+			// Both are asked about the same reading. Otherwise another Worker may get the task in between, and this one would be measured
+			// by what that one may do.
 			const record = await this.#task(worker.task)
+			const over = await this.#isOver(worker.session, record)
 			if (!record) return { ...worker, now: "ended", why: REMOVED }
 			const followed = this.#followed.get(worker.task)
 			const mark = followed?.turned !== undefined && `${followed.history} ${followed.turned} ${(await this.#word(worker.task))?.revision ?? 0}`
@@ -813,7 +826,7 @@ export class Manager {
 			const pass = await this.#mayRun(record, undefined, "same")
 			if (pass instanceof Pass) return { ...about, now: "runs", why: "" }
 			// The user may have stopped it since the first look, and an agent's change on top of that looks like a missed one.
-			const since = await this.#isOver(worker.session, worker.task)
+			const since = await this.#isOver(worker.session, await this.#task(worker.task))
 			return since ? { ...about, now: "ended", why: since } : { ...about, now: "less", why: pass }
 		} catch (problem) {
 			if (!(problem instanceof Unreachable)) throw problem
@@ -821,13 +834,12 @@ export class Manager {
 		}
 	}
 
-	/** Why the Worker `session` has nothing to do for `task` any more. */
-	async #isOver(session: string, task: string): Promise<string | undefined> {
-		const record = await this.#task(task)
+	/** Why the Worker `session` has nothing to do for a task any more, by what that says in `record`. */
+	async #isOver(session: string, record: Kept<Task> | undefined): Promise<string | undefined> {
 		if (!record) return REMOVED
 		if (record.fields.session !== session) return "Another Worker has its task now."
 		if (await this.#ended(record)) return "Its task was ended, and only the user starts it again."
-		return record.fields.state === "next" || this.#followed.get(task)?.back ? BACK : undefined
+		return record.fields.state === "next" || this.#followed.get(record.id)?.back ? BACK : undefined
 	}
 
 	/** The Worker that a session is, or that it works for as a subagent. */
@@ -2026,7 +2038,14 @@ export class Manager {
 			const had = this.#followed.get(id)?.had
 			if (had) await this.#followFrom(record, had)
 			// Not simply allowed: a step may have to be asked about for other reasons too. When the Worker does it again, all rules hold.
-			for (const [request, of] of this.#paused.get(session) ?? []) await this.harness.again(of, request, "The user has you go on, and nobody did this step yet. Do it again now.").catch((problem) => this.#say(problem))
+			for (const [request, of] of [...(this.#paused.get(session) ?? [])])
+				try {
+					await this.harness.again(of, request, "The user has you go on, and nobody did this step yet. Do it again now.")
+					// Not only when OpenCode says so: until then it would be asked about once more.
+					this.#waits.get(session)?.delete(request)
+				} catch (problem) {
+					this.#say(problem)
+				}
 			this.#paused.delete(session)
 			await this.#do(id, [
 				...[["stop", ""], ["question", ""], ["nudged", "0"], ["revived", ""], ["held", ""], ["begun", now], ["state", "working"]].map(([name, value]) => ({ keep: { key: `${name}:${id}`, value: value! } })),

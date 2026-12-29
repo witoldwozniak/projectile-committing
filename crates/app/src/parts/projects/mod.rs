@@ -4,11 +4,8 @@
 use std::collections::HashSet;
 
 use look::space;
-use opencode_ui::palette::Pal;
-use opencode_ui::popup::{Popup, PopupHost};
 use projects::{Offered, Places, ProjectsHost, Wanted};
 use rune::{El, KeyEvent, Tx, Waker, col};
-use rune_knobs::Knobs;
 use text_box::commands::{self, Own, What};
 use types::agents::When;
 use types::{Agents as _, Command, Prompt, State, Update, tracker};
@@ -29,8 +26,6 @@ pub use ::projects::{is_ours, page as start_page, shows_itself, turn_to};
 #[derive(Default)]
 pub struct Part {
     state: projects::State,
-    /// The menu that is open. All of OpenCode's views open theirs here.
-    pub popup: Popup<App>,
     /// Whether a window too narrow for both shows the display instead of the chat.
     pub canvas_first: bool,
     icons: icons::Files,
@@ -238,20 +233,20 @@ pub fn less_motion(s: &App, less: bool) {
 }
 
 /// The strip of projects, and beside a session its channels.
-pub fn taskbar(s: &App, _: &Pal) -> El {
+pub fn taskbar(s: &App) -> El {
     ::projects::side(s)
 }
 
 /// Home, or the page for usage or settings, under what went wrong.
-pub fn home(s: &App, p: &Pal, places: Places) -> El {
+pub fn home(s: &App, places: Places) -> El {
     let places = Places { provider: ::text_box::without_provider(s, s.here()), ..places };
     let page = ::projects::view_page(s, places).grow(1.0).min_h(0.0);
     // Below the page: what goes wrong is said in the first seconds too, and would push away what the user is about to click.
-    col().key("start").child(page).children(troubles(s, p, s.trouble()))
+    col().key("start").child(page).children(troubles(s, s.trouble()))
 }
 
 /// The chat and the display, or one of them when `room` is too narrow for both. `chat` is told whether it stands alone.
-pub fn columns(s: &App, p: &Pal, room: f32, chat: impl Fn(bool) -> El, display: impl Fn() -> El) -> El {
+pub fn columns(s: &App, room: f32, chat: impl Fn(bool) -> El, display: impl Fn() -> El) -> El {
     // In both layouts, or it would lose the keyboard.
     let display =
         |heading: Option<El>| col().key("display-side").children(heading).child(display().grow(1.0).min_h(0.0));
@@ -262,7 +257,7 @@ pub fn columns(s: &App, p: &Pal, room: f32, chat: impl Fn(bool) -> El, display: 
         return ::projects::one(s, chat(true), false);
     }
     let heading = ::projects::alone(s, s.here(), to_chat);
-    let display = display(Some(heading)).children(troubles(s, p, s.chat_trouble()));
+    let display = display(Some(heading)).children(troubles(s, s.chat_trouble()));
     ::projects::one(s, display, true)
 }
 
@@ -303,7 +298,7 @@ pub fn shows_display(s: &App, room: f32) -> bool {
 }
 
 /// `alone`: the window has no room for the display beside the chat.
-pub fn heading(s: &App, _: &Pal, alone: bool) -> El {
+pub fn heading(s: &App, alone: bool) -> El {
     ::projects::heading(s, s.here(), alone.then_some(to_display as fn(&mut App, &mut Tx)))
 }
 
@@ -311,22 +306,4 @@ pub fn heading(s: &App, _: &Pal, alone: bool) -> El {
 pub fn thread_foot(s: &App, session: &str) -> El {
     let left = text_box::left(s, session).map(|left| col().w_full().px(space::S).pt(space::S).child(left));
     col().w_full().children(left).child(::projects::thread_foot(s, session))
-}
-
-impl PopupHost for App {
-    fn popup(&self) -> &Popup<App> {
-        &self.projects.popup
-    }
-    fn popup_mut(&mut self) -> &mut Popup<App> {
-        &mut self.projects.popup
-    }
-    fn knobs(&self) -> &Knobs {
-        &self.conversation.knobs
-    }
-    fn clock(&self) -> f64 {
-        host::Host::clock(self)
-    }
-    fn project_badge(&self, _: &Pal, home: &str) -> Option<El> {
-        Some(::projects::icon(self, home, 16.0))
-    }
 }

@@ -26,7 +26,7 @@ a change elsewhere asks the coordinator.
 | `crates/editors/` | Editors. With several builders, one module for each editor |
 | `crates/pointing/`, `crates/app/src/parts/pointing.rs`, `crates/display/src/shown.rs` | Pointing at the display |
 | `crates/overview/`, `crates/app/src/parts/overview.rs`, `team/config/compose.test.ts` | Overview assistant |
-| `crates/opencode-crates.json` | Everybody takes off what they replaced, and nobody adds anything |
+| `crates/opencode-crates.json` | Which crate uses which of OpenCode's, and why. Nobody adds anything |
 | `format/README.md` | Tracker and Display, each its own section |
 
 A program with a store of its own puts `types::Blind` in front of it and sends what `Blind::commands` wants, so that it doesn't
@@ -98,11 +98,7 @@ The phone draws the same views with `Look::for_touch`. So whatever can be presse
 height, and nothing is reachable only by hovering or a right click.
 
 The window calls `hear`, `hear_tracker`, `poll` and `key` of all five parts already, through their files in
-`crates/app/src/parts/`. It draws `projects`, but not the `view` of the other four yet: for those it shows OpenCode's views, connected in the
-same files. To put yours in their place, change the file of your part there: call your functions instead, delete what connected OpenCode's view, and
-take the crates that are no longer used off `crates/app/Cargo.toml` and `opencode-crates.json`. OpenCode's text box and
-approvals build on its message view (`ComposerHost` and `DockHost` need `TimelineHost`), so `session-view` can only go
-with the last of the three. Until then, an implementation that another part's old view needs has to stay.
+`crates/app/src/parts/`, and puts what they draw together in `crates/app/src/view.rs`.
 
 ```sh
 cargo run -p gallery                                       # the scenes there are

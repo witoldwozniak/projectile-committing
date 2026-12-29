@@ -215,6 +215,8 @@ fn torn(look: Look) -> Window {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read as _, Write as _};
+
     use rune::{Key, KeyEvent, Mods, Runtime};
 
     use super::*;
@@ -847,6 +849,47 @@ mod tests {
         taken(&mut drawn.state, Err(types::Refusal::Failed("the disk is full".into())));
         poll(&mut drawn.state, &mut Tx::default());
         assert!(is_typed_in(drawn).0);
+    }
+
+    /// Right after a start, the page of a file may come only after "Keep". What somebody typed there has to be waited for.
+    #[test]
+    fn a_page_that_opens_while_its_file_is_kept_is_asked_to_finish_too() {
+        const SHEET: &str = ".projectile/new/Sheet.sheet.json";
+        let blank = crate::editor(SHEET).unwrap().blank();
+        let mut stage = opened(Look::dark(), SHEET, &blank);
+        poll(&mut stage, &mut Tx::default());
+        let typed = blank.replacen('{', "{\"goal\": \"lamps\",", 1);
+        let turn = stage.part.file(FOLDER, SHEET).unwrap().turn();
+        stage.part.file_mut(FOLDER, SHEET).unwrap().change(typed, turn, 0.0);
+        let mut drawn = host::draw(stage, SIZE, |s, _| view(s, LIGHTHOUSE_COORDINATOR, FOLDER, SHEET));
+        host::click(&mut drawn, &format!("keep-{FOLDER}/{SHEET}"));
+        let s = &mut drawn.state;
+        let place = (FOLDER.to_owned(), SHEET.to_owned());
+        assert!(!s.part.page(&place).unwrap().is_seen());
+        // As the page does.
+        let address = s.part.address(FOLDER, SHEET).unwrap().to_owned();
+        let (at, path) = address.strip_prefix("http://").unwrap().split_once('/').unwrap();
+        let mut line = std::net::TcpStream::connect(at).unwrap();
+        write!(line, "POST /{path}open HTTP/1.1\r\nHost: {at}\r\nContent-Length: 0\r\n\r\n").unwrap();
+        line.read_to_string(&mut String::new()).unwrap();
+        assert!(s.part.page(&place).unwrap().is_seen());
+        poll(s, &mut Tx::default());
+        assert!(s.part.page(&place).unwrap().is_to_finish());
+    }
+
+    /// The window draws only when it hears that something changed. Otherwise "Keeping it…" stands there until a mouse moves.
+    #[test]
+    fn a_file_that_isn_t_kept_in_time_is_drawn_again() {
+        let mut stage = fresh(Look::dark());
+        stage.part.file_mut(FOLDER, NEW).unwrap().change("typed\n".into(), 1, 0.0);
+        let mut drawn = host::draw(stage, SIZE, new_doc);
+        host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
+        let s = &mut drawn.state;
+        poll(s, &mut Tx::default());
+        assert!(!poll(s, &mut Tx::default()), "nobody answers, and nothing happens");
+        s.clock += 60.0;
+        assert!(poll(s, &mut Tx::default()), "it is given up");
+        assert!(!poll(s, &mut Tx::default()));
     }
 
     #[test]

@@ -32,12 +32,7 @@ voice-wire.workspace = true
 rune.workspace = true
 rune-core.workspace = true
 rune-kit = { workspace = true, features = ["menu"] }
-rune-knobs.workspace = true
 rune-theme-opencode.workspace = true
-# OpenCode's views. Each goes when the part that replaces it is done: crates/opencode-crates.json.
-opencode-kit.workspace = true
-opencode-ui.workspace = true
-session-view.workspace = true
 
 [dev-dependencies]
 base64 = "0.23"

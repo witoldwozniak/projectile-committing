@@ -72,6 +72,10 @@ fn another_part_draws_and_saves_its_files_and_agents_wait() {
         assert!(typing(&both.state).last().unwrap() >= &(both.state.now - 1_000 + QUIET));
     }
     assert_eq!(typing(&both.state).len(), 3, "not with every letter, since {start}");
+    // A server that started again has forgotten it, so the next letter says it again.
+    both.update(|s, tx| hear(s, &Update::Connected, tx));
+    click(&mut both, "higher");
+    assert_eq!(typing(&both.state).len(), 4);
     assert!(!both.state.done.iter().any(|done| matches!(done, Done::Sent(Command::Write { .. }))));
 
     let mut stage = one(Look::dark(), a("a.tide"));
@@ -2307,6 +2311,23 @@ fn a_page_that_this_computer_refuses_says_why_and_can_be_tried_again() {
 /// What the window writes down now, by its names.
 fn copied(s: &mut Window) -> Vec<(String, Option<serde_json::Value>)> {
     copies::changed(s).into_iter().map(|(name, make)| (name, make.map(|make| make()))).collect()
+}
+
+/// Nothing else happens then: no mouse, no answer.
+#[test]
+fn that_agents_wait_goes_away_by_itself() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    files::typed(&mut stage, &id("src/lamp.rs"), "my words");
+    stage.now += 1_000;
+    poll(&mut stage, &mut Tx::default());
+    stage.part.files.written(&id("src/lamp.rs"), "2");
+    poll(&mut stage, &mut Tx::default());
+    stage.now += QUIET - 1_001;
+    poll(&mut stage, &mut Tx::default());
+    assert!(!poll(&mut stage, &mut Tx::default()), "nothing changes");
+    stage.now += 1;
+    assert!(poll(&mut stage, &mut Tx::default()), "it is drawn again");
+    assert!(!words(&mut drawn(stage, LONE)).contains("Agents wait"));
 }
 
 #[test]

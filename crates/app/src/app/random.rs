@@ -464,7 +464,7 @@ fn use_window(seed: u64) {
         // Often nothing is drawn in between, so that what comes next meets something else than what is on screen.
         if !used.dice.one_in(3) {
             let clock = used.drawn.state.clock() + 0.05;
-            used.change(|app, tx| _ = crate::poll(app, clock, tx));
+            used.change(|app, tx| _ = App::poll(app, clock, tx));
         }
         if !used.dice.one_in(3) {
             // Now and then for so long that something that moves arrives.
