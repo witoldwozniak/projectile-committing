@@ -183,6 +183,12 @@ test("two agents that start the same command each get their own shell, whichever
 	await hooks.get("tool.execute.after")!({ ...two, status: "error" })
 	expect(await run(second, "ses_one")).toBe("here ses_one\n")
 	await hooks.get("tool.execute.after")!({ ...one, status: "error" })
+	// One that ended well may still start its command in the background, also when the last one was refused.
+	for (const each of [one, two]) await hooks.get("tool.execute.before")!(each)
+	const background = await prepared()
+	await hooks.get("tool.execute.after")!({ ...one, status: "completed", result: {} })
+	await hooks.get("tool.execute.after")!({ ...two, status: "error" })
+	expect(await run(background, "ses_one")).toBe("here ses_one\n")
 	// Once all of them ended, nothing of them can start any more.
 	for (const each of [one, two]) await hooks.get("tool.execute.before")!(each)
 	const late = await prepared()
