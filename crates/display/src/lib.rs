@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use types::{Command, Item, Profile, Refusal, Ticket, Time, Update, tracker};
 
+mod attached;
 mod canvas;
 mod changes;
 mod comment;
@@ -42,8 +43,8 @@ mod web;
 
 pub use canvas::{Ask, By, Canvas, Canvases, Missing, Question, Side, Tab};
 pub use files::{Drawn, Id, Raw, typing};
-pub use frame::{layer, name_of, view};
-pub use held::poll as hold;
+pub use frame::{layer, name_of, parts, view};
+pub use held::{poll as hold, sent};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use scenes::scenes;
@@ -65,6 +66,7 @@ pub struct State {
     files: files::Files,
     folders: folder::Folders,
     changes: changes::All,
+    attached: attached::Attached,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
     comments: comment::Comments,
@@ -605,8 +607,9 @@ pub fn read<H: DisplayHost>(s: &mut H) {
     }
 }
 
-/// `session` was deleted.
-pub fn forget<H: DisplayHost>(s: &mut H, session: &str) {
+/// `session` was deleted. Returns the comments that the user was still writing there.
+#[must_use = "they are words of the user"]
+pub fn forget<H: DisplayHost>(s: &mut H, session: &str) -> Vec<host::Insert> {
     let state = s.display_mut();
     state.canvases.forget(session);
     state.mine.0.retain(|_, page| page.session != session);
@@ -614,7 +617,7 @@ pub fn forget<H: DisplayHost>(s: &mut H, session: &str) {
     state.plus.remove(session);
     state.went.retain(|(of, _), _| of != session);
     state.over.take_if(|(over, _)| over == session);
-    state.comments.forget(session);
+    state.comments.forget(session)
 }
 
 /// What to say above the text box: why the display that is on screen may be out of date.
@@ -636,10 +639,12 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             state.canvases.gap();
             // An answer that was on its way may never come, and changes may have been missed.
             state.asked.clear();
+            state.attached.gap();
             state.files.gap();
             state.folders.gap();
             state.changes.gap();
             state.web.gap();
+            state.held.iter_mut().for_each(held::Held::gap);
             #[cfg(not(target_arch = "wasm32"))]
             state.terminals.gap();
             restore(s);
@@ -778,7 +783,8 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
             Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
             Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
             Item::Changes { since } => changes::need(s, &changes::Id::Since(seen.directory.clone(), *since)),
-            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } | Item::Duel { .. } => {}
+            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } | Item::Duel { .. } | Item::Picture { .. } => {
+            }
             Item::Asked { request, path } => changes::need(s, &changes::Id::Asked(request.clone(), path.clone())),
         }
     }
@@ -792,10 +798,13 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         let is = |item: &&Item| matches!((item, id), (Item::Asked { request, path }, changes::Id::Asked(a, b)) if (request, path) == (a, b));
         items.iter().any(is)
     });
+    let pictures: Vec<&Item> =
+        seen.iter().map(|seen| &seen.item).filter(|item| matches!(item, Item::Picture { .. })).collect();
+    unmarked |= attached::need(s, &pictures) | s.display_mut().files.pictures_arrived();
     reveal(s, &seen, tx);
-    files::save(s, tx);
+    let saves = files::save(s, tx);
     left(s);
-    unmarked | beyond(s, tx) | files::aim(s, &seen, tx) | web::poll(s, &seen, tx) | term::poll(s, &seen, tx)
+    saves | unmarked | beyond(s, tx) | files::aim(s, &seen, tx) | web::poll(s, &seen, tx) | term::poll(s, &seen, tx)
 }
 
 /// A new tab is taken for one out of sight only when this many frames didn't show it: the first one never does.
@@ -943,11 +952,24 @@ fn take_in<H: DisplayHost>(s: &mut H, kept: Kept) {
     state.moved.extend(moved);
     let on = state.comments.restore(comments);
     if !on.is_empty() {
-        s.say(format!(
-            "A comment that you didn't finish is still there. It shows when you open its file: {}",
-            on.join(", ")
-        ));
+        s.say(format!("{UNFINISHED} {}", on.join(", ")));
     }
+}
+
+const UNFINISHED: &str = "A comment that you didn't finish is still there. It shows when you open its file:";
+
+/// What is left of `problem` when it is about unfinished comments, of which some went elsewhere.
+pub fn still_unfinished<H: DisplayHost>(s: &H, problem: String) -> Option<String> {
+    let Some(named) = problem.strip_prefix(UNFINISHED) else { return Some(problem) };
+    let paths: Vec<String> = s.display().comments.to_keep().iter().map(|words| words.path().to_owned()).collect();
+    let left: Vec<&str> = named.trim().split(", ").filter(|path| paths.iter().any(|one| one == path)).collect();
+    (!left.is_empty()).then(|| format!("{UNFINISHED} {}", left.join(", ")))
+}
+
+/// The sessions in which the user is still writing a comment, each with its folder.
+pub fn commented<H: DisplayHost>(s: &H) -> Vec<(String, Option<String>)> {
+    let sessions = s.display().comments.sessions();
+    sessions.map(|(session, directory)| (session.to_owned(), directory.map(str::to_owned))).collect()
 }
 
 /// Takes in what an earlier window left, once there is a connection to save it with.

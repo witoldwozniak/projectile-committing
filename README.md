@@ -33,6 +33,8 @@ What it does today:
 - **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
   Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
   new one if the conversation is deleted. Finished work folds into one line, and older messages load while you scroll up.
+- **A picture** in a message, attached by you or made by a tool, opens larger with a click, where links to files open.
+  The arrow keys go to the message's other pictures.
 - **With a message** you can react, reply in a thread, pass it on, bookmark it, correct or delete your own, and get
   reminded of it: in the bar under the pointer, or with a right click. "Rewind to here" goes back to it, with or without
   the files, and asks first when that would overwrite files that may hold changes of yours.
@@ -147,6 +149,9 @@ plugin's folder in the server's `opencode.json`:
 - A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
   button over it changes that. With scripts one small way out is still open to it (names that WebRTC looks up), so don't
   type a secret into such a page.
+- A page from the web that you or an agent opens in the built-in browser can send requests to programs on this computer. Those of
+  this app give away nothing of yours without a password or a key. A program of yours that asks for none, such as a development server,
+  may answer. Whether the browser asks you first, nobody has tried.
 - A pane of code starts at its first line again after you looked at another conversation.
 - `/task` and `/remind`, and all that is kept with a message, such as reactions, reply threads and corrections, need the
   [tracker](tracker/README.md). The team's start brings it. A window that is started without the team has none.

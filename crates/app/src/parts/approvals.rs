@@ -2,7 +2,6 @@
 
 use approvals::{ApprovalsHost, OnScreen, Polled, State};
 use host::Host as _;
-use opencode_ui::popup;
 use rune::{El, Key, KeyEvent, Mods, Tx};
 use types::{Ask, Questions, Request, Update, tracker};
 
@@ -26,16 +25,21 @@ impl ApprovalsHost for App {
     fn stands_elsewhere(&self, session: &str, request: &Request) -> bool {
         beside(self, session, request).is_some()
     }
+    fn has_text_box(&self, session: &str) -> bool {
+        self.writes_in(session)
+    }
     fn typed(&mut self, session: &str, ev: &KeyEvent) -> bool {
-        // A thread that has no text box has no message either.
-        if !self.writes_in(session) {
-            return false;
+        if self.writes_in(session) {
+            let writes = writes_on(self, session, ev);
+            if writes {
+                self.keyboard.writes_in_chat();
+            }
+            return writes;
         }
-        let writes = writes_on(self, session, ev);
-        if writes {
-            self.keyboard.writes_in_chat();
-        }
-        writes
+        // A thread that has no text box has no message either. What was written for a question that is gone went into the one
+        // above it, and so does the rest of the word.
+        let above = self.takes_words_for(session).to_owned();
+        self.keyboard.is_unaware() && writes_on(self, &above, ev)
     }
 }
 
@@ -102,9 +106,6 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> (bool, Vec<String>) {
     // What lies over it hides it, as when the window is behind another.
     let focused = s.focused && !covered(s);
     let Polled { changed, swapped } = ::approvals::poll(s, OnScreen { sessions, focused }, tx);
-    if !swapped.is_empty() {
-        popup::dismiss(s, tx);
-    }
     (changed || !swapped.is_empty(), swapped)
 }
 
@@ -132,11 +133,6 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// Whether something stands in the text box's place in `session`.
 pub fn waits(s: &App, session: &str) -> bool {
     card(s, session).is_some()
-}
-
-/// The request to answer first in `session`.
-pub fn first<'a>(s: &'a App, session: &str) -> Option<&'a Request> {
-    approvals::waiting(s, session, s.directory_of(session).unwrap_or_default()).first().copied()
 }
 
 /// What waits in `session`, in the place of its text box.

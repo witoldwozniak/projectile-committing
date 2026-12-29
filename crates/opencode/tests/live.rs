@@ -2702,6 +2702,34 @@ fn what_nobody_read_comes_back_when_another_window_deletes_the_conversation() {
     assert!(place(&|update| matches!(update, Update::NotSent { .. })) < gone);
 }
 
+/// OpenCode gives it an id of its own. One that was read stays away.
+#[test]
+fn a_shortcut_that_waits_comes_back_when_its_conversation_is_deleted() {
+    let command = "---\ndescription: Says it\n---\nSay it of $ARGUMENTS";
+    let script = answers(&[("Work", slow(20)), ("", json!({"text": "Yes."}))]);
+    let mut live = Live::start(&script, "project", &[(".opencode/commands/say.md", command)]);
+    let shortcut = |live: &Live, text: &str| Prompt { shortcut: Some("command:say".into()), ..live.prompt(text) };
+    let session = live.say_first("Hello");
+    live.until_quiet(&session);
+    let prompt = shortcut(&live, "the lake");
+    live.send(Command::Send { session: session.clone(), prompt, when: When::Now });
+    live.until("the first shortcut", |live| said(live, &session).len() == 4);
+    live.until_quiet(&session);
+    live.say(&session, "Work", When::Now);
+    live.until("more work", |live| said(live, &session).len() > 5);
+    let prompt = shortcut(&live, "the sea");
+    live.send(Command::Send { session: session.clone(), prompt, when: When::Queued });
+    let waits = |live: &Live| live.store.talk(&session).is_some_and(|talk| !talk.waiting.is_empty());
+    live.until("it waits", waits);
+    live.send(Command::Delete { session: session.clone() });
+    live.until("its end", |live| live.told.iter().any(|told| told.update == Update::Gone(session.clone())));
+    let back = live.told.iter().filter_map(|told| match &told.update {
+        Update::NotSent { text, why, .. } => Some((text.as_str(), matches!(why, Refusal::Unsure(_)))),
+        _ => None,
+    });
+    assert_eq!(back.collect::<Vec<_>>(), [("the sea", true)]);
+}
+
 /// Whether the agent is there can only be asked in the worktree.
 #[test]
 fn a_new_worktree_has_the_agents_of_its_branch_and_goes_when_its_agent_is_missing() {
@@ -2732,8 +2760,22 @@ fn a_new_worktree_has_the_agents_of_its_branch_and_goes_when_its_agent_is_missin
         })
     });
     live.until("the end of the worktree", |live| trees(live) == 1);
+
+    // Somebody makes a commit in it before that. Git would remove it all the same.
+    let hook = live.project.join(".git/hooks/post-checkout");
+    let commit = "git -c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false commit";
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\n{commit} -q --allow-empty -m Own\n")).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&hook, mode).unwrap();
+    begin(&mut live, "nobody");
+    live.until("why it stays", |live| {
+        live.told.iter().any(|told| matches!(&told.update, Update::Problem(why) if why.contains("on no branch")))
+    });
+    assert_eq!(trees(&live), 2);
+    std::fs::remove_file(hook).unwrap();
     let session = begin(&mut live, "lamp");
     until_said(&mut live, &session, "Yes.");
     assert_eq!(live.store.session(&session).unwrap().agent.as_deref(), Some("lamp"));
-    assert_eq!(trees(&live), 2);
+    assert_eq!(trees(&live), 3);
 }

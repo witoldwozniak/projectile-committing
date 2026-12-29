@@ -1,23 +1,16 @@
-//! The "Conversation" part. What implements OpenCode's `TimelineHost` stays until its text box and approvals are replaced
-//! too: they build on it.
+//! The "Conversation" part: the messages of a conversation or a thread.
 
 use conversation::{ConversationHost, State};
 use display::DisplayHost as _;
-use opencode_kit::model::{ModelRef, Transcript};
-use opencode_ui::palette::Pal;
+use host::Host as _;
 use rune::{El, KeyEvent, Tx, col};
-use rune_knobs::Knobs;
-use session_view::TimelineHost;
-use session_view::working::Waiting;
-use types::{Ask, Command, Item, Update, tracker};
+use types::{Item, Update, tracker};
 
-use crate::app::{App, Page, now_ms};
+use crate::app::App;
 
 #[derive(Default)]
 pub struct Part {
     state: State,
-    /// What OpenCode's views are tuned with. All of them ask for it.
-    pub knobs: Knobs,
 }
 
 impl ConversationHost for App {
@@ -64,85 +57,20 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// The messages of `session`, under `header`.
-pub fn view(s: &App, p: &Pal, session: &str, header: Option<El>) -> El {
+pub fn view(s: &App, session: &str, header: Option<El>) -> El {
     let messages = ::conversation::view(s, session);
     col()
         .key(format!("chat-of-{session}"))
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .fill(p.bg_base)
+        .fill(s.look().chat)
         .children(header)
         .child(messages)
 }
 
-impl TimelineHost for App {
-    fn knobs(&self) -> &Knobs {
-        &self.conversation.knobs
-    }
-    fn clock(&self) -> f64 {
-        host::Host::clock(self)
-    }
-    fn now_ms(&self) -> i64 {
-        now_ms()
-    }
-    fn active_session_id(&self) -> Option<&str> {
-        (self.page == Page::Talk).then(|| self.here())
-    }
-    fn is_timeline_visible(&self) -> bool {
-        self.page == Page::Talk
-    }
-    /// `None` until the messages arrived.
-    fn with_transcript<R>(&self, session: &str, f: impl FnOnce(&Transcript) -> R) -> Option<R> {
-        self.agents.raw_transcript(session).map(f)
-    }
-    fn loading_error(&self, session: &str) -> Option<&str> {
-        self.store.talk(session)?.problem.as_deref()
-    }
-    fn retry_loading(&mut self, session: &str, _tx: &mut Tx) {
-        self.ask(Command::Reload { session: session.to_owned() });
-    }
-    fn timeline_busy(&self, transcript: &Transcript) -> bool {
-        self.store.works(&transcript.session)
-    }
-    fn is_session_live(&self, session: &str) -> bool {
-        self.store.works(session)
-    }
-    fn session_directory(&self, session: &str) -> Option<&str> {
-        self.directory_of(session)
-    }
-    fn can_open_subagent(&self) -> bool {
-        true
-    }
-    fn open_subagent(&mut self, _parent: &str, child: &str, _title: &str, _agent: &str, tx: &mut Tx) {
-        self.open(child, tx);
-    }
-    fn subagent_waiting(&self, child: &str) -> bool {
-        let asks = |asker: &String| self.store.family.descends(asker, child);
-        self.store.requests().iter().any(|request| request.session.as_ref().is_some_and(asks))
-    }
-    fn session_waiting(&self, session: &str) -> Option<Waiting> {
-        super::approvals::first(self, session).map(|request| match request.ask {
-            Ask::Approval(_) => Waiting::Approval,
-            Ask::Questions(_) => Waiting::Answer,
-        })
-    }
-    fn model_name(&self, model: &ModelRef) -> String {
-        let choice = types::ModelChoice { provider: model.provider.clone(), id: model.id.clone(), effort: None };
-        let catalog = self.store.catalog(&self.writing().directory).and_then(|catalog| catalog.as_ref().ok());
-        catalog.and_then(|catalog| catalog.model(&choice)).map_or_else(|| choice.id.clone(), |model| model.name.clone())
-    }
-    /// A file of the project shows on the canvas.
-    fn open_link(&mut self, url: &str, tx: &mut Tx) {
-        let (session, other) = (self.here().to_owned(), tx.mods().ctrl || tx.mods().cmd);
-        super::display::follow(self, &session, url, None, other, tx);
-    }
-    session_view::delegate_view_state!(view);
-}
-
 #[cfg(test)]
 mod tests {
-    use host::Host as _;
     use opencode::testing::{Asked, Incoming, session};
     use rune::{AppSpec, Env, Runtime, TextEdit};
     use serde_json::json;
@@ -489,7 +417,7 @@ mod tests {
         drawn.key(KeyEvent { key: rune::Key::Text("home".into()), mods: rune::Mods::NONE });
         run(&mut drawn, 3);
         enter(&mut drawn, false);
-        assert_eq!((drawn.find("finder"), drawn.state.page), (None, Page::Start));
+        assert_eq!((drawn.find("finder"), drawn.state.page), (None, crate::app::Page::Start));
     }
 
     #[test]
@@ -503,6 +431,47 @@ mod tests {
         enter(&mut drawn, false);
         run(&mut drawn, 120);
         assert!(drawn.find(&format!("to-the-end-{HERE}")).is_none(), "the newest messages show");
+    }
+
+    /// Whoever picks something in a menu with the keys, or is done with a field, may press Enter once more by mistake. The text box has the keyboard
+    /// again by then, with a message that isn't ready.
+    #[test]
+    fn an_enter_after_a_menu_sends_no_message() {
+        type Picks = fn(&mut Runtime<App>);
+        let ways: [Picks; 6] = [
+            |drawn| {
+                message_menu(drawn);
+                drawn.update(|_, tx| tx.focus("do-copy-msg_001", true));
+            },
+            |drawn| {
+                message_menu(drawn);
+                drawn.update(|_, tx| tx.focus("do-bookmark-msg_001", true));
+            },
+            |drawn| drawn.update(|_, tx| tx.focus(format!("add-{HERE}"), true)),
+            |drawn| host::click(drawn, &format!("add-{HERE}")),
+            // A field that goes with the first Enter.
+            |drawn| {
+                message_menu(drawn);
+                host::click(drawn, "do-edit-msg_001");
+                run(drawn, 30);
+                assert!(drawn.find("edit-msg_001").is_some(), "it can be corrected");
+            },
+            |drawn| ctrl(drawn, 'k', false),
+        ];
+        // When nothing else moves, there is only the frame in which the menu goes.
+        for (way, frames) in (0..ways.len()).flat_map(|way| [(way, 1), (way, 3)]) {
+            let (mut drawn, asked) = working();
+            write(&mut drawn, "Half a");
+            ways[way](&mut drawn);
+            run(&mut drawn, 3);
+            asked.take(&drawn.state.agents);
+            for _ in 0..6 {
+                drawn.key(KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE });
+                run(&mut drawn, frames);
+            }
+            let sent = asked.take(&drawn.state.agents);
+            assert!(!sent.iter().any(|asked| asked.starts_with("send")), "way {way}, {frames} frames: {sent:?}");
+        }
     }
 
     /// Something that can be open over the conversation: its key, and how it opens.
@@ -528,7 +497,7 @@ mod tests {
     }
 
     const MENU: &str = "menu-ses_harbor";
-    const OPENS: [Opens; 14] = [
+    const OPENS: [Opens; 15] = [
         (MENU, message_menu),
         (MENU, |drawn| {
             message_menu(drawn);
@@ -587,6 +556,21 @@ mod tests {
                 drawn.core_mut().answer_after_presented(id, rune::PresentedOutcome::Presented(None));
             }
             run(drawn, 60);
+        }),
+        ("over", |drawn| {
+            drawn.update(|s, _| {
+                let data = Some(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+                        .into(),
+                );
+                let files = vec![types::Attachment { name: "plan.png".into(), mime: "image/png".into(), data }];
+                let plan = UserMessage { id: "msg_901".into(), created: Some(2), files, ..Default::default() };
+                s.store.apply(Update::Message { session: HERE.into(), message: Box::new(Message::User(plan)) });
+            });
+            run(drawn, 60);
+            host::click(drawn, "picture-msg_901--0");
+            run(drawn, 60);
+            assert!(drawn.find("picture").is_some(), "its content came with the message");
         }),
         ("leads-to-ses_harbor", |drawn| {
             drawn.update(|s, _| {

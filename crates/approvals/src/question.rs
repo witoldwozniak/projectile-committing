@@ -54,6 +54,11 @@ impl Given {
         self.choices.iter_mut().find(|(key, ..)| key == question).map(|(.., choice)| choice)
     }
 
+    pub fn unfocus(&mut self, which: impl Fn(&str) -> bool) {
+        let choices = self.choices.iter_mut().filter(|(key, ..)| which(key));
+        choices.for_each(|(.., choice)| choice.own.focused = false);
+    }
+
     /// All that was typed, with the names of the questions when there are several.
     pub fn typed(&self) -> Option<String> {
         let typed = self.choices.iter().map(|(_, name, choice)| (name, choice.own.text.trim()));

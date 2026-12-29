@@ -360,6 +360,11 @@ fn shown<H: TextBoxHost>(s: &H, session: &str) -> Option<(Vec<Row>, usize)> {
     chosen(rows, at)
 }
 
+/// Whether a list is open that a button opened. It has the keyboard then.
+pub fn is_open(state: &crate::State) -> bool {
+    state.menu.is_some()
+}
+
 /// Picks what is chosen in the list for what is typed, for the button to send. With a mouse the text box has lost the
 /// keyboard by then. Returns whether there was a list.
 pub(crate) fn pick_shown<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {

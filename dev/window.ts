@@ -24,8 +24,8 @@ export interface Query {
 	role?: string
 }
 
-/** How long somebody reads before they press something. The window ignores a click on what came less than half a second ago,
- * and on a slow computer it draws that late. */
+/** How long somebody reads before they answer. The window ignores an answer to what came less than half a second ago, and on
+ * a slow computer it draws that late. Nothing in the window says when that is over. */
 const READS_MS = 1200
 
 /** When to give up on something, so that the end says what was missing. Nothing takes nearly as long. */
@@ -101,6 +101,13 @@ export class Window {
 
 	/** Puts the pointer on something that stands still, and presses the button. */
 	async click(query: Query, limit?: number): Promise<Found> {
+		const found = await this.point(query, limit)
+		await this.#desk("click", "1")
+		return found
+	}
+
+	/** The same for an answer, such as to an approval, which somebody reads before. */
+	async answer(query: Query, limit?: number): Promise<Found> {
 		await this.point(query, limit)
 		await Bun.sleep(READS_MS)
 		// It may have moved meanwhile.

@@ -6,6 +6,8 @@ import { basename } from "node:path"
 
 interface Process {
 	pid: number
+	/** The name of the file that was started, cut after 15 bytes. */
+	file: string
 	parent: number
 	/** What was started together, such as the programs of one line. */
 	group: number
@@ -35,9 +37,13 @@ export function inTerminals(home: string) {
 		})
 }
 
+/** Options of shells that take the next word, such as in `bash --rcfile FILE -o vi`. The commands for fish run before it waits. */
+const TAKES = /^(--(rcfile|init-file|init-command)|[-+][A-Za-z]*[oO])$/
+
 /** A shell without a script or a command waits for one, also when somebody opened it in another one. */
-function waits(one: Process) {
-	return SHELL.test(nameOf(one)) && one.words.slice(1).every((word) => word.startsWith("-"))
+export function waits(one: Pick<Process, "words" | "file">) {
+	const [, ...words] = one.words
+	return SHELL.test(nameOf(one)) && words.every((word, at) => /^[-+]/.test(word) || TAKES.test(words[at - 1] ?? ""))
 }
 
 /** A plain name, such as of a script or of what the program is to do. An address or a setting isn't one. */
@@ -45,17 +51,22 @@ const PLAIN = /^[A-Za-z0-9._/-]+$/
 
 /** The program and the word right after it, such as `bun run`. Nothing else, because it can hold a password: that is why a
  * word after an option doesn't count either. */
-export function shown(one: Pick<Process, "words">) {
+export function shown(one: Pick<Process, "words" | "file">) {
 	const word = one.words[1] ?? ""
 	const plain = PLAIN.test(word) && !word.startsWith("-") ? basename(word) : ""
 	return plain !== "" && plain.length <= 40 ? `${nameOf(one)} ${plain}` : nameOf(one)
 }
 
-/** A program can write anything in the place of its name, so that ends with the first space. A shell that signs somebody in
- * has a line before it. */
-function nameOf({ words: [program = ""] }: Pick<Process, "words">) {
-	return basename(program.split(" ")[0]!).replace(/^-/, "") || "A program"
+/** A program can write anything in the place of its name, so only a space that is in the name of its file or in the path to it
+ * is taken for a part of it. A shell that signs somebody in has a line before its name. */
+function nameOf({ words: [program = ""], file }: Pick<Process, "words" | "file">) {
+	const name = basename(program)
+	const isFile = name === file || (Buffer.byteLength(file) === LONGEST && name.startsWith(file) && !name.slice(file.length).includes(" "))
+	return (isFile ? name : basename(program.split(" ")[0]!).replace(/^-/, "")) || "A program"
 }
+
+/** The system keeps no more of the name of a file: https://man7.org/linux/man-pages/man5/proc_pid_comm.5.html */
+const LONGEST = 15
 
 function processes(): Process[] {
 	return readdirSync("/proc").flatMap((pid) => {
@@ -64,8 +75,9 @@ function processes(): Process[] {
 			// The name comes first, in brackets, and may hold any letter: https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html
 			const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
 			const [, parent, group, session, , front] = stat.slice(stat.lastIndexOf(")") + 2).split(" ").map(Number)
+			const file = stat.slice(stat.indexOf("(") + 1, stat.lastIndexOf(")"))
 			const words = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").slice(0, -1)
-			return [{ pid: Number(pid), parent: parent!, group: group!, session: session!, front: front!, words }]
+			return [{ pid: Number(pid), file, parent: parent!, group: group!, session: session!, front: front!, words }]
 		} catch (problem) {
 			// It ended meanwhile.
 			if (["ENOENT", "ESRCH"].includes((problem as NodeJS.ErrnoException).code ?? "")) return []
