@@ -12,9 +12,12 @@ export const OLD_HOME = join(homedir(), ".local/share/command-center-team")
 
 /** Lets nobody but the user into the folder, which one from an older version or a copy may do. What the user has to know about it. */
 export function narrow(home = HOME): string | undefined {
-	if ((statSync(home).mode & 0o077) === 0) return
+	const isOpen = () => (statSync(home).mode & 0o077) !== 0
+	if (!isOpen()) return
 	try {
 		chmodSync(home, 0o700)
+		// Some disks take it and do nothing.
+		if (isOpen()) throw new Error("its disk doesn't keep who may get in")
 	} catch (error) {
 		return `Other users of this computer can get into ${home}, which has your conversations, and that can't be changed: ${error instanceof Error ? error.message : error}`
 	}
@@ -23,7 +26,9 @@ export function narrow(home = HOME): string | undefined {
 
 /** A folder for agents' temporary files that nobody else can look into. It is where all of them are, so that the system clears it
  * away like the others and paths stay short. */
-export function ownTemporary(where = tmpdir()) {
+export function ownTemporary(where = tmpdir()): string {
+	// The user's settings may name a folder that isn't there. OpenCode would make it, and other programs count on that.
+	mkdirSync(where, { recursive: true })
 	const own = join(where, `projectile-committing-${process.getuid!()}`)
 	try {
 		mkdirSync(own, { mode: 0o700 })

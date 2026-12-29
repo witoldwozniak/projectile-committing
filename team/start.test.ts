@@ -73,7 +73,7 @@ beforeEach(async () => {
 	script = join(import.meta.dir, "start.ts")
 	port = await testPort()
 	mkdirSync(join(home, "bin"))
-	mkdirSync(join(home, ".local/share/projectile-committing/project"), { recursive: true })
+	mkdirSync(join(home, ".local/share/projectile-committing/project"), { recursive: true, mode: 0o700 })
 	writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.com\n")
 	program("gh", "exit 0")
 	program("pass-cli", "echo ghp_test")
@@ -318,7 +318,6 @@ test("agents' temporary files are where nobody else can look, and other programs
 	program("looks", `env > "$HOME/$1.new"; mv "$HOME/$1.new" "$HOME/$1"; exec sleep 60`)
 	program("projectile-committing", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"; echo "$PROJECTILE_COMMITTING_SAYS" >> "$HOME/said"; echo x >> "$HOME/windows"; exec sleep 60`)
 	const mcp = { servers: { plain: { type: "local", command: ["looks", "plain"] } } }
-	mkdirSync(join(home, "tmp"))
 	chmodSync(folder, 0o755)
 	const first = start({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, mcp }), TMPDIR: join(home, "tmp") }, "--desktop")
 	await until("the window", () => windows().length === 1)

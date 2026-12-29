@@ -340,4 +340,5 @@ test("agents' temporary files have a folder that nobody else can look into, what
 		rmSync(own)
 	}
 	expect(rights(old)).toBe("755")
+	expect(rights(ownTemporary(join(base, "not/there")))).toBe("700")
 })
