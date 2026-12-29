@@ -1699,10 +1699,14 @@ impl Opencode {
                 self.read_requests(session.to_owned(), String::new());
             }
             // Before the news that it is gone, because nobody has a place for them after that.
-            for message in self.talks.get_mut(session).map(Talk::never_read).unwrap_or_default() {
+            for (message, is_sure) in self.talks.get_mut(session).map(Talk::never_read).unwrap_or_default() {
                 let UserMessage { id, text, files, .. } = message;
                 self.returned.insert(id.clone());
-                let why = Refusal::Failed("The conversation was deleted before the agent read it.".into());
+                let why = if is_sure {
+                    Refusal::Failed("The conversation was deleted before the agent read it.".into())
+                } else {
+                    Refusal::Unsure("the conversation was deleted, and the agent may have read it before".into())
+                };
                 self.news.push(Update::NotSent { session: session.to_owned(), message: id, text, files, why });
             }
             self.forget_talk(session);

@@ -891,7 +891,10 @@ impl Draft {
         self.keep_speaking(&mut saved);
         moved.load(saved, Comes::First);
         for unsent in &mut moved.unsent {
-            unsent.maybe = None;
+            if unsent.maybe.take().is_some() {
+                // There is nowhere to look for it.
+                unsent.why = "The conversation was deleted, and the agent may have read this before.".into();
+            }
         }
         moved.begun = false;
         moved.instead_of = Some(self.session.clone());
