@@ -1478,7 +1478,7 @@ fn an_answer_that_nobody_needs_stays_in_the_thread_where_it_was_written() {
 /// An agent covers the chat that somebody types in, before it can know that. The next letters go into the main message, and an
 /// Enter right after them sends that nowhere.
 #[test]
-fn nobody_sends_a_message_by_an_enter_that_was_meant_for_something_else() {
+fn enter_sends_nothing_right_after_the_keyboard_moved_by_itself() {
     let covered = || {
         let mut drawn = as_it_runs(THERE);
         clicks(&mut drawn, &in_text_box(THERE));
@@ -1535,4 +1535,15 @@ fn whoever_closes_what_they_typed_in_sends_with_the_first_enter() {
     drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
     drawn.frame(1.0 / 60.0);
     assert_eq!(text(&drawn, HERE), "", "it is sent");
+}
+
+/// The chat on the display, in which they type, is deleted in another window.
+#[test]
+fn whoever_types_on_when_their_chat_is_deleted_loses_nothing() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(THERE));
+    types(&mut drawn, "one");
+    hears(&mut drawn, THERE, "session.deleted", json!({}));
+    types(&mut drawn, "two");
+    assert_eq!(text(&drawn, HERE), "two");
 }

@@ -136,7 +136,9 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
         return false;
     }
     // Where the person is, unless a narrow window doesn't draw that chat.
-    let (here, chats) = (s.talks_in().to_owned(), s.chats());
+    // One that was deleted may still be there to say so.
+    let (here, mut chats) = (s.talks_in().to_owned(), s.chats());
+    chats.retain(|chat| s.text_box.state.draft(chat).is_some());
     let chat = if chats.contains(&here) { Some(here) } else { chats.into_iter().next() };
     // They let go of the keyboard, and nothing changed where they would type.
     let idle = tx.focused_path().is_none() && !lost;
