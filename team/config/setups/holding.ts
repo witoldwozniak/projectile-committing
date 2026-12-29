@@ -4,6 +4,7 @@
 
 import type { Plugin } from "@opencode/plugin"
 import { type Automation, Automations, type Held, MESSAGE, type Standing } from "./automations.ts"
+import type { Rule } from "./denied.ts"
 
 /** What this needs of the plugin for tasks (../tasks/manager.ts, `Manager.of`). */
 export interface Tasks {
@@ -29,15 +30,24 @@ export async function holding(ctx: Plugin.Context, home: string) {
 		if (data.some(({ id }) => id === TASKS)) throw new Error("The plugin for tasks doesn't run.")
 		return undefined
 	}
-	const list = async () => (await ctx.experimental.automation.list({ projectID: ctx.location.project.id } as any)) as unknown as Automation[] | { data: Automation[] }
+	/** Those of this project. OpenCode answers with all, and the plugin runs in the folders of the others too. */
+	const list = async () => {
+		const found = (await ctx.experimental.automation.list({} as any)) as unknown as Automation[] | { data: Automation[] }
+		return (Array.isArray(found) ? found : found.data).filter(({ projectID }) => projectID === ctx.location.project.id)
+	}
 	const all = new Automations({
 		storage: ctx.storage as any,
-		list: async () => {
-			const found = await list()
-			return Array.isArray(found) ? found : found.data
-		},
+		list,
 		standing: async (session) => (await tasks())?.standing(session),
-		home: async () => home,
+		rights: async (session) => {
+			const found = (await ctx.session.get({ sessionID: session } as any).catch(() => undefined)) as { agent?: string; permissions?: Rule[] } | undefined
+			if (!found) return undefined
+			const { data } = (await ctx.agent.list()) as unknown as { data: { id: string; permissions: Rule[] }[] }
+			const agent = found.agent === undefined ? data[0] : data.find(({ id }) => id === found.agent)
+			if (!agent) throw new Error(`the agent ${found.agent} isn't known`)
+			return [agent.permissions, found.permissions ?? []]
+		},
+		home,
 		tell: async (held) => {
 			const { task, session } = held
 			await (await tasks())?.notice(home, `held_${held.id}_${held.at}`, { task, session, text: notice(held), label: "An automation is held back" })
@@ -136,5 +146,5 @@ const KINDS = { shell: "This command", code: "This script", prompt: "This prompt
 
 function notice({ name, runs, kind, when, why, goal, to }: Held): string {
 	const comes = kind !== "prompt" ? "" : to ? "\n\nAt each run OpenCode still wakes that conversation, and it is stopped at once." : "\n\nAt each run OpenCode still makes a new conversation, in which nothing happens. Deleting the automation ends that."
-	return `The automation "${name}" is held back. The Worker of the task "${goal}" made it. ${why}\n\n${KINDS[kind]} would run ${when}:\n\n${runs.replace(/^/gm, "    ")}${comes}\n\nOnly you can let it go on or delete it: on the page "What agents have to work with" of this project.`
+	return `The automation "${name}" is held back. The Worker of ${goal === undefined ? "a task that was removed" : `the task "${goal}"`} made it. ${why}\n\n${KINDS[kind]} would run ${when}:\n\n${runs.replace(/^/gm, "    ")}${comes}\n\nOnly you can let it go on or delete it: on the page "What agents have to work with" of this project.`
 }

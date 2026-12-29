@@ -1,7 +1,7 @@
 // When an automation is held back, and when it goes on.
 
 import { beforeEach, expect, test } from "bun:test"
-import { type Automation, Automations, HELD, type Held, type Standing } from "./automations.ts"
+import { type Automation, Automations, HELD, type Held, type Rights, type Standing } from "./automations.ts"
 
 const automation = (about: Partial<Automation> = {}): Automation => ({ id: "aut_1", name: "Beat", projectID: "one", sessionID: "ses_worker", directory: "/one", trigger: { type: "every", every: "1 minute" }, action: { type: "shell", command: "echo x" }, status: "active", runCount: 3, ...about })
 const standing = (now: Standing["now"]): Standing => ({ task: "task_1", session: "ses_worker", goal: "Light the lamps", now, why: `It says ${now}.` })
@@ -10,6 +10,7 @@ let kept: Map<string, unknown>
 let all: Automation[]
 let tasks: Record<string, Standing | undefined>
 let told: Held[]
+let rights: Record<string, Rights>
 let one: Automations
 const make = () =>
 	new Automations({
@@ -25,7 +26,8 @@ const make = () =>
 		},
 		list: async () => all,
 		standing: async (session) => tasks[session],
-		home: async ({ directory }) => directory,
+		rights: async (session) => rights[session],
+		home: "/one",
 		tell: async (held) => void told.push(held),
 	})
 beforeEach(() => {
@@ -33,6 +35,7 @@ beforeEach(() => {
 	all = [automation()]
 	tasks = { ses_worker: standing("runs") }
 	told = []
+	rights = {}
 	one = make()
 })
 
@@ -134,6 +137,9 @@ test("one that was deleted is forgotten", async () => {
 	tasks.ses_worker = standing("ended")
 	await one.look()
 	expect(kept.has(`${HELD}aut_1`)).toBe(true)
+	// Not by the plugin in another project, which doesn't see it.
+	await new Automations({ ...one.around, home: "/two", list: async () => [] }).look()
+	expect(kept.has(`${HELD}aut_1`)).toBe(true)
 	all = []
 	await one.look()
 	expect(kept.size).toBe(0)
@@ -143,4 +149,28 @@ test("messages of runs after that are known by their id", async () => {
 	tasks.ses_worker = standing("ended")
 	await one.look()
 	expect(await Promise.all(["msg_aut_1_3", "msg_aut_1_4", "msg_aut_1_4_send", "msg_aut_12_4", "msg_0123"].map((id) => one.isHeldMessage(id)))).toEqual([false, true, true, false, false])
+})
+
+test("rights that the user takes away in the conversation count too, of the Worker and of its subagent", async () => {
+	const rule = (effect: "allow" | "ask") => ({ action: "*", resource: "*", effect })
+	tasks.ses_helper = standing("runs")
+	all = [automation({ sessionID: "ses_helper" })]
+	for (const lowered of ["ses_worker", "ses_helper"]) {
+		kept.clear()
+		rights = { ses_worker: [[], [rule("allow")]], ses_helper: [[], [rule("allow")]] }
+		await one.made("aut_1", "ses_helper")
+		expect(await one.refused(all[0]!)).toBeUndefined()
+		rights[lowered] = [[], [rule("ask")]]
+		expect([lowered, await one.refused(all[0]!)]).toEqual([lowered, expect.stringContaining("was taken away since it made this")])
+	}
+	// More rights, or a thread that is gone, hold nothing back.
+	kept.clear()
+	rights = { ses_worker: [[], [rule("ask")]], ses_helper: [[], [rule("ask")]] }
+	await one.made("aut_1", "ses_helper")
+	rights = { ses_worker: [[], [rule("allow")]] }
+	expect(await one.refused(all[0]!)).toBeUndefined()
+	// Without a task nobody is held to anything.
+	tasks = {}
+	rights = { ses_worker: [[], [rule("ask")]], ses_helper: [[], [rule("ask")]] }
+	expect(await one.refused(all[0]!)).toBeUndefined()
 })

@@ -185,8 +185,15 @@ const plugin: Plugin.Plugin = {
 
 			/** The commands of agents as they were written, by their call: a permission is asked for in parts. */
 			const written = new Map<string, string>()
-			/** Commands that OpenCode is going to start, by their call. */
-			const calls = new Map<string, { command: string; session: string; ended?: (well: boolean) => void }>()
+			/** Commands that OpenCode is going to start: the calls that want one, and what ends each shell that was made for it.
+			 * OpenCode doesn't say for which call it makes a shell, and two agents can want the same command at the same moment. */
+			const wanted = new Map<string, { calls: Set<string>; ends: ((well: boolean) => void)[] }>()
+			const over = (id: string, command: string, well: boolean) => {
+				const want = wanted.get(command)
+				if (!want?.calls.delete(id) || want.calls.size > 0) return
+				wanted.delete(command)
+				for (const end of want.ends) end(well)
+			}
 			keep(await ctx.tool.hook("execute.before", async (event) => {
 				if (/^(opencode_session|automation)_/.test(event.tool)) {
 					const why = await outOfReach(event).catch((problem) => `What that thread may do can't be told: ${problem instanceof Error ? problem.message : problem}`)
@@ -196,29 +203,34 @@ const plugin: Plugin.Plugin = {
 				const command = (event.input as { command?: unknown }).command
 				if (typeof command === "string") {
 					written.set(event.id, command)
-					calls.set(event.id, { command, session: event.sessionID })
+					const want = wanted.get(command) ?? { calls: new Set(), ends: [] }
+					wanted.set(command, want)
+					want.calls.add(event.id)
 				}
 				// Said here, because the call can only be refused here. A command never runs without what it should have.
 				try {
 					await environment(directory, process.env)
 				} catch (problem) {
 					written.delete(event.id)
-					calls.delete(event.id)
+					if (typeof command === "string") over(event.id, command, false)
 					throw problem instanceof Problem ? new Error(`The command didn't run. ${problem.message} Tell the user.`) : problem
 				}
 			}))
 			keep(await ctx.tool.hook("execute.after", async (event) => {
-				written.delete(event.id)
 				// Also when the user refused it, or its session is gone.
-				calls.get(event.id)?.ended?.(event.status === "completed")
-				calls.delete(event.id)
+				const command = written.get(event.id)
+				if (command !== undefined) over(event.id, command, event.status === "completed")
+				written.delete(event.id)
 				if (event.tool === "opencode_session_create" && event.status === "completed") {
 					const { sessionID } = ((event.result as { output?: unknown }).output ?? {}) as { sessionID?: unknown }
 					if (typeof sessionID === "string") await automations.started(sessionID, event.sessionID)
 				}
 				if (event.tool === "automation_create" && event.status === "completed") {
 					const { id } = ((event.result as { output?: unknown }).output ?? {}) as { id?: unknown }
-					if (typeof id === "string") await ctx.storage.set(`automation:${id}`, event.sessionID)
+					if (typeof id === "string") {
+						await ctx.storage.set(`automation:${id}`, event.sessionID)
+						await automations.made(id, event.sessionID)
+					}
 				}
 				// A command may have written a secret to a file, which another tool then reads.
 				if (event.status === "completed") event.result = without(event.result, hiding())
@@ -311,10 +323,10 @@ const plugin: Plugin.Plugin = {
 				try {
 					found = await environment(event.cwd, base)
 					const given = Object.fromEntries(found.secret.map((name) => [name, found.env[name]!]))
-					const call = [...calls.values()].find((one) => one.command === event.command && !one.ended)
+					const want = wanted.get(event.command)
 					shell = () => {
-						const { path, key, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, session: call?.session }, { secrets: given, hide: hiding() })
-						if (call) call.ended = ended
+						const { path, key, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, waits: want !== undefined }, { secrets: given, hide: hiding() })
+						want?.ends.push(ended)
 						event.env[KEY] = key
 						return path
 					}
@@ -516,7 +528,7 @@ const plugin: Plugin.Plugin = {
 					commands: commands.map(({ name, about, run, from }) => ({ name, about, run: run.replace(/ "\$@"$/, ""), from })),
 					servers: [...servers].map(([name, on]) => ({ name, on: all.servers[name] ?? on })),
 					skills: [...skills].map(([id, name]) => ({ id, name, on: all.skills[id] ?? true })),
-					held: (await automations.held(home)).map(({ id, name, kind, runs, to, when, why, goal }) => ({ id, name, kind, runs, to: to ?? null, when, why, goal })),
+					held: (await automations.held(home)).map(({ id, name, kind, runs, to, when, why, goal }) => ({ id, name, kind, runs, to: to ?? null, when, why, goal: goal ?? null })),
 					problems,
 				}
 			}

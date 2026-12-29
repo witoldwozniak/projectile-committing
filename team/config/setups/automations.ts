@@ -5,6 +5,9 @@
 // once, stays until the user lets it go on, and is looked up at every run, so it holds over a restart and for each server
 // that uses the same data. OpenCode's own list doesn't know of it and calls these runs failed.
 
+import type { Rule } from "./denied.ts"
+import { wider } from "./threads.ts"
+
 /** As OpenCode lists it. `sessionID` is the thread that made it. */
 export interface Automation {
 	id: string
@@ -24,7 +27,8 @@ export interface Standing {
 	task: string
 	/** The Worker's own, also for a subagent. */
 	session: string
-	goal: string
+	/** Not there for a task that was removed. */
+	goal?: string
 	now: "runs" | "ended" | "less" | "unknown"
 	why: string
 }
@@ -43,13 +47,16 @@ export interface Held {
 	when: string
 	why: string
 	task: string
-	goal: string
+	goal?: string
 	/** The Worker that made it, or whose subagent or thread did. */
 	session: string
 	/** Runs up to this one were still allowed. */
 	run: number
 	at: number
 }
+
+/** The rules of a thread's agent, and its own. */
+export type Rights = [readonly Rule[], readonly Rule[]]
 
 interface Storage {
 	get(key: string): Promise<unknown>
@@ -63,8 +70,10 @@ export interface Around {
 	list(): Promise<Automation[]>
 	/** Of the task of a thread, or of the task that a subagent works for. `undefined`: it does no task. */
 	standing(session: string): Promise<Standing | undefined>
-	/** The main checkout that a folder belongs to. */
-	home(automation: Automation): Promise<string>
+	/** `undefined`: the thread is gone. */
+	rights(session: string): Promise<Rights | undefined>
+	/** The project's main checkout. Only its automations are looked at. */
+	home: string
 	/** Says it to the user. The same one arrives once, however often it is said. */
 	tell(held: Held): Promise<void>
 }
@@ -74,6 +83,7 @@ export const HELD = "held:"
 export const MESSAGE = /^msg_(aut_\w+?)_(\d+)(?:_send)?$/
 const LET = "let:"
 const STARTED = "started-by:"
+const RIGHTS = "rights:"
 const TOLD = "told:"
 
 export const NOT_NOW = "This automation didn't run, because it can't be told whether the task that it was made for still allows it. Its next run asks again."
@@ -84,6 +94,24 @@ export class Automations {
 	/** A thread started another one with OpenCode's own tool, which doesn't write down who it was. */
 	async started(session: string, by: string) {
 		await this.around.storage.set(`${STARTED}${session}`, by)
+	}
+
+	/** Notes what a thread and its Worker may do when they make an automation. */
+	async made(id: string, session: string) {
+		const worker = await this.#standing(session).catch(() => undefined)
+		const rights: Record<string, Rights> = {}
+		for (const one of new Set([session, worker?.session ?? session])) rights[one] = (await this.around.rights(one)) ?? [[], []]
+		await this.around.storage.set(`${RIGHTS}${id}`, rights)
+	}
+
+	/** Whether somebody took rights away from them since, in their conversation or in the settings. */
+	async #isLess(id: string) {
+		const then = ((await this.around.storage.get(`${RIGHTS}${id}`)) ?? {}) as Record<string, Rights>
+		for (const [session, had] of Object.entries(then)) {
+			const now = await this.around.rights(session)
+			if (now && wider(had, now)) return true
+		}
+		return false
 	}
 
 	/** What the task of whoever is behind a thread says. */
@@ -115,7 +143,8 @@ export class Automations {
 		if (kept) return kept
 		// One that nobody's thread made is the user's.
 		if (automation.sessionID === undefined) return undefined
-		const standing = await this.#standing(automation.sessionID)
+		let standing = await this.#standing(automation.sessionID)
+		if (standing?.now === "runs" && (await this.#isLess(automation.id))) standing = { ...standing, now: "less", why: "Something that it was allowed was taken away since it made this." }
 		if (standing?.now === "unknown") return "unknown"
 		if (!standing || standing.now === "runs") {
 			// What the user let go on was about the last end of the task, and not about the next one.
@@ -124,7 +153,7 @@ export class Automations {
 		}
 		if ((await storage.get(`${LET}${automation.id}`)) === seen(automation)) return undefined
 		const { task, goal, session, why } = standing
-		const held: Held = { id: automation.id, name: automation.name, home: await this.around.home(automation), ...shown(automation), why, task, goal, session, run: automation.runCount, at: Date.now() }
+		const held: Held = { id: automation.id, name: automation.name, home: this.around.home, ...shown(automation), why, task, ...(goal !== undefined && { goal }), session, run: automation.runCount, at: Date.now() }
 		await storage.set(`${HELD}${automation.id}`, held)
 		return held
 	}
@@ -134,7 +163,7 @@ export class Automations {
 		const all = await this.around.list()
 		for (const automation of all) if (automation.status === "active") await this.#look(automation)
 		const there = new Set(all.map(({ id }) => id))
-		for (const held of await this.held()) {
+		for (const held of await this.held(this.around.home)) {
 			// The user, or OpenCode when a timer was over, took it away.
 			if (!there.has(held.id)) await this.#forget(held.id)
 			else if ((await this.around.storage.get(`${TOLD}${held.id}`)) !== held.at) {
@@ -179,7 +208,7 @@ export class Automations {
 	}
 
 	async #forget(id: string) {
-		for (const prefix of [LET, TOLD, HELD]) await this.around.storage.remove(`${prefix}${id}`)
+		for (const prefix of [LET, TOLD, RIGHTS, HELD]) await this.around.storage.remove(`${prefix}${id}`)
 	}
 }
 

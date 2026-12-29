@@ -10,7 +10,7 @@ use look::{Look, size, space, text};
 use rune::{CloseResponse, El, Tx, col, row};
 
 use crate::app::App;
-use crate::parts::display;
+use crate::parts::{display, voice};
 
 /// Until then it only looks as if the window took a moment.
 const SAYS: Duration = Duration::from_secs(1);
@@ -28,6 +28,7 @@ pub fn asked(s: &mut App, tx: &mut Tx) -> CloseResponse {
     if s.closing.is_some() {
         return CloseResponse::Close;
     }
+    voice::end(s, tx);
     display::quit(s, tx);
     if waits_for(s).is_empty() {
         return CloseResponse::Close;
