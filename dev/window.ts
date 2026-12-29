@@ -1,0 +1,160 @@
+// The real window, for a script that uses it as a person does: with the pointer and the keyboard of a screen. Where
+// something is, the window says itself, on the inspect socket that Rune has in a debug build. The screen is an X server,
+// such as Xvfb.
+
+import { connect, type Socket } from "node:net"
+
+/** Something in the window, as the inspect socket describes it. */
+export interface Found {
+	path: string
+	key?: string
+	label?: string
+	text?: string
+	/** From the left, from the top, width and height. */
+	rect: [number, number, number, number]
+	focused: boolean
+}
+
+/** What to look for: a key, words in a label, or words on the screen, and inside of what. */
+export interface Query {
+	key?: string
+	label?: string
+	text?: string
+	within?: string
+	role?: string
+}
+
+/** How long somebody reads before they press something. The window ignores a click on what came less than half a second ago,
+ * and on a slow computer it draws that late. */
+const READS_MS = 1200
+
+/** When to give up on something, so that the end says what was missing. Nothing takes nearly as long. */
+const PATIENCE_MS = 120_000
+
+export class Window {
+	#next = 0
+	#rest = ""
+	readonly #waits = new Map<number, { resolve: (value: any) => void; reject: (problem: Error) => void }>()
+
+	readonly #socket: Socket
+
+	private constructor(
+		socket: Socket,
+		readonly display: string,
+	) {
+		this.#socket = socket
+		// So that a letter of several bytes isn't cut in two.
+		socket.setEncoding("utf8")
+		this.#socket.on("data", (part) => this.#hear(String(part)))
+		this.#socket.on("close", () => {
+			for (const { reject } of this.#waits.values()) reject(new Error("The window is gone."))
+			this.#waits.clear()
+		})
+		this.#socket.on("error", () => {})
+	}
+
+	/** Waits for a window that was started with `--inspect-socket path`. */
+	static async at(path: string, display: string): Promise<Window> {
+		const socket = await until("the window", () => new Promise<Socket | undefined>((resolve) => {
+			const socket = connect(path)
+			socket.once("connect", () => resolve(socket))
+			socket.once("error", () => resolve(undefined))
+		}))
+		return new Window(socket, display)
+	}
+
+	#hear(part: string) {
+		const lines = (this.#rest + part).split("\n")
+		this.#rest = lines.pop()!
+		for (const line of lines) {
+			const { id, result, error } = JSON.parse(line)
+			const waits = this.#waits.get(id)
+			this.#waits.delete(id)
+			if (error) waits?.reject(new Error(`The window: ${error.message}`))
+			else waits?.resolve(result)
+		}
+	}
+
+	ask(method: string, params: object = {}): Promise<any> {
+		const id = ++this.#next
+		return new Promise((resolve, reject) => {
+			this.#waits.set(id, { resolve, reject })
+			this.#socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`)
+		})
+	}
+
+	/** All that fits now. */
+	async all(query: Query): Promise<Found[]> {
+		return (await this.ask("find", { ...query, limit: 50 })).candidates
+	}
+
+	/** Waits for something. When several fit, it is the first. */
+	see(query: Query, limit?: number): Promise<Found> {
+		return until(`${JSON.stringify(query)} in the window`, async () => (await this.all(query))[0], limit)
+	}
+
+	/** Waits until there is nothing of the kind any more. */
+	async gone(query: Query, limit?: number) {
+		await until(`the end of ${JSON.stringify(query)}`, async () => (await this.all(query)).length === 0, limit)
+	}
+
+	/** Puts the pointer on something that stands still, and presses the button. */
+	async click(query: Query, limit?: number): Promise<Found> {
+		await this.point(query, limit)
+		await Bun.sleep(READS_MS)
+		// It may have moved meanwhile.
+		const found = await this.point(query, limit)
+		await this.#desk("click", "1")
+		return found
+	}
+
+	async point(query: Query, limit?: number): Promise<Found> {
+		const found = await this.#still(query, limit)
+		const [left, top, width, height] = found.rect
+		await this.#desk("mousemove", String(Math.round(left + width / 2)), String(Math.round(top + height / 2)))
+		return found
+	}
+
+	async type(words: string) {
+		await this.#desk("type", "--delay", "15", "--", words)
+	}
+
+	async press(...keys: string[]) {
+		await this.#desk("key", ...keys)
+	}
+
+	/** Takes a picture of the whole screen. */
+	async picture(path: string) {
+		await run(["import", "-window", "root", path], this.display)
+	}
+
+	async #still(query: Query, limit?: number): Promise<Found> {
+		let before = ""
+		return until(`${JSON.stringify(query)} to stand still`, async () => {
+			const [found] = await this.all(query)
+			const now = JSON.stringify(found?.rect)
+			const still = found !== undefined && now === before
+			before = now
+			return still ? found : undefined
+		}, limit)
+	}
+
+	#desk(...words: string[]) {
+		return run(["xdotool", ...words], this.display)
+	}
+}
+
+async function run(command: string[], display: string) {
+	const child = Bun.spawn(command, { env: { ...process.env, DISPLAY: display }, stdout: "ignore", stderr: "pipe" })
+	if ((await child.exited) !== 0) throw new Error(`\`${command.join(" ")}\` failed: ${await new Response(child.stderr).text()}`)
+}
+
+export async function until<T>(what: string, look: () => Promise<T | undefined | false>, limit = PATIENCE_MS): Promise<T> {
+	const end = Date.now() + limit
+	for (;;) {
+		const found = await look()
+		if (found) return found
+		if (Date.now() > end) throw new Error(`It took too long: ${what}`)
+		await Bun.sleep(100)
+	}
+}

@@ -70,6 +70,24 @@ Without a script, the words of a message decide, such as `run`, `ask`, `subagent
    OPENCODE_SERVER_URL=http://127.0.0.1:4556 OPENCODE_SERVER_PASSWORD=test cargo run -- "$PROJECT"
    ```
 
+## The whole app once
+
+`whole.ts` goes from a new task to a merged change in the real window, with an approval, a comment on a changed line and a
+report on Home. It uses the real start script, OpenCode's server with the team's roles and plugins, the tracker and the
+program that delivers. Only the model, GitHub and Proton Pass are stand-ins. The window is on a virtual screen, and `xdotool`
+moves its pointer and presses its keys. Where a button is, the window says itself, on the inspect socket that Rune has in a
+debug build (`window.ts`). It takes about half a minute, and GitHub does it for each pull request (the job `whole`).
+
+```sh
+mkdir -p /tmp/programs && cp target/debug/projectile-committing{,-delivery} tracker/build/projectile-committing-tracker /tmp/programs
+bun dev/whole.ts /tmp/programs /tmp/pictures   # a picture after each step, and the logs
+STAY=600 bun dev/whole.ts /tmp/programs /tmp/pictures   # when a step fails, everything stays open for ten minutes
+```
+
+It needs `bun install` in `team/`, and `xvfb`, `xdotool`, `imagemagick`, `libxkbcommon-x11-0` and `mesa-vulkan-drivers`.
+
+## On a computer without a screen
+
 On a computer without a screen, such as a cloud session, let the window draw itself (`--snap`, README.md, "Work on it").
 To use the real one there, start `Xvfb :7 -screen 0 1400x900x24` and run it with `DISPLAY=:7 WAYLAND_DISPLAY=`, and with
 `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` when it has no graphics card. `xdotool` clicks and types, and
