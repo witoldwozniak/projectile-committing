@@ -169,6 +169,13 @@ impl Shared {
         Shared { aside: Some(Box::new(aside)), ..Shared::default() }
     }
 
+    /// Tells the window `heard` before the call is done.
+    pub fn say(&self, heard: Heard) {
+        if let Some(tell) = &self.aside {
+            tell(heard);
+        }
+    }
+
     /// The number of a look that begins now. What a later one brings is newer: every change is followed by another look.
     pub fn look(&self) -> u64 {
         self.looks.fetch_add(1, Ordering::Relaxed) + 1
@@ -273,9 +280,7 @@ impl<'a> Loading<'a> {
     }
 
     fn tell(&self, loads: bool) {
-        if let Some(tell) = &self.shared.aside {
-            tell(Heard::Loads { directory: self.directory.to_owned(), loads });
-        }
+        self.shared.say(Heard::Loads { directory: self.directory.to_owned(), loads });
     }
 }
 

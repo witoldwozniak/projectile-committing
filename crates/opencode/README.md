@@ -155,8 +155,14 @@ What to know about the rest:
   on one whose first message was refused, because the adapter takes an empty conversation away again. No conversation
   that was there when it was asked for was "not found". A conversation is made only when its first message can go, about
   5 ms before it, and it stays when somebody wrote in it from another window. Between that look and the deletion are
-  about 5 ms more, up to 18 on a busy moment. OpenCode has no call that closes them: a message that comes in there is
-  lost, and a later one comes back to who wrote it.
+  about 5 ms more, up to 18 on a busy moment. OpenCode has no call that closes them, so a message can come in there.
+- **When a conversation is deleted, what nobody read comes back** (`NotSent`) in the window that wrote it, just before
+  the news that the conversation is gone, with the text it was changed to last. Only a window that is still open knows
+  what it wrote. When the first message of a new conversation is refused, the window hears why before the adapter takes
+  the empty conversation away.
+- **A new worktree** that no conversation came to is removed again, unless one works in it or it has new or changed
+  files. In that case the person hears that it is still there. Files that Git ignores don't count, and go with it. The
+  agents of a new worktree of a named branch, and what its settings forbid, are only looked at once it is made.
 - **A reason** says what happened and what to do, without the method, the address or the status of a call
   (`reasons.rs`). Those go to the terminal. When the server gives a sentence of its own, that sentence is the reason.
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass.
