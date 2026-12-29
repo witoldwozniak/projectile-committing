@@ -238,6 +238,7 @@ impl Store {
             | Update::Written { .. }
             | Update::AskedChange { .. }
             | Update::Changes { .. }
+            | Update::Running { .. }
             | Update::Usage { .. }
             | Update::FileChanged { .. }
             | Update::Display { .. }

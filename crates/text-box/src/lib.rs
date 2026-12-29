@@ -86,6 +86,8 @@ pub struct State {
     copy: Option<String>,
     /// When the command that connects a provider was copied, on the window's clock.
     copied: Option<f64>,
+    /// The folders whose list of models is empty.
+    lacks: HashMap<String, provider::Lack>,
     keeping: keep::Keeping,
 }
 
@@ -117,6 +119,7 @@ impl State {
             deaf: None,
             copy: None,
             copied: None,
+            lacks: HashMap::new(),
             keeping: keep::Keeping::default(),
         }
     }
@@ -705,7 +708,17 @@ fn below<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
 
 /// Puts something behind what is in the text box of `session`.
 pub fn insert<H: TextBoxHost>(s: &mut H, session: &str, insert: Insert, _: &mut Tx) {
-    commands::insert(s, session, insert);
+    commands::insert(s, session, insert, None);
+}
+
+/// The same for something about the thread `about`, which has no text box itself. It begins with the thread's name.
+pub fn insert_about<H: TextBoxHost>(s: &mut H, session: &str, about: &str, insert: Insert, _: &mut Tx) {
+    commands::insert(s, session, insert, Some(about));
+}
+
+/// How often what is written in `session` and hasn't gone out names the thread `about`.
+pub fn notes_about<H: TextBoxHost>(s: &H, session: &str, about: &str) -> usize {
+    s.text_box().draft(session).map_or(0, |draft| draft.names(&Chip::Thread(about.to_owned())))
 }
 
 /// Takes in what the store doesn't keep, such as a message that comes back.
@@ -896,7 +909,7 @@ pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
         | keep::poll(s, tx)
         | submit::send_what_waited(s, tx)
         | tick(s, tx)
-        | provider::poll(s)
+        | provider::poll(s, tx)
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

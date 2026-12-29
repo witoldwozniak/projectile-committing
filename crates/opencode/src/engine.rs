@@ -11,7 +11,6 @@ use opencode_kit::async_task::block_on_fast;
 use opencode_kit::async_task::{AsyncQueue, spawn_boxed_after};
 use opencode_kit::client::{self, Incoming, Request as Read, Server};
 use opencode_kit::model::{self as theirs, Delivery, Pending, SessionInfo, StepError, parse_form, parse_permission};
-use opencode_kit::plain_error::plain_error;
 use opencode_kit::wire_error::WireError;
 use rune_core::time::{Instant, UNIX_EPOCH, system_now};
 use serde_json::{Value, json};
@@ -30,6 +29,7 @@ use crate::files;
 use crate::flights::Flights;
 use crate::guard::{self, Answers, Looked, Stopped};
 use crate::permissions;
+use crate::reasons::{self, plain};
 use crate::requests::{GLOBAL, Requests};
 use crate::runs::Runs;
 use crate::server::address;
@@ -49,10 +49,6 @@ pub(crate) const LOOKUP: Duration = Duration::from_secs(20);
 pub(crate) const PAGE: usize = 80;
 /// The server forgets a file that it watches after a day.
 const WATCH_AGAIN: Duration = Duration::from_secs(12 * 60 * 60);
-
-pub(crate) fn plain(error: &WireError) -> String {
-    plain_error(&error.to_string())
-}
 
 pub(crate) fn now() -> Time {
     let since = system_now().duration_since(UNIX_EPOCH);
@@ -236,6 +232,10 @@ pub struct Opencode {
     nameless: HashMap<String, Answers>,
     /// Conversations where the person picked an agent for a message that went out.
     picked: BTreeSet<String>,
+    /// Conversations that were just opened. When one has no agent, the reason may be known in another window only.
+    opened: HashSet<String>,
+    /// Folders where the server is asked for such a reason.
+    looked_into: HashSet<String>,
     /// When the server was asked last whether that is over.
     nameless_asked: HashMap<String, Instant>,
     /// The folders where the server doesn't hold what is forbidden, and those that it was asked about.
@@ -376,6 +376,8 @@ impl Opencode {
             unreadable: HashMap::new(),
             nameless: HashMap::new(),
             picked: BTreeSet::new(),
+            opened: HashSet::new(),
+            looked_into: HashSet::new(),
             nameless_asked: HashMap::new(),
             open: HashSet::new(),
             holds_asked: HashSet::new(),
@@ -573,6 +575,12 @@ impl Opencode {
                 let folder = talk.map(|talk| talk.directory.clone());
                 self.file(ticket, files::What::StartTerminal { session, folder, name, command });
             }
+            Command::Running => {
+                // Also conversations that nothing was sent in yet. The server doesn't list the terminals of all of them.
+                let listed = self.sessions.iter().map(|session| session.id.to_string());
+                let sessions: BTreeSet<String> = listed.chain(self.talks.keys().cloned()).collect();
+                self.file(ticket, files::What::Running { sessions: sessions.into_iter().collect() });
+            }
             Command::EndTerminal { terminal } => {
                 let runs_in = self.terminals.iter().find(|(_, terminals)| terminals.contains(&terminal));
                 let session = runs_in.map(|(session, _)| session.clone());
@@ -613,6 +621,7 @@ impl Opencode {
     }
 
     fn open(&mut self, session: String, directory: String) {
+        self.opened.insert(session.clone());
         let exists = self.sessions.get(&session).is_some();
         let connected = self.link.is_some();
         if !self.talks.contains_key(&session) {
@@ -1095,9 +1104,10 @@ impl Opencode {
                 let place = address(&self.server);
                 let why = match e.status() {
                     Some(401) => format!("Not connected to {place}, because it was started with another password."),
-                    _ => format!("Not connected to {place}: {}", plain(&e)),
+                    _ => format!("Not connected to {place}: {}", reasons::words(&e)),
                 };
                 if self.offline_said.as_ref() != Some(&why) {
+                    reasons::note(&e.to_string());
                     self.offline_said = Some(why.clone());
                     self.news.push(Update::Offline(why));
                 }
@@ -1242,6 +1252,7 @@ impl Opencode {
                 }
             }
             Heard::Answers { directory, answers: Answers::Agent(_) | Answers::NoFolder } => {
+                self.looked_into.remove(&directory);
                 self.nameless.remove(&directory);
             }
             Heard::Answers { directory, answers } => {
@@ -1250,7 +1261,9 @@ impl Opencode {
             }
             Heard::Picked { session } => _ = self.picked.insert(session),
             Heard::AnswersNow { directory, answers } => {
+                let is_looked_into = self.looked_into.remove(&directory);
                 let is_over = match (self.nameless.get(&directory), &answers) {
+                    (None, Answers::Unreadable(_) | Answers::Unfit | Answers::Nobody(_)) if is_looked_into => false,
                     (None, _) | (_, Answers::NoFolder) => true,
                     // The last conversation still has no agent, and nobody else says so.
                     (Some(Answers::Unknown), _) | (_, Answers::Unknown) => return,
@@ -1304,6 +1317,9 @@ impl Opencode {
                     again = talk.messages(list, older, asked);
                     self.touch(&session);
                 }
+                if self.opened.remove(&session) {
+                    self.look_who_answers(&session);
+                }
                 self.page_landed(&session);
                 if again {
                     self.reload(&session, false);
@@ -1313,9 +1329,9 @@ impl Opencode {
                 Ok(messages) => self.take_older(session, messages),
                 Err(error) => self.refuse(ticket, calls::refusal(&error)),
             },
-            Heard::Requeued { session } => {
+            Heard::Requeued { session, touched } => {
                 if let Some(talk) = self.talks.get_mut(&session) {
-                    talk.changed();
+                    talk.changed(touched);
                     self.read_queue(&session);
                 }
             }
@@ -1460,6 +1476,18 @@ impl Opencode {
     fn list_landed(&mut self, list: List) {
         if self.lists.land(&list) {
             self.read_list(list);
+        }
+    }
+
+    /// Asks who would answer in the folder of `session`, when it is a conversation of the person that has no agent.
+    fn look_who_answers(&mut self, session: &str) {
+        let Some(info) = self.sessions.get(session) else { return };
+        let is_under = self.halts.details.get(session).is_some_and(|details| details.under.is_some());
+        let directory = info.directory.to_string();
+        let is_nameless = info.agent.is_empty() && info.parent.is_none() && !is_under;
+        if is_nameless && !self.nameless.contains_key(&directory) {
+            self.looked_into.insert(directory.clone());
+            self.call(None, What::WhoAnswers { directory });
         }
     }
 
@@ -1641,6 +1669,7 @@ impl Opencode {
     }
 
     fn forget_talk(&mut self, session: &str) {
+        self.opened.remove(session);
         self.talks.remove(session);
         self.told.talks.remove(session);
         self.told.failed.remove(session);

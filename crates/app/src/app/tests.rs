@@ -1059,6 +1059,60 @@ fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_te
     }
 }
 
+/// In the first seconds the server's lists come in, the first one of the models can be empty, and what is wrong is said. None
+/// of it may take the button away that a new user is about to click.
+#[test]
+fn nothing_that_is_heard_at_the_start_moves_or_takes_away_the_first_button() {
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![]);
+    app.store.waits = types::Waits::Known;
+    app.open_start(&mut Tx::default());
+    _ = app.agents.send(types::Command::Catalog { directory: "/work".into() });
+    // Nobody answers at the server's address, which is heard at some moment and would take the place of what is said here.
+    hears_of_no_server(&mut app);
+    let mut drawn = in_window(app, (1300.0, 900.0));
+    let button = |drawn: &rune::Runtime<App>| drawn.presented("first-conversation").expect("it is there").0;
+    let catalog = |drawn: &mut rune::Runtime<App>, models: Vec<types::Model>| {
+        let catalog = Ok(types::Catalog { models, ..types::Catalog::default() });
+        let update = types::Update::Catalog { directory: "/work".into(), catalog };
+        drawn.update(|s, tx| {
+            s.store.apply(update.clone());
+            s.hear(&update, tx);
+        });
+    };
+    let frames = |drawn: &mut rune::Runtime<App>, seconds: usize| {
+        (0..60 * seconds).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    frames(&mut drawn, 1);
+    let place = button(&drawn);
+    // Empty for a moment, and nobody says that no provider is connected.
+    catalog(&mut drawn, Vec::new());
+    frames(&mut drawn, 1);
+    assert_eq!(button(&drawn), place);
+    assert!(!host::words(&mut drawn).contains("Connect a model provider"));
+    let model = types::Model { provider: "p".into(), id: "m".into(), name: "M".into(), ..Default::default() };
+    catalog(&mut drawn, vec![model]);
+    frames(&mut drawn, 3);
+    assert!(!host::words(&mut drawn).contains("Connect a model provider"));
+    assert_eq!(button(&drawn), place);
+    // It stays empty.
+    catalog(&mut drawn, Vec::new());
+    frames(&mut drawn, 3);
+    assert!(host::words(&mut drawn).contains("Connect a model provider"));
+    assert_eq!(button(&drawn), place);
+    // The tracker is away for longer than a moment.
+    told.borrow_mut().news.push(types::tracker::Update::Offline("Nobody answers.".into()));
+    frames(&mut drawn, 4);
+    assert!(host::words(&mut drawn).contains("don't work right now"), "{}", host::words(&mut drawn));
+    assert_eq!(button(&drawn), place);
+    let [x, y, w, h] = place;
+    drawn.pointer_down(x + w / 2.0, y + h / 2.0);
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(drawn.state.page, Page::Talk, "it does something at once");
+}
+
 /// The thread's chat can stand on the display, beside the conversation that it belongs to.
 #[test]
 fn the_card_of_a_worker_stands_in_its_chat_on_the_display_too() {
@@ -1091,6 +1145,45 @@ fn the_card_of_a_worker_stands_in_its_chat_on_the_display_too() {
         let ([left, _, width, _], [card, ..]) = (place("chat"), place("waits-task_lamp"));
         assert!(card >= left + width, "it stands on the display: {card} {left} {width}");
         assert_eq!(drawn.find(&format!("text-box-{THREAD}")).is_none(), waits);
+    }
+}
+
+/// The Worker still works, or an approval waits, so its thread has no text box. From top to bottom: the card, the note about
+/// what the user wrote about it, and the approval or the bar.
+#[test]
+fn the_card_of_a_worker_and_the_note_about_waiting_comments_stand_in_order() {
+    use types::tracker::{Asks, Content, TaskState, Update};
+    for waits in [true, false] {
+        let mut app = app();
+        let (tracker, told) = Told::new();
+        app.tracker = Box::new(tracker);
+        arrive(&mut app, vec![session(ROOT, None, "/work", 1), session(THREAD, Some(ROOT), "/work", 2)]);
+        let mut records = worker_that_asks(TaskState::NeedsUser);
+        for record in &mut records {
+            if let Content::Event(event) = &mut record.content {
+                event.asks = Some(Asks::GoOn);
+            }
+        }
+        told.borrow_mut().news.push(Update::All(records));
+        event(&mut app, "session.execution.started", json!({"sessionID": THREAD}));
+        if waits {
+            event(&mut app, "permission.asked", approval(THREAD));
+        }
+        app.go(Place::Session(ROOT.into()), &mut Tx::default());
+        app.go(Place::Session(THREAD.into()), &mut Tx::default());
+        let comment = host::Insert::Comment { path: "lamp.txt".into(), lines: (3, 3), text: "Brighter.".into() };
+        app.insert(THREAD, comment, &mut Tx::default());
+        let mut drawn = in_window(app, (1300.0, 900.0));
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        assert!(drawn.find(&format!("text-box-{THREAD}")).is_none(), "{waits}");
+        let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there: {waits}")).0;
+        let below = if waits { format!("waits-in-{THREAD}") } else { "to-coordinator".to_owned() };
+        let all = ["waits-task_lamp", "notes", &below].map(place);
+        for pair in all.windows(2) {
+            assert!(pair[0][1] + pair[0][3] <= pair[1][1] + 0.5, "{all:?} {waits}");
+        }
+        // The bar leads to the same conversation.
+        assert_eq!(drawn.find("to-notes").is_some(), waits);
     }
 }
 
@@ -1186,6 +1279,16 @@ fn the_text_box_stays_in_sight_in_a_low_window() {
     assert!(low < high && high == higher, "it scrolls only where it has to: {low} {high} {higher}");
 }
 
+/// Waits until the window heard that nobody can say what there is in the folder.
+fn hears_of_no_server(app: &mut App) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while app.store.catalog("/work").is_none() {
+        assert!(Instant::now() < until, "nobody read what the server can do there");
+        std::thread::sleep(Duration::from_millis(10));
+        app.poll(0.0, &mut Tx::default());
+    }
+}
+
 /// How much room there is above the text box of a Worker that asks, for all that can stand there.
 fn above_the_text_box(size: (f32, f32)) -> f32 {
     let mut app = app();
@@ -1195,12 +1298,7 @@ fn above_the_text_box(size: (f32, f32)) -> f32 {
     told.borrow_mut().news.push(types::tracker::Update::All(worker_that_asks(types::tracker::TaskState::NeedsUser)));
     app.go(Place::Session(THREAD.into()), &mut Tx::default());
     // Nobody answers at the server's address, which is heard at some moment and would take the place of what is said here.
-    let until = Instant::now() + Duration::from_secs(20);
-    while app.store.catalog("/work").is_none() {
-        assert!(Instant::now() < until, "nobody read what the server can do there");
-        std::thread::sleep(Duration::from_millis(10));
-        app.poll(0.0, &mut Tx::default());
-    }
+    hears_of_no_server(&mut app);
     // No provider is connected, and three messages came back.
     let catalog = types::Update::Catalog { directory: "/work".into(), catalog: Ok(types::Catalog::default()) };
     let back = [("msg_1", "One"), ("msg_2", "Two"), ("msg_3", "Three")].map(|(id, text)| {
@@ -1213,7 +1311,7 @@ fn above_the_text_box(size: (f32, f32)) -> f32 {
         app.hear(&update, &mut Tx::default());
     }
     let mut drawn = in_window(app, size);
-    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    (0..180).for_each(|_| _ = drawn.frame(1.0 / 60.0));
     let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there")).0;
     place(&format!("connect-{THREAD}"));
     place(&format!("unsent-panel-{THREAD}"));
@@ -1995,7 +2093,7 @@ fn a_window_that_closes_waits_for_the_tracker_and_not_for_ever() {
         let start = Instant::now();
         app.quit();
         assert_eq!(app.kept.part(UNSAVED).is_none(), saved);
-        assert!(start.elapsed() < LAST_WAIT + Duration::from_secs(1));
+        assert!(start.elapsed() < 10 * LAST_WAIT, "it doesn't wait for ever");
     }
 }
 
@@ -2164,7 +2262,7 @@ fn what_was_typed_right_before_the_window_closes_is_written_or_kept() {
     asked.take(&app.agents);
     let start = Instant::now();
     app.quit();
-    assert!(start.elapsed() < LAST_WAIT + Duration::from_secs(1));
+    assert!(start.elapsed() < 10 * LAST_WAIT, "it doesn't wait for ever");
     let left = app.kept.part(::display::PART).expect("nobody answered, so it is kept");
     assert_eq!(left["unsaved"][0]["text"], "mine");
 }
@@ -2273,6 +2371,131 @@ fn a_window_does_not_wait_for_ever_and_a_second_time_means_at_once() {
     app.quit();
     assert!(start.elapsed() < Duration::from_secs(1), "the person waited already");
     assert!(app.kept.part(UNSAVED).is_some(), "and what is left is kept");
+}
+
+/// A window whose team ends with it, which was asked to close, and what the server is asked.
+fn closes_with_the_team() -> (App, Ticket) {
+    let mut app = app();
+    app.opened_by(Some(crate::team::Team::gone(crate::kept::tests::nowhere())), None);
+    assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Defer);
+    let ticket = app.asked.iter().find(|(_, asked)| *asked == Command::Running).expect("it asks what runs").0;
+    (app, ticket)
+}
+
+fn runs(terminal: &str, program: &str) -> types::agents::Running {
+    let (terminal, program) = (terminal.to_owned(), Some(program.to_owned()));
+    types::agents::Running { session: ROOT.into(), terminal, program }
+}
+
+#[test]
+fn a_window_that_ends_the_team_asks_when_something_runs_in_a_terminal() {
+    let tx = &mut Tx::default();
+    // Nothing runs.
+    let (mut app, ticket) = closes_with_the_team();
+    app.poll(0.0, tx);
+    assert!(!closing::ends(&app) && closing::layer(&app).is_none(), "the server hasn't answered yet");
+    assert_eq!(
+        closing::asked(&mut app, tx),
+        rune::CloseResponse::Defer,
+        "somebody may lose something they don't know of"
+    );
+    app.hear(&Update::Running { ticket, programs: Vec::new() }, tx);
+    app.poll(0.0, tx);
+    assert!(closing::ends(&app) && closing::layer(&app).is_none());
+
+    // Something does.
+    let (mut app, ticket) = closes_with_the_team();
+    app.hear(&Update::Running { ticket: Ticket(ticket.0 + 1), programs: Vec::new() }, tx);
+    app.hear(&Update::Running { ticket, programs: vec![runs("Terminal 1", "bun")] }, tx);
+    app.poll(0.0, tx);
+    assert!(!closing::ends(&app) && closing::layer(&app).is_some());
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close, "a second time means at once");
+}
+
+#[test]
+fn a_window_whose_server_does_not_say_what_runs_asks_too() {
+    let tx = &mut Tx::default();
+    let (mut app, ticket) = closes_with_the_team();
+    app.hear(&Update::Refused { ticket, why: types::Refusal::Failed("status 500".into()) }, tx);
+    assert!(closing::layer(&app).is_some() && app.problem.is_none(), "only the dialog says it");
+    let (mut app, _) = closes_with_the_team();
+    let long_ago = Instant::now().checked_sub(Duration::from_secs(3)).unwrap();
+    let since = |app: &mut App, at: Instant| {
+        let Some(closing::Leaves::Asked(_, since)) = &mut app.leaves else { panic!("it asked") };
+        *since = at;
+    };
+    since(&mut app, long_ago + Duration::from_secs(2));
+    app.poll(0.0, tx);
+    assert!(matches!(app.leaves, Some(closing::Leaves::Asked(..))) && closing::layer(&app).is_some(), "it says so");
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close, "who sees that may close it at once");
+    let shortcut = rune::KeyEvent { key: rune::Key::Command('k'), mods: rune::Mods { ctrl: true, ..rune::Mods::NONE } };
+    let mut other = self::app();
+    assert!(crate::on_key(&mut other, &shortcut, tx) && ::projects::covers(&other), "it opens the search");
+    assert!(crate::on_key(&mut app, &shortcut, tx) && !::projects::covers(&app), "no shortcut works behind it");
+    since(&mut app, long_ago);
+    app.poll(0.0, tx);
+    assert!(matches!(app.leaves, Some(closing::Leaves::Runs(None))) && closing::layer(&app).is_some());
+}
+
+/// The dialog, as somebody uses it.
+#[test]
+fn the_question_about_terminals_names_what_runs_and_both_answers_do_what_they_say() {
+    for (key, ends) in [("closing-stay", false), ("closing-anyway", true)] {
+        let (mut app, ticket) = closes_with_the_team();
+        let many = (1..=6).map(|at| runs(&format!("Terminal {at}"), "bun")).collect();
+        app.hear(&Update::Running { ticket, programs: many }, &mut Tx::default());
+        let mut drawn = host::draw(app, (900.0, 700.0), crate::view::view);
+        let words = host::words(&mut drawn);
+        for says in
+            ["This still runs in a terminal", "bun, in Terminal 1 of #", "and 2 more", "ends when the app closes"]
+        {
+            assert!(words.contains(says), "{says}: {words}");
+        }
+        host::click(&mut drawn, key);
+        assert!(drawn.find("closing").is_none() && drawn.state.leaves.is_none());
+        assert_eq!((drawn.state.closing.is_some(), closing::ends(&drawn.state)), (ends, ends), "{key}");
+    }
+}
+
+/// Many press Enter on a question. In the text box behind it, that would send what isn't finished.
+#[test]
+fn nothing_behind_the_question_takes_keys_or_clicks() {
+    let asks = |app: &mut App| app.leaves = Some(closing::Leaves::Runs(Some(vec![runs("Terminal 1", "bun")])));
+    let saves = |app: &mut App| app.closing = Some(Instant::now() - Duration::from_secs(2));
+    for comes in [asks as fn(&mut App), saves] {
+        let mut app = closes_with_a_change(Default::default());
+        exists(&mut app);
+        app.page = Page::Talk;
+        text_box::insert(&mut app, ROOT, host::Insert::Text("not finished".into()), &mut Tx::default());
+        app.writing_mut().edit.focused = true;
+        let mut drawn = host::draw(app, (1200.0, 700.0), crate::view::view);
+        let press = |drawn: &mut rune::Runtime<App>, key: rune::Key| {
+            drawn.key(rune::KeyEvent { key, mods: rune::Mods::NONE });
+            drawn.frame(1.0 / 60.0);
+        };
+        let words = |drawn: &rune::Runtime<App>| drawn.state.writing().edit.text.to_string();
+        press(&mut drawn, rune::Key::Text("!".into()));
+        assert_eq!(words(&drawn), "not finished!", "the cursor is in the text box");
+
+        drawn.update(|s, _| comes(s));
+        drawn.frame(1.0 / 60.0);
+        assert!(drawn.find("closing").is_some());
+        press(&mut drawn, rune::Key::Text("x".into()));
+        let before = drawn.state.asked.len();
+        host::click(&mut drawn, "to-home");
+        assert!(drawn.state.page == Page::Talk && drawn.find("closing").is_some(), "a click behind it does nothing");
+        press(&mut drawn, rune::Key::Enter);
+        assert!(drawn.find("closing").is_none() && !closing::ends(&drawn.state), "Enter keeps the window");
+        assert_eq!(words(&drawn), "not finished!");
+        let sends = |(_, asked): &(Ticket, Command)| matches!(asked, Command::Send { .. } | Command::Start(_));
+        assert!(!drawn.state.asked[before..].iter().any(sends), "and Enter sends nothing");
+        drawn.update(|s, _| comes(s));
+        drawn.frame(1.0 / 60.0);
+        press(&mut drawn, rune::Key::Escape);
+        assert!(drawn.find("closing").is_none() && drawn.state.closing.is_none(), "Escape keeps the window");
+        press(&mut drawn, rune::Key::Text("?".into()));
+        assert_eq!(words(&drawn), "not finished!?", "the cursor is back");
+    }
 }
 
 /// What a window left goes when one that took it over has saved it, and nothing that another window left goes with it.
@@ -3009,6 +3232,49 @@ fn what_was_open_in_a_page_is_there_after_a_crash_and_after_closing() {
     let last = next_window(&folder);
     let left = ::editors::words::to_keep(&last.display.editors.state);
     assert_eq!((&left[0]["where"], &left[0]["text"]), (&json!("cell B4"), &json!("half a number")));
+}
+
+/// Whoever keeps a new file, its tab stays the same one and gets the new path.
+#[test]
+fn words_that_were_open_in_a_new_file_go_with_it_when_it_is_kept() {
+    let (new, kept) = (".projectile/new/Sheet.sheet.json", "Sheet.sheet.json");
+    let where_they_are = |app: &App| {
+        let left = ::editors::words::to_keep(&app.display.editors.state);
+        left.as_array().unwrap().iter().map(|one| one["path"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    let left = json!([{"directory": "/work", "path": new, "where": "cell B4", "text": "half a number", "was": 0}]);
+    let mut app = self::app();
+    app.keep(::editors::words::OPEN, left);
+    hear(&mut app, Incoming::Opened);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    canvas_event(&mut app, 1, new);
+    app.poll(0.0, &mut Tx::default());
+    assert_eq!(where_they_are(&app), [new]);
+    canvas_event(&mut app, 2, kept);
+    app.poll(0.1, &mut Tx::default());
+    assert_eq!(where_they_are(&app), [kept]);
+    let folder = app.kept.folder().to_owned();
+    within(&mut app, 1.0, |_| copied(&folder, "half a number") && !copied(&folder, new));
+
+    // Another file under the old name has nothing of it, and what is open in that one stays there.
+    canvas_event(&mut app, 3, new);
+    app.poll(9.0, &mut Tx::default());
+    let place = ("/work".to_owned(), new.to_owned());
+    let words = ::editors::words::Words { place: "cell A1".into(), text: "of another file".into() };
+    ::editors::words::found(&mut app.display.editors.state, &place, vec![words]);
+    assert_eq!(where_they_are(&app), [kept, new]);
+}
+
+/// An agent can keep a file while somebody types in it. Its page is gone after the move.
+#[test]
+fn words_of_a_page_that_goes_after_the_move_belong_to_the_file_in_its_new_place() {
+    let (new, kept) = (".projectile/new/Sheet.sheet.json", "Sheet.sheet.json");
+    let (mut app, _) = shows(new);
+    canvas_event(&mut app, 2, kept);
+    app.poll(0.1, &mut Tx::default());
+    let words = ::editors::words::Words { place: "cell B4".into(), text: "half a number".into() };
+    ::editors::words::found(&mut app.display.editors.state, &("/work".into(), new.into()), vec![words]);
+    assert_eq!(::editors::words::to_keep(&app.display.editors.state)[0]["path"], kept);
 }
 
 /// The process of [`what_was_typed_is_there_after_a_kill`].

@@ -1,10 +1,13 @@
 // The start script with a real OpenCode server, and stand-ins for the window, the model, Proton Pass and the desktop.
 
 import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, statSync } from "node:fs"
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, statSync } from "node:fs"
+import { connect as reach, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { send } from "./control.ts"
+import { START } from "./desktop/files.ts"
+import { shown } from "./terminals.ts"
 import { testPort } from "./test-port.ts"
 
 setDefaultTimeout(30_000)
@@ -79,8 +82,10 @@ beforeEach(async () => {
 	program(
 		"projectile-committing",
 		`if [ "$1" = --problem ]; then printf '%s\\n' "$2" >> "$HOME/problems"; exit; fi
+		if [ "$1" = --stop ]; then shift; printf '%s\n' "$@" >> "$HOME/questions"; exit "$(cat "$HOME/answer")"; fi
 		echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"
 		echo "$PROJECTILE_COMMITTING_CONNECT" > "$HOME/connect"
+		echo $$ >> "$HOME/pids"
 		echo "$*" >> "$HOME/windows"
 		if [ -e "$HOME/crash" ]; then echo "the reason" >&2; exit 101; fi
 		while [ ! -e "$HOME/close" ]; do sleep 0.05; done`,
@@ -130,7 +135,7 @@ function standIn(does: string) {
 	script = join(home, "team/start.ts")
 	const opencode = join(home, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
 	mkdirSync(dirname(opencode), { recursive: true })
-	for (const file of ["start.ts", "control.ts", "home.ts", "problem.ts", "repository.ts", "config/setups/setup.ts"]) {
+	for (const file of [...START, "config/setups/setup.ts"]) {
 		mkdirSync(dirname(join(home, "team", file)), { recursive: true })
 		copyFileSync(join(import.meta.dir, file), join(home, "team", file))
 	}
@@ -139,6 +144,8 @@ function standIn(does: string) {
 }
 
 const written = (name: string) => (existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "")
+/** The processes of the windows. */
+const pids = () => written("pids").split("\n").filter(Boolean).map(Number)
 const windows = () => written("windows").split("\n").filter(Boolean)
 const project = () => join(home, ".local/share/projectile-committing/project")
 const serverRuns = () =>
@@ -154,6 +161,17 @@ async function ask(path: string, body?: object) {
 		body: body && JSON.stringify(body),
 	})
 	return ((await response.json()) as { data: any }).data
+}
+
+/** What the team says to a window that asks whether all ends with it (`crates/app/src/team.rs`). */
+function ends(window: number) {
+	return new Promise<string>((resolve, reject) => {
+		let said = ""
+		const socket = reach(join(home, ".local/share/projectile-committing/control.sock"), () => socket.write(`{"kind":"ends","window":${window}}\n`))
+		socket.on("data", (data) => (said += data))
+		socket.on("error", reject)
+		socket.on("close", () => resolve(said))
+	})
 }
 
 /** Has a builder leave a command running, and end its turn. */
@@ -184,9 +202,16 @@ async function until(what: string, check: () => boolean | Promise<boolean>) {
 test("from the app menu: later starts open windows of the same team, which ends when they're closed", async () => {
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
+	expect(await ends(pids()[0]!)).toBe("yes\n")
 	const later = start("--desktop", "--new")
 	expect(await later.exited).toBe(0)
 	await until("the second window", () => windows().length === 2)
+	// What runs in terminals stays with the other one.
+	const [first, second] = pids()
+	expect(await ends(first!)).toBe("no\n")
+	// That one is closed at the same moment, before the first is gone, and the first is asked to close again.
+	expect(await ends(second!)).toBe("yes\n")
+	expect(await ends(first!)).toBe("no\n")
 	expect(windows()).toEqual([project(), `--new ${project()}`])
 	expect(await serverRuns()).toBe(true)
 
@@ -715,6 +740,107 @@ test("stop closes the window and the server", async () => {
 	expect(await start("stop").exited).toBe(1)
 })
 
+/** Starts a terminal in a conversation that nothing was sent in yet. Without `line`, a shell waits in it. */
+const terminal = (line?: string, shell = ["sh", "-c"]) =>
+	ask("experimental/session/ses_d3f000000ffe265J40Jfe9sSnG/terminal", {
+		title: "T",
+		cwd: project(),
+		args: line === undefined ? [] : [shell[1], `${line}\nexec ${shell[0]}`],
+		...(line === undefined ? {} : { command: shell[0] }),
+		env: {},
+	})
+const questions = () => written("questions").split("\n").filter(Boolean)
+/** "Stop the team" in the icon's menu. `code`: how the window with the question ends. */
+async function stopFromMenu(code: number) {
+	writeFileSync(join(home, "answer"), String(code))
+	expect(await start("--desktop", "stop").exited).toBe(0)
+}
+
+test("the menu stops a team at once when nothing is at work", async () => {
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await terminal()
+	// In the background of a shell that somebody types in.
+	await terminal("(sleep 60 & )", ["bash", "-ic"])
+	await Bun.sleep(300)
+	await stopFromMenu(0)
+	expect(await team.exited).toBe(0)
+	expect(questions()).toEqual([])
+})
+
+test("the menu asks before it cuts something off, and does what the user says", async () => {
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await build()
+	await terminal("sleep 61")
+	await Bun.sleep(300)
+	await stopFromMenu(0)
+	await until("the question", () => questions().length === 2)
+	expect(questions()[0]).toMatch(/^A command that an agent left running, in #./)
+	expect(questions()[1]).toBe("sleep 61, in a terminal")
+	await Bun.sleep(1000)
+	expect(team.exitCode).toBeNull()
+	await stopFromMenu(10)
+	expect(await team.exited).toBe(0)
+	expect(questions()).toHaveLength(4)
+	expect(await serverRuns()).toBe(false)
+})
+
+test("the question names each program in a terminal, also in the place of a shell", async () => {
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	const secret = "--password hunter2"
+	// In front of a shell, in the shell's place, from the start, and a script of a shell.
+	await terminal(`bun -e "await Bun.sleep(60000)" ${secret}`)
+	await terminal(`exec bun -e "await Bun.sleep(60000)" ${secret}`)
+	await ask("experimental/session/ses_d3f000000ffe265J40Jfe9sSnG/terminal", { title: "T", cwd: project(), command: "sleep", args: ["63"], env: {} })
+	await terminal(`exec bash -c "read secret; true"`)
+	await Bun.sleep(700)
+	await stopFromMenu(10)
+	expect(await team.exited).toBe(0)
+	expect(questions().sort()).toEqual(["bash, in a terminal", "bun, in a terminal", "bun, in a terminal", "sleep 63, in a terminal"])
+})
+
+test("of a command only the program and a plain word right after it are shown", () => {
+	const shows = (...words: string[]) => shown({ words })
+	expect(shows("bun", "run", "dev", "--password", "hunter2")).toBe("bun run")
+	expect(shows("/usr/bin/python3", "/home/me/scripts/wait.py", "--password=hunter2")).toBe("python3 wait.py")
+	expect(shows("mysql", "--password", "hunter2")).toBe("mysql")
+	expect(shows("mysql", "--password=hunter2", "lamps")).toBe("mysql")
+	for (const word of ["https://me:hunter2@example.org", "me:hunter2", "me@example.org", "PASSWORD=hunter2", "two words", "", "/", "a".repeat(41)]) expect(shows("curl", word)).toBe("curl")
+	// A program can change what stands there.
+	expect(shows("server: me hunter2")).toBe("server:")
+	expect(shows("")).toBe("A program")
+})
+
+test("a team whose question can't be asked stops the second time", async () => {
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await terminal("sleep 62")
+	await Bun.sleep(300)
+	await stopFromMenu(1)
+	await until("the notice", () => written("notices").includes("again within a minute"))
+	expect(team.exitCode).toBeNull()
+	await stopFromMenu(1)
+	expect(await team.exited).toBe(0)
+	expect(questions()).toHaveLength(1)
+})
+
+test("the menu asks too when the server doesn't say what is at work", async () => {
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	const server = Number(Bun.spawnSync(["pgrep", "-f", `opencode serve .*--port ${port}`]).stdout.toString().split("\n")[0])
+	process.kill(server, "SIGSTOP")
+	try {
+		await stopFromMenu(10)
+		await until("the question", () => questions().length === 1)
+		expect(questions()[0]).toStartWith("Something may be at work")
+	} finally {
+		process.kill(server, "SIGCONT")
+	}
+	expect(await team.exited).toBe(0)
+})
+
 test("a stop during the start ends what the start is doing", async () => {
 	rmSync(project(), { recursive: true })
 	program("git", `[ "$1" = clone ] || exec ${Bun.which("git")} "$@"\n for folder; do :; done; mkdir "$folder"; sleep 60 & echo $! > "$HOME/clone"; wait`)
@@ -726,6 +852,52 @@ test("a stop during the start ends what the start is doing", async () => {
 	// Half a clone isn't taken for the team's working copy.
 	expect(existsSync(project())).toBe(false)
 	expect(written("problems")).toBe("")
+})
+
+test("a port that another program has is said in words, whatever that one answers", async () => {
+	const silent = createServer()
+	const deaf = createServer((connection) => connection.destroy())
+	for (const other of [silent, deaf]) {
+		await new Promise<void>((ready) => other.listen(port, "127.0.0.1", ready))
+		const team = start("--desktop")
+		expect(await Promise.race([team.exited, Bun.sleep(10_000)])).toBe(1)
+		expect(written("problems")).toContain(`Something already runs on http://127.0.0.1:${port}.`)
+		rmSync(join(home, "problems"))
+		await new Promise((done) => other.close(done))
+	}
+	// Somebody takes it between the look and the start.
+	standIn(`console.error("Error: Failed to start server. Is port ${port} in use?"); process.exit(1)`)
+	expect(await Promise.race([start("--desktop").exited, Bun.sleep(10_000)])).toBe(1)
+	expect(written("problems")).toContain(`Something already runs on http://127.0.0.1:${port}.`)
+}, 40_000)
+
+test("a server that dies later is said as that, whatever its log holds or whether it is there", async () => {
+	const log = join(home, ".local/share/projectile-committing/server.log")
+	for (const does of [() => rmSync(log), () => appendFileSync(log, `Is port ${port} in use?\n`)]) {
+		const before = windows().length
+		const team = start("--desktop")
+		await until("the window", () => windows().length === before + 1)
+		does()
+		process.kill(Number(running("opencode", `--port\0${port}\0`)[0]), "SIGKILL")
+		await until("the message", () => written("problems") !== "")
+		expect(written("problems")).toContain("The server stopped. Its log is in")
+		expect(await Promise.race([team.exited, Bun.sleep(10_000)])).toBe(1)
+		rmSync(join(home, "problems"))
+	}
+}, 60_000)
+
+test("a stop while the port of another program is waited for is through at once", async () => {
+	const other = createServer()
+	await new Promise<void>((ready) => other.listen(port, "127.0.0.1", ready))
+	const team = start("--desktop")
+	await Bun.sleep(1500)
+	expect(team.exitCode).toBeNull()
+	const asked = Date.now()
+	expect(await start("stop").exited).toBe(0)
+	expect(await team.exited).toBe(0)
+	expect(Date.now() - asked).toBeLessThan(2000)
+	expect(written("problems")).toBe("")
+	await new Promise((done) => other.close(done))
 })
 
 test("a stop during the start doesn't wait for a server that never answers", async () => {
@@ -804,6 +976,7 @@ test("in a terminal: the team outlives its window, Enter opens it again, and the
 	const team = start()
 	const input = team.stdin as Bun.FileSink
 	await until("the window", () => windows().length === 1)
+	expect(await ends(pids()[0]!)).toBe("no\n")
 	writeFileSync(join(home, "close"), "")
 	await Bun.sleep(3000)
 	expect(await serverRuns()).toBe(true)

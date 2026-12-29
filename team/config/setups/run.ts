@@ -32,10 +32,16 @@ export async function run(command: string[], options: { cwd: string; env: Env; l
 	options.signal?.addEventListener("abort", end, { once: true })
 	try {
 		const most = options.most ?? KEPT
-		const [out, errors] = await Promise.all([text(child.stdout, most), text(child.stderr, most)])
+		const outputs = [new Output(child.stdout, most), new Output(child.stderr, most)] as const
 		await child.exited
+		// What it left behind has no limit.
+		clearTimeout(timer)
+		await through(outputs)
+		const [out, errors] = outputs
 		const hide = options.hide ?? []
-		return { ...(child.exitCode !== null && !late && { exit: child.exitCode }), out: hidden(out.kept, hide), errors: hidden(errors.kept, hide), late, cut: out.cut }
+		// One that was ended may have been in the middle of a word.
+		const whole = child.exitCode !== null && !late
+		return { ...(whole && { exit: child.exitCode! }), out: out.without(hide, whole), errors: errors.without(hide, whole), late, cut: out.cut }
 	} finally {
 		clearTimeout(timer)
 		options.signal?.removeEventListener("abort", end)
@@ -54,15 +60,62 @@ export function json<T>({ out, cut }: Ran): T | undefined {
 /** For what is read whole: nobody writes this much by hand. */
 export const PLENTY = 32 * 1024 * 1024
 
-async function text(stream: ReadableStream<Uint8Array>, most: number) {
-	const decoder = new TextDecoder()
-	let [kept, cut] = ["", false]
-	for await (const piece of stream) {
-		kept += decoder.decode(piece, { stream: true })
-		cut ||= kept.length > most
-		kept = kept.slice(-most)
+/** A shorter part of a secret says nothing, and could stand in any text. */
+const TELLING = 4
+
+/** What a program writes. It is read to its end, also when nobody looks at it any more: whoever writes where nobody reads is
+ * ended by that. */
+class Output {
+	kept = ""
+	cut = false
+	closed = false
+	readonly end: Promise<void>
+	#full = false
+
+	constructor(stream: ReadableStream<Uint8Array>, most: number) {
+		this.end = this.#read(stream, most)
+		// Whoever waits for it hears it. Later nobody does.
+		this.end.catch(() => {})
 	}
-	return { kept, cut }
+
+	async #read(stream: ReadableStream<Uint8Array>, most: number) {
+		const decoder = new TextDecoder()
+		for await (const piece of stream) {
+			if (this.#full) continue
+			this.kept += decoder.decode(piece, { stream: true })
+			this.cut ||= this.kept.length > most
+			this.kept = this.kept.slice(-most)
+		}
+		this.closed = true
+	}
+
+	/** What was kept, with the secrets hidden, also one of which only a part was kept. `whole`: the program ended by itself. */
+	without(secrets: string[], whole: boolean) {
+		const text = hidden(this.kept, secrets)
+		const all = secrets.flatMap(shapes)
+		const longest = (part: (shape: string, length: number) => boolean) => Math.max(0, ...all.map((shape) => Array.from({ length: shape.length }, (_, less) => shape.length - less).find((length) => length >= TELLING && part(shape, length)) ?? 0))
+		const before = this.cut ? longest((shape, length) => text.startsWith(shape.slice(-length))) : 0
+		const after = this.closed && whole ? 0 : longest((shape, length) => text.endsWith(shape.slice(0, length)))
+		return (before ? HIDDEN : "") + text.slice(before, Math.max(before, text.length - after)) + (after ? HIDDEN : "")
+	}
+
+	/** Keeps nothing of what comes from now on. */
+	enough() {
+		this.#full = true
+	}
+}
+
+/** How often is waited for output that is still open, and how long each time. Bun has read all that a program wrote before it says
+ * that it ended, as far as run.test.ts can tell. This is for the case that it once hasn't: more than one wait, because after a
+ * moment in which the server did something else, the time is over before anything is read. */
+const WAITS = { times: 8, ms: 25 }
+
+/** Waits until all is read that a program wrote which has ended. Its output stays open when it left another one behind, such as
+ * a watcher that a hook of Git starts, and that one may run for ever. */
+async function through(outputs: readonly Output[]) {
+	const end = Promise.all(outputs.map(({ end }) => end))
+	for (let wait = 0; wait < WAITS.times && !outputs.every(({ closed }) => closed); wait++) await Promise.race([end, Bun.sleep(WAITS.ms)])
+	for (const output of outputs) output.enough()
 }
 
 /** What stands where a secret was. */

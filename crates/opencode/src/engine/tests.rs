@@ -364,6 +364,45 @@ fn what_the_server_did_not_answer_is_asked_again() {
     assert!(window.hear(&mut code).trouble.is_empty() && !code.outstanding());
 }
 
+/// Whatever fails and wherever the person reads of it.
+#[test]
+fn no_reason_shows_the_method_the_address_or_the_status_of_a_call() {
+    use crate::reasons::tests::{all, assert_plain};
+    for error in all() {
+        let failed = |method, path: &str| Incoming::Failed(WireError::new(method, path, error.kind.clone()));
+        let (mut code, _asked) = asking();
+        exists(&mut code);
+        let id = say(&mut code, "Go");
+        for heard in [
+            failed("GET", "/api/project"),
+            failed("GET", SESSION_INDEX_PATH),
+            failed("GET", "/api/session/ses_root/message?limit=80&order=desc"),
+            failed("POST", "/api/session/ses_root/view?location%5Bdirectory%5D=%2Fwork"),
+            Incoming::ActiveFailed(error.clone()),
+            Incoming::SendFailed { session: ROOT.into(), id, error: error.clone() },
+            Incoming::StreamDown(error.clone()),
+        ] {
+            code.hear(heard);
+        }
+        let stopped = calls::refusal(&error);
+        code.hear_call(calls::refused(Some(Ticket(7)), stopped.clone()));
+        code.hear_call(calls::refused(None, stopped));
+        let mut reasons = Vec::new();
+        for update in code.poll() {
+            match update {
+                Update::Problem(why) | Update::MessagesFailed { why, .. } => reasons.push(why),
+                Update::Refused { why, .. } | Update::NotSent { why, .. } => reasons.push(why.words().to_owned()),
+                // The address of the server says which one it is.
+                Update::Offline(why) => reasons.push(why.replace("http://127.0.0.1:9", "")),
+                Update::Trouble(trouble) => reasons.extend(trouble),
+                _ => {}
+            }
+        }
+        assert!(reasons.len() >= 7, "{reasons:?}");
+        reasons.iter().for_each(|reason| assert_plain(reason));
+    }
+}
+
 #[test]
 fn a_slow_server_is_not_asked_twice_at_once() {
     let (mut code, asked) = asking();
@@ -1005,6 +1044,29 @@ fn why_nobody_is_known_to_answer_is_told_until_it_is_over() {
         assert_eq!(window.hear(&mut code).unanswered("/work").is_some(), is_unknown, "{words}");
         code.hear_call(new(lead()));
     }
+    // Another window knows of it. This one asks when a conversation without an agent is opened, once.
+    let looks =
+        |asked: &Asked, code: &Opencode| asked.take(code).iter().filter(|a| *a == "who answers in /work").count();
+    let page = || Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) };
+    asked.take(&code);
+    exists(&mut code);
+    code.hear_call(page());
+    code.hear_call(page());
+    assert_eq!(looks(&asked, &code), 1);
+    code.hear_call(now(Answers::Unknown));
+    assert!(window.hear(&mut code).unanswered("/work").is_none(), "nobody can tell that later");
+    open(&mut code, ROOT, "/work");
+    code.hear_call(page());
+    code.hear_call(now(Answers::Unfit));
+    assert!(window.hear(&mut code).unanswered("/work").is_some());
+    code.hear_call(new(lead()));
+    let led = json!({"id": "ses_led", "agent": "lead", "location": {"directory": "/work"}, "time": {"created": 1, "updated": 1}});
+    code.hear_info(theirs::parse_session(&led));
+    open(&mut code, "ses_led", "/work");
+    code.hear_call(Heard::Page { session: "ses_led".into(), asked: 1, messages: page_of(Vec::new(), None) });
+    asked.take(&code);
+    code.hear_call(now(Answers::Unfit));
+    assert!(window.hear(&mut code).unanswered("/work").is_none(), "that one has its agent");
     // It is looked at again from time to time, and a late answer brings nothing back.
     code.hear_call(new(file()));
     code.hear_call(Heard::Picked { session: "ses_a".into() });
@@ -1080,7 +1142,7 @@ fn a_change_that_was_refused_gives_way_to_what_the_server_says() {
     assert_eq!(shown(&mut window, &mut code), ["a", "b", "c"]);
     code.send(Command::Order { session: ROOT.into(), messages: ["c", "b", "a"].map(str::to_owned).into() });
     assert_eq!(shown(&mut window, &mut code), ["c", "b", "a"], "it shows at once");
-    code.hear_call(Heard::Requeued { session: ROOT.into() });
+    code.hear_call(Heard::Requeued { session: ROOT.into(), touched: true });
     list(&mut code, &["a", "c"]);
     assert_eq!(shown(&mut window, &mut code), ["a", "c"]);
 }
