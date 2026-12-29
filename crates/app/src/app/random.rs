@@ -4,7 +4,7 @@
 //! What finds something is that not every step is polled and drawn. A click or a letter then acts on what was drawn before,
 //! while the state behind it has changed. It isn't part of the normal tests: `dev/README.md` says how to run it.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -138,6 +138,8 @@ struct Canvas {
     ratio: Option<f64>,
     /// The tab that is open, and all of them with what they show.
     sides: Vec<(String, Vec<(String, Value)>)>,
+    /// The tabs that the person types in. No agent covers one.
+    held: HashSet<String>,
 }
 
 impl Canvas {
@@ -173,6 +175,20 @@ impl Canvas {
         }
     }
 
+    /// An agent shows something. It waits behind a tab that is held.
+    fn show_unless_held(&mut self, item: Value, beside: bool) {
+        let before: Vec<String> = self.sides.iter().map(|(open, _)| open.clone()).collect();
+        let keeps = before.get(self.front).is_some_and(|open| self.held.contains(open)).then_some(self.front);
+        self.show(item, beside);
+        // Also when only one side has room.
+        self.front = keeps.unwrap_or(self.front);
+        for (before, (open, _)) in before.into_iter().zip(&mut self.sides) {
+            if self.held.contains(&before) {
+                *open = before;
+            }
+        }
+    }
+
     fn close(&mut self, tab: &str) {
         for (open, tabs) in &mut self.sides {
             tabs.retain(|(id, _)| id != tab);
@@ -200,6 +216,8 @@ impl Canvas {
             "show" => self.show(input["item"].clone(), input["beside"] == true),
             "close" => self.close(tab),
             "open" => self.open(tab),
+            "typing" if input["until"].as_i64() > Some(0) => _ = self.held.insert(tab.to_owned()),
+            "typing" => _ = self.held.remove(tab),
             "resize" => self.ratio = input["ratio"].as_f64().map(|ratio| ratio.clamp(0.1, 0.9)),
             _ => {}
         }
@@ -718,7 +736,7 @@ impl Used {
                 }
                 _ => json!({"kind": "file", "path": self.dice.of(&FILES)}),
             };
-            display.show(item, self.dice.one_in(3));
+            display.show_unless_held(item, self.dice.one_in(3));
         } else if self.dice.one_in(3) {
             display.sides.clear();
         } else {

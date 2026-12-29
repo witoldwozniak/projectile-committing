@@ -14,36 +14,27 @@ const WORD: usize = 5;
 /// out here when that is there and passes.
 #[derive(Clone, Copy, PartialEq)]
 enum Known {
-    /// `whoever_writes_on_a_card_goes_on_in_its_chat`, and with it
-    /// `the_keyboard_goes_to_the_text_box_and_not_to_the_button_above_it`: the cursor goes back to where they wrote before
-    /// that, or to a button when that is gone.
-    CardAfterElsewhere,
-    /// `whoever_answers_goes_on_in_the_answer_that_they_wrote`
-    AnswerFieldIsNoPlace,
     /// `a_search_goes_on_when_the_open_conversation_is_deleted`
     SearchEndsWithTheConversation,
     /// `an_answer_is_not_lost_with_the_conversation`
     AnswerGoesWithTheConversation,
-    /// `no_button_gets_the_keyboard_when_an_agent_shows_another_tab`
-    ButtonAfterTheDisplayChanged,
-    /// `a_wider_window_leaves_the_keyboard_on_the_display`
-    ChatAfterTheWindowChanged,
-    /// `the_last_letter_is_not_lost_when_the_text_box_of_a_thread_goes`
-    LastLetterInAThread,
-    /// `an_answer_goes_on_when_its_question_moves_to_the_display` and
-    /// `no_letter_is_lost_when_a_card_moves_to_the_display`
-    CardMovesToTheDisplay,
+    /// `an_address_is_not_covered_while_somebody_types_it`: an empty display has no tab that agents could leave alone.
+    AddressIsCovered,
+    /// `whoever_wrote_on_a_card_goes_back_to_it`: they answer in the other chat then, and stay there.
+    CardIsNoPlace,
+    /// `whoever_types_on_when_their_chat_is_deleted_loses_nothing`: the keyboard goes nowhere then.
+    ChatOnTheDisplayIsDeleted,
+    /// `enter_sends_nothing_right_after_the_keyboard_moved_by_itself`
+    EnterAfterTheKeyboardMoved,
 }
 
 const KNOWN: &[Known] = &[
-    Known::CardAfterElsewhere,
-    Known::AnswerFieldIsNoPlace,
     Known::SearchEndsWithTheConversation,
     Known::AnswerGoesWithTheConversation,
-    Known::ButtonAfterTheDisplayChanged,
-    Known::ChatAfterTheWindowChanged,
-    Known::LastLetterInAThread,
-    Known::CardMovesToTheDisplay,
+    Known::AddressIsCovered,
+    Known::CardIsNoPlace,
+    Known::ChatOnTheDisplayIsDeleted,
+    Known::EnterAfterTheKeyboardMoved,
 ];
 
 /// Whether `fault` isn't mended yet.
@@ -60,9 +51,10 @@ enum At {
     Field(String),
     /// The server has the message, or the answer.
     Received,
-    /// The field went away under whoever typed, so nothing says where it has to be. It is in none of the conversations, but
-    /// perhaps in this one.
-    Astray(Option<String>),
+    /// Typed after the field went away under whoever typed. It has to be in the message of the chat that got the keyboard.
+    Adrift,
+    /// It went with its field, or was told. No message has it.
+    Gone,
 }
 
 /// A message, from Enter until the server has it.
@@ -88,6 +80,8 @@ struct Writer {
     writes: Option<At>,
     /// Rune's path of the last field that they wrote in and that isn't on a card.
     before: Option<String>,
+    /// They went to a card, typed nothing there yet, and wrote elsewhere before. The cursor may still go back there.
+    looks: bool,
     going: Vec<Going>,
     requests: Vec<Waits>,
     /// The cards that could be read for long enough.
@@ -109,6 +103,7 @@ struct Did {
     answered: usize,
     too_soon: usize,
     deleted: usize,
+    adrift: usize,
 }
 
 #[test]
@@ -133,20 +128,21 @@ fn what_somebody_types_ends_up_where_they_typed_it() {
             all.answered += did.answered;
             all.too_soon += did.too_soon;
             all.deleted += did.deleted;
+            all.adrift += did.adrift;
         }
-        let Did { letters, under_a_card, sent, refused, answered, too_soon, deleted } = all;
+        let Did { letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift } = all;
         println!(
             "{windows} windows were used, {broken} broke a rule: {letters} letters, {under_a_card} of them under a card, {sent} messages sent, \
-             {refused} refused, {answered} answers, {too_soon} clicks that came too soon, {deleted} conversations deleted"
+             {refused} refused, {answered} answers, {too_soon} clicks that came too soon, {deleted} conversations deleted, {adrift} letters after their field was gone"
         );
-        (broken, [letters, under_a_card, sent, refused, answered, too_soon, deleted])
+        (broken, [letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift])
     };
-    let did: Vec<(usize, [usize; 7])> = std::thread::scope(|threads| {
+    let did: Vec<(usize, [usize; 8])> = std::thread::scope(|threads| {
         let all: Vec<_> = (0..side_by_side()).map(|nth| threads.spawn(move || work(nth))).collect();
         all.into_iter().map(|one| one.join().expect("it catches what goes wrong")).collect()
     });
     assert_eq!(did.iter().map(|(broken, _)| broken).sum::<usize>(), 0, "windows broke a rule");
-    let never = (0..7).filter(|which| did.iter().all(|(_, did)| did[*which] == 0)).count();
+    let never = (0..8).filter(|which| did.iter().all(|(_, did)| did[*which] == 0)).count();
     assert_eq!(never, 0, "something never happened, so nothing was found out about it");
 }
 
@@ -158,6 +154,7 @@ fn write_in_a_window(seed: u64) -> Did {
         letters: BTreeMap::new(),
         writes: Some(At::Draft("ses_a".into())),
         before: None,
+        looks: false,
         going: Vec::new(),
         requests: Vec::new(),
         old: Vec::new(),
@@ -192,6 +189,30 @@ impl Writer {
         self.used.log.say(what);
     }
 
+    /// The letters that were typed after their field was gone stand in one message, whole and in order. From now on they
+    /// belong to that: whoever looks up sees them there.
+    fn find_what_went_adrift(&mut self) {
+        let adrift: String =
+            self.letters.iter().filter(|(_, at)| **at == At::Adrift).map(|(letter, _)| letter).collect();
+        if adrift.is_empty() {
+            return;
+        }
+        let only = |text: &str| text.chars().filter(|letter| adrift.contains(*letter)).collect::<String>();
+        let drafts = self.app().text_box.state.drafts().map(|draft| (&draft.session, only(&draft.unarrived_text())));
+        let found: Vec<(String, String)> = drafts
+            .filter(|(_, letters)| !letters.is_empty())
+            .map(|(draft, letters)| (draft.clone(), letters))
+            .collect();
+        // A thread can have no text box, and then there is no message that they could go to.
+        let nowhere = found.is_empty() && !self.app().writes_in(self.app().talks_in());
+        self.rule(nowhere || matches!(&found[..], [(_, letters)] if *letters == adrift), || {
+            format!("{adrift} was typed after the field was gone, and is in {found:?}")
+        });
+        let to = found.first().map_or(At::Gone, |(session, _)| At::Draft(session.clone()));
+        self.letters.values_mut().filter(|at| **at == At::Adrift).for_each(|at| *at = to.clone());
+        self.did.adrift += adrift.chars().count();
+    }
+
     /// Ends this window unless `holds`. What it did last is told with it.
     fn rule(&self, holds: bool, broken: impl FnOnce() -> String) {
         if !holds {
@@ -209,7 +230,7 @@ impl Writer {
     }
 
     fn step(&mut self) {
-        if let Some(At::Astray(_)) = self.writes {
+        if self.looks || matches!(self.writes, Some(At::Adrift)) {
             // By now they see that their field is gone, and where the cursor is.
             self.writes = self.sees_the_cursor();
         }
@@ -224,6 +245,14 @@ impl Writer {
                     self.news();
                 }
                 self.types_a_letter();
+                // An Enter for what they were writing sends nothing where the letters went.
+                if !waits(Known::EnterAfterTheKeyboardMoved)
+                    && self.writes == Some(At::Adrift)
+                    && self.used.dice.one_in(3)
+                {
+                    self.say("presses Enter".into());
+                    self.key(Key::Enter, Mods::NONE);
+                }
                 if self.used.dice.one_in(3) {
                     self.frame();
                 }
@@ -253,6 +282,7 @@ impl Writer {
             // It lies over the cards.
             self.old.clear();
         }
+        self.find_what_went_adrift();
         self.check();
     }
 
@@ -282,6 +312,9 @@ impl Writer {
         self.say(format!("types {letter} in {at:?}, with the keyboard in {:?}", self.focus()));
         self.letters.insert(letter, at);
         self.key(Key::Text(letter.to_string()), Mods::NONE);
+        if std::mem::take(&mut self.looks) {
+            self.frame();
+        }
     }
 
     fn does(&mut self) {
@@ -322,7 +355,7 @@ impl Writer {
         self.writes = self.sees_the_cursor();
         // What was typed into a search or an address is gone with it. An answer stays on its card.
         let left = |at: &At| matches!(at, At::Field(key) if !key.starts_with("own-"));
-        self.letters.values_mut().filter(|at| left(at)).for_each(|at| *at = At::Astray(None));
+        self.letters.values_mut().filter(|at| left(at)).for_each(|at| *at = At::Gone);
         self.say(format!("sees the cursor in {:?}, {:?}", self.writes, self.focus()));
     }
 
@@ -382,6 +415,8 @@ impl Writer {
         } else {
             self.did.too_soon += 1
         }
+        let on_a_card =
+            self.focus().is_some_and(|path| path.contains("/request-") && !path.contains(&format!("/request-{id}")));
         let before = self.writes.take();
         host::click(&mut self.used.drawn, &key);
         self.settle();
@@ -392,12 +427,14 @@ impl Writer {
         } else {
             // Whoever answered goes on where they were, unless that was the answer, or the next card is there.
             let gone =
-                matches!(&before, Some(At::Field(key)) if key.contains(&id)) || matches!(before, Some(At::Astray(_)));
-            let own = waits(Known::AnswerFieldIsNoPlace)
-                && matches!(&before, Some(At::Field(key)) if key.starts_with("own-"));
+                matches!(&before, Some(At::Field(key)) if key.contains(&id)) || matches!(before, Some(At::Adrift));
+            let no_place = waits(Known::CardIsNoPlace) && on_a_card;
             let next = self.focus().is_some_and(|path| path.contains("/request-"));
-            self.writes =
-                if gone || next || own { self.sees_the_cursor() } else { before.or_else(|| self.sees_the_cursor()) };
+            self.writes = if gone || next || no_place {
+                self.sees_the_cursor()
+            } else {
+                before.or_else(|| self.sees_the_cursor())
+            };
         }
         self.say(format!("goes on in {:?}, {:?}", self.writes, self.focus()));
     }
@@ -430,24 +467,30 @@ impl Writer {
     fn sees_the_cursor(&mut self) -> Option<At> {
         let at = self.keyboard()?;
         let path = self.focus().unwrap_or_default();
+        self.looks = false;
         // The same chat can stand on the display and be the main one later, which is another place.
         let Some((foot, _)) = path.split_once("/waits-in-") else {
             self.before = Some(path);
             return Some(at);
         };
         let elsewhere = self.before.as_ref().is_some_and(|before| !before.starts_with(foot));
-        (!waits(Known::CardAfterElsewhere) || !elsewhere).then_some(at)
+        self.looks = elsewhere;
+        Some(at)
     }
 
     // What comes from outside
 
     fn news(&mut self) {
+        if self.looks {
+            // They haven't begun, so they see where the cursor is after this.
+            self.writes = None;
+        }
         match self.used.dice.upto(16) {
             0..=4 => self.asks(),
             5 | 6 => self.answered_elsewhere(),
             7 => self.deletes(),
             8..=10 => self.receives(),
-            11 if !waits(Known::ChatAfterTheWindowChanged) || !self.writes_on_the_display() => {
+            11 => {
                 let size = self.used.dice.of(&[(1400.0, 900.0), (1100.0, 900.0), (700.0, 800.0)]);
                 self.say(format!("the window is {size:?} large"));
                 self.used.drawn.set_viewport(size, 1.0);
@@ -455,9 +498,6 @@ impl Writer {
             12 => {
                 let session = self.used.dice.of(&SESSIONS);
                 let ty = self.used.dice.of(&["session.execution.started", "session.execution.succeeded"]);
-                if waits(Known::LastLetterInAThread) && self.writes == Some(At::Draft("ses_c".into())) {
-                    return;
-                }
                 if self.app().store.session(session).is_some() {
                     self.event(session, ty, json!({}));
                 }
@@ -510,11 +550,11 @@ impl Writer {
         let to = match (here, has_draft) {
             (true, _) => At::Received,
             (false, true) => At::Draft(root.clone()),
-            (false, false) => At::Astray(None),
+            (false, false) => At::Gone,
         };
         self.letters.values_mut().filter(|at| **at == field).for_each(|at| *at = to.clone());
         if self.writes.as_ref() == Some(&field) {
-            self.writes = Some(At::Astray(Some(root)));
+            self.writes = Some(At::Adrift);
         }
     }
 
@@ -530,7 +570,8 @@ impl Writer {
         if waits(Known::SearchEndsWithTheConversation) && ends_here && searches {
             return;
         }
-        if waits(Known::ButtonAfterTheDisplayChanged) && self.writes_on_the_display() {
+        let theirs = self.writes == Some(At::Draft(session.clone()));
+        if waits(Known::ChatOnTheDisplayIsDeleted) && theirs && self.writes_on_the_display() {
             return;
         }
         if session == "ses_a" && self.app().store.session("ses_c").is_some() {
@@ -544,7 +585,7 @@ impl Writer {
         self.settle();
         self.did.deleted += 1;
         let known: Vec<String> = self.app().text_box.state.drafts().map(|draft| draft.session.clone()).collect();
-        let (open, beside) = (self.app().here() == session, self.app().talks_in() != self.app().here());
+        let (open, beside) = (self.app().here() == session, self.writes_on_the_display());
         let root = self.app().store.root(&session).to_owned();
         let written = At::Draft(session.clone());
         self.event(&session, "session.deleted", json!({}));
@@ -571,37 +612,36 @@ impl Writer {
         let new: Vec<String> = new.filter(|session| !known.contains(session)).collect();
         self.rule(new.len() < 2, || format!("one conversation makes way for one: {new:?}"));
         // Without a new one, nothing was written there.
-        let to = new.first().map_or(At::Astray(None), |new| At::Draft(new.clone()));
+        let to = new.first().map_or(At::Gone, |new| At::Draft(new.clone()));
         let lost: Vec<char> =
             self.letters.iter().filter(|(_, at)| **at == written).map(|(letter, _)| *letter).collect();
         self.rule(lost.is_empty() || !new.is_empty(), || format!("{lost:?} went with {session}"));
         self.letters.values_mut().filter(|at| **at == written).for_each(|at| *at = to.clone());
-        let astray = At::Astray(Some(session.clone()));
-        let follows = At::Astray(new.first().cloned());
-        self.letters.values_mut().filter(|at| **at == astray).for_each(|at| *at = follows.clone());
-        self.writes.iter_mut().filter(|at| **at == astray).for_each(|at| *at = follows.clone());
         // An answer that nobody gets any more goes to where the conversation goes on, or is told where there is none.
         for waits in gone {
             let field = At::Field(format!("own-{}-k", waits.id));
             let home = if root == session { new.first() } else { Some(&root) };
             let kept = home.and_then(|home| self.app().text_box.state.draft(home)).map(|draft| draft.unarrived_text());
-            let kept = kept.into_iter().chain(self.app().problem.clone()).collect::<String>();
+            let kept = kept.unwrap_or_default();
+            let told = self.app().problem.clone().unwrap_or_default();
             let mine: Vec<char> =
                 self.letters.iter().filter(|(_, at)| **at == field).map(|(letter, _)| *letter).collect();
-            self.rule(mine.iter().all(|letter| kept.contains(*letter)), || {
+            self.rule(mine.iter().all(|letter| kept.contains(*letter) || told.contains(*letter)), || {
                 format!("the answer {mine:?} went with {session}")
             });
-            let to = At::Astray(home.cloned());
-            mine.iter().for_each(|letter| _ = self.letters.insert(*letter, to.clone()));
+            for letter in mine {
+                let home = home.filter(|_| kept.contains(letter));
+                self.letters.insert(letter, home.map_or(At::Gone, |home| At::Draft(home.clone())));
+            }
             if self.writes.as_ref() == Some(&field) {
-                self.writes = Some(to);
+                self.writes = Some(At::Adrift);
             }
         }
         self.writes = match self.writes.take() {
-            Some(at) if at == written => Some(if open { to } else { At::Astray(new.first().cloned()) }),
+            Some(at) if at == written => Some(if open { to } else { At::Adrift }),
             // The new conversation has another display.
-            Some(At::Draft(there)) if open && beside => Some(At::Astray(Some(there))),
-            Some(At::Field(key)) if open && beside && key != "finder-field" => Some(At::Astray(None)),
+            Some(At::Draft(_)) if open && beside => Some(At::Adrift),
+            Some(At::Field(key)) if open && beside && key != "finder-field" => Some(At::Adrift),
             other => other,
         };
     }
@@ -635,13 +675,12 @@ impl Writer {
     /// An agent shows something on the display of the conversation that is open. What stood there may be what somebody
     /// types in.
     fn shows(&mut self) {
-        if waits(Known::ButtonAfterTheDisplayChanged) && self.writes_on_the_display() {
+        if waits(Known::AddressIsCovered) && self.writes == Some(At::Field("display-address".into())) {
             return;
         }
-        let writes_on_a_card = self.writes.is_some() && self.focus().is_some_and(|path| path.contains("/request-"));
-        if waits(Known::CardMovesToTheDisplay) && writes_on_a_card {
-            return;
-        }
+        // The server knows by now where they type. What an agent shows in the very moment of the first letter can cover it.
+        self.frame();
+        self.look_at_what_was_asked();
         let session = self.app().here().to_owned();
         let item = match self.used.dice.upto(4) {
             0 => json!({"kind": "file", "path": "notes.md"}),
@@ -650,22 +689,20 @@ impl Writer {
         };
         let beside = self.used.dice.one_in(3);
         let display = self.used.displays.entry(session.clone()).or_default();
-        display.show(item, beside);
+        let open = |display: &Canvas| display.sides.iter().map(|(open, _)| open.clone()).collect::<Vec<_>>();
+        let before = open(display);
+        display.show_unless_held(item, beside);
+        let covers = !open(display).starts_with(&before) || before.is_empty();
         let answer = Ok(display.told());
         let (here, main) = (At::Draft(session.clone()), self.app().talks_in() == session);
         self.used.hear(Update::Display { ticket: None, session, answer });
         // The search lies over everything, and the main chat isn't on the display.
-        let stays =
-            matches!(&self.writes, Some(At::Field(key)) if key == "finder-field" || main && key != "display-address");
+        let stays = !covers
+            || matches!(&self.writes, Some(At::Field(key)) if key == "finder-field" || main && key != "display-address");
         self.writes = match self.writes.take() {
             Some(at) if at == here || stays => Some(at),
-            Some(At::Draft(session)) => Some(At::Astray(Some(session))),
-            // The card may still stand there, and its words go to its conversation.
-            Some(At::Field(key)) => {
-                let waits = self.requests.iter().find(|waits| key == format!("own-{}-k", waits.id));
-                Some(At::Astray(waits.map(|waits| self.app().store.root(&waits.session).to_owned())))
-            }
-            other => other,
+            Some(_) => Some(At::Adrift),
+            None => None,
         };
     }
 
@@ -691,7 +728,7 @@ impl Writer {
                     self.is_answered(nth, true);
                 }
                 Command::Display { .. } => {
-                    self.used.waiting.push_back((ticket, command));
+                    self.used.waiting.push_front((ticket, command));
                     self.used.answer();
                 }
                 // Nobody asked for these. A space can press a button.
@@ -709,12 +746,10 @@ impl Writer {
         self.say(format!("the window sends {:?} to {session}", prompt.text));
         let sends = self.sends.take();
         self.rule(sends.as_ref() == Some(&session), || format!("sent to {session}, and Enter was for {sends:?}"));
-        let from = [At::Draft(session.clone()), At::Astray(Some(session.clone()))];
+        let from = At::Draft(session.clone());
         for letter in prompt.text.chars().filter(|letter| !letter.is_whitespace()) {
             let at = self.letters.get(&letter);
-            self.rule(at.is_some_and(|at| from.contains(at)), || {
-                format!("{letter} is sent to {session}, and was in {at:?}")
-            });
+            self.rule(at == Some(&from), || format!("{letter} is sent to {session}, and was in {at:?}"));
             let again = self.going.iter().any(|going| going.text.contains(letter));
             self.rule(!again, || format!("{letter} is sent twice"));
         }
@@ -760,10 +795,10 @@ impl Writer {
                     let there = value.is_none_or(|value| holds(&value) == 1);
                     self.rule(there, || format!("{letter} was typed in {key}, and isn't there"));
                 }
-                At::Astray(from) => {
-                    let elsewhere = found.iter().any(|(session, _)| Some(*session) != from.as_deref());
-                    self.rule(!elsewhere, || format!("{letter} was typed for {from:?}, and is in {found:?}"));
+                At::Gone => {
+                    self.rule(found.is_empty(), || format!("{letter} went with its field, and is in {found:?}"))
                 }
+                At::Adrift => {}
             }
         }
     }
