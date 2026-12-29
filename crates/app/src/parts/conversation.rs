@@ -433,12 +433,12 @@ mod tests {
         assert!(drawn.find(&format!("to-the-end-{HERE}")).is_none(), "the newest messages show");
     }
 
-    /// Whoever picks something in a menu with the keys may press Enter once more by mistake. The text box has the keyboard
+    /// Whoever picks something in a menu with the keys, or is done with a field, may press Enter once more by mistake. The text box has the keyboard
     /// again by then, with a message that isn't ready.
     #[test]
     fn an_enter_after_a_menu_sends_no_message() {
         type Picks = fn(&mut Runtime<App>);
-        let ways: [Picks; 5] = [
+        let ways: [Picks; 6] = [
             |drawn| {
                 message_menu(drawn);
                 drawn.update(|_, tx| tx.focus("do-copy-msg_001", true));
@@ -449,6 +449,13 @@ mod tests {
             },
             |drawn| drawn.update(|_, tx| tx.focus(format!("add-{HERE}"), true)),
             |drawn| host::click(drawn, &format!("add-{HERE}")),
+            // A field that goes with the first Enter.
+            |drawn| {
+                message_menu(drawn);
+                host::click(drawn, "do-edit-msg_001");
+                run(drawn, 30);
+                assert!(drawn.find("edit-msg_001").is_some(), "it can be corrected");
+            },
             |drawn| ctrl(drawn, 'k', false),
         ];
         // When nothing else moves, there is only the frame in which the menu goes.

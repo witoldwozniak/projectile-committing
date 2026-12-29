@@ -1983,3 +1983,73 @@ fn the_last_letter_on_a_card_that_goes_is_in_the_message() {
     hears(&mut drawn, THREAD, "form.replied", json!({"id": "frm_2", "answer": {}}));
     assert_eq!(text(&drawn, HERE), "ab");
 }
+
+/// They answer an attempt of a duel, or go to an address, with Enter in the field itself. The field goes, and the next Enter
+/// doesn't send what stands half written in the text box.
+#[test]
+fn an_enter_after_a_field_that_goes_sends_no_message() {
+    use types::tracker::{Author, Content, Duel, Project, ProjectState, Task, Update, sample};
+    let shows = |drawn: &mut Runtime<App>, sides: Value| {
+        let canvas = json!({"revision": 9, "next": 9, "sides": sides, "front": 0, "ratio": 0.5});
+        hears(drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    };
+    for (field, goes) in [("duel-answer-task_a", "task"), ("display-address", "address"), ("own-frm_1-k", "question")] {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "Half a");
+        let task = |id: &str, state: &str| {
+            let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
+                "place": {"folder": "/work"}, "check": "", "state": state, "session": THREAD, "position": 1.0}))
+            .unwrap();
+            sample(id, Author::User, 1, Content::Task(Box::new(task)))
+        };
+        let records = |state: &str| {
+            let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+            let duel = Duel {
+                project: "project_work".into(),
+                task: "task_lamp".into(),
+                attempts: vec!["task_a".into()],
+                kind_of_work: "tests".into(),
+                choice: None,
+            };
+            let project = sample("project_work", Author::User, 1, Content::Project(is));
+            let duel = sample("duel_lamp", Author::User, 1, Content::Duel(duel));
+            Update::All(vec![project, task("task_lamp", "next"), task("task_a", state), duel])
+        };
+        match goes {
+            "task" => {
+                drawn.update(|s, _| s.store.records.apply(records("needs_user")));
+                let tab = json!({"id": "1", "item": {"kind": "duel", "duel": "duel_lamp"}, "by": "user", "shown": 2});
+                shows(&mut drawn, json!([{"open": "1", "tabs": [tab]}]));
+            }
+            "address" => shows(&mut drawn, json!([])),
+            _ => hears(&mut drawn, THERE, "form.created", question()),
+        }
+        clicks(&mut drawn, field);
+        types(&mut drawn, "red");
+        let enter = |drawn: &mut Runtime<App>| {
+            drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+            drawn.key_up(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+            (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        };
+        enter(&mut drawn);
+        match goes {
+            "task" => drawn.update(|s, _| s.store.records.apply(records("working"))),
+            "address" => {
+                let tab = json!({"id": "2", "item": {"kind": "file", "path": "notes.md"}, "by": "user", "shown": 2});
+                shows(&mut drawn, json!([{"open": "2", "tabs": [tab]}]));
+            }
+            _ => says(&mut drawn, THERE, "form.replied", json!({"id": "frm_1", "answer": {}})),
+        }
+        (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        assert!(drawn.find(field).is_none(), "{field} is gone");
+        (0..3).for_each(|_| enter(&mut drawn));
+        assert!(text(&drawn, HERE).starts_with("Half a"), "{field}: {:?}", text(&drawn, HERE));
+        if goes == "question" {
+            assert!(
+                text(&drawn, THERE).starts_with("red"),
+                "the answer is in the message of its chat, and wasn't sent"
+            );
+        }
+    }
+}
