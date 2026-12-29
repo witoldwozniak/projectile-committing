@@ -19,8 +19,10 @@ const MOST: usize = 2000;
 #[derive(Clone, PartialEq)]
 pub struct Shown {
     pub at: Time,
-    /// The size of the window's content, in points.
+    /// The size of the window's content, in the points that things were drawn in.
     pub window: [f32; 2],
+    /// How many points of the desktop one of them was: more than 1 for a user who has everything larger.
+    pub larger: f32,
     /// The folder of the session whose display it was.
     pub directory: String,
     /// What was to be seen. Nothing when something covered it, such as a menu.
@@ -136,7 +138,7 @@ mod tests {
 
     fn shown(at: Time, name: &str) -> Shown {
         let view = View { rect: [0.0; 4], what: What::Terminal { name: name.into() } };
-        Shown { at, window: [800.0, 600.0], directory: "/lighthouse".into(), views: vec![view] }
+        Shown { at, window: [800.0, 600.0], larger: 1.0, directory: "/lighthouse".into(), views: vec![view] }
     }
 
     fn times(record: &Record) -> Vec<Time> {

@@ -6,7 +6,7 @@ plugin. It signs in to the tracker as agents do, and can do no more than they ca
 
 | Tool | Who | What it does |
 |---|---|---|
-| `task_start` | Coordinator | Starts a Worker, or one for each of several models, with a goal, a check, a model and effort, a permission mode, and a folder or new worktree. Also starts a task that is in the tracker as `next` |
+| `task_start` | Coordinator | Starts a Worker, or suggests a [duel](#duels) of several models, with a goal, a check, a model and effort, a permission mode, and a folder or new worktree. Also starts a task that is in the tracker as `next` |
 | `task_go_on` | Coordinator | Has a Worker go on in the conversation that it has |
 | `task_undo` | Coordinator | Starts a task on a branch where exactly the commits of a merged task are taken back, and names later work on the same files |
 | `project_report` | Coordinator | Says how the project stands: now, what waits for the user, what is next |
@@ -23,6 +23,7 @@ task of the session that made the commits.
 | `modes.ts` | The permission modes, and that no task gets more than who started it |
 | `words.ts` | Everything that agents are told |
 | `undo.ts` | Takes commits back in a worktree |
+| `duels.ts`, `names.ts` | Duels, and the names that are hidden in them |
 | `tracker.ts`, `harness.ts` | The tracker, and what is asked of OpenCode |
 | `policy.ts` | The options in [../opencode.json](../opencode.json): the ready-made tasks and every limit |
 
@@ -161,6 +162,43 @@ of both projects. Its Coordinator gets it as the words of an agent of another pr
 
 What this plugin says itself begins with "From: the program that runs tasks", and everything that somebody else wrote stands
 behind `>`.
+
+## Duels
+
+The same task for several models, which the user compares without knowing whose the results are. How it goes from the user's side is in
+[crates/duel/](../../../crates/duel/README.md). Each attempt is a task like any other, and `duels.ts` holds what is different:
+
+- **Only the user starts one.** The plugin begins a duel when its record, the task that was given and every attempt are the user's and
+  nobody has changed them. `task_start` with several models writes the same records in the agent's name, which is a suggestion.
+- **Nobody is told whose an attempt is.** Its model stands in this plugin's storage and in OpenCode, and in the tracker only once the
+  user has chosen. The events about attempts are kept back, and when all are through, one for each comes at the same time, with the
+  names of the models hidden. Its session begins with `ses_duel`, which is how the window knows it before anything else.
+- **The attempts work alone.** They get no tool of the tracker and none that reads other conversations or lists worktrees, `task_list` shows them only
+  their own task, and `message_send` and `note_decision` are refused. A path or a command that leads to the worktrees of
+  others is refused, and so are Git's commands that list what others made. The words of a command count (`alone.ts`), and not what
+  stands in a commit message. Nobody else can write to them or read them.
+- **Each has a branch of its own,** `duel-` and random letters, before it begins. All worktrees share one repository, so two
+  attempts would otherwise make a branch with the same name, and the second would take the first one's commits away. What changes
+  something for all is refused for the same reason: other branches, `git stash`, tags and Git's settings. A clone for each would
+  need none of that, but OpenCode takes a clone for another project, so it would have neither the project's setup and secrets nor
+  its commands for new worktrees, and `origin` would lead to a folder.
+- **Only this program speaks for them.** What the window shows as an attempt's result is an event made by `tasks`, which no
+  conversation is called. Any agent can write an event about any task.
+- **They publish nothing.** Pushing and opening a pull request are refused until the user has chosen the attempt. `merge_pull` refuses
+  the commits of every attempt that didn't win.
+- **After the choice** the winner goes on as a task of the Coordinator. Whoever else still works is stopped. The option `duel` says
+  for how many days (`keep_days`) the other worktrees stay, and how many models can take part (`most`).
+- **What the user takes back gives nothing any more.** An attempt is measured by the user's last word like any other task (above). On
+  top of that, once they have decided the duel, removed it, or ended or put back what was given, its attempts are stopped, and
+  an attempt that didn't win does nothing more by itself, whoever wakes it.
+- **None holds up the others.** An attempt that works, but whose conversation and subagents took no step for `quiet_minutes`, is
+  ended as failed. One that waits for the user or for a limit isn't, a command may be silent as long as OpenCode lets it run, and
+  time in which the computer slept doesn't count.
+
+What stays open: an attempt that looks for the others can find, copy and damage their commits, because all share one `.git` folder. It
+can't tell from there which model made them. Paths into that folder, the others' branches and whatever lists commits are refused, but
+commands are judged by their text, as in [../setups](../setups/README.md). So a script that does it goes through, and so does the hash
+of a commit. An attempt can also start a program that asks GitHub, but nothing of the others is there.
 
 ## What is known not to work
 

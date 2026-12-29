@@ -12,6 +12,12 @@ use crate::{ApprovalsHost, asks, give, usable};
 /// How tall the questions get before they scroll.
 const QUESTIONS: f32 = 400.0;
 
+/// What stands in the card of a request that a duel holds back, and what stands there when that lasts.
+const HELD: &str = "What it is could tell whose an attempt in your duel is. It is shown by itself as soon as it is known who asks \
+                    and what the models are called.";
+const LASTS: &str = "That takes longer than it should. You can go on waiting, or refuse it here. Then the agent gets a no, and \
+                     nobody has seen what it wanted.";
+
 /// What was picked and written for the questions of a request. Nobody has it yet.
 #[derive(Default)]
 pub struct Given {
@@ -181,6 +187,18 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, questions
     let count = questions.questions.len();
 
     let mut card = Card::new(s, session, id);
+    if let Some(no) = types::blind::held(request) {
+        // Not a word of OpenCode's own app, which would show the model.
+        card.head(s, asks(s, session, request, "asks for something", None));
+        card.add(card::words(look, HELD));
+        if !s.approvals().lasts(id) {
+            return card.view::<H>(Vec::new());
+        }
+        card.add(card::words(look, LASTS));
+        let (place, request) = (session.to_owned(), id.to_owned());
+        let refuse = move |s: &mut H, tx: &mut Tx| give(s, &place, &request, no.clone(), tx);
+        return card.view::<H>(vec![card::button(look, format!("refuse-{id}"), "Refuse", live.then_some(refuse))]);
+    }
     let verb = if count == 1 { "asks a question" } else { "asks questions" };
     card.head(s, asks(s, session, request, verb, None));
     if count == 0 {

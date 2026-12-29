@@ -25,6 +25,8 @@ export interface Session {
 	location: { directory: string }
 	metadata?: Record<string, unknown>
 	permissions?: Rule[]
+	/** In US dollars. */
+	cost?: number
 	outcome?: "succeeded" | "failed" | "interrupted"
 	time: { created: number; updated: number; busy?: number; idle?: number }
 }
@@ -38,6 +40,7 @@ export interface Agent {
 export interface Model {
 	id: string
 	providerID: string
+	name?: string
 	variants?: { id: string }[]
 }
 
@@ -145,13 +148,28 @@ export class Harness {
 		}
 	}
 
+	/** The models in a folder, once OpenCode has loaded it. It says that there are none for a moment, also when it names the agents
+	 * already. */
 	async models(directory: string): Promise<Model[]> {
-		return ((await within(`the models in ${directory}`, this.ctx().model.list({ location: { directory } } as any))) as unknown as { data: Model[] }).data
+		const end = Date.now() + START_MS
+		for (let before = -1; ; await Bun.sleep(50)) {
+			const { data } = (await within(`the models in ${directory}`, this.ctx().model.list({ location: { directory } } as any))) as unknown as { data: Model[] }
+			if (data.length > 0 && data.length === before) return data
+			if (Date.now() > end) throw new Refused(`OpenCode names no models in ${directory}, so nobody can work there. The user has to sign in at a provider.`)
+			before = data.length
+		}
+	}
+
+	/** The providers in a folder, with the names that they give themselves. */
+	async providers(directory: string): Promise<{ id: string; name: string }[]> {
+		return ((await within(`the providers in ${directory}`, this.ctx().provider.list({ location: { directory } } as any))) as unknown as { data: { id: string; name: string }[] }).data
 	}
 
 	/** Makes the session, or finds the one with that id. */
 	async create(session: { id: string; directory: string; agent: string; title: string; model?: Choice; mode?: Mode; permissions?: Rule[]; parent?: string }) {
 		const { id, directory, agent, title, model, mode, permissions, parent } = session
+		// A run that begins while there are no models fails, and nothing tries it again.
+		await this.models(directory)
 		const made = this.ctx().session.create({
 			id,
 			title,
@@ -206,6 +224,22 @@ export class Harness {
 	/** Finds worktrees that OpenCode doesn't know, such as one that a kill left half made. */
 	async lookForTrees(projectID: string) {
 		await within("a look for worktrees", this.ctx().worktree.refresh({ projectID } as any))
+	}
+
+	/** Refuses when something in it isn't committed. */
+	async dropTree(projectID: string, directory: string) {
+		await within("the end of a worktree", this.ctx().worktree.remove({ projectID, directory, force: false } as any))
+	}
+
+	/** The conversations in a folder, with their subagents. */
+	async sessionsIn(directory: string): Promise<Session[]> {
+		const all: Session[] = []
+		for (let cursor: string | undefined; ; ) {
+			const page = (await within("the conversations in a folder", this.ctx().session.list((cursor ? { cursor } : { directory, limit: 100 }) as any))) as unknown as { data: Session[]; cursor?: { next?: string } }
+			all.push(...page.data)
+			cursor = page.cursor?.next ?? undefined
+			if (!cursor || page.data.length === 0) return all
+		}
 	}
 
 	async removeTree(projectID: string, directory: string) {

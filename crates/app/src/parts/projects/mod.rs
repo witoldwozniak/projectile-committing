@@ -64,6 +64,9 @@ impl ProjectsHost for App {
     fn listed(&self) -> bool {
         self.lists == (true, true)
     }
+    fn open_duel(&mut self, duel: &str, tx: &mut Tx) {
+        ::duel::open(self, duel, tx);
+    }
     fn same_folders(&self) -> bool {
         self.agents.is_here()
     }

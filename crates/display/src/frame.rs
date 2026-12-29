@@ -314,6 +314,7 @@ fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item)
         Item::Web { address, profile } => web::view(s, session, tab.unwrap_or("over"), address, *profile),
         Item::Terminal { name } => term::view(s, session, name),
         Item::Chat { session } => s.chat(session),
+        Item::Duel { duel } => s.duel(duel),
         Item::Asked { request, path } => changes::view(s, session, &changes::Id::Asked(request.clone(), path.clone())),
     };
     shown::placed::<H>(content, shown::key(session, tab))
@@ -338,6 +339,7 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
         }
         Item::Terminal { name } => name.clone(),
         Item::Chat { session } => format!("# {}", s.name(session)),
+        Item::Duel { .. } => "Duel".to_owned(),
         Item::Asked { path, .. } => last(path),
     }
 }

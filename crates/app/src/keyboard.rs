@@ -30,16 +30,24 @@ pub struct Keyboard {
     lost: bool,
     /// Something else was just given the keyboard, and gets it with the next frame.
     on_its_way: bool,
+    /// What had it in the last frame, as Rune's path, and whether that is a place where one types or reads.
+    last: Option<(String, bool)>,
+    /// The last that they did was a click: whether that was under the messages of a chat.
+    clicked: Option<bool>,
+    /// They pressed a button, and it is gone. The first letter goes into the message of this chat, and nothing else does.
+    waits_for_a_letter: Option<String>,
     /// So many frames the field of an answer was looked for since then.
     looked: u8,
     /// The person pressed something since the window was drawn last. When nothing has the keyboard then, they let go of it,
     /// with Escape or a click on nothing. What goes by itself goes while the window is drawn.
     acts: Cell<bool>,
-    /// The last that they did was a click, so they look at where they are.
-    clicked: bool,
     /// What they typed in went away by itself, and the text box got the keyboard: when that was, or when they typed last since
     /// then.
     moved: Option<f64>,
+    /// The last key pressed a button on a card.
+    presses: bool,
+    /// Such a card is gone, and the text box has the keyboard since then.
+    answered: Option<f64>,
     /// They wrote a message on a card since the last frame.
     on_card: bool,
     /// They wrote something since the last frame.
@@ -61,21 +69,27 @@ const NOTICES: f64 = 0.5;
 /// The whole `window`, in which this hears what the person does and whether anything has the keyboard.
 pub fn heard(window: El) -> El {
     window
-        .on_any_press(|s: &mut App, _, _, _: &mut Tx| {
+        .on_any_press(|s: &mut App, _, _, tx: &mut Tx| {
             s.keyboard.acts.set(true);
-            (s.keyboard.clicked, s.keyboard.moved) = (true, None);
+            let in_foot = s.chats().iter().any(|chat| tx.is_hovered(&foot_key(chat)));
+            (s.keyboard.clicked, s.keyboard.presses) = (Some(in_foot), false);
+            (s.keyboard.moved, s.keyboard.answered, s.keyboard.waits_for_a_letter) = (None, None, None);
         })
         .on_key_preview(|s: &mut App, pressed, tx: &mut Tx| {
             s.keyboard.acts.set(true);
-            s.keyboard.clicked = false;
-            if hits_enter_unaware(s, pressed, tx) {
+            s.keyboard.clicked = None;
+            if hits_enter_again(s, pressed, tx) || hits_enter_unaware(s, pressed, tx) {
                 return true;
             }
+            s.keyboard.presses = presses_on_card(pressed, tx);
             s.keyboard.writes |= matches!(pressed.key, Key::Text(_) | Key::Backspace | Key::Delete | Key::Enter);
             false
         })
         .on_focus_within_change(|s: &mut App, has, _: &mut Tx| {
             s.keyboard.lost = !has && !s.keyboard.acts.get();
+            if has {
+                s.keyboard.waits_for_a_letter = None;
+            }
         })
 }
 
@@ -94,6 +108,21 @@ impl Keyboard {
     pub fn writes_in_chat(&mut self) {
         self.on_card = true;
     }
+}
+
+/// Whether the key presses a button on a card. On the card itself, and in a field, it writes.
+fn presses_on_card(pressed: &KeyEvent, tx: &Tx) -> bool {
+    let presses = matches!(&pressed.key, Key::Enter) || matches!(&pressed.key, Key::Text(words) if words == " ");
+    presses && !tx.text_focused() && tx.focused_path().is_some_and(::approvals::is_on_card)
+}
+
+/// They answered with a key, and press Enter once more at once. The text box has the keyboard by now, and would send what
+/// stands there.
+fn hits_enter_again(s: &mut App, pressed: &KeyEvent, tx: &Tx) -> bool {
+    let Some(before) = s.keyboard.answered.take() else { return false };
+    let again = pressed.key == Key::Enter && tx.clock() - before < NOTICES;
+    s.keyboard.answered = again.then(|| tx.clock());
+    again
 }
 
 /// They were typing something else, and may not have seen yet that it went away. An Enter that was meant for that sends no
@@ -134,7 +163,8 @@ pub fn in_chat_beside(s: &mut App, session: &str, within: bool, tx: &Tx) {
 /// Whether a dialog, the palette or a menu lies over the window, so that nobody reads what waits, or means to press it.
 pub fn covered(s: &App) -> bool {
     let menu = s.right_click.is_some() || ::conversation::covers(s) || ::projects::is_open(s);
-    menu || s.display.state.has_dialog() || crate::closing::layer(s).is_some()
+    let dialog = s.display.state.has_dialog() || ::duel::layer(s).is_some() || crate::closing::layer(s).is_some();
+    menu || dialog
 }
 
 /// Runs before each frame. In the chats `swapped` something came or went that stands in the text box's place.
@@ -145,6 +175,10 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     hold(s, tx);
     let lost = std::mem::take(&mut s.keyboard.lost) && tx.focused_path().is_none();
     s.keyboard.on_its_way = lost;
+    let last = s.keyboard.last.clone();
+    if let Some(path) = tx.focused_path() {
+        s.keyboard.last = Some((path.to_owned(), is_place(path, tx)));
+    }
     if s.page != Page::Talk || covered(s) || !lost && (swapped.is_empty() || stays(swapped, tx)) {
         return false;
     }
@@ -154,7 +188,7 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     chats.retain(|chat| s.text_box.state.draft(chat).is_some());
     let chat = if chats.contains(&here) { Some(here) } else { chats.into_iter().next() };
     let display = |place: &Place| !place.answers && ::projects::is_in_display(&place.path);
-    let typed = s.keyboard.place.as_ref().is_some_and(display) && !s.keyboard.clicked;
+    let typed = s.keyboard.place.as_ref().is_some_and(display) && s.keyboard.clicked.is_none();
     if chat.is_none() && lost && typed {
         // A narrow window shows only the display, where what they typed in is gone.
         s.projects.canvas_first = false;
@@ -166,16 +200,49 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     // They let go of the keyboard, and nothing changed where they would type.
     let idle = tx.focused_path().is_none() && !lost;
     let chat = chat.filter(|chat| !idle || swapped.contains(chat));
+    if let Some(chat) = chat.as_ref().filter(|_| lost && was_a_button(s, last.as_ref())) {
+        s.keyboard.place = None;
+        if !to_card(s, chat, tx) {
+            s.keyboard.waits_for_a_letter = Some(chat.clone());
+        }
+        return true;
+    }
     let goes = chat.is_some();
     chat.into_iter().for_each(|chat| hand_over(s, chat, tx));
     goes
 }
 
+/// Whether they pressed a button that is gone now, and `last` had the keyboard before. Whoever did may press Enter again: for a
+/// question in its place, or by mistake. In the text box that would send what stands there, and nobody can take that back.
+/// What is on a card gives the keyboard back to where they were.
+fn was_a_button(s: &App, last: Option<&(String, bool)>) -> bool {
+    match s.keyboard.clicked {
+        Some(in_foot) => !in_foot,
+        None => last.is_some_and(|(path, is_place)| !is_place && !::approvals::is_card(path)),
+    }
+}
+
+/// The first letter after a button that is gone: they write in the chat again.
+fn wakes(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let is_letter = matches!(&ev.key, Key::Text(words) if !words.trim().is_empty());
+    let Some(chat) = s.keyboard.waits_for_a_letter.take_if(|_| is_letter) else { return false };
+    let writes = s.writes_in(&chat) && approvals::writes_on(s, &chat, ev);
+    if writes {
+        to_text_box(s, &chat, tx);
+    }
+    writes
+}
+
 /// A key that nothing took. Of what is gone since the last look here, a word may still be on its way: it goes on in the
 /// message that it was meant for.
-pub fn key(s: &mut App, ev: &KeyEvent) -> bool {
-    let nowhere = s.keyboard.lost || s.keyboard.on_its_way || s.keyboard.is_unaware();
-    if !nowhere || s.page != Page::Talk || covered(s) {
+pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.page != Page::Talk || covered(s) {
+        return false;
+    }
+    if wakes(s, ev, tx) {
+        return true;
+    }
+    if !(s.keyboard.lost || s.keyboard.on_its_way || s.keyboard.is_unaware()) {
         return false;
     }
     if let Some(place) = s.keyboard.place.as_ref().filter(|place| !place.answers)
@@ -207,7 +274,9 @@ fn unseen(s: &mut App, tx: &Tx) {
     if tx.focused_path().is_none() || covered(s) {
         return;
     }
-    let chats = s.chats();
+    let mut chats = s.chats();
+    // The person just went there from the display, and it is drawn next.
+    chats.extend((!s.projects.canvas_first).then(|| s.here().to_owned()));
     let drafts = s.text_box.state.drafts().filter(|draft| draft.edit.focused && !chats.contains(&draft.session));
     let gone: Vec<String> = drafts.map(|draft| draft.session.clone()).collect();
     for chat in gone {
@@ -247,7 +316,7 @@ fn is_place(path: &str, tx: &Tx) -> bool {
 /// What the person types in goes away by itself, and the text box of another message gets the keyboard. A click that closed it
 /// is no surprise.
 pub fn surprises(s: &mut App, tx: &Tx) {
-    if s.keyboard.place.is_some() && !s.keyboard.clicked {
+    if s.keyboard.place.is_some() && s.keyboard.clicked.is_none() {
         s.keyboard.moved = Some(tx.clock());
     }
 }
@@ -269,6 +338,7 @@ fn hand_over(s: &mut App, chat: String, tx: &mut Tx) {
     if to_card(s, &chat, tx) {
         return;
     }
+    s.keyboard.answered = std::mem::take(&mut s.keyboard.presses).then(|| tx.clock());
     match s.keyboard.place.take_if(|place| place.answers) {
         Some(Place { path, .. }) => {
             give_back(&path, tx);
@@ -337,7 +407,7 @@ fn follow(s: &mut App, tx: &mut Tx) {
     let foot = path.split('/').find(|part| part.starts_with(&foot_key("")));
     let is_place = is_place(path, tx);
     // It was a click into this, and closed nothing.
-    s.keyboard.clicked &= !is_place;
+    s.keyboard.clicked.take_if(|_| is_place);
     let written = std::mem::take(&mut s.keyboard.on_card) && !is_place;
     let place = &mut s.keyboard.place;
     if is_place || written || !::approvals::is_card(path) {

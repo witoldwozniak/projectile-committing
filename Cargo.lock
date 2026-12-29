@@ -635,6 +635,7 @@ dependencies = [
  "host",
  "look",
  "rune",
+ "rune-kit-core",
  "types",
 ]
 
@@ -2148,6 +2149,7 @@ dependencies = [
  "conversation",
  "delivery",
  "display",
+ "duel",
  "editors",
  "host",
  "look",
