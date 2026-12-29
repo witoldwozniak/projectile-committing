@@ -362,7 +362,7 @@ impl App {
 
     /// A key that nothing with the focus took, and no menu. What isn't on screen doesn't get it.
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if voice::key(self, ev, tx) || keyboard::key(self, ev) {
+        if voice::key(self, ev, tx) || keyboard::key(self, ev, tx) {
             return true;
         }
         let talks = self.page == Page::Talk;

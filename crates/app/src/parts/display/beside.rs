@@ -1097,19 +1097,22 @@ fn goes_to(drawn: &mut Runtime<App>, button: &str) {
     frames(drawn);
 }
 
-/// Whoever uses only the keys goes on in the text box, and neither on the next button nor at the top of the window.
+/// Whoever closes something with a key goes on in the text box with the next letter. Until then nothing has the keyboard.
 #[test]
 fn whoever_closes_something_with_a_key_goes_on_in_the_text_box() {
     let mut drawn = as_it_runs(THERE);
     drawn.update(|s, _| s.problem = Some("Something is wrong.".into()));
     frames(&mut drawn);
     goes_to(&mut drawn, "close-problem");
+    // Another line comes above it, and leaves the keyboard on the button.
+    drawn.update(|s, _| s.store.apply(types::Update::Offline("The server is away.".into())));
+    frames(&mut drawn);
     drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
     drawn.key_up(KeyEvent { key: Key::Enter, mods: Mods::NONE });
     frames(&mut drawn);
-    assert!(drawn.state.problem.is_none());
-    types(&mut drawn, " here");
-    assert_eq!(text(&drawn, HERE), " here");
+    assert_eq!((&drawn.state.problem, has_keyboard(&drawn)), (&None, None));
+    [" ", "here", " and on"].into_iter().for_each(|words| types(&mut drawn, words));
+    assert_eq!(text(&drawn, HERE), "here and on");
 }
 
 /// They let go of the keyboard, and it stays so. No key presses anything then.
@@ -1413,4 +1416,64 @@ fn a_look_at_what_waits_out_of_sight_leaves_the_keyboard_in_the_chat() {
     clicks(&mut drawn, "beyond-0");
     types(&mut drawn, "lo");
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello".into()));
+}
+
+/// Whoever pressed a button that goes, such as one that a question takes the place of, may press Enter once more, or a second
+/// time by mistake. That sends no message that they were writing.
+#[test]
+fn an_enter_after_a_button_that_goes_sends_no_message() {
+    let press = |drawn: &mut Runtime<App>, key: Key| {
+        drawn.key(KeyEvent { key: key.clone(), mods: Mods::NONE });
+        drawn.key_up(KeyEvent { key, mods: Mods::NONE });
+        frames(drawn);
+    };
+    let half = || {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "Half a");
+        drawn.update(|s, _| s.problem = Some("Something is wrong.".into()));
+        frames(&mut drawn);
+        drawn
+    };
+    let gone = |drawn: &mut Runtime<App>| {
+        let canvas = json!({"revision": 2, "next": 3, "front": 0, "ratio": 0.5, "sides": []});
+        hears(drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    };
+    for step in 0..5 {
+        let mut drawn = half();
+        match step {
+            // With a key, with a click, and with one that takes longer than a frame.
+            0 => {
+                goes_to(&mut drawn, "close-problem");
+                press(&mut drawn, Key::Enter);
+            }
+            1 => clicks(&mut drawn, "close-problem"),
+            2 => {
+                let (x, y) = drawn.find("close-problem").unwrap();
+                drawn.pointer_down(x, y);
+                frames(&mut drawn);
+                drawn.pointer_up(x, y);
+                frames(&mut drawn);
+            }
+            // The server answers later that a tab is gone.
+            3 => {
+                goes_to(&mut drawn, "close-1");
+                press(&mut drawn, Key::Enter);
+                gone(&mut drawn);
+            }
+            _ => {
+                clicks(&mut drawn, "close-1");
+                gone(&mut drawn);
+            }
+        }
+        for key in [Key::Enter, Key::Text(" ".into()), Key::Enter] {
+            press(&mut drawn, key);
+            frames(&mut drawn);
+        }
+        assert_eq!(text(&drawn, HERE), "Half a", "step {step}");
+        types(&mut drawn, "nd more");
+        assert_eq!(text(&drawn, HERE), "Half and more", "step {step}");
+        press(&mut drawn, Key::Enter);
+        assert_eq!(text(&drawn, HERE), "", "step {step}: they write there again, so it is sent");
+    }
 }
