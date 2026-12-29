@@ -23,6 +23,8 @@ What it does today:
   put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
   conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it
   has in OpenCode, or an icon file in its folder, such as `icon.png` or `public/favicon.svg`, or its first letters.
+- **Duels.** One task goes to several models at once, each in a worktree of its own. You compare what they did without knowing
+  whose it is, and choose one, whose work goes on to review ([more](crates/duel/README.md)).
 - **Channels.** Beside the strip are the project's conversations: the one with its coordinator on top, below it the
   threads that it started (OpenCode's subagents), each with what it is up to, then the other conversations. Finished
   threads go out of sight after a day or by a click, and come back when something happens in them. A thread takes its

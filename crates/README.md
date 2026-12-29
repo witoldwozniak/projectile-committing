@@ -20,7 +20,7 @@ a change elsewhere asks the coordinator.
 | `team/`, apart from `team/config/canvas/` | Tasks and messages between agents |
 | `crates/phone/` (the entry for the browser), `crates/phone-server/` (the program that serves it) | Phone |
 | `crates/tools/` | Tools and project setups |
-| `crates/duel/` | Duel |
+| `crates/duel/`, `crates/app/src/parts/duel.rs`, `crates/types/src/blind.rs`, `team/config/tasks/duel*.ts`, `team/config/tasks/alone.ts`, `team/config/tasks/names.ts` | Duel |
 | `crates/voice/` (a program of its own), `crates/voice-view/` | Voice |
 | `crates/pdf/` | PDFs |
 | `crates/editors/` | Editors. With several builders, one module for each editor |
@@ -29,8 +29,8 @@ a change elsewhere asks the coordinator.
 | `crates/opencode-crates.json` | Everybody takes off what they replaced, and nobody adds anything |
 | `format/README.md` | Tracker and Display, each its own section |
 
-`duel` is empty, and the gallery and the browser check know it already. A program that runs beside the window
-also has to be left out of the browser check in `check.yml`. A new folder with a `Cargo.toml` in `crates/` joins the workspace by
+A program with a store of its own puts `types::Blind` in front of it and sends what `Blind::commands` wants, so that it doesn't
+say whose an attempt in a duel is. A program that runs beside the window also has to be left out of the browser check in `check.yml`. A new folder with a `Cargo.toml` in `crates/` joins the workspace by
 itself. The gallery and the app name the crates they use, so a new one with scenes needs a line in both from the
 coordinator. The same goes for a part that adds a dependency: `Cargo.lock` changes, and the pull request says so.
 
