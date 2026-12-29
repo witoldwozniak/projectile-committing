@@ -111,10 +111,8 @@ pub fn sums<H: ProjectsHost>(s: &H, goings: &Goings) -> HashMap<String, Sum> {
         }
     }
     for waiting in waits::tasks(s) {
-        let (Waiting::Word(record, _) | Waiting::Talk(record, ..)) = waiting else { continue };
-        if let Waiting::Talk(_, _, session) = waiting {
-            asked.insert(session);
-        }
+        let (Waiting::Word(record, task) | Waiting::Talk(record, task, _)) = waiting else { continue };
+        asked.extend(task.session.as_deref());
         if let Some(home) = asks::home_of(s, record) {
             sums.entry(home.to_owned()).or_default().waits += 1;
         }
