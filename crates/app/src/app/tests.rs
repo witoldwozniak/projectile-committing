@@ -2256,6 +2256,16 @@ fn closes_with_a_change(answers: std::rc::Rc<std::cell::Cell<bool>>) -> App {
     app
 }
 
+/// Whatever a part says while nothing else happens is on the screen at once, and not after the next move of the mouse.
+#[test]
+fn what_a_part_says_is_drawn_at_once() {
+    let (mut app, tx) = (app(), &mut Tx::default());
+    (0..3).for_each(|at| _ = app.poll(f64::from(at), tx));
+    assert!(!app.poll(3.0, tx), "nothing happens");
+    host::Host::say(&mut app, "It took too long.".into());
+    assert!(app.poll(4.0, tx) && !app.poll(5.0, tx), "once is enough");
+}
+
 #[test]
 fn a_window_closes_at_once_when_all_is_saved() {
     assert_eq!(closing::asked(&mut app(), &mut Tx::default()), rune::CloseResponse::Close);
