@@ -140,7 +140,7 @@ change the tests' workflow file.
 | `config/opencode.json` | The branch, the workflow and the number of rounds, the ready-made tasks and their limits, and what no role may do |
 | `config/tasks/` | Tasks, messages between agents, decisions and reports ([its README](config/tasks/README.md)) |
 | `config/pull-requests/` | `review_pull` and `merge_pull`. `rules.ts` decides, `github.ts` talks to GitHub |
-| `config/links/` | A link inside a project counts as what it leads to, in every conversation ([its README](config/links/README.md)) |
+| `config/links/` | A link inside a project counts as what it leads to, and a search gives out nothing that reading asks about, in every conversation ([its README](config/links/README.md)) |
 | `config/canvas/` | `canvas_show`, `canvas_close` and `canvas_look`, and what the window asks. The calls are in [format/](../format/README.md). `layout.ts` splits the canvas, `files.ts` says which files may be shown, `store.ts` keeps each canvas in OpenCode's plugin storage |
 | `config/test-server.ts` | A real OpenCode server for the tests |
 | `test-port.ts` | A port that a test's server can have, and another one when somebody else is quicker |

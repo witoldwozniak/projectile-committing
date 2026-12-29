@@ -8,6 +8,9 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 - In "accept edits", a link inside the project that leads out is asked about like the place it leads to. That is a help and no
   wall: somebody can change the link right after the look, a hard link can't be told from the file, and a server without the
   team's plugins goes by the path as it is written ([more](../team/config/links/README.md)).
+- In "accept edits", a search leaves out files such as `.env`, and one in such a file by its name is asked about. An agent may
+  still change these files there, and an edit tells whether the text that it replaces is in them. An agent that is after a password there can
+  also find it out bit by bit with searches that take very long. Whoever has secrets in such a file picks "ask first".
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
 - An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a
