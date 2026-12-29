@@ -180,7 +180,8 @@ mod tests {
             let session = types::Session { id: id.into(), directory: directory.into(), ..types::Session::default() };
             Update::Session(Box::new(session))
         };
-        let why = Update::Unanswered { directory: "/other".into(), why: vec!["Nobody.".into()] };
+        let unanswered = types::agents::Unanswered { why: vec!["Nobody.".into()], ..Default::default() };
+        let why = Update::Unanswered { directory: "/other".into(), unanswered: Some(unanswered) };
         let told = vec![Update::Connected, of("ses_here", "/work"), of("ses_there", "/other"), why];
         let (mut app, _) = hears(told, Memory::default());
         app.poll(0.0, &mut Tx::default());

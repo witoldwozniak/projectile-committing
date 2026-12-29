@@ -138,12 +138,12 @@ What to know about the rest:
   waits until the server has loaded the folder, and then for ten seconds at most, because right after the start of a
   computer the answers are slow. One without an agent gets it just before the person's next message, unless it runs then;
   that waits for a second at most. None is named when it isn't sure: the server doesn't say in time, or it shows a file
-  with settings that it couldn't read. The person hears why in the conversations of that folder (`Unanswered`), also when
-  every agent is switched off, until a new conversation there has an agent, also one that they picked, or the reason is
-  gone: the adapter looks every five seconds while there is one. A thread, a session shown under another one, and one that
-  an agent or a program began never get it. A conversation from before this version that the Coordinator has answered
-  already stays under "Other conversations". Begin a new one. (OpenCode drops a switch to the agent that gave the last
-  whole reply.)
+  with settings that it couldn't read. The person hears why (`Unanswered`), also when every agent is switched off, in the
+  conversations of that folder that have no agent. That ends in the whole folder when a new conversation there has one or
+  the reason is gone: the adapter looks every five seconds while there is one. A thread, a session shown under another
+  one, and one that an agent or a program began never get one. A conversation from before this version that the
+  Coordinator has answered already stays under "Other conversations". Begin a new one. (OpenCode drops a switch to the
+  agent that gave the last whole reply. When the person picks that one, the window only knows that they did.)
 - **A reason** says what happened and what to do, without the method, the address or the status of a call (`reasons.rs`).
   Those go to the terminal. When the server gives a sentence of its own, that sentence is the reason.
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass.
