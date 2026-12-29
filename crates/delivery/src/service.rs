@@ -9,7 +9,7 @@ use types::Author as By;
 use types::blind::Role;
 use types::tracker::{
     Address, Author, Content, Event, Happened, LeadsTo, Mark, MessageRef, Post, Record, Records, Reminder, RuleState,
-    Update as Written,
+    TaskState, Update as Written,
 };
 use types::{
     Agents, BankedReset, Blind, Command, Ended, Halt, Message, Outcome, Part, Refusal, Session, Settings, Sound, Step,
@@ -528,6 +528,7 @@ impl Service {
                     self.take_record(record, now);
                 }
                 self.known().seen = self.memory.now.seen.max(revision);
+                self.take_back_duels();
                 // Those that were done elsewhere, or are gone.
                 let open: HashSet<String> = self.reminders().map(|(id, _, _)| id.to_owned()).collect();
                 self.known().reminders.retain(|id, _| open.contains(id));
@@ -552,6 +553,7 @@ impl Service {
                     }
                 }
                 self.known().seen = self.memory.now.seen.max(revision);
+                self.take_back_duels();
                 self.write_rules(now);
             }
             tracker::News::Offline(why) => {
@@ -1744,7 +1746,7 @@ impl Service {
             return;
         }
         let notice = Notice {
-            key: format!("event {id}"),
+            key: format!("{EVENT}{id}"),
             kind,
             title: format!("{what}{place}"),
             text: shorten(&line(&event.text), policy::BODY),
@@ -1796,6 +1798,42 @@ impl Service {
                 self.outside.windows.tell(who, &Told::NoteGone(key.clone()));
             }
         }
+    }
+
+    /// Takes back what was told of duels once nobody waits for the user there any more.
+    fn take_back_duels(&mut self) {
+        let shown = self.memory.now.shown.values().map(|shown| &shown.notice);
+        let over = shown.filter(|notice| notice.kind == Kind::Question).filter_map(|notice| {
+            let event = notice.key.strip_prefix(EVENT)?;
+            (!self.still_waits(event)).then(|| notice.key.clone())
+        });
+        let over: HashSet<String> = over.collect();
+        if !over.is_empty() {
+            self.take_back(|notice| over.contains(&notice.key));
+        }
+    }
+
+    /// Whether the user still has to do what the event `id` of a duel asked for.
+    fn still_waits(&self, id: &str) -> bool {
+        let asks = |id: &str| match &self.records.get(id)?.content {
+            Content::Event(event) if event.what == Happened::Asked => event.task.clone(),
+            _ => None,
+        };
+        let Some(task) = asks(id) else { return false };
+        let since = self.records.get(id).expect("it was looked up").revision;
+        let is_newest =
+            !self.records.iter().any(|record| record.revision > since && asks(&record.id).as_ref() == Some(&task));
+        let state = match self.records.get(&task).map(|record| &record.content) {
+            Some(Content::Task(task)) => task.state,
+            _ => return false,
+        };
+        is_newest
+            && match self.blind.role(&task) {
+                // A choice or a suggestion, until the duel is decided or gone.
+                Some(Role::Given) => true,
+                Some(Role::Attempt) => state == TaskState::NeedsUser,
+                Some(Role::Lost) | None => false,
+            }
     }
 
     // Reminders and limits
@@ -2160,6 +2198,8 @@ fn about(part: &str) -> About {
 
 /// The name under which the tracker knows this program.
 const NAME: &str = "delivery";
+/// What the key of a notice begins with that tells of an event, before the id of that.
+const EVENT: &str = "event ";
 /// The choices about agents that write to each other.
 const GO_ON: &str = "go_on";
 const STOP: &str = "stop";
