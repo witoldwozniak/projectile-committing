@@ -818,6 +818,73 @@ fn a_message_after_a_step_back_stays_when_the_hidden_ones_go() {
     assert!(texts(&window).is_empty(), "{:?}", texts(&window));
 }
 
+/// The adapter changes the model before it sends the message, so the line that says so stands before it from the start, in
+/// the window that sent it too.
+#[test]
+fn what_the_server_puts_before_a_message_stands_before_it_while_it_is_on_its_way() {
+    let model = |id: &str| json!({"id": id, "providerID": "p"});
+    let line = json!({"id": "msg_switch", "type": "model-switched", "model": model("new"), "previous": model("old"),
+        "time": {"created": 5}});
+    let user = |id: &str| theirs::Message::User { id: id.into(), text: id.to_owned().into() };
+    // It comes as an event, or in a page that was asked for before the message was there.
+    for (by_event, is_taken) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (mut code, mut window) = (new(), Window::default());
+        exists(&mut code);
+        code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(vec![user("msg_1")], None) });
+        let prompt = Prompt { id: code.message_id(), text: "Go".into(), ..Prompt::default() };
+        let id = prompt.id.clone();
+        code.send(Command::Send { session: ROOT.into(), prompt, when: When::Now });
+        if is_taken {
+            code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+        }
+        if by_event {
+            let data = json!({"model": model("new"), "previous": model("old"), "eventID": "evt_switch"});
+            event(&mut code, "session.model.selected", data);
+        } else {
+            let row = theirs::parse_message(&line).unwrap();
+            let asked = code.talks[ROOT].asked();
+            let messages = page_of(vec![user("msg_1"), row], None);
+            code.hear_call(Heard::Page { session: ROOT.into(), asked, messages });
+        }
+        step(&mut code, "msg_reply");
+        window.hear(&mut code);
+        let talk = window.0.talk(ROOT).unwrap();
+        let kinds = talk.messages.iter().map(|message| match message {
+            Message::User(message) => message.text.as_str(),
+            Message::Notice(notice) => &notice.text,
+            Message::Reply(_) => "the reply",
+            other => panic!("{other:?}"),
+        });
+        let kinds: Vec<&str> = kinds.collect();
+        assert_eq!(kinds.len(), 4, "{by_event} {is_taken}: {kinds:?}");
+        assert!(kinds[1].starts_with("The model is"), "{by_event} {is_taken}: {kinds:?}");
+        assert_eq!((kinds[0], kinds[2], kinds[3]), ("msg_1", "Go", "the reply"), "{by_event} {is_taken}");
+    }
+}
+
+/// Several messages in a row, each with a model of its own.
+#[test]
+fn what_the_server_puts_before_a_message_stands_behind_those_that_the_agent_has() {
+    let model = |id: &str| json!({"id": id, "providerID": "p"});
+    for is_delivered in [true, false] {
+        let (mut code, mut window) = (new(), Window::default());
+        exists(&mut code);
+        code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) });
+        let first = say(&mut code, "One");
+        if is_delivered {
+            event(&mut code, "session.inbox.delivered", json!({"inboxID": first}));
+        }
+        say(&mut code, "Two");
+        let data = json!({"model": model("new"), "previous": model("old"), "eventID": "evt_switch"});
+        event(&mut code, "session.model.selected", data);
+        window.hear(&mut code);
+        let messages = window.0.talk(ROOT).unwrap().messages.iter();
+        let at = messages.clone().position(|message| matches!(message, Message::Notice(_))).unwrap();
+        // The second one waits, so it doesn't stand there yet.
+        assert_eq!((messages.count(), at), (2, usize::from(is_delivered)));
+    }
+}
+
 /// Nobody had to read the messages between a message and the step back to it.
 #[test]
 fn a_message_that_the_step_back_hides_goes_even_when_no_page_named_it() {
@@ -1029,6 +1096,84 @@ fn a_used_up_limit_waits_for_the_person_and_goes_on_when_its_time_has_come() {
     code.halts.forget_clock();
     window.hear(&mut code);
     assert!(!asked.has(&code, "go on ses_root with other"), "it was told already");
+
+    // It doesn't get through. That is said once, and the conversation hears how often when it does.
+    for times in 1..=3 {
+        let failed = Some("OpenCode doesn't have any model at the moment.".into());
+        code.hear_call(Heard::WentOn { session: ROOT.into(), id: "msg_later".into(), failed, asked_for: false });
+        let problem = |news: Update| if let Update::Problem(why) = news { Some(why) } else { None };
+        let said: Vec<String> = code.poll().into_iter().filter_map(problem).collect();
+        assert_eq!(said.len(), usize::from(times == 1), "{said:?}");
+        assert!(
+            said.iter().all(|why| why.contains("doesn't have any model") && why.contains("tried again")),
+            "{said:?}"
+        );
+        code.halts.told_ago(1);
+        code.poll();
+        assert!(asked.has(&code, &format!("go on ses_root with other after {times}")));
+    }
+
+    // The person can stop it before the server knows of it.
+    code.send(Command::Stop { session: ROOT.into() });
+    let stops = asked.take(&code);
+    assert!(stops.contains(&"stop ses_root going on everywhere".to_owned()), "{stops:?}");
+    code.hear_call(Heard::WentOn { session: ROOT.into(), id: "msg_later".into(), failed: None, asked_for: false });
+    code.send(Command::Stop { session: ROOT.into() });
+    assert_eq!(asked.take(&code), ["stop ses_root everywhere"], "that one is over, but another window may have one");
+}
+
+/// A model can be gone for good.
+#[test]
+fn what_never_gets_through_is_tried_less_often_and_then_waits_for_the_person() {
+    let hour = 60 * 60 * 1000;
+    // Since when it has been tried, when the last time was, and whether it is told again.
+    for (tried, minutes, again) in [
+        (None, 1, true),
+        (Some(hour / 2), 1, true),
+        (Some(2 * hour), 1, false),
+        (Some(2 * hour), 9, false),
+        (Some(2 * hour), 10, true),
+        (Some(30 * hour), 10, true),
+    ] {
+        let (mut code, asked) = asking();
+        let at = now();
+        let later = json!({"at": at - 40 * hour, "id": "msg_later", "model": null, "tried": tried.map(|ago| at - ago)});
+        let mut info = ran(ROOT, 1, Some(2), json!({}));
+        info["metadata"][crate::halts::NOTE] = json!({"session": ROOT, "made": 5, "restart": true, "later": later});
+        code.hear_info(theirs::parse_session(&info));
+        let details = crate::halts::Details::of(&info);
+        code.hear_call(Heard::Details { session: ROOT.into(), look: 1, details });
+        code.poll();
+        assert!(asked.has(&code, "go on ses_root"), "a window that just came tries it at once");
+        let kept = |code: &Opencode| code.halts.details[ROOT].note.as_ref()?.later.as_ref()?.tried;
+        assert_eq!(kept(&code).map(|since| since < at), Some(tried.is_some()), "the next window knows it");
+        code.halts.told_ago(minutes);
+        code.poll();
+        assert_eq!(asked.has(&code, "go on ses_root"), again, "{tried:?} {minutes}");
+
+        let failed = Some("OpenCode doesn't have it.".into());
+        code.hear_call(Heard::WentOn { session: ROOT.into(), id: "msg_later".into(), failed, asked_for: false });
+        let news = code.poll();
+        let said = news.iter().find_map(|news| if let Update::Problem(why) = news { Some(why) } else { None }).unwrap();
+        let ends = tried == Some(30 * hour);
+        let words = if ends { "waits for you" } else { "tried again" };
+        assert!(said.contains(words) && said.contains("doesn't have it"), "{said}");
+        assert_eq!(asked.has(&code, "forget ses_root"), ends);
+        code.halts.told_ago(20);
+        code.poll();
+        assert_eq!(asked.has(&code, "go on ses_root after 1"), !ends, "{tried:?}");
+    }
+}
+
+#[test]
+fn the_window_says_that_the_server_is_starting_while_a_message_waits_for_it() {
+    let mut code = new();
+    let mut window = Window::default();
+    let mut said = |code: &mut Opencode| window.hear(code).trouble.join(" ");
+    for (loads, says) in [(true, true), (true, true), (false, true), (false, false)] {
+        code.hear_call(Heard::Loads { directory: "/work".into(), loads });
+        assert_eq!(said(&mut code).contains("still starting in /work"), says);
+    }
 }
 
 #[test]
@@ -1225,6 +1370,27 @@ fn an_old_list_shows_neither_a_terminal_nor_a_message_again() {
     code.hear_call(Heard::TakenBack { session: ROOT.into(), message });
     code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(waiting) });
     assert!(window.hear(&mut code).talk(ROOT).unwrap().waiting.is_empty());
+}
+
+/// What it would change may have been changed by hand before this window listened.
+#[test]
+fn an_approval_of_before_is_told_from_one_that_is_asked_for_now() {
+    let (mut code, asked) = asking();
+    exists(&mut code);
+    let approval = |id: &str| {
+        let source = json!({"type": "tool", "messageID": "msg_a", "id": "call_1"});
+        json!({"id": id, "sessionID": ROOT, "action": "edit", "resources": ["a"], "source": source})
+    };
+    asked.take(&code);
+    let epoch = code.requests_read();
+    let permissions = Ok(parse_permission(&approval("per_a")).into_iter().collect());
+    let (session, directory) = (ROOT.to_owned(), Some(String::new()));
+    code.hear(Incoming::Pending { session, directory, epoch, permissions, forms: Ok(Vec::new()) });
+    code.poll();
+    event(&mut code, "permission.asked", approval("per_b"));
+    code.poll();
+    let of = |asked: Vec<String>| asked.into_iter().filter(|asked| asked.starts_with("approval")).collect::<Vec<_>>();
+    assert_eq!(of(asked.take(&code)), ["approval per_a of before", "approval per_b"]);
 }
 
 #[test]
