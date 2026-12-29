@@ -175,6 +175,8 @@ export class Tracker {
 	/** Makes or changes a record in the name of the agent of `session`. The same call twice changes it once. */
 	async save<Fields>(session: string, id: string, revision: number, fields: Fields): Promise<Kept<Fields>> {
 		const [kind] = id.split("_")
+		// The number of the change says nothing without the row that it belongs to.
+		if (this.history === "") await this.at()
 		const saved = await this.#call<Kept<Fields>>(session, "save", { kind, id, revision, fields })
 		if (kind === "task") this.saw(saved as unknown as Kept<Task>)
 		return saved

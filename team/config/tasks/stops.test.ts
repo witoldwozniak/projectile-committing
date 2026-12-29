@@ -516,3 +516,29 @@ test("a Worker whose task was put back is through, whatever an agent makes of it
 	await starts(id)
 	await until("it to be done", async () => (await state(id)) === "done")
 }, LIMIT)
+
+test("putting a task back or moving it approves nothing that the user was shown", async () => {
+	const { id: project, folder } = await world.project("shown")
+	const coordinator = await world.session(folder)
+	const id = "task_shown"
+	const mine = { project, goal: "Mine", place: { folder }, agent: "builder", check: "", state: "next", position: 1, permissions: "ask_first" }
+	await world.save(id, mine)
+	await until("the plugin to see it", async () => (await heard(coordinator)).some((text) => text.includes(id)))
+	await meddles(coordinator, id, { goal: "Theirs", permissions: "full_access" })
+	await starts(id)
+	await until("the question", async () => (await state(id)) === "needs_user")
+	for (const fields of [{ position: 5 }, { state: "next" }]) {
+		const now = await world.task(id)
+		await world.save(id, { ...now.fields, ...fields }, now.revision)
+		await Bun.sleep(2500)
+	}
+	expect(await world.use(coordinator, "task_start", { task: id, why: "x" })).toStartWith("Error")
+	expect((await world.task(id)).fields.session).toBeUndefined()
+	// Their start is what counts, and only the second one: the task was put back since they were asked.
+	world.work("Theirs", done)
+	await starts(id)
+	await until("it to be done, or the question once more", async () => ["done", "needs_user"].includes(await state(id)))
+	if ((await state(id)) === "needs_user") await starts(id)
+	await until("it to be done", async () => (await state(id)) === "done")
+	expect((await world.info((await world.task(id)).fields.session!)).metadata["projectile-committing-mode"]).toBe("full_access")
+}, LIMIT)

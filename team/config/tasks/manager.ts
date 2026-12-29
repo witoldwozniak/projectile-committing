@@ -56,6 +56,8 @@ const RIGHTS = ["agent", "permissions", "place"] as const
 
 /** The changes of a task since its Worker began. */
 interface Followed {
+	/** The Worker. */
+	session: string
 	/** The last one that was seen, and what it says. */
 	revision: number
 	history: string
@@ -68,6 +70,14 @@ interface Followed {
 	back: boolean
 	/** Whether one went by unseen. The tracker keeps only the last one, so nobody can say what it was. */
 	missed: boolean
+}
+
+/** A Worker that a task is about to name, in a save from the revision `from`. */
+interface Beginning {
+	task: string
+	session: string
+	from: number
+	had: Rights
 }
 
 /** Whether the Worker of a session may still work on its task, and why not. */
@@ -248,6 +258,8 @@ export class Manager {
 	 * change count as missed. */
 	#followed = new Map<string, Followed>()
 	#unwritten = new Set<string>()
+	/** The Workers that are just being named in their tasks. */
+	readonly #begins = new Map<string, Beginning>()
 	#policy!: Policy
 	#timer: ReturnType<typeof setInterval> | undefined
 	#listening: { to: Plugin.Context; end: AbortController } | undefined
@@ -414,7 +426,10 @@ export class Manager {
 		// had just taken away.
 		const now = (seen: Seen | undefined): seen is Seen => seen !== undefined && seen.history === this.tracker.history
 		const on = (seen: Seen | undefined) => now(seen) && record.changed_from !== undefined && record.changed_from === seen.revision
-		return (now(known) && known.revision === record.revision) || on(known) || (on(shown) && shown!.says === saying(record.fields))
+		// What they were shown is theirs only when they start it then. They may also move it or put it back, which says nothing about it.
+		const word = await this.#word(record.id)
+		const started = shown !== undefined && word !== undefined && !word.stopped && word.revision > shown.revision && word.revision < record.revision
+		return (now(known) && known.revision === record.revision) || on(known) || (started && on(shown) && shown.says === saying(record.fields))
 	}
 
 	/** Remembers what the user's word is, also while the task is stopped. An agent's change right on top of it leaves it as it is when
@@ -423,11 +438,14 @@ export class Manager {
 		const key = `theirs:${record.id}`
 		const now = this.#seenAs(record)
 		const shown = (await this.#storage.get(`shown:${record.id}`)) as unknown as Seen | undefined
-		if (!isUser(record.changed.by) && shown && shown.history === now.history && shown.revision === record.changed_from && shown.says === now.says) await this.#storage.set(`shown:${record.id}`, now as any)
 		const known = (await this.#storage.get(key)) as unknown as Seen | undefined
 		if (known?.revision === now.revision && known.history === now.history) return known.says === now.says
 		const kept = known !== undefined && known.history === now.history && known.revision === record.changed_from && known.says === now.says
-		if (!kept && !(await this.#isTheirs(record))) return false
+		if (!kept && !(await this.#isTheirs(record))) {
+			// It still says what they were shown, so starting it counts from here too.
+			if (shown && shown.history === now.history && shown.revision === record.changed_from && shown.says === now.says) await this.#storage.set(`shown:${record.id}`, now as any)
+			return false
+		}
 		await this.#storage.set(key, now as any)
 		return true
 	}
@@ -512,28 +530,32 @@ export class Manager {
 		const keep = () => this.#storage.set(key, plan as any)
 		const { session, project } = plan.fields
 		if (!plan.saved) {
-			let began: number
+			this.#begins.set(plan.task, beginningOf(plan))
 			try {
 				const saved = await this.tracker.save(plan.as, plan.task, plan.revision, plan.fields)
 				await this.#sawOpen(saved)
-				began = saved.revision
 				if (plan.theirs) await this.#storage.set(`theirs:${plan.task}`, this.#seenAs(saved) as any)
 			} catch (problem) {
 				if (problem instanceof Unreachable) throw problem
 				// It is ours when the answer of an earlier try got lost and somebody changed something else since.
-				if (!(problem instanceof Conflict && (problem.now as Kept<Task> | undefined)?.fields.session === session)) {
+				if (problem instanceof Conflict && (problem.now as Kept<Task> | undefined)?.fields.session === session) this.#follow(problem.now as Kept<Task>)
+				else {
+					this.#begins.delete(plan.task)
 					await this.#storage.remove(key)
 					throw problem instanceof Conflict ? new Changed(`The task ${plan.task} was changed or started meanwhile, so this didn't start it. Look at it again with \`task_list\`.`) : problem
 				}
-				began = plan.revision
 			}
 			const made: Made = { task: plan.task, project, session }
 			await this.#storage.set(`made:${plan.task}`, made as any)
 			;(await this.#makes()).set(plan.task, made)
 			await this.#heardStart(plan.task)
-			await this.#followFrom({ id: plan.task, revision: began, fields: plan.fields }, plan.fields)
+			// Its own save was read by now. Without that, nobody knows what came after it.
+			const followed = this.#followed.get(plan.task)
+			if (followed?.session !== session) this.#begin(beginningOf(plan), { revision: followed?.revision ?? plan.revision, fields: plan.fields }, true)
+			await this.#writeFollowed()
 			// Whatever ended or stopped it before is over.
 			for (const [name, value] of [["state", "working"], ["stop", ""], ["question", ""], ["nudged", "0"], ["revived", ""], ["begun", beginning(plan.fields)]]) await this.#storage.set(`${name}:${plan.task}`, value!)
+			this.#begins.delete(plan.task)
 			plan.saved = true
 			await keep()
 		}
@@ -611,7 +633,7 @@ export class Manager {
 			if (theirs) await this.#followFrom(record, had, this.#followed.get(record.id)?.back)
 			const followed = this.#followed.get(record.id)
 			if (way === "same" && followed?.back) return BACK
-			if (!followed || followed.missed) return "A change of this task was missed, so it isn't known whether you took something away from it."
+			if (!followed || followed.missed || followed.session !== record.fields.session) return "A change of this task was missed, so it isn't known whether you took something away from it."
 			// Also when an agent put it back.
 			if (followed.taken.length > 0) return "Its permission mode, its role or its place was changed after its Worker began, and a Worker keeps those."
 		}
@@ -627,6 +649,9 @@ export class Manager {
 	#follow({ id, revision, changed_from, changed, fields }: Kept<Task>) {
 		const known = this.#followed.get(id)
 		const { history } = this.tracker
+		const begins = this.#begins.get(id)
+		// The save that names a new Worker, whoever reads it first. Whatever comes after it is measured by what that one begins with.
+		if (begins && begins.session === fields.session && known?.session !== begins.session) return this.#begin(begins, { revision, fields }, changed_from !== begins.from)
 		if (!known || (known.history === history && known.revision >= revision)) return
 		const last = rightsOf(fields)
 		const taken = new Set(known.taken)
@@ -636,17 +661,23 @@ export class Manager {
 			if (isUser(changed.by)) taken.delete(what)
 			if (takesAway(what, known.had, last)) taken.add(what)
 		}
-		this.#followed.set(id, { revision, history, last, had: known.had, taken: [...taken], back: known.back || fields.state === "next", missed: known.missed || known.history !== history || known.revision !== changed_from })
+		this.#followed.set(id, { ...known, revision, history, last, taken: [...taken], back: known.back || fields.state === "next", missed: known.missed || known.history !== history || known.revision !== changed_from })
 		this.#unwritten.add(id)
 	}
 
-	/** From here on nothing was missed: a Worker begins, or what the task says is the user's word. */
-	async #followFrom({ id, revision, fields }: Pick<Kept<Task>, "id" | "revision" | "fields">, had: Rights, back = false) {
+	/** A new Worker's changes count from the save that names it. When only a later one was seen, some may have gone by. */
+	#begin({ task, session, had }: Beginning, { revision, fields }: Pick<Kept<Task>, "revision" | "fields">, missed: boolean) {
+		this.#followed.set(task, { session, revision, history: this.tracker.history, last: rightsOf(fields), had, taken: RIGHTS.filter((what) => takesAway(what, had, fields)), back: fields.state === "next", missed })
+		this.#unwritten.add(task)
+	}
+
+	/** From here on nothing was missed: what the task says is the user's word. */
+	async #followFrom({ id, revision, fields }: Kept<Task>, had: Rights, back = false) {
 		const { history } = this.tracker
 		const known = this.#followed.get(id)
 		// Something newer came meanwhile, and that counts.
 		if (known?.history === history && known.revision > revision) return
-		const now: Followed = { revision, history, last: rightsOf(fields), had: rightsOf(had), taken: RIGHTS.filter((what) => takesAway(what, had, fields)), back, missed: false }
+		const now: Followed = { session: fields.session!, revision, history, last: rightsOf(fields), had: rightsOf(had), taken: RIGHTS.filter((what) => takesAway(what, had, fields)), back, missed: false }
 		if (known && same(known, now)) return
 		this.#followed.set(id, now)
 		this.#unwritten.add(id)
@@ -995,6 +1026,9 @@ export class Manager {
 		if (!this.#made) {
 			const all = await this.#stored<Made>("made:")
 			const followed = await this.#entries("followed:")
+			const plans = await this.#stored<Plan>("start:")
+			// Before anything is read: its save may have arrived without an answer.
+			if (!this.#made) for (const plan of plans) if (!plan.saved) this.#begins.set(plan.task, beginningOf(plan))
 			if (!this.#made) for (const { key, value } of followed) this.#followed.set(key.slice("followed:".length), value as Followed)
 			this.#made ??= new Map(all.map((made) => [made.task, made]))
 		}
@@ -1930,6 +1964,7 @@ const withWorker = (task: Kept<Task>, made: Made | undefined): Kept<Task> => (ta
 /** A message of an agent, which starts whoever gets it. */
 const letter = (_: Pass, as: string, id: string, to: object, text: string): Step => ({ save: { as, id, fields: { to, text } } })
 
+const beginningOf = ({ task, revision, fields }: Plan): Beginning => ({ task, session: fields.session, from: revision, had: rightsOf(fields) })
 const rightsOf = ({ agent, permissions, place }: Rights): Rights => ({ agent, ...(permissions && { permissions }), place })
 /** Whether two values say the same, whatever the order of their parts. */
 const same = (a: unknown, b: unknown): boolean =>

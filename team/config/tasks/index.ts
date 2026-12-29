@@ -30,7 +30,7 @@ const STEP = "projectile-committing-step"
 /** Tools that ask for a permission before they do anything. `execute` only calls others, each of which comes by here. */
 const ASK_THEMSELVES = new Set(["shell", "write", "edit", "patch", "read", "glob", "grep", "webfetch", "websearch", "skill", "subagent", "execute"])
 /** Tools that only tell or show the user something, or end the task. */
-const HARMLESS = /^(question|task_end|task_list|note_decision|message_react|canvas_(show|close|keep|look))$/
+const HARMLESS = /^(question|task_end|task_list|note_decision|message_react|canvas_(show|close|look))$/
 
 /** As many tasks are listed, the open ones first. */
 const LISTED = 60

@@ -95,7 +95,12 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
   it arrives (`#follow`): what was taken away since the Worker began stays taken away, whatever an agent puts back, until the user
   gives it back or starts the task again. The tracker keeps only the last change. When one before it was missed, also while
   OpenCode was off, the user is asked before each step. Two quick changes of a running task are enough for that, also harmless
-  ones. "Stop" and "Start" end it. `random.test.ts` tries all of this in random orders.
+  ones. "Stop" and "Start" end it. The same holds for a Worker on a Coordinator's
+  task that began before the plugin followed its changes: after that update it asks at each step until then. `random.test.ts` tries all of this in random orders.
+- Two things are the user's word on what a task gives: a part that they changed themselves, and their start after they were shown
+  all of it. That they put the task back, move it or save it for another reason says nothing about the rest.
+- Only the user's event stops a task that has failed already. The window always writes it. A save of `failed` over `failed` alone
+  is no stop.
 - Only the user's `started` event starts a task, and once, or that they made it as `working`. What they save holds the whole task,
   so an agent's "working" could stand in it when they only move it.
 - That also holds when the same Worker would go on: only with what is the user's word, or what the Coordinator may give.
