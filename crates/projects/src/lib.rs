@@ -335,10 +335,7 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
         look::button(look, "to-coordinator", "Open the conversation")
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(root.clone()), tx))
     });
-    // It asked, and works again.
-    let kept = s.draft(session).is_some_and(|draft| draft.words.is_some());
-    let kept = if kept { " What you wrote here is kept until it asks again." } else { "" };
-    let words = format!("This thread gets its work from the conversation that started it.{kept}");
+    let words = "This thread gets its work from the conversation that started it.";
     let bar = row()
         .key("thread-bar")
         .w_full()

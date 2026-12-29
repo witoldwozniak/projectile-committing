@@ -214,7 +214,8 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
     let left = if s.projects().asks.all { 0 } else { listed.len().saturating_sub(TASKS) };
     let shown = listed.len() - left;
     let rows = listed.into_iter().take(shown).map(|Listed { record, task, words, color, stops, starts, .. }| {
-        let changed = starts.then(|| asks::changed_since(s, record, task)).flatten();
+        // Rights that somebody raised while it runs are a reason to stop it.
+        let changed = (starts || stops).then(|| asks::changed_since(s, record, task)).flatten();
         let leaves = asks::leaves(s, task).filter(|_| words == "stopped");
         let missed = settled::missed(s, &record.id);
         let row = bits::pressable(look, format!("task-{}", record.id), format!("{}, {words}", task.goal))

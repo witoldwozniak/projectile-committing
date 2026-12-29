@@ -1,13 +1,18 @@
 use look::Look;
 use rune::{AppSpec, Cx, El};
 
+use crate::stage::{Drawn, draw};
+
 /// A picture for the gallery: a part of the window drawn from recorded data. The gallery runs one by its name.
 pub struct Scene {
     /// Its name in the gallery: the part, a slash, and what it shows.
     pub name: &'static str,
     /// What there is to look at, in a sentence.
     pub about: &'static str,
+    /// How wide and how high it is.
+    pub size: (f32, f32),
     run: Box<dyn Fn(Look)>,
+    draw: Box<dyn Fn(Look) -> Box<dyn Drawn>>,
 }
 
 impl Scene {
@@ -27,7 +32,13 @@ impl Scene {
             };
             spec.with_state(make(look)).run();
         };
-        Scene { name, about, run: Box::new(run) }
+        let draw = move |look: Look| -> Box<dyn Drawn> { Box::new(draw(make(look), size, view)) };
+        Scene { name, about, size, run: Box::new(run), draw: Box::new(draw) }
+    }
+
+    /// The scene without a window, for tests that use it like a person.
+    pub fn draw(&self, look: Look) -> Box<dyn Drawn> {
+        (self.draw)(look)
     }
 
     /// Opens the scene, or draws it to a file when Rune's flags ask for that.

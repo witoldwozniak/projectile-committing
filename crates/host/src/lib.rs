@@ -10,11 +10,13 @@
 //! - `scenes()` lists its scenes for the gallery;
 //! - `crates/app/src/parts/<part>.rs` implements the trait for the real window and calls those functions.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod random;
 mod scene;
 mod stage;
 
 pub use scene::Scene;
-pub use stage::{Done, Stage, click, draw, words};
+pub use stage::{Done, Drawn, Stage, click, draw, words};
 
 use look::Look;
 use rune::Tx;
