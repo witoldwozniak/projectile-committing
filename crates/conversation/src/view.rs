@@ -103,8 +103,8 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         .min_h(0.0)
         .w_full()
         .scroll(ScrollSpec::stick_bottom())
-        // What Tab goes to doesn't stop behind "Jump to the newest".
-        .scroll_margin(if room.behind { look.row + 2.0 * space::M } else { 0.0 })
+        // What Tab goes to stops with its whole ring in sight, and not behind "Jump to the newest".
+        .scroll_margin(if room.behind { look.row + 2.0 * space::M } else { size::RING })
         .focusable(true)
         .tab_index(-1)
         .no_focus_ring()
@@ -649,6 +649,7 @@ fn editor<H: ConversationHost>(s: &H, d: &Drawing, id: &str, writing: &Writing) 
     let area = TextArea::new(&writing.edit)
         .read_only(writing.saving)
         .label("What the message says")
+        .pill_colors(look.selected, Some(look.link))
         .auto_grow(1, 12)
         .width(None)
         .on_edit_opt(move |s: &mut H| {
