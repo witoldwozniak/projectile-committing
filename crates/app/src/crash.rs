@@ -160,14 +160,17 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     // Asked once, because it goes on.
     let now = s.clock();
     if now < s.crash.next {
-        if waits(s) {
-            tx.wake_after(Duration::from_secs_f64(s.crash.next - now));
-        }
+        left(s).into_iter().for_each(|left| tx.wake_after(Duration::from_secs_f64(left)));
     } else {
         s.crash.next = now + EVERY;
         look(s);
     }
     s.crash.failed != before
+}
+
+/// In how many seconds the window looks again, also when nothing else happens. `None`: there is nothing to copy.
+pub fn left(s: &App) -> Option<f64> {
+    waits(s).then(|| (s.crash.next - s.clock()).max(0.0))
 }
 
 /// Hands on what changed since the last look.

@@ -3001,9 +3001,13 @@ fn typed_in(file: &str, text: &str) -> (App, std::path::PathBuf) {
 
 #[test]
 fn what_was_typed_a_second_before_a_crash_is_in_the_next_window() {
+    let start = Instant::now();
     let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
-    // By the window's clock. How long the disk takes then is another matter, on a computer that is busy with other tests.
-    app.poll(0.75, &mut Tx::default());
+    // Nothing else happens, and the window wakes when it asked for it. How long the disk takes then is another matter.
+    let left = crate::crash::left(&app).expect("it looks again by itself");
+    // The test begins the window's time anew several times, so what it took so far can come on top.
+    assert!(left <= 0.75 + start.elapsed().as_secs_f64(), "{left}");
+    app.poll(app.clock() + left, &mut Tx::default());
     until(|| copied(&folder, "one\\ntwo"));
     crash(app);
     let mut next = next_window(&folder);
