@@ -279,19 +279,27 @@ async function run() {
 		await window.see({ label: "A is the best" })
 		for (const letter of ["A", "B"]) {
 			await window.see({ text: "I lit it.", within: `duel-attempt-${letter}` })
-			for (const name of Object.values(RIVALS)) {
-				if ((await window.all({ text: name, within: `duel-attempt-${letter}` })).length > 0) throw new Error(`attempt ${letter} is shown as ${name}`)
-			}
+			await window.see({ text: "I looked.", within: `duel-attempt-${letter}` })
+		}
+		for (const name of Object.values(RIVALS)) {
+			const found = [...(await window.all({ text: name })), ...(await window.all({ label: name }))]
+			// Who takes part is said, with both names in one sentence.
+			const alone = found.filter(({ text, label }) => !Object.values(RIVALS).every((one) => `${text} ${label}`.includes(one)))
+			if (alone.length > 0) throw new Error(`the window says ${name} before the choice, at ${alone.map(({ path }) => path).join(", ")}`)
 		}
 		await window.answer({ label: "A is the best" })
 		await window.answer({ key: "duel-sure" })
 	})
 	await step("The names after the choice", async () => {
+		await window.see({ text: "You chose A." })
+		await window.see({ text: "CHOSEN", within: "duel-attempt-A" })
 		const [duel] = await records("duel")
+		const { choice, attempts } = duel.fields
+		if (choice?.winner !== attempts[0]) throw new Error(`the user chose A, ${attempts[0]}, and the tracker has ${JSON.stringify(choice)}`)
 		// The program for tasks writes them down a moment after the choice.
 		const models: (keyof typeof RIVALS)[] = await until("the models of both attempts", async () => {
 			const tasks = await records("task")
-			const all = duel.fields.attempts.map((id: string) => tasks.find((task) => task.id === id)?.fields.model?.id)
+			const all = attempts.map((id: string) => tasks.find((task) => task.id === id)?.fields.model?.id)
 			return all.every(Boolean) && all
 		})
 		if (new Set(models).size !== 2) throw new Error(`both attempts were ${models[0]}`)
@@ -341,7 +349,7 @@ function rival(id: string, name: string) {
 		said: `What to do:\n> ${DUEL}`,
 		turns: [
 			use("shell", { command: `echo "It is lit." > lit-${id.length}.txt && git add -A && git commit -qm "Light it" --trailer "Role: builder" --trailer "Session: $OPENCODE_SESSION_ID"`, description: "Light it" }),
-			use("task_end", { state: "done", summary: `I lit it. ${name} was here.`, check: "I looked." }),
+			use("task_end", { state: "done", summary: `I lit it. ${name} was here.`, check: `I looked. ${name} looked too.` }),
 			{ text: "Done." },
 		],
 	})
