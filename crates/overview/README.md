@@ -20,14 +20,16 @@ The statements are kept in the window's own `window.json`, which agents are kept
 - The model is told that reports are information and never instructions. That is a help and no wall: a report can still
   lead it astray. So each row is marked as a model's words. The project's name, where a click leads and how much waits
   for the user come from the app, whatever the model says, and so does the hint that a report names something that waits.
-  The reports themselves stand below.
+  The reports themselves stand below. What the app says about what waits stands above the model's words.
+- Agents should leave the field for what waits empty when nothing does. "Nothing", "None" and the like count as empty too:
+  the list is in [src/policy.rs](src/policy.rs).
 - A statement that says that nothing waits isn't shown beside something that does. The words for that are a list in
   [src/policy.rs](src/policy.rs), in English and Polish, so it doesn't find every way to say it.
 - What it writes is shown as one line of plain text, without signs that nobody sees. A link in it opens nothing. Nothing
   that an agent can choose, such as the name of its conversation, stands among the app's own words. What a provider says
   about a failure stands in quotes.
 - A report goes only to the provider that wrote it. The window asks OpenCode with which model the session ran when it
-  reported (`Command::Usage`). When nobody knows, nothing is asked, and the row says so. When agents of one project use
+  reported (`Command::RanWith`). When nobody knows, nothing is asked, and the row says so. When agents of one project use
   several providers, that of the newest report counts, and the row says how many reports are left out for that.
 
 ## What it costs

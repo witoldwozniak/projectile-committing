@@ -3,7 +3,7 @@
 
 use rune::Waker;
 
-use crate::{TextBoxHost, keyboard};
+use crate::{TextBoxHost, is_there, keyboard};
 
 /// Whatever turns speech into words.
 pub trait Ears {
@@ -42,6 +42,9 @@ pub(crate) struct Listening {
 
 /// Starts to listen for the text box of `session`, or stops when it does already.
 pub fn toggle<H: TextBoxHost>(s: &mut H, session: &str) {
+    if !is_there(s, session) {
+        return;
+    }
     let state = s.text_box_mut();
     state.deaf = None;
     if let Some(listening) = &mut state.listening {
