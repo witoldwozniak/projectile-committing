@@ -149,6 +149,7 @@ mod tests {
             directory: "/harbor".into(),
             conversation: Conversation::Open(HERE.into()),
             start: false,
+            by_chance: false,
             kept: crate::kept::Kept::read(crate::kept::tests::nowhere()).unwrap(),
         });
         app.attach(std::sync::Arc::new(|| {}));

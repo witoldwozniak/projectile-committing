@@ -225,7 +225,8 @@ pub(crate) fn chat(look: Look) -> Window {
 }
 
 fn failed(look: Look) -> Window {
-    let failure = |message: &str| Failure { kind: "test".into(), message: message.into(), used_up: None };
+    let failure =
+        |message: &str| Failure { kind: "test".into(), message: message.into(), used_up: None, stopped: false };
     let tests = |id: &str| Step {
         error: Some("2 of 40 tests failed".into()),
         ..step(id, "shell", "Run the tests", StepState::Failed)
@@ -236,6 +237,11 @@ fn failed(look: Look) -> Window {
     }
     let ended =
         Notice { id: "m09".into(), ends_turn: true, failure: Some(failure("No credit left.")), ..Notice::default() };
+    let sketch = does(step("c3", "write", "harbor.svg", StepState::Stopped));
+    let mut stopped = reply("m11", 10, 9, vec![text("I draw the piers first."), sketch]);
+    if let Message::Reply(reply) = &mut stopped {
+        reply.failure = Some(Failure { stopped: true, ..failure("It was stopped here.") });
+    }
     let link = "Sign in at [https://bank.example](https://evil.example/x) first.";
     let messages = vec![
         user("m01", 1, "Is it tested?"),
@@ -247,6 +253,8 @@ fn failed(look: Look) -> Window {
         cut,
         user("m08", 9, "Go on."),
         Message::Notice(ended),
+        user("m10", 10, "Draw the whole harbor."),
+        stopped,
     ];
     with(look, messages, Vec::new())
 }
@@ -384,7 +392,8 @@ fn writing(look: Look) -> Window {
     let mut refused = reply("m04", 5, 1, Vec::new());
     if let Message::Reply(reply) = &mut refused {
         let message = "This model can't make pictures.".into();
-        reply.failure = Some(Failure { kind: "provider.invalid-request".into(), message, used_up: None });
+        reply.failure =
+            Some(Failure { kind: "provider.invalid-request".into(), message, used_up: None, stopped: false });
     }
     let messages = vec![
         shown,

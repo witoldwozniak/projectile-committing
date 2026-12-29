@@ -465,6 +465,7 @@ impl Turn {
         match step.state {
             StepState::Done => Goes::Done,
             StepState::Failed => Goes::Failed,
+            StepState::Stopped => Goes::Stopped,
             StepState::Waiting | StepState::Running if self.live && self.is_last(talk, reply) => Goes::Runs,
             StepState::Waiting | StepState::Running => Goes::BrokeOff,
         }
@@ -484,7 +485,8 @@ impl Turn {
     pub fn failed(&self, talk: &Talk) -> usize {
         let steps = self.replies(talk).flat_map(|reply| reply.steps().map(move |step| (reply, step)));
         let steps = steps.filter(|(reply, step)| matches!(self.goes(talk, reply, step), Goes::Failed | Goes::BrokeOff));
-        let replies = self.replies(talk).filter(|reply| reply.failure.is_some() && !self.is_last(talk, reply));
+        let fails = |reply: &Reply| reply.failure.as_ref().is_some_and(|failure| !failure.stopped);
+        let replies = self.replies(talk).filter(|reply| fails(reply) && !self.is_last(talk, reply));
         steps.count() + replies.count()
     }
 
@@ -568,6 +570,8 @@ pub(crate) enum Goes {
     Failed,
     /// It never ended, because the run did.
     BrokeOff,
+    /// Somebody stopped it.
+    Stopped,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
