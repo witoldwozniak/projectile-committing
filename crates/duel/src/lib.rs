@@ -37,6 +37,8 @@ pub use table::words as won;
 #[derive(Default)]
 pub struct State {
     start: Option<start::Form>,
+    /// What was written in a dialog that was closed without a start, by the suggestion that it came from or the project's folder.
+    kept: HashMap<String, start::Form>,
     /// What is typed into a dialog that was closed just before.
     nowhere: TextEdit,
     begins: Option<start::Begins>,
@@ -265,16 +267,18 @@ fn go_on<H: DuelHost>(s: &mut H, id: &str) {
     state.asked.insert(ticket, Asked::GoOn(id.to_owned()));
 }
 
-/// Sends the user's answer to a question of an attempt.
-fn answer<H: DuelHost>(s: &mut H, id: &str) {
-    let Some(session) = task(s, id).and_then(|(_, task)| task.session.clone()) else { return };
-    let Some(directory) = s.store().session(&session).map(|session| session.directory.clone()) else { return };
-    let Some(field) = s.duels_mut().answers.remove(id).filter(|field| !field.text.trim().is_empty()) else { return };
+/// Sends the user's answer to a question of an attempt. Returns whether there was one.
+fn answer<H: DuelHost>(s: &mut H, id: &str) -> bool {
+    let Some(session) = task(s, id).and_then(|(_, task)| task.session.clone()) else { return false };
+    let Some(directory) = s.store().session(&session).map(|session| session.directory.clone()) else { return false };
+    let written = s.duels().answers.get(id).is_some_and(|field| !field.text.trim().is_empty());
+    let Some(field) = s.duels_mut().answers.remove(id).filter(|_| written) else { return false };
     s.duels_mut().problems.remove(id);
     // The harness takes messages only in a conversation that is open.
     s.send(Command::Open { session: session.clone(), directory });
     let prompt = types::Prompt { id: s.message_id(), text: field.text.clone(), ..types::Prompt::default() };
     s.send(Command::Send { session, prompt, when: types::agents::When::Now });
+    true
 }
 
 /// Asks what each attempt changed, once all are through. Before that, the first with changes would be seen to be the fastest.
