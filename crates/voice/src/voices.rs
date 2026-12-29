@@ -85,9 +85,9 @@ impl Voice {
     }
 }
 
-/// Whether so many seconds are enough for the text. Nobody speaks 40 letters in a second.
+/// Whether so many seconds are enough for the text. The fastest voice speaks 16 letters in a second.
 fn could_be_all(text: &str, seconds: f32) -> bool {
-    text.chars().filter(|c| c.is_alphanumeric()).count() as f32 <= 40.0 * seconds
+    text.chars().filter(|c| c.is_alphanumeric()).count() as f32 <= 25.0 * seconds
 }
 
 /// Parts that aren't longer than that, cut where one would take a breath, or else between words.
@@ -96,8 +96,9 @@ fn pieces(text: &str, longest: usize) -> Vec<&str> {
     let mut rest = text.trim();
     while let Some((limit, _)) = rest.char_indices().nth(longest) {
         let begin = &rest[..limit];
-        let breath = begin.rfind([',', ';', ':', '–']).filter(|at| *at > limit / 3);
-        let at = breath.map(|at| at + begin[at..].chars().next().map_or(1, char::len_utf8));
+        // Only before a space, because "1,234" and "main.rs:421" are one word.
+        let breath = [", ", "; ", ": ", "– "].iter().filter_map(|sign| begin.rfind(sign).map(|at| at + sign.len()));
+        let at = breath.max().filter(|at| *at > limit / 3);
         let at = at.or(begin.rfind(' ')).filter(|at| *at > 0).unwrap_or(limit);
         all.push(rest[..at].trim());
         rest = rest[at..].trim();
@@ -161,6 +162,18 @@ mod tests {
             assert!(all.iter().all(|piece| (1..=300).contains(&piece.chars().count())));
             let letters = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
             assert_eq!(letters(&all.concat()), letters(text));
+        }
+    }
+
+    #[test]
+    fn a_long_sentence_is_never_cut_inside_a_number_or_a_name() {
+        for word in ["1,234", "main.rs:421", "10:30", "a;b"] {
+            // Wherever the limit falls.
+            for before in 80..130 {
+                let text = format!("{} {word} {}", "x".repeat(before), "and more words ".repeat(8));
+                let all = pieces(&text, 120);
+                assert!(all.len() > 1 && all.iter().any(|piece| piece.split(' ').any(|one| one == word)), "{all:?}");
+            }
         }
     }
 

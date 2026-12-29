@@ -260,6 +260,8 @@ fn hear(s: &mut App, news: News, tx: &mut Tx) {
         }
         // The window reads them itself, more often, and says from when they are.
         News::Told(Told::Limits(_)) => {}
+        // Only the program for phones is told this.
+        News::Told(Told::Paired(_)) => {}
         // The same without what each is about.
         News::Told(Told::Problems(_)) => {}
         News::Told(Told::Wrong(problems)) => {
@@ -282,6 +284,8 @@ pub fn trouble(s: &App, no_tracker: bool) -> Vec<String> {
     });
     let same = |problem: &&Problem| {
         s.store.offline.as_ref() == Some(&problem.words) || no_tracker && problem.about == About::Tracker
+            // Its note says it in the same words, and can be answered.
+            || problem.about == About::Held && projects::asks_in_a_note(s, &problem.words)
     };
     let problems = link.problems.iter().filter(|problem| !same(problem));
     let words = |problem: &Problem| {

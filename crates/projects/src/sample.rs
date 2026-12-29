@@ -7,7 +7,7 @@ use types::tracker::{
     self, Author, Bookmark, Content, Event, Happened, LeadsTo, MessageRef, ProjectState, Record, Reminder, Report,
     Task, TaskState, sample,
 };
-use types::{ModelChoice, Outcome, Project, Session, Time, Update};
+use types::{Outcome, Project, Session, Time, Update};
 
 use crate::bits::{HOUR, MINUTE};
 
@@ -184,7 +184,7 @@ pub fn night() -> Vec<Record> {
             issue: None,
             goal: goal.into(),
             agent: Some("builder".into()),
-            model: Some(ModelChoice::default()),
+            model: None,
             permissions: None,
             place: Folder::Folder(folder(PROJECTS[at % 3])),
             check: "The tests pass.".into(),
@@ -270,6 +270,21 @@ pub fn night() -> Vec<Record> {
     let reminder = Reminder { on, at: now + 3 * HOUR, note: "Look at the guide once more".into(), done: false };
     records.push(sample("reminder_1", Author::User, now - HOUR, Content::Reminder(reminder)));
     records
+}
+
+/// The user's word that a task stops.
+pub fn stopped(task: &str) -> Record {
+    let event = Event {
+        project: format!("project_{}", PROJECTS[0].to_lowercase()),
+        task: Some(task.into()),
+        who: Author::User,
+        what: Happened::Failed,
+        text: "Stopped it.".into(),
+        why: None,
+        leads_to: None,
+        at: now(),
+    };
+    sample(&format!("event_stops_{task}"), Author::User, now(), Content::Event(event))
 }
 
 /// The event that says what a task gives its agent, before the user starts it again. `at` counts the minutes from the end.
