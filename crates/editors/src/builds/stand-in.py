@@ -5,7 +5,8 @@ the real Baku 0.7.5 answered, and a test compares the two. Its builds are JSON.
 Files beside the link that it is called by change it: `gpu` says that there is a graphics card, `version` which version
 this is, `long` that the result of a script comes in a file,
 `cut` how many objects are missing in a list, `ends` before which call the session ends by itself, once, and `strays` after which call the session has another
-scene and still says that it has the file, always. `calls` gets what was asked."""
+scene and still says that it has the file, always, and `half` that somebody else is in the middle of saving the file when it is
+opened, once. `calls` gets what was asked."""
 
 import base64
 import json
@@ -61,6 +62,15 @@ def main():
         state = {"path": "", "objects": []}
     elif command == "session.open":
         assert given["run_scripts"] == "false"
+        if says("half") is not None:
+            os.remove(os.path.join(HERE, "half"))
+            whole = open(given["path"]).read()
+            open(given["path"], "w").write(whole[:40])
+            if os.fork() == 0:
+                os.closerange(0, 3)
+                time.sleep(0.3)
+                open(given["path"], "w").write(whole)
+                os._exit(0)
         try:
             state = {"path": given["path"], "objects": json.load(open(given["path"]))}
         except ValueError:
