@@ -25,6 +25,7 @@ task of the session that made the commits.
 | `undo.ts` | Takes commits back in a worktree |
 | `duels.ts`, `names.ts` | Duels, and the names that are hidden in them |
 | `tracker.ts`, `harness.ts` | The tracker, and what is asked of OpenCode |
+| `raised.ts` | What the user said that each task gives, and which agent gave it more |
 | `policy.ts` | The options in [../opencode.json](../opencode.json): the ready-made tasks and every limit |
 
 ## What the window does
@@ -80,6 +81,11 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
 - Any other task that the user starts is held to what the project's Coordinator may give. When it gives more, it becomes
   `needs_user`, and an event names every part that differs from the user's own last word, whole. When the user starts it again as
   it is, that is their word. A change by an agent in between is shown again. With a tracker that doesn't say `changed_from`, it becomes `failed`.
+- When an agent gives a task a higher mode, another role or another place than the user had said, the timeline says so, with the
+  agent's name (`raised.ts`). That is only to read afterwards: what may run is decided as above. What the user left out and a
+  Coordinator filled in is no such change. When a change in between went by unseen, the event says that it may have been
+  somebody else, and a lowering by the user that was put back before anybody looked isn't noticed at all: the tracker keeps only
+  the last change.
 - One place decides whether a Worker may run (`#mayRun` in manager.ts), and nothing that starts one works without its pass. A
   Worker keeps the mode, the role and the place that it began with. So when any of these was taken away since, it doesn't go on:
   not with `task_go_on`, a message, a reminder, after a restart, or while its folder is still prepared. The user is asked, and

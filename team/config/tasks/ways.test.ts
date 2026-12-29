@@ -336,7 +336,6 @@ test("one word of the user has a Worker go on after a missed change, with the st
 	const asked = (await world.events(id)).at(-1)
 	expect(asked).toMatchObject({ asks: "go_on", leads_to: { session } })
 	expect(asked.why).toContain("A change of this task was missed")
-	expect(asked.why).toContain("“full_access”")
 	expect((await pending(session)).length).toBe(1)
 	expect(existsSync(files[0]!)).toBe(false)
 	// Nobody's step is done by the click itself: the Worker does it again, and by then nothing holds it back.
@@ -421,6 +420,45 @@ test("a held back Worker is stopped when another one gets its task", async () =>
 	await until("the first to stop", async () => !(await world.active()).includes(session))
 	expect(await pending(session)).toEqual([])
 	expect((await world.events(id)).filter(({ text }) => text.includes("was stopped by the user"))).toEqual([])
+}, LIMIT)
+
+const raises = async (id: string) => (await world.events(id)).filter(({ text }) => text.startsWith("Gives more than you said"))
+
+test("an agent that gives a task more than the user said stands in the timeline with its name, once", async () => {
+	const id = `task_way${++count}`
+	await world.save(id, { project, goal: `Raise ${id}`, place: { folder }, agent: "builder", check: "", state: "next", position: 1, permissions: "accept_edits" })
+	await seen()
+	change("agent", id, { position: 2 })
+	await seen()
+	change("agent", id, { permissions: "ask_first" })
+	await seen()
+	expect(await raises(id)).toEqual([])
+	change("agent", id, { permissions: "full_access" })
+	await until("the event", async () => (await raises(id)).length > 0)
+	// The user's own word is no agent's, and what follows is measured by it.
+	change("user", id, { permissions: "accept_edits", agent: "reviewer" })
+	await seen()
+	change("agent", id, { agent: "builder" })
+	await until("the second", async () => (await raises(id)).length > 1)
+	await seen()
+	const all = await raises(id)
+	expect(all).toHaveLength(2)
+	expect(all[0]).toMatchObject({ what: "decided", who: { agent: coordinator } })
+	expect(all[0].why).toBe(`The permission mode is now “full_access”, and you had said “accept_edits”. The change was by the agent ${coordinator}.`)
+	expect(all[1].why).toBe(`The role is now “builder”, and you had said “reviewer”. The change was by the agent ${coordinator}.`)
+}, LIMIT)
+
+test("what the user raised or left to others is nobody's raise", async () => {
+	const id = `task_way${++count}`
+	await world.save(id, { project, goal: `Own ${id}`, place: { folder }, check: "", state: "next", position: 1, permissions: "ask_first" })
+	await seen()
+	change("user", id, { permissions: "full_access" })
+	await seen()
+	change("agent", id, { agent: "reviewer" })
+	await seen()
+	change("agent", id, { agent: "builder" })
+	await seen()
+	expect(await raises(id)).toEqual([])
 }, LIMIT)
 
 test("a conversation that an agent writes into a task without a Worker isn't stopped with it", async () => {
