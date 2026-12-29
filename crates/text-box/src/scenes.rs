@@ -36,6 +36,9 @@ impl TextBoxHost for Window {
         }
         Ok(taken)
     }
+    fn only_answers(&self, session: &str) -> bool {
+        self.place == Place::Session(session.to_owned()) && self.store.family.parent(session).is_some()
+    }
     #[cfg(test)]
     fn sent(&mut self, _: &str, message: &str, from_field: bool, _: &mut Tx) {
         self.part.went.push((message.to_owned(), from_field));
@@ -51,6 +54,12 @@ pub fn scenes() -> Vec<Scene> {
     let scene = |name, about, size, make| Scene::new(name, about, size, make, draw);
     vec![
         scene("text-box/empty", "Before anything is written", (760.0, 80.0), empty),
+        scene(
+            "text-box/answers",
+            "Where the user only answers: who works there stays as it is",
+            (760.0, 80.0),
+            answers,
+        ),
         scene("text-box/written", "A draft in it", (760.0, 80.0), written),
         scene(
             "text-box/markdown",
@@ -188,6 +197,13 @@ fn written(look: Look) -> Window {
     with(look, SESSION, "Is the lamp lit at dusk?")
 }
 
+/// A thread that asked something.
+pub(crate) const THREAD: &str = "ses_first_room";
+
+fn answers(look: Look) -> Window {
+    with(look, THREAD, "The long way round.")
+}
+
 const MARKED: &str = "# The lamp\n\
     It has to be **bright** and *steady*, see `lamp.rs` and [the guide](https://example.org).\n\
     \n\
@@ -219,7 +235,7 @@ fn chips(look: Look) -> Window {
     };
     chip(Chip::Shortcut("command:review".into()), "/review", " that ");
     chip(Chip::File("docs/guide.md".into()), "@guide.md", " fits what ");
-    chip(Chip::Thread("ses_first_room".into()), "#first-room", " made. Let ");
+    chip(Chip::Thread(THREAD.into()), "#first-room", " made. Let ");
     chip(Chip::Model(model("harbor", "small")), "@Small", " do the pictures.");
     let notes = Attachment { name: "notes.txt".into(), mime: "text/plain".into(), data: Some("A".repeat(400)) };
     draft.files = vec![picture().into(), notes.into()];

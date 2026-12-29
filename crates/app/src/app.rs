@@ -493,9 +493,10 @@ impl App {
         self.bring(session.to_owned(), tx);
     }
 
-    /// Whether the open conversation takes messages from the person. A thread takes them from its coordinator only.
+    /// Whether the open conversation takes messages from the person. A thread takes them from its coordinator only, until it
+    /// asks the person something.
     pub fn writes(&self) -> bool {
-        self.store.family.parent(&self.open).is_none()
+        self.store.family.parent(&self.open).is_none() || ::projects::answers(self, &self.open)
     }
 
     /// Starts a conversation in the project in the folder `home`. The harness hears of it with its first message.
@@ -624,8 +625,9 @@ impl App {
         let Some(draft) = self.text_box.state.draft(session) else { return };
         let (mut moved, open) = (draft.moved_to(self.agents.session_id()), self.open == session);
         let empty = moved.is_empty();
+        // In a thread the person may have written an answer.
         let writes = self.store.family.parent(session).is_none();
-        let instead = (writes && (open || !empty)).then(|| {
+        let instead = (!empty || writes && open).then(|| {
             let kept = if empty { "" } else { " What you wrote and didn't send is here." };
             moved.notice = Some(format!("The conversation was deleted. This is a new one.{kept}"));
             self.start(moved)

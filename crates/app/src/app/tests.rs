@@ -900,6 +900,85 @@ fn a_stop_that_is_made_again_is_no_error() {
     assert_eq!(drawn.state.problem, None);
 }
 
+/// A thread gets its work from its coordinator, and has no text box. It gets one when its Worker asked the user something,
+/// for as long as the task waits for the answer.
+#[test]
+fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
+    use types::tracker::{Author, Content, Event, Happened, Project, ProjectState, Task, TaskState, Update, sample};
+    const THREAD: &str = "ses_thread";
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1), session(THREAD, Some(ROOT), "/work", 2)]);
+    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let task = |state: TaskState, revision: u64| {
+        let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
+            "place": {"folder": "/work"}, "check": "", "state": state, "session": THREAD, "position": 1.0}))
+        .unwrap();
+        let record = sample("task_lamp", Author::User, 1, Content::Task(Box::new(task)));
+        types::tracker::Record { revision, ..record }
+    };
+    let asks: Event = serde_json::from_value(
+        json!({"project": "project_work", "task": "task_lamp", "who": {"agent": THREAD}, "at": 1,
+        "what": Happened::Asked, "text": "Asked: red or blue?", "why": "Red or blue?"}),
+    )
+    .unwrap();
+    let project = sample("project_work", Author::User, 1, Content::Project(is));
+    let asks = sample("event_asks", Author::Agent(THREAD.into()), 2, Content::Event(asks));
+    told.borrow_mut().news.push(Update::All(vec![project, task(TaskState::Working, 1), asks]));
+    app.go(Place::Session(THREAD.into()), &mut Tx::default());
+    let size = (1300.0, 900.0);
+    let spec = rune::AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: rune_theme_opencode::FAMILIES,
+        poll: Some(|s: &mut App, now, tx: &mut Tx| s.poll(now, tx)),
+        ..rune::AppSpec::new("test", size, || unreachable!("the state is made above"), crate::view::view)
+    };
+    let mut drawn = spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0));
+    let settle = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let field = format!("text-box-{THREAD}/prompt");
+    settle(&mut drawn);
+    assert!(drawn.find("thread-bar").is_some() && drawn.find(&field).is_none());
+
+    // It takes the keyboard from nobody.
+    told.borrow_mut().news.push(Update::Record(Box::new(task(TaskState::NeedsUser, 2))));
+    settle(&mut drawn);
+    assert!(drawn.find("thread-bar").is_none() && drawn.find(&field).is_some());
+    assert!(!drawn.state.writing().edit.focused);
+    let picks = ["agent", "model", "effort", "permissions"].map(|pick| drawn.find(&format!("{pick}-{THREAD}")));
+    assert_eq!(picks, [None; 4]);
+    let said = host::words(&mut drawn);
+    assert!(said.contains("Red or blue?") && said.contains("Paint the lamp"), "{said}");
+
+    let works = |drawn: &mut rune::Runtime<App>, what: &str| {
+        let what = format!("session.execution.{what}");
+        drawn.update(|s, _| event(s, &what, json!({"sessionID": THREAD})));
+    };
+    // The answer goes out as an ordinary message, whatever was picked. What is written after it stays.
+    host::click(&mut drawn, &field);
+    drawn.update(|s, _| {
+        s.writing_mut().pick.permissions = Some(types::agents::PermissionMode::FullAccess);
+        s.writing_mut().edit.insert("Red.");
+    });
+    drawn.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE });
+    settle(&mut drawn);
+    drawn.update(|s, _| s.writing_mut().edit.insert("Dark red."));
+    works(&mut drawn, "started");
+    settle(&mut drawn);
+    assert!(drawn.find("thread-bar").is_some() && drawn.find(&field).is_none());
+    assert!(!drawn.state.writing().edit.focused);
+    assert_eq!(drawn.state.writing().edit.text, "Dark red.");
+    assert!(host::words(&mut drawn).contains("What you wrote here is kept"));
+    drawn.update(|s, tx| {
+        assert!(!text_box_part::key(s, &rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE }, tx))
+    });
+
+    // It is deleted while nobody can write there. What they wrote isn't.
+    drawn.update(|s, _| delete(s, THREAD));
+    assert_eq!(drawn.state.writing().edit.text, "Dark red.");
+    assert!(drawn.state.writes());
+}
+
 /// The note can be answered, so it is the one that stays. Without it the question must not get lost.
 #[test]
 fn agents_that_were_held_back_stand_above_the_page_only_without_their_note() {

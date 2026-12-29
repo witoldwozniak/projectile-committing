@@ -13,7 +13,7 @@ use crate::commands::{self, Own, What};
 use crate::draft::Rows;
 use crate::keep::Broken;
 use crate::written::{Chip, Written};
-use crate::{Asked, TextBoxHost, aside, choice, focus, least, ready, submit};
+use crate::{Asked, ONLY_ANSWERS, TextBoxHost, aside, choice, focus, least, ready, submit};
 
 /// A list that a button opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,6 +155,7 @@ pub(crate) fn typed<H: TextBoxHost>(s: &H, session: &str) -> Option<Typed> {
             Some((name, rest)) => {
                 if let [What::Own(own)] = commands::named(s, session, name)[..]
                     && own.takes_words()
+                    && own.fits(s, session).is_ok()
                 {
                     return Some(Typed::Words(own, rest.words().1));
                 }
@@ -376,6 +377,9 @@ fn chosen(rows: Vec<Row>, at: usize) -> Option<(Vec<Row>, usize)> {
 
 /// Opens `kind`, or closes it when it is open.
 pub fn open<H: TextBoxHost>(s: &mut H, session: &str, kind: Kind, tx: &mut Tx) {
+    if matches!(kind, Kind::Agent | Kind::Model | Kind::Effort | Kind::Permissions) && s.only_answers(session) {
+        return s.say(ONLY_ANSWERS.into());
+    }
     // What these offer changes the message as a whole.
     if matches!(kind, Kind::Add | Kind::Aside | Kind::Earlier | Kind::Which(_)) && !ready(s, session) {
         return;

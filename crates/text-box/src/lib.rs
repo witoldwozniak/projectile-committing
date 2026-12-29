@@ -199,6 +199,12 @@ pub trait TextBoxHost: Host {
         change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
     ) -> Result<T, String>;
 
+    /// Whether the user can only answer in `session`, because somebody else says who works there and with what: the agent,
+    /// the model, the effort and the mode stay as they are, and so does what was said.
+    fn only_answers(&self, _session: &str) -> bool {
+        false
+    }
+
     /// The message `message` of `session` went out. `from_field`: it left the text box just now, whose key is `text-box-` and
     /// the session. Others waited above it, and can go out by themselves, also in a conversation that isn't on screen.
     fn sent(&mut self, _session: &str, _message: &str, _from_field: bool, _tx: &mut Tx) {}
@@ -212,6 +218,9 @@ fn ready<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
     }
     ready.is_ok()
 }
+
+/// Why something can't be changed where the user only answers.
+const ONLY_ANSWERS: &str = "Here you only answer. This thread goes on with what its task gives.";
 
 /// Gives the keyboard to the text box of `session`.
 pub fn focus(session: &str, tx: &mut Tx) {
@@ -416,6 +425,9 @@ fn group(look: &Look, key: String) -> El {
 fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let look = s.look();
     let session = &draft.session;
+    if s.only_answers(session) {
+        return group(look, format!("picked-{session}")).children(fullness(s, session));
+    }
     let now = choice::now(s, session);
     let picks = |kind: Kind, name: &str, says: String, help: String| {
         let here = session.clone();

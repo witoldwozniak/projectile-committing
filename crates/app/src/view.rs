@@ -89,8 +89,12 @@ pub fn colors(look: &Look) -> Pal {
 /// The open conversation or thread, with the text box under it, or the request that waits in its place. `alone`: there is
 /// no room for the canvas beside it.
 fn chat(s: &App, p: &Pal, alone: bool) -> El {
-    let foot = approvals::request(s, p)
-        .unwrap_or_else(|| if s.writes() { text_box::view(s) } else { projects::thread_foot(s, p) });
+    let foot = approvals::request(s, p).unwrap_or_else(|| {
+        if !s.writes() {
+            return projects::thread_foot(s, p);
+        }
+        rune::col().w_full().children(::projects::asked_here(s, s.here())).child(text_box::view(s))
+    });
     rune::col()
         .key("chat")
         .child(conversation::view(s, p, s.here(), projects::heading(s, p, alone)))

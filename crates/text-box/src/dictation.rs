@@ -59,6 +59,13 @@ pub fn toggle<H: TextBoxHost>(s: &mut H, session: &str) {
     s.text_box_mut().ears.listen(wake);
 }
 
+/// Stops listening for the text box of `session`, which isn't drawn any more. What was said stays in it.
+pub fn finish<H: TextBoxHost>(s: &mut H, session: &str) {
+    if s.text_box().listening.as_ref().is_some_and(|listening| listening.session == session) {
+        toggle(s, session);
+    }
+}
+
 /// Stops listening, and takes the words back out.
 pub fn discard<H: TextBoxHost>(s: &mut H) {
     let state = s.text_box_mut();

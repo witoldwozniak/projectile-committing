@@ -274,6 +274,17 @@ pub fn with_layers<H: ProjectsHost>(s: &H, on: El) -> El {
     over.into_iter().flatten().fold(on, |on, layer| on.portal(LAYER, layer))
 }
 
+/// Whether the user can write in the thread `session`: its Worker asked them something, and its task waits for the answer.
+/// They only answer there. Who works in it, and with what, is what its task gives.
+pub fn answers<H: ProjectsHost>(s: &H, session: &str) -> bool {
+    waits::answers(s, session).is_some()
+}
+
+/// What the Worker of the thread `session` asked. It stands above the text box while [`answers`] says that there is one.
+pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
+    asks::asked_here(s, session)
+}
+
 /// What stands under a thread. Its Coordinator tells it what to do, so there is no text box.
 pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
     let look = s.look();
@@ -288,7 +299,10 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
         look::button(look, "to-coordinator", "Open the conversation")
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(root.clone()), tx))
     });
-    let words = "This thread gets its work from the conversation that started it.";
+    // It asked, and works again.
+    let kept = s.draft(session).is_some_and(|draft| draft.words.is_some());
+    let kept = if kept { " What you wrote here is kept until it asks again." } else { "" };
+    let words = format!("This thread gets its work from the conversation that started it.{kept}");
     let bar = row()
         .key("thread-bar")
         .w_full()

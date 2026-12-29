@@ -27,6 +27,9 @@ impl TextBoxHost for App {
     fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
         self.kept.take(part, change)
     }
+    fn only_answers(&self, session: &str) -> bool {
+        self.store.family.parent(session).is_some()
+    }
     fn sent(&mut self, session: &str, message: &str, from_field: bool, _: &mut Tx) {
         self.arrange();
         // Nobody did anything just now when one goes out that waited: what they look at stays, and so does an error.

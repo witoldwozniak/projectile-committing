@@ -15,7 +15,7 @@ use types::{
 
 use crate::dictation::Heard;
 use crate::draft::Comes;
-use crate::scenes::{HARBOR, Script, Window, model, picture, queue_stopped, window, with};
+use crate::scenes::{HARBOR, Script, THREAD, Window, model, picture, queue_stopped, window, with};
 use crate::{Attached, Chip, Draft, Picked, State, Written, commands};
 
 const SIZE: (f32, f32) = (760.0, 700.0);
@@ -1736,6 +1736,49 @@ fn the_model_and_the_effort_are_picked_by_command() {
     press(&mut drawn, Key::Enter);
     assert_eq!(draft(&drawn).pick.model, Some(ModelChoice { effort: Some("low".into()), ..model("garden", "wide") }));
     assert_eq!(text(&drawn), "");
+}
+
+/// Somebody else says who works in a thread, and with what. The user only answers its question.
+#[test]
+fn an_answer_changes_nothing_about_who_works_there() {
+    let mut drawn = on(window(Look::dark(), THREAD));
+    for button in ["agent", "model", "effort", "permissions"] {
+        assert!(drawn.find(&format!("{button}-{THREAD}")).is_none(), "{button}");
+    }
+    // The keys for the model, the effort and the mode.
+    for key in ['m', 'e', 'a'] {
+        press_with(&mut drawn, Key::Command(key), CTRL_SHIFT);
+        assert!(matches!(last(&drawn), Done::Said(why) if why.contains("only answer")), "{key}: {:?}", last(&drawn));
+        assert!(drawn.state.part.menu.is_none());
+        drawn.state.done.clear();
+    }
+    for command in ["/model wide", "/effort low", "/rewind"] {
+        type_in(&mut drawn, command);
+        press(&mut drawn, Key::Enter);
+        assert!(matches!(last(&drawn), Done::Said(why) if why.contains("only answer")), "{command}");
+        assert_eq!((asked(&drawn), text(&drawn)), (vec![], command.to_owned()));
+        change(&mut drawn, |draft| draft.edit = TextEdit::new(""));
+        click(&mut drawn, &format!("text-box-{THREAD}/prompt"));
+    }
+    // What was picked before, or put aside elsewhere, doesn't go out either.
+    let full =
+        Picked { permissions: Some(PermissionMode::FullAccess), agent: Some("build".into()), ..Picked::default() };
+    change(&mut drawn, |draft| {
+        draft.pick = full;
+        draft.edit.insert_pill(Chip::Shortcut("command:init".into()).id(), "/init");
+    });
+    press(&mut drawn, Key::Enter);
+    assert!(asked(&drawn).is_empty() && matches!(last(&drawn), Done::Said(_)));
+    change(&mut drawn, |draft| {
+        draft.edit = TextEdit::new("The long way round.");
+        draft.edit.focused = true;
+    });
+    press(&mut drawn, Key::Enter);
+    let (prompt, when) = sent(&drawn);
+    assert_eq!((&*prompt.text, when), ("The long way round.", When::Now));
+    assert_eq!((prompt.agent, prompt.model, prompt.permissions, prompt.shortcut), (None, None, None, None));
+    // One of the harness's commands can bring its own agent and model.
+    assert!(commands::all(&drawn.state, THREAD).iter().all(|command| command.from == "This app"));
 }
 
 #[test]

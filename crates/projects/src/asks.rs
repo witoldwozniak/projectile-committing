@@ -11,10 +11,13 @@ use types::tracker::{
 use types::{Command, Refusal, ShortcutKind, Ticket, Time, Update};
 
 use crate::channels::COORDINATOR;
-use crate::{ProjectsHost, bits, home, settled};
+use crate::{ProjectsHost, bits, home, settled, waits};
 
 /// How long a report is waited for. An agent has to write it, after what it does now.
 const WAITS: Time = 10 * bits::MINUTE;
+
+/// How high a question above the text box may be. A longer one scrolls.
+const QUESTION: f32 = 160.0;
 
 /// How long the plugin may take until a task that was started has a session. It looks every two seconds.
 const TAKES: Time = bits::MINUTE;
@@ -42,6 +45,11 @@ pub struct Asks {
     untrue: Vec<String>,
     /// Home lists all tasks, and not only the first.
     pub all: bool,
+    /// The conversations that waiting tasks name and the window didn't know, which the server was asked for.
+    looked_up: HashSet<String>,
+    /// The conversations in which a Worker waits for the user's answer. The channels ask for each of theirs, so it is looked
+    /// up once a frame.
+    asking: HashSet<String>,
     /// The folders whose catalogs came since the server was away. `None`: it never was.
     read_again: Option<HashSet<String>>,
     /// When something will have been waited for long enough.
@@ -103,6 +111,7 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update) {
             let asks = &mut s.projects_mut().asks;
             asks.read_again = Some(HashSet::new());
             asks.began.clear();
+            asks.looked_up.clear();
             return asks.listed = false;
         }
         Update::AllSessions => return s.projects_mut().asks.listed = true,
@@ -230,6 +239,13 @@ fn came<H: ProjectsHost>(s: &mut H, record: &Record) {
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     stop_again(s);
     take_back(s);
+    look_up(s);
+    let asking = waits::tasks(s).into_iter().filter_map(|waiting| match waiting {
+        waits::Waiting::Talk(_, _, session) => Some(session.to_owned()),
+        _ => None,
+    });
+    let asking = asking.collect();
+    let came = std::mem::replace(&mut s.projects_mut().asks.asking, asking) != s.projects().asks.asking;
     let waits = s.projects().asks.reports.values().filter(|asked| asked.problem.is_none());
     let reports = waits.map(|asked| asked.at + WAITS);
     let tasks = s.store().records.iter().filter_map(|record| match &record.content {
@@ -247,7 +263,29 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
         tx.wake_after(std::time::Duration::from_millis((next - now) as u64 + 1));
     }
     let before = std::mem::replace(&mut s.projects_mut().asks.next, next);
-    before.is_some_and(|before| before <= now)
+    came || before.is_some_and(|before| before <= now)
+}
+
+/// The conversations in which a Worker waits for the user's answer.
+pub fn asking<H: ProjectsHost>(s: &H) -> &HashSet<String> {
+    &s.projects().asks.asking
+}
+
+/// Asks the server for the conversations of waiting tasks that it didn't list. An archived one it knows, and one that was
+/// deleted while no window was open is gone.
+fn look_up<H: ProjectsHost>(s: &mut H) {
+    if !s.projects().asks.listed {
+        return;
+    }
+    let (store, asks) = (s.store(), &s.projects().asks);
+    let unknown = |id: &&str| store.session(id).is_none() && !store.is_gone(id) && !asks.looked_up.contains(*id);
+    let waiting = waiting(s).into_iter().filter(|(.., waits)| *waits == Waits::Talk);
+    let sessions: Vec<String> =
+        waiting.filter_map(|(_, task, _)| task.session.as_deref()).filter(unknown).map(str::to_owned).collect();
+    for session in sessions {
+        s.projects_mut().asks.looked_up.insert(session.clone());
+        s.send(Command::LookUp { session });
+    }
 }
 
 /// The record of the project in the folder `home` was removed, so the window can't make it.
@@ -617,6 +655,33 @@ fn newest<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> Option<(&'a Author,
     asked.last()
 }
 
+/// What the Worker of the task asked last, and who that is. It stands above the text box in which the user answers.
+pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
+    let look = s.look();
+    let record = waits::answers(s, session)?;
+    let Content::Task(task) = &record.content else { unreachable!("only tasks wait") };
+    let (who, words) = match newest(s, record) {
+        Some((by, event)) => (author(s, by), event.why.as_ref().unwrap_or(&event.text).clone()),
+        None => (format!("#{}", s.name(session)), "It waits for you, and didn't say why.".to_owned()),
+    };
+    let words = rune::text(words).selectable(true).font(text::BODY).color(look.text).wrap_anywhere();
+    let about = bits::note(look, format!("{who} asks, for the task \u{201c}{}\u{201d}", task.goal));
+    // A long one leaves room for the conversation.
+    let words = col().w_full().max_h(QUESTION).scroll(rune::ScrollSpec::default()).child(words);
+    let asked = col()
+        .key("asked-here")
+        .role("group")
+        .label(format!("{who} asks"))
+        .w_full()
+        .padding(space::M)
+        .gap(space::XS)
+        .radius(corner::ROW)
+        .fill(look.raised)
+        .child(about.wrap_anywhere().max_lines(2))
+        .child(words);
+    Some(row().w_full().px(space::S).pt(space::S).child(asked))
+}
+
 /// What the Worker of the task asked last.
 pub fn question<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
     newest(s, record).map(|(_, event)| event.why.as_ref().unwrap_or(&event.text).clone())
@@ -625,12 +690,15 @@ pub fn question<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
 /// What an agent wrote last about why the task waits.
 fn asked<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
     let (by, event) = newest(s, record)?;
-    let by = match by {
+    Some(format!("{}: {}", author(s, by), event.why.as_ref()?))
+}
+
+fn author<H: ProjectsHost>(s: &H, by: &Author) -> String {
+    match by {
         Author::Agent(session) => format!("#{}", s.name(session)),
         Author::Program(name) => name.clone(),
         Author::User => "You".into(),
-    };
-    Some(format!("{by}: {}", event.why.as_ref()?))
+    }
 }
 
 /// A task that waits for the user's word. Everything that they agree to stands beside the button, whole.

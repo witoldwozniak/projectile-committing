@@ -45,14 +45,28 @@ pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
 
 /// The tasks among it. One whose conversation stands there already isn't said again.
 pub fn tasks<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
+    let store = s.store();
+    // While its Worker works, it asks nothing: it was answered, or it is still about to ask. The tracker may hear of that
+    // later. And in a conversation that was deleted nobody can answer.
+    let asks = |session: &str| s.state(session) != Doing::Waits && !store.works(session) && !store.is_gone(session);
     let waiting = asks::waiting(s).into_iter().filter_map(|(record, task, waits)| match (waits, &task.session) {
         (asks::Waits::Word, _) => Some(Waiting::Word(record, task)),
-        (asks::Waits::Talk, Some(session)) if s.state(session) != Doing::Waits => {
-            Some(Waiting::Talk(record, task, session))
-        }
+        (asks::Waits::Talk, Some(session)) if asks(session) => Some(Waiting::Talk(record, task, session)),
         (asks::Waits::Talk, _) => None,
     });
     waiting.collect()
+}
+
+/// The task that waits for an answer of the user in the conversation `session` of its Worker. That has a text box for as long.
+pub fn answers<'a, H: ProjectsHost>(s: &'a H, session: &str) -> Option<&'a Record> {
+    // Only a thread has none otherwise, and looking through all records takes long.
+    s.store().family.parent(session)?;
+    if s.store().works(session) {
+        return None;
+    }
+    let mut waiting = asks::waiting(s).into_iter();
+    let here = waiting.find(|(_, task, waits)| *waits == asks::Waits::Talk && task.session.as_deref() == Some(session));
+    here.map(|(record, ..)| record)
 }
 
 pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {

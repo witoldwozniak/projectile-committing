@@ -53,7 +53,8 @@ pub fn pressing<'a, H: ProjectsHost>(s: &'a H, home: &str, goings: &Goings<'a>) 
 
 pub fn state<H: ProjectsHost>(s: &H, session: &str) -> Doing {
     crate::work::did("state");
-    s.state(session)
+    // Its turn is over, so for the store it is done.
+    if asks::asking(s).contains(session) { Doing::Waits } else { s.state(session) }
 }
 
 /// What a project shows from outside.
@@ -111,6 +112,9 @@ pub fn sums<H: ProjectsHost>(s: &H, goings: &Goings) -> HashMap<String, Sum> {
     }
     for waiting in waits::tasks(s) {
         let (Waiting::Word(record, _) | Waiting::Talk(record, ..)) = waiting else { continue };
+        if let Waiting::Talk(_, _, session) = waiting {
+            asked.insert(session);
+        }
         if let Some(home) = asks::home_of(s, record) {
             sums.entry(home.to_owned()).or_default().waits += 1;
         }
@@ -123,7 +127,7 @@ pub fn sums<H: ProjectsHost>(s: &H, goings: &Goings) -> HashMap<String, Sum> {
         for (id, info, state) in unheard.chain(known) {
             let fresh = is_fresh(s, info, state);
             match state {
-                // Its requests are counted above.
+                // What it asked is counted above.
                 Doing::Waits if asked.contains(id) => {}
                 Doing::Waits => sum.waits += 1,
                 Doing::Unsent => sum.unsent += 1,
@@ -191,7 +195,8 @@ pub fn words<H: ProjectsHost>(s: &H, session: &str) -> (Mark, &'static str) {
 
 /// The same for a conversation together with its threads.
 pub fn whole_words<H: ProjectsHost>(s: &H, root: &str) -> &'static str {
-    say(s, root, s.whole_state(root)).1
+    let asks = asks::asking(s).iter().any(|session| s.store().family.descends(session, root));
+    say(s, root, if asks { Doing::Waits } else { s.whole_state(root) }).1
 }
 
 fn say<H: ProjectsHost>(s: &H, session: &str, state: Doing) -> (Mark, &'static str) {

@@ -94,6 +94,7 @@ pub fn scenes() -> Vec<Scene> {
         ),
         Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
         Scene::new("projects/work", "Tasks to start, and reports to ask for", (1300.0, 1300.0), work, draw),
+        Scene::new("projects/answer", "A thread whose Worker asked the user something", (1300.0, 500.0), answer, draw),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
         Scene::new("projects/asked", "A question with its answers, in a note and on Home", WINDOW, asked, draw),
         Scene::new(
@@ -327,6 +328,20 @@ pub(crate) fn work(look: Look) -> Window {
     stage
 }
 
+pub(crate) fn answer(look: Look) -> Window {
+    const THREAD: &str = "ses_player_guide";
+    let mut stage = work(look);
+    let mut record = stage.store.records.get("task_next_0").expect("it is in the sample").clone();
+    let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+    task.session = Some(THREAD.into());
+    record.revision += 1;
+    for record in [record, sample::asks("task_next_0", THREAD)] {
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+    stage.place = Place::Session(THREAD.into());
+    stage
+}
+
 fn asked(look: Look) -> Window {
     let mut stage = start(look);
     show_note(&mut stage, question());
@@ -357,12 +372,18 @@ pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
     let look = &s.look;
     let empty = |words: &str| {
         let words = rune::text(words.to_owned()).font(text::BODY).color(look.muted);
-        col().w_full().h_full().fill(look.chat).center().child(words)
+        col().w_full().grow(1.0).min_h(0.0).fill(look.chat).center().child(words)
     };
     let beside = match s.place() {
         Place::Session(session) => {
             let text_box = bits::pressable(look, "text-box", "The text box").landmark_entry().w_full().h(44.0);
-            let chat = col().child(heading(s, &session, None)).child(empty("The chat")).child(text_box);
+            let foot = if s.store.family.parent(&session).is_some() && !answers(s, &session) {
+                thread_foot(s, &session)
+            } else {
+                col().w_full().children(asked_here(s, &session)).child(text_box)
+            };
+            let chat = col().child(heading(s, &session, None)).child(empty("The chat")).child(foot);
+            let chat = chat.h_full();
             columns(s, cx.window_size().0 - SIDE, chat, empty("The display"))
         }
         _ => view_page(s, Places::default()),

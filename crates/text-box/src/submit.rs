@@ -9,7 +9,9 @@ use crate::commands::{self, Own, What};
 use crate::draft::{CHANGES, Draft, Picked, Stands};
 use crate::menu::{self, Kind, Typed};
 use crate::written::{Chip, Written};
-use crate::{Asked, TextBoxHost, aside, choice, dictation, files, focus, has_begun, keep, keyboard, ready};
+use crate::{
+    Asked, ONLY_ANSWERS, TextBoxHost, aside, choice, dictation, files, focus, has_begun, keep, keyboard, ready,
+};
 
 /// What Enter does with a message in `session` now. `other` is for Ctrl and Enter.
 pub fn when<H: TextBoxHost>(s: &H, session: &str, other: bool) -> When {
@@ -93,6 +95,10 @@ pub fn submit<H: TextBoxHost>(s: &mut H, session: &str, other: bool, tx: &mut Tx
             }
             if draft.box_is_empty() {
                 return;
+            }
+            // It was put there elsewhere, such as in a draft that was put aside.
+            if s.only_answers(session) && matches!(message.chips.first(), Some((0, _, Chip::Shortcut(_)))) {
+                return s.say(ONLY_ANSWERS.into());
             }
             let (pick, when) = (choice::to_send(s, session), when(s, session, other));
             // What the agent does now goes on with what it began with.

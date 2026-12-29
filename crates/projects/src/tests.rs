@@ -1905,6 +1905,18 @@ fn a_double_click_never_stops_another_task() {
 /// clicked.
 #[test]
 fn a_task_can_be_stopped_while_the_page_moves() {
+    // With the pointer beside the button the page moves on.
+    page_grows(true);
+    let mut drawn = page_grows(false);
+    let (x, y) = drawn.find("stop-task_next_0").unwrap();
+    drawn.pointer_down(x, y);
+    drawn.pointer_up(x, y);
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(drawn.state.done.len(), 2, "{:?}", drawn.state.done);
+}
+
+/// Puts the pointer on the button to stop a task, and away again when it `leaves`. Then the page grows above it.
+fn page_grows(leaves: bool) -> Runtime<Window> {
     let stage = worked_on(tracker::TaskState::Working, vec![]);
     // Lower than the page, so that it scrolls.
     let mut drawn = drawn_in(stage, (1300.0, 900.0));
@@ -1915,6 +1927,10 @@ fn a_task_can_be_stopped_while_the_page_moves() {
     let (x, y) = place(&drawn);
     drawn.pointer_move(x, y);
     drawn.frame(1.0 / 60.0);
+    if leaves {
+        drawn.pointer_move(x - 400.0, y);
+        drawn.frame(1.0 / 60.0);
+    }
     for at in 0..10 {
         let event = tracker::Event {
             project: "project_lighthouse".into(),
@@ -1936,12 +1952,11 @@ fn a_task_can_be_stopped_while_the_page_moves() {
         });
         // Every 300 ms.
         (0..18).for_each(|_| _ = drawn.frame(1.0 / 60.0));
-        assert!((place(&drawn).1 - y).abs() < 1.0, "it moved from {y} to {}", place(&drawn).1);
+        assert!(leaves || (place(&drawn).1 - y).abs() < 1.0, "it moved from {y} to {}", place(&drawn).1);
     }
-    drawn.pointer_down(x, y);
-    drawn.pointer_up(x, y);
-    drawn.frame(1.0 / 60.0);
-    assert_eq!(drawn.state.done.len(), 2, "{:?}", drawn.state.done);
+    let moved = drawn.find("stop-task_next_0").is_none_or(|(_, now)| (now - y).abs() > 1.0);
+    assert_eq!(moved, leaves);
+    drawn
 }
 
 /// Agents change the records of their tasks all the time. That moves no button.
@@ -2247,6 +2262,36 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
             "Nothing.",
         ),
         (
+            "a Worker that asked and works again",
+            Box::new(|s| {
+                task(s, TaskState::NeedsUser, Some("ses_player_guide"));
+                s.hear(Update::Works { session: "ses_player_guide".into(), works: true });
+            }),
+            0,
+            "Nothing.",
+        ),
+        (
+            "the conversation of a task was deleted",
+            Box::new(|s| {
+                task(s, TaskState::NeedsUser, Some("ses_player_guide"));
+                s.hear(Update::Gone("ses_player_guide".into()));
+            }),
+            0,
+            "Nothing.",
+        ),
+        (
+            "a failure of a task that an agent started",
+            Box::new(|s| {
+                task(s, TaskState::Failed, Some("ses_player_guide"));
+                let mut by_agent = started.clone();
+                by_agent.made.by = tracker::Author::Agent("ses_land".into());
+                hears(s, by_agent);
+                hears(s, sample::gives("task_next_0", 1, "Which lamp?"));
+            }),
+            0,
+            "Nothing.",
+        ),
+        (
             "a failure of a task that the user didn't start",
             Box::new(|s| {
                 task(s, TaskState::Failed, Some("ses_player_guide"));
@@ -2293,6 +2338,62 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
     let together = ["a request", "one limit in two threads", "a note", "a task whose Worker asked"];
     kinds.iter().filter(|kind| together.contains(&kind.0)).for_each(|(_, change, ..)| change(&mut stage));
     assert_eq!(look(stage).0, together.len());
+}
+
+/// The Worker's own words stand where the user answers, and only as long as an answer is waited for.
+#[test]
+fn a_question_stands_in_the_thread_of_its_worker() {
+    let mut drawn = drawn(crate::scenes::answer(Look::dark()));
+    settle(&mut drawn);
+    const THREAD: &str = "ses_player_guide";
+    let said = words(&mut drawn);
+    assert!(said.contains(sample::QUESTION) && said.contains("#player-guide asks"), "{said}");
+    let channel = |drawn: &mut Runtime<Window>| says(drawn, "player-guide").concat();
+    assert!(channel(&mut drawn).contains("player-guide, waits for you"), "{}", channel(&mut drawn));
+    assert_eq!(doing::whole_words(&drawn.state, LIGHTHOUSE_COORDINATOR), "waits for you");
+    assert!(answers(&drawn.state, THREAD) && !answers(&drawn.state, "ses_land"));
+    assert!(!answers(&drawn.state, LIGHTHOUSE_COORDINATOR), "a conversation has its text box anyway");
+    drawn.update(|s, _| {
+        s.place = Place::Session(THREAD.into());
+        s.hear(Update::Works { session: THREAD.into(), works: true });
+    });
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(!said.contains(sample::QUESTION) && said.contains("This thread gets its work"), "{said}");
+    assert!(!answers(&drawn.state, THREAD) && channel(&mut drawn).contains("player-guide, works"));
+}
+
+/// The server doesn't list old and archived conversations, and says nothing about one that was deleted while no window was
+/// open. So the window asks, once.
+#[test]
+fn a_conversation_that_nobody_listed_is_asked_for() {
+    let ask = |drawn: &Runtime<Window>| {
+        let asked = |done: &&Done| matches!(done, Done::Sent(Command::LookUp { session }) if session == "ses_unheard");
+        drawn.state.done.iter().filter(asked).count()
+    };
+    let waits = |task: &mut tracker::Task| {
+        (task.state, task.session) = (tracker::TaskState::NeedsUser, Some("ses_unheard".into()));
+    };
+    let mut drawn = drawn_in(waiting_task(waits, vec![]), (1300.0, 3000.0));
+    settle(&mut drawn);
+    assert_eq!(ask(&drawn), 0, "it may still come");
+    let hears = |drawn: &mut Runtime<Window>, update: Update| {
+        drawn.update(|s, tx| {
+            s.hear(update.clone());
+            hear(s, &update, tx);
+        });
+        settle(drawn);
+    };
+    hears(&mut drawn, Update::AllSessions);
+    settle(&mut drawn);
+    assert_eq!((ask(&drawn), waits::tasks(&drawn.state).len()), (1, 1), "until then it is listed");
+    // Not every answer comes.
+    hears(&mut drawn, Update::Offline("It stopped.".into()));
+    hears(&mut drawn, Update::Connected);
+    hears(&mut drawn, Update::AllSessions);
+    assert_eq!(ask(&drawn), 2);
+    hears(&mut drawn, Update::Gone("ses_unheard".into()));
+    assert_eq!((ask(&drawn), waits::tasks(&drawn.state).len()), (2, 0));
 }
 
 /// A click that was meant for what stood there before must not count.

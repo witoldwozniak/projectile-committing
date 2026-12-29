@@ -287,6 +287,19 @@ pub fn stopped(task: &str) -> Record {
     sample(&format!("event_stops_{task}"), Author::User, now(), Content::Event(event))
 }
 
+/// What a Worker asks in [`asks`].
+pub const QUESTION: &str = "The guide names two ways to the lamp room: the stairs in the tower, and the ladder outside. The \
+    ladder is shorter, but the photos of last spring show rust on it. Shall the guide name both, or only the stairs?";
+
+/// The Worker of `task` in `session` asks the user something, and ends its turn.
+pub fn asks(task: &str, session: &str) -> Record {
+    let mut record = gives(task, 0, QUESTION);
+    let Content::Event(event) = &mut record.content else { unreachable!("it is an event") };
+    event.who = Author::Agent(session.into());
+    record.made.by = event.who.clone();
+    record
+}
+
 /// The event that says what a task gives its agent, before the user starts it again. `at` counts the minutes from the end.
 pub fn gives(task: &str, at: Time, why: &str) -> Record {
     let boss = Author::Agent(LIGHTHOUSE_COORDINATOR.into());
