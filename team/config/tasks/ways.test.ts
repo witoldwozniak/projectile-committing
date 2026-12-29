@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { rules } from "./modes.ts"
-import { until, World } from "./stand-ins.ts"
+import { PATCHES, until, World } from "./stand-ins.ts"
 
 const LIMIT = 90_000
 let world: World
@@ -366,6 +366,45 @@ test("a Worker whose mode was lowered is asked only about what the lower one doe
 	})
 	await seen()
 	expect(await all()).toEqual(everything)
+}, LIMIT)
+
+test("a Worker whose mode was lowered gets nothing out of an .env without a question", async () => {
+	const { folder, id: project } = await world.project("secrets")
+	for (const [name, text] of Object.entries({ ".env": "KEY=hush\n", notes: "The KEY is elsewhere\n" })) writeFileSync(join(folder, name), text)
+	symlinkSync(".env", join(folder, "settings"))
+	const id = `task_way${++count}`
+	world.work(`Keep ${id}`, failed)
+	await begins(id, `Keep ${id}`, { project, place: { folder }, model: { provider: "first", id: PATCHES } })
+	const session = await worker(id)
+	await seen()
+	const patch = (...lines: string[]) => ({ name: "patch", input: { patchText: ["*** Begin Patch", ...lines, "*** End Patch"].join("\n") } })
+	const grep = (input: object) => ({ name: "grep", input: { pattern: "KEY", ...input } })
+	/** What the agent got, or that the user was asked. */
+	const gives = async (tool: { name: string; input: object }) => {
+		const before = (await world.steps(session)).length
+		await world.say(session, { tools: [tool] })
+		await until(`${JSON.stringify(tool)} to be asked about or done`, async () => (await pending(session)).length > 0 || ["completed", "error"].includes((await world.steps(session))[before]?.state.status))
+		const [asked] = await pending(session)
+		if (asked) await world.call("POST", `session/${session}/permission/${asked.id}/reply`, { decision: "reject", message: "No." })
+		await world.idle(session)
+		return asked ? "asked" : JSON.stringify((await world.steps(session))[before]!.state)
+	}
+	expect(await gives(grep({}))).toContain("hush")
+	change("user", id, { permissions: "accept_edits" })
+	await seen()
+	for (const input of [{}, { include: ".env*" }, { path: folder }]) {
+		const text = await gives(grep(input))
+		expect([input, text.includes("hush"), text.includes("Not searched: .env")]).toEqual([input, false, true])
+	}
+	expect(await gives(grep({}))).toContain("elsewhere")
+	const closed = { read: { name: "read", input: { path: ".env" } }, "read a link": { name: "read", input: { path: "settings" } }, search: grep({ path: ".env" }), "search a link": grep({ path: "settings" }), change: patch("*** Update File: .env", "@@", "-KEY=hush", "+KEY=hush2"), move: patch("*** Update File: .env", "*** Move to: open", "@@", "-KEY=hush", "+KEY=hush2") }
+	for (const [name, tool] of Object.entries(closed)) expect([name, await gives(tool)]).toEqual([name, "asked"])
+	expect(existsSync(join(folder, "open"))).toBe(false)
+	for (const tool of [grep({ path: "notes" }), patch("*** Update File: notes", "*** Move to: open", "@@", "-The KEY is elsewhere", "+The KEY is here")]) expect(await gives(tool)).toContain("completed")
+	// In a mode that asks about each search, so is this one.
+	change("user", id, { permissions: "ask_first" })
+	await seen()
+	expect(await gives(grep({}))).toBe("asked")
 }, LIMIT)
 
 test("one word of the user has a Worker go on after a missed change, with the step that waited", async () => {

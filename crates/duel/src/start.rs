@@ -644,7 +644,9 @@ fn may<H: DuelHost>(s: &H, form: &Form) -> El {
     let mode = form.permissions.or_else(|| coordinator(s, &form.home));
     let does = match mode {
         Some(PermissionMode::FullAccess) => "full access: they run commands and change files without asking",
-        Some(PermissionMode::AcceptEdits) => "they change files by themselves, and ask before other things",
+        Some(PermissionMode::AcceptEdits) => {
+            "they change files by themselves, except secrets such as .env, and ask before other things"
+        }
         Some(PermissionMode::AskFirst) => "they ask before commands and changes",
         None => "what the settings allow",
     };

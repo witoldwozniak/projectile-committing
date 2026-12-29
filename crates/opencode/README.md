@@ -10,6 +10,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `talk.rs` | One open session: its messages, those on their way to the server, and those that wait for the agent |
 | `authors.rs` | Who wrote a message that OpenCode calls the user's |
 | `holes.rs` | Lets a reply grow that was opened while the agent wrote it |
+| `accounts.rs` | Signing in to services with models and out again, as `opencode auth login` does it. A key goes to the server once and into nothing else |
 | `approvals.rs` | What OpenCode's client leaves out of an approval |
 | `calls.rs` | What this adapter asks of the server by itself, where OpenCode's client can't or doesn't say who asked |
 | `halts.rs`, `engine/halts.rs` | Sessions that stand still: a used-up limit, a run that was cut off, and going on later |
@@ -172,8 +173,10 @@ What to know about the rest:
 - **A reason** says what happened and what to do, without the method, the address or the status of a call
   (`reasons.rs`). Those go to the terminal. When the server gives a sentence of its own, that sentence is the reason.
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass.
-  "Accept edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask. Rules that are
-  none of the three show as `None`.
+  "Accept edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask, for looking and
+  for changes. Rules that are none of the three show as `None`.
+- **"Always allow" isn't offered** when the words of an approval end as in `format/each-time.json`: the team's plugin asks
+  about that file or link each time.
 - **What the settings or the agent deny stays denied in every mode.** In OpenCode a session's rules win over both, so
   the adapter repeats those denials behind the mode's rules. It brings them up to date with everything it sends, when
   the agent changes, when the settings change, and with each connection. A session that nobody used for a week gets them

@@ -888,6 +888,11 @@ mod tests {
         drawn.update(|s, _| crate::focus(s, false));
         down(&mut drawn);
         assert_eq!(holds(&drawn), 1);
+        // Something may lie on that key. Typing a space elsewhere lets nothing go.
+        let space = || KeyEvent { key: rune::Key::Text(" ".into()), mods: rune::Mods::default() };
+        drawn.update(move |s, tx| assert!(!crate::key_up(s, &space(), tx)));
+        down(&mut drawn);
+        assert_eq!(holds(&drawn), 1);
         drawn.update(move |s, tx| _ = crate::key_up(s, &f9(), tx));
         down(&mut drawn);
         assert_eq!(holds(&drawn), 2, "it was let go and pressed again");

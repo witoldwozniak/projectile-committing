@@ -77,7 +77,7 @@ test("a link counts as what it leads to, and everything else as before", () => {
 		}
 	}
 	expect(says("accept_edits", "read", "settings")).toBe("ask")
-	expect(says("accept_edits", "edit", "settings")).toBe("allow")
+	expect(says("accept_edits", "edit", "settings")).toBe("ask")
 	// The way back in through a link is inside.
 	expect(says("accept_edits", "read", "src/up/work/src/a.ts")).toBe("allow")
 	expect(says("accept_edits", "read", "src/up/work/.env")).toBe("ask")

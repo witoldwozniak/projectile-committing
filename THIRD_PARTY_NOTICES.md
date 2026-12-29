@@ -15,7 +15,8 @@ The models of the voices are downloaded by the user, who sees their licenses fir
 ## OpenCode
 
 `team/config/setups/denied.ts` holds how permission rules match, from [OpenCode](https://github.com/anomalyco/opencode) at
-`e78283a2` (`packages/core/src/util/wildcard.ts`, `packages/core/src/permission/policy.ts`).
+`e78283a2` (`packages/core/src/util/wildcard.ts`, `packages/core/src/permission/policy.ts`). `team/config/links/search.ts` holds
+how it calls its search program and cuts long lines (`packages/core/src/ripgrep.ts`).
 
 ```text
 MIT License

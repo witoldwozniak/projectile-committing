@@ -144,6 +144,10 @@ pub enum Place {
     Settings,
     /// What agents have to work with in the project in this folder, or, without one, in all projects.
     Setup(Option<String>),
+    /// What the app itself needs from this computer.
+    SetUp,
+    /// The accounts at services with models, with this service open to sign in to.
+    Accounts(Option<String>),
 }
 
 /// Where something new is shown.

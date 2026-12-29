@@ -103,6 +103,8 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         .min_h(0.0)
         .w_full()
         .scroll(ScrollSpec::stick_bottom())
+        // What Tab goes to stops with its whole ring in sight, and not behind "Jump to the newest".
+        .scroll_margin(if room.behind { look.row + 2.0 * space::M } else { size::RING })
         .focusable(true)
         .tab_index(-1)
         .no_focus_ring()
@@ -647,6 +649,7 @@ fn editor<H: ConversationHost>(s: &H, d: &Drawing, id: &str, writing: &Writing) 
     let area = TextArea::new(&writing.edit)
         .read_only(writing.saving)
         .label("What the message says")
+        .pill_colors(look.selected, Some(look.link))
         .auto_grow(1, 12)
         .width(None)
         .on_edit_opt(move |s: &mut H| {
@@ -1103,7 +1106,17 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
             failure_line(look, &format!("Then this {how}: {}{why}", steps::name(step)))
         }));
     }
-    inside.extend(turn.failures(talk).into_iter().map(|failure| reason(look, failure)));
+    let failures = turn.failures(talk);
+    // A key that the service refuses is said by nobody before this.
+    let is_refused = failures.iter().any(|failure| failure.kind == "provider.auth");
+    inside.extend(failures.into_iter().map(|failure| reason(look, failure)));
+    inside.extend(is_refused.then(|| {
+        let model = turn.replies(talk).next_back().and_then(|last| last.model.as_ref());
+        let service = model.map(|model| model.provider.clone());
+        small_button(look, &format!("accounts-{}", one.key), "Sign in again under \"Accounts\"")
+            .self_start()
+            .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Accounts(service.clone()), tx))
+    }));
     if turn.broke_off(talk) {
         inside.push(failure_line(look, "The answer broke off here."));
     }

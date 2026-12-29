@@ -80,7 +80,7 @@ impl Chip {
     pub fn id(&self) -> String {
         match self {
             Chip::File(path) => format!("file:{path}"),
-            Chip::Thread(session) => format!("thread:{session}"),
+            Chip::Thread(session) => types::naming::chip(session),
             Chip::Model(model) => format!("model:{}/{}", model.provider, model.id),
             Chip::Shortcut(id) => format!("shortcut:{id}"),
         }
@@ -88,10 +88,12 @@ impl Chip {
 
     /// `None` for a chip that came in with pasted text and isn't one of ours.
     pub fn read(id: &str) -> Option<Chip> {
+        if let Some(session) = types::naming::of_chip(id) {
+            return Some(Chip::Thread(session.to_owned()));
+        }
         let (kind, what) = id.split_once(':')?;
         match kind {
             "file" => Some(Chip::File(what.to_owned())),
-            "thread" => Some(Chip::Thread(what.to_owned())),
             "model" => {
                 // A model's own id can have a slash in it.
                 let (provider, id) = what.split_once('/')?;

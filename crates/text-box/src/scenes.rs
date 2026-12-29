@@ -26,9 +26,6 @@ impl TextBoxHost for Window {
     fn waker(&self) -> Waker {
         Arc::new(|| {})
     }
-    fn connects(&self) -> Connects {
-        Connects { command: "bun /home/me/team/start.ts connect".into(), reopens: true, password: false }
-    }
     fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
         let mut entries = self.kept.get(part).cloned().unwrap_or_else(|| Value::Object(Map::new()));
         let taken = change(entries.as_object_mut().ok_or("It has no names.")?);

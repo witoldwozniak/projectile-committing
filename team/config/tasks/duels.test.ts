@@ -239,6 +239,20 @@ test("a question of an attempt reaches the user at once, and its answer goes on 
 	expect(JSON.stringify(await told(duel))).not.toMatch(NAMES)
 }, LIMIT)
 
+test("an attempt that fails after its question was answered doesn't have the question for a result", async () => {
+	const { id: project, folder } = await world.project("asks-and-fails")
+	await world.session(folder)
+	const goal = "Pick another color"
+	attempt("heron-2", goal, end("needs_user", "Heron asks: red or blue?"))
+	attempt("wagtail-3", goal, end("done", "It is green."))
+	const { attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL])
+	await until("the question", async () => (await world.events(attempts[0])).length === 1)
+	world.answer("Take red", { fail: { status: 400, message: "No such thing" } } as any)
+	await world.call("POST", `session/${await sessionOf(attempts[0]!)}/prompt`, { text: "Take red", metadata: { "projectile-committing-by": "user" } })
+	await until("the results", async () => (await world.events(attempts[1])).length === 1)
+	expect((await world.events(attempts[0])).map(({ what, text }) => [what, text])).toEqual([["asked", "[hidden] asks: red or blue?"], ["failed", "It stopped with an error."]])
+}, LIMIT)
+
 test("only the user starts a duel: several models by an agent are a suggestion, and nobody starts its parts", async () => {
 	const { folder } = await world.project("suggests")
 	const coordinator = await world.session(folder)

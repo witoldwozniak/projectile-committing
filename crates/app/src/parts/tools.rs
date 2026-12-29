@@ -8,7 +8,7 @@ use tools::{Block, Differs, Run, SetupsFile, State, ToolsHost};
 use types::agents::DisplayRefusal;
 use types::{Command, Item, Refusal, Setups, Ticket, Update};
 
-use crate::app::App;
+use crate::app::{App, Page};
 
 const AGENTS: &str = "AGENTS.md";
 /// How often the window looks whether something else changed `setups.json`.
@@ -95,14 +95,13 @@ impl ToolsHost for App {
         said(self, kept);
     }
     /// It opens beside a conversation of the page's project, because a terminal belongs to one: the open one, or the latest.
+    /// Without any it is a new one, which the server takes once something is written there.
     fn terminal(&mut self, run: Run, _: &mut Tx) {
-        let home = self.tools.home.clone().unwrap_or_else(|| self.home().to_owned());
+        let of_page = self.tools.home.clone().filter(|_| self.page == Page::Setup);
+        let home = of_page.unwrap_or_else(|| self.home().to_owned());
         let open = self.info().filter(|_| self.home() == home).map(|session| session.id.clone());
         let latest = || self.store.conversations(&home).first().map(|session| session.id.clone());
-        let Some(session) = open.or_else(latest) else {
-            let why = "A terminal opens beside a conversation, and there is none in this project yet.";
-            return self.say(format!("{why} Start one, or {}.", run.by_hand));
-        };
+        let session = open.or_else(latest).unwrap_or_else(|| self.new_in(&home));
         let directory = self.store.session(&session).map_or(home, |session| session.directory.clone());
         let input = serde_json::json!({"session": session});
         let read = Command::Display { session: session.clone(), directory, method: "read".into(), input };

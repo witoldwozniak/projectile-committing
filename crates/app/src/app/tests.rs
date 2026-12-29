@@ -1429,6 +1429,438 @@ fn in_window(app: App, size: (f32, f32)) -> rune::Runtime<App> {
     spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0))
 }
 
+/// While somebody types a key, its service goes, a request comes, and the conversation behind the page is
+/// deleted. The rest of the key goes nowhere, and in no message. A button that goes there leaves Tab where it was.
+#[test]
+fn a_key_goes_nowhere_when_its_field_goes_and_tab_goes_on_there() {
+    use types::accounts::{Account, From, Service, Told, Way, WayKind};
+    let mut app = app();
+    exists(&mut app);
+    app.go(Place::Session(ROOT.into()), &mut Tx::default());
+    let mut drawn = in_window(app, (1200.0, 900.0));
+    drawn.on_key = Some(crate::on_key);
+    let frames = |drawn: &mut rune::Runtime<App>, count: usize| (0..count).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let press = |drawn: &mut rune::Runtime<App>, key: rune::Key| {
+        drawn.key(rune::KeyEvent { key: key.clone(), mods: rune::Mods::NONE });
+        drawn.key_up(rune::KeyEvent { key, mods: rune::Mods::NONE });
+        frames(drawn, 6);
+    };
+    let types = |drawn: &mut rune::Runtime<App>, words: &str| {
+        words.chars().for_each(|letter| press(drawn, rune::Key::Text(letter.to_string())));
+    };
+    let keyboard = |drawn: &rune::Runtime<App>| {
+        drawn.elements().into_iter().find(|one| one.focused && !one.exiting).map(|one| one.path.to_string())
+    };
+    let other = Account { id: "cred_0".into(), label: "Other".into(), from: From::Key, trouble: None };
+    let own = Account { id: "cred_1".into(), label: "Own".into(), from: From::Key, trouble: None };
+    let way = Way { id: None, kind: WayKind::Key, label: "API key".into(), asks: Vec::new() };
+    let mut service =
+        Service { id: "openai".into(), name: "OpenAI".into(), ways: vec![way], accounts: vec![other, own] };
+    let changed = |drawn: &mut rune::Runtime<App>, all: Option<Vec<Service>>| {
+        drawn.update(|s, _| s.agents.hear_event("credential.updated", &json!({})));
+        frames(drawn, 6);
+        drawn.update(|s, tx| {
+            for ticket in (0..200).map(types::Ticket) {
+                let update = match &all {
+                    Some(all) => Update::Accounts { ticket, told: Told::Services(all.clone()) },
+                    None => Update::Refused { ticket, why: types::Refusal::Failed("It is gone.".into()) },
+                };
+                s.hear(&update, tx);
+            }
+        });
+        frames(drawn, 6);
+    };
+    drawn.update(|s, tx| s.go(Place::Accounts(None), tx));
+    frames(&mut drawn, 60);
+    changed(&mut drawn, Some(vec![service.clone()]));
+
+    drawn.update(|_, tx| tx.focus("remove-cred_1", true));
+    frames(&mut drawn, 6);
+    press(&mut drawn, rune::Key::Enter);
+    assert_eq!(keyboard(&drawn), None, "a question took its place");
+    press(&mut drawn, rune::Key::Tab);
+    let path = keyboard(&drawn).expect("the next button has it");
+    assert!(path.contains("/about-cred_1/"), "not the button of another account: {path}");
+
+    host::click(&mut drawn, "way-openai-0");
+    frames(&mut drawn, 60);
+    host::click(&mut drawn, "service-key");
+    types(&mut drawn, "sk-");
+    // Another window adds an account at a service that stands above this one, so the page has a row more.
+    let on_key = |drawn: &rune::Runtime<App>| keyboard(drawn).is_some_and(|path| path.contains("/service-key"));
+    assert!(on_key(&drawn));
+    service.id = "anthropic".into();
+    let more = service.clone();
+    service.id = "openai".into();
+    changed(&mut drawn, Some(vec![more, service.clone()]));
+    assert!(on_key(&drawn), "{:?}", keyboard(&drawn));
+    types(&mut drawn, "lamp");
+    // A look that didn't work leaves everything as it is. Then the service is gone.
+    changed(&mut drawn, None);
+    assert!(on_key(&drawn), "{:?}", keyboard(&drawn));
+    changed(&mut drawn, Some(Vec::new()));
+    assert!(drawn.find("service-key").is_none());
+    types(&mut drawn, "-oil");
+    drawn.update(|s, _| {
+        s.agents.hear_event("permission.asked", &approval(ROOT));
+        s.agents.hear_event("session.deleted", &json!({"sessionID": ROOT}));
+    });
+    frames(&mut drawn, 6);
+    types(&mut drawn, "-47");
+    drawn.paste_content(rune::ClipboardContent::new("11"));
+    press(&mut drawn, rune::Key::Enter);
+    assert_eq!(drawn.state.page, Page::Accounts);
+    let drafts = drawn.state.text_box.state.drafts();
+    let words: Vec<&str> = drafts.map(|draft| &*draft.edit.text).filter(|text| !text.is_empty()).collect();
+    assert_eq!(words, [""; 0]);
+
+    // A key is saved with Enter, and its field goes with the answer. Tab stays on the page.
+    changed(&mut drawn, Some(vec![service.clone()]));
+    if drawn.find("service-key").is_none() {
+        host::click(&mut drawn, "way-openai-0");
+        frames(&mut drawn, 60);
+    }
+    types(&mut drawn, "sk-lamp");
+    press(&mut drawn, rune::Key::Enter);
+    drawn.update(|s, tx| (0..200).map(types::Ticket).for_each(|ticket| s.hear(&Update::Done(ticket), tx)));
+    frames(&mut drawn, 60);
+    changed(&mut drawn, Some(vec![service]));
+    assert_eq!((drawn.find("service-key").is_none(), keyboard(&drawn)), (true, None));
+    press(&mut drawn, rune::Key::Tab);
+    let path = keyboard(&drawn).expect("something on the page has it");
+    assert!(path.contains("/ways-into-openai/"), "{path}");
+}
+
+/// Somebody pastes a key before they clicked into its field, or types it: none of it may end up in a message, which the window keeps.
+#[test]
+fn a_key_never_lands_in_a_message_or_a_file() {
+    use types::accounts::{Service, Told, Way, WayKind};
+    const KEY: &str = "sk-lamp-oil-4711";
+    let (mut app, _, folder) = on_setup();
+    exists(&mut app);
+    app.go(Place::Session(ROOT.into()), &mut Tx::default());
+    let catalog = Update::Catalog { directory: "/work".into(), catalog: Ok(types::Catalog::default()) };
+    app.store.apply(catalog.clone());
+    app.hear(&catalog, &mut Tx::default());
+    let mut drawn = in_window(app, (1200.0, 900.0));
+    let frames = |drawn: &mut rune::Runtime<App>, count: usize| (0..count).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let types = |drawn: &mut rune::Runtime<App>| {
+        drawn.paste_content(rune::ClipboardContent::new(KEY));
+        for letter in KEY.chars() {
+            drawn.key(rune::KeyEvent { key: rune::Key::Text(letter.to_string()), mods: rune::Mods::NONE });
+        }
+        drawn.frame(1.0 / 60.0);
+    };
+    frames(&mut drawn, 200);
+    host::click(&mut drawn, &format!("connect-{ROOT}"));
+    assert_eq!(drawn.state.page, Page::Accounts);
+    types(&mut drawn);
+    frames(&mut drawn, 60);
+    types(&mut drawn);
+    let way = Way { id: None, kind: WayKind::Key, label: "API key".into(), asks: Vec::new() };
+    let service = Service { id: "openai".into(), name: "OpenAI".into(), ways: vec![way], accounts: Vec::new() };
+    drawn.update(|s, tx| {
+        // Whichever of them asked for it: the page takes no other answer.
+        for ticket in (0..200).map(types::Ticket) {
+            s.hear(&Update::Accounts { ticket, told: Told::Services(vec![service.clone()]) }, tx);
+        }
+    });
+    frames(&mut drawn, 60);
+    host::click(&mut drawn, "way-openai-0");
+    // Right after the click, without one into the field.
+    frames(&mut drawn, 3);
+    types(&mut drawn);
+    frames(&mut drawn, 120);
+    assert!(drawn.state.drafts().iter().all(|draft| draft.words.is_none()), "{:?}", drawn.state.drafts());
+    host::click(&mut drawn, "do-way");
+    frames(&mut drawn, 120);
+    drawn.update(|s, tx| s.go(Place::Session(ROOT.into()), tx));
+    frames(&mut drawn, 120);
+    drawn.update(|s, _| s.quit());
+    drop(drawn);
+    let mut files = vec![folder];
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+        } else {
+            assert!(
+                !String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains("lamp-oil"),
+                "{}",
+                path.display()
+            );
+        }
+    }
+}
+
+/// They wrote their name for Git, left, and come back with the token ready. It must not stand in the field for the name, where
+/// everybody can read it. Tab goes on on the page when a field goes.
+#[test]
+fn the_page_set_up_gives_nobody_the_keyboard_and_tab_stays_on_it() {
+    let (mut app, _, _folder) = on_setup();
+    exists(&mut app);
+    let example: serde_json::Value = serde_json::from_str(include_str!("../../../../format/setup.json")).unwrap();
+    let rows = || serde_json::from_value::<setup::Tell>(example["tells"]["rows"].clone()).unwrap();
+    app.setting_up.instead = Some(json!(["/bin/cat"]).to_string());
+    let mut drawn = in_window(app, (1200.0, 2000.0));
+    drawn.on_key = Some(crate::on_key);
+    let frames = |drawn: &mut rune::Runtime<App>| (0..9).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let press = |drawn: &mut rune::Runtime<App>, key: rune::Key| {
+        drawn.key(rune::KeyEvent { key, mods: rune::Mods::NONE });
+        frames(drawn);
+    };
+    drawn.update(|s, tx| s.go(Place::SetUp, tx));
+    drawn.update(|s, _| setup::hear(s, rows()));
+    frames(&mut drawn);
+    host::click(&mut drawn, "setup-git-name");
+    "Ada".chars().for_each(|letter| press(&mut drawn, rune::Key::Text(letter.to_string())));
+    drawn.update(|s, tx| s.go(Place::Session(ROOT.into()), tx));
+    frames(&mut drawn);
+    drawn.update(|s, tx| s.go(Place::SetUp, tx));
+    drawn.update(|s, _| setup::hear(s, rows()));
+    frames(&mut drawn);
+    "lamp-oil".chars().for_each(|letter| press(&mut drawn, rune::Key::Text(letter.to_string())));
+    let words = host::words(&mut drawn);
+    assert!(words.contains("Ada") && !words.contains("lamp-oil"), "{words}");
+
+    host::click(&mut drawn, "setup-git-email");
+    let mut there = example["tells"]["rows"].clone();
+    there["rows"][1]["state"] = json!("there");
+    drawn.update(|s, _| setup::hear(s, serde_json::from_value(there).unwrap()));
+    frames(&mut drawn);
+    assert!(drawn.find("setup-git-email").is_none());
+    press(&mut drawn, rune::Key::Tab);
+    let focused = drawn.elements().into_iter().find(|one| one.focused && !one.exiting).map(|one| one.path.to_string());
+    let path = focused.expect("something on the page has it");
+    assert!(path.contains("/setup-git/"), "{path}");
+}
+
+/// The page asks for the services again while they type the key, and the server refuses it. All they see are dots, so nobody would
+/// notice that a letter is missing.
+#[test]
+fn a_key_has_no_hole_when_the_services_are_refused_meanwhile() {
+    use types::accounts::{Ask, Service, Told, Way, WayKind};
+    thread_local!(static REFUSES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    let (mut app, _, _folder) = on_setup();
+    exists(&mut app);
+    let mut drawn = in_window(app, (1200.0, 900.0));
+    // As a window does it: the news first, then the keys, then the picture.
+    drawn.poll = Some(|s: &mut App, now, tx: &mut Tx| {
+        let refuses = REFUSES.take();
+        for ticket in (0..200).filter(|_| refuses).map(types::Ticket) {
+            s.hear(&Update::Refused { ticket, why: types::Refusal::Failed("The server refused it.".into()) }, tx);
+        }
+        App::poll(s, now, tx) || refuses
+    });
+    let frames = |drawn: &mut rune::Runtime<App>, count| (0..count).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let types = |drawn: &mut rune::Runtime<App>, letter: &str| {
+        drawn.key(rune::KeyEvent { key: rune::Key::Text(letter.into()), mods: rune::Mods::NONE });
+    };
+    let way = Way { id: None, kind: WayKind::Key, label: "API key".into(), asks: Vec::new() };
+    let service = Service { id: "openai".into(), name: "OpenAI".into(), ways: vec![way], accounts: Vec::new() };
+    let answers = |drawn: &mut rune::Runtime<App>| {
+        drawn.update(|s, tx| {
+            for ticket in (0..200).map(types::Ticket) {
+                s.hear(&Update::Accounts { ticket, told: Told::Services(vec![service.clone()]) }, tx);
+            }
+        });
+        (0..9).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    let looks_again = |drawn: &mut rune::Runtime<App>| {
+        drawn.update(|s, tx| s.hear(&Update::AccountsChanged, tx));
+        (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    frames(&mut drawn, 9);
+    drawn.update(|s, tx| s.go(Place::Accounts(None), tx));
+    frames(&mut drawn, 9);
+    answers(&mut drawn);
+    host::click(&mut drawn, "way-openai-0");
+    frames(&mut drawn, 9);
+    types(&mut drawn, "a");
+    frames(&mut drawn, 1);
+    looks_again(&mut drawn);
+    types(&mut drawn, "b");
+    REFUSES.set(true);
+    frames(&mut drawn, 9);
+    assert!(host::words(&mut drawn).contains("The server refused it."));
+    types(&mut drawn, "c");
+    looks_again(&mut drawn);
+    answers(&mut drawn);
+    assert!(!host::words(&mut drawn).contains("may be outdated"));
+    drawn.state.asked.clear();
+    host::click(&mut drawn, "do-way");
+    frames(&mut drawn, 3);
+    let keys = drawn.state.asked.iter().filter_map(|(_, command)| match command {
+        Command::Accounts(Ask::Save { key, .. }) => Some(key.reveal()),
+        _ => None,
+    });
+    assert_eq!(keys.collect::<Vec<_>>(), ["abc"]);
+}
+
+/// Whoever has the key ready pastes or types it right after the click, and doesn't look first whether the field has the keyboard.
+#[test]
+fn a_key_that_is_typed_right_after_the_click_is_in_its_field() {
+    use types::accounts::{Ask, Service, Told, Way, WayKind};
+    const KEY: &str = "sk-lamp-oil-4711";
+    let way = Way { id: None, kind: WayKind::Key, label: "API key".into(), asks: Vec::new() };
+    let service = |id: &str| Service { id: id.into(), name: id.into(), ways: vec![way.clone()], accounts: Vec::new() };
+    // They click on the service, or came for it. The key is typed, or pasted.
+    for (clicks, pastes) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (mut app, _, _folder) = on_setup();
+        exists(&mut app);
+        let mut drawn = in_window(app, (1200.0, 900.0));
+        let frames = |drawn: &mut rune::Runtime<App>, count| (0..count).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        frames(&mut drawn, 9);
+        let service_first = (!clicks).then(|| "openai".to_owned());
+        drawn.update(|s, tx| s.go(Place::Accounts(service_first), tx));
+        frames(&mut drawn, 9);
+        drawn.update(|s, tx| {
+            for ticket in (0..200).map(types::Ticket) {
+                s.hear(&Update::Accounts { ticket, told: Told::Services(vec![service("openai"), service("xai")]) }, tx);
+            }
+        });
+        frames(&mut drawn, 9);
+        if clicks {
+            host::click(&mut drawn, "way-openai-0");
+        }
+        frames(&mut drawn, 9);
+        if pastes {
+            drawn.paste_content(rune::ClipboardContent::new(KEY));
+        } else {
+            for letter in KEY.chars() {
+                drawn.key(rune::KeyEvent { key: rune::Key::Text(letter.to_string()), mods: rune::Mods::NONE });
+            }
+        }
+        drawn.state.asked.clear();
+        host::click(&mut drawn, "do-way");
+        frames(&mut drawn, 3);
+        let keys = drawn.state.asked.iter().filter_map(|(_, command)| match command {
+            Command::Accounts(Ask::Save { key, .. }) => Some(key.reveal()),
+            _ => None,
+        });
+        assert_eq!(keys.collect::<Vec<_>>(), [KEY], "after a click: {clicks}, pasted: {pastes}");
+    }
+}
+
+/// The window hears news first, then it takes in what was typed, and draws after that. So a letter can come for a field that went
+/// with the news.
+#[test]
+fn a_letter_for_a_covered_field_that_just_went_ends_nothing() {
+    use types::accounts::{Goes, Service, SignIn, Told, Way, WayKind};
+    #[derive(Clone, Copy, PartialEq)]
+    enum Ends {
+        Saved,
+        Left,
+        SignedIn,
+    }
+    for how in [Ends::Saved, Ends::Left, Ends::SignedIn] {
+        let (mut app, _, _folder) = on_setup();
+        exists(&mut app);
+        let mut drawn = in_window(app, (1200.0, 900.0));
+        let frames = |drawn: &mut rune::Runtime<App>, count| (0..count).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        let types = |drawn: &mut rune::Runtime<App>, key| drawn.key(rune::KeyEvent { key, mods: rune::Mods::NONE });
+        let letter = || rune::Key::Text("k".into());
+        // Whichever of them asked: the page takes no other answer.
+        let hears = |s: &mut App, update: &dyn Fn(types::Ticket) -> Update| {
+            (0..200).for_each(|ticket| s.hear(&update(types::Ticket(ticket)), &mut Tx::default()));
+        };
+        let is_browser = how == Ends::SignedIn;
+        let kind = if is_browser { WayKind::Browser } else { WayKind::Key };
+        let way = Way { id: is_browser.then(|| "page".into()), kind, label: "API key".into(), asks: Vec::new() };
+        let service = Service { id: "openai".into(), name: "OpenAI".into(), ways: vec![way], accounts: Vec::new() };
+        frames(&mut drawn, 9);
+        drawn.update(|s, tx| s.go(Place::Accounts(None), tx));
+        frames(&mut drawn, 9);
+        drawn.update(|s, _| {
+            hears(s, &|ticket| Update::Accounts { ticket, told: Told::Services(vec![service.clone()]) })
+        });
+        frames(&mut drawn, 9);
+        host::click(&mut drawn, "way-openai-0");
+        frames(&mut drawn, 9);
+        if is_browser {
+            host::click(&mut drawn, "do-way");
+            let sign_in = SignIn {
+                id: "con_1".into(),
+                address: "https://example.org/".into(),
+                says: "Words".into(),
+                notice: None,
+                needs_code: true,
+                takes_address: false,
+            };
+            drawn.update(|s, _| hears(s, &|ticket| Update::Accounts { ticket, told: Told::SignIn(sign_in.clone()) }));
+            frames(&mut drawn, 9);
+            host::click(&mut drawn, "sign-in-code");
+            // The page asks how it goes once in a second.
+            frames(&mut drawn, 70);
+        } else {
+            host::click(&mut drawn, "service-key");
+        }
+        types(&mut drawn, letter());
+        frames(&mut drawn, 1);
+        match how {
+            Ends::Saved => {
+                types(&mut drawn, rune::Key::Enter);
+                frames(&mut drawn, 2);
+                hears(&mut drawn.state, &Update::Done);
+            }
+            Ends::Left => drawn.state.go(Place::Session(ROOT.into()), &mut Tx::default()),
+            Ends::SignedIn => {
+                hears(&mut drawn.state, &|ticket| Update::Accounts { ticket, told: Told::Goes(Goes::Done) })
+            }
+        }
+        let clock = drawn.state.clock();
+        App::poll(&mut drawn.state, clock, &mut Tx::default());
+        types(&mut drawn, letter());
+        frames(&mut drawn, 2);
+    }
+}
+
+/// They looked for a service, left, and come back with the key ready. The page has to ask for the services again, and they begin
+/// before they saw where the cursor is. A key must not stand in the field for the search, where everybody can read it.
+#[test]
+fn a_key_that_comes_too_early_is_not_in_the_search_for_a_service() {
+    use types::accounts::{Service, Told, Way, WayKind};
+    let (mut app, _, _folder) = on_setup();
+    exists(&mut app);
+    let mut drawn = in_window(app, (1200.0, 900.0));
+    let frames = |drawn: &mut rune::Runtime<App>, count| (0..count).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let way = Way { id: None, kind: WayKind::Key, label: "API key".into(), asks: Vec::new() };
+    let service = Service { id: "openai".into(), name: "OpenAI".into(), ways: vec![way], accounts: Vec::new() };
+    let answers = |drawn: &mut rune::Runtime<App>, works: bool| {
+        drawn.update(|s, tx| {
+            for ticket in (0..200).map(types::Ticket) {
+                let told = Told::Services(vec![service.clone()]);
+                let why = types::Refusal::Failed("The server refused it.".into());
+                let refused = Update::Refused { ticket, why };
+                s.hear(&if works { Update::Accounts { ticket, told } } else { refused }, tx);
+            }
+        });
+    };
+    let goes = |drawn: &mut rune::Runtime<App>, place: Place| {
+        drawn.update(|s, tx| s.go(place, tx));
+        (0..9).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    frames(&mut drawn, 9);
+    goes(&mut drawn, Place::Accounts(None));
+    answers(&mut drawn, true);
+    frames(&mut drawn, 9);
+    host::click(&mut drawn, "find-service");
+    frames(&mut drawn, 9);
+    drawn.update(|s, tx| s.hear(&Update::AccountsChanged, tx));
+    frames(&mut drawn, 3);
+    answers(&mut drawn, false);
+    frames(&mut drawn, 9);
+    goes(&mut drawn, Place::Session(ROOT.into()));
+    goes(&mut drawn, Place::Accounts(None));
+    answers(&mut drawn, true);
+    frames(&mut drawn, 9);
+    for letter in "lamp-oil".chars() {
+        drawn.key(rune::KeyEvent { key: rune::Key::Text(letter.to_string()), mods: rune::Mods::NONE });
+    }
+    frames(&mut drawn, 9);
+    let words = host::words(&mut drawn);
+    assert!(!words.contains("lamp-oil"), "{words}");
+}
+
 /// It is held back by an approval, which has the text box's place, or it stands above the text box. However long its goal is
 /// and however low the window, its buttons are in sight, and so is what stands below it.
 #[test]
@@ -1739,7 +2171,7 @@ fn above_the_text_box(size: (f32, f32)) -> f32 {
     let mut drawn = in_window(app, size);
     (0..180).for_each(|_| _ = drawn.frame(1.0 / 60.0));
     let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there")).0;
-    place(&format!("connect-{THREAD}"));
+    place(&format!("no-provider-{THREAD}"));
     place(&format!("unsent-panel-{THREAD}"));
     let ([_, question, _, high], [_, top, _, height]) = (place("asked-here"), place(&format!("text-box-{THREAD}")));
     assert!(top > 0.0 && top + height <= size.1, "{top} {height}");
@@ -2582,10 +3014,17 @@ fn a_sign_in_opens_a_terminal_beside_a_conversation() {
         command: "gh auth login".into(),
         by_hand: "run `gh auth login` in a terminal of your own".into(),
     };
+    // Right after the installation there is no conversation, and the terminal opens beside the new one.
     app.terminal(signs_in.clone(), &mut Tx::default());
-    assert!(app.problem.take().unwrap().contains("run `gh auth login` in a terminal of your own"));
-    assert_eq!(app.page, Page::Setup);
+    let new = app.writing().session.clone();
+    let ticket = app.tools.waits_for();
+    let answer = Ok(json!({}));
+    app.hear(&Update::Display { ticket, session: new.clone(), answer }, &mut Tx::default());
+    assert_eq!((app.problem.take(), app.page), (None, Page::Talk));
+    let sent = asked.take(&app.agents);
+    assert!(sent.contains(&format!("terminal {new} Sign in to gh: gh auth login")), "{sent:?}");
     exists(&mut app);
+    app.go(Place::Setup(None), &mut Tx::default());
     asked.take(&app.agents);
     app.terminal(signs_in.clone(), &mut Tx::default());
     // Without a display nobody would see it, so that is said instead.

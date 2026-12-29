@@ -55,7 +55,7 @@ async function paired(name = "Test phone") {
 
 test("nobody gets in without pairing, whatever a server in front says about them", async () => {
 	const signedIn = { "remote-user": "owner", "x-forwarded-user": "owner", "tailscale-user-login": "owner", authorization: `Basic ${btoa("opencode:test")}` }
-	for (const path of ["/api/session", "/api/project", "/api/event", "/v1/records", "/phone/settings", "/phone/colors", "/anything"]) {
+	for (const path of ["/api/session", "/api/project", "/api/event", "/v1/records", "/phone/settings", "/phone/colors", "/phone/questions", "/anything"]) {
 		const cookies = ["", "projectile-phone=", "projectile-phone=owner", `projectile-phone=${"0".repeat(64)}`]
 		for (const cookie of cookies) {
 			const answer = await send(world.direct, "GET", path, { ...signedIn, cookie })
@@ -117,7 +117,7 @@ test("a new phone sees and does nothing until the user says on the computer that
 	const signs = { cookie: String(answer.headers["set-cookie"]).split(";")[0]!, "x-projectile-phone": JSON.parse(answer.text).secret as string }
 	const { phone } = JSON.parse(answer.text) as { phone: string }
 	const ask = (method: string, path: string) => send(world.direct, method, path, { ...signs, ...page(own()) }, method === "GET" ? undefined : "{}")
-	const calls = [["GET", "/api/session"], ["GET", "/api/event"], ["POST", "/api/session"], ["GET", "/v1/records"], ["GET", "/phone/settings"], ["GET", "/phone/limits"], ["GET", "/phone/colors"], ["PUT", "/phone/push"], ["POST", "/phone/newer"], ["POST", "/phone/leave"]] as const
+	const calls = [["GET", "/api/session"], ["GET", "/api/event"], ["POST", "/api/session"], ["GET", "/v1/records"], ["GET", "/phone/settings"], ["GET", "/phone/limits"], ["GET", "/phone/colors"], ["GET", "/phone/questions"], ["POST", "/phone/questions"], ["PUT", "/phone/push"], ["POST", "/phone/newer"], ["POST", "/phone/leave"]] as const
 	for (const [method, path] of calls) expect([path, (await ask(method, path)).status, (await ask(method, path)).text]).toEqual([path, 403, expect.stringContaining("Say on the computer")])
 	expect(JSON.parse((await ask("GET", "/phone/state")).text)).toMatchObject({ phone, waits: true, newer: [] })
 	expect(world.command("phones").text).toContain(`${phone} (paired 0 days ago, can do nothing until you say that it's yours)`)
@@ -154,6 +154,60 @@ test("of what the window keeps, a phone gets only the colors of projects that Op
 	expect(world.log("phone")).toContain("window.json has a mistake in line 1, column")
 	expect(world.log("phone")).not.toContain(typed)
 	rmSync(file)
+})
+
+test("a phone answers whether agents that write a lot go on, and nothing else that the program that delivers asks", async () => {
+	const { signs } = await paired("Answers")
+	const examples = JSON.parse(readFileSync(join(import.meta.dir, "../../delivery/format/told.json"), "utf8")) as { note?: any }[]
+	const talk = examples.find(({ note }) => note?.choices)!.note
+	const stranger = { key: "phone 0123abcd", kind: "question", title: "Is this device yours?", text: "It waits.", opens: "home", choices: [{ id: "remove", label: "Remove it" }, { id: "keep", label: "It's mine" }] }
+	const ask = async (method: string, body?: unknown, headers: Record<string, string> = { ...signs, ...page(own()) }) => {
+		const answer = await send(world.direct, method, "/phone/questions", headers, body === undefined ? undefined : JSON.stringify(body))
+		return [answer.status, JSON.parse(answer.text)] as [number, any]
+	}
+	const open = async () => (await ask("GET"))[1].questions as { id: string; text: string }[]
+	world.delivery.ask(stranger)
+	world.delivery.ask(talk)
+	const [question] = await until("the question", async () => ((await open()).length > 0 ? open() : undefined))
+	expect(await open()).toEqual([{ id: expect.stringMatching(/^[0-9a-f]{32}$/), title: talk.title, text: talk.text, session: "ses_harbor" } as any])
+
+	// Neither the stranger's phone nor any other answer, whatever it is called.
+	const { id } = question!
+	for (const [body, status] of [
+		[{ id: stranger.key, answer: "keep" }, 400],
+		[{ id: stranger.key, answer: "go_on" }, 200],
+		[{ id: "0123abcd", answer: "go_on" }, 200],
+		[{ id: talk.key, answer: "go_on" }, 200],
+		[{ id, answer: "keep" }, 400],
+		[{ id, answer: "go_on\"}}\n{\"chose\":{\"key\":\"phone 0123abcd\",\"choice\":\"keep" }, 400],
+		[{ id: [id], answer: "stop" }, 400],
+		[{ id }, 400],
+		[[], 400],
+	] as [any, number][]) {
+		const [got, said] = await ask("POST", body)
+		expect([body, got, said.open]).toEqual([body, status, status === 200 ? false : undefined])
+	}
+	// Another website, a page without the secret and nobody at all.
+	expect((await ask("POST", { id, answer: "stop" }, { ...signs, ...page("https://a.example") }))[0]).toBe(403)
+	expect((await ask("POST", { id, answer: "stop" }, { cookie: signs.cookie, ...page(own()) }))[0]).toBe(401)
+	expect((await ask("POST", { id, answer: "stop" }, signs))[0]).toBe(403)
+	expect(world.delivery.chose).toEqual([])
+
+	// What else stands beside an answer goes nowhere. The first one counts.
+	expect(await ask("POST", { id, answer: "stop", key: stranger.key, chose: { key: stranger.key, choice: "keep" } })).toEqual([200, { open: true }])
+	expect(await ask("POST", { id, answer: "go_on" })).toEqual([200, { open: false }])
+	await until("the answer", () => world.delivery.chose.length > 0)
+	expect(world.delivery.chose).toEqual([{ key: talk.key, choice: "stop" }])
+	expect(await open()).toEqual([])
+
+	// Without that program there is nothing to answer, and it asks again when it is back.
+	world.delivery.ask(talk)
+	const [again] = await until("the question again", async () => ((await open()).length > 0 ? open() : undefined))
+	expect(again!.id).not.toBe(id)
+	world.delivery.stop()
+	await until("nothing", async () => (await open()).length === 0)
+	expect((await ask("POST", { id: again!.id, answer: "stop" }))[1]).toEqual({ open: false })
+	world.deliver()
 })
 
 test("the program does nothing for a command of an agent", async () => {
