@@ -91,11 +91,12 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
   So a builder that writes to a reviewer waits for the user, and the way over the Coordinator is free.
   Only the modes are compared for a message to a Coordinator, of this project or another one, for one from the Coordinator to a
   Worker whose role it may start, and for `task_go_on`.
-- A task that the user ended stays ended until the user starts it again, whatever agents change in it. The window writes the
-  user's stop (`failed`, `finished`) and start (`started`) as an event in the user's own name before it changes the task, and the
-  tracker lets no agent make or change such an event. The newest one counts. When the task says something else, it is put right,
-  and the timeline says who had changed it. An agent whose commands run as the user can still find the window's token and speak as
-  the user (`format/README.md`, "Finding it and signing in").
+- A task that the user ended stays ended until the user starts it again, whatever agents change in it. The window writes
+  the user's stop (`failed`, `finished`) and start (`started`) as an event in the user's own name before it changes the
+  task, and the tracker lets no agent make or change such an event. The newest one counts. When the task says something
+  else, it is put right, and the timeline says who had changed it. A task that was done before the user's stop stays
+  done. An agent whose commands run as the user can still find the window's token and speak as the user
+  (`format/README.md`, "Finding it and signing in").
 - The Worker of a task is the session that the plugin made for it, by its own note (`made:`), whatever session the record names.
   A record that names another one is put right. When a task is removed while its Worker works, the Worker is stopped.
 - A check that the Coordinator adds to a task without one is named as the Coordinator's, to the Worker and in the timeline.

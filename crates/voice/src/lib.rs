@@ -19,4 +19,5 @@ pub mod sound;
 pub mod spoken;
 pub mod store;
 pub mod talk;
+pub mod unfinished;
 pub mod voices;
