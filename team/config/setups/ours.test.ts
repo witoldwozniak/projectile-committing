@@ -3,9 +3,12 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { GITHUB_TOKEN, NEW_SIGN_IN, PASS_TOKEN, PASSWORD, Server, until } from "./stand-ins.ts"
+import { PASS_TOKEN, PASSWORD, Server, until } from "./stand-ins.ts"
 
 const LIMIT = 40_000
+const GITHUB_TOKEN = "ghp_standInForTheTeamsOwn"
+/** Something that nobody put on a list yet. */
+const NEW_SIGN_IN = "opens-something-new"
 /** All that opens something. */
 const OURS = { OPENCODE_SERVER_PASSWORD: PASSWORD, GH_TOKEN: GITHUB_TOKEN, PROJECTILE_COMMITTING_PASS_TOKEN: PASS_TOKEN, A_NEW_SIGN_IN: NEW_SIGN_IN }
 
@@ -33,7 +36,7 @@ const settings = (servers: object) => ({
 })
 
 beforeAll(async () => {
-	server = await Server.start({ plugin: true })
+	server = await Server.start({ given: { GH_TOKEN: GITHUB_TOKEN, A_NEW_SIGN_IN: NEW_SIGN_IN } })
 	for (const name of ["mcp", "mcp-named", "mcp-later", "mcp-later-named"]) program(name, "exec sleep 60")
 	for (const name of ["formatter", "template", "terminal", "daemon", "hook", "made"]) program(name)
 	await server.restart(() => server.settings(settings({ first: local("mcp"), named: local("mcp-named", NAMED) })))
@@ -87,4 +90,6 @@ test("agents, the project's commands and Git's hooks get the sign-in at GitHub a
 	expect((await server.call("POST", "worktree", { projectID, name: "tree", directory: server.home })).directory).toBe(join(server.home, "tree"))
 	expect((await told("hook")).ours).toEqual(["GH_TOKEN"])
 	expect((await told("made")).ours).toEqual(["GH_TOKEN"])
+	// The page says that `gh` has one.
+	expect((await server.look(project)).tools.find(({ name }: any) => name === "gh").installed.token).toBe(true)
 }, LIMIT)
