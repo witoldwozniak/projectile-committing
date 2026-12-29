@@ -198,9 +198,9 @@ pub fn refresh<H: ProjectsHost>(s: &mut H) {
     keep(s, |_| {});
 }
 
-/// What other parts draw on the start screen, below what waits. What is going on stands above the projects, and what was
-/// below them. What the tracker knows this part draws itself where a
-/// place is `None`. One that has nothing has no heading either.
+/// What other parts draw on the start screen, below what waits. What is going on stands above the projects, and what
+/// was below them. What the tracker knows this part draws itself where a place is `None`. One that has nothing has no
+/// heading either.
 #[derive(Default)]
 pub struct Places {
     /// What to do while no model provider is connected. It is one of the first steps, and has no heading of its own.

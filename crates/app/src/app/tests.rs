@@ -117,6 +117,27 @@ fn a_click_right_after_switching_to_a_waiting_thread_is_ignored() {
 }
 
 #[test]
+fn why_nobody_is_known_to_answer_stands_in_the_conversations_of_its_folder_only() {
+    let mut app = app();
+    knows(&mut app, session("ses_here", None, "/work", 1));
+    knows(&mut app, session("ses_there", None, "/other", 1));
+    let unanswered = types::agents::Unanswered { why: vec!["Nobody.".into()], ..Default::default() };
+    app.store.apply(types::Update::Unanswered { directory: "/other".into(), unanswered: Some(unanswered) });
+    for (open, said) in [("ses_here", 0), ("ses_there", 1)] {
+        app.open(open, &mut Tx::default());
+        assert_eq!(app.chat_trouble().iter().filter(|words| *words == "Nobody.").count(), said, "{open}");
+    }
+    assert!(!app.trouble().contains(&"Nobody.".to_owned()));
+    // One chat can stand beside another on the display.
+    app.open("ses_here", &mut Tx::default());
+    assert_eq!((app.trouble_in("ses_here").len(), app.trouble_in("ses_there").len()), (0, 1));
+    // It goes with the agent.
+    let led = types::Session { agent: Some("lead".into()), ..app.store.session("ses_there").unwrap().clone() };
+    app.store.apply(types::Update::Session(Box::new(led)));
+    assert!(app.trouble_in("ses_there").is_empty());
+}
+
+#[test]
 fn a_question_nobody_can_answer_here_is_said() {
     let mut app = app();
     assert!(app.chat_trouble().is_empty());
@@ -1131,6 +1152,30 @@ fn whatever_has_the_keyboard_keeps_it_when_the_window_changes_its_width() {
             assert!(has, "{key} at {width}");
         }
     }
+}
+
+/// The button that leads there goes with its side, and a space would press a button of the strip then.
+#[test]
+fn whoever_goes_back_to_the_chat_writes_there() {
+    let mut app = app();
+    exists(&mut app);
+    app.page = Page::Talk;
+    let mut drawn = in_window(app, (700.0, 800.0));
+    let frames = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let space = |drawn: &mut rune::Runtime<App>| {
+        drawn.key(rune::KeyEvent { key: rune::Key::Text(" ".into()), mods: rune::Mods::NONE });
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    frames(&mut drawn);
+    host::click(&mut drawn, "show-display");
+    frames(&mut drawn);
+    let mut has = false;
+    drawn.update(|_, tx| has = tx.focus_within("show-chat"));
+    assert!(has, "the way back has it, and no button of the strip");
+    host::click(&mut drawn, "show-chat");
+    frames(&mut drawn);
+    space(&mut drawn);
+    assert_eq!((drawn.state.page, &*drawn.state.writing().edit.text), (Page::Talk, " "));
 }
 
 /// Whatever stands above the text box scrolls, so that it stays in sight.

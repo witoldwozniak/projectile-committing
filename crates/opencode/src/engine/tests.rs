@@ -962,6 +962,64 @@ fn a_message_that_was_taken_back_goes_from_the_conversation() {
     }
 }
 
+/// The notice stands while it is true and helps, in the folder that it is about.
+#[test]
+fn why_nobody_is_known_to_answer_is_told_until_it_is_over() {
+    let (mut code, asked) = asking();
+    let mut window = Window::default();
+    let file = || Answers::Unreadable(vec!["/home/me/opencode.json".into()]);
+    let new = |answers| Heard::Answers { directory: "/work".into(), answers };
+    let now = |answers| Heard::AnswersNow { directory: "/work".into(), answers };
+    let lead = || Answers::Agent("lead".into());
+    for (why, words) in [
+        (file(), "/home/me/opencode.json can't be read, so it isn't known who answers in /work."),
+        (Answers::Unfit, "The settings name an agent for /work that isn't there"),
+        (
+            Answers::Nobody(vec!["/a.json".into()]),
+            "No agent can answer in /work: all of them are switched off in the settings (/a.json).",
+        ),
+        (Answers::Unknown, "It isn't known who answers in this conversation: OpenCode didn't say in time."),
+    ] {
+        // What ends it: a new conversation that has an agent, a folder that is gone, and a new connection.
+        for end in 0..3 {
+            code.hear_call(new(why.clone()));
+            let store = window.hear(&mut code);
+            let told = store.unanswered("/work").cloned().unwrap();
+            assert!(told.why.len() == 1 && told.why[0].starts_with(words), "{told:?}");
+            assert_eq!(told.begun, why == Answers::Unknown);
+            assert!(store.unanswered("/other").is_none() && store.trouble.is_empty());
+            // No answer says nothing new.
+            code.hear_call(now(Answers::Unknown));
+            assert_eq!(window.hear(&mut code).unanswered("/work"), Some(&told));
+            match end {
+                0 => code.hear_call(new(lead())),
+                1 => code.hear_call(now(Answers::NoFolder)),
+                _ => code.hear(Incoming::Reconnected),
+            }
+            assert!(window.hear(&mut code).unanswered("/work").is_none(), "{words} {end}");
+        }
+        // Mended. But a conversation that has no agent because the server was slow still has none.
+        let is_unknown = why == Answers::Unknown;
+        code.hear_call(new(why));
+        code.hear_call(now(lead()));
+        assert_eq!(window.hear(&mut code).unanswered("/work").is_some(), is_unknown, "{words}");
+        code.hear_call(new(lead()));
+    }
+    // It is looked at again from time to time, and a late answer brings nothing back.
+    code.hear_call(new(file()));
+    code.hear_call(Heard::Picked { session: "ses_a".into() });
+    assert_eq!(window.hear(&mut code).unanswered("/work").unwrap().except, ["ses_a"]);
+    asked.take(&code);
+    code.nameless_asked.clear();
+    assert!(code.outstanding());
+    code.ask_again();
+    code.ask_again();
+    assert_eq!(asked.take(&code).iter().filter(|asked| *asked == "who answers in /work").count(), 1);
+    code.hear_call(new(lead()));
+    code.hear_call(now(file()));
+    assert!(window.hear(&mut code).unanswered("/work").is_none());
+}
+
 /// The adapter takes it out of the server's queue for that and puts it back. A list from in between doesn't name it.
 #[test]
 fn a_waiting_message_that_is_changed_never_looks_read_with_its_old_text() {
