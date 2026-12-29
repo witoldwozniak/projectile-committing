@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use types::{Plan, Time, Versions};
 
+use crate::harness;
 use crate::notices::{Notice, Opens};
 
 /// The socket in the data folder.
@@ -155,10 +156,7 @@ impl Windows for Listener {
             Starter::Team(control) => ask_team(control, token)
                 .map_err(|problem| format!("The team didn't open a window ({}): {problem}", control.display())),
             Starter::Program => {
-                let mut window = std::process::Command::new("projectile-committing");
-                if let Some(token) = token {
-                    window.env("XDG_ACTIVATION_TOKEN", token);
-                }
+                let mut window = window(token, opencode::password());
                 let window = window.stdin(std::process::Stdio::null()).spawn();
                 let mut window =
                     window.map_err(|problem| format!("`projectile-committing` doesn't start: {problem}"))?;
@@ -167,6 +165,14 @@ impl Windows for Listener {
             }
         }
     }
+}
+
+/// A window. This program took the server's password out of its own variables, so the window gets it by name.
+fn window(token: Option<&str>, password: Option<&str>) -> std::process::Command {
+    let mut window = std::process::Command::new("projectile-committing");
+    let more = [("XDG_ACTIVATION_TOKEN", token), (harness::PASSWORD, password)];
+    window.envs(more.into_iter().filter_map(|(name, value)| Some((name, value?))));
+    window
 }
 
 fn ask_team(control: &Path, token: Option<&str>) -> io::Result<()> {
@@ -309,6 +315,14 @@ mod tests {
     use crate::files::tests::nowhere;
 
     const LONG: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn a_window_gets_the_password_of_the_server() {
+        let window = super::window(None, Some("secret"));
+        let given: Vec<_> = window.get_envs().collect();
+        assert_eq!(given, [("OPENCODE_SERVER_PASSWORD".as_ref(), Some("secret".as_ref()))]);
+        assert_eq!(super::window(None, None).get_envs().count(), 0);
+    }
 
     #[test]
     fn a_window_is_heard_told_and_missed() {
