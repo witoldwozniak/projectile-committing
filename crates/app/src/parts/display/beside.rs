@@ -2401,3 +2401,26 @@ fn whoever_typed_under_a_card_that_came_goes_back_there() {
     types(&mut drawn, "two");
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("onetwo".into(), String::new()));
 }
+
+/// They write under the request of a thread. The thread opens beside the chat and takes the request along, and one of the chat
+/// itself comes in its place. Once they answered the first, their words go on in the message under the second.
+#[test]
+fn letters_go_on_under_the_second_request_after_the_first_moved_away() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "one");
+    hears(&mut drawn, THREAD, "permission.asked", approval(THREAD));
+    types(&mut drawn, "two");
+    says(&mut drawn, HERE, "permission.asked", approval(HERE));
+    let tab = json!({"id": "2", "item": {"kind": "chat", "session": THREAD}, "by": "agent", "shown": 2});
+    let canvas = json!({"revision": 2, "next": 3, "front": 0, "ratio": 0.5, "sides": [{"open": "2", "tabs": [tab]}]});
+    hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    clicks(&mut drawn, &format!("once-per_{THREAD}"));
+    taken(&mut drawn, &format!("per_{THREAD}"));
+    frames(&mut drawn);
+    let on = has_keyboard(&drawn).map(|(path, _)| path).unwrap_or_default();
+    assert!(on.ends_with(&format!("waits-in-{HERE}/request-per_{HERE}")), "{on}");
+    types(&mut drawn, "three");
+    assert_eq!(text(&drawn, HERE), "onetwothree");
+}
