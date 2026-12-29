@@ -26,6 +26,9 @@ impl ApprovalsHost for App {
     fn stands_elsewhere(&self, session: &str, request: &Request) -> bool {
         beside(self, session, request).is_some()
     }
+    fn has_text_box(&self, session: &str) -> bool {
+        self.writes_in(session)
+    }
     fn typed(&mut self, session: &str, ev: &KeyEvent) -> bool {
         // A thread that has no text box has no message either.
         if !self.writes_in(session) {

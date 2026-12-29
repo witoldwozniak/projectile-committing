@@ -51,6 +51,7 @@ pub fn poll<H: DisplayHost>(
     unsent: impl Fn(&H, &str) -> bool,
     tx: &mut Tx,
 ) {
+    keep_sheet(s, path);
     let now = s.now();
     let at = path.and_then(|path| tab_at(s, path));
     let before = s.display_mut().held.take();
@@ -83,6 +84,18 @@ pub fn poll<H: DisplayHost>(
     let next = if there && unsent { held.told + AGAIN } else { (held.told + AGAIN).min(held.typed + QUIET) };
     tx.wake_after(Duration::from_millis(u64::try_from(next - now).unwrap_or(0)));
     s.display_mut().held = Some(held);
+}
+
+/// On an empty display there is no tab to hold. The address that the user writes there stays under what an agent shows, as if
+/// they had opened the sheet with "+".
+fn keep_sheet<H: DisplayHost>(s: &mut H, path: Option<&str>) {
+    let Some(session) = s.here() else { return };
+    let state = s.display_mut();
+    if state.canvases.get(&session).is_none_or(|canvas| canvas.tabs().next().is_some()) {
+        return;
+    }
+    let writes = path.is_some_and(|path| path.contains(frame::ADDRESS)) && !state.address.text.is_empty();
+    _ = if writes { state.plus.insert(session, 0) } else { state.plus.remove(&session) };
 }
 
 fn tell<H: DisplayHost>(s: &mut H, held: &Held, until: Time) {

@@ -227,6 +227,10 @@ pub trait ApprovalsHost: Host {
     fn stands_elsewhere(&self, _session: &str, _request: &Request) -> bool {
         false
     }
+    /// Whether `session` has a text box. A thread has one only while it asks the user something.
+    fn has_text_box(&self, session: &str) -> bool {
+        self.store().family.parent(session).is_none()
+    }
     /// The user typed while a card had the keyboard in the place of the text box of `session`. They were in the middle of a
     /// message, so that goes on. Returns whether the key did something there.
     fn typed(&mut self, _session: &str, _ev: &KeyEvent) -> bool {
@@ -462,8 +466,12 @@ fn give_back<H: ApprovalsHost>(s: &mut H, typed: Typed, tx: &mut Tx) {
         Place::Session(here) => Some(here),
         _ => None,
     };
-    // A thread has no text box, and its conversation has one only when it was opened.
-    let root = session.or_else(|| here.clone()).map(|session| s.store().root(&session).to_owned());
+    // A thread seldom has a text box, and its conversation has one only when it was opened.
+    let of = |session: String| {
+        let own = s.has_text_box(&session) && s.draft(&session).is_some();
+        if own { session } else { s.store().root(&session).to_owned() }
+    };
+    let root = session.or_else(|| here.clone()).map(of);
     match root.filter(|root| here.as_ref() == Some(root) || s.draft(root).is_some()) {
         Some(root) => {
             s.insert(&root, Insert::Text(words), tx);

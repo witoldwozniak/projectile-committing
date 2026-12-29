@@ -1414,3 +1414,125 @@ fn a_look_at_what_waits_out_of_sight_leaves_the_keyboard_in_the_chat() {
     types(&mut drawn, "lo");
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello".into()));
 }
+
+/// They write their message over a card, and answer the request of the other chat in between.
+#[test]
+fn whoever_wrote_on_a_card_goes_back_to_it() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(HERE));
+    hears(&mut drawn, HERE, "permission.asked", approval(HERE));
+    types(&mut drawn, "Hel");
+    hears(&mut drawn, THERE, "permission.asked", approval(THERE));
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    clicks(&mut drawn, &format!("once-per_{THERE}"));
+    drawn.update(|s, _| s.store.apply(types::Update::Answered(format!("per_{THERE}"))));
+    frames(&mut drawn);
+    types(&mut drawn, "lo");
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("Hello".into(), String::new()));
+}
+
+/// An empty display has no tab, so nothing tells the agents that somebody types there.
+#[test]
+fn an_address_is_not_covered_while_somebody_types_it() {
+    let mut drawn = as_it_runs(THERE);
+    let shows = |drawn: &mut Runtime<App>, revision: u64, sides: Value| {
+        let canvas = json!({"revision": revision, "next": 9, "front": 0, "ratio": 0.5, "sides": sides});
+        hears(drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    };
+    shows(&mut drawn, 9, json!([]));
+    clicks(&mut drawn, "display-address");
+    types(&mut drawn, "har");
+    let tab = json!({"id": "2", "item": {"kind": "file", "path": "notes.md"}, "by": "agent", "shown": 2});
+    shows(&mut drawn, 10, json!([{"open": "2", "tabs": [tab]}]));
+    types(&mut drawn, "bor");
+    assert_eq!(text(&drawn, HERE), "");
+}
+
+/// A thread that is open and has a text box: what was written for its question stays with it, and so do the next words.
+#[test]
+fn an_answer_that_nobody_needs_stays_in_the_thread_where_it_was_written() {
+    use types::tracker::{Author, Content, Project, ProjectState, Task, Update, sample};
+    let mut drawn = as_it_runs(THERE);
+    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
+        "place": {"folder": "/work"}, "check": "", "state": "needs_user", "session": THREAD, "position": 1.0}))
+    .unwrap();
+    let project = sample("project_work", Author::User, 1, Content::Project(is));
+    let task = sample("task_lamp", Author::User, 1, Content::Task(Box::new(task)));
+    drawn.state.store.records.apply(Update::All(vec![project, task]));
+    drawn.update(|s, tx| s.open(THREAD, tx));
+    frames(&mut drawn);
+    assert!(drawn.state.writes_in(THREAD));
+    hears(&mut drawn, THREAD, "form.created", question());
+    clicks(&mut drawn, "own-frm_1-k");
+    types(&mut drawn, "on the ");
+    hears(&mut drawn, THREAD, "form.replied", json!({"id": "frm_1", "answer": {}}));
+    types(&mut drawn, "roof");
+    let drafts = drawn.state.text_box.state.drafts();
+    let written: Vec<_> =
+        drafts.map(|draft| (&*draft.session, &*draft.edit.text)).filter(|(_, it)| !it.is_empty()).collect();
+    assert_eq!(written.len(), 1, "{written:?}");
+    assert_eq!(written[0].0, THREAD);
+}
+
+/// An agent covers the chat that somebody types in, before it can know that. The next letters go into the main message, and an
+/// Enter right after them sends that nowhere.
+#[test]
+fn nobody_sends_a_message_by_an_enter_that_was_meant_for_something_else() {
+    let covered = || {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(THERE));
+        types(&mut drawn, "Hel");
+        let tab = |id: &str, session: &str| json!({"id": id, "item": {"kind": "chat", "session": session}, "by": "agent", "shown": 2});
+        let sides = json!([{"open": "2", "tabs": [tab("1", THERE), tab("2", THREAD)]}]);
+        let canvas = json!({"revision": 2, "next": 3, "front": 0, "ratio": 0.5, "sides": sides});
+        let data = json!({"session": HERE, "canvas": canvas});
+        says(&mut drawn, HERE, "rpc.command-center.canvas.changed", data);
+        (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        drawn
+    };
+    let press = |drawn: &mut Runtime<App>, key: Key| {
+        drawn.key(KeyEvent { key: key.clone(), mods: Mods::NONE });
+        drawn.key_up(KeyEvent { key, mods: Mods::NONE });
+        (0..6).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    let letters = |drawn: &mut Runtime<App>| ["l", "o"].into_iter().for_each(|one| press(drawn, Key::Text(one.into())));
+    let mut drawn = covered();
+    letters(&mut drawn);
+    press(&mut drawn, Key::Enter);
+    press(&mut drawn, Key::Enter);
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("lo\n\n".into(), "Hel".into()));
+    // They stop for a moment, click, or go back a letter: now they know where they are.
+    (0..40).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    press(&mut drawn, Key::Enter);
+    assert_eq!(text(&drawn, HERE), "", "it is sent");
+    for knows in [Key::Left, Key::Home] {
+        let mut drawn = covered();
+        letters(&mut drawn);
+        press(&mut drawn, knows);
+        press(&mut drawn, Key::Enter);
+        assert_eq!(text(&drawn, HERE), "");
+    }
+    let mut drawn = covered();
+    letters(&mut drawn);
+    host::click(&mut drawn, &in_text_box(HERE));
+    press(&mut drawn, Key::Enter);
+    assert_eq!(text(&drawn, HERE), "");
+}
+
+/// Whoever closes the tab knows what they do.
+#[test]
+fn whoever_closes_what_they_typed_in_sends_with_the_first_enter() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(THERE));
+    types(&mut drawn, "Hel");
+    host::click(&mut drawn, "close-1");
+    let canvas = json!({"revision": 2, "next": 3, "front": 0, "ratio": 0.5, "sides": []});
+    hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    drawn.key(KeyEvent { key: Key::Text("Go".into()), mods: Mods::NONE });
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(text(&drawn, HERE), "Go");
+    drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(text(&drawn, HERE), "", "it is sent");
+}

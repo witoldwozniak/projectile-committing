@@ -13,6 +13,9 @@ use types::{Command, Item};
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
 use crate::{DisplayHost, State, changes, files, folder, shown, term, web};
 
+/// The key of the field for the address of a web page.
+pub const ADDRESS: &str = "display-address";
+
 /// The least width in which two things stand beside each other.
 const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
 
@@ -407,7 +410,7 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
                 crate::show(s, &session, page, host::Beside::Tab, tx);
             })
             .build(&look.kit())
-            .key("display-address")
+            .key(ADDRESS)
     };
     col()
         .key("display-sheet")
