@@ -1698,6 +1698,11 @@ fn prompt_again(row: &Value, runs: bool) -> Value {
     body["id"] = row["id"].clone();
     body["delivery"] = row["delivery"].clone();
     body["resume"] = runs.into();
+    if !runs {
+        body["metadata"][halts::RESTS] = true.into();
+    } else if let Some(metadata) = body["metadata"].as_object_mut() {
+        metadata.remove(halts::RESTS);
+    }
     // Not by `[]`, which would add an empty entry.
     for file in body.get_mut("files").and_then(Value::as_array_mut).into_iter().flatten() {
         let (mime, data) = (file["mime"].take(), file["data"].take());
@@ -3019,6 +3024,52 @@ pub(crate) mod tests {
         assert_eq!(body["files"], json!([{"uri": "data:text/plain;base64,aGk=", "name": "a.txt"}]));
         assert_eq!(prompt_again(&row("b"), true).get("files"), None);
         assert_eq!((body["delivery"].as_str(), body["resume"].as_bool()), (Some("queue"), Some(false)));
+    }
+
+    #[test]
+    fn a_message_says_whether_it_was_put_back_without_waking_the_agent() {
+        let mut message = row("a");
+        message["payload"]["metadata"] = json!({"by": "user"});
+        message["payload"] = prompt_again(&message, false);
+        assert_eq!(message["payload"]["metadata"], json!({"by": "user", halts::RESTS: true}));
+        assert_eq!(prompt_again(&message, true)["metadata"], json!({"by": "user"}));
+        assert_eq!(prompt_again(&row("b"), false)["metadata"], json!({halts::RESTS: true}));
+    }
+
+    #[test]
+    fn a_letter_says_whether_it_wakes() {
+        for wake in [true, false] {
+            let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let kept = sent.clone();
+            let (server, _) = heard_by(move |_, words, body| {
+                if words.contains("/synthetic") {
+                    kept.lock().unwrap().push(body["metadata"][halts::WAKES].clone());
+                }
+                Some((200, json!({"data": {}})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let what = What::Tell { session: "s".into(), id: "t".into(), text: "Go".into(), label: None, wake };
+            calls(Call { ticket: Some(Ticket(1)), what });
+            let is_done = |heard| matches!(heard, Heard::Update(Update::Done(_)));
+            while !is_done(heard.recv_timeout(Duration::from_secs(20)).unwrap()) {}
+            assert_eq!(*sent.lock().unwrap(), [if wake { json!(true) } else { Value::Null }]);
+        }
+    }
+
+    /// Two windows wake the same agent, and the server refuses one of them.
+    #[test]
+    fn a_wake_up_that_was_refused_is_fine_when_the_message_was_read() {
+        for stays in [false, true] {
+            let looks = std::sync::atomic::AtomicUsize::new(0);
+            let (server, _) = played(move |_, words| match words {
+                "GET /api/session/s/inbox" => {
+                    let is_there = stays || looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2;
+                    Some((200, json!({"data": if is_there { vec![row("a")] } else { Vec::new() }})))
+                }
+                _ => Some((409, json!({"message": "No."}))),
+            });
+            assert_eq!(opencode_kit::async_task::block_on_fast(wake(&server, "s", "a")).is_err(), stays);
+        }
     }
 
     #[test]

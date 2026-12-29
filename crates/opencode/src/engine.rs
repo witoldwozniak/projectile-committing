@@ -494,10 +494,7 @@ impl Opencode {
                 self.requeue(ticket, session, Requeue::Text { message, text });
             }
             Command::Withdraw { session, message } => {
-                if self.halts.unread.get(&session) == Some(&message) {
-                    self.halts.unread.remove(&session);
-                    self.tell_session(&session);
-                }
+                self.is_out(&session, &message);
                 self.call(Some(ticket), What::Withdraw { session, message })
             }
             Command::Stop { session } => {
@@ -1612,6 +1609,9 @@ impl Opencode {
     }
 
     fn take_session_event(&mut self, session: &str, ty: &str, data: &Value) {
+        if let ("session.inbox.cancelled" | "session.inbox.delivered", Some(message)) = (ty, data["inboxID"].as_str()) {
+            self.is_out(session, message);
+        }
         match ty {
             "session.inbox.enqueued" | "session.inbox.cancelled" | "session.inbox.delivery.changed" => {
                 if let (Some(talk), Some(id), "session.inbox.enqueued") =

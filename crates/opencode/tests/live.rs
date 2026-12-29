@@ -1806,6 +1806,39 @@ fn a_message_behind_an_open_question_or_approval_stays_there() {
     }
 }
 
+/// Whoever changes what waits puts it in again, and for OpenCode it is new then.
+#[test]
+fn a_message_that_was_changed_after_a_stop_stays_there() {
+    let mut live = start(&answers(&[("Work", slow(30)), ("", json!({"text": "Too early."}))]));
+    live.carry_out(Command::GoOnAfterRestart(true));
+    let sessions = ["text", "order"].map(|change| {
+        let session = live.say_first(&format!("Work on the {change}"));
+        until_text(&mut live, &session);
+        let ids = ["one", "two"].map(|text| live.say(&session, text, When::Queued));
+        // As long as the window hasn't heard that they arrived, a stop takes them back.
+        let is_sent = |live: &Live, id: &String| {
+            live.told.iter().any(|told| matches!(&told.update, Update::Sent { message, .. } if message == id))
+        };
+        live.until("the two", |live| ids.iter().all(|id| is_sent(live, id)));
+        live.carry_out(Command::Stop { session: session.clone() });
+        live.until_quiet(&session);
+        let [one, two] = ids;
+        live.carry_out(match change {
+            "text" => Command::Rewrite { session: session.clone(), message: one, text: "uno".into() },
+            _ => Command::Order { session: session.clone(), messages: vec![two, one] },
+        });
+        session
+    });
+    live.stop_server();
+    live.until("the loss", |live| live.store.offline.is_some());
+    live.start_server();
+    live.until("the connection", |live| live.store.offline.is_none());
+    listen_on(&mut live);
+    for session in &sessions {
+        assert_eq!((unread(&live, session), live.store.works(session)), (2, false));
+    }
+}
+
 /// The program that wakes an agent can end between the two steps of that.
 #[test]
 fn a_wake_up_that_was_cut_off_halfway_is_done_at_the_next_start() {

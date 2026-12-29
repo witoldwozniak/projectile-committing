@@ -244,6 +244,8 @@ What to know about the rest:
   started is told by the computer that it runs on (`/proc`), so a browser and a window on another computer wake nobody.
   The session is woken by putting that message into the queue and out again. Several windows can do that at once, and it
   sends nothing twice.
+  A message that was changed or moved after a stop is a new one for OpenCode. It is put back with
+  `projectile-committing-rests` in its metadata, and nothing wakes the agent for it.
 - **A server that runs as a service** (`opencode serve --service`, OpenCode's own app) goes on by itself as it starts,
   and has no switch for it. After `GoOnAfterRestart(false)` the adapter stops such runs as soon as it's connected. What
   the agent does before that can't be prevented, and nothing stops it while no window is open.

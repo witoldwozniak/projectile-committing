@@ -61,6 +61,9 @@ pub fn used_up(error: &StepError, provider: &str, at: Time) -> Option<UsedUp> {
 /// Marks a message, in its metadata, that is meant to wake its session. OpenCode's inbox doesn't say so, and a notice that
 /// is only read in the next run lies there in the same way.
 pub const WAKES: &str = "projectile-committing-wakes";
+/// Marks one that was put back without waking its session: the person had stopped the agent. OpenCode takes it for a new
+/// one, so its time says nothing about that.
+pub const RESTS: &str = "projectile-committing-rests";
 
 /// The message that the session `info` should have gone to work on, when OpenCode was killed before it did. OpenCode takes a
 /// message, says so, and only then begins the run that reads it. After that the session looks idle, and nothing wakes it.
@@ -78,7 +81,8 @@ pub fn left_unread(info: &Value, rows: &[Value], started: Time, since: Time) -> 
         // What a program or another agent sends has to say so, although it is the user's for OpenCode.
         let is_users = row["type"] == "user" && matches!(authors::named(metadata), Author::User | Author::Unknown);
         let came = time(row, "created").unwrap_or(0);
-        (is_users || metadata[WAKES] == json!(true)) && came > last.max(since) && came < started
+        let wakes = is_users || metadata[WAKES] == json!(true);
+        wakes && metadata[RESTS] != json!(true) && came > last.max(since) && came < started
     };
     rows.iter().find(wakes)?["id"].as_str().map(str::to_owned)
 }
@@ -207,6 +211,7 @@ mod tests {
         assert!(!left(&info, row("user", 150, json!({"projectile-committing-by": {"program": "tasks"}}))));
         assert!(!left(&info, row("user", 150, json!({"sessionOrigin": {"sessionID": "ses_a"}}))));
         assert!(!left(&info, row("synthetic", 150, json!({WAKES: "true"}))));
+        assert!(!left(&info, row("user", 150, json!({RESTS: true}))), "put back after a stop");
         // It came before the last run ended, such as one that a stop left in the queue, or after the start. That is also so
         // when the clock was set back in between.
         for at in [80, 100, 200, 250] {

@@ -280,6 +280,14 @@ impl Opencode {
         self.go_on_with_cut_off();
     }
 
+    /// `message` isn't in the inbox of `session` any more, or was put there again.
+    pub(super) fn is_out(&mut self, session: &str, message: &str) {
+        if self.halts.unread.get(session).is_some_and(|unread| unread == message) {
+            self.halts.unread.remove(session);
+            self.tell_session(session);
+        }
+    }
+
     /// When the run of `info` began that never ended, though the server doesn't work on it.
     pub(super) fn left_at(&self, info: &SessionInfo) -> Option<Time> {
         let busy = info.busy.get().filter(|_| !self.runs.on(&info.id) && !info.is_archived())?;
@@ -310,7 +318,7 @@ impl Opencode {
             return;
         }
         let waits = |info: &&SessionInfo| {
-            if self.note(info).is_some_and(|note| note.stopped.is_some()) {
+            if info.is_archived() || self.note(info).is_some_and(|note| note.stopped.is_some()) {
                 return false;
             }
             let halted = self.halted(info);
