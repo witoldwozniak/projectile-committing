@@ -251,6 +251,9 @@ fn for_touch(look: &Look) -> bool {
 /// session. OpenCode's approvals give the keyboard back to an element with this name.
 const PROMPT: &str = "prompt";
 
+/// Whatever is open on top of the window has Escape before the text box, where it can stop the agent.
+const LAST: rune::EscapeBand = rune::EscapeBand::new("text box", -100);
+
 /// The text box of `session`, with what waits above it. It can be drawn for a thread on the display while the chat has
 /// its own, so every key in it has to name the session.
 pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
@@ -288,6 +291,8 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .padding(space::S)
         .gap(space::XS)
         .fill(look.chat)
+        .on_escape(|s: &mut H, tx: &mut Tx| submit::escape(s, tx))
+        .escape_band(LAST)
         .children(copy(s, session))
         .children(queue::unsent(s, session))
         .children(queue::view(s, session))
@@ -833,6 +838,7 @@ pub fn key<H: TextBoxHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.text_box().draft(&session).is_none() {
         return false;
     }
+    // Escape comes here only when no text box is drawn, such as when a narrow window shows the display.
     let plain = !(ev.mods.cmd || ev.mods.alt || ev.mods.shift || ev.mods.ctrl);
     submit::shortcut(s, &session, ev, tx) || (ev.key == rune::Key::Escape && plain && submit::stop(s, &session))
 }
