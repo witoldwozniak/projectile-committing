@@ -11,7 +11,7 @@ use types::tracker::{Author, Content, Event, Happened, LeadsTo, Task};
 
 use crate::bits::{self, count, matches};
 use crate::kept::Looked;
-use crate::{ProjectsHost, keep, waits};
+use crate::{ProjectsHost, keep};
 
 /// How many entries come at once.
 const STEP: usize = 30;
@@ -154,7 +154,7 @@ pub fn summary<H: ProjectsHost>(s: &H, entries: &[Entry], line: Time) -> String 
     let how = |wanted: &str| {
         entries.iter().filter(|entry| entry.at() > line && entry.ends().map(word) == Some(wanted)).count()
     };
-    let waits = waits::all(s).len();
+    let waits = crate::waiting(s);
     let said = [
         (how("merged"), "merged"),
         (how("finished"), "finished"),

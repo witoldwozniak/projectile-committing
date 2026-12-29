@@ -18,7 +18,8 @@ without a pause, and at once when the user leaves the app. So when the phone end
 The next page takes over what a page left behind that is gone, and never what belongs to one that is open. Each page holds a
 lock of the browser, which ends with it however it ends. An open page looks for the words of others every ten seconds.
 
-When a conversation was deleted, its words go on in a new one, with a line that says so.
+When a conversation was deleted, its words go on in a new one, with a line that says where they were. So does a comment on a
+file that wasn't finished.
 
 ## Known limits
 
