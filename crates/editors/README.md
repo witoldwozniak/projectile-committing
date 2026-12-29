@@ -33,7 +33,8 @@ same folder.
 
 **What becomes of it:** a new file goes to the trash when its conversation is deleted or put away. The display then says
 which files went, where they are and for how long, until the user clicks "OK". A week after that they are deleted, and never
-before anybody was told. A file doesn't go while another conversation shows it, or while an issue or a report of its project has its
+before anybody was told. Right before, the trash looks once more whether the conversation goes on or something needs the
+file, and puts it back then. When it can't find out, the week begins anew. A file doesn't go while another conversation shows it, or while an issue or a report of its project has its
 path in it: it isn't moved then, so the link goes on working, and the list under "+" says what it stays for. Only out of a
 worktree it moves, to the same place in the project's main folder, because worktrees are removed. While the tracker can't be asked, nothing goes to the trash. A
 conversation has a display before its first message, and OpenCode doesn't know of it until then. Such a file goes when nobody

@@ -291,7 +291,8 @@ New files that the user makes on the display are in `.projectile/new/`, which Gi
 one is the one it belongs to. When that session is deleted or archived, or never got a message and nobody has changed the
 file for a week, the plugin moves the file to `.projectile/trash/` in the project's main folder. The window tells the user
 of what is new there, and says so with `told` once they know. The plugin deletes a file seven days after that, or as many as
-its option `trash_days` says, and never one that the user doesn't know of. A file doesn't go to the trash as long as another
+its option `trash_days` says, and never one that the user doesn't know of. Before that it looks again whether
+the session goes on, or anything else needs the file, and puts it back then. When it can't find out, the days begin anew. A file doesn't go to the trash as long as another
 session of its folder shows it, or an issue or a report of its project has its path in it.
 
 `trash` lists what is there, of all the project's worktrees, and in `new` what is in `.projectile/new/` of the session's

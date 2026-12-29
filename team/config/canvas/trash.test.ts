@@ -319,11 +319,57 @@ test("a file of a conversation that goes on is never deleted, wherever it came f
 })
 
 test("only the numbers of the app's own names are counted on", async () => {
-	for (const [name, next] of [["Budget 2026.md", "Budget 2026 2.md"], ["Sheet 2.sheet.json", "Sheet 3.sheet.json"], ["3D build.blend", "3D build 2.blend"]]) {
+	for (const [name, next] of [["Budget 2026.md", "Budget 2026 (2).md"], ["Sheet 2.sheet.json", "Sheet 3.sheet.json"], ["3D build.blend", "3D build 2.blend"]]) {
 		write(home, name!)
 		write(home, `.projectile/new/${name}`)
 		expect(await trash().keep(`.projectile/new/${name}`)).toBe(next!)
 	}
 	write(home, PLAN)
 	await expect(trash().keep(PLAN, "docs/a\nb.md")).rejects.toThrow("can't be read")
+})
+
+test("the trash looks once more before it deletes, and waits anew when nobody can say", async () => {
+	const thrown = async () => {
+		written = ""
+		write(home, PLAN, "words")
+		await trash().made("ses_a", PLAN)
+		// It may have gone over to the other one before.
+		for (const session of ["ses_a", "ses_b"]) ended.add(session)
+		await trash().sweep(DAY)
+		await trash().told((await trash().list()).files.map(({ id }) => id), DAY)
+	}
+	const isBack = async () => existsSync(join(home, PLAN)) && (await trash().list()).files.length === 0
+	await thrown()
+	written = `See ${PLAN}.`
+	await trash().sweep(8 * DAY)
+	expect(await isBack()).toBe(true)
+	await thrown()
+	heirs.set(PLAN, "ses_b")
+	await trash().sweep(8 * DAY)
+	expect(await isBack()).toBe(true)
+	heirs.clear()
+	await thrown()
+	written = undefined
+	await trash().sweep(8 * DAY)
+	expect((await trash().list()).files.map(({ until }) => until)).toEqual([15 * DAY])
+	written = ""
+	await trash().sweep(15 * DAY - 1)
+	expect((await trash().list()).files).toHaveLength(1)
+	await trash().sweep(15 * DAY)
+	expect((await trash().list()).files).toEqual([])
+	expect(existsSync(join(home, PLAN))).toBe(false)
+})
+
+test("a file that is kept while others throw it away is in one place", async () => {
+	for (let round = 0; round < 150; round++) {
+		const path = `.projectile/new/Round ${round} a.md`
+		write(tree, path, "words")
+		await trash(tree).made("ses_a", path)
+		ended.add("ses_a")
+		await Promise.allSettled([trash(tree).keep(path), trash(home).sweep(), trash(tree).sweep(), trash(home).sweep()])
+		const { files } = await trash(home).list()
+		const places = [existsSync(join(tree, path)), existsSync(join(tree, `Round ${round} a.md`)), files.some((file) => file.path === path)]
+		expect(places.filter(Boolean)).toHaveLength(1)
+	}
+	expect(readdirSync(join(tree, ".projectile/new")).filter((name) => name !== ".gitignore")).toEqual([])
 })

@@ -4,7 +4,7 @@
 
 import { randomBytes } from "node:crypto"
 import { constants, type Dirent } from "node:fs"
-import { copyFile, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, unlink, writeFile } from "node:fs/promises"
+import { copyFile, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, rmdir, unlink, writeFile } from "node:fs/promises"
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path"
 import { FOLDER, made } from "../setups/made.ts"
 import { inside, isIn } from "./files.ts"
@@ -98,9 +98,8 @@ export class Trash {
 	sweep(now = Date.now()): Promise<void> {
 		return this.#inTurn(async () => {
 			for (const { id, about } of await this.#thrown())
-				// A conversation that goes on after all has its files again, whichever folder is in use now.
 				if ((await this.world.stands(about.session)) === "goes on") await this.#return(id, about, about.session, about.directory)
-				else if (about.told !== undefined && about.told + this.days * DAY <= now) await rm(join(this.home, TRASH, id), { recursive: true, force: true })
+				else if (about.told !== undefined && about.told + this.days * DAY <= now) await this.#delete(id, about, now)
 			for (const [key, made] of await this.#all()) {
 				const file = join(made.directory, made.path)
 				if (!(await isThere(file))) {
@@ -165,13 +164,7 @@ export class Trash {
 	/** The user knows of these files, so their days begin. */
 	told(ids: string[], now = Date.now()): Promise<void> {
 		return this.#inTurn(async () => {
-			for (const { id, about } of await this.#thrown()) {
-				if (!ids.includes(id) || about.told !== undefined) continue
-				const [file, next] = [join(this.home, TRASH, id, ABOUT), join(this.home, TRASH, id, `${ABOUT}.next`)]
-				// Whole or not at all: without it, nobody would find the file again.
-				await writeFile(next, JSON.stringify({ ...about, told: now } satisfies About))
-				await rename(next, file)
-			}
+			for (const { id, about } of await this.#thrown()) if (ids.includes(id) && about.told === undefined) await this.#tell(id, about, now)
 		})
 	}
 
@@ -201,10 +194,33 @@ export class Trash {
 			if (!target.endsWith(ending)) throw new Refusal(`It has to stay a file with ${JSON.stringify(ending)} at its end, or it can't be opened as before.`)
 			const folder = await this.#folder(dirname(join(this.directory, target)))
 			// A name that somebody chose is taken as it is. Of its own names, the next free one.
-			const name = await place(join(this.directory, from), folder, basename(target), as === undefined)
+			const [isFree, name] = [as === undefined, basename(target)]
+			if (!isFree && (await isThere(join(folder, name)))) throw taken(name)
+			const kept = await this.#claim(from, (file) => place(file, folder, name, isFree))
 			await this.storage.remove(this.#key(from))
-			return join(dirname(target), name).split(sep).join("/")
+			return join(dirname(target), kept).split(sep).join("/")
 		})
+	}
+
+	/** Takes a new file away for `work`, so that no other plugin moves it meanwhile. If it ends here, or `work` fails, it is still
+	 * one of the new files. */
+	async #claim<T>(path: string, work: (file: string) => Promise<T>): Promise<T> {
+		const [from, folder] = [join(this.directory, path), join(this.directory, FOLDER, `keeping-${randomBytes(6).toString("hex")}`)]
+		const file = join(folder, basename(path))
+		await mkdir(folder)
+		try {
+			await rename(from, file)
+			return await work(file).catch(async (problem) => {
+				await place(file, dirname(from), basename(path), true)
+				throw problem
+			})
+		} catch (problem) {
+			if ((problem as NodeJS.ErrnoException).code === "ENOENT") throw new Refusal(`There is no file ${JSON.stringify(path)} any more. It may be in the trash.`)
+			throw problem
+		} finally {
+			// Only an empty one: what couldn't go back stays there.
+			await rmdir(folder)
+		}
 	}
 
 	#key(path: string, directory = this.directory) {
@@ -260,6 +276,27 @@ export class Trash {
 			throw problem
 		}
 		return true
+	}
+
+	/** Deletes a file for good, unless something needs it now. When nobody can say, its days begin anew. */
+	async #delete(id: string, about: About, now: number) {
+		let needed: string | undefined
+		try {
+			needed = await this.world.heir(about.directory, about.path)
+			if (!needed && leads(await this.world.written(about.home), about.path)) needed = about.session
+		} catch (problem) {
+			console.error(`canvas: ${about.path} stays in the trash for another ${this.days} days, because nobody can say whether it is still needed:`, problem)
+			return this.#tell(id, about, now)
+		}
+		if (needed) await this.#return(id, about, needed, about.directory)
+		else await rm(join(this.home, TRASH, id), { recursive: true, force: true })
+	}
+
+	async #tell(id: string, about: About, now: number) {
+		const [file, next] = [join(this.home, TRASH, id, ABOUT), join(this.home, TRASH, id, `${ABOUT}.next`)]
+		// Whole or not at all: without it, nobody would find the file again.
+		await writeFile(next, JSON.stringify({ ...about, told: now } satisfies About))
+		await rename(next, file)
 	}
 
 	/** Back to the new files of `to`, or to those of the main folder when `to` is gone, such as a worktree. Returns its path
@@ -356,16 +393,20 @@ async function move(from: string, to: string) {
 	})
 }
 
-/** Moves a file into `folder` as `name`, and never over another one: with `next`, as "Name 2" then. Returns its name there. */
+const taken = (name: string) => new Refusal(`There is a ${JSON.stringify(name)} already. Choose another name.`)
+
+/** Moves a file into `folder` as `name`, and never over another one: with `next`, as "Document 2" or "Budget 2026 (2)" then. Returns its name there. */
 async function place(from: string, folder: string, name: string, next: boolean): Promise<string> {
 	// An ending can have two parts, such as `.sheet.json`.
 	const [, stem, ending] = /^(.+?)(\.[^ ]*)?$/s.exec(name)!
 	// The app counts its own names, such as "Document 2". A number in another one says something else, such as a year.
 	const [, own, counted] = /^(.+) (\d+)$/s.exec(stem!) ?? []
 	const isOwn = own !== undefined && kinds.some((kind) => kind.name.toLowerCase() === own.toLowerCase())
-	const [plain, first] = isOwn ? [own, Number(counted)] : [stem!, 1]
+	const isPlain = kinds.some((kind) => kind.name.toLowerCase() === stem!.toLowerCase())
+	const first = isOwn ? Number(counted) : 1
+	const numbered = (number: number) => (isOwn ? `${own} ${number}` : isPlain ? `${stem} ${number}` : `${stem} (${number})`)
 	for (let number = first; ; number++) {
-		const free = next && number > first ? `${plain} ${number}${ending ?? ""}` : name
+		const free = next && number > first ? `${numbered(number)}${ending ?? ""}` : name
 		try {
 			// Unlike a rename, both refuse a name that is taken.
 			await link(from, join(folder, free)).catch((problem: NodeJS.ErrnoException) => {
@@ -379,7 +420,7 @@ async function place(from: string, folder: string, name: string, next: boolean):
 			return free
 		} catch (problem) {
 			if ((problem as NodeJS.ErrnoException).code !== "EEXIST") throw problem
-			if (!next) throw new Refusal(`There is a ${JSON.stringify(name)} already. Choose another name.`)
+			if (!next) throw taken(name)
 		}
 	}
 }
