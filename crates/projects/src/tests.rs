@@ -557,7 +557,7 @@ fn the_line_moves_only_when_the_user_was_really_there() {
     assert!(was > left);
 
     // The oldest line of the last day is one click away.
-    let mut drawn = drawn(stage);
+    let mut drawn = drawn_in(stage, (1300.0, 5000.0));
     let since = format!("Since {}", bits::when(drawn.state.now, before));
     assert!(words(&mut drawn).contains(&since), "{}", words(&mut drawn));
     click(&mut drawn, "earlier");
@@ -2015,8 +2015,13 @@ fn a_stopped_task_says_whether_its_worker_goes_on() {
     );
 }
 
-/// The first click adds a line to the timeline, which moves the tasks down: the button of another one comes under the
-/// pointer.
+/// Another agent asks something, which stands above the tasks and moves them down.
+fn asks_more(s: &mut Window, at: usize) {
+    let id = format!("per_more_{at}");
+    s.hear(Update::Asked(types::Request { id, session: Some("ses_garden".into()), ..types::recordings::approval() }));
+}
+
+/// Something comes above the tasks between the two clicks: the button of another one comes under the pointer.
 #[test]
 fn a_double_click_never_stops_another_task() {
     let mut stage = crate::scenes::work(Look::dark());
@@ -2044,10 +2049,13 @@ fn a_double_click_never_stops_another_task() {
     };
     press(&mut drawn, y);
     assert_eq!(drawn.state.done.len(), 2);
-    drawn.update(|s, _| saves_events(s));
+    drawn.update(|s, _| {
+        saves_events(s);
+        asks_more(s, 0);
+    });
     drawn.frame(1.0 / 60.0);
     let moved = place(&drawn, 2).1;
-    assert!(moved > above, "the timeline grew, from {above} to {moved}");
+    assert!(moved > above, "what waits grew, from {above} to {moved}");
     // As if the button of the other task had come exactly there.
     press(&mut drawn, moved);
     assert_eq!(drawn.state.done.len(), 2, "that click was meant for what stood there before");
@@ -2089,24 +2097,7 @@ fn page_grows(leaves: bool) -> Runtime<Window> {
         drawn.frame(1.0 / 60.0);
     }
     for at in 0..10 {
-        let event = tracker::Event {
-            project: "project_lighthouse".into(),
-            task: None,
-            who: tracker::Author::Agent("ses_land".into()),
-            what: tracker::Happened::Decided,
-            text: format!("Decision {at}"),
-            why: None,
-            leads_to: None,
-            at: drawn.state.now,
-        };
-        let author = tracker::Author::Agent("ses_land".into());
-        let record =
-            tracker::sample(&format!("event_more_{at}"), author, drawn.state.now, tracker::Content::Event(event));
-        drawn.update(|s, tx| {
-            let update = tracker::Update::Record(Box::new(record.clone()));
-            s.hear_tracker(update.clone());
-            hear_tracker(s, &update, tx);
-        });
+        drawn.update(|s, _| asks_more(s, at));
         // Every 300 ms.
         (0..18).for_each(|_| _ = drawn.frame(1.0 / 60.0));
         assert!(leaves || (place(&drawn).1 - y).abs() < 1.0, "it moved from {y} to {}", place(&drawn).1);
@@ -2673,6 +2664,85 @@ fn a_task_that_waits_for_the_users_word_is_among_what_waits() {
     };
     assert_eq!(with(tracker::TaskState::NeedsUser), ("Home: 1 waits for you".into(), false));
     assert_eq!(with(tracker::TaskState::Done), ("Home".into(), true));
+}
+
+/// Whoever opens Home sees what waits and what runs, however many projects they have.
+#[test]
+fn what_is_going_on_stands_above_the_projects() {
+    let top = |drawn: &Runtime<Window>, key: &str| drawn.presented(key).unwrap_or_else(|| panic!("no {key}")).0[1];
+    for (stage, names_channels) in
+        [(crate::scenes::one(Look::dark()), true), (crate::scenes::many(Look::dark()), false)]
+    {
+        let mut drawn = drawn_in(stage, (1400.0, 5000.0));
+        settle(&mut drawn);
+        let places = ["waits", "tasks", "reports", "projects", "timeline"].map(|key| top(&drawn, key));
+        assert!(places.is_sorted(), "{places:?}");
+        assert!(top(&drawn, "stop-task_next_1") < 900.0, "what runs is in sight");
+        let shown = drawn.accessibility_tree().nodes.iter().any(|(_, node)| node.label() == Some("land, works"));
+        assert_eq!(shown, names_channels);
+        let cards = drawn.state.store.projects.order().iter().map(|home| drawn.presented(&format!("card-{home}")));
+        assert!(cards.into_iter().all(|card| card.is_some()), "each has its card");
+    }
+
+    // The button to ask for the first report isn't what goes on.
+    let mut stage = crate::scenes::one(Look::dark());
+    let few = stage.store.records.iter().filter(|record| !matches!(record.content, tracker::Content::Report(_)));
+    let few = few.cloned().collect();
+    stage.hear_tracker(tracker::Update::All(few));
+    let mut drawn = drawn_in(stage, (1400.0, 5000.0));
+    settle(&mut drawn);
+    assert!(top(&drawn, "reports") > top(&drawn, "projects"));
+}
+
+/// Long lists show their beginning, and never hide a task that runs while there is room for it.
+#[test]
+fn home_shows_the_beginning_of_long_lists() {
+    let stops = |drawn: &Runtime<Window>| {
+        let all =
+            drawn.state.store.records.iter().filter(|record| drawn.find(&format!("task-{}", record.id)).is_some());
+        all.count()
+    };
+    let with = |working: usize| {
+        let mut stage = crate::scenes::many(Look::dark());
+        let mut at = 0;
+        let records = stage.store.records.iter().cloned().map(|mut record| {
+            if let tracker::Content::Task(task) = &mut record.content
+                && task.state != tracker::TaskState::NeedsUser
+            {
+                at += 1;
+                let state = if at <= working { tracker::TaskState::Working } else { tracker::TaskState::Next };
+                (task.state, task.session) = (state, Some("ses_first_room".into()));
+            }
+            record
+        });
+        let records = records.collect();
+        stage.hear_tracker(tracker::Update::All(records));
+        let mut drawn = drawn_in(stage, (1400.0, 5000.0));
+        settle(&mut drawn);
+        drawn
+    };
+    assert_eq!([0, 2, 5, 9].map(|working| stops(&with(working))), [4, 4, 6, 8]);
+    // Harbor has no report and could write one, and the two that are new here are the newest.
+    let mut drawn = with(9);
+    let project = drawn.state.store.records.iter().find_map(|record| match &record.content {
+        tracker::Content::Report(report) => Some(report.clone()),
+        _ => None,
+    });
+    let now = drawn.state.now;
+    for name in ["orchard", "museum"] {
+        let report = tracker::Report { project: format!("project_{name}"), ..project.clone().unwrap() };
+        let by = tracker::Author::Agent(LIGHTHOUSE_COORDINATOR.into());
+        let record = tracker::sample(&format!("report_{name}"), by, now, tracker::Content::Report(report));
+        drawn.update(|s, _| s.hear_tracker(tracker::Update::Record(Box::new(record.clone()))));
+    }
+    settle(&mut drawn);
+    let there = |drawn: &Runtime<Window>, key: &str| drawn.presented(key).is_some();
+    let harbor = format!("no-report-{}", folder("Harbor"));
+    let newest = ["report-report_orchard", "report-report_museum"];
+    assert!(newest.iter().all(|key| there(&drawn, key)) && !there(&drawn, &harbor));
+    click(&mut drawn, "all-reports");
+    settle(&mut drawn);
+    assert!(there(&drawn, &harbor) && !there(&drawn, "all-reports"));
 }
 
 /// A question that the user doesn't see is the worst that Home can do. So whatever waits stands in its list, and the number on

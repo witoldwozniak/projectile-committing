@@ -99,6 +99,8 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
         Scene::new("projects/first", "Nothing was written yet, and there is no project", (900.0, 520.0), first, draw),
         Scene::new("projects/work", "Tasks to start, and reports to ask for", (1300.0, 1300.0), work, draw),
+        Scene::new("projects/many", "Home with 13 projects", (1400.0, 1500.0), many, draw),
+        Scene::new("projects/one", "Home with one project", (1400.0, 900.0), one, draw),
         Scene::new("projects/answer", "A thread whose Worker asked the user something", (1300.0, 500.0), answer, draw),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
         Scene::new("projects/away", "Home while the work tracker is away", (1300.0, 700.0), away, draw),
@@ -351,6 +353,57 @@ pub(crate) fn work(look: Look) -> Window {
         let info = stage.store.session(id).unwrap().clone();
         stage.hear(Update::Session(Box::new(types::Session { agent: Some("coordinator".into()), ..info })));
     }
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// Those of the sample.
+fn projects() -> Vec<types::Project> {
+    let told = sample::told().into_iter().rev().find_map(|told| match told.update {
+        Update::Projects(projects) => Some(projects),
+        _ => None,
+    });
+    told.expect("the sample names them")
+}
+
+/// The same work with eight more projects, in which little goes on.
+pub(crate) fn many(look: Look) -> Window {
+    let mut stage = work(look);
+    let names = ["Mill", "Bridge", "Bakery", "Forge", "Theater", "Library", "Quarry", "Ferry"];
+    let more = names.map(|name| types::Project {
+        id: format!("prj_{}", name.to_lowercase()),
+        name: name.into(),
+        directory: sample::folder(name),
+        ..Default::default()
+    });
+    let mut all = stage.store.projects.order().to_vec();
+    all.extend(more.iter().map(|project| project.directory.clone()));
+    stage.hear(Update::Projects(projects().into_iter().chain(more).collect()));
+    stage.store.arrange(&all);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// What the user begins with.
+pub(crate) fn one(look: Look) -> Window {
+    let mut stage = work(look);
+    let first: Vec<types::Project> = projects().into_iter().take(1).collect();
+    let ours = |record: &&tracker::Record| {
+        let project = record.content.project().and_then(|id| stage.store.records.get(id));
+        match &project.unwrap_or(record).content {
+            tracker::Content::Project(project) => project.directory == first[0].directory,
+            _ => false,
+        }
+    };
+    let records = stage.store.records.iter().filter(ours).cloned().collect();
+    stage.hear_tracker(tracker::Update::All(records));
+    let sessions = stage.store.sessions().filter(|info| info.directory != first[0].directory);
+    let others: Vec<String> = sessions.map(|info| info.id.clone()).collect();
+    others.into_iter().for_each(|id| stage.hear(Update::Gone(id)));
+    let order = vec![first[0].directory.clone()];
+    stage.store.projects = Default::default();
+    stage.hear(Update::Projects(first));
+    stage.store.arrange(&order);
     poll(&mut stage, &mut Tx::default());
     stage
 }

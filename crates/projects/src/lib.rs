@@ -188,7 +188,8 @@ fn keep<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Kept)) {
     s.keep(kept::PART, kept);
 }
 
-/// What other parts draw on the start screen, below what waits. What the tracker knows this part draws itself where a
+/// What other parts draw on the start screen, below what waits. What is going on stands above the projects, and what was
+/// below them. What the tracker knows this part draws itself where a
 /// place is `None`. One that has nothing has no heading either.
 #[derive(Default)]
 pub struct Places {
@@ -211,9 +212,9 @@ impl Places {
     pub fn filled(self) -> Vec<(&'static str, &'static str, El)> {
         let all = [
             ("overview", "Overview", self.overview),
-            ("timeline", "What happened", self.timeline),
             ("tasks", "Tasks", self.tasks),
             ("reports", "Reports", self.reports),
+            ("timeline", "What happened", self.timeline),
             ("reminders", "Reminders", self.reminders),
             ("bookmarks", "Bookmarks", self.bookmarks),
         ];

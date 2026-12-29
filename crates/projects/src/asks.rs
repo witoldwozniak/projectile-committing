@@ -54,6 +54,8 @@ pub struct Asks {
     untrue: Vec<String>,
     /// Home lists all tasks, and not only the first.
     pub all: bool,
+    /// The same for the reports.
+    pub all_reports: bool,
     /// The conversations that waiting tasks name and the window didn't know, which the server was asked for.
     looked_up: HashSet<String>,
     /// The conversations in which a Worker waits for the user's answer. The channels ask for each of theirs, so it is looked
