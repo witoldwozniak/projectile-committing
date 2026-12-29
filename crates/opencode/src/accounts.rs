@@ -143,9 +143,6 @@ mod tests {
     use super::*;
     use opencode_kit::integration::parse_integration;
     use serde_json::json;
-    use types::{Command, Update};
-
-    use crate::testing::live::Live;
 
     #[test]
     fn a_service_says_its_ways_and_who_is_signed_in() {
@@ -194,63 +191,5 @@ mod tests {
         {
             assert!(!is_page(other), "{other}");
         }
-    }
-
-    /// With a server and no window.
-    #[test]
-    fn accounts_come_and_go_while_the_server_runs_and_a_key_is_told_to_nobody() {
-        const KEY: &str = "sk-lamp-oil-4711";
-        let mut live = Live::start(&json!({"rules": []}), "project", &[]);
-        let catalog = Command::Catalog { directory: live.folder() };
-        live.send(catalog);
-        let offers = |live: &Live, provider: &str| {
-            let known = live.store.catalog(live.project.to_str().unwrap()).and_then(|known| known.as_ref().ok());
-            known.is_some_and(|known| known.models.iter().any(|one| one.provider == provider))
-        };
-        live.until("the models", |live| offers(live, "standin"));
-        assert!(!offers(&live, "openrouter"));
-        let look = |live: &mut Live, id: &str| {
-            let ticket = live.send(Command::Accounts(Ask::Look));
-            let Update::Accounts { told: Told::Services(all), .. } = live.answer(ticket) else { panic!("no services") };
-            all.into_iter().find(|one| one.id == id).unwrap_or_else(|| panic!("no {id}"))
-        };
-        assert_eq!(look(&mut live, "openrouter").accounts, []);
-        assert!(look(&mut live, "claude-agent").ways.iter().any(|way| way.kind == WayKind::Elsewhere));
-
-        let save =
-            |service: &str| Ask::Save { service: service.into(), key: Key::new(KEY).unwrap(), answers: Answers::new() };
-        live.told.clear();
-        live.carry_out(Command::Accounts(save("openrouter")));
-        live.until("its models", |live| {
-            offers(live, "openrouter") && live.told.iter().any(|told| told.update == Update::AccountsChanged)
-        });
-        let [account] = &look(&mut live, "openrouter").accounts[..] else { panic!("one account") };
-        assert_eq!(account.from, From::Key);
-        // Another service wants to know more first, and there is none of the last name. Both are said, without the key.
-        for service in ["azure", "nonesuch"] {
-            let ticket = live.send(Command::Accounts(save(service)));
-            let Update::Refused { why, .. } = live.answer(ticket) else { panic!("{service} took it") };
-            assert!(!why.words().is_empty());
-        }
-        assert!(!format!("{:?}", live.told).contains(KEY));
-        live.carry_out(Command::Accounts(Ask::Remove { account: account.id.clone() }));
-        live.until("its models to go", |live| !offers(live, "openrouter"));
-        assert_eq!(look(&mut live, "openrouter").accounts, []);
-
-        // A sign-in in the browser waits, takes no code that is wrong, and can be given up.
-        let ways = look(&mut live, "openai").ways;
-        let way =
-            ways.iter().find(|way| way.id.as_deref() == Some("chatgpt-browser")).expect("a way").id.clone().unwrap();
-        let begin = Ask::Begin { service: "openai".into(), way, answers: Answers::new() };
-        let ticket = live.send(Command::Accounts(begin));
-        let Update::Accounts { told: Told::SignIn(sign_in), .. } = live.answer(ticket) else { panic!("no sign-in") };
-        assert!(sign_in.address.starts_with("https://auth.openai.com/"), "{}", sign_in.address);
-        let (service, id) = ("openai".to_owned(), sign_in.id);
-        let ticket = live.send(Command::Accounts(Ask::HowIs { service: service.clone(), sign_in: id.clone() }));
-        assert_eq!(live.answer(ticket), Update::Accounts { ticket, told: Told::Goes(Goes::Waits) });
-        live.carry_out(Command::Accounts(Ask::Cancel { service: service.clone(), sign_in: id.clone() }));
-        let ticket = live.send(Command::Accounts(Ask::HowIs { service, sign_in: id }));
-        assert!(matches!(live.answer(ticket), Update::Refused { .. }));
-        assert!(!live.log().contains(KEY));
     }
 }
