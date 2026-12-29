@@ -31,8 +31,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.help_look(help.radius(corner::ROW).font(::look::text::SMALL));
     // Until it is drawn: a narrow window shows only the chat.
     s.display.hidden.set(true);
+    s.display.drawn.set(false);
+    s.display.alone.set(false);
     // Nothing else is to be seen then, so nobody can point at the display either.
     if let Some(page) = display::presented(s) {
+        s.display.alone.set(true);
         return row()
             .key("window")
             .w_full()
@@ -42,6 +45,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             .children(voice::sign(s, false, true));
     }
     let room = ::projects::beside(s, cx.window_size().0);
+    // Before anything is drawn, because what the main chat shows depends on the chats on the display.
+    s.display.drawn.set(s.page == Page::Talk && projects::shows_display(s, room));
+    s.display.alone.set(s.page == Page::Talk && !projects::shows_chat(s, room));
     let page = match s.page {
         Page::Start => {
             let places = ::projects::Places { overview: overview::view(s), ..::projects::Places::default() };
@@ -54,7 +60,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::Talk => projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s)),
     };
     let page = page.w_full().grow(1.0).min_h(0.0);
-    let bar = s.page == Page::Talk && voice::is_on(s) && projects::shows_chat(s, room);
+    let bar = s.chats().iter().any(|session| voice::is_on(s, session));
     let line = voice::line(s, bar);
     let (overlays, popup, closing) = (session_view::overlays(s, p, cx), popup::view(s, p), closing::layer(s));
     let (width, height) = cx.window_size();
@@ -105,26 +111,93 @@ pub fn colors(look: &Look) -> Pal {
 /// The open conversation or thread, with the text box under it, or the request that waits in its place. `alone`: there is
 /// no room for the canvas beside it.
 fn chat(s: &App, p: &Pal, alone: bool) -> El {
-    // What waits stands above the bar of a thread that is switched to voice, because the microphone stays open.
-    let request = approvals::request(s, p);
-    let write = || if s.writes() { text_box::view(s) } else { projects::thread_foot(s) };
-    let voice = voice::view(s);
-    // Above the text box it is drawn there.
-    let writes = voice.is_none() && request.is_none() && s.writes();
-    let go_on = if writes { None } else { ::projects::go_on(s, s.here()) };
-    let foot = voice.or_else(|| request.is_none().then(write));
-    rune::col()
-        .key("chat")
-        .child(conversation::view(s, p, s.here(), projects::heading(s, p, alone)))
+    let session = s.here();
+    measured(rune::col().key("chat"), display::MAIN)
+        .child(conversation::view(s, p, session, Some(projects::heading(s, p, alone))))
         .children(troubles(s, p, s.chat_trouble()))
         .children(pointing::view(s))
-        .children(go_on)
-        .children(request)
-        .children(foot)
+        .child(foot(s, session))
+}
+
+/// Notes how large the `chat` of `session` is, or the main one. That doesn't depend on what waits in it, so it can't go back and forth.
+/// One that comes into sight is new here, so another look follows, by which its cards know since when they can be read.
+fn measured(chat: El, session: &str) -> El {
+    let session = session.to_owned();
+    chat.on_layout_tx(move |s: &mut App, [_, _, width, height], tx: &mut Tx| {
+        if s.display.rooms.insert(session.clone(), [width, height]) == Some([width, height]) {
+            tx.live_only();
+        }
+    })
+}
+
+/// The chat of another conversation or thread, on the display beside that. Its tab has its name.
+pub fn chat_beside(s: &App, session: &str) -> El {
+    let p = &colors(s.look());
+    let chat = rune::col().key(format!("beside-{session}")).w_full().h_full().min_h(0.0);
+    let note = |words: &str| {
+        let words = text(words.to_owned()).font(UI).color(p.muted).wrap();
+        rune::col().w_full().padding(24.0).items_center().child(words)
+    };
+    if session == s.here() {
+        return chat.child(note("This is the conversation that is open beside the display."));
+    }
+    if s.store.is_gone(session) {
+        return chat.child(note("This conversation or thread was deleted."));
+    }
+    if s.directory_of(session).is_none() {
+        return chat.child(note("Loading"));
+    }
+    let there = session.to_owned();
+    measured(chat, session)
+        .on_focus_within_change(move |s: &mut App, within, _: &mut Tx| {
+            if within {
+                s.display.keyboard = Some(there.clone());
+            } else if s.display.keyboard.as_ref() == Some(&there) {
+                s.display.keyboard = None;
+            }
+        })
+        .child(conversation::view(s, p, session, None))
+        .children(said(p, s.trouble_in(session)))
+        .child(foot(s, session))
+}
+
+/// The key of what stands under the messages of `session`.
+pub fn foot_key(session: &str) -> String {
+    format!("foot-of-{session}")
+}
+
+/// What stands under the messages of `session`: its text box, or what waits there. That stands above the bar of a thread
+/// that is switched to voice, because the microphone stays open.
+fn foot(s: &App, session: &str) -> El {
+    let request = approvals::request(s, session);
+    let write = || if s.writes_in(session) { text_box::view(s, session) } else { projects::thread_foot(s, session) };
+    let voice = voice::view(s, session);
+    // Above the text box it is drawn there.
+    let writes = voice.is_none() && request.is_none() && s.writes_in(session);
+    let go_on = if writes { None } else { ::projects::go_on(s, session) };
+    let foot_of = voice.or_else(|| request.is_none().then(write));
+    let beside = approvals::waits_beside(s, session).map(|words| {
+        let words = text(words).font(::look::text::SMALL).color(s.look().waits).truncate().min_w(0.0).shrink();
+        row().key("waits-beside").role("status").w_full().shrink_by(0.0).px(24.0).py(4.0).child(words)
+    });
+    let foot = rune::col().key(foot_key(session)).w_full().min_h(0.0).shrink().children(beside);
+    foot.children(go_on).children(request).children(foot_of)
 }
 
 /// What went wrong, one line each. Only what doesn't mend by itself can be closed.
-pub fn troubles(s: &App, p: &Pal, said: Vec<String>) -> Vec<El> {
+pub fn troubles(s: &App, p: &Pal, words: Vec<String>) -> Vec<El> {
+    // When the team ended, everything else that is wrong comes from that.
+    let missing = missing::view(s).filter(|_| !s.team_ended());
+    let mut lines: Vec<El> = missing.into_iter().chain(said(p, words)).collect();
+    if let Some(problem) = &s.problem {
+        let close = icon_button(p, "close-problem", "Close this message", &icons::CLOSE_SMALL)
+            .on_press(|s: &mut App, _: &mut Tx| s.problem = None);
+        lines.extend(said(p, vec![problem.clone()]).into_iter().map(|line| line.child(close.clone())));
+    }
+    lines
+}
+
+fn said(p: &Pal, words: Vec<String>) -> Vec<El> {
     let line = |words: String| {
         row()
             .px(24.0)
@@ -135,15 +208,7 @@ pub fn troubles(s: &App, p: &Pal, said: Vec<String>) -> Vec<El> {
             .role("alert")
             .child(text(words).selectable(true).font(UI).color(p.muted).wrap_anywhere().shrink().min_w(0.0))
     };
-    // When the team ended, everything else that is wrong comes from that.
-    let missing = missing::view(s).filter(|_| !s.team_ended());
-    let mut lines: Vec<El> = missing.into_iter().chain(said.into_iter().map(line)).collect();
-    if let Some(problem) = &s.problem {
-        let close = icon_button(p, "close-problem", "Close this message", &icons::CLOSE_SMALL)
-            .on_press(|s: &mut App, _: &mut Tx| s.problem = None);
-        lines.push(line(problem.clone()).child(close));
-    }
-    lines
+    words.into_iter().map(line).collect()
 }
 
 pub fn icon_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon) -> El {

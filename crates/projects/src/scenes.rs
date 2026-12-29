@@ -487,6 +487,7 @@ fn asked(look: Look) -> Window {
 
 fn unfolded(look: Look) -> Window {
     let mut stage = project(look);
+    beside(&stage, 700.0);
     stage.part.channels_over = Some(stage.place());
     stage
 }

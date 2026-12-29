@@ -38,7 +38,7 @@ pub use asks::{
     wanted as wanted_reports, without_record,
 };
 pub use channels::view as channels;
-pub use columns::{BOTH, alone, heading, swap, view as columns};
+pub use columns::{BOTH, alone, heading, swap, typing_in_display, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, Offered, open as open_finder};
 pub use icons::{found as found_icon, icon};
@@ -298,8 +298,13 @@ pub fn side<H: ProjectsHost>(s: &H) -> El {
 
 /// Whether one of those is there, so that something of the window can be behind it.
 pub fn covers<H: ProjectsHost>(s: &H) -> bool {
-    let state = s.projects();
-    channels_over(s) || state.finder.is_some() || state.menu.is_some() || notes::on_screen(s).next().is_some()
+    is_open(s) || notes::on_screen(s).next().is_some()
+}
+
+/// Whether the folded channels, the palette or a menu is open, so that nobody reads or presses what is behind it. A note in
+/// the corner leaves the rest as it was.
+pub fn is_open<H: ProjectsHost>(s: &H) -> bool {
+    channels_over(s) || s.projects().finder.is_some() || s.projects().menu.is_some()
 }
 
 /// The name of the layer over the whole window, for `overlay_target`. The window has to draw it.
@@ -338,7 +343,9 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
             s.send(Command::Stop { session: session.clone() });
         })
     });
-    let back = (root != session && s.store().session(&root).is_some()).then(|| {
+    // On the display, it stands beside that conversation mostly.
+    let open = s.place() == Place::Session(root.clone());
+    let back = (root != session && !open && s.store().session(&root).is_some()).then(|| {
         look::button(look, "to-coordinator", "Open the conversation")
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(root.clone()), tx))
     });
@@ -391,6 +398,10 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     if s.projects().read.is_none() {
         changed = true;
         read(s);
+    }
+    if !s.projects().narrow.get() {
+        // They stand beside the session again, and must not come back over it by themselves.
+        s.projects_mut().channels_over = None;
     }
     changed |= icons::give_colors(s);
     changed |= icons::poll(s);
