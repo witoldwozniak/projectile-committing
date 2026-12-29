@@ -26,6 +26,13 @@ enum Known {
     AnswerGoesWithTheConversation,
     /// `no_button_gets_the_keyboard_when_an_agent_shows_another_tab`
     ButtonAfterTheDisplayChanged,
+    /// `a_wider_window_leaves_the_keyboard_on_the_display`
+    ChatAfterTheWindowChanged,
+    /// `the_last_letter_is_not_lost_when_the_text_box_of_a_thread_goes`
+    LastLetterInAThread,
+    /// `an_answer_goes_on_when_its_question_moves_to_the_display` and
+    /// `no_letter_is_lost_when_a_card_moves_to_the_display`
+    CardMovesToTheDisplay,
 }
 
 const KNOWN: &[Known] = &[
@@ -34,6 +41,9 @@ const KNOWN: &[Known] = &[
     Known::SearchEndsWithTheConversation,
     Known::AnswerGoesWithTheConversation,
     Known::ButtonAfterTheDisplayChanged,
+    Known::ChatAfterTheWindowChanged,
+    Known::LastLetterInAThread,
+    Known::CardMovesToTheDisplay,
 ];
 
 /// Whether `fault` isn't mended yet.
@@ -76,8 +86,8 @@ struct Writer {
     letters: BTreeMap<char, At>,
     /// The field that somebody types in, as they see it.
     writes: Option<At>,
-    /// The last field that they wrote in and that isn't on a card.
-    before: Option<At>,
+    /// Rune's path of the last field that they wrote in and that isn't on a card.
+    before: Option<String>,
     going: Vec<Going>,
     requests: Vec<Waits>,
     /// The cards that could be read for long enough.
@@ -278,7 +288,8 @@ impl Writer {
         match self.used.dice.upto(12) {
             0..=2 => self.sends(),
             3..=5 => self.goes_to_a_field(),
-            6 => {
+            // What lies behind the search can't be clicked.
+            6 if !::projects::is_open(self.app()) => {
                 let sessions: Vec<String> =
                     self.app().text_box.state.drafts().map(|draft| draft.session.clone()).collect();
                 let all: Vec<String> = SESSIONS.map(str::to_owned).into_iter().chain(sessions).collect();
@@ -419,13 +430,12 @@ impl Writer {
     fn sees_the_cursor(&mut self) -> Option<At> {
         let at = self.keyboard()?;
         let path = self.focus().unwrap_or_default();
-        if !path.contains("/request-") {
-            self.before = Some(at.clone());
+        // The same chat can stand on the display and be the main one later, which is another place.
+        let Some((foot, _)) = path.split_once("/waits-in-") else {
+            self.before = Some(path);
             return Some(at);
-        }
-        let chat =
-            path.split('/').find_map(|part| part.strip_prefix("foot-of-")).map(|chat| At::Draft(chat.to_owned()));
-        let elsewhere = self.before.is_some() && self.before != chat;
+        };
+        let elsewhere = self.before.as_ref().is_some_and(|before| !before.starts_with(foot));
         (!waits(Known::CardAfterElsewhere) || !elsewhere).then_some(at)
     }
 
@@ -437,7 +447,7 @@ impl Writer {
             5 | 6 => self.answered_elsewhere(),
             7 => self.deletes(),
             8..=10 => self.receives(),
-            11 => {
+            11 if !waits(Known::ChatAfterTheWindowChanged) || !self.writes_on_the_display() => {
                 let size = self.used.dice.of(&[(1400.0, 900.0), (1100.0, 900.0), (700.0, 800.0)]);
                 self.say(format!("the window is {size:?} large"));
                 self.used.drawn.set_viewport(size, 1.0);
@@ -445,6 +455,9 @@ impl Writer {
             12 => {
                 let session = self.used.dice.of(&SESSIONS);
                 let ty = self.used.dice.of(&["session.execution.started", "session.execution.succeeded"]);
+                if waits(Known::LastLetterInAThread) && self.writes == Some(At::Draft("ses_c".into())) {
+                    self.frame();
+                }
                 if self.app().store.session(session).is_some() {
                     self.event(session, ty, json!({}));
                 }
@@ -622,6 +635,10 @@ impl Writer {
     /// types in.
     fn shows(&mut self) {
         if waits(Known::ButtonAfterTheDisplayChanged) && self.writes_on_the_display() {
+            return;
+        }
+        let writes_on_a_card = self.writes.is_some() && self.focus().is_some_and(|path| path.contains("/request-"));
+        if waits(Known::CardMovesToTheDisplay) && writes_on_a_card {
             return;
         }
         let session = self.app().here().to_owned();
