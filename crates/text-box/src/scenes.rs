@@ -26,6 +26,9 @@ impl TextBoxHost for Window {
     fn waker(&self) -> Waker {
         Arc::new(|| {})
     }
+    fn connects(&self) -> Connects {
+        Connects { command: "bun /home/me/team/start.ts connect".into(), reopens: true, password: false }
+    }
     fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
         let mut entries = self.kept.get(part).cloned().unwrap_or_else(|| Value::Object(Map::new()));
         let taken = change(entries.as_object_mut().ok_or("It has no names.")?);
@@ -94,6 +97,10 @@ pub(crate) fn all() -> Vec<Made> {
         scene("text-box/aside", "Drafts that were put aside", WIDE, put_aside),
         scene("text-box/later", "Messages with another model wait here until the turn is over", WIDE, later),
         scene("text-box/later-touch", "The same for fingers", (390.0, 560.0), |look| later(look.for_touch())),
+        scene("text-box/no-provider", "Nobody can answer, because no provider is connected", (760.0, 200.0), alone),
+        scene("text-box/no-provider-on-a-phone", "The same for a finger, in a narrow window", (360.0, 340.0), |look| {
+            alone(look.for_touch())
+        }),
         scene("text-box/steer", "Another model was picked, and the message was to go out now", WIDE, steer),
         scene("text-box/taken-over", "A draft of a window that closed, with picks of its own", WIDE, taken_over),
         scene("text-box/broken", "A draft that another version of the app wrote", WIDE, broken),
@@ -184,6 +191,13 @@ pub(crate) fn with(look: Look, session: &str, text: &str) -> Window {
     let edit = &mut stage.part.draft_mut(session).expect("just made").edit;
     *edit = TextEdit::new(text);
     edit.focused = true;
+    stage
+}
+
+fn alone(look: Look) -> Window {
+    let mut stage = with(look, SESSION, "Light the harbor.");
+    let catalog = Catalog { models: Vec::new(), ..catalog() };
+    stage.hear(Update::Catalog { directory: FOLDER.into(), catalog: Ok(catalog) });
     stage
 }
 

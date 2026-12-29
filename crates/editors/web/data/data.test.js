@@ -263,7 +263,9 @@ function slow(count, wait, changes = () => 0) {
     version++;
     return about();
   };
-  return { answer, rows };
+  /** An agent saves the file with another value. */
+  const others = (row, column, value) => ((rows[row][column] = value), version++);
+  return { answer, rows, others };
 }
 
 test("a column of numbers that is typed before its rows are here goes where it was typed", async () => {
@@ -302,6 +304,53 @@ test("a value that goes back to what the page still shows is saved too", async (
       expect(file.rows.filter((_, at) => at !== 1).flat().every((one) => one === "7")).toBe(true);
       await shut();
     }
+  }
+});
+
+test("a value that goes back is saved or said, also when an agent saves the file in between", async () => {
+  const file = slow(20, () => 0);
+  const { page, calls, shut } = await open("data", undefined, { answer: file.answer, size: { width: 500, height: 400 } });
+  await cell(page, 1, 0).click();
+  await page.keyboard.type("998");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => file.rows[1][0]).toBe("998");
+  // The page hasn't been told of it.
+  file.others(5, 1, "6");
+  await page.keyboard.press("ArrowUp");
+  await page.keyboard.type("7");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => editor.finish());
+  expect(file.rows[5][1]).toBe("6");
+  // Saved, when the page had seen the agent's file by then. Otherwise it is in its field again, or it is said.
+  const [said, field] = [(await calls("say")).flat().join(" "), page.locator(".typed textarea")];
+  if (file.rows[1][0] === "7") expect(said).toBe("");
+  else expect([said, (await field.count()) ? await field.inputValue() : said.match(/: (\d+)$/)?.[1]]).toEqual([expect.stringMatching(/./), "7"]);
+  await shut();
+});
+
+test("a refused value is said when somebody types on, or the file closes, before it is back in its field", async () => {
+  for (const next of ["types", "closes"]) {
+    // The rows that say where the value belongs now come late.
+    let [refused, asked] = [false, false];
+    const file = slow(20, () => (refused ? ((asked = true), 400) : 0));
+    const answer = async (what) => {
+      if (what.ask !== "change") return file.answer(what);
+      refused = true;
+      file.others(5, 1, "6");
+      throw new Error("Somebody else changed it.");
+    };
+    const { page, calls, shut } = await open("data", undefined, { answer, size: { width: 500, height: 400 } });
+    await cell(page, 1, 0).click();
+    await page.keyboard.type("42");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => asked).toBe(true);
+    if (next === "types") {
+      await page.keyboard.type("5");
+      await expect.poll(async () => (await calls("say")).length).toBe(2);
+      expect(await page.locator(".typed textarea").inputValue()).toBe("5");
+    } else await page.evaluate(() => editor.finish());
+    expect([next, (await calls("say")).flat()]).toEqual([next, ["Somebody else changed it.", "This wasn't saved. You wrote: 42"]]);
+    await shut();
   }
 });
 
