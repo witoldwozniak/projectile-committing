@@ -17,6 +17,8 @@ pub struct Accounts {
     early: String,
     /// The service whose way in is open.
     open: Option<String>,
+    /// Its key is on its way, and it closes when that is saved.
+    sent: bool,
     /// What was typed early, and the key that they just handed over, until the window sends it.
     gives: Option<(String, String)>,
     /// What the window asked for on the page and has no answer to.
@@ -64,7 +66,7 @@ impl Writer {
     }
 
     fn closes_the_field(&mut self) {
-        (self.accounts.field, self.accounts.open) = (None, None);
+        (self.accounts.field, self.accounts.open, self.accounts.sent) = (None, None, false);
         self.accounts.early.clear();
     }
 
@@ -115,6 +117,7 @@ impl Writer {
         // The same button closes it again.
         let closes = self.accounts.open.as_deref() == Some(id);
         self.accounts.open = (!closes).then(|| id.to_owned());
+        self.accounts.sent = false;
         self.accounts.field = (!closes).then(String::new);
         self.accounts.early.clear();
         self.writes = None;
@@ -190,6 +193,7 @@ impl Writer {
             });
             self.rule(is_it, || format!("{:?} is handed over as the key, and they typed {gives:?}", key.reveal()));
             self.did.keys += 1;
+            self.accounts.sent = true;
         }
         self.accounts.asked.push_back((ticket, ask));
     }
@@ -209,10 +213,9 @@ impl Writer {
                     self.writes = None;
                 }
             }
-            // The field goes, also under whoever types already.
-            Ask::Save { service, .. } if !refuses && self.accounts.open.as_ref() == Some(service) => {
-                self.closes_the_field();
-            }
+            // The field goes, also under whoever types already. One that was opened since stays.
+            Ask::Save { .. } if refuses => self.accounts.sent = false,
+            Ask::Save { .. } if self.accounts.sent => self.closes_the_field(),
             _ => {}
         }
         self.used.hear(match ask {

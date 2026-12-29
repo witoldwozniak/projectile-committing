@@ -289,14 +289,18 @@ impl Writer {
         self.settle();
     }
 
+    /// No longer than this: in a longer one, a window that isn't on screen polls and draws several times, which a real one
+    /// doesn't, and a letter meets a later state than it would there.
     fn frame(&mut self) {
-        self.used.drawn.frame(0.05);
+        self.used.drawn.frame(1.0 / 60.0);
     }
 
     fn settle(&mut self) {
-        (0..5).for_each(|_| self.frame());
+        (0..15).for_each(|_| self.frame());
+        // News that the test puts right into the window doesn't ask for a picture, as it does when the server sends it.
+        self.used.drawn.update(|_, _| {});
         self.look_at_what_was_asked();
-        (0..4).for_each(|_| self.frame());
+        (0..12).for_each(|_| self.frame());
         self.old.retain(|id| self.used.drawn.find(&format!("request-{id}")).is_some());
         if ::projects::is_open(self.app()) {
             // It lies over the cards.
