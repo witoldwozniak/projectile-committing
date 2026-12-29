@@ -1,5 +1,5 @@
 {
-  "about": "Whether a server has the plugin that holds agents to the setup and keeps denied what the settings deny. A server without it answers rpc.unavailable, and so does one where the plugin still starts.",
+  "about": "Whether a server has the plugin that holds agents to the setup and keeps denied what the settings deny. `github` says whether the team has a token for GitHub now. A server without it answers rpc.unavailable, and so does one where the plugin still starts.",
   "request": { "method": "version", "input": {} },
-  "response": { "output": { "version": 1 } }
+  "response": { "output": { "version": 1, "github": false } }
 }

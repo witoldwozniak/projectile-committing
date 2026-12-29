@@ -155,7 +155,7 @@ const plugin: Plugin.Plugin = {
 					throw problem instanceof Problem ? error("refused", hidden(problem.message, hiding()), {}) : problem
 				}
 			},
-			version: async () => ({ version: VERSION }) as any,
+			version: async () => ({ version: VERSION, github: gitHub() !== undefined }) as any,
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})
 				const why = answers ? undefined : await started()

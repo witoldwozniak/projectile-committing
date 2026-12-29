@@ -138,7 +138,7 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	const narrowed = narrow()
 	if (narrowed) console.error(narrowed)
 	const { found: agentsPass, agents, says: missing } = await passToken(signal)
-	const says = [narrowed, noGitHub, missing].filter(Boolean).join(" ") || undefined
+	const says = [narrowed, missing].filter(Boolean).join(" ") || undefined
 	if (!existsSync(project)) {
 		console.log(`Getting a working copy of ${REPOSITORY} for the team`)
 		// Under its own name only when it's complete.
@@ -150,7 +150,7 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	await free(signal)
 	await before?.(password)
 	const pass = agentsPass === undefined ? undefined : { token: agentsPass, ...(agents !== undefined && { agents }) }
-	return { server: serve({ ...env, ...temporary(ownTemporary()) }), env, password, says, pass }
+	return { server: serve({ ...env, ...temporary(ownTemporary()) }), env, password, says, noGitHub, pass }
 }
 
 /** Opens a window of the team that runs already, or starts the team and stays until it's stopped. */
@@ -188,6 +188,8 @@ class Team {
 	#password: string | undefined
 	/** What the next window has to say. */
 	#says: string | undefined
+	/** Why agents can't push or merge, as long as they can't. Each window says it. */
+	#noGitHub: string | undefined
 	/** That there is no place for the windows' logs was said. */
 	#logless = false
 	#ending = false
@@ -250,7 +252,7 @@ class Team {
 
 	async #start(signal: AbortSignal) {
 		if (!(await this.#setUp(signal))) return this.stop()
-		const { server, password, says, pass } = await start(signal, async (password) => {
+		const { server, password, says, noGitHub, pass } = await start(signal, async (password) => {
 			void this.#keep(["projectile-committing-delivery"], deliveryLog, password, true).catch(this.#end.reject)
 			if (!(await tracked(signal))) console.error(NO_TRACKER)
 		})
@@ -261,6 +263,7 @@ class Team {
 		ran = true
 		if (pass) await handOver(pass, password, signal)
 		this.#says = says
+		this.#noGitHub = noGitHub
 		// After the server, because it looks for that at once. The system ends it when this process is killed.
 		if (existsSync(PHONE)) {
 			if (Bun.which("projectile-committing-phone")) void this.#keep(["setpriv", "--pdeathsig", "TERM", "projectile-committing-phone", "serve"], join(home, "phone.log"), password, false).catch(this.#end.reject)
@@ -344,6 +347,8 @@ class Team {
 
 	/** Shows a window until it's closed, and says it when it crashed. False when it was closed because the team ends. */
 	async #show(request: Request & { kind: "open" }, password: string) {
+		// The user may have given the team a token since (`setup/accounts.ts`).
+		if (this.#noGitHub && (await hasGitHub(password))) this.#noGitHub = undefined
 		const written = this.#log()
 		const says = this.#says
 		const output = written ?? "ignore"
@@ -363,6 +368,7 @@ class Team {
 					PROJECTILE_COMMITTING_TEAM: String(process.pid),
 					PROJECTILE_COMMITTING_CONTROL: control,
 					PROJECTILE_COMMITTING_SAYS: says,
+					PROJECTILE_COMMITTING_NO_GITHUB: this.#noGitHub,
 					PROJECTILE_COMMITTING_SETUP: setup,
 				},
 				// Not a pipe: that ends with this process, and a window that can't write then would end too, with what was written in it.
@@ -538,7 +544,7 @@ async function token(signal?: AbortSignal): Promise<{ found?: string; says?: str
 	const given = process.env.PROJECTILE_COMMITTING_GITHUB_TOKEN
 	if (given) return { found: given }
 	const without = (why: string) => {
-		const says = `Agents can't push or merge yet: ${why} Everything else works. The step "GitHub" in team/README.md says how to save a token, and the next start takes it.`
+		const says = `Agents can't push or merge yet: ${why} Everything else works. The page "Set up" of the app gets one.`
 		console.error(says)
 		return { says }
 	}
@@ -765,6 +771,22 @@ async function handOver(input: { token: string; agents?: string }, password: str
 		await Bun.sleep(100)
 	} while (Date.now() < end)
 	throw new Problem(`The server didn't take the agents' token for Proton Pass. It answered ${response.status}. Its log is in ${log}`)
+}
+
+/** Whether the server has a token for GitHub now. When it doesn't say so, it is taken for not. */
+async function hasGitHub(password: string) {
+	const query = new URLSearchParams({ "location[directory]": project })
+	try {
+		const response = await fetch(`${url}/api/rpc/projectile-committing.setups/version?${query}`, {
+			method: "POST",
+			signal: AbortSignal.timeout(ANSWER_MS),
+			headers: { authorization: `Basic ${btoa(`opencode:${password}`)}`, "content-type": "application/json" },
+			body: JSON.stringify({ input: {} }),
+		})
+		return ((await response.json()) as { output?: { github?: boolean } }).output?.github === true
+	} catch {
+		return false
+	}
 }
 
 /** Waits for the server, and makes sure that it has the roles and their tools. OpenCode itself starts without them. */

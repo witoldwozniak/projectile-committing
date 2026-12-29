@@ -3,6 +3,7 @@
 
 import type { Computer } from "../needs.ts"
 import { Problem } from "../problem.ts"
+import { protonPass, token } from "./accounts.ts"
 import { git } from "./git.ts"
 import { sound, uses } from "./programs.ts"
 
@@ -12,9 +13,24 @@ export interface At {
 	home: string
 	computer: Computer
 	/** Runs a command and hands on each line that it writes. Returns how it ended. */
-	run(command: string[], say?: (line: string) => void): Promise<{ code: number; out: string; errors: string }>
+	run(command: string[], say?: (line: string) => void, how?: How): Promise<{ code: number; out: string; errors: string }>
 	/** A file of the system, or nothing when it isn't there. */
 	read(path: string): string | undefined
+	/** The team's server, once there is one. */
+	server?: Server
+	fetch(address: string, init: RequestInit): Promise<Response>
+}
+
+export interface Server {
+	url: string
+	password: string
+}
+
+export interface How {
+	/** What the command reads. Whatever is secret goes this way: everybody on the computer can see how a command is called. */
+	input?: string
+	/** After so many milliseconds it is ended. */
+	limit?: number
 }
 
 export interface Field {
@@ -24,6 +40,13 @@ export interface Field {
 	value?: string
 	/** It is drawn covered, and the window forgets it once it was sent. */
 	secret?: boolean
+}
+
+/** A page of the web that the user opens with a button. */
+export interface Link {
+	label: string
+	/** Only `https`: the window opens nothing else. */
+	address: string
 }
 
 export interface State {
@@ -38,6 +61,16 @@ export interface State {
 	/** A command that the person runs in a terminal, because no button can. */
 	copy?: string
 	fields?: Field[]
+	/** What the person does first, one after the other. */
+	steps?: string[]
+	link?: Link
+}
+
+/** What a step says while it goes on. */
+export interface Say {
+	(line: string): void
+	/** The page that the user has to go to for the step to go on. */
+	link?(link: Link): void
 }
 
 export interface Row {
@@ -50,11 +83,11 @@ export interface Row {
 	/** Changes nothing. */
 	check(at: At): Promise<State>
 	/** Throws a {@link Problem} with what to say when it didn't work. No secret may go to `say`. */
-	do?(at: At, given: Record<string, string>, say: (line: string) => void): Promise<void>
+	do?(at: At, given: Record<string, string>, say: Say): Promise<void>
 }
 
 /** In the order in which they stand in the window. */
-export const ROWS: Row[] = [uses, git, sound]
+export const ROWS: Row[] = [uses, git, protonPass, token, sound]
 
 /** The click on a button, with what was typed. */
 export interface Do {
@@ -84,7 +117,7 @@ export async function lacks(at: At, rows = ROWS) {
 
 /** Does what the button of the row `id` says. `shown` is what stood beside it: nothing else is ever done than what was seen.
  * Returns why that didn't work. */
-export async function carryOut(at: At, { id, given, shown }: Do, say: (line: string) => void, rows = ROWS): Promise<string | undefined> {
+export async function carryOut(at: At, { id, given, shown }: Do, say: Say, rows = ROWS): Promise<string | undefined> {
 	const row = rows.find((row) => row.id === id)
 	if (!row?.do) return `Nothing is known about "${id}". Close the app and open it again.`
 	try {

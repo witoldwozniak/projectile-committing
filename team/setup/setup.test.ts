@@ -22,6 +22,7 @@ function having(programs: string[], { release = FEDORA, files = [PKEXEC, DNF], i
 	const at: At = {
 		home: join(home, "data"),
 		computer: { ...computer, which: (program) => (has.has(program) ? `/usr/bin/${program}` : null), exists: (path) => files.includes(path) },
+		fetch: () => Promise.reject(new Error("nothing is asked here")),
 		read: (path) => (path === "/etc/os-release" ? release : here.read(path)),
 		async run(command, say) {
 			ran.push(command)
@@ -46,7 +47,9 @@ const nothing = () => {}
 
 test("nothing is asked for where everything is there", async () => {
 	const { at } = having([...USES, "pw-play", "pw-cat"], { settings: ADA })
-	expect((await look(at)).map(({ state }) => state)).toEqual(["there", "there", "there"])
+	// The accounts have tests of their own (accounts.test.ts).
+	const states = (await look(at)).filter(({ id }) => ["programs", "git", "sound"].includes(id)).map(({ state }) => state)
+	expect(states).toEqual(["there", "there", "there"])
 	expect(await lacks(at)).toBe(false)
 	expect((await rowOf(at, "git")).says).toBe("Ada <ada@example.com>")
 })

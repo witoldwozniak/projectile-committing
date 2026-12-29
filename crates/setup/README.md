@@ -10,4 +10,8 @@ team can start, as a window of its own, and later as a page of the window (the s
 - No agent has a tool, an address or a command for any of it. An agent's shell runs as the same user, so it could start the
   same programs itself: what stands in between is the approval of a command, and the desktop, which asks for the password.
 
+- The rows about accounts are in [accounts.ts](../../team/setup/accounts.ts): the user's sign-in at Proton Pass, and the
+  team's token for GitHub. The user's own sign-in is used only at a click. A secret goes to other programs only over their
+  input.
+
 A new row is an entry in `team/setup/rows.ts`. The window needs no change for it.

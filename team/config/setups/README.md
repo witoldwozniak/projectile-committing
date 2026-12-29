@@ -93,15 +93,17 @@ It prints a token once. Save it in Proton Pass, in the vault `Agents`, as an ite
 Then press "Check" on the page, and it counts at once. Without that it counts from the next start of the app. The new token is
 tried apart first, so one that is wrong never takes the place of one that works.
 
-**Your own sign-in is used at two moments only: when the app starts, and when you press "Check".** At both, two commands run with
-it, and both only look:
+**Your own sign-in is used only when the app starts and when you press a button that says so.** At the start and with "Check" two
+commands run with it, and both only look:
 
 - `pass-cli item view` with the token's place, `pass://Agents/projectile-committing-agents/token` or the one that you named.
 - `pass-cli agent list --output human`, which tells the day on which the token ends. The agents' sign-in can't ask for that.
 
 It is never used by itself, by a timer, for a new thread or because of an agent, and no secret of a project is read with it. No
-agent can bring about the click: the plugin's calls need the server's password, and no tool leads to them. What makes, changes or
-deletes something in Proton Pass is a command that you copy and run yourself.
+agent can bring about the click: the plugin's calls need the server's password, and no tool leads to them. What makes or changes
+something in Proton Pass is a command that you copy and run yourself, with one exception: "Save it in Proton Pass" on the page "Set
+up" saves the team's token for GitHub, and says before the click what it does ([accounts.ts](../../setup/accounts.ts)). Nothing
+here deletes anything there.
 
 `team/start.ts` hands the token and that list to the plugin in a call that needs the server's password, once the server is ready.
 The plugin keeps them in memory. They are in no file and not among the server's variables, because each MCP server gets those too.

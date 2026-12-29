@@ -27,11 +27,31 @@ pub enum Ask {
     /// What the button of the row `id` says.
     Do {
         id: String,
-        given: HashMap<String, String>,
+        given: HashMap<String, Typed>,
         /// [`Row::shows`], as the user saw it: nothing else is done.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shown: Option<String>,
     },
+    /// Where the team's server is. It comes first, and the rows about the team ask that server.
+    Server { url: String, password: Typed },
+}
+
+/// What stood in a field. It may be secret, so nothing prints it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Typed(pub String);
+
+impl std::fmt::Debug for Typed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Typed(hidden)")
+    }
+}
+
+/// A page of the web that a button opens.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub label: String,
+    pub address: String,
 }
 
 /// What the program says.
@@ -45,6 +65,11 @@ pub enum Tell {
     Wrote {
         id: String,
         line: String,
+    },
+    /// The step waits until the user was on this page.
+    Link {
+        id: String,
+        link: Link,
     },
     /// The step is over. `problem`: why it didn't work.
     Ended {
@@ -75,6 +100,11 @@ pub struct Row {
     pub copy: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<Field>,
+    /// What the user does first, one after the other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<Link>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,8 +128,22 @@ pub enum Is {
 pub struct Field {
     pub id: String,
     pub label: String,
-    #[serde(default)]
-    pub value: String,
+    /// What stands in it already. `None` in a covered one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// It is drawn covered, and forgotten once it was sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+}
+
+impl Field {
+    fn value(&self) -> &str {
+        self.value.as_deref().unwrap_or_default()
+    }
+
+    fn edit(&self) -> TextEdit {
+        if self.secret { TextEdit::new("").secure() } else { TextEdit::new(self.value()) }
+    }
 }
 
 #[derive(Default)]
@@ -109,6 +153,8 @@ pub struct State {
     /// The row whose step goes on. There is one at a time: two would both ask for the password.
     does: Option<String>,
     wrote: HashMap<String, Vec<String>>,
+    /// Where the user has to go for the step that goes on.
+    links: HashMap<String, Link>,
     problems: HashMap<String, String>,
     /// What is written in the fields, by the row and the field.
     edits: HashMap<(String, String), TextEdit>,
@@ -123,8 +169,23 @@ pub struct State {
 }
 
 impl State {
+    /// Forgets whatever secret was typed and not sent, such as when the page is left. Returns whether there was any.
+    pub fn forget(&mut self) -> bool {
+        let mut any = false;
+        for edit in self.edits.values_mut().filter(|edit| edit.is_secure() && !edit.text.is_empty()) {
+            *edit = TextEdit::new("").secure();
+            any = true;
+        }
+        any
+    }
+
     pub fn is_busy(&self) -> bool {
         self.does.is_some()
+    }
+
+    /// Whether the row `id` is there. Not while that isn't known.
+    pub fn is_there(&self, id: &str) -> bool {
+        self.rows.iter().flatten().any(|row| row.id == id && row.state == Is::There)
     }
 
     /// Whether everything is there that the team needs to start.
@@ -146,6 +207,12 @@ pub trait SetupHost: Sized + 'static {
         false
     }
     fn start(&mut self, _: &mut Tx) {}
+    /// Whether there is a terminal here that a command can run in.
+    fn has_terminal(&self) -> bool {
+        false
+    }
+    fn run(&mut self, _command: &str, _: &mut Tx) {}
+    fn say(&mut self, why: String);
 }
 
 /// Looks again, such as when the page opens or the user comes back from a terminal. A step looks by itself when it is over.
@@ -171,11 +238,12 @@ pub fn hear<H: SetupHost>(s: &mut H, tell: Tell) {
                 for field in &row.fields {
                     let was = before.iter().find(|one| one.id == row.id);
                     let was = was.and_then(|row| row.fields.iter().find(|one| one.id == field.id));
-                    let edit = state.edits.entry((row.id.clone(), field.id.clone())).or_default();
+                    let edit = state.edits.entry((row.id.clone(), field.id.clone()));
+                    let edit = edit.or_insert_with(|| field.edit());
                     // What the user is typing stays.
-                    if edit.text == was.map_or("", |field| &field.value) && edit.text != field.value {
+                    if edit.text == was.map_or("", Field::value) && edit.text != field.value() {
                         let focused = edit.focused;
-                        *edit = TextEdit::new(&field.value);
+                        *edit = field.edit();
                         edit.focused = focused;
                     }
                 }
@@ -188,7 +256,9 @@ pub fn hear<H: SetupHost>(s: &mut H, tell: Tell) {
             let more = lines.len().saturating_sub(LINES);
             lines.drain(..more);
         }
+        Tell::Link { id, link } => _ = state.links.insert(id, link),
         Tell::Ended { id, problem } => {
+            state.links.remove(&id);
             if problem.is_none() {
                 state.changes.remove(&id);
             }
@@ -202,6 +272,7 @@ pub fn hear<H: SetupHost>(s: &mut H, tell: Tell) {
 pub fn breaks<H: SetupHost>(s: &mut H, why: String) {
     let state = s.setup_mut();
     state.does = None;
+    state.links.clear();
     state.broken = Some(why);
 }
 
@@ -210,9 +281,17 @@ fn act<H: SetupHost>(s: &mut H, id: &str) {
     let state = s.setup_mut();
     let row = state.rows.iter().flatten().find(|row| row.id == id);
     let Some(row) = row.filter(|_| state.does.is_none()) else { return };
+    let edits = &mut state.edits;
     let typed = |field: &Field| {
-        let edit = state.edits.get(&(id.to_owned(), field.id.clone()));
-        (field.id.clone(), edit.map_or_else(String::new, |edit| edit.text.clone()))
+        let edit = edits.get_mut(&(id.to_owned(), field.id.clone()));
+        let text = edit.map_or_else(String::new, |edit| {
+            let text = edit.text.clone();
+            if field.secret {
+                *edit = field.edit();
+            }
+            text
+        });
+        (field.id.clone(), Typed(text))
     };
     let (given, shown) = (row.fields.iter().map(typed).collect(), row.shows.clone());
     state.problems.remove(id);

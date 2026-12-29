@@ -18,8 +18,10 @@ On the computer where you'll use it, Linux with an x64 processor:
    then `rustup-init` and a new terminal. Bun's own installer needs `unzip`. A Fedora with KDE or
    GNOME has every other library that the app uses. In this folder, run `bun install`. Git has to know your name and address,
    because the team's commits carry them. The app asks for them when they are missing.
-2. **GitHub.** Make a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository
-   only, with these permissions and no others (GitHub adds *Metadata* by itself):
+2. **GitHub.** This can wait until the app runs: its page **Set up** opens GitHub's page with nearly all filled in, says which
+   repository to pick, tries the token and saves it in Proton Pass, and the team has it at once. By hand, make a
+   [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository only,
+   with these permissions and no others (GitHub adds *Metadata* by itself):
 
    | Permission | Access | For |
    |---|---|---|
