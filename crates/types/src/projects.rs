@@ -28,11 +28,19 @@ pub struct Projects {
     /// The folders of the projects to show. Each keeps its place while the window is open, so an icon doesn't move
     /// away from under the pointer.
     order: Vec<String>,
+    /// The person's home folder, when the harness runs beside it.
+    home: Option<String>,
 }
 
 impl Projects {
     pub fn listed(&mut self, known: Vec<Project>) {
         self.known = known;
+    }
+
+    /// `home` is the person's home folder. The harness keeps every folder that was opened once, and that one would take in
+    /// all the others.
+    pub fn at_home_in(&mut self, home: Option<String>) {
+        self.home = home;
     }
 
     pub fn order(&self) -> &[String] {
@@ -47,10 +55,12 @@ impl Projects {
 
     /// The folder of the project that `directory` is in, for a conversation the harness doesn't have yet.
     pub fn around<'a>(&'a self, directory: &'a str) -> &'a str {
-        let inside = |p: &&Project| {
-            let rest = directory.strip_prefix(p.directory.trim_end_matches('/'));
+        let in_it = |folder: &str, directory: &str| {
+            let rest = directory.strip_prefix(folder.trim_end_matches('/'));
             rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
         };
+        let holds_home = |p: &&Project| self.home.as_ref().is_some_and(|home| in_it(&p.directory, home));
+        let inside = |p: &&Project| p.directory == directory || in_it(&p.directory, directory) && !holds_home(p);
         let nearest = self.known.iter().filter(inside).max_by_key(|p| p.directory.len());
         nearest.map_or(directory, |p| &p.directory)
     }
@@ -101,6 +111,17 @@ mod tests {
     fn arranged(projects: &mut Projects, sessions: &[Session]) -> Vec<String> {
         projects.arrange(sessions.iter(), &[]);
         projects.order().to_vec()
+    }
+
+    #[test]
+    fn a_home_folder_that_was_opened_once_takes_in_nothing() {
+        let mut projects = Projects::default();
+        projects.listed(vec![project("me", "/home/me"), project("lamp", "/home/me/lamp")]);
+        assert_eq!(projects.around("/home/me/notes"), "/home/me");
+        projects.at_home_in(Some("/home/me".into()));
+        assert_eq!(projects.around("/home/me/notes"), "/home/me/notes");
+        assert_eq!(projects.around("/home/me/lamp/src"), "/home/me/lamp");
+        assert_eq!(projects.around("/home/me"), "/home/me", "whoever means it gets it");
     }
 
     #[test]

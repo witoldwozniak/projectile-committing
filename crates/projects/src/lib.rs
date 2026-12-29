@@ -10,6 +10,7 @@ mod channels;
 mod columns;
 mod doing;
 mod finder;
+mod first;
 mod home;
 mod icons;
 pub mod kept;
@@ -24,6 +25,7 @@ mod strip;
 mod tests;
 mod timeline;
 mod usage;
+mod waits;
 mod work;
 
 use host::{Host, Place, Scene};
@@ -36,7 +38,7 @@ pub use asks::{
     wanted as wanted_reports, without_record,
 };
 pub use channels::view as channels;
-pub use columns::{BOTH, heading, swap, view as columns};
+pub use columns::{BOTH, alone, heading, one, swap, typing_in_display, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, Offered, open as open_finder};
 pub use icons::{found as found_icon, icon};
@@ -51,8 +53,9 @@ pub use strip::view as strip;
 
 use kept::Kept;
 
-/// The width of the strip and the channels together, with the lines after them.
-pub const SIDE: f32 = size::STRIP + size::CHANNELS + 2.0 * size::LINE;
+/// The width of the strip and of the channels, each with the line after it.
+const STRIP: f32 = size::STRIP + size::LINE;
+const CHANNELS: f32 = size::CHANNELS + size::LINE;
 
 /// What this part itself keeps.
 #[derive(Default)]
@@ -78,6 +81,10 @@ pub struct State {
     share: Option<f32>,
     /// Less motion is asked for, by the system or by the setting. The window says so with each frame.
     still: std::cell::Cell<bool>,
+    /// The window has no room for the channels beside a session. It says how wide it is with each frame.
+    narrow: std::cell::Cell<bool>,
+    /// In such a window, the channels lie over this session.
+    channels_over: Option<Place>,
     /// Until when chat and display are covered, on the window's clock.
     covered: Option<f64>,
     /// How far the strip and the channels are scrolled.
@@ -122,8 +129,19 @@ pub trait ProjectsHost: Host {
     /// Whether the window has the focus, so that the user sees what is on it.
     fn focused(&self) -> bool;
 
+    /// Whether the harness has said which projects and conversations there are.
+    fn listed(&self) -> bool;
+
+    /// Whether Home leads a new user to the first message. That takes a folder to pick and a terminal for the provider.
+    fn begins_here(&self) -> bool {
+        true
+    }
+
     /// Whether the harness runs on the computer of the window, so that a folder that is picked here is there too.
     fn same_folders(&self) -> bool;
+
+    /// Shows a duel, to choose in it or to help an attempt. The "Duel" part does it.
+    fn open_duel(&mut self, duel: &str, tx: &mut Tx);
 
     /// The conversations of the project in the folder `home` that the harness hasn't heard of and that hold something
     /// the person wrote, the latest first.
@@ -147,6 +165,11 @@ pub trait ProjectsHost: Host {
     /// Carries out the one with this [`Offered::id`], or puts it into the text box when more has to be written behind it.
     /// Since it was offered, the session may be gone, or something may have taken the text box's place.
     fn run_command(&mut self, session: &str, id: &str, tx: &mut Tx);
+
+    /// Sections of other parts for the settings page, each with its title.
+    fn more_settings(&self) -> Vec<(&'static str, El)> {
+        Vec::new()
+    }
 }
 
 /// Changes what is kept for the next window.
@@ -173,10 +196,18 @@ fn keep<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Kept)) {
     s.keep(kept::PART, kept);
 }
 
-/// What other parts draw on the start screen, below what waits. What the tracker knows this part draws itself where a
-/// place is `None`. One that has nothing has no heading either.
+/// Takes in what was kept elsewhere since, such as the colors that the computer gave.
+pub fn refresh<H: ProjectsHost>(s: &mut H) {
+    keep(s, |_| {});
+}
+
+/// What other parts draw on the start screen, below what waits. What is going on stands above the projects, and what
+/// was below them. What the tracker knows this part draws itself where a place is `None`. One that has nothing has no
+/// heading either.
 #[derive(Default)]
 pub struct Places {
+    /// What to do while no model provider is connected. It is one of the first steps, and has no heading of its own.
+    pub provider: Option<El>,
     /// The summary of all projects. The "Overview assistant" part fills it.
     pub overview: Option<El>,
     /// Tasks that run, and the button that asks for a report. The "Tasks" part fills it.
@@ -185,6 +216,8 @@ pub struct Places {
     pub timeline: Option<El>,
     /// What the projects last reported, the user's bookmarks and reminders.
     pub reports: Option<El>,
+    /// Duels that run or wait for the choice, and which model wins how often.
+    pub duels: Option<El>,
     pub bookmarks: Option<El>,
     pub reminders: Option<El>,
 }
@@ -194,9 +227,10 @@ impl Places {
     pub fn filled(self) -> Vec<(&'static str, &'static str, El)> {
         let all = [
             ("overview", "Overview", self.overview),
-            ("timeline", "What happened", self.timeline),
+            ("duels", "Duels", self.duels),
             ("tasks", "Tasks", self.tasks),
             ("reports", "Reports", self.reports),
+            ("timeline", "What happened", self.timeline),
             ("reminders", "Reminders", self.reminders),
             ("bookmarks", "Bookmarks", self.bookmarks),
         ];
@@ -247,12 +281,27 @@ pub fn open<H: ProjectsHost>(s: &H) -> Option<String> {
 
 use open as home_open;
 
+/// What a window that is `width` wide has beside [`side`]. Without room there for the chat and the display, the channels
+/// fold, and a button in the heading lays them over the session.
+pub fn beside<H: ProjectsHost>(s: &H, width: f32) -> f32 {
+    let room = width - STRIP - CHANNELS;
+    let narrow = room < BOTH;
+    s.projects().narrow.set(narrow);
+    if narrow { width - STRIP } else { room }
+}
+
+/// Whether the folded channels lie over the session. They go once another one is open.
+fn channels_over<H: ProjectsHost>(s: &H) -> bool {
+    let state = s.projects();
+    state.narrow.get() && open(s).is_some() && state.channels_over.as_ref() == Some(&s.place())
+}
+
 /// The left of the window: the strip, and beside a session the channels. Menus, the palette and the notes hang on it, and
 /// lie over the whole window.
 pub fn side<H: ProjectsHost>(s: &H) -> El {
     let look = s.look();
     let mut side = row().h_full().shrink_by(0.0).child(strip::view(s)).child(look::line_down(look));
-    if open(s).is_some() {
+    if open(s).is_some() && !s.projects().narrow.get() {
         side = side.child(channels::view(s)).child(look::line_down(look));
     }
     with_layers(s, side)
@@ -260,8 +309,13 @@ pub fn side<H: ProjectsHost>(s: &H) -> El {
 
 /// Whether one of those is there, so that something of the window can be behind it.
 pub fn covers<H: ProjectsHost>(s: &H) -> bool {
-    let state = s.projects();
-    state.finder.is_some() || state.menu.is_some() || notes::on_screen(s).next().is_some()
+    is_open(s) || notes::on_screen(s).next().is_some()
+}
+
+/// Whether the folded channels, the palette or a menu is open, so that nobody reads or presses what is behind it. A note in
+/// the corner leaves the rest as it was.
+pub fn is_open<H: ProjectsHost>(s: &H) -> bool {
+    channels_over(s) || s.projects().finder.is_some() || s.projects().menu.is_some()
 }
 
 /// The name of the layer over the whole window, for `overlay_target`. The window has to draw it.
@@ -269,8 +323,25 @@ pub const LAYER: &str = "over-the-window";
 
 /// Hangs the menus, the palette and the notes on `on`, over the whole window.
 pub fn with_layers<H: ProjectsHost>(s: &H, on: El) -> El {
-    let over = [menu::view(s), finder::view(s), notes::view(s)];
+    let over = [channels::over(s), menu::view(s), finder::view(s), notes::view(s)];
     over.into_iter().flatten().fold(on, |on, layer| on.portal(LAYER, layer))
+}
+
+/// Whether the user can write in the thread `session`: its Worker asked them something, and its task waits for the answer.
+/// They only answer there. Who works in it, and with what, is what its task gives.
+pub fn answers<H: ProjectsHost>(s: &H, session: &str) -> bool {
+    waits::answers(s, session).is_some()
+}
+
+/// What the Worker of the thread `session` asked. It stands above the text box while [`answers`] says that there is one.
+pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
+    asks::asked_here(s, session)
+}
+
+/// The card of a Worker in `session` that is held back, for the time while something else has the text box's place. Above the
+/// text box it is in [`asked_here`].
+pub fn go_on<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
+    asks::go_on(s, session)
 }
 
 /// What stands under a thread. Its Coordinator tells it what to do, so there is no text box.
@@ -283,7 +354,9 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
             s.send(Command::Stop { session: session.clone() });
         })
     });
-    let back = (root != session && s.store().session(&root).is_some()).then(|| {
+    // On the display, it stands beside that conversation mostly.
+    let open = s.place() == Place::Session(root.clone());
+    let back = (root != session && !open && s.store().session(&root).is_some()).then(|| {
         look::button(look, "to-coordinator", "Open the conversation")
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(root.clone()), tx))
     });
@@ -337,6 +410,11 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
         changed = true;
         read(s);
     }
+    if !s.projects().narrow.get() {
+        // They stand beside the session again, and must not come back over it by themselves.
+        s.projects_mut().channels_over = None;
+    }
+    changed |= icons::give_colors(s);
     changed |= icons::poll(s);
     changed |= timeline::poll(s, tx);
     changed |= columns::poll(s, tx);
@@ -370,6 +448,7 @@ fn read<H: ProjectsHost>(s: &mut H) {
     if first {
         keep(s, |kept| {
             kept.since = now;
+            kept.colored = true;
             (kept.timeline.last, kept.timeline.line) = (now, now);
         });
     }

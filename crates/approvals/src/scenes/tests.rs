@@ -916,6 +916,35 @@ fn a_question_that_cannot_be_shown_can_be_dismissed() {
 }
 
 #[test]
+fn a_request_that_a_duel_holds_back_can_only_be_refused_and_only_when_that_lasts() {
+    let mut drawn = drawn(held(Look::dark()));
+    let request = first(&drawn.state);
+    let shown = host::words(&mut drawn);
+    assert!(shown.contains("It is shown by itself") && !shown.contains("OpenCode"), "{shown}");
+    let refuse = format!("refuse-{request}");
+    for button in ["dismiss", "send", "once", "reject", "refuse"] {
+        assert!(drawn.presented(&format!("{button}-{request}")).is_none(), "{button}");
+    }
+    drawn.state.part.shown_for(Duration::ZERO);
+    let wait = |drawn: &mut Runtime<Window>, time| {
+        drawn.state.part.pass(Duration::from_millis(time));
+        drawn.update(|s, tx| _ = poll(s, tx));
+        drawn.frame(FRAME);
+    };
+    wait(&mut drawn, 9000);
+    assert!(drawn.presented(&refuse).is_none());
+    wait(&mut drawn, 1000);
+    let shown = host::words(&mut drawn);
+    assert!(shown.contains("longer than it should") && !shown.contains("OpenCode"), "{shown}");
+    host::click(&mut drawn, &refuse);
+    assert_eq!(answered(&drawn), [], "it came under the pointer just now");
+    present(&mut drawn);
+    drawn.state.part.pass(TOO_SOON);
+    host::click(&mut drawn, &refuse);
+    assert_eq!(answered(&drawn), [(request, Answer::Reject)]);
+}
+
+#[test]
 fn all_that_a_finger_touches_is_tall_enough() {
     let keys = |make: fn(Look) -> Window, keys: &[&str]| {
         let drawn = drawn(make(Look::dark().for_touch()));
@@ -985,6 +1014,46 @@ fn what_was_sent_stays_out_of_the_text_box() {
     send(&mut stage, &request);
     told(&mut stage, Update::Answered(request));
     assert!(!given_back(&stage));
+}
+
+/// The harness says that the answer got through before it says that the question is over.
+#[test]
+fn what_got_through_stays_out_of_the_text_box() {
+    let (mut stage, request) = typing("A candle");
+    send(&mut stage, &request);
+    let ticket = *stage.part.sent.keys().next().expect("it was sent");
+    told(&mut stage, Update::Done(ticket));
+    told(&mut stage, Update::Answered(request));
+    assert!(!given_back(&stage));
+}
+
+/// The card shows the next question before the harness says anything about the first.
+#[test]
+fn an_answer_is_known_while_another_question_waits() {
+    for refused in [false, true] {
+        let (mut stage, request) = typing("A candle");
+        let mut second = stage.store.request(&request).expect("it waits").clone();
+        second.id = "second".into();
+        stage.hear(Update::Asked(second));
+        poll(&mut stage, &mut Tx::default());
+        send(&mut stage, &request);
+        let ticket = *stage.part.sent.keys().next().expect("it was sent");
+        if refused {
+            // Somebody else was faster.
+            told(&mut stage, Update::Answered(request));
+            told(&mut stage, Update::Refused { ticket, why: types::Refusal::Failed("gone".into()) });
+        } else {
+            told(&mut stage, Update::Done(ticket));
+            told(&mut stage, Update::Answered(request));
+        }
+        assert_eq!(given_back(&stage), refused);
+        assert!(stage.store.request("second").is_some());
+        // What is typed for the second is its own.
+        stage.part.choice("second", "q1").expect("it waits").write_for_test("A lamp");
+        told(&mut stage, Update::Answered("second".into()));
+        let lamp = Insert::Text("Pictures: A lamp".into());
+        assert!(stage.done.contains(&Done::Inserted(LIGHTHOUSE_COORDINATOR.into(), lamp)), "it was answered elsewhere");
+    }
 }
 
 #[test]

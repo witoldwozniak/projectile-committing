@@ -87,6 +87,8 @@ fn full(world: &World) -> impl FnOnce() + use<> {
 }
 
 const NOTHING: &str = "It sees and does nothing.";
+/// After a yes: it may be let in at any moment.
+const UNTIL: &str = "It sees and does nothing until your answer gets through.";
 const MAYBE: &str = "It may be able to see and do everything.";
 const ALL: &str = "It can see and do everything.";
 
@@ -264,7 +266,7 @@ fn a_yes_that_cannot_be_written_down_lets_nothing_in() {
     world.pass(policy::MINUTE);
     let did = world.done();
     assert!(asked(&did).is_empty());
-    assert!(last_words(&did).contains(NOTHING) && last_words(&did).contains("can't be written down"));
+    assert!(last_words(&did).contains(UNTIL) && last_words(&did).contains("can't be written down"));
     room();
     world.pass(policy::SAVE_AGAIN);
     assert_eq!(asked(&world.done()), [&keep()]);
@@ -339,6 +341,23 @@ fn the_note_never_says_less_than_what_the_phone_may_do() {
         assert!(last_words(&did).contains(MAYBE), "{}", last_words(&did));
         world.pass(policy::SAVE_AGAIN);
     }
+}
+
+#[test]
+fn what_the_note_says_after_a_yes_holds_while_it_is_tried_again() {
+    let mut world = World::new(Settings::default());
+    world.window(1, true, &[]);
+    paired(&mut world);
+    chooses(&mut world, "keep");
+    world.done();
+    world.hear(Heard::Phones(keep(), Err(away())));
+    let did = world.done();
+    assert!(last_words(&did).contains(UNTIL), "{}", last_words(&did));
+    // The next try isn't told, or the note would change every ten seconds. The phone may be let in from here on.
+    world.pass(policy::SAVE_AGAIN);
+    let did = world.done();
+    assert_eq!(asked(&did), [&keep()]);
+    assert!(notes(&did, 1).is_empty());
 }
 
 #[test]

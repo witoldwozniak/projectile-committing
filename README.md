@@ -23,10 +23,13 @@ What it does today:
   put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
   conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it
   has in OpenCode, or an icon file in its folder, such as `icon.png` or `public/favicon.svg`, or its first letters.
+- **Duels.** One task goes to several models at once, each in a worktree of its own. You compare what they did without knowing
+  whose it is, and choose one, whose work goes on to review ([more](crates/duel/README.md)).
 - **Channels.** Beside the strip are the project's conversations: the one with its coordinator on top, below it the
   threads that it started (OpenCode's subagents), each with what it is up to, then the other conversations. Finished
   threads go out of sight after a day or by a click, and come back when something happens in them. A thread takes its
-  work from the conversation that started it, so it has no text box, but you can answer its requests there.
+  work from the conversation that started it. You can answer its requests there, and it has a text box only while its task
+  waits for an answer from you.
 - **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
   Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
   new one if the conversation is deleted. Finished work folds into one line, and older messages load while you scroll up.
@@ -37,13 +40,27 @@ What it does today:
   conversation and thread has a canvas of its own. Markdown, web pages, tables, drawings and pictures show formatted,
   code shows at the lines the agent names, and a file that changes on disk changes on screen. You can close a pane, drag
   the dividers (a double-click centers one), switch to a file's source, and follow a link to another file of the project.
-  Chat and canvas swap places with a button or `Ctrl+\`. A narrow window shows one of them, with a button to switch.
+  Chat and canvas swap places with a button or `Ctrl+\`. In a narrow window the list of conversations folds
+  behind a button, and a narrower one shows the chat or the canvas, with a button to switch.
+- **Two chats at once.** A thread's card, and "+" on the canvas, open its chat there, beside the conversation that you are in.
+  Both work at the same time: keys go where you clicked, and a request of the thread stands in its own chat, so you can go on
+  writing in the other. A file from a thread that works in a folder of its own opens over the window, from that folder.
+  A comment on a thread's changes goes into your message to the conversation that started it, with the thread's name, and a
+  line under the thread says so.
+- **Size.** Everything in the window is as large as the text on your desktop: by the text size of GNOME, and on KDE Plasma by the
+  size of the general font, which counts from the next start of the window. You can also pick a size in the settings.
 - **Editors.** Documents, sheets, whiteboards, slides, tables of data, designs and 3D builds open on the canvas and can be
   changed there, by you and by an agent at the same time. Each is an ordinary file, and `+` on the canvas makes a new one.
 - **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists
   the app's commands with what each does. Ctrl+S puts a draft aside for later, and the up arrow brings back earlier
-  messages. What you wrote and didn't send is still there after the window was closed or crashed. The microphone
-  dictates through [Hex](https://anoma.ly/hex/), when that runs on this computer.
+  messages. What you wrote and didn't send is still there after the window was closed or crashed, and so is what you
+  typed in a file that isn't saved. The microphone dictates through [Hex](https://anoma.ly/hex/), when that runs on this
+  computer.
+- **Voice.** Beside the microphone is a button that switches a conversation to voice: you talk, and the agent's answers are
+  read out. A bar takes the text box's place, and while the microphone is on, a line over every other page says so. All of
+  it runs on your computer. It needs [Hex](https://anoma.ly/hex/), PipeWire, and a voice, which the settings download when you
+  ask for it, with its size and license shown before ([more](crates/voice/README.md)). Approvals are read out and never
+  given by voice.
 - **Pointing.** Record the screen with Hex's Annotate while you speak and draw on it. A card above the text box then shows
   the words, the marked pictures, and the file and line of each mark where that is known. You decide whether it goes into
   the message, and nothing is sent before you send that.
@@ -130,6 +147,9 @@ plugin's folder in the server's `opencode.json`:
 - A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
   button over it changes that. With scripts one small way out is still open to it (names that WebRTC looks up), so don't
   type a secret into such a page.
+- A page from the web that you or an agent opens in the built-in browser can send requests to programs on this computer. Those of
+  this app give away nothing of yours without a password or a key. A program of yours that asks for none, such as a development server,
+  may answer. Whether the browser asks you first, nobody has tried.
 - A pane of code starts at its first line again after you looked at another conversation.
 - `/task` and `/remind`, and all that is kept with a message, such as reactions, reply threads and corrections, need the
   [tracker](tracker/README.md). The team's start brings it. A window that is started without the team has none.
@@ -137,6 +157,11 @@ plugin's folder in the server's `opencode.json`:
   rule, and doesn't offer it when it isn't known what the rule covers or what will run.
 - When the connection breaks while an editor saves, and somebody else changes the same file before it is back, a line can
   end up with an older text if the lines next to it say the same. It is rare, and nothing says so.
+- Two windows that are open on the same question of a Worker can both send an answer when Enter is pressed in both within a
+  moment. The second one then goes into the work that the first began.
+- An agent that takes a task up itself right after your start can choose or replace its role, model and place without a
+  warning, such as the project's own folder in place of a worktree. The same goes for a task that was taken up while no
+  window was open. Its rights, its goal and its check are always said beside the buttons to start and to stop it.
 - An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a
   command, such as a `cd`, or a formatter changes the file after it was written, the card doesn't say so.
 - What an agent runs, runs as you. A command that you allow can read what you can read, also the password of the app's own
@@ -154,7 +179,7 @@ plugin's folder in the server's `opencode.json`:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --features opencode/live,delivery/live,overview/live,pointing/live --locked -- -D warnings
 cargo test --workspace --locked
-cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery --locked -- -D warnings   # the phone runs them in its browser
+cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery --exclude phone-server --locked -- -D warnings   # the phone runs them in its browser
 cargo test -p opencode --features live --test live --locked   # with a real server: needs bun, and `bun install` in team/
 cargo test -p delivery --features live --test live --locked   # the same, with the program that delivers to agents
 cargo test -p overview --features live --test live --locked   # the same, with the tracker too: build it first (tracker/README.md)

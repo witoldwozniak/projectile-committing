@@ -205,7 +205,7 @@ impl Files {
     }
 
     /// What the user typed and no file has.
-    fn unsaved(&self) -> impl Iterator<Item = (&Id, &Shared)> {
+    pub fn unsaved(&self) -> impl Iterator<Item = (&Id, &Shared)> {
         let words =
             self.known.iter().filter_map(|(id, known)| Some((id, &known.content.as_ref()?.text.as_ref()?.shared)));
         words.filter(|(_, shared)| shared.keeps())
@@ -227,7 +227,10 @@ impl Files {
             (self.left, known.problem) = (true, None);
             // Two windows may have left something of the same file.
             if let Some(words) = known.words_mut().filter(|words| words.shared.keeps()) {
-                words.shared.left_too(unsaved);
+                // A crash can leave the same twice: before the window lets go of what it took over.
+                if !words.shared.to_keep().contains(&unsaved) {
+                    words.shared.left_too(unsaved);
+                }
                 continue;
             }
             let (kind, shared) = (kind::of(&path, Some(&unsaved.text)), Shared::left(unsaved, now));
@@ -367,10 +370,10 @@ impl File {
 /// What an earlier window left of a file.
 #[derive(Serialize, Deserialize)]
 pub struct Left {
-    directory: String,
-    path: String,
+    pub directory: String,
+    pub path: String,
     #[serde(flatten)]
-    unsaved: Unsaved,
+    pub unsaved: Unsaved,
 }
 
 impl Words {
@@ -560,7 +563,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
             (Some(Kind::Markdown), Some(words)) => markdown::<H>(look, &key, session, id, words),
             (Some(Kind::Table(_)), Some(words)) => table(s, look, &key, id, words),
             (Some(Kind::Page), Some(_)) => web::page(s, session, id),
-            (_, Some(words)) => editor::<H>(look, &key, session, id, known, words),
+            (_, Some(words)) => editor::<H>(look, &key, session, id, known, words, s.writes()),
             (_, None) => {
                 frame::note(look, "Nothing here can show this file", "It isn't text, and no view knows its kind.")
             }
@@ -768,7 +771,15 @@ pub fn typed<H: DisplayHost>(s: &mut H, id: &Id, text: &str) {
     }
 }
 
-fn editor<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, known: &File, words: &Words) -> El {
+fn editor<H: DisplayHost>(
+    look: &Look,
+    key: &str,
+    session: &str,
+    id: &Id,
+    known: &File,
+    words: &Words,
+    writes: bool,
+) -> El {
     let (edited, typed, commented) = (id.clone(), id.clone(), (session.to_owned(), id.1.clone()));
     let fill = known.aims.get(key).and_then(|aim| aim.lines).map(|(first, last)| {
         GutterLineFill::new(first.saturating_sub(1) as usize, last.saturating_sub(1) as usize)
@@ -776,6 +787,7 @@ fn editor<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, known:
     });
     let editor = CodeEditor::new(&words.edit)
         .key(key.to_owned())
+        .read_only(!writes)
         .language_opt(lang_for_path(&id.1).map(str::to_owned))
         .style(text::CODE)
         .wrap(matches!(kind::of(&id.1, Some("")), Kind::Markdown))

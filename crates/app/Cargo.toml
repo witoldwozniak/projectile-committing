@@ -12,6 +12,7 @@ approvals.workspace = true
 conversation.workspace = true
 delivery.workspace = true
 display.workspace = true
+duel.workspace = true
 editors.workspace = true
 host.workspace = true
 look.workspace = true
@@ -26,6 +27,8 @@ text-box.workspace = true
 tools.workspace = true
 tracker.workspace = true
 types.workspace = true
+voice-view.workspace = true
+voice-wire.workspace = true
 rune.workspace = true
 rune-core.workspace = true
 rune-kit = { workspace = true, features = ["menu"] }
@@ -37,4 +40,6 @@ opencode-ui.workspace = true
 session-view.workspace = true
 
 [dev-dependencies]
+base64 = "0.23"
 opencode = { workspace = true, features = ["testing"] }
+pdf = { workspace = true, features = ["testing"] }

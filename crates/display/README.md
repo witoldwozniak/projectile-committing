@@ -8,6 +8,7 @@ it, asks for the content through `host::Host`, and says when the user types.
 |---|---|
 | `lib.rs` | `State`, `DisplayHost`, and what the window calls: `hear`, `poll`, `key`, `show`, `read`, `forget` |
 | `canvas.rs` | What is on the display, as the plugin says ([format](../../format/README.md), "The display") |
+| `copies.rs` | What changed of what was typed and isn't saved, for the copies that survive a crash |
 | `frame.rs` | Tabs, the two sides, the sheet behind "+", and the dialog |
 | `kind.rs`, `files.rs` | Which view shows a file, and those views |
 | `shared.rs`, `merge.rs` | The user and an agent change the same file |
@@ -90,6 +91,9 @@ What the user typed is never dropped. When it can't be saved (the answer is miss
 more), closing the tab says so, the text stays and is found under "+", and agents stop waiting. The window writes
 what it can when it closes and keeps the rest (`quit`, `to_keep`). The next one reads the file and saves it, or asks. What
 several windows left of one file comes in one after the other, each against the version it was made from.
+
+The same survives a crash. While the window is open, it has copies written of whatever isn't in its file, and of comments that
+aren't in a message, within about a second (`copies.rs` says what changed, and `crates/app/src/crash.rs` writes it).
 
 ## A change that waits for an answer
 
@@ -177,9 +181,14 @@ DISPLAY=:77 cargo test -p display -- --ignored
 
 ## The terminal
 
+A terminal can open before the first message of its conversation: the server takes it by the id that the conversation will
+have, and it stays when the conversation begins.
+
 OpenCode's `terminal` builds a part of Ghostty the first time, so the build downloads Zig 0.17, Ghostty 1.4 and their
 packages, each checked against a hash, and keeps the result in `~/.cache/seer/ghostty-vt`. The terminal itself runs on
-OpenCode's server, so it goes on when the window closes. After a lost connection the window attaches to it again. Several
+OpenCode's server and ends with it. When the last window closes, the team and its server end about 15 seconds later, so the
+window asks before that when something runs in a terminal (`crates/app/src/closing.rs`). A shell that waits for a command asks
+nothing, and what it runs in the background (`&`) isn't seen. After a lost connection the window attaches to it again. Several
 lines pasted into a program that can't tell a paste from keys, and a paste that hides its own end, ask first (`judge` in
 `term.rs`).
 
@@ -213,7 +222,7 @@ cd team && bun install && bun run install-app
 This builds the window and starts nothing. The first build also downloads Zig and Ghostty for the terminal. It needs the
 internet and takes 10 to 30 minutes (9 minutes for a debug build with 4 processor cores), later ones a few. Then open
 **Projectile Committing** from the app menu, open the project, and write "Hello" to have a conversation. The display is
-the large area on the left. If it says "This server has no display", the server runs without the plugin of the team.
+the large area on the left. If it says "Nothing can show here", the server runs without the plugin of the team.
 
 1. **A web page.** Press "+", write `https://en.wikipedia.org` under "Address of a web page", press Enter. The first time it
    says "Getting the browser…" for 139 MB. Then the page is there, sharp, and scrolls smoothly.

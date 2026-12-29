@@ -55,6 +55,8 @@ pub fn scenes() -> Vec<Scene> {
         scene("approvals/question-several", "A question with several answers", (760.0, 300.0), several_answers),
         scene("approvals/questions-narrow", "Two questions at once in a narrow column", (320.0, 520.0), question),
         scene("approvals/questions-touch", "The same for a finger", (390.0, 700.0), touched),
+        scene("approvals/held", "One that a duel holds back for a moment", (760.0, 200.0), held),
+        scene("approvals/held-long", "The same when that lasts too long", (760.0, 260.0), held_long),
         scene("approvals/two", "Two that wait at once, one of them a thread's", (760.0, 360.0), two),
         scene("approvals/used-up", "A used-up limit with three threads behind it", (760.0, 600.0), used_up),
         scene("approvals/used-up-each", "Each thread goes on in its own way", (760.0, 600.0), used_up_each),
@@ -307,6 +309,18 @@ fn questions_as(look: Look, change: impl Fn(&mut Questions)) -> Window {
 
 fn question(look: Look) -> Window {
     questions_as(look, |_| {})
+}
+
+fn held(look: Look) -> Window {
+    questions_as(look, |all| *all = Questions { title: types::blind::HELD.into(), questions: Vec::new() })
+}
+
+fn held_long(look: Look) -> Window {
+    let mut stage = held(look);
+    let id = stage.store.requests()[0].id.clone();
+    let since = stage.part.now().checked_sub(crate::LASTS).expect("the clock is older than that");
+    stage.part.held.insert(id, since);
+    stage
 }
 
 fn touched(look: Look) -> Window {

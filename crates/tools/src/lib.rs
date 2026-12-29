@@ -39,6 +39,11 @@ pub struct State {
     found: BTreeMap<String, Result<Found, String>>,
     /// The folders that were asked about since something changed.
     asked: BTreeSet<String>,
+    /// The page that is open, by its folder.
+    open: Option<String>,
+    /// The automation that the user is about to delete, and what the plugin was told about others, by the command.
+    deleting: Option<String>,
+    deciding: Vec<Ticket>,
     fields: Fields,
     /// Why what was typed isn't taken, below the fields that it is about.
     wrong: Option<(&'static str, String)>,
@@ -153,6 +158,16 @@ pub fn hear<H: ToolsHost>(s: &mut H, update: &Update, _: &mut Tx) {
         Update::Setups { ticket: None, directory, .. } => {
             state.asked.remove(directory);
         }
+        Update::Setups { ticket: Some(ticket), answer, .. } if state.deciding.contains(ticket) => {
+            state.deciding.retain(|other| other != ticket);
+            state.asked.clear();
+            if let Err(refusal) = answer {
+                let why = why(refusal);
+                s.say(why);
+            }
+        }
+        // Whoever did it hears why.
+        Update::Refused { ticket, .. } => state.deciding.retain(|other| other != ticket),
         Update::Setups { directory, answer, .. } => {
             let found = answer.as_ref().map_err(why).and_then(Found::read);
             state.found(directory.clone(), found);
@@ -160,6 +175,15 @@ pub fn hear<H: ToolsHost>(s: &mut H, update: &Update, _: &mut Tx) {
         Update::PluginsChanged => state.asked.clear(),
         _ => {}
     }
+}
+
+/// Tells the plugin what the user decided about an automation that is held back.
+fn decide<H: ToolsHost>(s: &mut H, home: &str, method: &str, input: serde_json::Value) {
+    let command = Command::Setups { directory: home.to_owned(), method: method.to_owned(), input };
+    let ticket = s.send(command);
+    let state = s.tools_mut();
+    state.deciding.push(ticket);
+    state.deleting = None;
 }
 
 /// The setup was changed elsewhere, so the plugin is asked again.
@@ -185,6 +209,9 @@ pub fn hear_tracker<H: ToolsHost>(s: &mut H, update: &tracker::Update, _: &mut T
     match update {
         tracker::Update::Done(ticket) => rules::saved(s, *ticket, true),
         tracker::Update::Refused { ticket, .. } => rules::saved(s, *ticket, false),
+        // Why an automation is held back is up to its task, and an open page shows what holds now.
+        tracker::Update::Record(record) if matches!(record.content, tracker::Content::Task(_)) => changed(s),
+        tracker::Update::Removed { .. } | tracker::Update::All(_) => changed(s),
         _ => {}
     }
 }
@@ -192,8 +219,18 @@ pub fn hear_tracker<H: ToolsHost>(s: &mut H, update: &tracker::Update, _: &mut T
 /// Runs before each frame. Returns whether something changed that is drawn. While a page is open, it asks the plugin
 /// what is there, once and again after each change.
 pub fn poll<H: ToolsHost>(s: &mut H, _: &mut Tx) -> bool {
-    let Place::Setup(home) = s.place() else { return false };
-    let Some(directory) = home.or_else(|| s.anywhere()) else { return false };
+    let directory = match s.place() {
+        Place::Setup(home) => home.or_else(|| s.anywhere()),
+        _ => None,
+    };
+    // An open page is asked about anew: automations are held back at any time.
+    let state = s.tools_mut();
+    if state.open != directory {
+        state.open.clone_from(&directory);
+        state.deleting = None;
+        directory.iter().for_each(|directory| _ = state.asked.remove(directory));
+    }
+    let Some(directory) = directory else { return false };
     if s.tools_mut().asked.insert(directory.clone()) {
         s.send(Command::Setups { directory, method: "look".into(), input: serde_json::json!({}) });
     }
@@ -208,7 +245,8 @@ pub fn key<H: ToolsHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenes::{Window, changed, contradicting, general, project, stage};
+    use crate::found::PassState;
+    use crate::scenes::{MISSING, Window, changed, contradicting, general, project, stage, without_pass};
     use host::{Done, click, draw, words};
     use look::Look;
     use rune::Runtime;
@@ -241,6 +279,97 @@ mod tests {
         hear(&mut drawn.state, &Update::PluginsChanged, tx);
         poll(&mut drawn.state, tx);
         assert_eq!(count(&drawn.state), 3);
+    }
+
+    #[test]
+    fn a_page_that_opens_again_is_asked_about_again() {
+        let mut state = stage(Look::dark());
+        let tx = &mut Tx::default();
+        let asked =
+            |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Setups { .. }))).count();
+        for times in 1..3 {
+            state.place = Place::Setup(Some(HOME.into()));
+            poll(&mut state, tx);
+            poll(&mut state, tx);
+            assert_eq!(asked(&state), times);
+            state.place = Place::Home;
+            poll(&mut state, tx);
+        }
+    }
+
+    #[test]
+    fn only_a_click_lets_an_automation_go_on_or_deletes_it_and_deleting_asks_first() {
+        const BEAT: &str = "aut_2bfb1a9ba001";
+        let mut drawn = page(project);
+        let said = words(&mut drawn);
+        for wanted in [
+            "Automations that are held back",
+            "curl -s https://lighthouse.example/beat >> beats.txt",
+            "the task \"Light the lamps at dusk\"",
+            "a task that was removed",
+        ] {
+            assert!(said.contains(wanted), "{wanted} is missing from:\n{said}");
+        }
+        assert!(!words(&mut page(general)).contains("Automations that are held back"));
+        let sent = |drawn: &Runtime<Window>| match drawn.state.done.last() {
+            Some(Done::Sent(Command::Setups { directory, method, input })) => {
+                assert_eq!(directory, HOME);
+                Some((method.clone(), input.clone()))
+            }
+            _ => None,
+        };
+        click(&mut drawn, &format!("delete-automation-{BEAT}"));
+        assert_eq!(sent(&drawn), None);
+        click(&mut drawn, &format!("keep-automation-{BEAT}"));
+        click(&mut drawn, &format!("delete-automation-{BEAT}"));
+        click(&mut drawn, &format!("delete-for-good-{BEAT}"));
+        assert_eq!(sent(&drawn), Some(("delete_automation".into(), serde_json::json!({ "id": BEAT }))));
+        click(&mut drawn, &format!("let-go-{BEAT}"));
+        let saw = serde_json::json!({
+            "id": BEAT,
+            "runs": "curl -s https://lighthouse.example/beat >> beats.txt",
+            "to": null,
+            "when": "every 10 minutes",
+            "why": "Its task was ended, and only the user starts it again.",
+            "mark": "history_1 12 11",
+        });
+        assert_eq!(sent(&drawn), Some(("let_go".into(), saw)));
+        // What the plugin answers isn't taken for what it found, and a no is said.
+        let ticket = drawn.state.tools().deciding.last().copied();
+        let answer = Err(DisplayRefusal::Refused("It was changed since.".into()));
+        drawn.update(|s, tx| hear(s, &Update::Setups { ticket, directory: HOME.into(), answer }, tx));
+        drawn.frame(0.1);
+        assert!(words(&mut drawn).contains("Automations that are held back"));
+        let said = Done::Said("It was changed since.".into());
+        assert!(
+            drawn.state.done.iter().any(
+                |done| matches!((done, &said), (Done::Said(one), Done::Said(other)) if one.contains(other.as_str()))
+            )
+        );
+        assert_eq!(drawn.state.tools().deciding.len(), 1);
+    }
+
+    #[test]
+    fn an_open_page_asks_again_when_a_task_changes() {
+        let mut state = stage(Look::dark());
+        let tx = &mut Tx::default();
+        let asked =
+            |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Setups { .. }))).count();
+        state.place = Place::Setup(Some(HOME.into()));
+        poll(&mut state, tx);
+        let before = asked(&state);
+        let example = include_str!("../../../format/tracker/list.json");
+        let example: serde_json::Value = serde_json::from_str(example).expect("the example is JSON");
+        let all = example["response"]["body"]["records"].as_array().expect("records");
+        let task = all.iter().find(|record| record["kind"] == "task").expect("a task");
+        let task: tracker::Record = serde_json::from_value(task.clone()).expect("a task");
+        let removed = tracker::Update::Removed { id: task.id.clone(), revision: 9 };
+        for (times, update) in [tracker::Update::Record(Box::new(task)), removed].iter().enumerate() {
+            hear_tracker(&mut state, update, tx);
+            poll(&mut state, tx);
+            poll(&mut state, tx);
+            assert_eq!(asked(&state), before + times + 1);
+        }
     }
 
     #[test]
@@ -307,12 +436,13 @@ mod tests {
 
     #[test]
     fn a_tool_with_a_token_has_no_sign_in_but_says_what_helps() {
-        for (tool, helps) in
-            [("gh", "GitHub refuses that"), ("pass-cli", "Make a token for them with pass-cli agent create")]
-        {
+        for (tool, helps, then) in [
+            ("gh", "GitHub refuses that", "start the team again"),
+            ("pass-cli", "signing in yourself changes nothing", "The steps are below, under \"Secrets\"."),
+        ] {
             let mut drawn = draw(scenes::refused(Look::dark(), tool), SIZE, project);
             let said = words(&mut drawn);
-            assert!(said.contains(helps) && said.contains("start the team again"), "{said}");
+            assert!(said.contains(helps) && said.contains(then), "{said}");
             assert_eq!(said.contains("Sign in"), tool != "gh", "{said}");
         }
     }
@@ -333,6 +463,84 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_sign_in_at_proton_pass_is_said_before_a_secret_stops_anything() {
+        let mut stage = without_pass(Look::dark(), PassState::Missing, MISSING);
+        let mut setups = stage.setups().clone();
+        setups.projects.get_mut(HOME).unwrap().secrets.clear();
+        setups.general.secrets.clear();
+        stage.change_setups(setups);
+        let mut drawn = draw(stage, SIZE, project);
+        // Nobody needs it yet.
+        let said = words(&mut drawn);
+        assert!(said.contains("How to do that shows here when you add a secret."), "{said}");
+        assert!(!said.contains("agent create projectile"));
+        // The first letter of a new secret is enough.
+        drawn.update(|s, _| *s.tools_mut().fields.edit_mut("secret-name") = TextEdit::new("L"));
+        drawn.frame(0.1);
+        let said = words(&mut drawn);
+        for wanted in [
+            MISSING,
+            "Do this first: once a secret stands here that can't be read, no command of an agent runs.",
+            "pass-cli login",
+            "pass-cli vault create --name 'agents'",
+            "pass-cli agent create projectile-committing --expiration 3m --vault 'agents'",
+            "a new item \"lighthouse\", in a hidden field \"token\"",
+        ] {
+            assert!(said.contains(wanted), "{wanted} is missing from:\n{said}");
+        }
+        click(&mut drawn, "copy-step-2");
+        let copied = drawn.take_copy_request().expect("something was copied").to_string();
+        assert_eq!(copied, "pass-cli agent create projectile-committing --expiration 3m --vault 'agents'");
+        // Nothing runs by itself, and the check only asks the plugin, once at a time.
+        let sent = |drawn: &Runtime<Window>| {
+            let calls = drawn.state.done.iter().filter_map(|done| match done {
+                Done::Sent(Command::Setups { method, .. }) if method != "look" => Some(method.clone()),
+                _ => None,
+            });
+            calls.collect::<Vec<_>>()
+        };
+        assert_eq!(sent(&drawn), Vec::<String>::new());
+        click(&mut drawn, "check-pass");
+        click(&mut drawn, "check-pass");
+        assert_eq!(sent(&drawn), ["check_sign_in"]);
+        let ticket = drawn.state.tools().deciding.last().copied();
+        let why = "Your own sign-in at Proton Pass can't read pass://agents/lighthouse/token.";
+        let answer = Err(DisplayRefusal::Refused(why.into()));
+        drawn.update(|s, tx| hear(s, &Update::Setups { ticket, directory: HOME.into(), answer }, tx));
+        assert!(drawn.state.done.iter().any(|done| matches!(done, Done::Said(said) if said.contains(why))));
+        drawn.frame(0.1);
+        click(&mut drawn, "check-pass");
+        assert_eq!(sent(&drawn).len(), 2);
+    }
+
+    #[test]
+    fn a_token_that_ended_is_renewed_and_one_that_works_says_until_when() {
+        let why = "The agents' token for Proton Pass ended on 2026-12-28.";
+        let said = words(&mut draw(without_pass(Look::dark(), PassState::Ended, why), SIZE, project));
+        for wanted in
+            [why, "Until this is done, no command", "pass-cli agent renew projectile-committing --expiration 3m"]
+        {
+            assert!(said.contains(wanted), "{wanted} is missing from:\n{said}");
+        }
+        assert!(!said.contains("agent create projectile"));
+        let mut drawn = page(project);
+        assert!(words(&mut drawn).contains("works. Its token ends on 2027-03-29."));
+        // A week before, the way to a new one is there while the old one still works.
+        let mut soon = crate::scenes::found();
+        soon.pass.soon = true;
+        drawn.update(|s, _| s.tools_mut().found(HOME.into(), Ok(soon)));
+        drawn.frame(0.1);
+        let said = words(&mut drawn);
+        assert!(said.contains("ends on 2027-03-29. After that, no command") && said.contains("agent renew"), "{said}");
+        let mut unknown = crate::scenes::found();
+        unknown.pass.ends = None;
+        drawn.update(|s, _| s.tools_mut().found(HOME.into(), Ok(unknown)));
+        drawn.frame(0.1);
+        let said = words(&mut drawn);
+        assert!(said.contains("Its end isn't known: a token counts for as long as it was made for"), "{said}");
+    }
+
+    #[test]
     fn the_agents_sign_in_can_be_in_another_place() {
         let place =
             |drawn: &Runtime<Window>| drawn.state.setups().agents_token.as_ref().map(|one| one.reference().to_owned());
@@ -346,7 +554,7 @@ mod tests {
         write(&mut drawn, "token-place", "pass://Own/agents/token");
         click(&mut drawn, "add-token");
         assert_eq!(place(&drawn).as_deref(), Some("pass://Own/agents/token"));
-        assert!(!words(&mut page(project)).contains("The agents' sign-in"));
+        assert!(!words(&mut page(project)).contains("The app reads it from there."));
     }
 
     #[test]

@@ -9,7 +9,10 @@ use rune::{El, GrowthSpec, KeyEvent, PopupItem, ScrollSpec, SelectionChange, Tx,
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextArea};
 use rune_theme_opencode::icons as shared;
 use types::tracker::{Author, Content, MessageRef};
-use types::{Command, Compaction, Item, Message, Part, Reply, State as Doing, StepState, Store, Talk, UserMessage};
+use types::{
+    Command, Compaction, Failure, Item, Message, Part, Reply, State as Doing, StepState, Store, Talk, UserMessage,
+    naming,
+};
 
 use crate::actions::{self, On};
 use crate::links::{self, Leads};
@@ -576,6 +579,7 @@ fn words<H: ConversationHost>(s: &H, d: &Drawing, id: &str, original: &str, live
             vec![row().items_center().gap(space::S).child(small("This message was deleted.")).children(back)]
         }
         Some((_, Some(text))) => {
+            let text = &naming::shown(text);
             let words = said_in::<H>(d, id, text);
             std::iter::once(drawn(d, words)).chain(disguised(look, text)).collect()
         }
@@ -669,7 +673,13 @@ fn user_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, message: &
     };
     let files = (!message.files.is_empty()).then(|| el().w_full().pt(space::XS).child(files(look, &message.files)));
     let time = message.created.map_or_else(|| "sending".to_owned(), |at| crate::when::clock(at, d.offset));
-    let said = col().key(sent_key(&message.id)).w_full().children(words(s, d, &message.id, &message.text, false));
+    let said = col().key(sent_key(&message.id)).w_full().children(words(
+        s,
+        d,
+        &message.id,
+        &naming::shown(&message.text),
+        false,
+    ));
     // On its way it lies over the text box, whose buttons have to work.
     let said = if s.conversation().room(&d.session).flies(&message.id) { said.inert() } else { said };
     let mut inside = vec![heading(s, d, &who, time, &[&message.id]), said];
@@ -878,8 +888,8 @@ fn speaker<H: ConversationHost>(s: &H, d: &Drawing, message: &Message) -> String
 /// What a message says after its correction.
 fn now_says(d: &Drawing, message: &Message) -> String {
     match d.page.marks.get(message.id()).and_then(|marks| marks.edit.as_ref()) {
-        Some((_, text)) => text.clone().unwrap_or_else(|| "This message was deleted.".into()),
-        None => said(message),
+        Some((_, text)) => text.as_deref().map_or_else(|| "This message was deleted.".into(), naming::shown),
+        None => naming::shown(&said(message)),
     }
 }
 
@@ -1085,7 +1095,7 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
             failure_line(look, &format!("Then this {how}: {}{why}", steps::name(step)))
         }));
     }
-    inside.extend(turn.failures(talk).into_iter().map(|failure| failure_line(look, &failure.message)));
+    inside.extend(turn.failures(talk).into_iter().map(|failure| reason(look, failure)));
     if turn.broke_off(talk) {
         inside.push(failure_line(look, "The answer broke off here."));
     }
@@ -1119,6 +1129,15 @@ fn failure_line(look: &Look, words: &str) -> El {
         .py(space::XS)
         .child(el().shrink_by(0.0).pt(3.0).child(icon(&shared::CIRCLE_EXCLAMATION, 14.0).color(look.failed)))
         .child(words.shrink().min_w(0.0))
+}
+
+/// Why a reply ended early. What somebody stopped is no error.
+fn reason(look: &Look, failure: &Failure) -> El {
+    if !failure.stopped {
+        return failure_line(look, &failure.message);
+    }
+    let words = rune::text(failure.message.clone()).font(text::BODY).color(look.muted).selectable(true);
+    row().w_full().py(space::XS).child(words.wrap_anywhere().shrink().min_w(0.0))
 }
 
 /// Whether a tool runs right now.
@@ -1173,7 +1192,7 @@ fn work<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row, tur
     });
     let newest = turn.replies(talk).next_back().map(|reply| reply.id.as_str());
     let parts = parts.into_iter().skip(left).map(|(reply, at, part)| match part {
-        None => failure_line(look, reply.failure.as_ref().map_or("", |failure| &failure.message)),
+        None => reply.failure.as_ref().map_or_else(el, |failure| reason(look, failure)),
         Some(Part::Step(one)) => step(s, d, one, turn.goes(talk, reply, one)),
         Some(Part::Reasoning { text, started, completed }) => {
             let label = match completed {
@@ -1375,7 +1394,7 @@ fn changed<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, one: &Row, turn
                 let clock = s.clock();
                 let room = s.conversation_mut().room_mut(&session);
                 if room.shows(&name, clock) {
-                    room.turns(name.clone(), key.clone(), item.clone());
+                    s.conversation_mut().turns(&session, name.clone(), key.clone(), item.clone());
                     s.show(item.clone(), Beside::Tab, tx);
                 }
             })

@@ -3,11 +3,16 @@
 
 mod app;
 mod closing;
+mod crash;
 mod kept;
+mod keyboard;
+mod larger;
 mod launch;
+mod missing;
 mod notice;
 mod parts;
 mod right_click;
+mod stopping;
 mod team;
 mod unsaved;
 mod view;
@@ -26,9 +31,10 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     s.poll(now, tx) | popup::poll(s, tx) | session_view::poll(s, now, tx)
 }
 
-/// Keys the focused control left alone: the topmost thing that's open gets them first.
+/// Keys the focused control left alone: the topmost thing that's open gets them first. While the window asks whether it may
+/// close, they do nothing.
 fn on_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    parts::display::presenting(s, ev, tx) || popup::key(s, ev, tx) || s.key(ev, tx)
+    closing::layer(s).is_some() || parts::display::presenting(s, ev, tx) || popup::key(s, ev, tx) || s.key(ev, tx)
 }
 
 fn main() -> ExitCode {
@@ -56,6 +62,10 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Some(works) = stopping::asked(args) {
+        stopping::ask(works);
+        return ExitCode::SUCCESS;
+    }
     let launch = match launch::parse(args).and_then(|options| launch::launch(&options)) {
         Ok(launch) => launch,
         Err(problem) => {
@@ -64,6 +74,7 @@ fn main() -> ExitCode {
         }
     };
     let mut app = App::new(launch);
+    app.larger = larger::by_plasma();
     app.opened_by(team::Team::new(), team::says());
     let spec = AppSpec {
         fonts: rune_theme_opencode::FONTS,
@@ -76,6 +87,7 @@ fn main() -> ExitCode {
     spec.with_state(app)
         // The app is always dark, so its title bar and the system's menus are too.
         .color_scheme(rune::ColorScheme::Dark)
+        .on_key_up_capture(parts::voice::key_up)
         .on_focus(|s, focused, _| s.looks(focused))
         .on_ime(|s, ime, _| parts::display::ime(s, ime))
         .on_close_request(closing::asked)
@@ -96,9 +108,12 @@ mod tests {
     fn a_program_that_the_window_starts_does_not_get_the_password() {
         let mut window = Command::new(std::env::current_exe().unwrap());
         window.args(["--exact", "tests::starts_a_program_for_the_test_of_the_password", "--nocapture"]);
-        let said = window.env(opencode::PASSWORD, "secret").env("STARTS_A_PROGRAM", "yes").output().unwrap();
+        let window = window.env_remove("PROJECTILE_COMMITTING_CONNECT").env("STARTS_A_PROGRAM", "yes");
+        let said = window.env(opencode::PASSWORD, "secret").output().unwrap();
         let said = String::from_utf8_lossy(&said.stdout).into_owned();
         assert!(said.contains("it has: []\nby name: [secret]"), "{said}");
+        // What the person is told about the server has to know of it all the same.
+        assert!(said.contains("the panel says so: true"), "{said}");
     }
 
     #[test]
@@ -110,5 +125,6 @@ mod tests {
         unsafe { opencode::take_password() };
         assert!(Command::new("sh").args(["-c", SAYS]).status().unwrap().success());
         println!("by name: [{}]", opencode::password().unwrap());
+        println!("the panel says so: {}", crate::team::connects().password);
     }
 }

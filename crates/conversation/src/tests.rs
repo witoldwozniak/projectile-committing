@@ -414,7 +414,7 @@ fn everything_to_press_is_large_enough_for_a_finger() {
 // What failed
 
 fn failure(message: &str) -> types::Failure {
-    types::Failure { kind: "test".into(), message: message.into(), used_up: None }
+    types::Failure { kind: "test".into(), message: message.into(), used_up: None, stopped: false }
 }
 
 fn does(id: &str, state: StepState) -> Part {
@@ -443,6 +443,31 @@ fn a_run_that_fails_before_its_first_reply_says_why() {
     assert_eq!(alerts, 1, "{shown}");
     assert!(shown.find("No credit left.") < shown.find("Again."), "it stands where it happened");
     assert!(!shown.contains("sending"), "{shown}");
+}
+
+#[test]
+fn what_somebody_stopped_is_no_failure() {
+    let mut stopped = reply("m2", 1, 1, vec![text("I start."), does("a", StepState::Stopped)]);
+    let Message::Reply(one) = &mut stopped else { unreachable!() };
+    one.failure = Some(types::Failure { stopped: true, ..failure("It was stopped here.") });
+    let messages = vec![user("m1", 1, "Go."), stopped];
+    for open_turn in [false, true] {
+        let mut s = with(Look::dark(), messages.clone(), Vec::new());
+        if open_turn {
+            s.part.room_mut(ROOM).open.insert("turn-m1".into());
+        }
+        let mut drawn = open(s);
+        let shown = words(&mut drawn);
+        assert!(shown.contains("It was stopped here."), "{shown}");
+        assert_eq!(shown.contains("Stopped: a.md"), open_turn, "{shown}");
+        assert!(!shown.to_lowercase().contains("failed") && !shown.contains("roke off"), "{shown}");
+        assert!(drawn.elements().iter().all(|element| element.role != "alert"), "{shown}");
+    }
+
+    // The agent went on without a new message of the user, so the stopped reply isn't the last one of its turn.
+    let messages = [messages, vec![reply("m3", 2, 1, vec![text("Done.")])]].concat();
+    let shown = words(&mut open(with(Look::dark(), messages, Vec::new())));
+    assert!(shown.contains("Done.") && !shown.contains("failed"), "{shown}");
 }
 
 #[test]
@@ -1962,6 +1987,17 @@ fn a_double_click_on_a_file_shows_it_once() {
     assert_eq!(drawn.state.done.len(), 2, "later it brings the tab to the front");
 }
 
+/// The agent needs the id, and the user knows the thread by its name.
+#[test]
+fn the_user_reads_the_name_of_a_thread_and_not_its_id() {
+    let said = "Look at #the-map (session ses_map), please.";
+    let edit = edit("e1", "m2", Some("Then #the-map (session ses_map) again."));
+    let messages = vec![user("m1", 1, said), user("m2", 2, "And then?")];
+    let shown = words(&mut open(with(Look::dark(), messages, vec![edit])));
+    assert!(shown.contains("Look at #the-map, please.") && shown.contains("Then #the-map again."), "{shown}");
+    assert!(!shown.contains("ses_map"), "{shown}");
+}
+
 #[test]
 fn a_program_and_an_unknown_agent_do_not_pass_for_somebody_else() {
     use types::Author as By;
@@ -1999,7 +2035,7 @@ fn only_the_card_that_was_opened_turns_into_the_tab() {
     let mut open = |card: &str| {
         drawn.update(|s, tx| {
             let item = Item::File { path: "src/map.rs".into(), lines: None };
-            s.part.room_mut(ROOM).turns("tab".into(), card.into(), item);
+            s.part.turns(ROOM, "tab".into(), card.into(), item);
             // Two at once would turn into each other.
             assert!(s.part.room(ROOM).cards.get("tab").is_none_or(|known| known.key == card));
             poll(s, tx);
@@ -2009,6 +2045,16 @@ fn only_the_card_that_was_opened_turns_into_the_tab() {
     open("one");
     open("two");
     open("two");
+    // The same file has a card in the chat of a thread on the display, and that one is clicked.
+    let item = Item::File { path: "src/map.rs".into(), lines: None };
+    drawn.state.part.turns("ses_beside", "tab".into(), "three".into(), item.clone());
+    assert!(cards(&drawn).is_empty(), "only one element may have the tab's name");
+    drawn.state.part.turns(ROOM, "tab".into(), "two".into(), item);
+    drawn.update(|s, tx| {
+        poll(s, tx);
+    });
+    assert!(drawn.state.part.room("ses_beside").cards.is_empty(), "it let go before it ever turned");
+    assert_eq!(cards(&drawn)["tab"].key, "two");
     // A tab of this session that goes with it must not turn into a card of the next one.
     drawn.update(|s, tx| {
         s.place = Place::Home;

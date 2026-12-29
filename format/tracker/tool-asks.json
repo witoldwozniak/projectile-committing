@@ -1,0 +1,58 @@
+{
+  "about": "A Worker asks the user whether it goes on as its task is now. asks says so, and the text is only for people.",
+  "request": {
+    "method": "POST",
+    "path": "/mcp",
+    "headers": {
+      "authorization": "Bearer agents-token",
+      "accept": "application/json, text/event-stream",
+      "content-type": "application/json"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 4,
+      "method": "tools/call",
+      "params": {
+        "name": "save",
+        "arguments": {
+          "kind": "event",
+          "id": "event_2",
+          "revision": 0,
+          "fields": {
+            "project": "project_1",
+            "task": "task_1",
+            "who": {
+              "agent": "ses_first_room"
+            },
+            "what": "asked",
+            "text": "Go on like that? Put a lamp into the second room",
+            "why": "A change of this task was missed. It gives edits without asking now",
+            "asks": "go_on",
+            "leads_to": {
+              "session": "ses_first_room"
+            },
+            "at": 1798468583500
+          }
+        },
+        "_meta": {
+          "ai.opencode/sessionID": "ses_first_room"
+        }
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "jsonrpc": "2.0",
+      "id": 4,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "{\"id\":\"event_2\",\"revision\":24,\"changed_from\":0,\"made\":{\"by\":{\"agent\":\"ses_first_room\"},\"at\":1798468584000},\"changed\":{\"by\":{\"agent\":\"ses_first_room\"},\"at\":1798468584000},\"kind\":\"event\",\"fields\":{\"project\":\"project_1\",\"task\":\"task_1\",\"who\":{\"agent\":\"ses_first_room\"},\"what\":\"asked\",\"text\":\"Go on like that? Put a lamp into the second room\",\"why\":\"A change of this task was missed. It gives edits without asking now\",\"asks\":\"go_on\",\"leads_to\":{\"session\":\"ses_first_room\"},\"at\":1798468583500}}"
+          }
+        ]
+      }
+    }
+  }
+}

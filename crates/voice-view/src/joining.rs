@@ -116,8 +116,12 @@ fn settle<H: VoiceHost>(s: &mut H, session: &str, tx: &mut Tx) {
         return;
     };
     let talk = s.store().talk(session);
+    // The adapter takes a message out of the list to change it, and shows it as read until it is back. That is the old text.
+    let is_new = |text: &str| sent.changed.as_ref().is_none_or(|(_, new)| text == new);
     let is_shown = talk.is_some_and(|talk| {
-        talk.messages.iter().any(|message| matches!(message, Message::User(user) if user.id == sent.message))
+        let is_it =
+            |message: &Message| matches!(message, Message::User(user) if user.id == sent.message && is_new(&user.text));
+        talk.messages.iter().any(is_it)
     });
     let was_read = sent.arrived && is_shown;
     let waits = talk.and_then(|talk| {
@@ -190,10 +194,18 @@ fn shown<H: VoiceHost>(s: &mut H, session: &str) {
     }
 }
 
+fn is_it(sent: &Sent, ticket: Ticket) -> bool {
+    sent.asked.as_ref().is_some_and(|asked| asked.ticket == ticket)
+}
+
+/// Whether the command `ticket` changes a message for this file.
+pub fn asked<H: VoiceHost>(s: &H, ticket: Ticket) -> bool {
+    s.voice().messages.values().any(|sent| is_it(sent, ticket))
+}
+
 fn answered<H: VoiceHost>(s: &mut H, ticket: Ticket, refused: Option<&Refusal>, tx: &mut Tx) {
     let now = s.clock();
-    let is_it = |sent: &Sent| sent.asked.as_ref().is_some_and(|asked| asked.ticket == ticket);
-    let Some((session, sent)) = s.voice_mut().messages.iter_mut().find(|(_, sent)| is_it(sent)) else { return };
+    let Some((session, sent)) = s.voice_mut().messages.iter_mut().find(|(_, sent)| is_it(sent, ticket)) else { return };
     let session = session.clone();
     match refused {
         None => {

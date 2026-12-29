@@ -5,11 +5,13 @@
 //! "Foundation" (`crates/README.md`): whoever needs a change here asks the coordinator for it.
 
 pub mod agents;
+pub mod blind;
 mod catalog;
 mod command;
 mod family;
 mod item;
 mod message;
+pub mod naming;
 mod projects;
 pub mod recordings;
 mod request;
@@ -22,6 +24,7 @@ pub mod tracker;
 mod usage;
 
 pub use agents::{Agents, Command, Prompt, Refusal, Ticket, Update, Waker};
+pub use blind::Blind;
 pub use catalog::{Agent, Catalog, Model, ModelChoice, Provider, Shortcut, ShortcutFrom, ShortcutKind};
 pub use command::Fits;
 pub use family::Family;

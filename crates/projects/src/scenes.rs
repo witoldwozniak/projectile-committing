@@ -4,6 +4,7 @@ use crate::sample;
 use host::Stage;
 use look::{Look, text};
 use rune::{Cx, col};
+use types::agents::PermissionMode;
 use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
 
 pub(crate) type Window = Stage<State>;
@@ -20,6 +21,12 @@ impl ProjectsHost for Window {
         return !self.part.away;
         #[cfg(not(test))]
         true
+    }
+    fn listed(&self) -> bool {
+        true
+    }
+    fn open_duel(&mut self, duel: &str, _: &mut Tx) {
+        self.say(format!("Opened {duel}"));
     }
     fn same_folders(&self) -> bool {
         true
@@ -84,6 +91,8 @@ pub fn scenes() -> Vec<Scene> {
             swapped,
             draw,
         ),
+        Scene::new("projects/narrow", "The channels are folded, behind a button", (900.0, 600.0), project, draw),
+        Scene::new("projects/unfolded", "They lie over the chat until one is chosen", (700.0, 600.0), unfolded, draw),
         Scene::new("projects/dragging", "A project is dragged between two others", (420.0, 520.0), dragging, draw),
         Scene::new(
             "projects/edges",
@@ -93,8 +102,21 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
+        Scene::new("projects/first", "Nothing was written yet, and there is no project", (900.0, 520.0), first, draw),
         Scene::new("projects/work", "Tasks to start, and reports to ask for", (1300.0, 1300.0), work, draw),
+        Scene::new("projects/many", "Home with 13 projects", (1400.0, 1500.0), many, draw),
+        Scene::new("projects/one", "Home with one project", (1400.0, 900.0), one, draw),
+        Scene::new("projects/answer", "A thread whose Worker asked the user something", (1300.0, 500.0), answer, draw),
+        Scene::new("projects/held", "A Worker that is held back after a missed change", (1300.0, 640.0), held, draw),
+        Scene::new(
+            "projects/held-long",
+            "The same with a long goal that nobody agreed to",
+            (640.0, 500.0),
+            held_long,
+            draw,
+        ),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
+        Scene::new("projects/away", "Home while the work tracker is away", (1300.0, 700.0), away, draw),
         Scene::new("projects/asked", "A question with its answers, in a note and on Home", WINDOW, asked, draw),
         Scene::new(
             "projects/night",
@@ -124,6 +146,8 @@ pub(crate) fn project(look: Look) -> Window {
     let kept = Kept { since: stage.now - bits::HOUR, timeline, ..Kept::default() };
     stage.kept.insert(kept::PART.into(), serde_json::to_value(&kept).unwrap());
     stage.part.attach(std::sync::Arc::new(|| {}));
+    // The tracker answered, and has nothing yet.
+    hear_tracker(&mut stage, &tracker::Update::All(Vec::new()), &mut Tx::default());
     poll(&mut stage, &mut Tx::default());
     // What it says to the harness at its start.
     stage.done.clear();
@@ -178,6 +202,12 @@ pub(crate) fn start(look: Look) -> Window {
     stage.hear_tracker(tracker::Update::All(sample::night()));
     stage.place = Place::Home;
     poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+fn first(look: Look) -> Window {
+    let mut stage = Stage::new(State::default(), look, &[], Place::Home);
+    stage.store.waits = types::Waits::Known;
     stage
 }
 
@@ -287,6 +317,18 @@ fn stopped(look: Look) -> Window {
         stage.hear_tracker(tracker::Update::Record(Box::new(sample::stopped(task))));
     }
     stage.hear(Update::Works { session: "ses_first_room".into(), works: false });
+    // An agent gives another task more than the user agreed to.
+    let coordinator = tracker::Author::Agent(LIGHTHOUSE_COORDINATOR.into());
+    for (by, mode) in [(tracker::Author::User, PermissionMode::AskFirst), (coordinator, PermissionMode::FullAccess)] {
+        let mut record = stage.store.records.get("task_next_3").expect("it is in the sample").clone();
+        let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+        task.permissions = Some(mode);
+        (record.revision, record.changed) = (record.revision + 1, tracker::Mark { by, at: stage.now - bits::HOUR });
+        let update = tracker::Update::Record(Box::new(record));
+        stage.hear_tracker(update.clone());
+        hear_tracker(&mut stage, &update, &mut Tx::default());
+    }
+    poll(&mut stage, &mut Tx::default());
     stage
 }
 
@@ -300,7 +342,7 @@ pub(crate) fn work(look: Look) -> Window {
             && record.id == "task_next_0"
         {
             task.session = None;
-            task.permissions = Some(types::agents::PermissionMode::FullAccess);
+            task.permissions = Some(PermissionMode::FullAccess);
             task.model = Some(types::ModelChoice { provider: "family".into(), id: "large".into(), effort: None });
             task.place = types::agents::Place::NewWorktree { of: sample::folder("Lighthouse"), branch: None };
         }
@@ -324,12 +366,132 @@ pub(crate) fn work(look: Look) -> Window {
         let info = stage.store.session(id).unwrap().clone();
         stage.hear(Update::Session(Box::new(types::Session { agent: Some("coordinator".into()), ..info })));
     }
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// Those of the sample.
+fn projects() -> Vec<types::Project> {
+    let told = sample::told().into_iter().rev().find_map(|told| match told.update {
+        Update::Projects(projects) => Some(projects),
+        _ => None,
+    });
+    told.expect("the sample names them")
+}
+
+/// The same work with eight more projects, in which little goes on.
+pub(crate) fn many(look: Look) -> Window {
+    let mut stage = work(look);
+    let names = ["Mill", "Bridge", "Bakery", "Forge", "Theater", "Library", "Quarry", "Ferry"];
+    let more = names.map(|name| types::Project {
+        id: format!("prj_{}", name.to_lowercase()),
+        name: name.into(),
+        directory: sample::folder(name),
+        ..Default::default()
+    });
+    let mut all = stage.store.projects.order().to_vec();
+    all.extend(more.iter().map(|project| project.directory.clone()));
+    stage.hear(Update::Projects(projects().into_iter().chain(more).collect()));
+    stage.store.arrange(&all);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// What the user begins with.
+pub(crate) fn one(look: Look) -> Window {
+    let mut stage = work(look);
+    let first: Vec<types::Project> = projects().into_iter().take(1).collect();
+    let ours = |record: &&tracker::Record| {
+        let project = record.content.project().and_then(|id| stage.store.records.get(id));
+        match &project.unwrap_or(record).content {
+            tracker::Content::Project(project) => project.directory == first[0].directory,
+            _ => false,
+        }
+    };
+    let records = stage.store.records.iter().filter(ours).cloned().collect();
+    stage.hear_tracker(tracker::Update::All(records));
+    let sessions = stage.store.sessions().filter(|info| info.directory != first[0].directory);
+    let others: Vec<String> = sessions.map(|info| info.id.clone()).collect();
+    others.into_iter().for_each(|id| stage.hear(Update::Gone(id)));
+    let order = vec![first[0].directory.clone()];
+    stage.store.projects = Default::default();
+    stage.hear(Update::Projects(first));
+    stage.store.arrange(&order);
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// The user started it as one that asks first. A change was missed, and it has all rights now.
+pub(crate) fn held(look: Look) -> Window {
+    let mut stage = answer(look);
+    let mut agreed = stage.store.records.get("task_next_0").expect("it is in the sample").clone();
+    let tracker::Content::Task(task) = &mut agreed.content else { unreachable!("it is a task") };
+    task.permissions = Some(PermissionMode::AskFirst);
+    let agreed = asks::parts(task);
+    keep(&mut stage, |kept| _ = kept.agreed.insert("task_next_0".into(), agreed));
+    let mut asks = sample::asks("task_next_0", "ses_player_guide");
+    asks.id = "event_held".into();
+    let tracker::Content::Event(event) = &mut asks.content else { unreachable!("it is an event") };
+    event.asks = Some(tracker::Asks::GoOn);
+    event.why = Some("A change of this task was missed.".into());
+    stage.hear_tracker(tracker::Update::Record(Box::new(asks)));
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// A Coordinator started it with a long goal, and the user never touched it.
+pub(crate) fn held_long(look: Look) -> Window {
+    let mut stage = answer(look);
+    let mut record = stage.store.records.get("task_next_0").expect("it is in the sample").clone();
+    record.revision += 1;
+    let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+    task.goal = [&*task.goal, &["The light has to reach every corner of the room."; 40].join(" ")].join(". ");
+    let mut asks = sample::asks("task_next_0", "ses_player_guide");
+    asks.id = "event_held".into();
+    let tracker::Content::Event(event) = &mut asks.content else { unreachable!("it is an event") };
+    event.asks = Some(tracker::Asks::GoOn);
+    event.why = Some("A change of this task was missed.".into());
+    for record in [record, asks] {
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+fn away(look: Look) -> Window {
+    let mut stage = project(look);
+    let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+    asked.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+    stage.hear_tracker(tracker::Update::Offline("Nobody answers at its address.".into()));
+    stage.place = Place::Home;
+    stage
+}
+
+pub(crate) fn answer(look: Look) -> Window {
+    const THREAD: &str = "ses_player_guide";
+    let mut stage = work(look);
+    let mut record = stage.store.records.get("task_next_0").expect("it is in the sample").clone();
+    let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+    task.session = Some(THREAD.into());
+    record.revision += 1;
+    for record in [record, sample::asks("task_next_0", THREAD)] {
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+    stage.place = Place::Session(THREAD.into());
+    poll(&mut stage, &mut Tx::default());
     stage
 }
 
 fn asked(look: Look) -> Window {
     let mut stage = start(look);
     show_note(&mut stage, question());
+    stage
+}
+
+fn unfolded(look: Look) -> Window {
+    let mut stage = project(look);
+    beside(&stage, 700.0);
+    stage.part.channels_over = Some(stage.place());
     stage
 }
 
@@ -354,16 +516,28 @@ fn notes(look: Look) -> Window {
 
 pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
     s.part.less_motion(cx.is_reduced_motion());
+    let room = crate::beside(s, cx.window_size().0);
     let look = &s.look;
     let empty = |words: &str| {
         let words = rune::text(words.to_owned()).font(text::BODY).color(look.muted);
-        col().w_full().h_full().fill(look.chat).center().child(words)
+        col().w_full().grow(1.0).min_h(0.0).fill(look.chat).center().child(words)
     };
     let beside = match s.place() {
         Place::Session(session) => {
             let text_box = bits::pressable(look, "text-box", "The text box").landmark_entry().w_full().h(44.0);
-            let chat = col().child(heading(s, &session, None)).child(empty("The chat")).child(text_box);
-            columns(s, cx.window_size().0 - SIDE, chat, empty("The display"))
+            let foot = if s.store.family.parent(&session).is_some() && !answers(s, &session) {
+                thread_foot(s, &session)
+            } else {
+                {
+                    let gap = look::space::S;
+                    col().w_full().padding(gap).gap(gap).children(asked_here(s, &session)).child(text_box)
+                }
+            };
+            let alone = room < BOTH;
+            let to_display = alone.then_some((|_, _| {}) as fn(&mut Window, &mut Tx));
+            let chat = col().child(heading(s, &session, to_display)).child(empty("The chat")).child(foot);
+            let chat = chat.h_full();
+            if alone { chat } else { columns(s, room, chat, empty("The display")) }
         }
         _ => view_page(s, Places::default()),
     };

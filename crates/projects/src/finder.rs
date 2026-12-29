@@ -366,6 +366,7 @@ fn messages<H: ProjectsHost>(s: &H) -> Vec<Entry> {
                 Some(Some(newer)) => (*newer).to_owned(),
                 None => written,
             };
+            let text = types::naming::shown(&text);
             let on = MessageRef { session: info.id.clone(), message: message.id().to_owned() };
             let note = format!("#{name} {}", bits::when(now, at));
             let found = Found { group: "Messages", title: text, note, act: Act::Go(Place::Message(on)), off: false };
@@ -446,6 +447,45 @@ impl Finder {
     }
 }
 
+/// Why `folder` shouldn't be a project, when it holds everything the user has.
+fn too_wide(folder: &str) -> Option<String> {
+    let folder = std::path::Path::new(folder);
+    let is = if host::is_home(folder) { "This is your home folder" } else { "Your home folder is in there" };
+    host::holds_home(folder).then(|| {
+        format!(
+            "{is}. Agents could read and change everything in it, such as your keys and documents. Enter opens it \
+             anyway. A folder for each project is safer."
+        )
+    })
+}
+
+/// Starts a conversation in `folder`. One that holds everything the user has is named first, and opens the second time.
+fn open_folder<H: ProjectsHost>(s: &mut H, folder: String, tx: &mut Tx) {
+    if s.same_folders()
+        && let Some(why) = too_wide(&folder)
+        && let Some(finder) = &mut s.projects_mut().finder
+        && !finder.problem.as_ref().is_some_and(|problem| problem.why == why && problem.typed == folder)
+    {
+        finder.query = TextEdit::new(&folder);
+        finder.fails(why);
+        return tx.focus("finder-field", false);
+    }
+    run(s, Act::Go(Place::New(folder)), tx);
+}
+
+/// The one name of a folder on this computer. Through a link, or by another way there, it would become a second project.
+fn whole(folder: &std::path::Path) -> Result<String, String> {
+    let fails = |why: &str| format!("{} can't be opened: {why}.", folder.display());
+    let found = folder.canonicalize().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("There is no folder {}.", folder.display()),
+        _ => fails(&e.to_string()),
+    })?;
+    if !found.is_dir() {
+        return Err(fails("it isn't a folder"));
+    }
+    found.into_os_string().into_string().map_err(|_| fails("its name isn't valid text (UTF-8)"))
+}
+
 /// Has the user pick the folder of a project in a window of the system.
 fn pick<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
     if std::mem::replace(&mut s.projects_mut().picks, true) {
@@ -454,21 +494,13 @@ fn pick<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
     let options = FileDialogOptions { title: "Open a folder as a project".into(), ..Default::default() };
     tx.open_folder(options, |s: &mut H, picked, tx| {
         s.projects_mut().picks = false;
-        // One folder has one name. Through a link it would become a second project.
         let folder = match picked {
             Ok(None) => return,
-            Ok(Some(folder)) => {
-                folder.canonicalize().map_err(|e| format!("{} can't be opened: {e}.", folder.display()))
-            }
+            Ok(Some(folder)) => whole(&folder),
             Err(e) => Err(format!("No folder can be picked here: {e}. Its path can still be typed.")),
         };
-        let name = |folder: std::path::PathBuf| {
-            folder.into_os_string().into_string().map_err(|name| {
-                format!("{} can't be opened: its name isn't valid text (UTF-8).", name.to_string_lossy())
-            })
-        };
-        match folder.and_then(name) {
-            Ok(folder) => run(s, Act::Go(Place::New(folder)), tx),
+        match folder {
+            Ok(folder) => open_folder(s, folder, tx),
             // Where the path can still be typed.
             Err(problem) => match &mut s.projects_mut().finder {
                 Some(finder) if finder.mode == Mode::Folder => {
@@ -485,13 +517,22 @@ fn enter<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
     let Some(finder) = &s.projects().finder else { return };
     let (mode, query) = (finder.mode, finder.query.text.trim().to_owned());
     if mode == Mode::Folder {
-        // The folder is on the harness's computer, so only its form can be checked here.
-        let whole = query.starts_with('/') || query.as_bytes().get(1) == Some(&b':');
-        if whole {
-            let folder = if query.len() > 1 { query.trim_end_matches('/') } else { &query };
-            run(s, Act::Go(Place::New(folder.to_owned())), tx);
-        } else if let Some(finder) = &mut s.projects_mut().finder {
-            finder.fails("Write the whole path, such as /home/me/project.".into());
+        // As in a terminal. Only here is it known what that stands for.
+        let at_home = query.strip_prefix('~').filter(|rest| rest.is_empty() || rest.starts_with('/'));
+        let at_home = at_home.filter(|_| s.same_folders()).zip(std::env::home_dir());
+        let folder = if let Some((rest, home)) = at_home {
+            whole(&home.join(rest.trim_start_matches('/')))
+        } else if !(query.starts_with('/') || query.as_bytes().get(1) == Some(&b':')) {
+            Err("Write the whole path, such as /home/me/project.".into())
+        } else if s.same_folders() {
+            whole(std::path::Path::new(&query))
+        } else {
+            // It is on the harness's computer, so only its form can be checked here.
+            Ok(if query.len() > 1 { query.trim_end_matches('/') } else { &query }.to_owned())
+        };
+        match folder {
+            Ok(folder) => open_folder(s, folder, tx),
+            Err(why) => s.projects_mut().finder.iter_mut().for_each(|finder| finder.fails(why.clone())),
         }
         return;
     }
@@ -600,7 +641,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         _ => None,
     };
     let hint = hint.map(|words| {
-        let words = bits::note(look, words).wrap();
+        let words = bits::note(look, words).wrap().shrink().min_w(0.0);
         let words = if problem.is_some() { words.color(look.failed).role("alert") } else { words };
         row().w_full().px(space::S).py(space::S).child(words)
     });

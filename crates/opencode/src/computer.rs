@@ -31,6 +31,7 @@ mod here {
     use std::time::{Duration, Instant};
 
     use super::Computer;
+    use crate::reasons::of_system;
 
     /// How long a program may take. They look something up on the internet.
     const PATIENCE: Duration = Duration::from_secs(30);
@@ -72,7 +73,8 @@ mod here {
         ) -> Result<Option<String>, String> {
             // Away from any project, whose settings could make it do more than answer. Nobody else puts files there.
             let alone = file("alone")?;
-            std::fs::create_dir_all(&alone).map_err(|e| format!("{}: {e}", alone.display()))?;
+            std::fs::create_dir_all(&alone)
+                .map_err(|e| format!("{} can't be made: {}.", alone.display(), of_system(&e)))?;
             let started = asked(program)
                 .args(args)
                 .current_dir(alone)
@@ -83,13 +85,15 @@ mod here {
             let mut running = match started {
                 Ok(child) => Running(child),
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(format!("{program} didn't start: {e}")),
+                Err(e) => return Err(format!("{program} didn't start: {}.", of_system(&e))),
             };
             // Held open until the answer is here: some take its end for a goodbye.
             let mut stdin = running.0.stdin.take().expect("piped");
             match stdin.write_all(input.as_bytes()).and_then(|()| stdin.flush()) {
                 // It answered and left without reading.
-                Err(e) if e.kind() != ErrorKind::BrokenPipe => return Err(format!("{program} didn't listen: {e}")),
+                Err(e) if e.kind() != ErrorKind::BrokenPipe => {
+                    return Err(format!("{program} didn't listen: {}.", of_system(&e)));
+                }
                 _ => {}
             }
             let output = BufReader::new(running.0.stdout.take().expect("piped"));
@@ -114,7 +118,7 @@ mod here {
             match std::fs::read_to_string(&file) {
                 Ok(text) => Ok(Some(text)),
                 Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(format!("{}: {e}", file.display())),
+                Err(e) => Err(format!("{} can't be read: {}.", file.display(), of_system(&e))),
             }
         }
 
@@ -122,7 +126,7 @@ mod here {
             let file = file(name)?;
             let folder = file.parent().expect("a file in a folder");
             let written = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&file, text));
-            written.map_err(|e| format!("{}: {e}", file.display()))
+            written.map_err(|e| format!("{} can't be written: {}.", file.display(), of_system(&e)))
         }
     }
 

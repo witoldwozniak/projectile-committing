@@ -3,7 +3,7 @@
 
 use look::{Look, corner, motion, size, space, text};
 use rune::memo::layout_size;
-use rune::{El, Tx, col, row};
+use rune::{El, Tx, col, el, row};
 use rune_core::time::Instant;
 use rune_kit::{MinApplies, SplitAxis, SplitPane, TextInput};
 use rune_theme_opencode::icons;
@@ -35,8 +35,9 @@ pub fn view<H: DisplayHost>(s: &H, session: &str) -> El {
     let content = match (canvases.get(session), canvases.missing(session)) {
         (_, Some(Missing::NoPlugin)) => note(
             look,
-            "This server has no display",
-            "Agents show things here with a plugin for OpenCode. README.md of this app says how to add it.",
+            "Nothing can show here",
+            "The chat works, but this OpenCode server runs without the app's plugin, which the app brings along when you \
+             open it from its icon.",
         ),
         (None, Some(Missing::Failed(why))) => note(look, "The display didn't load. It tries again by itself.", why),
         (None, None) => col(),
@@ -157,7 +158,30 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         )
     });
     // The tabs scroll when they need more room than there is, and what is beside them stays.
-    let scrolled = row().key(strip_key(session, at)).h_full().shrink_by(1.0).min_w(0.0).scroll_x().children(strip);
+    let scrolled = row().key(strip_key(session, at)).h_full().shrink_by(1.0).min_w(0.0).scroll_x().scroll_x_wheel(true);
+    let scrolled = scrolled.children(strip);
+    // What an agent showed and nobody can see.
+    let is_beyond = |tab: &&&Tab| {
+        let looks = s.display().beyond.get(&(session.to_owned(), tab.id.clone()));
+        Some(&*tab.id) != open && looks == Some(&crate::LOOKS)
+    };
+    let beyond: Vec<&&Tab> = tabs.iter().filter(is_beyond).collect();
+    let beyond = beyond.first().map(|first| {
+        let to = format!("tab-{}", first.id);
+        let says = match beyond.len() {
+            1 => "1 new tab is out of sight".to_owned(),
+            many => format!("{many} new tabs are out of sight"),
+        };
+        look::button(look, &format!("beyond-{at}"), &format!("{} new", beyond.len()))
+            .label(says.clone())
+            .help(says)
+            .h(look.icon)
+            .px(space::S)
+            .ml(space::XS)
+            // Whoever is writing goes on there.
+            .preserve_focus_on_press(true)
+            .on_press(move |_: &mut H, tx: &mut Tx| tx.scroll_into_view(to.clone()))
+    });
     let strip = row()
         .key("tabs")
         .role("tablist")
@@ -167,6 +191,7 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .items_center()
         .fill(look.side)
         .child(scrolled)
+        .children(beyond)
         .child(row().key("plus").shrink_by(0.0).px(space::XS).child(plus))
         .child(rune::spacer())
         .children(over.map(|over| row().key("beside").shrink_by(0.0).pr(space::XS).child(over)));
@@ -196,11 +221,25 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .children(sheet)
 }
 
+/// That nobody has seen it yet.
+fn dot(look: &Look) -> El {
+    el().size(space::S, space::S).radius(space::S / 2.0).fill(look.text).shrink_by(0.0)
+}
+
 fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
     let look: &Look = s.look();
     let (color, line, ground) =
         if open { (look.text, look.accent, look.chat) } else { (look.muted, look.side, look.side) };
     let name = title(s, session, &tab.item);
+    // An agent showed it behind what the user looked at.
+    let is_new = !open && s.display().canvases.is_unseen(session, &tab.id);
+    let mark = is_new.then(|| {
+        let tab = (session.to_owned(), tab.id.clone());
+        dot(look).key("new").on_visible(move |s: &mut H, is, _: &mut Tx| {
+            let marks = &mut s.display_mut().marks;
+            _ = if is { marks.insert(tab.clone()) } else { marks.remove(&tab) };
+        })
+    });
     let close = {
         let (session, id, item) = (session.to_owned(), tab.id.clone(), tab.item.clone());
         let close =
@@ -218,13 +257,21 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .gap(space::XS)
         .pl(space::M)
         .pr(space::XS)
-        .child(rune::text(name.clone()).font(text::BODY).color(color).truncate().grow(1.0).min_w(0.0))
+        .children(mark)
+        .child(
+            rune::text(name.clone())
+                .font(text::BODY)
+                .color(if is_new { look.text } else { color })
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
         .child(close);
     let (session, id) = (session.to_owned(), tab.id.clone());
     row()
         .key(format!("tab-{}", tab.id))
         .role("tab")
-        .label(name)
+        .label(if is_new { format!("{name}, new") } else { name })
         .a11y_selected(open)
         .focusable(true)
         .focus_ring(2.0, -2.0, look.accent)
@@ -264,6 +311,7 @@ fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item)
         Item::Web { address, profile } => web::view(s, session, tab.unwrap_or("over"), address, *profile),
         Item::Terminal { name } => term::view(s, session, name),
         Item::Chat { session } => s.chat(session),
+        Item::Duel { duel } => s.duel(duel),
         Item::Asked { request, path } => changes::view(s, session, &changes::Id::Asked(request.clone(), path.clone())),
     };
     shown::placed::<H>(content, shown::key(session, tab))
@@ -288,6 +336,7 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
         }
         Item::Terminal { name } => name.clone(),
         Item::Chat { session } => format!("# {}", s.name(session)),
+        Item::Duel { .. } => "Duel".to_owned(),
         Item::Asked { path, .. } => last(path),
     }
 }

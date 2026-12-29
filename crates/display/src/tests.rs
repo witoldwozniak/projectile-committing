@@ -1028,7 +1028,7 @@ fn escape_closes_a_comment_wherever_the_keyboard_is() {
         drawn.frame(1.0 / 60.0);
         drawn.key(KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
         drawn.frame(1.0 / 60.0);
-        assert!(drawn.state.part.comment.is_none(), "{inside}");
+        assert!(drawn.state.part.comments.is_empty(), "{inside}");
     }
 }
 
@@ -1306,6 +1306,53 @@ fn a_terminal_shows_what_its_program_printed() {
     assert!(words.contains("żółta łódź"));
     click(&mut drawn, "terminal-end");
     assert_eq!(drawn.state.done.last(), Some(&Done::Sent(Command::EndTerminal { terminal: "pty_1".into() })));
+}
+
+#[test]
+fn a_click_anywhere_in_a_terminal_gives_it_the_keyboard() {
+    let insert = KeyEvent { key: rune::Key::Insert, mods: rune::Mods { shift: true, ..rune::Mods::NONE } };
+    for part in 0..10 {
+        let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+        poll(&mut stage, &mut Tx::default());
+        let mut drawn = drawn(stage, LONE);
+        let all = drawn.elements();
+        let [x, y, wide, high] = all.iter().find(|one| one.key.as_deref() == Some("terminal-pty_1")).unwrap().rect;
+        let at = (x + wide / 2.0, y + high * (part as f32 + 0.5) / 10.0);
+        drawn.pointer_down(at.0, at.1);
+        drawn.pointer_up(at.0, at.1);
+        drawn.frame(1.0 / 60.0);
+        drawn.key(insert.clone());
+        drawn.frame(1.0 / 60.0);
+        // It asks for what was copied, so the key went to it.
+        assert_eq!(drawn.take_clipboard_read_requests().len(), 1, "a click at {at:?}");
+    }
+}
+
+/// The harness has a conversation only after its first message.
+#[test]
+fn a_terminal_of_a_new_conversation_opens_at_once_and_stays() {
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    let talk = stage.store.session(ROOT).unwrap().clone();
+    let terminals = stage.store.talk(ROOT).unwrap().terminals.clone();
+    let (session, directory) = (ROOT.to_owned(), talk.directory.clone());
+    stage.hear(Update::Gone(ROOT.into()));
+    stage.drafts.push(types::Draft { session, directory, words: None, unsent: false });
+    stage.hear(Update::Terminals { session: ROOT.into(), terminals });
+    poll(&mut stage, &mut Tx::default());
+    assert!(term::is_open(&stage, "pty_1"), "nobody ended it");
+    let mut drawn = drawn(stage, LONE);
+    assert!(words(&mut drawn).contains("running 3 tests"));
+    click(&mut drawn, "terminal-pty_1");
+    drawn.update(|s, tx| {
+        s.hear(Update::Session(Box::new(talk)));
+        poll(s, tx);
+    });
+    assert!(term::is_open(&drawn.state, "pty_1"), "it stays when the conversation begins");
+    drawn.update(|s, tx| {
+        s.hear(Update::Terminals { session: ROOT.into(), terminals: Vec::new() });
+        poll(s, tx);
+    });
+    assert!(!term::is_open(&drawn.state, "pty_1"), "it was ended");
 }
 
 #[test]
@@ -2199,8 +2246,8 @@ fn what_the_user_writes_in_goes_away_under_their_hands() {
     let mut page = drawn(stage, LONE);
     click(&mut page, "comment-words");
     types(&mut page);
-    assert_eq!(page.state.part.comment.as_ref().map(|comment| &*comment.words.text), Some("x"));
-    too_late(&mut page, letter(), |s| s.part.comment = None);
+    assert_eq!(page.state.part.comments.of(ROOT).map(|comment| &*comment.words.text), Some("x"));
+    too_late(&mut page, letter(), |s| _ = s.part.comments.take(ROOT));
     // The address of a page.
     let mut stage = one(Look::dark(), Item::Web { address: "https://example.org/".into(), profile: Profile::Agents });
     stage.part.web.stand_in(PAGE.as_bytes());
@@ -2216,7 +2263,7 @@ fn what_the_user_writes_in_goes_away_under_their_hands() {
     click(&mut page, "comment-words");
     page.key(KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
     types(&mut page);
-    assert!(page.state.part.comment.is_none());
+    assert!(page.state.part.comments.is_empty());
 }
 
 #[test]
@@ -2255,4 +2302,199 @@ fn a_page_that_this_computer_refuses_says_why_and_can_be_tried_again() {
     // No longer. Nothing opens it here, because that would start a browser.
     click(&mut page, "web-again");
     assert!(words(&mut page).contains("Opening the page"));
+}
+
+/// What the window writes down now, by its names.
+fn copied(s: &mut Window) -> Vec<(String, Option<serde_json::Value>)> {
+    copies::changed(s).into_iter().map(|(name, make)| (name, make.map(|make| make()))).collect()
+}
+
+#[test]
+fn what_changed_is_copied_once_and_goes_when_it_is_saved() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    assert!(copied(&mut stage).is_empty() && !copies::waits(&stage));
+    files::typed(&mut stage, &id("src/lamp.rs"), "my words");
+    assert!(copies::waits(&stage));
+    let first = copied(&mut stage);
+    let [(name, Some(copy))] = &first[..] else { panic!("{first:?}") };
+    assert_eq!((&copy["unsaved"][0]["path"], &copy["unsaved"][0]["text"]), (&json!("src/lamp.rs"), &json!("my words")));
+    assert!(copied(&mut stage).is_empty(), "nothing changed since");
+    // The next window has it, also when it hears of it twice.
+    let mut next = guide(Look::dark());
+    copies::take_over(&mut next, copy.clone()).unwrap();
+    copies::take_over(&mut next, copy.clone()).unwrap();
+    let again = copied(&mut next);
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].1.as_ref().unwrap()["unsaved"].as_array().unwrap().len(), 1);
+    // It is written, and the copy goes.
+    stage.now += QUIET;
+    poll(&mut stage, &mut Tx::default());
+    stage.part.files.written(&id("src/lamp.rs"), "2");
+    assert!(copies::waits(&stage), "until the copy is gone");
+    assert!(matches!(&copied(&mut stage)[..], [(gone, None)] if gone == name));
+    assert!(!copies::waits(&stage) && copies::take_over(&mut stage, json!({"odd": 1})).is_err());
+}
+
+#[test]
+fn a_half_written_comment_survives_the_window() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    comment::begin(&mut stage, ROOT, "src/lamp.rs", (3, 5), &mut Tx::default());
+    assert!(copied(&mut stage).is_empty(), "it has no words yet");
+    let mut page = drawn(stage, LONE);
+    click(&mut page, "comment-words");
+    for letter in ["l", "a", "m", "p"] {
+        page.key(KeyEvent { key: rune::Key::Text(letter.into()), mods: rune::Mods::NONE });
+    }
+    page.frame(1.0 / 60.0);
+    // One in another conversation doesn't push it out.
+    page.update(|s, tx| comment::begin(s, "ses_other", "src/lamp.rs", (1, 1), tx));
+    let copy = copied(&mut page.state).pop().and_then(|(_, copy)| copy).expect("it changed");
+    // After a crash, and after a window that closed.
+    for closed in [false, true] {
+        let mut next = one(Look::dark(), a("src/lamp.rs"));
+        if closed {
+            read_what_is_kept(&mut page.state, &mut next);
+        } else {
+            copies::take_over(&mut next, copy.clone()).unwrap();
+        }
+        let says = |done: &Done| matches!(done, Done::Said(words) if words.contains("didn't finish") && words.contains("src/lamp.rs"));
+        assert!(next.done.iter().any(says), "{closed}: {:?}", next.done);
+        let mut next = drawn(next, LONE);
+        assert!(words(&mut next).contains("lines 3 to 5"), "{closed}");
+        next.state.done.clear();
+        click(&mut next, "comment-add");
+        let lamp = Insert::Comment { path: "src/lamp.rs".into(), lines: (3, 5), text: "lamp".into() };
+        assert!(
+            matches!(&next.state.done[..], [Done::Inserted(_, insert)] if *insert == lamp),
+            "{:?}",
+            next.state.done
+        );
+        assert!(matches!(&copied(&mut next.state)[..], [] | [(_, None)]));
+    }
+}
+
+/// `next` opens after `before` closed.
+fn read_what_is_kept(before: &mut Window, next: &mut Window) {
+    hear(before, &Update::Connected, &mut Tx::default());
+    for (part, kept) in to_keep(before) {
+        next.kept.insert(part.into(), kept);
+    }
+    next.part.restored = false;
+    hear(next, &Update::Connected, &mut Tx::default());
+}
+
+/// The plugin hears it with the first letter and then each minute. Agents may cover the tab again 30 seconds after the last
+/// letter, at once when the message is sent, and not while unsent words stand under the user's hands.
+#[test]
+fn agents_leave_the_tab_alone_that_the_user_types_in() {
+    let mut stage = chat(Look::dark());
+    let path = format!("window/display-{ROOT}/side-0/anything/input");
+    let told = |s: &mut Window| -> Vec<i64> {
+        let now = s.now;
+        let calls = std::mem::take(&mut s.done).into_iter().filter_map(|done| match done {
+            Done::Sent(Command::Display { method, input, .. }) if method == "typing" => {
+                assert!(input["tab"].is_string() && input["path"].is_null());
+                Some(input["until"].as_i64().unwrap())
+            }
+            _ => None,
+        });
+        calls.map(|until| if until == 0 { 0 } else { until - now }).collect()
+    };
+    let hold = |s: &mut Window, path: Option<&str>, types, unsent: bool, after| {
+        s.now += after;
+        held::poll(s, path, types, |_, _| unsent, &mut Tx::default());
+        told(s)
+    };
+    let (there, gone) = (Some(&*path), Some("window/chat/input"));
+    told(&mut stage);
+    let nothing = Vec::<i64>::new();
+    assert_eq!(hold(&mut stage, there, false, false, 0), nothing, "they only look at it");
+    assert_eq!(hold(&mut stage, gone, true, false, 0), nothing, "they type elsewhere");
+    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
+    assert_eq!(hold(&mut stage, there, true, true, 1_000), nothing);
+    // They think for an hour over what they wrote.
+    let hour: Vec<i64> = (0..3600).flat_map(|_| hold(&mut stage, there, false, true, 1_000)).collect();
+    assert_eq!(hour.len(), 60);
+    assert!(hour.iter().all(|until| *until == 90_000));
+    // They go elsewhere.
+    assert_eq!(hold(&mut stage, gone, true, true, 0), [0]);
+    assert_eq!(hold(&mut stage, gone, true, true, 100_000), nothing);
+    // Back, and gone within 30 seconds.
+    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
+    assert_eq!(hold(&mut stage, gone, false, true, 29_000), nothing);
+    assert_eq!(hold(&mut stage, gone, false, true, 1_000), [0]);
+    // It is sent.
+    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
+    assert_eq!(hold(&mut stage, there, true, false, 0), [0]);
+    // A file is held by its path, so its tab isn't.
+    let mut file = one(Look::dark(), a("src/lamp.rs"));
+    told(&mut file);
+    assert_eq!(hold(&mut file, there, true, false, 0), nothing);
+}
+
+#[test]
+fn what_an_agent_shows_behind_another_tab_is_marked_until_it_is_seen() {
+    let mut drawn = drawn(waiting(Look::dark()), LONE);
+    let tabs = |drawn: &mut Runtime<Window>| -> Vec<String> {
+        let tree = drawn.accessibility_tree();
+        let new = tree.nodes.iter().filter_map(|(_, node)| node.label()).filter(|label| label.ends_with(", new"));
+        new.map(str::to_owned).collect()
+    };
+    assert_eq!(tabs(&mut drawn).len(), 2, "and not the one that was there before");
+    click(&mut drawn, "tab-8");
+    drawn.update(|s, tx| _ = poll(s, tx));
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(tabs(&mut drawn).len(), 1);
+    // Back in the chat, it is still seen.
+    drawn.update(|s, _| s.part.canvases.open(ROOT, "1"));
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(tabs(&mut drawn).len(), 1);
+}
+
+#[test]
+fn new_tabs_that_are_out_of_sight_are_counted_and_lead_there() {
+    let mut stage = waiting(Look::dark());
+    let known = stage.part.canvases.get(ROOT).unwrap().clone();
+    let mut tabs = vec![json!({"id": "1", "item": known.sides[0].front().item, "by": "agent", "shown": 1})];
+    let new = |at: usize| json!({"id": format!("{}", at + 20), "item": a(&format!("docs/a-long-name-{at}.md")), "by": "agent", "shown": 3});
+    tabs.extend((0..8).map(new));
+    let sides = json!([{"open": "1", "tabs": tabs}]);
+    let canvas = json!({"revision": 3, "next": 40, "front": 0, "ratio": 0.5, "sides": sides});
+    let shown = Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) };
+    hear(&mut stage, &shown, &mut Tx::default());
+    let mut drawn = drawn(stage, LONE);
+    let settle = |drawn: &mut Runtime<Window>| {
+        for _ in 0..40 {
+            drawn.update(|s, tx| _ = poll(s, tx));
+            drawn.frame(1.0 / 60.0);
+        }
+    };
+    let says = |drawn: &mut Runtime<Window>| {
+        let tree = drawn.accessibility_tree();
+        let labels = tree.nodes.iter().filter_map(|(_, node)| node.label().map(str::to_owned));
+        labels.into_iter().find(|label| label.ends_with("out of sight"))
+    };
+    drawn.update(|s, tx| _ = poll(s, tx));
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(says(&mut drawn), None, "it isn't known in the first frame");
+    settle(&mut drawn);
+    let count = |says: Option<String>| says.map_or(0, |says| says.split(' ').next().unwrap().parse::<usize>().unwrap());
+    let before = count(says(&mut drawn));
+    assert!((3..8).contains(&before), "{before}");
+    click(&mut drawn, "beyond-0");
+    settle(&mut drawn);
+    assert!(drawn.presented(&format!("tab-{}", 28 - before)).is_some());
+    // Those that went out of sight on the other side count too.
+    assert!(count(says(&mut drawn)) > 0);
+    // A plain wheel over the row moves it too.
+    let first = |drawn: &Runtime<Window>| drawn.presented("tab-20").expect("it is in the row").0[0];
+    let (left, (x, y)) = (first(&drawn), (LONE.0 / 2.0, 20.0));
+    drawn.pointer_move(x, y);
+    drawn.wheel_event(rune::WheelEvent::new(0.0, 60.0).at(x, y));
+    settle(&mut drawn);
+    assert!(first(&drawn) > left, "{} and {left}", first(&drawn));
+    // With room for all, there is nothing to say.
+    drawn.set_viewport((3000.0, 860.0), 1.0);
+    settle(&mut drawn);
+    assert_eq!(says(&mut drawn), None);
 }

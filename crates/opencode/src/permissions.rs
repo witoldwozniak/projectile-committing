@@ -114,6 +114,37 @@ pub fn of_agent(agents: &Value, agent: Option<&str>) -> Result<Vec<Value>, Strin
     Ok(found["permissions"].as_array().ok_or("the server doesn't say what the agent may do")?.clone())
 }
 
+/// The agent that OpenCode takes in a folder when nobody picks one: the first of its list of `agents`, unless it has none
+/// that a person may pick. `None` also when the `settings` name another one: then the list may be from before them, or the
+/// one that they name isn't there.
+pub fn default_agent(agents: &Value, settings: &Value) -> Option<String> {
+    let first = &agents.as_array()?.first()?;
+    let documents = settings.as_array()?.iter();
+    let named = documents.filter_map(|document| document["info"]["default_agent"].as_str()).next_back();
+    let id = first["id"].as_str().filter(|id| !id.is_empty())?;
+    (is_for_people(first) && named.is_none_or(|named| named == id)).then(|| id.to_owned())
+}
+
+/// Whether any of `agents` can answer the person.
+pub fn can_anybody_answer(agents: &Value) -> bool {
+    agents.as_array().into_iter().flatten().any(is_for_people)
+}
+
+fn is_for_people(agent: &Value) -> bool {
+    agent["mode"] != "subagent" && agent["hidden"] != true
+}
+
+/// The files among `settings` that switch an agent off: `agent`, or any.
+pub fn switching_off(settings: &Value, agent: Option<&str>) -> Vec<String> {
+    let documents = settings.as_array().into_iter().flatten();
+    let off = documents.filter(|document| {
+        let agents = document["info"]["agents"].as_object();
+        let is_it = |id: &str| agent.is_none_or(|agent| agent == id);
+        agents.into_iter().flatten().any(|(id, agent)| is_it(id) && agent["disabled"] == true)
+    });
+    off.filter_map(|document| document["path"].as_str().map(str::to_owned)).collect()
+}
+
 /// The mode that a session got from the one that made it, though nothing says so. OpenCode's tool with which an agent makes a
 /// session hands on the rules of the agent's session as they are, without its metadata. So the end of our rules has to be there:
 /// another program's can begin like a mode and mean something else. `modes` are those that it can be.
@@ -297,6 +328,27 @@ pub fn keep(info: &Value, mode: PermissionMode) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agent_that_opencode_takes_is_only_told_when_it_is_sure() {
+        let agent = |id: &str, mode: &str| json!({"id": id, "mode": mode});
+        let lead = json!([agent("lead", "primary"), agent("build", "primary"), agent("helper", "subagent")]);
+        let named = |ids: &[&str]| ids.iter().map(|id| json!({"info": {"default_agent": id}})).collect::<Value>();
+        for (agents, settings, taken) in [
+            (&lead, named(&["lead"]), Some("lead")),
+            (&lead, named(&["build", "lead"]), Some("lead")),
+            (&lead, json!([{"info": {}}]), Some("lead")),
+            // The settings are newer than the list, or name one that isn't there.
+            (&lead, named(&["lead", "build"]), None),
+            (&lead, named(&["nobody"]), None),
+            (&json!([agent("helper", "subagent")]), json!([]), None),
+            (&json!([{"id": "title", "mode": "primary", "hidden": true}]), json!([]), None),
+            (&json!([]), json!([]), None),
+            (&lead, Value::Null, None),
+        ] {
+            assert_eq!(default_agent(agents, &settings).as_deref(), taken, "{agents} {settings}");
+        }
+    }
 
     #[test]
     fn a_mode_is_known_again_whatever_its_rules_are() {

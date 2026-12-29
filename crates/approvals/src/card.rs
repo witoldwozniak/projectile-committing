@@ -33,6 +33,7 @@ impl<'a> Card<'a> {
     pub fn view<H: ApprovalsHost>(self, buttons: Vec<El>) -> El {
         let look = self.look;
         let place = self.place.to_owned();
+        let (card, session) = (key(self.id), place.clone());
         // What waits is where the pointer goes, so it appears in its place: it fades in, and nothing slides.
         let appears = Transition::opacity();
         let buttons =
@@ -51,9 +52,12 @@ impl<'a> Card<'a> {
         row()
             .key(key(self.id))
             .role("alert")
-            // It takes the keyboard when it appears, and no key does anything on it: what somebody was typing must not
-            // press a button. Tab goes on to the first one.
+            // It takes the keyboard from the text box when it appears, and no key does anything on it: what somebody was
+            // typing must not press a button, and goes on in their message. Tab goes on to the first button.
             .focusable(true)
+            .on_key(move |s: &mut H, ev: &rune::KeyEvent, tx: &mut Tx| {
+                tx.focused() == Some(&*card) && s.typed(&session, ev)
+            })
             .w_full()
             .min_h(0.0)
             .shrink()
@@ -67,9 +71,16 @@ impl<'a> Card<'a> {
     }
 }
 
+const KEY: &str = "request-";
+
 /// The key of the card about `id`.
 pub fn key(id: &str) -> String {
-    format!("request-{id}")
+    format!("{KEY}{id}")
+}
+
+/// Whether Rune's path of an element leads to a card, or into one. A key with a slash has a mark in front there.
+pub fn leads_here(path: &str) -> bool {
+    path.split('/').any(|part| part.trim_start_matches("#!").starts_with(KEY))
 }
 
 /// The dot in front of who waits. It nods twice when the card appears.
@@ -119,7 +130,8 @@ pub fn button<H: ApprovalsHost>(
 
 /// The button that does what was asked for.
 pub fn main(look: &Look, button: El) -> El {
-    button.fill(look.accent).hover(look.accent.mix(rune::Color::WHITE, 0.12))
+    // The ring of the others has the color of this one.
+    button.fill(look.accent).hover(look.accent.mix(rune::Color::WHITE, 0.12)).focus_ring(2.0, 0.0, look.text)
 }
 
 /// A line of code in its box: what scrolls gets this low and no lower.

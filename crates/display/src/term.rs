@@ -37,6 +37,8 @@ impl Terminals {
 }
 
 struct Open {
+    /// The conversation or thread it belongs to.
+    of: String,
     session: TerminalSession,
     /// Columns and rows that the program was told.
     size: Cell<(u16, u16)>,
@@ -107,6 +109,12 @@ pub fn break_off<H: DisplayHost>(s: &mut H, id: &str) {
     s.display_mut().terminals.open.get_mut(id).expect("it is open").broken = true;
 }
 
+/// Whether the window is attached to the terminal `id`.
+#[cfg(test)]
+pub fn is_open<H: DisplayHost>(s: &H, id: &str) -> bool {
+    s.display().terminals.open.contains_key(id)
+}
+
 /// How many columns the terminal `id` has.
 #[cfg(test)]
 pub fn columns<H: DisplayHost>(s: &H, id: &str) -> u16 {
@@ -129,6 +137,7 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
                 Ok(session) => {
                     // It hears its size below. Until then it holds back what is typed.
                     let open = Open {
+                        of: seen.session.clone(),
                         session,
                         size: Cell::new((0, 0)),
                         drawn: 0,
@@ -153,18 +162,23 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
         changed |= std::mem::replace(&mut open.drawn, now) != now;
     }
     // One whose program was ended and forgotten.
-    let gone = |id: &String| {
-        s.store().sessions().all(|session| {
-            s.store().talk(&session.id).is_none_or(|talk| talk.terminals.iter().all(|one| one.id != *id))
-        })
+    let gone = |(id, open): &(&String, &Open)| {
+        s.store().talk(&open.of).is_none_or(|talk| talk.terminals.iter().all(|one| one.id != **id))
     };
-    let gone: Vec<String> = s.display().terminals.open.keys().filter(|id| gone(id)).cloned().collect();
+    let gone: Vec<String> = s.display().terminals.open.iter().filter(gone).map(|(id, _)| id.clone()).collect();
     gone.iter().for_each(|id| drop(s.display_mut().terminals.open.remove(id)));
     changed
 }
 
+const SCREEN: &str = "terminal-";
+
 fn key(id: &str) -> String {
-    format!("terminal-{id}")
+    format!("{SCREEN}{id}")
+}
+
+/// Whether Rune's path of an element leads to the screen of a terminal.
+pub fn leads_here(path: &str) -> bool {
+    path.rsplit('/').next().is_some_and(|part| part.trim_start_matches("#!").starts_with(SCREEN))
 }
 
 pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
@@ -559,7 +573,7 @@ mod tests {
         let attach = || {
             let made = TerminalSession::spawn_stream(TerminalConfig::default(), None, std::sync::Arc::new(|| {}));
             let (session, program) = made.unwrap();
-            (Open { session, size: Cell::new((0, 0)), drawn: 0, broken: false }, program)
+            (Open { of: String::new(), session, size: Cell::new((0, 0)), drawn: 0, broken: false }, program)
         };
         let ((works, _keeps), (broke, program)) = (attach(), attach());
         program.exit(None);

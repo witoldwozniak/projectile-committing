@@ -25,6 +25,8 @@ export interface Session {
 	location: { directory: string }
 	metadata?: Record<string, unknown>
 	permissions?: Rule[]
+	/** In US dollars. */
+	cost?: number
 	outcome?: "succeeded" | "failed" | "interrupted"
 	time: { created: number; updated: number; busy?: number; idle?: number }
 }
@@ -38,6 +40,7 @@ export interface Agent {
 export interface Model {
 	id: string
 	providerID: string
+	name?: string
 	variants?: { id: string }[]
 }
 
@@ -67,9 +70,19 @@ async function within<T>(what: string, work: Promise<T>, late: () => Error = () 
 /** Whether OpenCode says that there is no such thing, and not that something went wrong. */
 const isGone = (problem: unknown) => /not ?found/i.test(`${(problem as { _tag?: string })?._tag ?? ""} ${(problem as Error)?.name ?? ""} ${(problem as Error)?.message ?? problem}`)
 
+/** Whoever starts a session needs one, so that no way to a running Worker forgets to ask whether it may run. Only `#mayRun` in
+ * manager.ts makes them for Workers. */
+export class Pass {
+	constructor(readonly to: "a Worker" | "a Coordinator") {}
+}
+
 export class Harness {
 	/** The plugin runs once in each folder, and any of these can be asked about all. */
-	constructor(readonly ctx: () => Plugin.Context) {}
+	constructor(
+		readonly ctx: () => Plugin.Context,
+		/** The one that runs in a folder. Only that one reaches the requests for approvals there. */
+		readonly ctxIn: (directory: string) => Plugin.Context | undefined,
+	) {}
 
 	/** OpenCode's name for the project of each folder. Only the plugin that runs there is told. */
 	readonly projects = new Map<string, string>()
@@ -135,13 +148,28 @@ export class Harness {
 		}
 	}
 
+	/** The models in a folder, once OpenCode has loaded it. It says that there are none for a moment, also when it names the agents
+	 * already. */
 	async models(directory: string): Promise<Model[]> {
-		return ((await within(`the models in ${directory}`, this.ctx().model.list({ location: { directory } } as any))) as unknown as { data: Model[] }).data
+		const end = Date.now() + START_MS
+		for (let before = -1; ; await Bun.sleep(50)) {
+			const { data } = (await within(`the models in ${directory}`, this.ctx().model.list({ location: { directory } } as any))) as unknown as { data: Model[] }
+			if (data.length > 0 && data.length === before) return data
+			if (Date.now() > end) throw new Refused(`OpenCode names no models in ${directory}, so nobody can work there. The user has to sign in at a provider.`)
+			before = data.length
+		}
+	}
+
+	/** The providers in a folder, with the names that they give themselves. */
+	async providers(directory: string): Promise<{ id: string; name: string }[]> {
+		return ((await within(`the providers in ${directory}`, this.ctx().provider.list({ location: { directory } } as any))) as unknown as { data: { id: string; name: string }[] }).data
 	}
 
 	/** Makes the session, or finds the one with that id. */
 	async create(session: { id: string; directory: string; agent: string; title: string; model?: Choice; mode?: Mode; permissions?: Rule[]; parent?: string }) {
 		const { id, directory, agent, title, model, mode, permissions, parent } = session
+		// A run that begins while there are no models fails, and nothing tries it again.
+		await this.models(directory)
 		const made = this.ctx().session.create({
 			id,
 			title,
@@ -155,13 +183,27 @@ export class Harness {
 	}
 
 	/** Gives a session its first message, or one that it has already under this id. */
-	async begin(sessionID: string, id: string, text: string) {
+	async begin(_: Pass, sessionID: string, id: string, text: string) {
 		await within("the first message", this.ctx().session.prompt({ sessionID, id, text, metadata: { [BY]: { program: PROGRAM } } } as any))
 	}
 
-	/** Tells an agent something that this program says. The same id arrives once. */
-	async tell(sessionID: string, id: string, text: string, label: string, wake: boolean) {
-		await within("a message", this.ctx().session.synthetic({ sessionID, id, text, description: label, resume: wake, metadata: { [BY]: { program: PROGRAM } } } as any))
+	/** Tells an agent something that this program says. The same id arrives once. With a pass it starts the agent, and otherwise the
+	 * agent reads it in its next run. */
+	async tell(sessionID: string, id: string, text: string, label: string, pass?: Pass) {
+		await within("a message", this.ctx().session.synthetic({ sessionID, id, text, description: label, resume: pass !== undefined, metadata: { [BY]: { program: PROGRAM } } } as any))
+	}
+
+	/** Sends back a step that waits for an approval, and the agent reads why. */
+	async again(sessionID: string, requestID: string, message: string) {
+		try {
+			const directory = (await this.session(sessionID))?.location.directory
+			const there = directory === undefined ? undefined : this.ctxIn(directory)
+			if (!there) throw new Error(`The plugin for tasks doesn't run in ${directory ?? "the folder of that conversation"}, so a step there still waits for an approval.`)
+			await within("an answer to a request", there.permission.reply({ sessionID, requestID, decision: "reject", message } as any))
+		} catch (problem) {
+			// The user was faster.
+			if (!isGone(problem)) throw problem
+		}
 	}
 
 	async stop(sessionID: string) {
@@ -182,6 +224,22 @@ export class Harness {
 	/** Finds worktrees that OpenCode doesn't know, such as one that a kill left half made. */
 	async lookForTrees(projectID: string) {
 		await within("a look for worktrees", this.ctx().worktree.refresh({ projectID } as any))
+	}
+
+	/** Refuses when something in it isn't committed. */
+	async dropTree(projectID: string, directory: string) {
+		await within("the end of a worktree", this.ctx().worktree.remove({ projectID, directory, force: false } as any))
+	}
+
+	/** The conversations in a folder, with their subagents. */
+	async sessionsIn(directory: string): Promise<Session[]> {
+		const all: Session[] = []
+		for (let cursor: string | undefined; ; ) {
+			const page = (await within("the conversations in a folder", this.ctx().session.list((cursor ? { cursor } : { directory, limit: 100 }) as any))) as unknown as { data: Session[]; cursor?: { next?: string } }
+			all.push(...page.data)
+			cursor = page.cursor?.next ?? undefined
+			if (!cursor || page.data.length === 0) return all
+		}
 	}
 
 	async removeTree(projectID: string, directory: string) {

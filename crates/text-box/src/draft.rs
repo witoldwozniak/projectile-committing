@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use types::agents::PermissionMode;
 use types::{Attachment, ModelChoice, Prompt, Refusal, Session};
 
-use crate::written::{Attached, Written};
+use crate::written::{Attached, Chip, Written};
 
 /// What the person is writing in one conversation. It stays with the conversation while they look at another.
 ///
@@ -197,7 +197,7 @@ pub(crate) enum Stands {
 }
 
 impl Unsent {
-    fn is_thrown(&self) -> bool {
+    pub(crate) fn is_thrown(&self) -> bool {
         matches!(self.stands, Stands::Thrown(_))
     }
 }
@@ -212,6 +212,9 @@ pub(crate) struct Saved {
     directory: String,
     begun: bool,
     written: Written,
+    /// Why that wasn't sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unsent: Vec<Unsent>,
     pick: Picked,
@@ -224,6 +227,8 @@ const LOOK: &str = "Look for it in the conversation before you send it again.";
 
 /// What a reason begins with where nothing else says it.
 pub(crate) const NOT_SENT: &str = "Your message wasn't sent: ";
+/// The same for what the user never sent.
+pub(crate) const NOT_TRIED: &str = "You didn't send this.";
 
 /// Why something can't be done with the text box now.
 pub(crate) const CHANGES: &str = "Finish the change to the message that waits first.";
@@ -343,6 +348,11 @@ impl Draft {
         all
     }
 
+    /// How often `chip` stands in what nobody received yet.
+    pub(crate) fn names(&self, chip: &Chip) -> usize {
+        self.unarrived().iter().flat_map(|written| &written.chips).filter(|(.., one)| one == chip).count()
+    }
+
     pub fn unarrived_text(&self) -> String {
         self.unarrived().into_iter().map(|written| written.text).collect::<Vec<_>>().join("\n\n")
     }
@@ -417,6 +427,14 @@ impl Draft {
         written
     }
 
+    /// Puts what is in the text box into the list as thrown away, so that it can be taken back.
+    pub(crate) fn throw_away(&mut self) {
+        let why = self.problem.clone().unwrap_or_else(|| NOT_TRIED.into());
+        let written = self.take();
+        self.list(written, why, None);
+        self.unsent.last_mut().expect("just listed").stands = Stands::Thrown(None);
+    }
+
     /// Takes a command that was typed out of the text box. The files stay.
     pub(crate) fn clear_text(&mut self) {
         self.edit.undo_group(|edit| {
@@ -438,8 +456,10 @@ impl Draft {
     /// Shows an earlier message in place of nothing or of another earlier one. `None` leaves nothing.
     pub(crate) fn recall(&mut self, message: Option<(String, String)>) {
         assert!(self.box_is_empty() || self.recalled().is_some(), "it would replace what was written");
-        self.fill(message.as_ref().map(|(_, text)| Written::plain(text)).unwrap_or_default());
-        self.recalled = message;
+        let written = message.as_ref().map(|(_, text)| Written::sent(text)).unwrap_or_default();
+        let recalled = message.map(|(id, _)| (id, written.text.clone()));
+        self.fill(written);
+        self.recalled = recalled;
     }
 
     /// Brings `written` into the text box. What is there makes room, and waits beside it.
@@ -764,7 +784,7 @@ impl Draft {
         }
         // One that this window didn't send has only its text and files.
         let taken = self.taken.remove(id).map(|written| written.reworded(text));
-        let theirs = || Written { files: files.iter().cloned().map(Attached::from).collect(), ..Written::plain(text) };
+        let theirs = || Written { files: files.iter().cloned().map(Attached::from).collect(), ..Written::sent(text) };
         let back = self.outbox.remove(id).or(taken).unwrap_or_else(theirs);
         let pick = self.picked_for.remove(id).unwrap_or_default();
         if unsure {
@@ -839,7 +859,7 @@ impl Draft {
     // Who answers
 
     /// Notes what goes out, because the harness confirms it later.
-    fn expect(&mut self, with: &Picked, runs: Option<&Session>) {
+    pub(crate) fn expect(&mut self, with: &Picked, runs: Option<&Session>) {
         let expected = &mut self.unconfirmed;
         note(&mut expected.agent, &with.agent, runs.map(|runs| &runs.agent));
         note(&mut expected.model, &with.model, runs.map(|runs| &runs.model));
@@ -938,6 +958,7 @@ impl Draft {
             begun: self.begun,
             // An earlier message that is only looked at isn't written.
             written: if self.recalled().is_some() { Written::default() } else { self.own() },
+            problem: self.problem.clone().filter(|_| self.recalled().is_none() && !self.own().is_empty()),
             unsent: self.waiting().cloned().chain(going).chain(later).chain(changed).collect(),
             pick: self.pick.clone(),
             unknown: self.unknown.clone(),
@@ -967,8 +988,10 @@ impl Draft {
         let free = self.box_is_empty() && self.ready().is_ok() && !self.edit.is_composing();
         if free && pick == Picked::default() {
             self.fill(saved.written);
+            self.problem = saved.problem;
         } else if !saved.written.is_empty() {
-            self.list_with(saved.written, "You wrote it in another window.".into(), None, pick);
+            let why = saved.problem.unwrap_or_else(|| "You wrote it in another window.".into());
+            self.list_with(saved.written, why, None, pick);
         }
     }
 

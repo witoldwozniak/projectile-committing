@@ -31,6 +31,9 @@ pub use look::motion::TOO_SOON;
 /// What stands in the text box's place, since when, and what was picked in it and not sent.
 #[derive(Default)]
 pub struct State {
+    /// Since when each request is known that a duel holds back, and those of which the card says that it lasts.
+    held: HashMap<String, Instant>,
+    late: HashSet<String>,
     /// Since when the window has the focus.
     front: Option<Instant>,
     /// The sessions on screen, with what stands in the text box's place in each, and since when. Nothing can be pressed in
@@ -93,6 +96,8 @@ struct New {
     outdated: Outdated,
 }
 
+/// Nothing that a duel holds back should take as long as this. Then it can be refused.
+const LASTS: Duration = Duration::from_secs(10);
 const MORE: &str = "This card changed: more is known now. Read it again.";
 const OTHER: &str = "This card changed: it asks for something else now. Read it again.";
 
@@ -165,6 +170,11 @@ impl State {
         self.places.get(session).and_then(|stands| stands.since).is_some_and(|since| self.old(since))
     }
 
+    /// Whether a duel has held the request back for so long that something may be wrong.
+    fn lasts(&self, request: &str) -> bool {
+        self.held.get(request).is_some_and(|since| self.now() >= *since + LASTS)
+    }
+
     fn now(&self) -> Instant {
         self.time.unwrap_or_else(Instant::now)
     }
@@ -222,12 +232,23 @@ impl State {
 pub trait ApprovalsHost: Host {
     fn approvals(&self) -> &State;
     fn approvals_mut(&mut self) -> &mut State;
+    /// Whether `request` doesn't stand in the chat of `session`, although it would, because another chat that is nearer to
+    /// whoever asks is on screen beside it.
+    fn stands_elsewhere(&self, _session: &str, _request: &Request) -> bool {
+        false
+    }
+    /// The user typed while a card had the keyboard in the place of the text box of `session`. They were in the middle of a
+    /// message, so that goes on. Returns whether the key did something there.
+    fn typed(&mut self, _session: &str, _ev: &KeyEvent) -> bool {
+        false
+    }
 }
 
 /// The requests to answer in `session`, which works in `directory`, in the order they came.
 pub fn waiting<'a, H: ApprovalsHost>(s: &'a H, session: &str, directory: &str) -> Vec<&'a Request> {
     let store = s.store();
-    store.requests().iter().filter(|request| store.shows(session, directory, request)).collect()
+    let here = |request: &&Request| store.shows(session, directory, request) && !s.stands_elsewhere(session, request);
+    store.requests().iter().filter(here).collect()
 }
 
 /// The limits that stopped `session` or a thread that it started.
@@ -249,6 +270,39 @@ pub fn face<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<S
 fn named(by: &UsedUpBy) -> String {
     let sessions = by.sessions.iter().map(|session| &*session.id);
     [&*used_up::id(by.used_up)].into_iter().chain(sessions).collect::<Vec<_>>().join(" ")
+}
+
+/// Whether Rune's path of an element leads to a card, or to something on one.
+pub fn is_card(path: &str) -> bool {
+    card::leads_here(path)
+}
+
+/// The key of the field for an answer in one's own words that Rune's path `path` leads into. It is the same in whichever
+/// chat the question stands.
+pub fn answer_field(path: &str) -> Option<String> {
+    question::field_at(path)
+}
+
+/// Lets a key that writes words go on in the answer that Rune's path `path` led to, while its field moves to another chat and
+/// nothing has the keyboard. Returns whether the question still waits for it.
+pub fn write_on<H: ApprovalsHost>(s: &mut H, path: &str, ev: &KeyEvent) -> bool {
+    let Some(field) = answer_field(path) else { return false };
+    let asked = s.store().requests().iter().find_map(|request| match &request.ask {
+        Ask::Questions(questions) => {
+            let is = |question: &&types::Question| question::field_key(&request.id, &question.key) == field;
+            questions
+                .questions
+                .iter()
+                .find(is)
+                .map(|question| (request.id.clone(), question.key.clone(), question.kind))
+        }
+        Ask::Approval(_) => None,
+    });
+    let Some((request, question, kind)) = asked.filter(|(request, ..)| !on_its_way(s, request)) else { return false };
+    s.approvals_mut().choice(&request, &question).is_some_and(|given| {
+        given.key(ev, kind);
+        true
+    })
 }
 
 /// The key of the card that stands there, to give it the keyboard.
@@ -443,10 +497,9 @@ pub fn shows_itself<H: ApprovalsHost>(s: &H, update: &Update) -> bool {
 /// Takes in what the store doesn't keep, such as an answer that was refused.
 pub fn hear<H: ApprovalsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     match update {
-        Update::Done(ticket) => {
-            s.approvals_mut().going.remove(ticket);
-            s.approvals_mut().sent.remove(ticket);
-        }
+        // An answer that got through stays in `sent`: only then is it known to be ours when the request is over, which the
+        // harness says after this.
+        Update::Done(ticket) => _ = s.approvals_mut().going.remove(ticket),
         // The window says why. An approval that still waits can be answered again, and so can a question.
         Update::Refused { ticket, why } => {
             s.approvals_mut().going.remove(ticket);
@@ -516,7 +569,33 @@ pub fn poll<H: ApprovalsHost>(s: &mut H, on_screen: OnScreen, tx: &mut Tx) -> Po
     }
     keep_answers(s);
     ask_for_models(s);
+    let changed = look_at_held(s, tx) | changed;
     Polled { changed, swapped }
+}
+
+/// Counts how long a duel holds requests back. Returns whether one has just lasted too long.
+fn look_at_held<H: ApprovalsHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let held = s.store().requests().iter().filter(|request| types::blind::held(request).is_some());
+    let held: Vec<String> = held.map(|request| request.id.clone()).collect();
+    let state = s.approvals_mut();
+    let now = state.now();
+    state.held.retain(|id, _| held.contains(id));
+    let mut late = false;
+    for id in held {
+        let since = *state.held.entry(id.clone()).or_insert(now);
+        match (since + LASTS).checked_duration_since(now).filter(|left| !left.is_zero()) {
+            Some(left) => tx.wake_after(left),
+            None => late |= state.late.insert(id),
+        }
+    }
+    let State { held, late: told, .. } = state;
+    told.retain(|id| held.contains_key(id));
+    if late {
+        // A button comes that nobody has seen yet, so a click that was on its way isn't meant for it.
+        state.unread();
+        await_frame(s, tx);
+    }
+    late
 }
 
 /// Notes what stands in each session on screen. Returns whether any of it changed, and the sessions where another card

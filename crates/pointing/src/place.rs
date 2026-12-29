@@ -136,7 +136,7 @@ pub fn place(pointed: &Pointed, mark: &Mark, record: &Record, now: Time) -> Resu
     if !all.all(same) {
         return Err(Why::Moved);
     }
-    let close = |one: f64, other: f32| (one - f64::from(other)).abs() <= ROUNDED;
+    let close = |one: f64, other: f32| (one - f64::from(other * shown.larger)).abs() <= ROUNDED;
     if !close(size[0], shown.window[0]) || !close(size[1], shown.window[1]) {
         return Err(Why::Size);
     }

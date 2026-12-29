@@ -56,6 +56,7 @@ const changed = connect({
   async finish() {
     await api.getActiveWorkbook()?.endEditingAsync(true)
   },
+  open: () => (typed && api.getActiveWorkbook()?.isCellEditing() ? [typed] : []),
   // It calculates all formulas once more after it has opened a file.
   counts(text) {
     const data: IWorkbookData = JSON.parse(text)
@@ -72,6 +73,13 @@ const changed = connect({
 
 api.addEvent(api.Event.CommandExecuted, ({ type }) => {
   if (type === CommandType.MUTATION) changed()
+})
+
+/** What is typed in the cell that is open. Univer draws it, so no field of the page has it. */
+let typed: { where: string; text: string } | undefined
+api.addEvent(api.Event.SheetEditStarted, () => void (typed = undefined))
+api.addEvent(api.Event.SheetEditChanging, ({ worksheet, row, column, value }) => {
+  typed = { where: `cell ${worksheet.getRange(row, column).getA1Notation()}`, text: value.toPlainText().replace(/\r?\n$/, "") }
 })
 
 // A cell opens and ends without a change of the file. Whether it is open can only be asked a moment later.

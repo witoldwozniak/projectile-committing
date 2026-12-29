@@ -70,8 +70,76 @@ Without a script, the words of a message decide, such as `run`, `ask`, `subagent
    OPENCODE_SERVER_URL=http://127.0.0.1:4556 OPENCODE_SERVER_PASSWORD=test cargo run -- "$PROJECT"
    ```
 
+## The whole app once
+
+`whole.ts` goes from a new task to a merged change in the real window, with an approval, a comment on a changed line and a
+report on Home. It uses the real start script, OpenCode's server with the team's roles and plugins, the tracker and the
+program that delivers. Only the model, GitHub and Proton Pass are stand-ins. The window is on a virtual screen, and `xdotool`
+moves its pointer and presses its keys. Where a button is, the window says itself, on the inspect socket that Rune has in a
+debug build (`window.ts`). It takes about half a minute, and GitHub does it for each pull request (the job `whole`).
+
+That something is in the window means that it is in the tree of its elements. What is there and can't be seen, such as a
+card that is fully transparent, passes. The pictures show it.
+
+```sh
+mkdir -p /tmp/programs && cp target/debug/projectile-committing{,-delivery} tracker/build/projectile-committing-tracker /tmp/programs
+bun dev/whole.ts /tmp/programs /tmp/pictures   # a picture after each step, and the logs
+STAY=600 bun dev/whole.ts /tmp/programs /tmp/pictures   # when a step fails, everything stays open for ten minutes
+```
+
+It needs `bun install` in `team/`, and `xvfb`, `xdotool`, `imagemagick`, `libxkbcommon-x11-0` and `mesa-vulkan-drivers`.
+
+## On a computer without a screen
+
 On a computer without a screen, such as a cloud session, let the window draw itself (`--snap`, README.md, "Work on it").
 To use the real one there, start `Xvfb :7 -screen 0 1400x900x24` and run it with `DISPLAY=:7 WAYLAND_DISPLAY=`, and with
 `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` when it has no graphics card. `xdotool` clicks and types, and
 `import -window root window.png` takes a picture.
 Ubuntu needs the packages `xvfb`, `xdotool`, `libxkbcommon-x11-0` and `mesa-vulkan-drivers` for it.
+
+# Looking for what ends the app
+
+Two tests use the app at random and fail when it ends:
+
+- `no_scene_ends_whatever_is_pressed_before_a_frame` (`crates/gallery/src/main.rs`) presses several things at once in the
+  scenes of all parts, except those of PDFs. A new scene is in it by itself. It does the same every time, so it is one of
+  the normal tests.
+- `nothing_ends_the_window_whatever_comes_when` (`crates/app/src/app/random.rs`) uses the whole window, with a server, a
+  tracker and a delivery program that are played. It doesn't do the same every time, not even with the same number: files
+  are read on threads, and some things wait by the clock. In the normal tests it could fail for a change that has nothing to
+  do with it, so it only runs by hand.
+
+A third one looks after what somebody types. `what_somebody_types_ends_up_where_they_typed_it`
+(`crates/app/src/app/random/rules.rs`) plays somebody who writes, sends, searches and answers, while agents ask and show
+things, conversations are deleted and the window changes its size. Every letter is another one, and after each step these
+rules hold:
+
+- A letter is in the message, the answer or the field that it was typed in, once, and in no other conversation.
+- When that field goes away under whoever types, what they type next stands in the message of the chat that got the
+  keyboard, whole and in order. No key of the same run of typing sends it.
+- No button gets the keyboard while somebody writes.
+- A message goes to the conversation that it was written in, once, and only when somebody pressed Enter there. What an
+  agent has read never comes back as a draft. What nobody read moves with the rest when its conversation is deleted.
+- A request is answered only by a click on its button, and not within half a second of when it came into sight.
+
+It says how often each thing happened, and fails when one never did. What it knows to be broken is in the list `Known`, each
+with the name of the test that waits for the repair: when that test passes, take the entry out. It runs only by hand, for the
+same reason as the second one. It doesn't cover: taking back letters, the place of the cursor in a text, pasting, files and
+chips, text files, tables and web pages on the display, terminals, dictation, more than one window, and answers given with the
+keyboard.
+
+Before a release, or after a change to how something opens and closes or to where the keyboard goes, let them run for longer:
+
+```sh
+RANDOM_SECONDS=1800 RANDOM_FROM=1000000 cargo test -p projectile-committing nothing_ends_the_window -- --ignored --nocapture
+RANDOM_SECONDS=1800 RANDOM_FROM=1000000 cargo test -p projectile-committing what_somebody_types -- --ignored --nocapture
+RANDOM_SECONDS=600 RANDOM_FROM=1000000 cargo test -p gallery no_scene_ends -- --nocapture
+```
+
+`RANDOM_FROM` is the number of the first window or try. Take another one each time. A failure says what was done last. Write
+a test for that in the part that ended. There the state has to change between `key` and `frame`: `Runtime::update` draws
+first and hides it.
+
+All run in a process of their own with an empty home, which finds no programs and no desktop. What asks the environment for
+a proxy, such as the download of the browser, gets into no network. The two for what ends the app don't cover terminals, web
+pages, real PDFs, or a wrong picture.

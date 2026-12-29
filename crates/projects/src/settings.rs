@@ -14,6 +14,15 @@ use crate::kept::Program;
 use crate::menu::{self, Of};
 use crate::{ProjectsHost, bits, icons, keep, work};
 
+/// How large everything can be, in percent.
+const SIZES: [(Option<u16>, &str); 6] = [
+    (None, "As the desktop"),
+    (Some(90), "90%"),
+    (Some(100), "100%"),
+    (Some(110), "110%"),
+    (Some(125), "125%"),
+    (Some(150), "150%"),
+];
 const SOUNDS: [(Sound, &str); 5] = [
     (Sound::Merge, "A merge"),
     (Sound::Question, "A question"),
@@ -224,6 +233,14 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
                     |s: &mut H, colors, _| change(s, |settings| settings.colors = colors),
                 ),
             ),
+            line(
+                s,
+                "Size",
+                "Of everything in the window, not only its text.",
+                bits::choice(look, "size", &SIZES, is.size, |s: &mut H, size, _| {
+                    change(s, |settings| settings.size = size);
+                }),
+            ),
             turns(s, "less-motion", "Less motion", "Things fade instead of moving.", |s| &mut s.less_motion),
         ],
     );
@@ -334,7 +351,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
                 s,
                 "go-on",
                 "Go on after a restart",
-                "Of the app, the server or the computer. A command that was running can run twice.",
+                "Of the app, the server or the computer. A command that was running can run twice. When off, a result that \
+                 arrived just then waits until you or another message starts the Coordinator.",
                 |s| &mut s.go_on,
             ),
             turns(s, "updates", "Look for updates", "Nothing is installed by itself.", |s| &mut s.look_for_updates),
@@ -369,7 +387,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     });
     let projects = section("Projects", projects.collect());
     let versions = section("Versions", versions(s, &models));
-    bits::page(look, "settings", vec![looks, writing, told, works, projects, versions])
+    let more = s.more_settings().into_iter().map(|(words, content)| section(words, vec![content]));
+    let all = [looks, writing, told].into_iter().chain(more).chain([works, projects, versions]);
+    bits::page(look, "settings", all.collect())
 }
 
 /// The model that is kept as `provider/id`.

@@ -22,6 +22,8 @@ pub struct Part {
     presents: Option<(Id, bool)>,
     /// Files that the display shows by itself, and that the user has opened in an editor all the same.
     asked_for: BTreeSet<Id>,
+    /// The new file on each tab, by the session and the tab.
+    new: BTreeMap<(String, String), Id>,
 }
 
 impl EditorsHost for App {
@@ -168,7 +170,8 @@ pub fn view(s: &App, session: &str, file: &Id, over: bool) -> El {
 pub fn left(s: &App, directory: &str) -> Vec<String> {
     let Part { state, kept_open, .. } = &s.display.editors;
     let waits = kept_open.iter().filter(|(one, path)| one == directory && state.is_open(one, path));
-    waits.map(|(_, path)| path.clone()).collect()
+    let waits = waits.map(|(_, path)| path.clone());
+    waits.chain(editors::words::left(state, directory)).collect()
 }
 
 pub fn pages(s: &App) -> Vec<OwnPage> {
@@ -197,12 +200,29 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if s.closing.is_none() {
         editors::go_on(&mut s.display.editors.state);
     }
+    follow(s);
     close(s, tx);
     let changed = editors::poll(s, tx);
     for file in editors::typed(&mut s.display.editors.state) {
         display::typing(s, &file);
     }
     changed
+}
+
+/// A new file was kept, by the user or by an agent: its tab has it under another name. What was left of it goes along.
+fn follow(s: &mut App) {
+    let mut moved = Vec::new();
+    let mut new = BTreeMap::new();
+    for ((session, tab), file) in display::tabs(s) {
+        let place = (session.clone(), tab.clone());
+        if editors::is_new(&file.1) {
+            new.insert(place, file);
+        } else if let Some(before) = s.display.editors.new.get(&place).filter(|before| before.0 == file.0) {
+            moved.push((before.clone(), file.1));
+        }
+    }
+    s.display.editors.new = new;
+    moved.iter().for_each(|(from, to)| editors::words::moved(&mut s.display.editors.state, from, to));
 }
 
 /// Closes the files that are on no display any more. A display that isn't loaded now may still have one, so nothing of its

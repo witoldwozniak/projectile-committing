@@ -266,7 +266,8 @@ impl Live {
             | Update::Listed { ticket: about, .. }
             | Update::File { ticket: about, .. }
             | Update::Written { ticket: about, .. }
-            | Update::Changes { ticket: about, .. } => *about == ticket,
+            | Update::Changes { ticket: about, .. }
+            | Update::Running { ticket: about, .. } => *about == ticket,
             _ => false,
         };
         self.until("an answer", |live| live.told.iter().any(|told| about(&told.update)));
