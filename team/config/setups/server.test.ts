@@ -196,6 +196,14 @@ test("an automation gets no secrets, and that is said", async () => {
 	expect(readFileSync(join(project, "parent.txt"), "utf8")).toContain("opencode")
 	expect((await server.shell(session, 'readlink "/proc/$PPID/exe" > parent.txt; echo done')).output).toContain("done")
 	expect((await server.call("GET", `shell?location%5Bdirectory%5D=${encodeURIComponent(project)}`)).data?.map((one: { shell: string }) => one.shell).join(" ") ?? "").not.toContain("projectile-committing-")
+	// Nor how the shell is called that would get them.
+	expect(all).not.toContain("/shell/")
+	// The same text typed by the user meanwhile is no automation.
+	const long = `echo began >> long.txt; sleep 3; echo "secrets: $(env | grep -c LAMP_)" | tee -a long.txt`
+	expect((await automate(long)).output).toContain("aut_")
+	await until("the long one", () => existsSync(join(project, "long.txt")))
+	expect((await server.shell(session, long)).output).toContain("secrets: 1")
+	await until("its end", () => readFileSync(join(project, "long.txt"), "utf8").includes("secrets: 0"))
 	// The same command has it when an agent runs it.
 	expect((await server.shell(session, hides)).asks).toBeUndefined()
 	expect(readFileSync(join(project, "all.txt"), "utf8")).toContain(`LAMP_TOKEN=${SECRET}`)

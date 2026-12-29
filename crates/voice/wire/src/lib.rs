@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 #[cfg(not(target_arch = "wasm32"))]
+pub mod one;
+#[cfg(not(target_arch = "wasm32"))]
 mod program;
 #[cfg(not(target_arch = "wasm32"))]
 pub use program::Program;
@@ -21,6 +23,10 @@ pub enum Ask {
     Listen {
         to: String,
         pressed: bool,
+        /// What the thread is called, for another window that is asked to listen meanwhile.
+        name: String,
+        /// Also when another window listens: it stops then. Without this, that is refused with [`Tell::Elsewhere`].
+        take: bool,
     },
     /// Closes the microphone and stops the voice. What the user has begun to say still comes as a [`Tell::Turn`].
     Stop,
@@ -161,6 +167,16 @@ pub enum Tell {
     TooLong,
     /// The screen was locked, so the conversation has ended. It doesn't begin again by itself.
     Locked,
+    /// Another window listens, for the thread with this name. Only one does, or everything would go to two agents.
+    /// `dictates`: the user dictates there, and it has no name.
+    Elsewhere {
+        name: String,
+        dictates: bool,
+    },
+    /// Another window listens now, because the user asked for it there, or dictates. The conversation has ended here.
+    Moved {
+        dictates: bool,
+    },
     /// Nobody pressed anything, and this desktop doesn't say whether the screen is locked. So the microphone stays closed
     /// until the user asks for it.
     Unsure,
@@ -326,7 +342,7 @@ mod tests {
             kinds.dedup();
             kinds.len()
         };
-        assert_eq!((kinds(&written["ask"], "ask"), kinds(&written["tell"], "tell")), (16, 13));
+        assert_eq!((kinds(&written["ask"], "ask"), kinds(&written["tell"], "tell")), (16, 15));
     }
 
     #[test]

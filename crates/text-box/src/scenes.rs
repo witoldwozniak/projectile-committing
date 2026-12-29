@@ -11,7 +11,7 @@ use types::{
 };
 
 use super::*;
-use crate::dictation::{Ears, Heard};
+use crate::dictation::{Ears, First, Heard};
 use crate::draft::Stands;
 
 pub(crate) type Window = Stage<State>;
@@ -26,6 +26,9 @@ impl TextBoxHost for Window {
     fn waker(&self) -> Waker {
         Arc::new(|| {})
     }
+    fn connects(&self) -> Connects {
+        Connects { command: "bun /home/me/team/start.ts connect".into(), reopens: true, password: false }
+    }
     fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
         let mut entries = self.kept.get(part).cloned().unwrap_or_else(|| Value::Object(Map::new()));
         let taken = change(entries.as_object_mut().ok_or("It has no names.")?);
@@ -35,6 +38,9 @@ impl TextBoxHost for Window {
             self.kept.insert(part.to_owned(), entries);
         }
         Ok(taken)
+    }
+    fn only_answers(&self, session: &str) -> bool {
+        self.place == Place::Session(session.to_owned()) && self.store.family.parent(session).is_some()
     }
     #[cfg(test)]
     fn sent(&mut self, _: &str, message: &str, from_field: bool, _: &mut Tx) {
@@ -58,6 +64,12 @@ pub(crate) fn all() -> Vec<Made> {
     let scene = |name, about, size, make| -> Made { (name, about, size, make) };
     vec![
         scene("text-box/empty", "Before anything is written", (760.0, 80.0), empty),
+        scene(
+            "text-box/answers",
+            "Where the user only answers: who works there stays as it is",
+            (760.0, 80.0),
+            answers,
+        ),
         scene("text-box/written", "A draft in it", (760.0, 80.0), written),
         scene(
             "text-box/markdown",
@@ -94,6 +106,10 @@ pub(crate) fn all() -> Vec<Made> {
         scene("text-box/aside", "Drafts that were put aside", WIDE, put_aside),
         scene("text-box/later", "Messages with another model wait here until the turn is over", WIDE, later),
         scene("text-box/later-touch", "The same for fingers", (390.0, 560.0), |look| later(look.for_touch())),
+        scene("text-box/no-provider", "Nobody can answer, because no provider is connected", (760.0, 200.0), alone),
+        scene("text-box/no-provider-on-a-phone", "The same for a finger, in a narrow window", (360.0, 340.0), |look| {
+            alone(look.for_touch())
+        }),
         scene("text-box/steer", "Another model was picked, and the message was to go out now", WIDE, steer),
         scene("text-box/taken-over", "A draft of a window that closed, with picks of its own", WIDE, taken_over),
         scene("text-box/broken", "A draft that another version of the app wrote", WIDE, broken),
@@ -187,12 +203,26 @@ pub(crate) fn with(look: Look, session: &str, text: &str) -> Window {
     stage
 }
 
+fn alone(look: Look) -> Window {
+    let mut stage = with(look, SESSION, "Light the harbor.");
+    let catalog = Catalog { models: Vec::new(), ..catalog() };
+    stage.hear(Update::Catalog { directory: FOLDER.into(), catalog: Ok(catalog) });
+    stage
+}
+
 fn empty(look: Look) -> Window {
     window(look, SESSION)
 }
 
 fn written(look: Look) -> Window {
     with(look, SESSION, "Is the lamp lit at dusk?")
+}
+
+/// A thread that asked something.
+pub(crate) const THREAD: &str = "ses_first_room";
+
+fn answers(look: Look) -> Window {
+    with(look, THREAD, "The long way round.")
 }
 
 const MARKED: &str = "# The lamp\n\
@@ -226,7 +256,7 @@ fn chips(look: Look) -> Window {
     };
     chip(Chip::Shortcut("command:review".into()), "/review", " that ");
     chip(Chip::File("docs/guide.md".into()), "@guide.md", " fits what ");
-    chip(Chip::Thread("ses_first_room".into()), "#first-room", " made. Let ");
+    chip(Chip::Thread(THREAD.into()), "#first-room", " made. Let ");
     chip(Chip::Model(model("harbor", "small")), "@Small", " do the pictures.");
     let notes = Attachment { name: "notes.txt".into(), mime: "text/plain".into(), data: Some("A".repeat(400)) };
     draft.files = vec![picture().into(), notes.into()];
@@ -395,7 +425,7 @@ fn deaf(look: Look) -> Window {
 pub(crate) struct Script(pub Vec<Heard>);
 
 impl Ears for Script {
-    fn listen(&mut self, _: Waker) {}
+    fn listen(&mut self, _: Option<First>, _: Waker) {}
     fn finish(&mut self) {
         self.0.push(Heard::All("Light it when the sun is down.".into()));
     }

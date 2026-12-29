@@ -383,7 +383,7 @@ impl Opencode {
             }
             _ => format!("{} didn't list its conversations: {}", address(&self.server), plain(&e)),
         })?;
-        let Some(latest) = sessions.into_iter().next() else { return Ok(None) };
+        let Some(latest) = sessions.into_iter().find(|info| !info.id.is_empty()) else { return Ok(None) };
         let id = latest.id.to_string();
         self.take_info(latest);
         Ok(Some(id))
@@ -949,7 +949,8 @@ impl Opencode {
                 self.listed(List::Projects);
                 self.news.push(Update::Projects(projects.iter().filter_map(translate::project).collect()));
             }
-            Incoming::Sessions { sessions, epoch } => {
+            Incoming::Sessions { mut sessions, epoch } => {
+                sessions.retain(|info| !info.id.is_empty());
                 let named: Vec<String> = sessions.iter().map(|info| info.id.to_string()).collect();
                 let missing = self.sessions.listed(sessions, epoch);
                 // First who started whom, because nothing in the metadata may contradict that.
@@ -1637,6 +1638,10 @@ impl Opencode {
     }
 
     pub(crate) fn take_info(&mut self, info: SessionInfo) {
+        // OpenCode's client makes one of an answer that has no session in it. The question stays open and is asked again.
+        if info.id.is_empty() {
+            return;
+        }
         let id = info.id.to_string();
         let new = self.sessions.get(&id).is_none();
         self.sessions.arrived(info);

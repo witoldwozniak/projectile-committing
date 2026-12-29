@@ -130,6 +130,17 @@ impl Shared {
         self.unsaved().then_some(Unsaved { text, base, version }).into_iter().chain(self.more.iter().cloned()).collect()
     }
 
+    /// Whether `known` is what [`Self::to_keep`] gives. Copies nothing, because a text can be large.
+    pub fn is_kept(&self, known: &[Unsaved]) -> bool {
+        let is_own = |one: &Unsaved| one.text == self.text && one.base == self.base && one.version == self.version;
+        let more = if self.unsaved() {
+            known.split_first().and_then(|(own, more)| is_own(own).then_some(more))
+        } else {
+            Some(known)
+        };
+        more == Some(&self.more[..])
+    }
+
     /// Whether there is anything of it.
     pub fn keeps(&self) -> bool {
         self.unsaved() || !self.more.is_empty()

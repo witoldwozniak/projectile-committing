@@ -462,6 +462,22 @@ fn only_the_last_versions_are_kept() {
 }
 
 #[test]
+fn a_build_that_is_being_saved_is_looked_at_again() {
+    let bench = Bench::new();
+    let mut build = bench.build();
+    build.create().unwrap();
+    let half = || fs::write(bench.folder.0.join("half"), "").unwrap();
+    half();
+    let open = Answers::answer(&mut build, json!({"ask": "open"})).unwrap();
+    let now = build.answer(&moved("Cube", &open, 7.0)).unwrap();
+    // Also what is shown after a change was taken back.
+    half();
+    let now = Answers::answer(&mut build, json!({"ask": "undo", "stamp": now["stamp"]})).unwrap();
+    assert!(same(&now["objects"][0]["location"], &json!([0, 0, 1])), "{now}");
+    assert!(now["say"].is_null(), "{now}");
+}
+
+#[test]
 fn what_is_missing_or_broken_is_said() {
     let bench = Bench::new();
     fs::write(bench.path(), "no build").unwrap();

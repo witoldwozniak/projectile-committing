@@ -1013,6 +1013,25 @@ fn a_view_of_another_part_knows_which_project_its_file_is_of() {
     assert!(drawn.find("file-over-a.tide-view-/work/lighthouse").is_some());
 }
 
+/// The keyboard may still be in the text box.
+#[test]
+fn escape_closes_a_comment_wherever_the_keyboard_is() {
+    for inside in [true, false] {
+        let mut drawn = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+        drawn.update(|s, tx| comment::begin(s, ROOT, "src/lamp.rs", (6, 6), tx));
+        drawn.frame(1.0 / 60.0);
+        if inside {
+            click(&mut drawn, "comment-words");
+        } else {
+            drawn.update(|_, tx| tx.blur());
+        }
+        drawn.frame(1.0 / 60.0);
+        drawn.key(KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+        assert!(drawn.state.part.comments.is_empty(), "{inside}");
+    }
+}
+
 #[test]
 fn comments_collect_in_the_text_box_and_nothing_is_sent() {
     let mut drawn = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
@@ -2180,8 +2199,8 @@ fn what_the_user_writes_in_goes_away_under_their_hands() {
     let mut page = drawn(stage, LONE);
     click(&mut page, "comment-words");
     types(&mut page);
-    assert_eq!(page.state.part.comment.as_ref().map(|comment| &*comment.words.text), Some("x"));
-    too_late(&mut page, letter(), |s| s.part.comment = None);
+    assert_eq!(page.state.part.comments.of(ROOT).map(|comment| &*comment.words.text), Some("x"));
+    too_late(&mut page, letter(), |s| _ = s.part.comments.take(ROOT));
     // The address of a page.
     let mut stage = one(Look::dark(), Item::Web { address: "https://example.org/".into(), profile: Profile::Agents });
     stage.part.web.stand_in(PAGE.as_bytes());
@@ -2197,7 +2216,7 @@ fn what_the_user_writes_in_goes_away_under_their_hands() {
     click(&mut page, "comment-words");
     page.key(KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
     types(&mut page);
-    assert!(page.state.part.comment.is_none());
+    assert!(page.state.part.comments.is_empty());
 }
 
 #[test]
@@ -2236,4 +2255,83 @@ fn a_page_that_this_computer_refuses_says_why_and_can_be_tried_again() {
     // No longer. Nothing opens it here, because that would start a browser.
     click(&mut page, "web-again");
     assert!(words(&mut page).contains("Opening the page"));
+}
+
+/// What the window writes down now, by its names.
+fn copied(s: &mut Window) -> Vec<(String, Option<serde_json::Value>)> {
+    copies::changed(s).into_iter().map(|(name, make)| (name, make.map(|make| make()))).collect()
+}
+
+#[test]
+fn what_changed_is_copied_once_and_goes_when_it_is_saved() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    assert!(copied(&mut stage).is_empty() && !copies::waits(&stage));
+    files::typed(&mut stage, &id("src/lamp.rs"), "my words");
+    assert!(copies::waits(&stage));
+    let first = copied(&mut stage);
+    let [(name, Some(copy))] = &first[..] else { panic!("{first:?}") };
+    assert_eq!((&copy["unsaved"][0]["path"], &copy["unsaved"][0]["text"]), (&json!("src/lamp.rs"), &json!("my words")));
+    assert!(copied(&mut stage).is_empty(), "nothing changed since");
+    // The next window has it, also when it hears of it twice.
+    let mut next = guide(Look::dark());
+    copies::take_over(&mut next, copy.clone()).unwrap();
+    copies::take_over(&mut next, copy.clone()).unwrap();
+    let again = copied(&mut next);
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].1.as_ref().unwrap()["unsaved"].as_array().unwrap().len(), 1);
+    // It is written, and the copy goes.
+    stage.now += QUIET;
+    poll(&mut stage, &mut Tx::default());
+    stage.part.files.written(&id("src/lamp.rs"), "2");
+    assert!(copies::waits(&stage), "until the copy is gone");
+    assert!(matches!(&copied(&mut stage)[..], [(gone, None)] if gone == name));
+    assert!(!copies::waits(&stage) && copies::take_over(&mut stage, json!({"odd": 1})).is_err());
+}
+
+#[test]
+fn a_half_written_comment_survives_the_window() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    comment::begin(&mut stage, ROOT, "src/lamp.rs", (3, 5), &mut Tx::default());
+    assert!(copied(&mut stage).is_empty(), "it has no words yet");
+    let mut page = drawn(stage, LONE);
+    click(&mut page, "comment-words");
+    for letter in ["l", "a", "m", "p"] {
+        page.key(KeyEvent { key: rune::Key::Text(letter.into()), mods: rune::Mods::NONE });
+    }
+    page.frame(1.0 / 60.0);
+    // One in another conversation doesn't push it out.
+    page.update(|s, tx| comment::begin(s, "ses_other", "src/lamp.rs", (1, 1), tx));
+    let copy = copied(&mut page.state).pop().and_then(|(_, copy)| copy).expect("it changed");
+    // After a crash, and after a window that closed.
+    for closed in [false, true] {
+        let mut next = one(Look::dark(), a("src/lamp.rs"));
+        if closed {
+            read_what_is_kept(&mut page.state, &mut next);
+        } else {
+            copies::take_over(&mut next, copy.clone()).unwrap();
+        }
+        let says = |done: &Done| matches!(done, Done::Said(words) if words.contains("didn't finish") && words.contains("src/lamp.rs"));
+        assert!(next.done.iter().any(says), "{closed}: {:?}", next.done);
+        let mut next = drawn(next, LONE);
+        assert!(words(&mut next).contains("lines 3 to 5"), "{closed}");
+        next.state.done.clear();
+        click(&mut next, "comment-add");
+        let lamp = Insert::Comment { path: "src/lamp.rs".into(), lines: (3, 5), text: "lamp".into() };
+        assert!(
+            matches!(&next.state.done[..], [Done::Inserted(_, insert)] if *insert == lamp),
+            "{:?}",
+            next.state.done
+        );
+        assert!(matches!(&copied(&mut next.state)[..], [] | [(_, None)]));
+    }
+}
+
+/// `next` opens after `before` closed.
+fn read_what_is_kept(before: &mut Window, next: &mut Window) {
+    hear(before, &Update::Connected, &mut Tx::default());
+    for (part, kept) in to_keep(before) {
+        next.kept.insert(part.into(), kept);
+    }
+    next.part.restored = false;
+    hear(next, &Update::Connected, &mut Tx::default());
 }

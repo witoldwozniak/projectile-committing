@@ -37,14 +37,24 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
     let holds = voice.setup.as_ref().is_some_and(|setup| setup.choices.hold);
     if holds && voice.now != Now::Off {
         let button = look::button(look, &format!("voice-hold-{session}"), "Hold to talk")
-            .on_pressing_change(|s: &mut H, down: bool, _: &mut Tx| hold(s, down))
+            .on_pressing_change(|s: &mut H, down: bool, _: &mut Tx| {
+                hold(s, down);
+                s.voice_mut().stuck &= down;
+            })
             .on_press(|_: &mut H, _: &mut Tx| {});
         buttons.push(button.fill(if voice.held { look.accent } else { look.selected }));
     }
-    if voice.now == Now::Paused || voice.is_unsure() {
-        let says = if voice.is_unsure() { "Listen" } else { "Listen again" };
+    let ready = voice.setup.as_ref().is_some_and(|setup| setup.is_ready());
+    let take = voice.now == Now::Off && voice.elsewhere.as_ref().is_some_and(Option::is_some);
+    if voice.now == Now::Paused || voice.now == Now::Off && (ready || voice.unsure) {
+        let says = match (take, voice.is_unsure(), voice.now) {
+            (true, ..) => "Move it here",
+            (_, true, _) => "Listen",
+            (.., Now::Off) => "Try again",
+            _ => "Listen again",
+        };
         let again = look::button(look, &format!("voice-again-{session}"), says).fill(look.selected);
-        buttons.push(again.on_press(|s: &mut H, _: &mut Tx| listen_again(s)));
+        buttons.push(again.on_press(move |s: &mut H, _: &mut Tx| listen_again(s, take)));
     }
     if matches!(voice.now, Now::Speaking | Now::OnlySpeaking) {
         let quiet = look::icon_button(look, &format!("voice-quiet-{session}"), "Say no more of this", &icons::STOP);
@@ -150,10 +160,19 @@ fn words<H: VoiceHost>(s: &H, session: &str) -> (String, String) {
         Now::Off if voice.setup.as_ref().is_some_and(|setup| !setup.is_ready()) => {
             ("Not ready yet", "Voice needs what listens and one voice. Download them above.".into())
         }
+        Now::Off if voice.elsewhere == Some(None) => (
+            "You dictate in another window",
+            "Voice would take that for words to this agent. Try again after it.".into(),
+        ),
+        Now::Off if voice.elsewhere.is_some() => {
+            let name = voice.elsewhere.iter().flatten().next().filter(|name| !name.is_empty());
+            let with = name.map_or("Only one can listen.".into(), |name| format!("It listens there for “{name}”."));
+            ("Voice is on in another window", with)
+        }
         Now::Off if voice.unsure => {
             ("The microphone is closed", "This desktop doesn't say whether the screen is locked. Are you there?".into())
         }
-        Now::Off => ("The microphone is off", "Go back to writing and switch to voice again to try once more.".into()),
+        Now::Off => ("The microphone is off", String::new()),
         Now::Starting => ("Getting ready", String::new()),
         Now::Listening if holds => {
             ("The microphone is closed", "It is open while you hold the button or F9, and talk.".into())

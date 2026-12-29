@@ -29,8 +29,7 @@ a change elsewhere asks the coordinator.
 | `crates/opencode-crates.json` | Everybody takes off what they replaced, and nobody adds anything |
 | `format/README.md` | Tracker and Display, each its own section |
 
-`tools`, `duel`, `voice-view` and `phone` are empty, and the gallery and the browser check know them already.
-`phone-server` doesn't exist yet. A program that runs beside the window
+`duel` is empty, and the gallery and the browser check know it already. A program that runs beside the window
 also has to be left out of the browser check in `check.yml`. A new folder with a `Cargo.toml` in `crates/` joins the workspace by
 itself. The gallery and the app name the crates they use, so a new one with scenes needs a line in both from the
 coordinator. The same goes for a part that adds a dependency: `Cargo.lock` changes, and the pull request says so.
@@ -76,11 +75,11 @@ build for one. GitHub checks it (the job `browser` in `check.yml`). What compile
 - There are no threads and nothing can wait: use `opencode_kit::async_task` in the adapter, and nothing of it elsewhere.
 - Files and processes belong behind an interface that `app` carries out, as `host::Host` does with the settings.
 
-The scenes have drawn in a browser once, the adapter hasn't run in one yet ("Rune in the browser" in
-[docs/plan.md](../docs/plan.md)). The part "Phone" does the rest.
+`crates/phone` runs all of it there. Its tests use the app in Chromium with a real OpenCode server
+([crates/phone-server/README.md](phone-server/README.md), "Work on it"), so run them when you change what the phone draws.
 
 ```sh
-cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery -- -D warnings
+cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery --exclude phone-server -- -D warnings
 ```
 
 ## Building a part
