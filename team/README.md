@@ -40,6 +40,7 @@ On the computer where you'll use it, Linux with an x64 processor:
 4. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents and the work tracker,
    and puts **Projectile Committing** in the app menu. It first says what is missing, how long it takes and how much space
    it needs. The tracker is written in Blood, whose own installer it runs if you say yes.
+   With `--phone` it also builds what an iPhone needs: [crates/phone-server](../crates/phone-server/README.md) has all the steps.
 
 ## Use it
 

@@ -4,38 +4,89 @@ The app runs in the phone's browser and stands on its home screen. `projectile-c
 serves the page, pairs phones, passes their requests on to OpenCode and the tracker, and sends notifications. The page is
 `crates/phone`, which draws the same views as the window.
 
-## Set it up
+## From the first command to the first notification
 
-You need what the window needs (README.md in the main folder), and [bun](https://bun.sh) to build the page.
+For an iPhone with iOS 17.4 or newer and the installed app ([team/README.md](../../team/README.md)). The phone works only
+while the app runs on the computer: with its window open, or while its agents still work.
+
+**1. Install the phone's part.** In the folder `team` of this repository:
 
 ```sh
-cargo install wasm-bindgen-cli --version 0.2.129 --locked --root target/tools   # the version in Cargo.lock
-bun crates/phone/build.ts                                                       # the page, into target/phone
-cargo build --release -p phone-server
-target/release/projectile-committing-phone serve --address https://computer.example.ts.net/
+git pull
+bun install
+bun run install-app --phone
 ```
 
-It listens on `127.0.0.1:4180`, so the phone needs a way there. Both are encrypted, and `--address` names what the phone
-opens:
+It first says how long it takes and how much space it needs. Later updates without `--phone` keep the phone's part.
 
-- **Your private network.** With Tailscale, `tailscale serve --bg 4180` gives the port an HTTPS address that only your own
-  devices reach.
-- **A server of your own** that signs you in first. The computer opens a tunnel to it, such as
-  `ssh -R 127.0.0.1:4180:127.0.0.1:4180 server`, and the server passes a path or a name on to that port. It may leave the path
-  in the requests or take it out. It must not hold back answers until they are complete, because replies stream. Give the
-  app a name of its own if other apps on that server aren't yours: pages under the same name can act for each other.
+*When it fails:* it says what is missing, and the app that was installed before stays as it was. Run the same command again:
+it goes on from where it was.
 
-Then pair the phone, once:
+**2. Give the computer an address that only your phone reaches.** Install [Tailscale](https://tailscale.com/download) on the
+computer and on the phone, and sign in with the same account on both. Then, on the computer:
 
-1. On an iPhone, open the address in Safari, touch Share and "Add to Home Screen", and open the app from there. The app on the
-   home screen has cookies of its own, and only it can get notifications.
-2. With the app open on the computer, run `projectile-committing-phone pair` there in a terminal, and enter the code on the
-   phone.
-3. The app on the computer asks whether the phone is yours. Until you say so, the phone sees and does nothing, and after ten
-   minutes the pairing ends. No command can say it.
+```sh
+sudo tailscale serve --bg 4180
+tailscale serve status
+```
 
-`projectile-committing-phone phones` lists the paired phones, and `remove NAME` locks one out at once. A pairing ends by itself
-after 400 days.
+The second one shows the address, such as `https://computer.tail1234.ts.net`. Tailscale keeps this over a restart,
+and `sudo tailscale serve reset` ends it.
+
+*When it says that HTTPS isn't enabled:* open [the DNS page](https://login.tailscale.com/admin/dns), turn on MagicDNS and
+"HTTPS Certificates", and run it again. The name of your computer then stands in a public list of certificates, so rename
+the computer first if its name is private.
+
+**3. Tell the app that address.** Put yours in:
+
+```sh
+~/.local/share/projectile-committing/app/bin/projectile-committing-phone setup --address https://computer.tail1234.ts.net/
+```
+
+*When it says that agents may not use this program:* you ran it in a terminal of an agent. Use one of your own.
+
+**4. Start the app again.** Right-click its icon, "Stop the team", and open it again. It now starts the phone's side too.
+
+**5. Put the app on the phone.** On the iPhone, with Tailscale on, open the address in Safari. Touch Share, then "Add to
+Home Screen", and open the new icon. From here on use only that icon: it has its own memory, and only it gets notifications.
+
+*When Safari can't open the page:* Tailscale has to be on, on both. *When it says that the app isn't running, or shows an
+error 502:* do step 4 again. If that doesn't help, `~/.local/share/projectile-committing/phone.log` has the reason. *When it
+says "This address isn't known here":* repeat step 3 with exactly the address that Safari shows, and then step 4.
+
+**6. Pair it.** On the computer, with the app open:
+
+```sh
+~/.local/share/projectile-committing/app/bin/projectile-committing-phone pair
+```
+
+Enter the code on the phone within five minutes. The app on the computer then asks "Is this device yours?", with the name
+that the phone shows too. Click "It's mine", and the phone goes on by itself. Until then it sees and does nothing.
+
+*When the code isn't right any more:* run `pair` again. Five wrong tries end a code. *When nobody clicks within ten
+minutes:* the pairing ends, so start this step again. *When you didn't pair anything and are asked:* click "Remove it".
+
+**7. Turn on notifications.** The phone offers it right after pairing: touch "Turn on notifications", then "Allow".
+
+*When it doesn't offer it:* you are in Safari and not in the app from the home screen. *When you said no:* iPhone Settings,
+Notifications, and there the app. If it isn't listed, delete the icon and do steps 5 and 6 again.
+
+**8. Try it.** On the computer, ask an agent for something that needs your approval, and lock the phone. After about four
+seconds it tells you. Touch the notification to see the request and answer it.
+
+*When nothing comes:* look whether the app's settings on the computer have notifications on, and whether a Focus on the
+iPhone keeps them back. When you answer within four seconds, none is sent.
+
+`projectile-committing-phone phones` lists the paired phones, and `remove NAME` locks one out at once. A pairing ends by
+itself after 400 days.
+
+## With a server of your own
+
+In place of Tailscale, a server of your own can sign you in first. The computer opens a tunnel to it, such as `ssh -R
+127.0.0.1:4180:127.0.0.1:4180 server`, and the server passes a path or a name on to that port, over HTTPS. It may leave the
+path in the requests or take it out. It must not hold back answers until they are complete, because replies stream. Give the
+app a name of its own if other apps on that server aren't yours: pages under the same name can act for each other. Name what
+the phone opens with `--address`, and name it again for another address. `--listen` changes the port.
 
 ## What keeps others out
 
@@ -79,6 +130,7 @@ All are in `~/.local/share/projectile-committing`, for the user only:
 | `phones.json` | The paired phones, the fingerprints of their secrets, whether the user said that they are theirs, and where their notifications go |
 | `phone-push-key.json` | The key that signs notifications. With a new one, each phone has to be opened once to get them again |
 | `phone-told.json` | What each phone was told, so nothing is told twice |
+| `phone-serve.json` | What `setup` kept. When it is there, the app starts this program. Its log is `phone.log` |
 | `phone.sock` | How the commands and the program that delivers reach the program that runs |
 
 ## Notifications
@@ -90,9 +142,13 @@ failed or finished. That another phone was paired is told whatever they say. A p
 
 ```sh
 cargo test -p phone -p phone-server
+cargo install wasm-bindgen-cli --version 0.2.129 --locked --root target/tools         # the version in Cargo.lock
 cd crates/phone && bun install && bunx playwright install chromium && bun run check   # needs `bun install` in team/ too
 bun crates/phone/build.ts --quick                                                     # larger, and much faster
 ```
+
+Without the installed app, `projectile-committing-phone serve --address URL` serves the page from target/phone. It needs an OpenCode server, as the
+window does, and the program that delivers.
 
 Run the browser tests with `bun run test`, which gives each file a process of its own. In one process, as plain `bun test` does it,
 the browser of a later file loses its connection to the tests and ends, and they wait for it in vain. Why isn't known.
