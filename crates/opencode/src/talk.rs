@@ -304,8 +304,9 @@ impl Talk {
         }
     }
 
-    /// The messages of a `page` stand in its order, given as their places in it. It has all that the server had when it was asked. A reply that isn't in it began after that, and a message of
-    /// the person that isn't came after that, so they stand behind everything in the page. Merging puts what has no time of its own behind such a reply.
+    /// The messages of a `page` stand in its order, given as their places in it. It has all that the server had when it
+    /// was asked. A reply that isn't in it began after that, and a message of the person that isn't came after that, so
+    /// they stand behind everything in the page. Merging puts what has no time of its own behind such a reply.
     fn sort(&mut self, page: &HashMap<String, usize>) {
         let in_page = |message: &Message| page.contains_key(message.id());
         let place = |message: &Message| page.get(message.id()).copied();
@@ -624,7 +625,8 @@ impl Talk {
         waits
     }
 
-    /// A shortcut goes to the server, which gives it an id of its own. So no event about it can be told from others. What it says to the agent is only known when the agent reads it.
+    /// A shortcut goes to the server, which gives it an id of its own. So no event about it can be told from others.
+    /// What it says to the agent is only known when the agent reads it.
     pub fn post_shortcut(&mut self, message: UserMessage, runs: &mut Runs) -> bool {
         let waits = !self.outbox.is_empty();
         self.goes_out(message, true);
