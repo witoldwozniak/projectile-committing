@@ -362,20 +362,7 @@ impl App {
     /// Takes in what the harness and the tracker said, and lets each part act on it. Returns whether there was anything.
     fn listen(&mut self, tx: &mut Tx) -> bool {
         self.take_in();
-        let news = std::mem::take(&mut self.news);
-        let mut changed = !news.is_empty();
-        for update in &news {
-            // Messages that nobody read come back just before this, and move with the rest.
-            if let Update::Gone(session) = update
-                && self.gone.contains(session)
-            {
-                self.gone.retain(|gone| gone != session);
-                self.deleted(session);
-            }
-            self.hear(update, tx);
-        }
-        // Closing the window heard their news already.
-        std::mem::take(&mut self.gone).iter().for_each(|session| self.deleted(session));
+        let mut changed = self.hear_news(tx);
         for update in self.tracker.poll() {
             changed = true;
             self.store.records.apply(update.clone());
@@ -389,6 +376,28 @@ impl App {
             voice::hear_tracker(self, &update, tx);
             ::tools::hear_tracker(self, &update, tx);
         }
+        changed
+    }
+
+    /// Lets each part act on what the harness said. Returns whether there was anything.
+    fn hear_news(&mut self, tx: &mut Tx) -> bool {
+        let news = std::mem::take(&mut self.news);
+        let changed = !news.is_empty();
+        for update in &news {
+            // Messages that nobody read come back just before this, and move with the rest.
+            if let Update::Gone(session) = update
+                && self.gone.contains(session)
+            {
+                self.gone.retain(|gone| gone != session);
+                self.deleted(session);
+            }
+            self.hear(update, tx);
+        }
+        // Closing the window heard the news of these already. That of any other came in just now, and is heard next time.
+        let is_next = |session: &str| self.news.iter().any(|news| *news == Update::Gone(session.to_owned()));
+        let left: Vec<String> = self.gone.iter().filter(|session| !is_next(session)).cloned().collect();
+        self.gone.retain(|session| !left.contains(session));
+        left.iter().for_each(|session| self.deleted(session));
         changed
     }
 

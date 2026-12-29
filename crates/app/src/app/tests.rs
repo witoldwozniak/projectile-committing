@@ -366,6 +366,27 @@ fn a_message_that_nobody_read_moves_too_when_its_conversation_is_deleted() {
     }
 }
 
+/// The window asks for something while it hears of the first, and what comes in then is heard later.
+#[test]
+fn a_message_that_nobody_read_moves_too_when_two_conversations_are_deleted_one_after_the_other() {
+    let mut app = app();
+    exists(&mut app);
+    knows(&mut app, session("ses_other", None, "/work", 2));
+    app.text_box.state.insert(Draft::new("ses_other".into(), "/work".into()));
+    event(&mut app, "session.execution.started", json!({}));
+    let id = say(&mut app, "Also this");
+    hear(&mut app, Incoming::PromptAccepted { session: ROOT.into(), id });
+    app.agents.hear_event("session.deleted", &json!({"sessionID": "ses_other"}));
+    app.take_in();
+    app.agents.hear_event("session.deleted", &json!({"sessionID": ROOT}));
+    app.hear_news(&mut Tx::default());
+    assert!(app.gone.contains(&ROOT.to_owned()), "it came in while the window heard of the other one");
+    listen(&mut app);
+    app.leave_deleted(&mut Tx::default());
+    assert_eq!(app.writing().edit.text, "Also this");
+    assert_ne!(app.here(), ROOT);
+}
+
 #[test]
 fn files_and_chips_of_a_conversation_that_was_deleted_move_too() {
     let file = |name: &str| {
