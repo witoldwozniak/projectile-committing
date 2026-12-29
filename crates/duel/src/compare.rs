@@ -234,14 +234,20 @@ fn wants<H: DuelHost>(s: &H, id: &str, task: &Task, letter: char) -> Vec<El> {
             .width(None)
             .auto_grow(2, 6)
             .on_edit(move |s: &mut H| s.duels_mut().answers.entry(edited.clone()).or_insert_with(|| TextEdit::new("")))
-            .on_submit(move |s: &mut H, _: &mut Tx| crate::answer(s, &sent))
+            .on_submit(move |s: &mut H, tx: &mut Tx| {
+                // The field goes when the agent works on. From a field the window gives the keyboard to the message in the text box,
+                // which another Enter would send, and from a button it doesn't.
+                if crate::answer(s, &sent) {
+                    tx.focus(format!("duel-send-{sent}"), true);
+                }
+            })
             .build(&look.kit())
             .key(format!("duel-answer-{id}"))
             .w_full()
     };
     let task = id.to_owned();
     let send = look::button(look, &format!("duel-send-{id}"), "Send").fill(look.accent);
-    let send = send.on_press(move |s: &mut H, _: &mut Tx| crate::answer(s, &task));
+    let send = send.on_press(move |s: &mut H, _: &mut Tx| _ = crate::answer(s, &task));
     vec![bits::said(look, words), field, row().w_full().child(send)]
 }
 

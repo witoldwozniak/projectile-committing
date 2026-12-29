@@ -64,6 +64,7 @@ mod tests {
         });
         app.attach(std::sync::Arc::new(|| {}));
         app.agents.hear_info(session(HERE, None, "/work", 1));
+        app.agents.hear_info(session("ses_task_a", None, "/work", 2));
         app.agents.hear(Incoming::Messages { session: HERE.into(), messages: Vec::new() });
         app.store.records.apply(Update::All(records(state)));
         let spec = AppSpec {
@@ -91,8 +92,10 @@ mod tests {
     fn records(state: &str) -> Vec<Record> {
         let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
         let task = |id: &str| {
+            // Whoever asks has begun.
+            let session = (state == "needs_user").then(|| format!("ses_{id}"));
             let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
-                "place": {"folder": "/work"}, "check": "", "state": state, "session": null, "position": 1.0}))
+                "place": {"folder": "/work"}, "check": "", "state": state, "session": session, "position": 1.0}))
             .unwrap();
             sample(id, Author::User, 1, Content::Task(Box::new(task)))
         };
@@ -187,5 +190,47 @@ mod tests {
         assert_eq!(drawn.state.text_box.state.draft(HERE).unwrap().edit.text, "Not fin");
         let sent = asked.take(&drawn.state.agents);
         assert!(!sent.iter().any(|sent| sent.starts_with("send")), "{sent:?}");
+    }
+
+    /// With Enter in the field itself, and with the button by key and by mouse. The field goes when the agent has the answer and works on.
+    #[test]
+    fn a_second_enter_after_an_answer_sends_no_message() {
+        for how in ["in the field", "on the button", "with the mouse"] {
+            let (mut drawn, asked) = window("needs_user");
+            press(&mut drawn, Key::Text("Not ".into()));
+            host::click(&mut drawn, "duel-answer-task_a");
+            frames(&mut drawn);
+            press(&mut drawn, Key::Text("red".into()));
+            if how == "on the button" {
+                drawn.update(|_, tx| tx.focus("duel-send-task_a", true));
+                frames(&mut drawn);
+            }
+            if how == "with the mouse" {
+                host::click(&mut drawn, "duel-send-task_a");
+                frames(&mut drawn);
+            } else {
+                press(&mut drawn, Key::Enter);
+            }
+            let sent = |drawn: &Runtime<App>| {
+                asked
+                    .take(&drawn.state.agents)
+                    .into_iter()
+                    .filter(|asked| asked.starts_with("send"))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(sent(&drawn), ["send ses_task_a"], "{how}");
+            // It isn't gone yet.
+            press(&mut drawn, Key::Enter);
+            let works = records("working").into_iter().find(|record| record.id == "task_a").unwrap();
+            let works = Record { revision: works.revision + 1, ..works };
+            drawn.update(move |s, _| s.store.records.apply(Update::Record(Box::new(works))));
+            frames(&mut drawn);
+            assert!(drawn.find("duel-answer-task_a").is_none());
+            press(&mut drawn, Key::Enter);
+            press(&mut drawn, Key::Enter);
+            press(&mut drawn, Key::Text("finished".into()));
+            assert_eq!(drawn.state.text_box.state.draft(HERE).unwrap().edit.text, "Not finished", "{how}");
+            assert_eq!(sent(&drawn), [""; 0], "{how}");
+        }
     }
 }
