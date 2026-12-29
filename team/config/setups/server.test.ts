@@ -210,9 +210,12 @@ test("an automation gets no secrets, and that is said", async () => {
 		await until("the user's command", async () => (shell = (await server.messages(session)).filter(({ type }) => type === "shell")[before])?.status === "exited")
 		return shell.output.output as string
 	}
-	expect(await typed()).toContain("An automation with exactly this text runs just now")
-	expect((await server.shell(session, long)).output).toContain("An automation with exactly this text runs just now")
+	expect(await typed()).toContain("An automation with exactly this text runs here just now")
+	expect((await server.shell(session, long)).output).toContain("An automation with exactly this text runs here just now")
 	expect(readFileSync(join(project, "long.txt"), "utf8")).toBe("began\n")
+	// In another project it runs.
+	const other = server.project("beside")
+	expect((await server.shell(await server.session(other), long)).output).toContain("secrets: 0")
 	await until("its end", async () => !JSON.stringify(await server.call("GET", "experimental/automation")).includes('"running":true'))
 	expect(await typed()).toContain("secrets: 1")
 	// The same command has it when an agent runs it.
