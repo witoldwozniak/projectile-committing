@@ -155,8 +155,10 @@ pub fn hear_tracker(s: &mut App, update: &types::tracker::Update, tx: &mut Tx) {
 
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let changed = hear_program(s, tx) | voice_view::poll(s, tx);
-    // No sound of the app's comes while somebody talks.
-    let talks = s.voice.state.talks() || dictation::goes_on(s);
+    // No sound of the app's comes while somebody talks or the microphone is on: it would be heard there, because the voice
+    // knows only its own sound.
+    let voice = &s.voice.state;
+    let talks = voice.talks() || voice.microphone_is_on() || dictation::goes_on(s);
     if std::mem::replace(&mut s.voice.talks, talks) != talks {
         s.projects.delivery.say(Said::Talks(talks));
     }
