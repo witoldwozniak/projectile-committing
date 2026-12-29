@@ -1171,7 +1171,7 @@ fn the_next_one_waits_when_the_news_that_the_agent_works_comes_late() {
 fn a_kept_message_of_a_deleted_conversation_says_what_happened() {
     let mut drawn = on_harbor_with(model("garden", "wide"));
     queues(&mut drawn, "one");
-    let moved = draft(&drawn).moved_to("ses_new".into());
+    let moved = draft(&drawn).moved_to("ses_new".into(), types::Deleted::default());
     assert!(moved.listed()[0].why.contains("deleted"), "{}", moved.listed()[0].why);
 }
 
@@ -1238,7 +1238,7 @@ fn a_conversation_that_is_deleted_while_somebody_speaks_into_a_waiting_message_h
             hears(&mut drawn, Heard::SoFar("light".into()));
         }
         drawn.update(|s, tx| {
-            let moved = s.part.draft(HARBOR).unwrap().moved_to("ses_new".into());
+            let moved = s.part.draft(HARBOR).unwrap().moved_to("ses_new".into(), types::Deleted::default());
             s.part.insert(moved);
             crate::hear(s, &Update::Gone(HARBOR.into()), tx);
             s.part.remove(HARBOR);
@@ -2936,7 +2936,7 @@ fn what_comes_in_for_a_deleted_conversation_goes_to_the_one_in_its_place() {
     hears(&mut drawn, Heard::SoFar("light".into()));
     drawn.update(|s, tx| {
         s.part.reading = crate::files::Reading::stuck(SESSION);
-        let moved = s.part.draft(SESSION).unwrap().moved_to("ses_new".into());
+        let moved = s.part.draft(SESSION).unwrap().moved_to("ses_new".into(), types::Deleted::default());
         s.part.insert(moved);
         crate::hear(s, &Update::Gone(SESSION.into()), tx);
         s.part.remove(SESSION);
@@ -3151,4 +3151,64 @@ fn two_quick_clicks_take_off_one_file() {
         let left: Vec<&str> = draft(&drawn).files.iter().map(|file| &*file.name).collect();
         assert_eq!(left, &["b.png"][..count - 1]);
     }
+}
+
+/// It stays until the words are gone from here or the user read it, also in the next window.
+#[test]
+fn a_line_says_where_the_words_of_a_deleted_conversation_come_from() {
+    const SAYS: &str = "These words were in #rose-bed, which was deleted.";
+    let there = |drawn: &mut Drawn| {
+        drawn.frame(FRAME);
+        words(drawn).contains(SAYS)
+    };
+    let new = || {
+        let mut drawn = on(crate::scenes::was_in(Look::dark()));
+        assert!(there(&mut drawn));
+        drawn
+    };
+    let mut drawn = new();
+    type_in(&mut drawn, "!");
+    assert!(there(&mut drawn));
+    // What is kept for the next window has it as well, and one without it is read too.
+    let saved = draft(&drawn).to_save().unwrap();
+    let mut kept = serde_json::to_value(&saved).unwrap();
+    let load = |kept: serde_json::Value| {
+        let mut next = Draft::new("ses_new".into(), "/work".into());
+        next.load(serde_json::from_value(kept).unwrap(), Comes::First);
+        next.summary().was_in
+    };
+    assert_eq!(load(kept.clone()), Some(types::Deleted { name: Some("rose-bed".into()) }));
+    kept.as_object_mut().unwrap().remove("was_in").unwrap();
+    assert_eq!(load(kept), None);
+
+    click(&mut drawn, "was-in-close-ses_new");
+    assert!(!there(&mut drawn) && text(&drawn).starts_with("Plant the roses"), "only the line goes");
+    assert_eq!(draft(&drawn).to_save().map(|saved| load(serde_json::to_value(saved).unwrap())), Some(None));
+
+    // The words go out, or the user takes them away. Others that are written after that are not from there.
+    for sends in [true, false] {
+        let mut drawn = new();
+        if sends {
+            press(&mut drawn, Key::Enter);
+        } else {
+            change(&mut drawn, |draft| draft.edit = TextEdit::new(""));
+        }
+        drawn.update(|s, tx| _ = crate::poll(s, tx));
+        change(&mut drawn, |draft| draft.edit = TextEdit::new("Something else"));
+        assert!(!there(&mut drawn), "sent: {sends}");
+    }
+}
+
+/// A message that came back is from there as well, and the line stays while it is here.
+#[test]
+fn the_line_stays_while_a_message_of_the_deleted_conversation_is_here() {
+    let mut stage = with(Look::dark(), SESSION, "First");
+    crate::submit::send(&mut stage, SESSION, When::Now, &mut Tx::default()).expect("something to send");
+    stage.part.draft_mut(SESSION).unwrap().edit = TextEdit::new("Second");
+    let was = types::Deleted { name: None };
+    let mut moved = stage.part.draft(SESSION).unwrap().moved_to("ses_new".into(), was.clone());
+    assert_eq!(moved.unarrived_text(), "First\n\nSecond");
+    moved.edit = TextEdit::new("");
+    assert!(!moved.forget_deleted());
+    assert_eq!(moved.summary().was_in, Some(was));
 }

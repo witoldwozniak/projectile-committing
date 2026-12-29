@@ -105,6 +105,25 @@ pub struct Draft {
     pub words: Option<String>,
     /// It was sent and came back.
     pub unsent: bool,
+    /// Its words were written in another conversation, which was deleted.
+    pub was_in: Option<Deleted>,
+}
+
+/// A conversation or a thread that is no more.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deleted {
+    /// `None`: nobody knows it any more.
+    pub name: Option<String>,
+}
+
+impl Deleted {
+    /// For the user, about what they wrote in it.
+    pub fn says(&self) -> String {
+        match &self.name {
+            Some(name) => format!("These words were in #{name}, which was deleted."),
+            None => "These words were in a conversation that was deleted.".into(),
+        }
+    }
 }
 
 impl Store {

@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use look::Mark;
-use types::{Message, Outcome, Session, State as Doing, StepState};
+use types::{Deleted, Draft, Message, Outcome, Session, State as Doing, StepState};
 
 use crate::bits::DAY;
 use crate::waits::{self, Waiting};
@@ -54,7 +54,18 @@ pub fn pressing<'a, H: ProjectsHost>(s: &'a H, home: &str, goings: &Goings<'a>) 
 pub fn state<H: ProjectsHost>(s: &H, session: &str) -> Doing {
     crate::work::did("state");
     // Its turn is over, so for the store it is done.
-    if asks::asking(s).contains(session) { Doing::Waits } else { s.state(session) }
+    if asks::asking(s).contains(session) || moved(s, session).is_some() { Doing::Waits } else { s.state(session) }
+}
+
+/// What the user wrote in a conversation that was deleted, while it stands in the new one `session` and nothing was sent
+/// from there. They may have been elsewhere, and never saw where it went.
+pub fn moved<H: ProjectsHost>(s: &H, session: &str) -> Option<(Draft, Deleted)> {
+    if s.store().session(session).is_some() {
+        return None;
+    }
+    let draft = s.draft(session)?;
+    let was_in = draft.was_in.clone()?;
+    Some((draft, was_in))
 }
 
 /// What a project shows from outside.
@@ -200,6 +211,7 @@ pub fn whole_words<H: ProjectsHost>(s: &H, root: &str) -> &'static str {
 fn say<H: ProjectsHost>(s: &H, session: &str, state: Doing) -> (Mark, &'static str) {
     let thread = s.store().session(session).filter(|info| info.parent.is_some());
     match (state, thread.and_then(|info| info.outcome)) {
+        (Doing::Waits, _) if moved(s, session).is_some() => (Mark::Waits, "not sent"),
         (Doing::Waits, _) => (Mark::Waits, "waits for you"),
         (Doing::Unsent, _) => (Mark::Failed, "not sent"),
         (Doing::Works, _) => (Mark::Works, "works"),

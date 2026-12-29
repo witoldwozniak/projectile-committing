@@ -5,10 +5,10 @@ use host::Place;
 use look::{size, space, text};
 use rune::{El, Tx, col};
 use types::tracker::{Record, Task};
-use types::{Request, Session, State as Doing, UsedUpBy};
+use types::{Deleted, Draft, Request, Session, State as Doing, UsedUpBy};
 
 use crate::bits::count;
-use crate::{ProjectsHost, asks, bits, icons, notes};
+use crate::{ProjectsHost, asks, bits, doing, icons, notes};
 
 pub enum Waiting<'a> {
     /// An approval or a question of an agent.
@@ -23,6 +23,8 @@ pub enum Waiting<'a> {
     Word(&'a Record, &'a Task),
     /// A task whose Worker asked and ended its turn. The answer goes into its conversation.
     Talk(&'a Record, &'a Task, &'a str),
+    /// What the user wrote in a conversation that was deleted. It is in a new one, which nothing else leads to.
+    Moved(Draft, Deleted),
 }
 
 /// All of it, in the order in which Home lists it.
@@ -40,6 +42,9 @@ pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     all.extend(still);
     all.extend(notes::asked(s).map(Waiting::Note));
     all.extend(tasks(s));
+    let homes = store.projects.order().iter();
+    let written = homes.flat_map(|home| s.written_in(home));
+    all.extend(written.filter_map(|session| doing::moved(s, session)).map(|(draft, was)| Waiting::Moved(draft, was)));
     all
 }
 
@@ -106,10 +111,17 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
             let place = Place::Session((*session).to_owned());
             line(s, &record.id, of(session), task.goal.clone(), asks::question(s, record), place)
         }
+        Waiting::Moved(draft, was_in) => {
+            let home = Some(store.projects.around(&draft.directory));
+            let words = draft.words.clone().unwrap_or_default();
+            let place = Place::Session(draft.session.clone());
+            line(s, &draft.session, (home, None), words, Some(was_in.says()), place)
+        }
     }
 }
 
-/// `from` is the project's folder and the conversation, and `asks` what is asked, where `words` don't say it.
+/// `from` is the project's folder and the conversation, and `asks` what is asked, where `words` don't say it. What the user
+/// wrote themselves has nothing to answer.
 fn line<H: ProjectsHost>(
     s: &H,
     key: &str,
@@ -119,6 +131,8 @@ fn line<H: ProjectsHost>(
     place: Place,
 ) -> El {
     let look = s.look();
+    let does =
+        if matches!(&place, Place::Session(session) if doing::moved(s, session).is_some()) { "Open" } else { "Answer" };
     let project = home.map(|home| s.store().projects.name(home)).unwrap_or("A project");
     let from = name.map_or_else(|| project.to_owned(), |name| format!("{project}  {name}"));
     let asks = asks.map(|asks| bits::flat(&asks));
@@ -142,6 +156,6 @@ fn line<H: ProjectsHost>(
                 .children(asks)
                 .child(bits::note(look, from).truncate()),
         )
-        .child(rune::text("Answer").font(text::SMALL).color(look.waits).nowrap())
+        .child(rune::text(does).font(text::SMALL).color(look.waits).nowrap())
         .on_press(move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx))
 }

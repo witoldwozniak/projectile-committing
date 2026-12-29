@@ -4,7 +4,7 @@ use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use types::agents::PermissionMode;
-use types::{Attachment, ModelChoice, Prompt, Refusal, Session};
+use types::{Attachment, Deleted, ModelChoice, Prompt, Refusal, Session};
 
 use crate::written::{Attached, Written};
 
@@ -39,6 +39,9 @@ pub struct Draft {
     pub(crate) touched: bool,
     /// The conversation that this one stands in for, because the harness no longer has it.
     pub(crate) instead_of: Option<String>,
+    /// That one, for as long as the user has to be told where the words come from: until they are gone from here, or the
+    /// user has read it.
+    pub(crate) was_in: Option<Deleted>,
     /// What went out with a message and isn't confirmed by [`types::Update::Session`] yet.
     unconfirmed: Picked,
     change: Option<Change>,
@@ -211,6 +214,8 @@ pub(crate) struct Saved {
     pub window: String,
     directory: String,
     begun: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    was_in: Option<Deleted>,
     written: Written,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unsent: Vec<Unsent>,
@@ -244,6 +249,7 @@ impl Draft {
             listens: false,
             touched: false,
             instead_of: None,
+            was_in: None,
             unconfirmed: Picked::default(),
             change: None,
             recalled: None,
@@ -360,7 +366,18 @@ impl Draft {
             directory: self.directory.clone(),
             words: all.iter().find_map(line).or_else(file),
             unsent: self.unsent(),
+            was_in: self.was_in.clone(),
         }
+    }
+
+    /// Lets go of where the words come from once none of them is here any more. Returns whether it did.
+    pub(crate) fn forget_deleted(&mut self) -> bool {
+        let gone = self.was_in.is_some() && self.own().is_empty() && self.unsent.is_empty() && self.later.is_empty();
+        if gone {
+            self.was_in = None;
+            self.touched = true;
+        }
+        gone
     }
 
     /// The person's own message, whatever is on screen.
@@ -873,8 +890,8 @@ impl Draft {
     // Leaving
 
     /// The same for the new conversation `session`, because the harness no longer has this one: all that nobody received,
-    /// and what was picked.
-    pub fn moved_to(&self, session: String) -> Draft {
+    /// and what was picked. `was_in` is what the user has to know of this one.
+    pub fn moved_to(&self, session: String, was_in: Deleted) -> Draft {
         let mut moved = Draft::new(session, self.directory.clone());
         let why = "Its conversation was deleted before it arrived.";
         let mut saved = self.saved(|_| (why.into(), None), why);
@@ -885,6 +902,7 @@ impl Draft {
         }
         moved.begun = false;
         moved.instead_of = Some(self.session.clone());
+        moved.was_in = (!moved.is_empty()).then_some(was_in);
         moved.touched = true;
         moved
     }
@@ -946,6 +964,7 @@ impl Draft {
             window: String::new(),
             directory: self.directory.clone(),
             begun: self.begun,
+            was_in: self.was_in.clone(),
             // An earlier message that is only looked at isn't written.
             written: if self.recalled().is_some() { Written::default() } else { self.own() },
             unsent: self.waiting().cloned().chain(going).chain(later).chain(changed).collect(),
@@ -973,6 +992,7 @@ impl Draft {
             self.list_with(written, why, maybe, if own == Picked::default() { pick.clone() } else { own });
         }
         self.begun |= saved.begun;
+        self.was_in = self.was_in.take().or(saved.was_in);
         self.unknown.extend(saved.unknown);
         let free = self.box_is_empty() && self.ready().is_ok() && !self.edit.is_composing();
         if free && pick == Picked::default() {
@@ -1244,7 +1264,7 @@ mod tests {
         let mut next = Draft::new("ses_root".into(), "/work".into());
         let kept = serde_json::to_value(draft.to_save().unwrap()).unwrap();
         next.load(serde_json::from_value(kept).unwrap(), Comes::First);
-        for after in [draft.moved_to("ses_new".into()), next] {
+        for after in [draft.moved_to("ses_new".into(), Deleted::default()), next] {
             assert_eq!((&*after.edit.text, after.written().chips.len()), ("#first-room", 1));
             assert_eq!(texts(&after), ["on its way", "queued, and changed"]);
             assert_eq!((after.listed()[0].written.files.len(), &after.pick), (1, &draft.pick));

@@ -1061,6 +1061,35 @@ fn a_request_counts_in_the_sum_of_its_project_once() {
     assert_eq!(sums.values().map(|sum| sum.waits).sum::<usize>(), 2);
 }
 
+/// The user was elsewhere when it was deleted, and would look for what they wrote.
+#[test]
+fn words_of_a_deleted_conversation_wait_on_home_and_lead_to_where_they_are() {
+    const SAYS: &str = "These words were in #rose-bed, which was deleted.";
+    let mut drawn = drawn_in(crate::scenes::moved(Look::dark()), (1300.0, 3000.0));
+    settle(&mut drawn);
+    let without = waits::all(&start(Look::dark())).len();
+    assert_eq!(waits::all(&drawn.state).len(), without + 1);
+    let sums = doing::sums(&drawn.state, &doing::goings(&drawn.state));
+    assert_eq!(sums[&folder("Garden")].waits, 1);
+    assert_eq!(sums.values().map(|sum| sum.waits).sum::<usize>(), without + 1, "each once");
+    let said = words(&mut drawn);
+    assert!(said.contains(SAYS) && said.contains("Plant the roses beside the gate"), "{said}");
+    click(&mut drawn, "waits-ses_instead");
+    assert_eq!(drawn.state.place, Place::Session("ses_instead".into()));
+
+    // In the list of conversations it is marked as well.
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("Plant the roses beside the gate, and not, not sent"), "{}", words(&mut drawn));
+
+    // One that somebody read, and one that a message was sent from, only have their words.
+    drawn.state.drafts.last_mut().unwrap().was_in = None;
+    assert_eq!(waits::all(&drawn.state).len(), without);
+    let mut stage = crate::scenes::moved(Look::dark());
+    let begun = types::Session { id: "ses_instead".into(), directory: folder("Garden"), ..Default::default() };
+    stage.hear(Update::Session(Box::new(begun)));
+    assert_eq!(waits::all(&stage).len(), without);
+}
+
 #[test]
 fn a_conversation_that_was_put_away_leaves_no_dot() {
     let mut stage = project(Look::dark());
