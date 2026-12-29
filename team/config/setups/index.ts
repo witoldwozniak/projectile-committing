@@ -19,7 +19,7 @@ import { type Env, hidden, run } from "./run.ts"
 import { own as ownPass, Secrets } from "./secrets.ts"
 import { Problem, SetupFile } from "./setup.ts"
 import { Settings } from "./settings.ts"
-import { kept, shells as sharedShells } from "./shells.ts"
+import { first, kept, shells as sharedShells } from "./shells.ts"
 import { refusing, stopping } from "./shims.ts"
 import { look, type Tool } from "./tools.ts"
 import { refused, type Thread } from "./threads.ts"
@@ -361,7 +361,11 @@ const plugin: Plugin.Plugin = {
 				try {
 					found = await environment(event.cwd, base)
 					const given = Object.fromEntries(found.secret.map((name) => [name, found.env[name]!]))
+					// Nobody could rename them for this one (below). It isn't an agent's as far as is known, so it gets nothing of ours.
+					const loads = want ? [] : first(found.env, base)
+					const names = found.secret.join(" and ")
 					shell = () => {
+						if (loads.length > 0) return names ? stopping(shells, event.shell, `The command didn't run. This project sets ${loads.join(" and ")}, so a command that you type gets no secrets, and it would run without ${names}. An agent can run it, or you in a terminal.`) : event.shell
 						const { path, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, waits: want !== undefined }, { secrets: given, hide: hiding() })
 						want?.ends.push(ended)
 						return path

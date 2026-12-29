@@ -239,6 +239,17 @@ test("a command that the user runs with `!` gets the secrets, hidden in what it 
 	const [output, exit] = await typed("touch ran")
 	expect([output, exit]).toEqual([expect.stringContaining("the secret for LAMP_TOKEN can't be read. Look whether pass://work/lamp/gone is there"), 1])
 	expect(existsSync(join(project, "ran"))).toBe(false)
+	// What a project's variables load first would be loaded before anything of ours, so there it gets no secret, and that is said.
+	writeFileSync(join(project, ".envrc"), "export LD_PRELOAD=/nowhere/first.so\n")
+	server.standin("allowed", `${project}\n`)
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	expect(await typed("touch ran; echo $LAMP_TOKEN")).toEqual([expect.stringMatching(/LD_PRELOAD.*LAMP_TOKEN/s), 1])
+	expect(existsSync(join(project, "ran"))).toBe(false)
+	// Without a secret it runs as in a terminal, and one of an agent gets both.
+	server.setups({})
+	expect(await typed('echo "[$LD_PRELOAD]"')).toEqual([expect.stringContaining("[/nowhere/first.so]"), 0])
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	expect((await server.shell(session, 'echo "[$LD_PRELOAD] ${#LAMP_TOKEN}"')).output).toContain(`[/nowhere/first.so] ${SECRET.length}`)
 }, LIMIT)
 
 test("nothing that an agent has starts a command as if the user had typed it", async () => {
