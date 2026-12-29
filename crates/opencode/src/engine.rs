@@ -356,6 +356,11 @@ impl Opencode {
         }
     }
 
+    /// Whether the server runs on the computer of the window, so that both see the same folders.
+    pub fn is_here(&self) -> bool {
+        self.computer.is_some()
+    }
+
     /// Asks `computer` for what only a computer can tell.
     pub fn on_computer(mut self, computer: Arc<dyn Computer>) -> Opencode {
         self.computer = Some(computer);
