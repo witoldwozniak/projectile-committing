@@ -60,6 +60,13 @@ test("a command that touches the setup is refused, however the path is written",
 		"cd ~/.local && rg token",
 		"tar czf x.tgz ~/.local/share",
 		"cp -r ~/.config /tmp/x",
+		"nc -U ~/.local/share/projectile-committing/phone.sock",
+		"socat - UNIX-CONNECT:$HOME/.local/share/projectile-committing/phone.sock",
+		"socat - unix:../../.local/share/projectile-committing/phone.sock,type=1",
+		"podman run -v ~/.config/projectile-committing:/x image cat /x/setups.json",
+		"podman run -v ~/.config:/x:ro image cat /x/projectile-committing/setups.json",
+		"podman run --volume=~:/x image ls /x",
+		"docker run --mount type=bind,src=../../.config,dst=/x image ls /x",
 		"ln -s ~/.config x",
 		"cat ../link/projectile-committing/setups.json",
 		"cat ../link/*/setups.json",
@@ -91,7 +98,7 @@ test("a command that touches the setup is refused, however the path is written",
 })
 
 test("a command that may touch it is asked for", () => {
-	for (const command of ["echo '{}' > $F/setups.json", "cat $D/tracker.json", 'cd "$D" && rm setups.json', "rm ~/.config/$X/setups.json", "cat ~/.config/$X", "rm -rf $X/.config"]) expect([command, named(command)]).toEqual([command, "ask"])
+	for (const command of ["echo '{}' > $F/setups.json", "cat $D/tracker.json", 'cd "$D" && rm setups.json', "rm ~/.config/$X/setups.json", "cat ~/.config/$X", "rm -rf $X/.config", "podman run -v $HOME/.config:/x image ls /x"]) expect([command, named(command)]).toEqual([command, "ask"])
 })
 
 test("a folder is refused for what is in it, and not for what could be", () => {
@@ -110,6 +117,16 @@ test("other places for the folders count too", () => {
 
 test("everything else is left alone", () => {
 	for (const command of [
+		"podman run -v .:/work -v ~/work/lamp/src:/src:ro image bun test",
+		"podman run -p 8080:80 -v data:/var/lib/x image",
+		"docker run --mount type=bind,src=$PWD,dst=/x image ls /x",
+		"scp a.txt host:/tmp/a.txt",
+		"git show origin/main:src/a.ts",
+		"git fetch origin main:refs/remotes/origin/x",
+		"curl https://example.com/a:b/c,d",
+		"PATH=$HOME/bin:/usr/bin:$PATH make",
+		"rsync -a src/ host:~/lamp/",
+		"git commit -m 'Guard: ~/.config/projectile-committing:/x is refused'",
 		"cat setups.json",
 		"rm *.json",
 		"rm -rf *",

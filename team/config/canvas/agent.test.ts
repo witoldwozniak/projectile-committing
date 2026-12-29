@@ -31,7 +31,7 @@ beforeEach(async () => {
 	tools = new Map()
 	const context = {
 		options: { panes: 6 },
-		location: { directory },
+		location: { directory, project: { canonical: directory } },
 		rpc: { register: async (_: object, methods: object) => (Object.assign(calls, methods), { events: { emit: async () => {} } }) },
 		storage: {
 			get: async (key: string) => kept.get(key),
@@ -51,6 +51,7 @@ beforeEach(async () => {
 		session: {
 			get: async ({ sessionID }: { sessionID: string }) => {
 				if (sessionID !== THREAD) throw { _tag: "SessionNotFoundError" }
+				return { location: { directory }, time: {} }
 			},
 		},
 	}
@@ -132,4 +133,16 @@ test("an agent learns how to write what the user can change too", async () => {
 	expect(await look({ kind: "3D build" })).not.toContain("holds this")
 	expect(await look({})).not.toContain(".sheet.json")
 	expect(look({ kind: "song" })).rejects.toThrow("knows no")
+})
+
+test("an agent keeps a new file, but not while the user types in it", async () => {
+	mkdirSync(join(directory, ".projectile/new"), { recursive: true })
+	const file = ".projectile/new/Document.md"
+	writeFileSync(join(directory, file), "words")
+	await tools.get("canvas_show")!({ file })
+	await window("typing", { path: file, until: Date.now() + 60_000 })
+	await expect(tools.get("canvas_keep")!({ file })).rejects.toThrow("The user types in")
+	await window("typing", { path: file, until: 0 })
+	expect(await tools.get("canvas_keep")!({ file, as: "docs/plan.md" })).toBe('It is "docs/plan.md" now.')
+	await expect(tools.get("canvas_keep")!({ file })).rejects.toThrow("There is no file")
 })

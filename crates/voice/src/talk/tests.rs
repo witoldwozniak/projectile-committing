@@ -269,6 +269,66 @@ fn the_text_of_an_older_recording_is_not_taken_for_the_newer_one() {
 }
 
 #[test]
+fn who_stops_in_the_middle_of_a_sentence_gets_more_time_but_not_for_ever() {
+    // The model takes the pause for the end, and the words say that it isn't one.
+    for (pause, turns) in [(2.0, vec!["Run the tests and then stop."]), (4.0, vec!["Run the tests and.", "Then stop."])]
+    {
+        let mut room = room();
+        room.says = Ok("Run the tests and.".into());
+        room.user_talks(1.0);
+        room.silence(1.0);
+        assert_eq!((room.turns(), room.states().last()), (vec![], Some(&State::Hearing)), "it still listens");
+        room.silence(pause - 1.0);
+        room.says = Ok(turns[turns.len() - 1].into());
+        room.user_talks(1.0);
+        room.silence(1.0);
+        let heard: Vec<&str> = room.turns().into_iter().map(|(text, _)| text).collect();
+        assert_eq!(heard, turns, "{pause}");
+    }
+    // It isn't written down twice for that, and a sentence that really ends so goes out.
+    let mut room = room();
+    room.says = Ok("Turn it off, but.".into());
+    room.user_talks(1.0);
+    room.silence(2.8);
+    assert_eq!(room.turns(), []);
+    room.says = Err("it was asked again".into());
+    room.silence(0.4);
+    assert_eq!(room.turns(), [("Turn it off, but.", None)]);
+}
+
+#[test]
+fn what_is_said_soon_after_a_turn_goes_on_with_it() {
+    let follows = |room: &Room| -> Vec<bool> {
+        room.told
+            .iter()
+            .filter_map(|tell| if let Tell::Turn { follows, .. } = tell { Some(*follows) } else { None })
+            .collect()
+    };
+    for (pause, answer, expected) in [(2.0, false, true), (7.0, false, false), (2.0, true, false)] {
+        let mut room = room();
+        room.user_talks(1.0);
+        room.silence(1.0);
+        if answer {
+            room.answer("a", "All right. ");
+        }
+        room.silence(pause);
+        room.user_talks(1.0);
+        room.silence(1.0);
+        assert_eq!(follows(&room), [false, expected], "{pause} {answer}");
+    }
+    // Who holds a key says themselves where a message ends.
+    let mut room = room();
+    room.talk.choose(Choices { hold: true, ..Choices::default() });
+    for _ in 0..2 {
+        room.talk.hold(true);
+        room.user_talks(1.0);
+        room.talk.hold(false);
+        room.silence(0.5);
+    }
+    assert_eq!(follows(&room), [false, false]);
+}
+
+#[test]
 fn a_noise_begins_nothing() {
     let mut room = room();
     for _ in 0..5 {
@@ -761,7 +821,13 @@ fn words_belong_to_the_thread_where_they_were_said() {
         let turns: Vec<&Tell> = room.told.iter().filter(|tell| matches!(tell, Tell::Turn { .. })).collect();
         assert_eq!(
             turns,
-            [&Tell::Turn { to: "here".into(), text: "Run the tests.".into(), heard: None, check: false }],
+            [&Tell::Turn {
+                to: "here".into(),
+                text: "Run the tests.".into(),
+                heard: None,
+                check: false,
+                follows: false
+            }],
             "{silence}"
         );
         assert_eq!(room.played(), "One two three.", "the answer there isn't cut off by it");

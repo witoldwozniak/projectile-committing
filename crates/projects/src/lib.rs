@@ -32,7 +32,7 @@ use rune::{El, Key, KeyEvent, Tx, row};
 use types::{Command, Update, tracker};
 
 pub use asks::{
-    UPDATE_NOW, Wanted, need_catalogs, ours as is_ours, removed as record_removed, sent as report_asked,
+    UPDATE_NOW, Wanted, need_catalogs, ours as is_ours, removed as record_removed, sent as report_asked, stops_again,
     wanted as wanted_reports, without_record,
 };
 pub use channels::view as channels;
@@ -42,8 +42,8 @@ pub use finder::{Mode, Offered, open as open_finder};
 pub use icons::{found as found_icon, icon};
 pub use kept::PART;
 pub use notes::{
-    Choice, Chosen, Note, choose, chosen as chosen_in_notes, not_passed_on, questions, questions_gone,
-    show as show_note, take_back as take_back_note,
+    Choice, Chosen, Note, asks as asks_in_a_note, choose, chosen as chosen_in_notes, not_passed_on, questions,
+    questions_gone, show as show_note, take_back as take_back_note,
 };
 pub use scenes::scenes;
 pub use settings::{delivered as delivered_versions, delivers, rest};
@@ -338,8 +338,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= asks::poll(s, tx);
     changed |= read_thread(s);
     changed |= notes::poll(s, tx);
-    settled::poll(s);
-    changed
+    changed | settled::poll(s, tx)
 }
 
 /// Reads what an earlier window kept.
