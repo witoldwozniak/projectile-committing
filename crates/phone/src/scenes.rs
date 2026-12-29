@@ -408,7 +408,7 @@ mod tests {
             id: "ses_duel_a".into(),
             title: "Attempt A: Light it".into(),
             project,
-            directory,
+            directory: directory.clone(),
             model: Some(model),
             cost: 7.77,
             created: 1,
@@ -426,6 +426,8 @@ mod tests {
         let ask = types::Ask::Approval(approval);
         let request = types::Request { id: "per_a".into(), session: Some("ses_duel_a".into()), directory: None, ask };
         harness.says.push_back(Update::Asked(request));
+        // The filter asks for it by itself, because a name in it would have to be hidden too.
+        harness.says.push_back(Update::Catalog { directory, catalog: Ok(types::Catalog::default()) });
         let records = Box::new(tracker::Nowhere::default());
         let mut app = App::new(Box::new(harness), records, Settings::default(), Box::new(Memory::default()));
         let mut tx = Tx::default();

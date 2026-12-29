@@ -297,6 +297,7 @@ impl Service {
                 for update in self.outside.agents.poll() {
                     self.blind.hear(update).into_iter().for_each(|update| self.take(update, now));
                 }
+                self.ask_for_names();
             }
             Heard::Tracker(news) => self.hear_tracker(news, now),
             Heard::Settings(Ok(settings)) => {
@@ -582,11 +583,22 @@ impl Service {
         }
     }
 
+    /// Asks what the models in a duel are called, so that no notification says it. The rest of what the filter wants is for
+    /// those who show conversations.
+    fn ask_for_names(&mut self) {
+        for command in self.blind.commands() {
+            if matches!(command, Command::Catalog { .. }) {
+                self.outside.agents.send(command);
+            }
+        }
+    }
+
     /// Takes in what the tracker has, as far as it may be told.
     fn take_in(&mut self, update: Written, now: Time) {
         let (told, said) = self.blind.hear_tracker(update);
         told.into_iter().for_each(|update| self.records.apply(update));
         said.into_iter().for_each(|update| self.take(update, now));
+        self.ask_for_names();
     }
 
     /// Takes in a record that is new or changed, unless it was taken in before.
@@ -1584,6 +1596,8 @@ impl Service {
         let goes_on = self.store.works(id) || self.store.working().any(|other| self.store.family.descends(other, id));
         let halted = session.halted.is_some();
         let seen = session.viewed.is_some_and(|viewed| viewed >= idle);
+        // An attempt in a duel that the user has compared with the others and decided since.
+        let seen = seen || types::blind::is_compared(&self.records, session);
         if session.idle != Some(idle) || goes_on || halted || seen {
             return;
         }

@@ -121,6 +121,8 @@ pub(crate) fn empty(look: Look) -> Window {
         ..Catalog::default()
     };
     hear(&mut window, Update::Catalog { directory: HOME.into(), catalog: Ok(catalog) });
+    // The tracker's first list. Before it nobody knows whether something has to be hidden.
+    window.part.blind.hear_tracker(tracker::Update::All(Vec::new()));
     let limit = |name: &str, percent| Limit { name: name.into(), percent: Some(percent), ..Limit::default() };
     let limits = vec![limit("5 hours", 62.0), limit("Week", 31.0)];
     hear(

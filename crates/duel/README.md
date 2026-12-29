@@ -9,7 +9,7 @@ none. The choices add up to a table.
 | `src/compare.rs` | The attempts side by side on the display, and the choice |
 | `src/list.rs` | "Duels" on the start screen: suggestions, those that run, those that wait for the choice |
 | `src/table.rs` | Which model won how often, and the words for the list of models in the text box |
-| [`../types/src/blind.rs`](../types/src/blind.rs) | What keeps a duel blind, for the window and for Delivery |
+| [`../types/src/blind.rs`](../types/src/blind.rs) | What keeps a duel blind, for every program with a store: the window, Delivery, the phone and its server |
 | [`../../team/config/tasks/duels.ts`](../../team/config/tasks/duels.ts) | The plugin's side: it runs the attempts, and does what follows the choice |
 
 ## How a duel goes
@@ -48,6 +48,12 @@ duel counts, and of a suggestion only what its maker wrote for it (`is_part` in 
 `Blind` stands before the store, so no view has to know about duels. Until the choice it takes out of an attempt: model, provider,
 cost, tokens, all times, which one is through, what its conversation says, which limit stopped it, and in every other text the
 names of the models that take part. The usage page has the use of all attempts in one line, "A duel that runs".
+
+What isn't known to be harmless is held back. A request says only that something waits until it is known who asks, what each
+attempt runs on and what people call that, and it can't be allowed before. The filter asks for those names by itself
+(`Command::Catalog` from `Blind::commands`), so a program with a store has to send what it wants. What went wrong with an attempt
+is told without the reason, which often names the provider, and whole after the choice. A test goes through the orders in which all
+of this can arrive.
 
 **The limits of blindness:**
 

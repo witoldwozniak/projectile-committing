@@ -202,7 +202,7 @@ fn an_attempt_that_needs_the_user_says_what_it_needs() {
     hear(&mut drawn.state, lost);
     look(&mut drawn);
     assert_eq!(drawn.state.part.state.answers[&id].text, "Yes, also then.");
-    assert!(words(&mut drawn).contains("The server is gone."));
+    assert!(words(&mut drawn).contains("It didn't work. The reason is hidden until you have chosen"));
 }
 
 #[test]
@@ -226,9 +226,11 @@ fn a_used_up_limit_is_said_without_which_one_it_is() {
     let go_on = Command::GoOn { session: session("lamp", 2), model: None, at: None };
     assert_eq!(drawn.state.done.last(), Some(&Done::Sent(go_on)));
     let ticket = Ticket(drawn.state.done.len() as u64);
+    let go_on = Command::GoOn { session: session("lamp", 2), model: None, at: None };
+    drawn.state.part.blind.asked(ticket, &go_on);
     hear(&mut drawn.state, Update::Refused { ticket, why: Refusal::Failed("Not now.".into()) });
     look(&mut drawn);
-    assert!(words(&mut drawn).contains("Not now."));
+    assert!(words(&mut drawn).contains("It didn't work. The reason is hidden until you have chosen"));
     click(&mut drawn, &format!("duel-stop-{}", attempt("lamp", 2)));
     let [.., (_, Content::Event(event), 0), (id, Content::Task(task), _)] = &saved(&drawn.state)[..] else { panic!() };
     assert_eq!((&event.who, event.what), (&Author::User, Happened::Failed), "the user's word comes first");

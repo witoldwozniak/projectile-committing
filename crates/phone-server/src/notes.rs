@@ -109,6 +109,8 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec
 
     // A thread reports to its coordinator, which tells the user.
     let ended = store.all_conversations().into_iter().filter(|session| session.unread() && !store.works(&session.id));
+    // The user has just compared the attempts of a duel, and the choice shows them as conversations like any other.
+    let ended = ended.filter(|session| !types::blind::is_compared(&store.records, session));
     let ended = ended.filter_map(|session| {
         let idle = session.idle.filter(|idle| *idle >= since)?;
         let title = match session.outcome? {
@@ -414,7 +416,7 @@ mod tests {
             let (told, _) = blind.hear_tracker(tracker::Update::Record(Box::new(record)));
             told.into_iter().for_each(|update| store.records.apply(update));
         };
-        hear(&mut store, "duel_1", Content::Duel(duel));
+        hear(&mut store, "duel_1", Content::Duel(duel.clone()));
         hear(&mut store, "task_a", task(TaskState::Done, "ses_duel_a"));
         hear(&mut store, "task_b", task(TaskState::NeedsUser, "ses_duel_b"));
         let failed = Session { model: Some(model("heron-2")), title: "Attempt A".into(), ..Session::default() };
@@ -430,5 +432,17 @@ mod tests {
         let (told, _) = blind.hear_tracker(tracker::Update::Record(Box::new(through)));
         told.into_iter().for_each(|update| store.records.apply(update));
         assert_eq!(texts(&store), ["All attempts in a duel are through, and you choose."]);
+        // After the choice they are conversations like any other, and the user knows how they ended.
+        let decided = Duel { choice: Some(tracker::Verdict::Tie), ..duel };
+        let (told, said) = blind.hear_tracker(tracker::Update::Record(Box::new(sample(
+            "duel_1",
+            Author::User,
+            9,
+            Content::Duel(decided),
+        ))));
+        told.into_iter().for_each(|update| store.records.apply(update));
+        said.into_iter().for_each(|update| store.apply(update));
+        assert!(store.session("ses_duel_a").unwrap().unread());
+        assert_eq!(texts(&store), [""; 0]);
     }
 }

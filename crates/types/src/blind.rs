@@ -3,7 +3,11 @@
 //! [`Blind`] stands between what the harness and the tracker say and the [`Store`](crate::Store), so no view has to know of
 //! it. It takes out of everything about an attempt what could tell one from another: the model, the provider, tokens, cost,
 //! times, which one is through first, and the names of the models in texts. The real data stays here, and goes out when the
-//! choice is in the tracker. The window and the program that delivers to agents both use it.
+//! choice is in the tracker. Every program that has a store uses it: the window, the one that delivers to agents, the phone and
+//! its server.
+//!
+//! What isn't known to be harmless is held back: a request whose session nobody has told of yet, and one of an attempt as
+//! long as it isn't known what people call the models ([`Blind::is_sure`]).
 //!
 //! The session of an attempt begins with [`SESSION`]. So it is also hidden while the tracker can't be heard.
 
@@ -12,10 +16,11 @@ use std::sync::LazyLock;
 
 use serde_json::Value;
 
+use crate::agents::Place;
 use crate::tracker::{self, Author, Content, Duel, Record, Records, Task, TaskState, Verdict};
 use crate::{
-    Ask, Command, Family, Halt, Message, ModelChoice, Notice, Refusal, Request, Session, Spent, Store, Ticket, Update,
-    UsageOf,
+    Ask, Command, Family, Halt, Message, ModelChoice, Notice, Questions, Refusal, Request, Runs, Session, Spent, Store,
+    Ticket, Update, UsageOf,
 };
 
 /// How the id of an attempt's session begins (`team/config/tasks/duels.ts`).
@@ -24,6 +29,12 @@ pub const SESSION: &str = "ses_duel";
 pub const HIDDEN: &str = "[hidden]";
 /// What the use of all attempts is called in a sum, in place of a model.
 pub const RUNS: &str = "A duel that runs";
+/// What stands in place of a request that isn't known to be harmless. It has no questions, so nobody can allow it unseen.
+pub const HELD: &str = "something that can't be shown yet, because it could tell whose an attempt in a duel is";
+/// The end of a sentence about an attempt whose reason could tell the model.
+const LATER: &str = "The reason is hidden until you have chosen in the duel.";
+/// The same before the tracker has said which duels there are.
+const SOON: &str = "The reason is shown once it is known whether a duel is open.";
 /// A shorter part of a name stands in too many other words.
 const SHORTEST: usize = 3;
 
@@ -105,6 +116,21 @@ pub fn waiting(store: &Store) -> Vec<(&Record, Option<usize>)> {
     all
 }
 
+/// Whether what the session did last is no news: it was an attempt then, and the user has compared it and chosen since.
+pub fn is_compared(records: &Records, session: &Session) -> bool {
+    let theirs = |id: &String| match records.get(id).map(|record| &record.content) {
+        Some(Content::Task(task)) => task.session.as_deref() == Some(&*session.id),
+        _ => false,
+    };
+    is_attempt(&session.id)
+        && records.iter().any(|record| match &record.content {
+            Content::Duel(duel) if record.made.by == Author::User && duel.choice.is_some() => {
+                duel.attempts.iter().any(theirs) && session.idle.is_none_or(|idle| idle <= record.changed.at)
+            }
+            _ => false,
+        })
+}
+
 #[derive(Default)]
 pub struct Blind {
     duels: BTreeMap<String, Record>,
@@ -116,11 +142,27 @@ pub struct Blind {
     works: HashSet<String>,
     /// What the window was told last about who works.
     said: HashMap<String, bool>,
-    requests: Vec<Request>,
+    /// All that wait, as the harness has them, each with how it was told last.
+    requests: Vec<(Request, Request)>,
+    /// What the attempts run on, by task and by session. The plugin takes it out of the record, and a session can go.
+    models: HashMap<String, ModelChoice>,
+    /// The harness has listed every conversation, and the tracker every record.
+    listed: bool,
+    recorded: bool,
     /// The attempts that nothing is hidden of any more.
     shown: HashSet<String>,
     /// What each model and its provider are called.
     names: HashMap<(String, String), [String; 2]>,
+    /// The models that the harness has no name for.
+    nameless: HashSet<(String, String)>,
+    /// The folders whose models were asked for because of a duel.
+    catalogs: HashSet<String>,
+    /// What can only be told once it is sure what has to be hidden in it.
+    held: Vec<Update>,
+    /// What went wrong, whole, each with the attempt that it is about when that is known.
+    problems: Vec<(Option<String>, String)>,
+    /// What may be out of date or missing, whole and as it was told.
+    trouble: (Vec<String>, Vec<String>),
     /// The sessions whose messages arrive.
     open: HashSet<String>,
     asked: HashMap<Ticket, Asked>,
@@ -139,12 +181,24 @@ pub enum Role {
     Lost,
 }
 
+/// How much of a request may be shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sight {
+    Whole,
+    /// Without the names of models.
+    Masked,
+    /// Only that something waits.
+    Held,
+}
+
 /// An answer that has to be changed.
 enum Asked {
     /// The use of an attempt alone.
     Use,
     /// What changed in the folder of an attempt.
     Changes,
+    /// Anything else that was asked of an attempt.
+    Attempt,
     /// The use of all, or of a project with a duel in it.
     Sum { left: usize, all: Option<Vec<Spent>>, theirs: Vec<Spent>, refused: Option<Refusal> },
 }
@@ -154,6 +208,17 @@ impl Blind {
 
     /// What may be known of `update`, in its place.
     pub fn hear(&mut self, update: Update) -> Vec<Update> {
+        // Asked for again only when something else happens, not in a circle.
+        let unread = matches!(update, Update::Catalog { catalog: Err(_), .. });
+        let mut told = self.told(update);
+        told.extend(self.settle());
+        if !unread {
+            self.want_names();
+        }
+        told
+    }
+
+    fn told(&mut self, update: Update) -> Vec<Update> {
         match update {
             Update::Session(session) => self.session(*session),
             Update::Gone(session) => {
@@ -191,32 +256,87 @@ impl Blind {
             {
                 Vec::new()
             }
-            Update::Asked(request) if request.session.as_deref().is_some_and(|session| self.hides(session)) => {
-                self.requests.retain(|known| known.id != request.id);
-                self.requests.push(request.clone());
-                vec![Update::Asked(self.request(request))]
+            Update::Connected => {
+                // The list comes anew, and with it what began meanwhile.
+                self.listed = false;
+                vec![Update::Connected]
+            }
+            Update::AllSessions => {
+                self.listed = true;
+                vec![Update::AllSessions]
+            }
+            Update::Asked(request) => {
+                self.requests.retain(|(known, _)| known.id != request.id);
+                let told = self.request(&request);
+                self.requests.push((request, told.clone()));
+                vec![Update::Asked(told)]
             }
             Update::Answered(request) => {
-                self.requests.retain(|known| known.id != request);
+                self.requests.retain(|(known, _)| known.id != request);
                 vec![Update::Answered(request)]
             }
             Update::AskedChange { request, path, patch } => {
-                let hidden = self.requests.iter().any(|known| {
-                    known.id == request && known.session.as_deref().is_some_and(|session| self.hides(session))
-                });
-                let patch = if hidden { hide(&patch, &self.all_names()) } else { patch };
-                vec![Update::AskedChange { request, path, patch }]
+                let known = self.requests.iter().find(|(known, _)| known.id == request).map(|(known, _)| known);
+                match known.map(|known| self.sight(known)) {
+                    Some(Sight::Held) => {
+                        self.held.push(Update::AskedChange { request, path, patch });
+                        Vec::new()
+                    }
+                    Some(Sight::Masked) => {
+                        let names = self.all_names();
+                        let (path, patch) = (hide(&path, &names), hide(&patch, &names));
+                        vec![Update::AskedChange { request, path, patch }]
+                    }
+                    Some(Sight::Whole) | None => vec![Update::AskedChange { request, path, patch }],
+                }
+            }
+            Update::Problem(text) => vec![Update::Problem(self.problem(text))],
+            Update::Trouble(all) => {
+                let told = self.trouble(&all);
+                self.trouble = (all, told.clone());
+                vec![Update::Trouble(told)]
+            }
+            Update::MessagesFailed { session, .. } if self.hides(&session) => {
+                let why = format!("The messages didn't load. {LATER}");
+                vec![Update::MessagesFailed { session, why }]
+            }
+            Update::NotSent { session, message, text, files, why } if self.hides(&session) => {
+                vec![Update::NotSent { session, message, text, files, why: self.neutral(why, true) }]
+            }
+            Update::Terminals { ref session, .. } if self.hides(session) => Vec::new(),
+            Update::RanWith { ticket, model } => {
+                let theirs = matches!(self.asked.get(&ticket), Some(Asked::Attempt));
+                if theirs {
+                    self.asked.remove(&ticket);
+                }
+                vec![Update::RanWith { ticket, model: model.filter(|_| !theirs) }]
+            }
+            Update::Done(ticket) => {
+                self.asked.remove(&ticket);
+                vec![Update::Done(ticket)]
             }
             Update::Catalog { directory, catalog } => {
                 for model in catalog.iter().flat_map(|catalog| &catalog.models) {
                     let names = [model.name.clone(), model.provider_name.clone()];
                     self.names.insert((model.provider.clone(), model.id.clone()), names);
                 }
+                let asked = self.catalogs.remove(&directory);
+                if asked && catalog.is_ok() {
+                    self.nameless.extend(self.unnamed());
+                }
                 vec![Update::Catalog { directory, catalog }]
             }
             Update::Usage { ticket, spent } => self.usage(ticket, Ok(spent)),
-            Update::Refused { ticket, why } => self.usage(ticket, Err(why)),
+            Update::Refused { ticket, why } => {
+                let theirs = matches!(self.asked.get(&ticket), Some(Asked::Attempt | Asked::Changes));
+                let why = self.neutral(why, theirs);
+                self.usage(ticket, Err(why))
+            }
             Update::Changes { ticket, mut changes } => {
+                if matches!(self.asked.get(&ticket), Some(Asked::Changes)) && !self.is_sure() {
+                    self.held.push(Update::Changes { ticket, changes });
+                    return Vec::new();
+                }
                 if let Some(Asked::Changes) = self.asked.remove(&ticket) {
                     let names = self.all_names();
                     for change in &mut changes {
@@ -233,6 +353,9 @@ impl Blind {
         self.family.learn(&session.id, session.parent.as_deref().or(session.forked_from.as_deref()));
         let Some(attempt) = self.attempt(&session.id) else { return vec![Update::Session(Box::new(session))] };
         let hidden = self.hides(&session.id);
+        if let Some(model) = &session.model {
+            self.models.insert(session.id.clone(), model.clone());
+        }
         self.sessions.insert(session.id.clone(), session.clone());
         if !hidden {
             self.shown.insert(attempt);
@@ -262,20 +385,67 @@ impl Blind {
         }
     }
 
-    fn request(&self, mut request: Request) -> Request {
+    /// How much of a request may be shown now.
+    fn sight(&self, request: &Request) -> Sight {
+        let hidden = match &request.session {
+            Some(session) if self.attempt(session).is_some() => self.hides(session),
+            // Nobody has told yet whether an attempt started it.
+            Some(session) if self.family.root(session).is_none() => {
+                let open = self.duels().any(|(record, duel)| is_open(record, duel));
+                return if open || !self.recorded { Sight::Held } else { Sight::Whole };
+            }
+            Some(_) => false,
+            None => request.directory.as_ref().is_some_and(|directory| {
+                self.sessions.values().any(|session| session.directory == *directory && self.hides(&session.id))
+            }),
+        };
+        match hidden {
+            false => Sight::Whole,
+            true if self.is_sure() => Sight::Masked,
+            true => Sight::Held,
+        }
+    }
+
+    /// The request as it may be shown now.
+    fn request(&self, request: &Request) -> Request {
+        let mut request = request.clone();
+        let sight = self.sight(&request);
+        if sight == Sight::Whole {
+            return request;
+        }
         let names = self.all_names();
         let hide = |text: &mut String| *text = hide(text, &names);
         request.session = request.session.map(|session| self.attempt(&session).unwrap_or(session));
+        if sight == Sight::Held {
+            request.ask = Ask::Questions(Questions { title: HELD.into(), questions: Vec::new() });
+            return request;
+        }
         match &mut request.ask {
             Ask::Approval(approval) => {
                 hide(&mut approval.message);
-                approval.resources.iter_mut().for_each(hide);
+                let paths = approval.cut.iter_mut().chain(&mut approval.uncompared).chain(&mut approval.replaces);
+                paths
+                    .chain(&mut approval.resources)
+                    .chain(&mut approval.always)
+                    .chain(&mut approval.folder)
+                    .for_each(hide);
+                approval.moves.iter_mut().flat_map(|moved| [&mut moved.from, &mut moved.to]).for_each(hide);
                 approval.input.iter_mut().for_each(|(_, text)| hide(text));
+                if let Some(automation) = &mut approval.automation {
+                    hide(&mut automation.name);
+                    automation.when.iter_mut().for_each(hide);
+                    if let Some(Runs::Command(text) | Runs::Code(text) | Runs::Prompt(text)) = &mut automation.runs {
+                        hide(text);
+                    }
+                }
                 if let Some(step) = &mut approval.step {
                     hide(&mut step.title);
                     hide(&mut step.output);
                     hide_in(&mut step.input, &names);
-                    step.changes.iter_mut().filter_map(|change| change.patch.as_mut()).for_each(hide);
+                    for change in &mut step.changes {
+                        hide(&mut change.path);
+                        change.patch.iter_mut().for_each(hide);
+                    }
                 }
             }
             Ask::Questions(questions) => {
@@ -293,6 +463,83 @@ impl Blind {
         request
     }
 
+    /// Tells again what may be shown otherwise now: more of it, because it is known by now whose it is, or less.
+    fn settle(&mut self) -> Vec<Update> {
+        let now: Vec<Request> = self.requests.iter().map(|(request, _)| self.request(request)).collect();
+        let mut said = Vec::new();
+        for ((_, told), now) in self.requests.iter_mut().zip(now) {
+            if *told != now {
+                *told = now.clone();
+                said.push(Update::Asked(now));
+            }
+        }
+        for update in std::mem::take(&mut self.held) {
+            said.extend(self.told(update));
+        }
+        let trouble = self.trouble(&self.trouble.0);
+        if trouble != self.trouble.1 {
+            self.trouble.1 = trouble.clone();
+            said.push(Update::Trouble(trouble));
+        }
+        for (attempt, text) in std::mem::take(&mut self.problems) {
+            if attempt.as_ref().map_or(self.hides_any() || !self.is_sure(), |attempt| self.hides(attempt)) {
+                self.problems.push((attempt, text));
+            } else {
+                said.push(Update::Problem(text));
+            }
+        }
+        said
+    }
+
+    /// What may be said of something that went wrong. The rest is said after the choice.
+    fn problem(&mut self, text: String) -> String {
+        let about = |session: &&Session| !session.title.is_empty() && text.contains(&session.title);
+        let attempt = self.sessions.values().filter(about).find_map(|session| self.attempt(&session.id));
+        if let Some(attempt) = attempt.filter(|attempt| self.hides(attempt)) {
+            let title = self.sessions.get(&attempt).map_or("An attempt", |session| &session.title);
+            let said = format!("{}: something went wrong. {LATER}", hide(title, &self.all_names()));
+            self.problems.push((Some(attempt), text));
+            return said;
+        }
+        if !self.is_sure() {
+            self.problems.push((None, text));
+            return format!("Something went wrong. {}", self.later());
+        }
+        hide(&text, &self.all_names())
+    }
+
+    /// What may be said of what is missing.
+    fn trouble(&self, all: &[String]) -> Vec<String> {
+        if !all.is_empty() && !self.is_sure() {
+            return vec![format!("Something may be out of date or missing. {}", self.later())];
+        }
+        let names = self.all_names();
+        all.iter().map(|text| hide(text, &names)).collect()
+    }
+
+    fn later(&self) -> &'static str {
+        if self.hides_any() { LATER } else { SOON }
+    }
+
+    /// A refusal without what could tell a model. `theirs`: it is about an attempt, so the provider may speak in it.
+    fn neutral(&self, why: Refusal, theirs: bool) -> Refusal {
+        let names = self.all_names();
+        let theirs = theirs || !self.is_sure();
+        let hide = |text: String| hide(&text, &names);
+        let whole = |text: String| if theirs { format!("It didn't work. {}", self.later()) } else { hide(text) };
+        match why {
+            Refusal::Failed(text) => Refusal::Failed(whole(text)),
+            Refusal::Unsure(text) => Refusal::Unsure(whole(text)),
+            Refusal::NotSupported(text) => Refusal::NotSupported(hide(text)),
+            Refusal::Changed(text) => Refusal::Changed(hide(text)),
+            Refusal::NoFile { why, path } => Refusal::NoFile { why: hide(why), path },
+            Refusal::Overwrites { why, files, unclear } => Refusal::Overwrites { why: hide(why), files, unclear },
+            Refusal::Outdated { why, files } => {
+                Refusal::Outdated { why: hide(why), files: files.into_iter().map(hide).collect() }
+            }
+        }
+    }
+
     // What the tracker says
 
     /// What may be known of `update`, and what that changes about sessions.
@@ -300,6 +547,7 @@ impl Blind {
         use tracker::Update as Told;
         let told = match update {
             Told::All(records) => {
+                self.recorded = true;
                 self.duels.clear();
                 self.tasks.clear();
                 records.iter().for_each(|record| self.keep(record));
@@ -329,6 +577,8 @@ impl Blind {
         };
         let mut said = self.reveal();
         said.extend(self.turn());
+        said.extend(self.settle());
+        self.want_names();
         (told, said)
     }
 
@@ -338,6 +588,11 @@ impl Blind {
             Content::Task(_) => &mut self.tasks,
             _ => return,
         };
+        if let Content::Task(task) = &record.content
+            && let Some(model) = &task.model
+        {
+            self.models.insert(record.id.clone(), model.clone());
+        }
         // An answer can be older than a change that came before it.
         if kept.get(&record.id).is_none_or(|known| known.revision <= record.revision) {
             kept.insert(record.id.clone(), record.clone());
@@ -396,8 +651,6 @@ impl Blind {
                 self.said.remove(&id);
                 said.push(Update::Session(Box::new(session)));
                 said.push(Update::Works { session: id.clone(), works: self.works.contains(&id) });
-                let theirs = self.requests.extract_if(.., |request| request.session.as_deref() == Some(&*id));
-                said.extend(theirs.map(Update::Asked));
                 if self.open.contains(&id) {
                     self.later.push(Command::Reload { session: id });
                 }
@@ -498,20 +751,74 @@ impl Blind {
         models
     }
 
+    /// What the attempts that are hidden run on, and what they started.
+    fn hidden_models(&self) -> HashSet<(String, String)> {
+        let open = self.duels().filter(|(record, duel)| is_open(record, duel));
+        let tasks = open.flat_map(|(_, duel)| &duel.attempts);
+        let run = self.sessions.keys().filter(|id| self.hides(id));
+        let models = tasks.chain(run).filter_map(|id| self.models.get(id));
+        models.map(|model| (model.provider.clone(), model.id.clone())).collect()
+    }
+
+    /// Those of them of which it isn't known what people call them.
+    fn unnamed(&self) -> Vec<(String, String)> {
+        let known = |model: &(String, String)| self.names.contains_key(model) || self.nameless.contains(model);
+        self.hidden_models().into_iter().filter(|model| !known(model)).collect()
+    }
+
+    /// Whether an attempt is known of which nothing may be said yet.
+    fn hides_any(&self) -> bool {
+        self.duels().any(|(record, duel)| is_open(record, duel)) || self.sessions.keys().any(|id| self.hides(id))
+    }
+
+    /// Whether it is known what has to be hidden: on what each attempt runs, and what people call that.
+    fn is_sure(&self) -> bool {
+        let mut open = self.duels().filter(|(record, duel)| is_open(record, duel)).flat_map(|(_, duel)| &duel.attempts);
+        let session = |task: &String| match self.tasks.get(task).map(|record| &record.content) {
+            Some(Content::Task(task)) => task.session.as_ref(),
+            _ => None,
+        };
+        let told = |task: &String| {
+            self.models.contains_key(task) || session(task).is_some_and(|session| self.sessions.contains_key(session))
+        };
+        // Without the tracker's records, a list of all conversations has all attempts. It also ends the wait for one whose
+        // conversation was deleted, which would never be told.
+        (self.listed || self.recorded && open.all(told)) && self.unnamed().is_empty()
+    }
+
+    /// Asks what the models of the attempts are called. No other part has to have done that.
+    fn want_names(&mut self) {
+        if self.unnamed().is_empty() {
+            return;
+        }
+        let of = |record: &Record| match &record.content {
+            Content::Task(task) => match &task.place {
+                Place::Folder(folder) | Place::NewWorktree { of: folder, .. } => Some(folder.clone()),
+            },
+            _ => None,
+        };
+        let open = self.duels().filter(|(record, duel)| is_open(record, duel)).flat_map(|(_, duel)| &duel.attempts);
+        let folders = open.filter_map(|task| of(self.tasks.get(task)?));
+        // Without the tracker, only the attempts themselves say where they are.
+        let own = self.sessions.values().filter(|session| self.hides(&session.id) && !session.directory.is_empty());
+        let mut folders: Vec<String> = folders.collect();
+        if folders.is_empty() {
+            folders.extend(own.map(|session| session.directory.clone()));
+        }
+        let folders: BTreeSet<String> = folders.into_iter().collect();
+        for directory in folders {
+            if self.catalogs.insert(directory.clone()) {
+                self.later.push(Command::Catalog { directory });
+            }
+        }
+    }
+
     /// Every name of a model that takes part in an open duel.
     fn all_names(&self) -> Vec<String> {
-        let open = self.duels().filter(|(record, duel)| is_open(record, duel));
-        let tasks = open.flat_map(|(_, duel)| &duel.attempts).filter_map(|task| self.tasks.get(task));
-        let written = tasks.filter_map(|record| match &record.content {
-            Content::Task(task) => task.model.as_ref(),
-            _ => None,
-        });
-        let run =
-            self.sessions.iter().filter(|(id, _)| self.hides(id)).filter_map(|(_, session)| session.model.as_ref());
         let mut names = BTreeSet::new();
-        for model in written.chain(run) {
-            names.extend([model.provider.clone(), model.id.clone()]);
-            names.extend(self.names.get(&(model.provider.clone(), model.id.clone())).into_iter().flatten().cloned());
+        for model in self.hidden_models() {
+            names.extend(self.names.get(&model).into_iter().flatten().cloned());
+            names.extend([model.0, model.1]);
         }
         names.into_iter().collect()
     }
@@ -546,7 +853,17 @@ impl Blind {
             {
                 self.asked.insert(ticket, Asked::Changes);
             }
-            _ => {}
+            Command::Answer { request, .. } | Command::AskedChange { request, .. } => {
+                let theirs = self.requests.iter().find(|(known, _)| known.id == *request);
+                if theirs.is_some_and(|(known, _)| self.sight(known) != Sight::Whole) {
+                    self.asked.insert(ticket, Asked::Attempt);
+                }
+            }
+            other => {
+                if about(other).is_some_and(|session| self.hides(session)) {
+                    self.asked.insert(ticket, Asked::Attempt);
+                }
+            }
         }
         Vec::new()
     }
@@ -577,7 +894,7 @@ impl Blind {
                 let why = "It is hidden until you have chosen in the duel, and counts in the sum above.";
                 plain(whole, Err(Refusal::NotSupported(why.into())))
             }
-            Some(Asked::Changes) => {
+            Some(Asked::Changes | Asked::Attempt) => {
                 self.asked.remove(&whole);
                 plain(whole, answer)
             }
@@ -599,6 +916,35 @@ impl Blind {
             None if part => Vec::new(),
             None => plain(ticket, answer),
         }
+    }
+}
+
+/// The conversation that a command is about, for those whose answer could name its model.
+fn about(command: &Command) -> Option<&String> {
+    match command {
+        Command::Reload { session }
+        | Command::Older { session }
+        | Command::LookUp { session }
+        | Command::Terminals { session }
+        | Command::StartTerminal { session, .. }
+        | Command::Send { session, .. }
+        | Command::Move { session, .. }
+        | Command::Order { session, .. }
+        | Command::Rewrite { session, .. }
+        | Command::Withdraw { session, .. }
+        | Command::Stop { session }
+        | Command::GoOn { session, .. }
+        | Command::Tell { session, .. }
+        | Command::RanWith { session, .. }
+        | Command::Fork { session, .. }
+        | Command::Rewind { session, .. }
+        | Command::UndoRewind { session, .. }
+        | Command::Compact { session }
+        | Command::Rename { session, .. }
+        | Command::Archive { session, .. }
+        | Command::Delete { session }
+        | Command::Viewed { session, .. } => Some(session),
+        _ => None,
     }
 }
 

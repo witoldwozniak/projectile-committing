@@ -607,9 +607,75 @@ fn a_duel_tells_that_it_waits_and_never_which_attempt_did_what() {
     let attempt = types::Session { model: Some(model), ..session("ses_duel_a") };
     let approval =
         types::Approval { action: "shell".into(), resources: vec!["echo heron-2".into()], ..Default::default() };
-    let request = types::Request { ask: types::Ask::Approval(approval), ..asks("per_1", Some("ses_duel_a")) };
-    world.agents(vec![Update::Session(Box::new(attempt)), Update::Asked(request)]);
+    let ask = types::Ask::Approval(approval);
+    let request = |id| types::Request { ask: ask.clone(), ..asks(id, Some("ses_duel_a")) };
+    let other = types::Session { model: attempt.model.clone(), ..session("ses_duel_b") };
+    world.sent();
+    world.agents(vec![
+        Update::Session(Box::new(attempt)),
+        Update::Session(Box::new(other)),
+        Update::Asked(request("per_1")),
+    ]);
+    world.pass(10_000);
+    // Nobody has said yet what people call the model, so that is asked, and the user only hears that something waits.
+    let did = format!("{:?}", world.done());
+    assert!(did.contains(types::blind::HELD) && !did.contains("echo"), "{did}");
+    let catalog = types::Command::Catalog { directory: HOME.into() };
+    assert_eq!(did.matches(&format!("{catalog:?}")).count(), 1, "{did}");
+    world.agents(vec![Update::Catalog { directory: HOME.into(), catalog: Ok(types::Catalog::default()) }]);
+    world.agents(vec![Update::Asked(request("per_2"))]);
     world.pass(10_000);
     let did = format!("{:?}", world.done());
     assert!(did.contains("echo") && !did.contains("heron"), "{did}");
+}
+
+#[test]
+fn how_an_attempt_ended_before_the_choice_is_not_told_after_it() {
+    let task = |revision, id: &str, session: &str| {
+        let task = types::tracker::Task {
+            project: "project_1".into(),
+            issue: None,
+            goal: "The lamp".into(),
+            agent: None,
+            model: None,
+            permissions: None,
+            place: types::agents::Place::Folder(HOME.into()),
+            check: String::new(),
+            state: types::tracker::TaskState::Failed,
+            session: Some(session.into()),
+            commits: Vec::new(),
+            pull_requests: Vec::new(),
+            position: 1.0,
+        };
+        record(revision, id, Author::User, Content::Task(Box::new(task)))
+    };
+    let duel = |choice| {
+        Content::Duel(types::tracker::Duel {
+            project: "project_1".into(),
+            task: "task_given".into(),
+            attempts: vec!["task_a".into(), "task_b".into()],
+            kind_of_work: "tests".into(),
+            choice,
+        })
+    };
+    let mut world = World::new(everything());
+    world.record(project());
+    world.record(record(2, "duel_1", Author::User, duel(None)));
+    world.record(task(3, "task_a", "ses_duel_a"));
+    world.record(task(4, "task_b", "ses_duel_b"));
+    let now = world.now;
+    world.run_ends(ended("ses_duel_a", now, Outcome::Failed), Vec::new());
+    world.pass(10_000);
+    world.done();
+    let mut decided = record(5, "duel_1", Author::User, duel(Some(types::tracker::Verdict::Tie)));
+    decided.changed.at = world.now;
+    world.record(decided);
+    world.pass(2000);
+    world.messages("ses_duel_a", Vec::new());
+    world.pass(10_000);
+    assert_eq!(world.shown(), [] as [&str; 0]);
+    // What it does from then on is news like that of any other conversation.
+    world.run_ends(ended("ses_duel_a", world.now, Outcome::Failed), Vec::new());
+    world.pass(10_000);
+    assert_eq!(world.shown().len(), 1);
 }
