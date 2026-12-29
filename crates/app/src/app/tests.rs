@@ -367,6 +367,48 @@ fn a_message_that_nobody_read_moves_too_when_its_conversation_is_deleted() {
     }
 }
 
+/// The adapter's reason can tell whose the attempt is, and the news that it is gone comes right behind it.
+#[test]
+fn what_comes_back_from_an_attempt_that_is_deleted_names_no_model_and_keeps_its_text() {
+    for (session, is_attempt) in [("ses_duel_a", true), ("ses_a", false)] {
+        let mut app = app();
+        let info = json!({
+            "id": session, "title": "Light it", "location": {"directory": "/work"}, "time": {"created": 1, "updated": 1},
+            "model": {"id": "wide", "providerID": "garden"},
+        });
+        knows(&mut app, opencode::testing::parse_session(&info));
+        app.ask(types::Command::Open { session: session.into(), directory: "/work".into() });
+        for text in ["Refused", "Unread"] {
+            let prompt = types::Prompt { id: format!("msg_{text}"), text: text.into(), ..types::Prompt::default() };
+            app.ask(types::Command::Send { session: session.into(), prompt, when: When::Now });
+        }
+        listen(&mut app);
+        let mut error = refused();
+        let message = Some("The model wide of garden isn't there".to_owned());
+        error.kind = opencode::testing::WireKind::Status { status: 400, tag: None, message };
+        app.agents.hear(Incoming::SendFailed { session: session.into(), id: "msg_Refused".into(), error });
+        app.agents.hear_event("session.deleted", &json!({"sessionID": session}));
+        app.take_in();
+        let back: Vec<_> = app
+            .news
+            .iter()
+            .filter_map(|update| match update {
+                types::Update::NotSent { text, why, .. } => Some((text.as_str(), why.words())),
+                types::Update::Gone(gone) if gone == session => Some(("gone", "")),
+                _ => None,
+            })
+            .collect();
+        let whys = if is_attempt {
+            ["It didn't work. The reason is hidden until you have chosen in the duel."; 2]
+        } else {
+            ["The model wide of garden isn't there", "The conversation was deleted before the agent read it."]
+        };
+        assert_eq!(back, [("Refused", whys[0]), ("Unread", whys[1]), ("gone", "")], "{session}");
+        listen(&mut app);
+        assert!(app.store.is_gone(session));
+    }
+}
+
 /// The window asks for something while it hears of the first, and what comes in then is heard later.
 #[test]
 fn a_message_that_nobody_read_moves_too_when_two_conversations_are_deleted_one_after_the_other() {
