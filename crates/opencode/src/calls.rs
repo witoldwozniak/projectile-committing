@@ -967,6 +967,11 @@ async fn create(
 ) -> Result<(theirs::SessionInfo, Option<Looked>, Option<Heard>), Stopped> {
     let New { session, place, parent, permissions, mut prompt } = new;
     let id = prompt.id.clone().expect("every message has one");
+    if let Some(agent) = &prompt.agent {
+        // Before anything is made, because a worktree isn't taken back.
+        let (Place::Folder(directory) | Place::NewWorktree { of: directory, .. }) = &place;
+        guard::is_there(server, shared, directory, agent, &id).await?;
+    }
     let directory = match place {
         Place::Folder(directory) => directory,
         Place::NewWorktree { of, branch } => {
@@ -1060,6 +1065,13 @@ async fn send(
     // Also without a new mode: the settings may have changed since, and another agent may do other things.
     let id = prompt.id.as_deref().expect("every message has one");
     let agent = prompt.agent.as_deref();
+    if let Some(info) = guard::quick(server, "GET", &at(session, ""), None, Instant::now() + guard::QUICK).await {
+        let (info, directory) = (&info["data"], info["data"]["location"]["directory"].as_str());
+        // It may have been switched off since the last message.
+        if let (Some(agent), Some(directory)) = (agent.or(info["agent"].as_str()), directory) {
+            guard::is_there(server, shared, directory, agent, id).await?;
+        }
+    }
     let looked = guard(server, shared, session, permissions, agent, Instant::now(), Some(id)).await?;
     // Before the message, because OpenCode's client leaves them out for one that waits.
     if let Some(agent) = &prompt.agent {
@@ -1853,7 +1865,7 @@ pub(crate) mod tests {
         for (info, first, unanswered, named) in [
             (plain.clone(), json!([]), None, true),
             (plain.clone(), json!([{"metadata": {"projectile-committing-by": "user"}}]), None, true),
-            (with("agent", json!("build")), json!([]), None, false),
+            (with("agent", json!("lead")), json!([]), None, false),
             (with("parentID", json!("ses_a")), json!([]), None, false),
             (with("metadata", json!({"projectile-committing-parent": "ses_a"})), json!([]), None, false),
             (plain.clone(), by_agent, None, false),

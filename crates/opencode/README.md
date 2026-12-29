@@ -144,6 +144,8 @@ What to know about the rest:
   an agent or a program began never get it. A conversation from before this version that the Coordinator has answered
   already stays under "Other conversations". Begin a new one. (OpenCode drops a switch to the agent that gave the last
   whole reply.)
+- **A message to an agent that isn't there**, or that the settings switch off, comes back with that reason. OpenCode would
+  take it, and nobody would answer. When the server doesn't say for sure that the agent is missing, the message goes.
 - **A reason** says what happened and what to do, without the method, the address or the status of a call (`reasons.rs`).
   Those go to the terminal. When the server gives a sentence of its own, that sentence is the reason.
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass.

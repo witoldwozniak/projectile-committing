@@ -221,6 +221,47 @@ fn it_is_said_when_every_agent_is_switched_off() {
     live.until("the reason", |live| live.store.unanswered(&project).iter().any(|why| why.starts_with(&words)));
 }
 
+/// OpenCode takes the message, and nobody ever answers it. So it comes back with the reason, and nothing is begun for it.
+#[test]
+fn a_message_to_an_agent_that_is_switched_off_comes_back() {
+    let rules = json!({"rules": [{"said": "Hello", "turns": [{"text": "Yes."}], "again": true}]});
+    let settings = |off: bool| json!({"agents": {"plan": {"disabled": off}}}).to_string();
+    let mut live = Live::start(&rules, "project", &[("opencode.json", &*settings(false))]);
+    let (file, place) = (live.project.join("opencode.json"), types::agents::Place::Folder(live.folder()));
+    let pick = |live: &Live, said: &str| Prompt { agent: Some("plan".into()), ..live.prompt(said) };
+    let prompt = pick(&live, "Hello");
+    let old = live.begin(place.clone(), None, None, prompt);
+    live.until("the reply", |live| replies(live, &old).iter().any(|reply| reply.text() == "Yes."));
+    std::fs::write(&file, settings(true)).unwrap();
+    live.until("the settings", |live| {
+        let agents = live.ask("GET", &format!("/api/agent?location%5Bdirectory%5D={}", live.folder()), &Value::Null);
+        !agents["data"].as_array().unwrap().iter().any(|agent| agent["id"] == "plan")
+    });
+    let came_back = |live: &mut Live, id: &str| {
+        let is_it =
+            |told: &&types::recordings::Told| matches!(&told.update, Update::NotSent { message, .. } if message == id);
+        live.until("it comes back", |live| live.told.iter().any(|told| is_it(&told)));
+        let Update::NotSent { why, .. } = &live.told.iter().find(is_it).unwrap().update else { unreachable!() };
+        why.words().to_owned()
+    };
+    let words = format!("Nobody would answer: the agent \"plan\" is switched off ({}).", file.display());
+    let prompt = pick(&live, "Hello, new");
+    let (id, new) = (prompt.id.clone(), live.opencode.session_id());
+    let start = types::agents::Start { session: new.clone(), place, parent: None, permissions: None, prompt };
+    live.send(Command::Start(Box::new(start)));
+    let why = came_back(&mut live, &id);
+    assert!(why.starts_with(&words), "{why}");
+    assert!(live.ask("GET", &format!("/api/session/{new}"), &Value::Null)["data"].is_null(), "nothing was begun");
+    // The agent of a conversation can be switched off later.
+    let id = live.say(&old, "Hello again", When::Now);
+    let why = came_back(&mut live, &id);
+    assert!(why.starts_with(&words), "{why}");
+    // Another one can be picked there.
+    let prompt = Prompt { agent: Some("build".into()), ..live.prompt("Hello, build") };
+    live.send(Command::Send { session: old.clone(), prompt, when: When::Now });
+    live.until("its reply", |live| replies(live, &old).len() == 2 && !live.store.works(&old));
+}
+
 /// Those that were begun before the window named the agent get it with the next message of the person.
 #[test]
 fn a_conversation_from_before_gets_the_agent_with_the_next_message() {
