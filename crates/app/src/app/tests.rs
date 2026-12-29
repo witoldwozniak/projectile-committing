@@ -992,6 +992,8 @@ fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_te
         [true, false].into_iter().flat_map(|waits| sizes.map(|size| [40, 650, 2000].map(|long| (waits, size, long))));
     // Here the card has to give way to the approval.
     let lowest = [380.0, 420.0, 460.0].map(|height| (true, (640.0, height), 2000));
+    // How high the approval is where there is room.
+    let mut high = 100.0;
     for (waits, size, long) in all.flatten().chain(lowest) {
         let case = format!("{waits} {size:?} {long}");
         let mut app = app();
@@ -1023,8 +1025,11 @@ fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_te
         let field = format!("text-box-{THREAD}");
         assert_eq!(drawn.find(&field).is_none(), waits, "{case}");
         let card = whole("waits-task_lamp", 40.0);
-        let below = if waits { whole(&format!("waits-in-{THREAD}"), 100.0) } else { whole(&field, 24.0) };
+        let below = if waits { whole(&format!("waits-in-{THREAD}"), high) } else { whole(&field, 24.0) };
         assert!(card.1 <= below.0 + 0.5, "{card:?} {below:?}: {case}");
+        if waits {
+            high = below.1 - below.0 - 0.5;
+        }
         for button in ["start-task_lamp", "stop-task_lamp"] {
             let (top, end) = whole(button, 20.0);
             assert!(card.0 <= top && end <= card.1, "{button}: {case}");
