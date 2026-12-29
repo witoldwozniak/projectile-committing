@@ -94,6 +94,11 @@ pub fn keys<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &str> {
     s.projects().notes.all.iter().map(|shown| &*shown.note.key)
 }
 
+/// Whether a question with these words waits for an answer, in a note or on Home.
+pub fn asks<H: ProjectsHost>(s: &H, words: &str) -> bool {
+    asked(s).any(|note| note.words == words)
+}
+
 /// The questions that wait for an answer, in the order they came.
 fn asked<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &Note> {
     s.projects().notes.all.iter().map(|shown| &shown.note).filter(|note| note.asks())

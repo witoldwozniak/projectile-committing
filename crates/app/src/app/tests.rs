@@ -853,6 +853,31 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     assert!(all.len() == 2 && begins.iter().zip(&all).all(|(start, one)| one.starts_with(start)), "{all:?}");
 }
 
+/// The note can be answered, so it is the one that stays. Without it the question must not get lost.
+#[test]
+fn agents_that_were_held_back_stand_above_the_page_only_without_their_note() {
+    let mut app = app();
+    let words = "Two agents started each other 20 times within an hour.";
+    app.projects.delivery.has(&[(delivery::windows::About::Held, words)]);
+    assert_eq!(app.trouble().len(), 1);
+    let stop = ::projects::Choice { id: "stop".into(), label: "Stop".into() };
+    let note = ::projects::Note {
+        key: "talk".into(),
+        title: "Agents write to each other a lot".into(),
+        words: words.into(),
+        mark: look::Mark::Waits,
+        opens: Place::Home,
+        choices: vec![stop],
+    };
+    // News without buttons can't be answered.
+    ::projects::show_note(&mut app, ::projects::Note { choices: Vec::new(), ..note.clone() });
+    assert_eq!(app.trouble().len(), 1);
+    ::projects::show_note(&mut app, note);
+    assert!(app.trouble().is_empty(), "{:?}", app.trouble());
+    ::projects::take_back_note(&mut app, "talk");
+    assert_eq!(app.trouble().len(), 1);
+}
+
 #[test]
 fn without_the_program_that_delivers_the_window_says_that_nothing_reaches_the_agents() {
     let folder = crate::kept::tests::nowhere();
