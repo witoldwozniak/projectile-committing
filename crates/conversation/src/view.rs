@@ -11,6 +11,7 @@ use rune_theme_opencode::icons as shared;
 use types::tracker::{Author, Content, MessageRef};
 use types::{
     Command, Compaction, Failure, Item, Message, Part, Reply, State as Doing, StepState, Store, Talk, UserMessage,
+    naming,
 };
 
 use crate::actions::{self, On};
@@ -578,6 +579,7 @@ fn words<H: ConversationHost>(s: &H, d: &Drawing, id: &str, original: &str, live
             vec![row().items_center().gap(space::S).child(small("This message was deleted.")).children(back)]
         }
         Some((_, Some(text))) => {
+            let text = &naming::shown(text);
             let words = said_in::<H>(d, id, text);
             std::iter::once(drawn(d, words)).chain(disguised(look, text)).collect()
         }
@@ -671,7 +673,13 @@ fn user_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, message: &
     };
     let files = (!message.files.is_empty()).then(|| el().w_full().pt(space::XS).child(files(look, &message.files)));
     let time = message.created.map_or_else(|| "sending".to_owned(), |at| crate::when::clock(at, d.offset));
-    let said = col().key(sent_key(&message.id)).w_full().children(words(s, d, &message.id, &message.text, false));
+    let said = col().key(sent_key(&message.id)).w_full().children(words(
+        s,
+        d,
+        &message.id,
+        &naming::shown(&message.text),
+        false,
+    ));
     // On its way it lies over the text box, whose buttons have to work.
     let said = if s.conversation().room(&d.session).flies(&message.id) { said.inert() } else { said };
     let mut inside = vec![heading(s, d, &who, time, &[&message.id]), said];
@@ -880,8 +888,8 @@ fn speaker<H: ConversationHost>(s: &H, d: &Drawing, message: &Message) -> String
 /// What a message says after its correction.
 fn now_says(d: &Drawing, message: &Message) -> String {
     match d.page.marks.get(message.id()).and_then(|marks| marks.edit.as_ref()) {
-        Some((_, text)) => text.clone().unwrap_or_else(|| "This message was deleted.".into()),
-        None => said(message),
+        Some((_, text)) => text.as_deref().map_or_else(|| "This message was deleted.".into(), naming::shown),
+        None => naming::shown(&said(message)),
     }
 }
 
