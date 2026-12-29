@@ -43,9 +43,17 @@ export const PIPE = "projectile-committing-pipe-"
 const CALLED = "PROJECTILE_COMMITTING_CALLED"
 /** Where the command runs. */
 export const FOLDER = "PROJECTILE_COMMITTING_FOLDER"
-/** Variables for Bun that are meant for the command only. `mask.ts` finds them under a name that begins with `KEPT`. */
-export const BUNS = ["BUN_OPTIONS", "BUN_INSPECT_PRELOAD"]
-export const KEPT = "PROJECTILE_COMMITTING_KEPT_"
+/** Variables that are meant for the command only. Until it starts they have a name that begins with `KEPT`. */
+const FIRST = /^(LD_\w+|BASH_FUNC_.+|GLIBC_TUNABLES|GCONV_PATH|ENV|BASH_ENV|SHELLOPTS|BASHOPTS|BUN_OPTIONS|BUN_INSPECT_PRELOAD)$/
+const KEPT = "PROJECTILE_COMMITTING_KEPT_"
+/** Those of them that the script itself keeps from `mask.ts`, when they come under their own names. */
+const LEFT = ["BUN_OPTIONS", "BUN_INSPECT_PRELOAD", "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"]
+
+const renamed = <T>(env: Record<string, T>, name: (name: string) => string) => Object.fromEntries(Object.entries(env).map(([old, value]) => [name(old), value]))
+/** The variables for a shell of ours. */
+export const kept = <T>(env: Record<string, T>) => renamed(env, (name) => (FIRST.test(name) ? KEPT + name : name))
+/** The same under their own names again, for the command. */
+export const given = <T>(env: Record<string, T>) => renamed(env, (name) => (name.startsWith(KEPT) ? name.slice(KEPT.length) : name))
 /** After its call ended well, a command that runs in the background may still be starting. */
 const STARTING_MS = 30_000
 /** A command that nobody has to say yes to starts at once. */
@@ -74,10 +82,10 @@ export class Shells {
 		const mask = join(import.meta.dir, "mask.ts")
 		// It starts in the root folder, and goes to the command's once all of it is loaded. `env` leaves `PWD` as it is.
 		// After its first variable `env` takes no option any more.
-		const without = BUNS.map((name) => `--unset=${name}`).join(" ")
-		const kept = BUNS.map((name) => `${KEPT}${name}="$${name}"`).join(" ")
+		const without = LEFT.map((name) => `--unset=${name}`).join(" ")
+		const under = LEFT.map((name) => `\${${name}+${KEPT}${name}="$${name}"}`).join(" ")
 		const bun = [process.execPath, ...PLAIN, mask].map(quoted).join(" ")
-		const script = this.script("shell", basename(shell), `exec /usr/bin/env --chdir=/ ${without} ${kept} ${FOLDER}="$(pwd -P)" BUN_BE_BUN=1 PROJECTILE_COMMITTING_SOCKET=${quoted(this.#serving())} ${CALLED}="$0" ${bun} "$@"`)
+		const script = this.script("shell", basename(shell), `exec /usr/bin/env --chdir=/ ${without} ${under} ${FOLDER}="$(pwd -P)" BUN_BE_BUN=1 PROJECTILE_COMMITTING_SOCKET=${quoted(this.#serving())} ${CALLED}="$0" ${bun} "$@"`)
 		const path = keyed(script)
 		const waiting = { ...about, path, cwd: realpathSync(about.cwd), handed: { shell: Bun.which(shell) ?? shell, ...handed } }
 		this.#waiting.add(waiting)

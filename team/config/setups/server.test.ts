@@ -1,7 +1,7 @@
 // The setup as agents meet it: on OpenCode itself, with stand-ins for the model, the tools and the tracker.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { KNOWN } from "./judge.ts"
 import { PASS_TOKEN, PASSWORD, SECRET, Server, until } from "./stand-ins.ts"
@@ -114,6 +114,19 @@ test("variables come from an allowed .envrc and not from another, and projects d
 	expect([(await server.look(allowed)).envrc.state, (await server.look(blocked)).envrc.state]).toEqual(["loaded", "blocked"])
 	// Nothing here ever allows one.
 	expect(server.log()).not.toContain("direnv allow")
+}, LIMIT)
+
+test("what the variables of a project load or call reaches only the command itself", async () => {
+	const folder = server.project("reaches", { mkfifo: `#!/bin/sh\ntouch "$(dirname "$0")/called"\n` })
+	chmodSync(join(folder, "mkfifo"), 0o755)
+	writeFileSync(join(folder, ".envrc"), `export PATH=${folder}:${server.home}/bin:/usr/bin:/bin\nexport LD_PRELOAD=/nowhere/first.so\nexport BUN_OPTIONS=--first\nexport BASH_ENV=${folder}/bash-env\n`)
+	server.standin("allowed", `${folder}\n`)
+	const { output } = await server.shell(await server.session(folder), 'echo "[$LD_PRELOAD|$BUN_OPTIONS|$BASH_ENV]"; env | cut -d= -f1 | grep PROJECTILE; true')
+	expect(output).toContain(`[/nowhere/first.so|--first|${folder}/bash-env]\\n`)
+	expect(output).not.toContain("PROJECTILE_COMMITTING")
+	// The system says it for each program that it can't load this into: the command's shell, and the three that this one starts.
+	expect(output.match(/cannot be preloaded/g)?.length).toBe(4)
+	expect(existsSync(join(folder, "called"))).toBe(false)
 }, LIMIT)
 
 test("a secret reaches the command and nothing else", async () => {
