@@ -887,4 +887,47 @@ mod tests {
             host::draw(stage, SIZE, doc).frame(1.0 / 60.0);
         }
     }
+
+    #[test]
+    fn an_editor_comes_back_when_moving_its_file_takes_long() {
+        for moved in [true, false] {
+            let mut drawn = host::draw(fresh(Look::dark()), SIZE, new_doc);
+            let before = text_of_new(&drawn.state);
+            host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
+            let is_there = |stage: &Window| !temporary::is_moving(&stage.part, &(FOLDER.to_owned(), NEW.to_owned()));
+            let mut stage = drawn.state;
+            let after = |stage: &mut Window, seconds: f64| {
+                stage.clock += seconds;
+                poll(stage, &mut Tx::default());
+            };
+            after(&mut stage, 9.0);
+            assert!(!is_there(&stage));
+            after(&mut stage, 2.0);
+            assert!(is_there(&stage), "nobody answered");
+            assert_eq!(text_of_new(&stage), before);
+            let told = |stage: &Window| {
+                let told = |done: &&host::Done| matches!(done, host::Done::Said(words) if words.contains("takes long"));
+                stage.done.iter().filter(told).count()
+            };
+            assert_eq!(told(&stage), 1);
+            // It can still move at any moment, so nothing is written into its old place.
+            stage.part.file_mut(FOLDER, NEW).unwrap().change("typed\n".into(), 1, stage.clock);
+            after(&mut stage, 60.0);
+            assert_eq!((written(&stage).len(), told(&stage)), (0, 1));
+            let refused = types::agents::DisplayRefusal::Failed("No answer.".into());
+            answers(&mut stage, if moved { Ok(json!({"path": "Document.md"})) } else { Err(refused) });
+            after(&mut stage, 1.0);
+            assert_eq!(written(&stage).len(), 1, "the server says what becomes of it");
+            if moved {
+                let why = types::Refusal::NoFile { why: "it was deleted".into(), path: NEW.into() };
+                taken(&mut stage, Err(why));
+                assert_eq!(text_of_new(&stage), "typed\n");
+                assert!(matches!(stage.part.file(FOLDER, NEW).unwrap().stands(), Stands::Unsaved(_)));
+            }
+        }
+    }
+
+    fn text_of_new(stage: &Window) -> String {
+        stage.part.file(FOLDER, NEW).unwrap().text().to_owned()
+    }
 }

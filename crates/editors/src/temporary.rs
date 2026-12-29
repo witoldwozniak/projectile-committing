@@ -44,7 +44,11 @@ pub struct Temporary {
 }
 
 enum Asked {
-    Keep(At),
+    /// `until`: how long its editor stays out of sight for it. `None`: it took longer, and the editor is back.
+    Keep {
+        place: At,
+        until: Option<f64>,
+    },
     /// The user wants to see it, or nobody asked.
     Trash {
         directory: String,
@@ -101,7 +105,7 @@ pub fn is_moving(state: &State, place: &At) -> bool {
     let Temporary { waits, moved, asked, .. } = &state.temporary;
     waits.contains_key(place)
         || moved.contains_key(place)
-        || asked.values().any(|one| matches!(one, Asked::Keep(of) if of == place))
+        || asked.values().any(|one| matches!(one, Asked::Keep { place: of, until: Some(_) } if of == place))
 }
 
 /// Moves the file into the project once all that the user did is in it. Its page finishes what is open, such as a cell.
@@ -157,9 +161,42 @@ fn needs_the_user(state: &State, place: &At) -> bool {
     matches!(stands, Some(Stands::Unsaved(_) | Stands::Torn { .. } | Stands::Shut(_)))
 }
 
+/// Brings back the editors of files whose move takes too long.
+fn come_back<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
+    let now = s.clock();
+    let mut late = Vec::new();
+    for asked in s.editors_mut().temporary.asked.values_mut() {
+        let Asked::Keep { place, until } = asked else { continue };
+        match *until {
+            Some(at) if now >= at => {
+                *until = None;
+                late.push(place.clone());
+            }
+            Some(at) => tx.wake_after(Duration::from_secs_f64(at - now)),
+            None => {}
+        }
+    }
+    for place in late {
+        finish(s.editors(), &place, false);
+        s.say(format!(
+            "Moving {} into the project takes long. You can go on in it. What you change is saved once that is answered.",
+            name(&place.1)
+        ));
+    }
+}
+
+/// Nothing moves the file any more.
+fn let_go(state: &mut State, place: &At) {
+    finish(state, place, false);
+    if let Some(file) = state.files.get_mut(place) {
+        file.held = false;
+    }
+}
+
 /// Keeps what is saved by now.
 pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
     look(s, tx);
+    come_back(s, tx);
     let now = s.clock();
     let state = s.editors_mut();
     let mut moved = std::mem::take(&mut state.temporary.moved);
@@ -172,7 +209,11 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
             s.editors_mut().temporary.waits.remove(&place);
         } else if is_done(s.editors(), &place) {
             s.editors_mut().temporary.waits.remove(&place);
-            ask(s, &session, directory, "keep", json!({"session": session, "path": path}), Asked::Keep(place.clone()));
+            let asked = Asked::Keep { place: place.clone(), until: Some(now + SAVES) };
+            ask(s, &session, directory, "keep", json!({"session": session, "path": path}), asked);
+            if let Some(file) = s.editors_mut().files.get_mut(&place) {
+                file.held = true;
+            }
         } else if now >= until || needs_the_user(s.editors(), &place) {
             s.editors_mut().temporary.waits.remove(&place);
             finish(s.editors(), &place, false);
@@ -199,8 +240,8 @@ pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         s.editors_mut().temporary.looks = None;
         // No answer comes any more to what was asked before.
         for asked in std::mem::take(&mut s.editors_mut().temporary.asked).into_values() {
-            if let Asked::Keep(place) = asked {
-                finish(s.editors(), &place, false);
+            if let Asked::Keep { place, .. } = asked {
+                let_go(s.editors_mut(), &place);
                 s.say(format!(
                     "The connection broke while {} was kept. It may be in the project already.",
                     name(&place.1)
@@ -218,9 +259,14 @@ pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     let odd = |answer: &Value| format!("The display's plugin gave an answer that this window doesn't know: {answer}");
     match (asked, answer) {
         // Its tab gets the new name by itself.
-        (Asked::Keep(place), Ok(_)) => drop(s.editors_mut().temporary.moved.insert(place, now + SAVES)),
-        (Asked::Keep(place), Err(why)) => {
-            finish(s.editors(), &place, false);
+        (Asked::Keep { place, .. }, Ok(_)) => {
+            let state = s.editors_mut();
+            // What was typed since it took long can't be written there any more. The user is told, and finds it under "+".
+            state.files.get_mut(&place).into_iter().for_each(|file| file.held = false);
+            state.temporary.moved.insert(place, now + SAVES);
+        }
+        (Asked::Keep { place, .. }, Err(why)) => {
+            let_go(s.editors_mut(), &place);
             s.say(format!("{} isn't kept: {why}", name(&place.1)));
         }
         (Asked::Trash { directory, .. }, Ok(answer)) => match Trash::deserialize(answer) {

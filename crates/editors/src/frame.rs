@@ -63,6 +63,8 @@ pub struct File {
     told_large: usize,
     /// It isn't a file of the project, so nothing is asked about it, whatever happens.
     outside: bool,
+    /// It may be moved at any moment, so nothing is written: that would make a second one in its old place.
+    pub(crate) held: bool,
 }
 
 /// What the user did and no file has, for the next window.
@@ -142,6 +144,7 @@ impl File {
             #[cfg(not(target_arch = "wasm32"))]
             told_large: 0,
             outside: false,
+            held: false,
         }
     }
 
@@ -506,7 +509,7 @@ impl File {
         }
         let is_new = self.stands == Stands::Reads && self.base.1.is_none();
         let rested = self.closing || self.rests().is_none_or(|rests| now >= rests);
-        if !(is_new || self.stands == Stands::Open && !self.is_on_disk() && rested) {
+        if self.held || !(is_new || self.stands == Stands::Open && !self.is_on_disk() && rested) {
             return None;
         }
         (self.changed, self.first) = (None, None);
