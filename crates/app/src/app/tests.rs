@@ -2069,6 +2069,23 @@ fn a_page_that_presents_has_the_window_until_it_ends_or_is_closed() {
 }
 
 #[test]
+fn a_page_that_presents_does_not_hide_that_the_window_listens() {
+    use ::editors::EditorsHost;
+    let (mut app, _) = shows("a.excalidraw");
+    // {"type":"excalidraw","elements":[]}
+    arrives(&mut app, "eyJ0eXBlIjoiZXhjYWxpZHJhdyIsImVsZW1lbnRzIjpbXX0=");
+    let tx = &mut Tx::default();
+    app.voice.instead = Some("/there/is/none".into());
+    voice_view::switch(&mut app, ROOT, tx);
+    voice_view::hear_voice(&mut app, voice_wire::Tell::Microphone { open: true }, tx);
+    assert!(app.present(&("/work".to_owned(), "a.excalidraw".to_owned()), true, tx));
+    let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+    assert!(drawn.find("presents").is_some() && drawn.find("voice-sign").is_some());
+    host::click(&mut drawn, "voice-sign-off");
+    assert_eq!(drawn.state.voice.state.session(), None, "one click ends it, also here");
+}
+
+#[test]
 fn a_list_in_json_opens_as_a_table_and_as_text_again() {
     let (app, _) = shows("a.json");
     let file = ("/work".to_owned(), "a.json".to_owned());
@@ -2217,9 +2234,8 @@ fn the_overview_is_written_while_the_user_looks_at_home() {
     let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Failed("Usage limit reached".into()) };
     let waits = |app: &App| (0..1000).map(Ticket).find(|ticket| overview::shows_itself(app, &refused(*ticket)));
     let model = ModelChoice { provider: "standin".into(), id: "standin".into(), effort: None };
-    let spent = vec![types::Spent { model, ..types::Spent::default() }];
     let ticket = waits(&app).expect("the window asked with which model the report was written");
-    app.hear(&Update::Usage { ticket, spent }, &mut Tx::default());
+    app.hear(&Update::RanWith { ticket, model: Some(model) }, &mut Tx::default());
     app.poll(6.0, &mut Tx::default());
     let ticket = waits(&app);
     app.hear(&refused(ticket.expect("a model was asked")), &mut Tx::default());

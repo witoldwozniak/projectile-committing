@@ -31,4 +31,4 @@ mod usage;
 
 pub use computer::Computer;
 pub use engine::Opencode;
-pub use server::{address, directory, find_server};
+pub use server::{PASSWORD, address, directory, find_server, password, shown, take_password};

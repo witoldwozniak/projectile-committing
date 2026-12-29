@@ -839,7 +839,7 @@ impl Draft {
     // Who answers
 
     /// Notes what goes out, because the harness confirms it later.
-    fn expect(&mut self, with: &Picked, runs: Option<&Session>) {
+    pub(crate) fn expect(&mut self, with: &Picked, runs: Option<&Session>) {
         let expected = &mut self.unconfirmed;
         note(&mut expected.agent, &with.agent, runs.map(|runs| &runs.agent));
         note(&mut expected.model, &with.model, runs.map(|runs| &runs.model));

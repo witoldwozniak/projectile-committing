@@ -44,6 +44,11 @@ What it does today:
   the app's commands with what each does. Ctrl+S puts a draft aside for later, and the up arrow brings back earlier
   messages. What you wrote and didn't send is still there after the window was closed or crashed. The microphone
   dictates through [Hex](https://anoma.ly/hex/), when that runs on this computer.
+- **Voice.** Beside the microphone is a button that switches a conversation to voice: you talk, and the agent's answers are
+  read out. A bar takes the text box's place, and while the microphone is on, a line over every other page says so. All of
+  it runs on your computer. It needs [Hex](https://anoma.ly/hex/), PipeWire, and a voice, which the settings download when you
+  ask for it, with its size and license shown before ([more](crates/voice/README.md)). Approvals are read out and never
+  given by voice.
 - **Pointing.** Record the screen with Hex's Annotate while you speak and draw on it. A card above the text box then shows
   the words, the marked pictures, and the file and line of each mark where that is known. You decide whether it goes into
   the message, and nothing is sent before you send that.
@@ -135,6 +140,8 @@ plugin's folder in the server's `opencode.json`:
   [tracker](tracker/README.md). The team's start brings it. A window that is started without the team has none.
 - "Always allow" on an approval saves a wider rule than the command it shows, for the whole project. The card shows the
   rule, and doesn't offer it when it isn't known what the rule covers or what will run.
+- When the connection breaks while an editor saves, and somebody else changes the same file before it is back, a line can
+  end up with an older text if the lines next to it say the same. It is rare, and nothing says so.
 - An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a
   command, such as a `cd`, or a formatter changes the file after it was written, the card doesn't say so.
 - What an agent runs, runs as you. A command that you allow can read what you can read, also the password of the app's own

@@ -28,7 +28,8 @@ On the computer where you'll use it, Linux with an x64 processor:
 
    Save it in Proton Pass, in the vault `Agents`, as an item `command-center-github` (the program's
    old name) with a field `token`. The start script reads it from there and doesn't write it down.
-3. **Models.** Run `bun start connect` once for each provider and pick it from the list:
+3. **Models.** Run `bun start connect` once for each provider and pick it from the list. It asks before it stops a team that
+   runs. While there is no provider, the app shows this command under the messages:
    - **OpenCode Console**, called "OpenCode" in the list. First add your provider's key in the Console under
      *API › BYOK*. The Console then keeps that key, and prompts go through its servers. To avoid that, connect the
      provider itself with its key instead.
@@ -37,8 +38,8 @@ On the computer where you'll use it, Linux with an x64 processor:
      `claude auth login` first. In the Console, leave *API › Models › External providers in OpenCode* open to other
      providers, because "Only your providers" blocks this one.
 
-4. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents and the work tracker,
-   and puts **Projectile Committing** in the app menu. It first says what is missing, how long it takes and how much space
+4. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents, the one for
+   voice and the work tracker, and puts **Projectile Committing** in the app menu. It first says what is missing, how long it takes and how much space
    it needs. The tracker is written in Blood, whose own installer it runs if you say yes.
 
 ## Use it
@@ -70,7 +71,8 @@ The app is a copy in `~/.local/share/projectile-committing/app`. After a `git pu
 What the installation downloaded for building stays in `~/.blood` and `~/.cache/seer`.
 
 To run this folder as it is instead, install the window and the program that delivers to agents with
-`cargo install --path ../crates/app --locked` and `cargo install --path ../crates/delivery --locked`, build the tracker
+`cargo install --path ../crates/app --locked` and `cargo install --path ../crates/delivery --locked`, and to talk with
+agents the one for voice with `cargo install --path ../crates/voice --locked`. Build the tracker
 ([tracker/README.md](../tracker/README.md)) into a folder of your `PATH`, and start the team in a terminal:
 
 ```sh
