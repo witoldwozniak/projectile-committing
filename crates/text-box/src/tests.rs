@@ -1200,6 +1200,20 @@ fn a_kept_message_of_a_deleted_conversation_says_what_happened() {
     assert!(moved.listed()[0].why.contains("deleted"), "{}", moved.listed()[0].why);
 }
 
+/// Nobody can look for it in a conversation that is gone.
+#[test]
+fn a_message_that_may_have_arrived_in_a_deleted_conversation_says_only_that() {
+    let mut drawn = on_harbor_with(model("garden", "wide"));
+    let (session, message, text) = (HARBOR.to_owned(), "msg_a".to_owned(), "the sea".to_owned());
+    let why = Refusal::Unsure("the conversation was deleted".into());
+    hear(&mut drawn, Update::NotSent { session, message, text, files: Vec::new(), why });
+    assert!(draft(&drawn).listed()[0].why.contains("Look for it in the conversation"));
+    let moved = draft(&drawn).moved_to("ses_new".into());
+    let [unsent] = moved.listed() else { panic!("{:?}", moved.listed()) };
+    assert_eq!(unsent.why, "The conversation was deleted, and the agent may have read this before.");
+    assert_eq!(unsent.written.text, "the sea");
+}
+
 /// It was written when the conversation was "as set up", and is sent again when the agent may do more.
 #[test]
 fn a_message_as_set_up_that_was_taken_back_asks_first_too() {
