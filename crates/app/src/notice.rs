@@ -26,16 +26,19 @@ pub fn asked(args: &[String]) -> Option<Result<String, String>> {
     }
 }
 
-pub fn show(message: String) {
-    let spec = AppSpec {
+fn window() -> AppSpec<Notice> {
+    AppSpec {
         fonts: look::FONTS,
         families: look::FAMILIES,
         on_key: Some(on_key),
         poll: Some(|s: &mut Notice, _, tx| s.size.fit(tx)),
-        ..AppSpec::new(NAME, SIZE, || unreachable!("the state is made below"), view)
-    };
+        ..AppSpec::new(NAME, SIZE, || unreachable!("the state is made by whoever opens it"), view)
+    }
+}
+
+pub fn show(message: String) {
     // The title bar too.
-    spec.with_state(Notice { message, size: Small::as_chosen(SIZE) }).color_scheme(ColorScheme::Dark).run();
+    window().with_state(Notice { message, size: Small::as_chosen(SIZE) }).color_scheme(ColorScheme::Dark).run();
 }
 
 fn on_key(_: &mut Notice, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -78,6 +81,15 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    /// The window asks for its room by itself, and once for each size.
+    #[test]
+    fn it_grows_with_what_is_in_it() {
+        let notice = Notice { message: "The lamp is out.".into(), size: Small::new(SIZE, Some(200), 1.0) };
+        let mut drawn = window().with_state(notice).headless_runtime(SIZE, rune::Env::new(true, 1.0));
+        (0..3).for_each(|_| _ = drawn.frame(0.1));
+        assert_eq!((drawn.zoom(), drawn.state.size.room()), (2.0, None), "it was asked for already");
     }
 
     #[test]

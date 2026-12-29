@@ -73,7 +73,6 @@ pub struct App {
     pub kept: Kept,
     /// What each part keeps.
     pub conversation: conversation::Part,
-    /// Belongs to [`Self::conversation`], but OpenCode's macro looks for it here.
     pub text_box: text_box_part::Part,
     pub approvals: approvals::Part,
     pub keyboard: Keyboard,
