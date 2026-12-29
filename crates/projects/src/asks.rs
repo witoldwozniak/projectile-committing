@@ -31,9 +31,13 @@ pub struct Asks {
     reports: HashMap<String, Asked>,
     wanted: Vec<Wanted>,
     /// The tasks that the user started, until the tracker answers.
-    starting: HashMap<Ticket, String>,
+    starting: HashMap<Ticket, Starting>,
     /// The tasks that the user stopped, until the tracker has that.
     stopping: Vec<Stopping>,
+    /// The user's words about tasks that came to nothing, by the ids of their events. They are taken back.
+    untrue: Vec<String>,
+    /// Home lists all tasks, and not only the first.
+    pub all: bool,
     /// The folders whose catalogs came since the server was away. `None`: it never was.
     read_again: Option<HashSet<String>>,
     /// When something will have been waited for long enough.
@@ -42,8 +46,16 @@ pub struct Asks {
     removed: BTreeSet<String>,
 }
 
+struct Starting {
+    task: String,
+    /// The event that says so in the user's name.
+    word: String,
+}
+
 struct Stopping {
     task: String,
+    /// The event that says so in the user's name.
+    word: String,
     /// `None`: somebody else changed the task just then, so it is stopped again as it is now.
     ticket: Option<Ticket>,
     /// The revision that it was stopped from.
@@ -102,7 +114,10 @@ pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &Tracked) {
     match update {
         // The window says why it was refused.
         Tracked::Done(ticket) | Tracked::Refused { ticket, .. } => {
-            asks.starting.remove(ticket);
+            let start = asks.starting.remove(ticket);
+            // Without a clear answer it may have been saved.
+            let refused = matches!(update, Tracked::Refused { why, .. } if !matches!(why, Refusal::Unsure(_)));
+            asks.untrue.extend(start.filter(|_| refused).map(|start| start.word));
             let again = matches!(update, Tracked::Refused { why: Refusal::Changed(_), .. });
             if again && let Some(stop) = asks.stopping.iter_mut().find(|stop| stop.ticket == Some(*ticket)) {
                 stop.ticket = None;
@@ -122,6 +137,17 @@ pub fn stops_again<H: ProjectsHost>(s: &H, update: &Tracked) -> bool {
     s.projects().asks.stopping.iter().any(|stop| stop.ticket == Some(*ticket))
 }
 
+/// Takes back what the user didn't do after all. Otherwise the timeline would tell it, and the plugin for tasks go by it.
+fn take_back<H: ProjectsHost>(s: &mut H) {
+    for word in std::mem::take(&mut s.projects_mut().asks.untrue) {
+        match s.store().records.get(&word).map(|record| record.revision) {
+            Some(revision) => _ = s.save(Change::Remove { id: word, revision }),
+            // The tracker has it, and the window hears of it in a moment.
+            None => s.projects_mut().asks.untrue.push(word),
+        }
+    }
+}
+
 /// Stops what somebody changed while it was stopped, once the window has it as it is now.
 fn stop_again<H: ProjectsHost>(s: &mut H) {
     let refused = |stop: &Stopping| stop.ticket.is_none();
@@ -131,7 +157,10 @@ fn stop_again<H: ProjectsHost>(s: &mut H) {
         if record.revision <= stop.from {
             s.projects_mut().asks.stopping.push(stop);
         } else if runs(task) {
-            save_stopped(s, &record, task);
+            save_stopped(s, &record, task, stop.word);
+        } else if task.state != TaskState::Failed {
+            // It was done just before, so nothing was stopped.
+            s.projects_mut().asks.untrue.push(stop.word);
         }
     }
 }
@@ -152,10 +181,14 @@ fn came<H: ProjectsHost>(s: &mut H, record: &Record) {
 /// Returns whether that was now.
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     stop_again(s);
+    take_back(s);
     let waits = s.projects().asks.reports.values().filter(|asked| asked.problem.is_none());
     let reports = waits.map(|asked| asked.at + WAITS);
     let tasks = s.store().records.iter().filter_map(|record| match &record.content {
-        Content::Task(task) if task.state == TaskState::Working && task.session.is_none() => {
+        // It was started or stopped, and somebody has to do it.
+        Content::Task(task)
+            if task.state == TaskState::Working && task.session.is_none() || stopping(s, record, task) =>
+        {
             Some(record.changed.at + TAKES)
         }
         _ => None,
@@ -256,14 +289,14 @@ fn small(look: &Look, key: &str, words: &str) -> El {
 
 /// Whether the user started the task `record` and the tracker hasn't answered yet.
 pub fn starting<H: ProjectsHost>(s: &H, record: &Record) -> bool {
-    s.projects().asks.starting.values().any(|id| *id == record.id)
+    s.projects().asks.starting.values().any(|start| start.task == record.id)
 }
 
 /// The folders of the projects that something can be asked of here. The window reads their catalogs, because only they tell
 /// whether the server has the plugin that does it.
 pub fn need_catalogs<H: ProjectsHost>(s: &H) -> BTreeSet<String> {
     let starts = s.store().records.iter().filter_map(|record| match &record.content {
-        Content::Task(task) if can_start(s, record, task) => home_of(s, record),
+        Content::Task(task) if runs(task) || can_start(s, record, task) => home_of(s, record),
         _ => None,
     });
     starts.chain(can_report(s)).map(str::to_owned).collect()
@@ -287,6 +320,14 @@ fn nobody_would<H: ProjectsHost>(s: &H, home: &str, what: &str) -> Option<String
             let words = format!("The server can't {what}, because the team's plugin for tasks isn't there.");
             (!catalog.shortcuts.iter().any(has)).then_some(words)
         }
+    }
+}
+
+/// The same for a task.
+fn nobody_for<H: ProjectsHost>(s: &H, record: &Record, what: &str) -> Option<String> {
+    match home_of(s, record) {
+        Some(home) => nobody_would(s, home, what),
+        None => Some("The work tracker doesn't know the project of this task.".into()),
     }
 }
 
@@ -314,15 +355,15 @@ pub fn ended<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     task.state == TaskState::Failed && s.now() - record.changed.at < AGAIN
 }
 
-/// What the user did last with each task, by its id. Only the user can make an event in their name.
-pub fn users_words<H: ProjectsHost>(s: &H) -> HashMap<&str, Happened> {
+/// What the user did last with each task, by its id, and when. Only the user can make an event in their name.
+pub fn users_words<H: ProjectsHost>(s: &H) -> HashMap<&str, (Happened, Time)> {
     let theirs = s.store().records.iter().filter(|record| record.made.by == Author::User);
     // They come in the order they were made, so the newest one stays.
     let words = theirs.filter_map(|record| match &record.content {
-        Content::Event(event) => Some((event.task.as_deref()?, event.what)),
+        Content::Event(event) => Some((event.task.as_deref()?, (event.what, record.made.at))),
         _ => None,
     });
-    words.filter(|(_, what)| matches!(what, Happened::Started | Happened::Failed | Happened::Finished)).collect()
+    words.filter(|(_, (what, _))| matches!(what, Happened::Started | Happened::Failed | Happened::Finished)).collect()
 }
 
 pub fn can_start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
@@ -334,11 +375,31 @@ pub fn runs(task: &Task) -> bool {
     matches!(task.state, TaskState::Working | TaskState::NeedsUser)
 }
 
-/// Whether the user stopped the task and its Worker goes on for now: the plugin for tasks has to see it first.
+/// How the Worker of a task stands that the user stopped.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Stops {
+    /// The plugin for tasks has to see it first.
+    Soon,
+    /// It should have ended long ago.
+    Not,
+}
+
+/// `None`: the user didn't stop the task, or its Worker has ended.
+pub fn stops<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<Stops> {
+    if s.projects().asks.stopping.iter().any(|stop| stop.task == record.id) {
+        return Some(Stops::Soon);
+    }
+    let session = task.session.as_ref().filter(|id| task.state == TaskState::Failed && s.store().works(id))?;
+    let (_, at) = *users_words(s).get(&*record.id).filter(|(what, _)| *what == Happened::Failed)?;
+    // When a run has ended since, somebody talks to it again, and that isn't the task.
+    if s.store().session(session).and_then(|info| info.idle).is_some_and(|idle| idle >= at) {
+        return None;
+    }
+    Some(if s.now() - at < TAKES { Stops::Soon } else { Stops::Not })
+}
+
 pub fn stopping<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
-    let sent = s.projects().asks.stopping.iter().any(|stop| stop.task == record.id);
-    let works = || task.session.as_ref().is_some_and(|id| s.store().works(id));
-    sent || task.state == TaskState::Failed && works() && users_words(s).get(&*record.id) == Some(&Happened::Failed)
+    stops(s, record, task).is_some()
 }
 
 /// Where the task worked, and that nothing there is taken away when it ends.
@@ -367,8 +428,8 @@ pub fn gives_line<H: ProjectsHost>(s: &H, task: &Task) -> El {
 }
 
 /// Says in the user's name what they did with a task. An agent can change the task's record too, but no agent can write
-/// this, so the plugin for tasks goes by it. It has to be there before the record changes.
-fn word<H: ProjectsHost>(s: &mut H, task: &str, of: &Task, what: Happened, text: &str) {
+/// this, so the plugin for tasks goes by it. It has to be there before the record changes. Gives the id of the event.
+fn word<H: ProjectsHost>(s: &mut H, task: &str, of: &Task, what: Happened, text: &str) -> String {
     let content = Content::Event(Event {
         project: of.project.clone(),
         task: Some(task.to_owned()),
@@ -379,31 +440,39 @@ fn word<H: ProjectsHost>(s: &mut H, task: &str, of: &Task, what: Happened, text:
         leads_to: of.session.clone().map(LeadsTo::Session),
         at: s.now(),
     });
-    s.save(Change::Save { id: tracker::new_id(&content), content, revision: 0 });
+    let id = tracker::new_id(&content);
+    s.save(Change::Save { id: id.clone(), content, revision: 0 });
+    id
 }
 
-fn save_stopped<H: ProjectsHost>(s: &mut H, record: &Record, task: &Task) {
+fn save_stopped<H: ProjectsHost>(s: &mut H, record: &Record, task: &Task, word: String) {
     let content = Content::Task(Box::new(Task { state: TaskState::Failed, ..task.clone() }));
     let ticket = s.save(Change::Save { id: record.id.clone(), content, revision: record.revision });
-    let stop = Stopping { task: record.id.clone(), ticket: Some(ticket), from: record.revision };
+    let stop = Stopping { task: record.id.clone(), word, ticket: Some(ticket), from: record.revision };
     s.projects_mut().asks.stopping.push(stop);
 }
 
-/// The button that stops the task `record`, when it runs or waits.
-pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<El> {
-    if !runs(task) || stopping(s, record, task) || starting(s, record) {
-        return None;
-    }
+pub fn can_stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
+    runs(task) && !stopping(s, record, task) && !starting(s, record)
+}
+
+/// The button that stops the task `record`.
+pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
     let (record, task) = (record.clone(), task.clone());
     let button =
         small(s.look(), &format!("stop-{}", record.id), "Stop").label(format!("Stop this task: {}", task.goal));
-    Some(button.help("Stop this task").on_press(move |s: &mut H, _: &mut Tx| {
+    button.help("Stop this task").on_press(move |s: &mut H, _: &mut Tx| {
         // The second of two clicks can come before the button is gone.
-        if settled::settled(s) && !stopping(s, &record, &task) {
-            word(s, &record.id, &task, Happened::Failed, "Stopped it.");
-            save_stopped(s, &record, &task);
+        if !settled::settled(s, &record.id) || stopping(s, &record, &task) {
+            return;
         }
-    }))
+        // Without anybody to do it, it would stand there as stopped, and its agent would go on.
+        if let Some(why) = nobody_for(s, &record, "stop tasks") {
+            return s.say(why);
+        }
+        let word = word(s, &record.id, &task, Happened::Failed, "Stopped it.");
+        save_stopped(s, &record, &task, word);
+    })
 }
 
 /// What the task gives its agent, as its record says it, each with its name. Any agent can write an event about a task, so
@@ -482,8 +551,8 @@ pub fn rows<H: ProjectsHost>(s: &H) -> Vec<El> {
                     .child(title.wrap_anywhere().shrink().min_w(0.0))
                     .child(look::badge(look, home::project_of(s, record)))
                     .child(spacer())
-                    .children(stop(s, record, task))
-                    .children(start(s, record, task)),
+                    .child(stop(s, record, task))
+                    .child(start(s, record, task)),
             )
             .children(gives)
             .children(asked(s, record).map(|words| line("An agent says", words, look.muted)))
@@ -491,11 +560,8 @@ pub fn rows<H: ProjectsHost>(s: &H) -> Vec<El> {
     rows.collect()
 }
 
-/// The button that starts the task `record`, when it can be started.
-pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<El> {
-    if !can_start(s, record, task) {
-        return None;
-    }
+/// The button that starts the task `record`.
+pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
     let look = s.look();
     let name = if task.state == TaskState::Failed { "Start again" } else { "Start" };
     // The plugin for tasks gives it to an agent, and puts the session in. One that ended goes on where it was.
@@ -503,23 +569,18 @@ pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<El>
     let content = Content::Task(Box::new(Task { state: TaskState::Working, session, ..task.clone() }));
     let (id, revision, this) = (record.id.clone(), record.revision, record.clone());
     let button = small(look, &format!("start-{id}"), name).label(format!("{name}: {}", task.goal));
-    Some(button.help("Gives this task to an agent").on_press(move |s: &mut H, _: &mut Tx| {
+    button.help("Gives this task to an agent").on_press(move |s: &mut H, _: &mut Tx| {
         // The second of two clicks can come before the button is gone.
-        if !settled::settled(s) || starting(s, &this) {
+        if !settled::read(s, &id) || starting(s, &this) {
             return;
         }
         // Without anybody to start it, it would stand there as one that is worked on.
-        let why = match home_of(s, &this) {
-            Some(home) => nobody_would(s, home, "start tasks"),
-            None => Some("The work tracker doesn't know the project of this task.".into()),
-        };
-        if let Some(why) = why {
+        if let Some(why) = nobody_for(s, &this, "start tasks") {
             return s.say(why);
         }
-        if let Content::Task(task) = &content {
-            word(s, &id, task, Happened::Started, "Started it.");
-        }
+        let Content::Task(task) = &content else { unreachable!("it was made of one") };
+        let word = word(s, &id, task, Happened::Started, "Started it.");
         let ticket = s.save(Change::Save { id: id.clone(), content: content.clone(), revision });
-        s.projects_mut().asks.starting.insert(ticket, id.clone());
-    }))
+        s.projects_mut().asks.starting.insert(ticket, Starting { task: id.clone(), word });
+    })
 }

@@ -1534,7 +1534,7 @@ fn a_task_is_stopped_at_once_and_says_when_its_worker_ended() {
     // The tracker has it, and the Worker still goes on.
     let Change::Save { id, content: event, .. } = word else { panic!("it was saved") };
     let news = [
-        tracker::Update::Record(Box::new(tracker::sample(&id, tracker::Author::User, 9, event))),
+        tracker::Update::Record(Box::new(tracker::sample(&id, tracker::Author::User, from.changed.at, event))),
         tracker::Update::Record(Box::new(tracker::Record { revision: from.revision + 1, content, ..from })),
         tracker::Update::Done(types::Ticket(2)),
     ];
@@ -1600,17 +1600,36 @@ fn a_double_click_stops_and_starts_a_task_once() {
     }
 }
 
-/// Another window stopped it, or it was done just then: there is nothing left to stop.
+/// The tracker takes what was saved with these events, and says it to the window.
+fn saves_events(s: &mut Window) {
+    let events = s.done.iter().filter_map(|done| match done {
+        Done::Saved(tracker::Change::Save { id, content: content @ tracker::Content::Event(_), .. }) => {
+            Some(tracker::sample(id, tracker::Author::User, s.now, content.clone()))
+        }
+        _ => None,
+    });
+    let events: Vec<_> = events.collect();
+    events.into_iter().for_each(|event| s.hear_tracker(tracker::Update::Record(Box::new(event))));
+}
+
+fn removed(s: &Window) -> usize {
+    s.done
+        .iter()
+        .filter(|done| matches!(done, Done::Saved(tracker::Change::Remove { id, .. }) if id.starts_with("event_")))
+        .count()
+}
+
+/// Another window stopped it, or it was done just then: there is nothing left to stop. The plugin for tasks goes by the
+/// user's word, so the word that came after the end of the work is taken back.
 #[test]
-fn a_stop_that_came_too_late_changes_nothing() {
+fn a_stop_that_came_too_late_leaves_the_task_as_it_ended() {
     use tracker::{Content, TaskState};
-    for state in [TaskState::Failed, TaskState::Done] {
+    for (state, untrue) in [(TaskState::Failed, 0), (TaskState::Done, 1)] {
         let stage = worked_on(TaskState::Working, vec![]);
         let from = stage.store.records.get("task_next_0").unwrap().clone();
         let mut drawn = drawn_in(stage, (1300.0, 3000.0));
         settle(&mut drawn);
         click(&mut drawn, "stop-task_next_0");
-        drawn.state.done.clear();
         let Content::Task(mut task) = from.content.clone() else { panic!("it is a task") };
         task.state = state;
         let now = tracker::Record { revision: from.revision + 1, content: Content::Task(task), ..from };
@@ -1620,8 +1639,114 @@ fn a_stop_that_came_too_late_changes_nothing() {
             hear_tracker(s, &refused, tx);
         });
         settle(&mut drawn);
-        assert!(drawn.state.done.is_empty() && !words(&mut drawn).contains("is being stopped"));
+        assert_eq!(removed(&drawn.state), 0, "the window hasn't heard of the event yet");
+        drawn.update(|s, _| saves_events(s));
+        settle(&mut drawn);
+        assert_eq!((removed(&drawn.state), drawn.state.done.len()), (untrue, 2 + untrue), "{:?}", drawn.state.done);
+        assert!(!words(&mut drawn).contains("is being stopped"));
     }
+}
+
+#[test]
+fn a_start_that_was_refused_did_not_happen() {
+    let changed = types::Refusal::Changed("no".into());
+    for (why, untrue) in [(changed, 1), (types::Refusal::Unsure("Nobody knows.".into()), 0)] {
+        let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1300.0, 3000.0));
+        settle(&mut drawn);
+        click(&mut drawn, "start-task_next_2");
+        let refused = tracker::Update::Refused { ticket: types::Ticket(2), why };
+        drawn.update(|s, tx| {
+            saves_events(s);
+            hear_tracker(s, &refused, tx);
+        });
+        settle(&mut drawn);
+        assert_eq!(removed(&drawn.state), untrue);
+    }
+}
+
+#[test]
+fn a_task_that_nobody_could_stop_is_not_called_stopped() {
+    let mut stage = worked_on(tracker::TaskState::Working, vec![]);
+    stage.hear(Update::Catalog { directory: folder("Lighthouse"), catalog: Ok(types::Catalog::default()) });
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    click(&mut drawn, "stop-task_next_0");
+    assert!(matches!(&drawn.state.done[..], [Done::Said(why)] if why.contains("can't stop tasks")));
+    settle(&mut drawn);
+    assert!(!words(&mut drawn).contains("is being stopped"));
+}
+
+/// The Worker works when the user writes to it again, and also when nobody stopped it.
+#[test]
+fn a_stopped_task_says_whether_its_worker_goes_on() {
+    let word = sample::stopped("task_next_0");
+    let at = word.made.at;
+    let with = |ended: Option<types::Time>, now: types::Time| {
+        let mut stage = worked_on(tracker::TaskState::Failed, vec![word.clone()]);
+        let mut info = stage.store.session("ses_first_room").unwrap().clone();
+        info.idle = ended;
+        stage.hear(Update::Session(Box::new(info)));
+        stage.hear(Update::Works { session: "ses_first_room".into(), works: true });
+        stage.now = now;
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let said = words(&mut drawn);
+        let says = ["is being stopped", "but its agent goes on", ", stopped"].map(|one| said.contains(one));
+        (says, drawn.find("start-task_next_0").is_some())
+    };
+    for before in [None, Some(at - 1)] {
+        assert_eq!(with(before, at + bits::MINUTE - 1), ([true, false, false], false));
+        assert_eq!(with(before, at + bits::MINUTE), ([false, true, false], false));
+    }
+    assert_eq!(
+        with(Some(at + 1), at + bits::HOUR),
+        ([false, false, true], true),
+        "it ended, and works on something else"
+    );
+}
+
+/// Agents change the records of their tasks all the time. That moves no button.
+#[test]
+fn a_task_can_be_stopped_while_agents_change_tasks() {
+    use tracker::{Record, TaskState, Update as Tracked};
+    let changed = |s: &mut Window, id: &str, change: &dyn Fn(&mut tracker::Task)| {
+        let mut record = s.store.records.get(id).unwrap().clone();
+        let tracker::Content::Task(task) = &mut record.content else { panic!("it is a task") };
+        change(task);
+        s.hear_tracker(Tracked::Record(Box::new(Record { revision: record.revision + 1, ..record })));
+    };
+    // What becomes of a click right after a change.
+    let after = |id: &str, change: &dyn Fn(&mut tracker::Task)| {
+        let mut drawn = drawn_in(worked_on(TaskState::Working, vec![]), (1300.0, 3000.0));
+        settle(&mut drawn);
+        drawn.update(|s, _| changed(s, id, change));
+        drawn.frame(1.0 / 60.0);
+        click(&mut drawn, "stop-task_next_0");
+        drawn.state.done.len()
+    };
+    let commits = |task: &mut tracker::Task| task.commits.push("0123".into());
+    assert_eq!(after("task_next_0", &commits), 2, "its own record");
+    assert_eq!(after("task_next_1", &commits), 2, "another one");
+    assert_eq!(after("task_next_3", &|task| task.state = TaskState::Done), 2, "one below it went");
+    assert_eq!(after("task_next_1", &|task| task.state = TaskState::NeedsUser), 0, "one came above it");
+}
+
+#[test]
+fn home_can_list_every_task() {
+    let mut stage = crate::scenes::work(Look::dark());
+    let one = stage.store.records.get("task_next_1").unwrap().clone();
+    for at in 0..12 {
+        let more = tracker::Record { id: format!("task_more_{at}"), ..one.clone() };
+        stage.hear_tracker(tracker::Update::Record(Box::new(more)));
+    }
+    let mut drawn = drawn_in(stage, (1300.0, 5000.0));
+    settle(&mut drawn);
+    let buttons =
+        |drawn: &Runtime<Window>| (0..12).filter(|at| drawn.find(&format!("stop-task_more_{at}")).is_some()).count();
+    assert!(buttons(&drawn) < 12);
+    click(&mut drawn, "all-tasks");
+    settle(&mut drawn);
+    assert!(buttons(&drawn) == 12 && drawn.find("all-tasks").is_none());
 }
 
 /// A wrong click on "Stop" is taken back with one more.

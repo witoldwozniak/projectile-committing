@@ -124,7 +124,7 @@ pub fn questions_gone<H: ProjectsHost>(s: &mut H) {
 
 /// The user picks this answer. The first one counts, unless it came too soon to be meant for this question.
 pub fn choose<H: ProjectsHost>(s: &mut H, key: &str, choice: &str) {
-    if !settled::settled(s) {
+    if !settled::settled(s, key) {
         return;
     }
     let notes = &mut s.projects_mut().notes;
