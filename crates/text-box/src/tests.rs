@@ -13,10 +13,10 @@ use types::{
     Update, UserMessage,
 };
 
-use crate::dictation::Heard;
+use crate::dictation::{self, Heard};
 use crate::draft::Comes;
-use crate::scenes::{HARBOR, Script, Window, model, picture, queue_stopped, window, with};
-use crate::{Attached, Chip, Draft, Picked, State, Written, commands};
+use crate::scenes::{HARBOR, Script, THREAD, Window, model, picture, queue_stopped, window, with};
+use crate::{Attached, Chip, Draft, Kind, Picked, State, Written, commands};
 
 const SIZE: (f32, f32) = (760.0, 700.0);
 const CTRL: Mods = Mods { cmd: true, ctrl: true, ..Mods::NONE };
@@ -1738,6 +1738,67 @@ fn the_model_and_the_effort_are_picked_by_command() {
     assert_eq!(text(&drawn), "");
 }
 
+/// Somebody else says who works in a thread, and with what. The user only answers its question.
+#[test]
+fn an_answer_changes_nothing_about_who_works_there() {
+    let mut drawn = on(window(Look::dark(), THREAD));
+    for button in ["agent", "model", "effort", "permissions"] {
+        assert!(drawn.find(&format!("{button}-{THREAD}")).is_none(), "{button}");
+    }
+    // The keys for the model, the effort and the mode.
+    for key in ['m', 'e', 'a'] {
+        press_with(&mut drawn, Key::Command(key), CTRL_SHIFT);
+        assert!(matches!(last(&drawn), Done::Said(why) if why.contains("only answer")), "{key}: {:?}", last(&drawn));
+        assert!(drawn.state.part.menu.is_none());
+        drawn.state.done.clear();
+    }
+    for command in ["/model wide", "/effort low", "/rewind"] {
+        type_in(&mut drawn, command);
+        press(&mut drawn, Key::Enter);
+        assert!(matches!(last(&drawn), Done::Said(why) if why.contains("only answer")), "{command}");
+        assert_eq!((asked(&drawn), text(&drawn)), (vec![], command.to_owned()));
+        change(&mut drawn, |draft| draft.edit = TextEdit::new(""));
+        click(&mut drawn, &format!("text-box-{THREAD}/prompt"));
+    }
+    // What was picked before doesn't go out either, and a command that was put aside elsewhere is only words.
+    let full = Picked {
+        permissions: Some(PermissionMode::FullAccess),
+        agent: Some("build".into()),
+        model: Some(model("garden", "wide")),
+    };
+    let bare = |drawn: &Drawn, text: &str| {
+        let (prompt, when) = sent(drawn);
+        assert_eq!((&*prompt.text, when), (text, When::Now));
+        assert_eq!((&prompt.agent, &prompt.model, prompt.permissions, &prompt.shortcut), (&None, &None, None, &None));
+        prompt
+    };
+    change(&mut drawn, |draft| {
+        draft.pick = full.clone();
+        draft.edit.insert_pill(Chip::Shortcut("command:init".into()).id(), "/init");
+        draft.edit.insert(" by the long way");
+    });
+    press(&mut drawn, Key::Enter);
+    let prompt = bare(&drawn, "/init by the long way");
+    // It comes back beside what is written now, and goes out again with what was picked for it.
+    type_in(&mut drawn, "Later.");
+    // One that gives more than now wouldn't go out anywhere.
+    let other = Picked { permissions: Some(PermissionMode::AskFirst), ..full };
+    change(&mut drawn, |draft| {
+        draft.pick = Picked::default();
+        draft.pick_for(&prompt.id, other.clone());
+    });
+    let why = Refusal::Failed("The server is busy.".into());
+    let (session, message) = (THREAD.to_owned(), prompt.id);
+    hear(&mut drawn, Update::NotSent { session, message, text: prompt.text, files: Vec::new(), why });
+    let id = draft(&drawn).listed()[0].id;
+    assert_eq!(draft(&drawn).listed()[0].pick, other);
+    drawn.state.done.clear();
+    drawn.update(|s, tx| crate::submit::send_again(s, THREAD, id, tx));
+    bare(&drawn, "/init by the long way");
+    // One of the harness's commands can bring its own agent and model.
+    assert!(commands::all(&drawn.state, THREAD).iter().all(|command| command.from == "This app"));
+}
+
 #[test]
 fn two_commands_with_one_name_both_show_and_the_picked_one_runs() {
     let mut drawn = on(window(Look::dark(), SESSION));
@@ -2473,13 +2534,103 @@ fn one_model_can_be_picked_through_either_provider() {
     assert!(words(&mut drawn).contains("Large, Harbor Max"), "the button says through whom");
     click(&mut drawn, "model-ses_lighthouse");
     let shown = words(&mut drawn);
-    assert!(shown.contains("Orchard · signed out"), "{shown}");
+    assert!(!shown.contains("signed out") && shown.contains("Connect one"), "{shown}");
+    let searched = |drawn: &mut Drawn, name: &str| {
+        let name = name.to_owned();
+        drawn.update(move |s, _| s.part.menu.as_mut().unwrap().search = TextEdit::new(&name));
+        drawn.frame(0.1);
+        words(drawn)
+    };
+    assert!(searched(&mut drawn, "orch").contains("Orchard · signed out"));
+    let nothing = searched(&mut drawn, "zebra");
+    assert!(nothing.contains("Nothing fits.") && !nothing.contains("Connect one"), "{nothing}");
+    searched(&mut drawn, "");
     pick(&mut drawn, "all:garden/large");
     assert!(words(&mut drawn).contains("Large, Garden API"));
     click(&mut drawn, "text-box-ses_lighthouse/prompt");
     press(&mut drawn, Key::Enter);
     let high = ModelChoice { effort: Some("high".into()), ..model("garden", "large") };
     assert_eq!(sent(&drawn).0.model, Some(high), "the effort stays when the model has it");
+}
+
+#[test]
+fn a_press_anywhere_in_the_text_box_puts_the_cursor_there() {
+    for (size, look) in [((420.0, 460.0), Look::dark()), ((350.0, 460.0), Look::dark().for_touch())] {
+        let mut drawn = draw(with(look, SESSION, "Hello"), size, crate::scenes::draw);
+        drawn.update(|_, tx| tx.blur());
+        drawn.frame(0.1);
+        assert!(!draft(&drawn).edit.focused);
+        // On the line of the buttons, between them.
+        let ([x, y, _, h], _) = drawn.presented("buttons-ses_lighthouse").unwrap();
+        drawn.pointer_down(x + 4.0, y + h / 2.0);
+        drawn.pointer_up(x + 4.0, y + h / 2.0);
+        drawn.frame(0.1);
+        assert!(draft(&drawn).edit.focused, "{size:?}");
+        assert_eq!(draft(&drawn).edit.range(), (5, 5));
+        assert!(drawn.state.part.menu.is_none(), "no button took it");
+    }
+}
+
+#[test]
+fn a_press_beside_the_buttons_leaves_the_cursor_of_whoever_writes() {
+    let mut drawn = draw(with(Look::dark(), SESSION, "abcdefgh"), (420.0, 460.0), crate::scenes::draw);
+    click(&mut drawn, "text-box-ses_lighthouse/prompt");
+    for selected in [(1, 1), (2, 5)] {
+        change(&mut drawn, |draft| draft.edit.set_selection(selected.0, selected.1));
+        drawn.frame(0.1);
+        let ([x, y, _, h], _) = drawn.presented("buttons-ses_lighthouse").unwrap();
+        drawn.pointer_down(x + 4.0, y + h / 2.0);
+        drawn.frame(0.1);
+        drawn.pointer_up(x + 4.0, y + h / 2.0);
+        drawn.frame(0.1);
+        assert!(draft(&drawn).edit.focused);
+        assert_eq!(draft(&drawn).edit.range(), selected);
+    }
+}
+
+#[test]
+fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
+    let mut stage = with(Look::dark(), SESSION, "Light the harbor.");
+    let known = stage.store.catalog("/work/lighthouse").unwrap().clone().unwrap();
+    let hear = |stage: &mut Window, models: Vec<types::Model>| {
+        let catalog = Ok(types::Catalog { models, ..known.clone() });
+        stage.hear(Update::Catalog { directory: "/work/lighthouse".into(), catalog });
+    };
+    hear(&mut stage, Vec::new());
+    let mut drawn = on(stage);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("no model provider is connected") && shown.contains("start.ts connect"), "{shown}");
+    press(&mut drawn, Key::Enter);
+    assert_eq!(draft(&drawn).edit.text, "Light the harbor.");
+    assert!(
+        matches!(last(&drawn), Done::Sent(Ask::Catalog { .. })),
+        "somebody may have connected one: {:?}",
+        last(&drawn)
+    );
+    click(&mut drawn, "copy-connect-ses_lighthouse");
+    assert_eq!(drawn.take_copy_request().unwrap().to_string(), "bun /home/me/team/start.ts connect");
+    drawn.frame(0.1);
+    assert!(words(&mut drawn).contains("Copied"));
+    drawn.state.clock += 3.0;
+    drawn.update(|s, tx| assert!(crate::poll(s, tx)));
+    drawn.frame(0.1);
+    assert!(!words(&mut drawn).contains("Copied"));
+
+    // The list has only the row that leads to a provider, and the arrows have nowhere else to go.
+    click(&mut drawn, "model-ses_lighthouse");
+    drawn.frame(1.0);
+    press(&mut drawn, Key::Down);
+    press(&mut drawn, Key::Up);
+    press(&mut drawn, Key::Enter);
+    assert_eq!(drawn.take_copy_request().unwrap().to_string(), "bun /home/me/team/start.ts connect");
+    assert_eq!(draft(&drawn).edit.text, "Light the harbor.");
+
+    drawn.update(|s, _| hear(s, known.models.clone()));
+    drawn.frame(0.1);
+    assert!(!words(&mut drawn).contains("no model provider"));
+    click(&mut drawn, "text-box-ses_lighthouse/prompt");
+    press(&mut drawn, Key::Enter);
+    assert_eq!(sent(&drawn).0.text, "Light the harbor.");
 }
 
 #[test]
@@ -2609,6 +2760,37 @@ fn without_hex_the_microphone_says_so() {
     assert!(words(&mut drawn).contains(why));
     type_in(&mut drawn, "Then I type");
     assert_eq!(text(&drawn), "Then I type");
+}
+
+#[test]
+fn a_dictation_that_makes_way_leaves_its_words() {
+    let mut drawn = on(with(Look::dark(), SESSION, "Before"));
+    // The user may have stopped it already, and wait for the last words.
+    for ends in [false, true] {
+        click(&mut drawn, "dictate-ses_lighthouse");
+        hears(&mut drawn, Heard::SoFar("and more".into()));
+        if ends {
+            click(&mut drawn, "dictate-ses_lighthouse");
+        }
+        drawn.update(|s, _| dictation::leave(s));
+        assert!(!dictation::goes_on(&drawn.state));
+        hears(&mut drawn, Heard::All("something else".into()));
+    }
+    assert_eq!(text(&drawn), "Before and more and more");
+    type_in(&mut drawn, "!");
+    assert!(text(&drawn).contains('!'), "it can be written in again");
+}
+
+#[test]
+fn a_dictation_into_a_message_that_waits_leaves_its_words_there() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    click(&mut drawn, "change-ses_harbor-msg_3");
+    let before = drawn.state.part.draft(HARBOR).unwrap().edit.text.clone();
+    drawn.update(|s, _| dictation::toggle(s, HARBOR));
+    hears(&mut drawn, Heard::SoFar("and more".into()));
+    drawn.update(|s, _| dictation::leave(s));
+    let draft = drawn.state.part.draft(HARBOR).unwrap();
+    assert_eq!((&*draft.edit.text, draft.changing()), (&*format!("{before} and more"), Some("msg_3")));
 }
 
 #[test]
@@ -2764,4 +2946,187 @@ fn a_message_that_waits_with_files_says_so() {
     let waiting = vec![Waiting { message, when: When::Queued }];
     hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting });
     assert!(drawn.find("waits-ses_harbor-msg_9").is_some());
+}
+
+const ELSEWHERE: &str = "ses_elsewhere";
+
+/// The chat of the harbor, that of the lighthouse beside it as on the display, and a field of somebody else.
+fn two_chats(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
+    let edit = &s.part.draft(ELSEWHERE).unwrap().edit;
+    let field = rune::text_input(edit, look::text::BODY)
+        .key("elsewhere")
+        .size(100.0, 30.0)
+        .on_edit(|s: &mut Window| &mut s.part.draft_mut(ELSEWHERE).unwrap().edit);
+    let chat = |session: &str| rune::col().w(400.0).child(crate::view(s, session));
+    rune::row().w_full().h_full().child(chat(HARBOR)).child(chat(SESSION)).child(field)
+}
+
+#[test]
+fn escape_stops_the_agent_of_the_text_box_that_has_the_keyboard() {
+    let both = || {
+        let mut stage = window(Look::dark(), HARBOR);
+        for session in [SESSION, ELSEWHERE] {
+            stage.part.insert(Draft::new(session.into(), "/work".into()));
+        }
+        let mut drawn = draw(stage, (1000.0, 700.0), two_chats);
+        for session in [HARBOR, SESSION] {
+            hear(&mut drawn, Update::Works { session: session.into(), works: true });
+        }
+        drawn
+    };
+    let stops = |drawn: &Drawn| {
+        let asked = asked(drawn).into_iter();
+        asked.filter(|ask| matches!(ask, Ask::Stop { .. })).collect::<Vec<_>>()
+    };
+    let stop = |session: &str| vec![Ask::Stop { session: session.into() }];
+    for session in [HARBOR, SESSION] {
+        let mut drawn = both();
+        click(&mut drawn, &format!("text-box-{session}/prompt"));
+        press(&mut drawn, Key::Escape);
+        assert_eq!(stops(&drawn), stop(session));
+    }
+    // Without the keyboard in either, it is for the conversation.
+    let mut drawn = both();
+    press(&mut drawn, Key::Escape);
+    assert_eq!(stops(&drawn), stop(HARBOR));
+    // A field elsewhere only lets go of the keyboard.
+    let mut drawn = both();
+    click(&mut drawn, "elsewhere");
+    assert_eq!(drawn.presented_focus_key(), Some("elsewhere"));
+    press(&mut drawn, Key::Escape);
+    assert_eq!((stops(&drawn), drawn.presented_focus_key()), (Vec::new(), None));
+}
+
+/// Nothing is chosen in a list where nothing fits.
+#[test]
+fn the_keys_do_nothing_in_a_list_without_entries() {
+    for kind in [Kind::Model, Kind::Aside, Kind::Rewind, Kind::Earlier, Kind::Effort, Kind::Agent] {
+        for key in [Key::Down, Key::Up, Key::Enter, Key::Tab] {
+            let mut drawn = on(window(Look::dark(), HARBOR));
+            if let Kind::Effort | Kind::Agent = kind {
+                // These have no search, but a server can offer none.
+                let folder = draft(&drawn).directory.clone();
+                let catalog = Box::new(types::Catalog::default());
+                hear(&mut drawn, Update::Catalog { directory: folder, catalog: Ok(*catalog) });
+            }
+            drawn.update(|s, tx| crate::menu::open(s, HARBOR, kind.clone(), tx));
+            drawn.frame(FRAME);
+            if let Kind::Model | Kind::Aside | Kind::Rewind | Kind::Earlier = kind {
+                type_in(&mut drawn, "qqqq");
+            }
+            press(&mut drawn, key.clone());
+            assert!(drawn.state.part.menu.is_some(), "{kind:?} after {key:?}");
+        }
+    }
+}
+
+/// The middle of everything with a name that is on screen.
+fn places(drawn: &Drawn, size: (f32, f32)) -> Vec<(f32, f32, String)> {
+    let mut places: Vec<(f32, f32, String)> = Vec::new();
+    for element in drawn.elements() {
+        let [x, y, w, h] = element.rect;
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        let seen = (0.0..size.0).contains(&x) && (0.0..size.1).contains(&y);
+        if let Some(key) = element.key.filter(|_| seen && !places.iter().any(|(a, b, _)| (*a, *b) == (x, y))) {
+            places.push((x, y, key));
+        }
+    }
+    places
+}
+
+/// A click or a key is on its way when the news comes, and acts on what was drawn before it.
+#[test]
+fn nothing_acts_on_a_text_box_that_is_gone() {
+    survives(|s| {
+        let Place::Session(session) = s.place.clone() else { return };
+        crate::hear(s, &Update::Gone(session.clone()), &mut Tx::default());
+        s.part.remove(&session);
+    });
+}
+
+/// The same when something else is written by then, or nothing at all.
+#[test]
+fn nothing_acts_on_what_was_written_before() {
+    survives(|s| replace(s, ""));
+    survives(|s| replace(s, "/mo"));
+    survives(|s| replace(s, "@"));
+}
+
+fn replace(s: &mut Window, text: &str) {
+    let Place::Session(session) = s.place.clone() else { return };
+    let focused = s.part.draft(&session).unwrap().edit.focused;
+    let mut draft = Draft::new(session, "/work/lighthouse".into());
+    draft.edit.insert(text);
+    draft.edit.focused = focused;
+    s.part.insert(draft);
+}
+
+/// Clicks on everything in every scene and presses every key there, right after `change` and before it is drawn. The
+/// change is made to the state itself: `Runtime::update` would draw first.
+fn survives(change: fn(&mut Window)) {
+    let letters = ["a", "/", "@", " "].map(|letter| (Key::Text(letter.into()), Mods::NONE));
+    let plain = [Key::Enter, Key::Tab, Key::Escape, Key::Up, Key::Down, Key::Backspace].map(|key| (key, Mods::NONE));
+    let held = ["d", "s"].map(|letter| (Key::Text(letter.into()), CTRL));
+    let shifted = ["m", "e", "a"].map(|letter| (Key::Text(letter.into()), CTRL_SHIFT));
+    let others = [(Key::Enter, CTRL), (Key::Up, Mods { alt: true, ..Mods::NONE })];
+    let keys: Vec<(Key, Mods)> = letters.into_iter().chain(plain).chain(held).chain(shifted).chain(others).collect();
+    let scene = |name: &str, size: (f32, f32), make: fn(Look) -> Window| {
+        let fresh = || {
+            let mut drawn = draw(make(Look::dark()), size, crate::scenes::draw);
+            // The rows take a click only when they stand still.
+            drawn.frame(1.0);
+            drawn.frame(1.0);
+            drawn
+        };
+        for (x, y, key) in places(&fresh(), size) {
+            println!("{name}: a click on {key}");
+            let mut drawn = fresh();
+            change(&mut drawn.state);
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+            drawn.frame(FRAME);
+        }
+        for (key, mods) in &keys {
+            println!("{name}: {key:?} with {mods:?}");
+            let mut drawn = fresh();
+            let session = here(&drawn);
+            if drawn.state.part.menu.is_none() {
+                click(&mut drawn, &format!("text-box-{session}/prompt"));
+            }
+            // The next frame takes the key in.
+            drawn.key(KeyEvent { key: key.clone(), mods: *mods });
+            change(&mut drawn.state);
+            drawn.frame(FRAME);
+        }
+    };
+    let scenes = std::sync::Mutex::new(crate::scenes::all());
+    let next = || scenes.lock().unwrap().pop();
+    let work = || {
+        while let Some((name, _, size, make)) = next() {
+            scene(name, size, make);
+        }
+    };
+    let side_by_side = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|threads| (0..side_by_side).for_each(|_| _ = threads.spawn(work)));
+}
+
+#[test]
+fn two_quick_clicks_take_off_one_file() {
+    for count in [1, 2] {
+        let mut drawn = on(window(Look::dark(), HARBOR));
+        change(&mut drawn, |draft| {
+            for name in ["a.png", "b.png"].into_iter().take(count) {
+                draft.attach(types::Attachment { name: name.into(), ..picture() }.into());
+            }
+        });
+        drawn.frame(1.0);
+        let (x, y) = drawn.find("remove-ses_harbor-0").unwrap();
+        for _ in 0..2 {
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+        }
+        drawn.frame(FRAME);
+        let left: Vec<&str> = draft(&drawn).files.iter().map(|file| &*file.name).collect();
+        assert_eq!(left, &["b.png"][..count - 1]);
+    }
 }

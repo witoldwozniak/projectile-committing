@@ -191,7 +191,7 @@ fn a_conversation_from_listening_to_listening() {
 #[test]
 fn a_pause_in_the_middle_of_a_sentence_does_not_end_the_turn() {
     let mut room = room();
-    room.finished = 0.1;
+    room.finished = 0.05;
     room.user_talks(1.0);
     room.silence(2.0);
     assert_eq!(room.turns(), []);
@@ -207,7 +207,7 @@ fn a_pause_in_the_middle_of_a_sentence_does_not_end_the_turn() {
 fn a_long_silence_ends_the_turn_and_patience_says_how_long() {
     for (patience, seconds) in [(Patience::Quick, 1.8), (Patience::Normal, 3.0), (Patience::Patient, 6.0)] {
         let mut room = room();
-        room.finished = 0.1;
+        room.finished = 0.05;
         room.talk.choose(Choices { patience, ..Choices::default() });
         room.user_talks(1.0);
         room.silence(seconds - 0.1);
@@ -226,7 +226,7 @@ fn the_judgment_of_an_earlier_pause_does_not_count() {
     room.user_talks(0.5);
     // "Finished" arrives only now, about a pause that is long over.
     room.catch_up();
-    room.finished = 0.1;
+    room.finished = 0.05;
     room.silence(1.0);
     assert_eq!(room.turns(), []);
 }
@@ -294,6 +294,48 @@ fn who_stops_in_the_middle_of_a_sentence_gets_more_time_but_not_for_ever() {
     room.says = Err("it was asked again".into());
     room.silence(0.4);
     assert_eq!(room.turns(), [("Turn it off, but.", None)]);
+}
+
+#[test]
+fn an_answer_is_over_though_it_does_not_sound_so_and_nothing_else_is() {
+    // How sure the model is, what was said for how long, and when it is sent.
+    for (finished, says, talks, after) in [
+        (0.05, "Not yet.", 0.8, 0.6),
+        // Who gives leave can add a condition.
+        (0.05, "Go ahead.", 0.8, 3.0),
+        (0.3, "Go ahead.", 0.8, 3.0),
+        (0.3, "Yes, you can delete all of it.", 4.0, 3.0),
+        (0.9, "Go ahead.", 0.8, 0.6),
+        (0.05, "I lifted the table.", 0.8, 3.0),
+        (0.3, "I lifted the table.", 0.8, 1.8),
+        (0.3, "I lifted the table.", 4.0, 1.8),
+        (0.3, "I lifted the table and.", 0.8, 3.0),
+        (0.05, "I lifted the table.", 4.0, 3.0),
+        (0.9, "I lifted the table.", 4.0, 0.6),
+    ] {
+        let mut room = room();
+        (room.finished, room.says) = (finished, Ok(says.into()));
+        room.user_talks(talks);
+        room.silence(after - 0.05);
+        assert_eq!(room.turns(), [], "{finished} {says}");
+        // Until then it looks as if they still talk, although it was written down already.
+        assert_eq!(room.states().last(), Some(&State::Hearing), "{finished} {says}");
+        // Asking twice is of no use.
+        if talks < 1.0 && after > 0.6 {
+            room.says = Err("it was written down again".into());
+        }
+        room.silence(0.1);
+        assert_eq!(room.turns(), [(says, None)], "{finished} {says}");
+    }
+    // Who goes on talking after that says one thing.
+    let mut room = room();
+    (room.finished, room.says) = (0.3, Ok("I lifted the table.".into()));
+    room.user_talks(0.8);
+    room.silence(1.5);
+    room.says = Ok("I lifted the table and the chair.".into());
+    room.user_talks(1.0);
+    room.silence(2.0);
+    assert_eq!(room.turns(), [("I lifted the table and the chair.", None)]);
 }
 
 #[test]
@@ -521,6 +563,49 @@ fn a_yes_to_words_that_made_no_sound_asks_again() {
     assert_eq!(answers(&mut room, "Yes."), []);
     room.silence(5.0);
     assert_eq!(answers(&mut room, "Yes."), [Tell::Checked { send: true }]);
+}
+
+#[test]
+fn a_yes_that_does_not_sound_finished_has_time_for_a_but() {
+    for (says, how_sure) in [("Yes.", 0.05), ("Yes.", 0.3), ("Yes, send it.", 0.05), ("Tak.", 0.3)] {
+        let mut room = asked(5.0);
+        room.finished = how_sure;
+        room.says = Ok(says.into());
+        room.user_talks(0.5);
+        room.silence(2.8);
+        assert_eq!(
+            room.told.iter().filter(|tell| !matches!(tell, Tell::State { .. })).count(),
+            0,
+            "{says} {:?}",
+            room.told
+        );
+        room.says = Ok(format!("{says} But not the last one."));
+        room.finished = 0.9;
+        room.user_talks(1.0);
+        room.silence(1.0);
+        assert_eq!(room.turns().len(), 1);
+        assert!(!room.told.iter().any(|tell| matches!(tell, Tell::Checked { .. })), "{says}");
+    }
+    // If nothing follows it still counts, and a no counts at once.
+    for (says, after, send) in [("Yes.", 3.1, true), ("No.", 0.7, false)] {
+        let mut room = asked(5.0);
+        room.finished = 0.05;
+        room.says = Ok(says.into());
+        room.user_talks(0.5);
+        room.silence(after);
+        assert!(room.told.contains(&Tell::Checked { send }), "{says}: {:?}", room.told);
+    }
+}
+
+#[test]
+fn after_a_cough_the_voice_goes_on_soon() {
+    let mut room = room();
+    (room.finished, room.says) = (0.05, Ok(String::new()));
+    room.answer("a", "One two three four five six seven eight nine ten. ");
+    room.silence(0.3);
+    room.user_talks(0.3);
+    room.silence(0.8);
+    assert!(room.told.contains(&Tell::WentOn), "{:?}", room.told);
 }
 
 #[test]

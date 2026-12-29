@@ -2,16 +2,19 @@
 // commands, with nothing secret in it and no end, because a command can wait for the user's yes for hours.
 //
 // Whoever starts that script can ask for secrets, an agent of another project too. So the plugin looks at the process that
-// asks: OpenCode itself has to have started it, for a command that was announced here, of the same session and in the same
-// folder, and not twice. And it has to have the key of that call among its variables. OpenCode gets the key before it asks the
-// user, keeps it in its memory, and hands it to the command that it starts after the yes. So before the yes nobody has it, also
-// no automation that runs the same command, which OpenCode starts too. The values go into a pipe of that very process, so a process that
-// claims to be another one gets nothing.
+// asks: OpenCode itself has to have started it, for a command that was announced here, and in the same folder, and not
+// twice. And it has to have the key of that call, which is in the way that the path of the script is written: a folder can
+// be named again as `/./` and as `//` as often as one likes. OpenCode gets that path before it asks the user, keeps it in its
+// memory, and starts it after the yes. So before the yes nobody has the key. An automation never gets it: OpenCode starts its
+// command with a shell of its own. It would hand on what is in the variables, so nothing is there.
+//
+// The values go into a pipe of that very process, so a process that claims to be another one gets nothing.
 
+import { randomBytes } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { open } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
-import { basename, isAbsolute, join } from "node:path"
+import { basename, dirname, isAbsolute, join } from "node:path"
 
 /** What a shell gets. */
 export interface Handed {
@@ -27,16 +30,16 @@ export interface Handed {
 export interface Announced {
 	command: string
 	cwd: string
-	/** Of the agent. A command that the user runs has none. */
-	session?: string
+	/** It is an agent's, and may wait for the user's yes. One that the user runs starts at once. */
+	waits: boolean
 }
 
 /** The folder's name begins with this, and the guard keeps agents away from it. */
 export const PREFIX = "projectile-committing-shells-"
 /** The same for the folders in which mask.ts makes its pipes. */
 export const PIPE = "projectile-committing-pipe-"
-/** The variable for the key of a call. */
-export const KEY = "PROJECTILE_COMMITTING_CALL"
+/** The variable in which the script hands on how it was called. */
+const CALLED = "PROJECTILE_COMMITTING_CALLED"
 /** After its call ended well, a command that runs in the background may still be starting. */
 const STARTING_MS = 30_000
 /** A command that nobody has to say yes to starts at once. */
@@ -44,27 +47,33 @@ const AT_ONCE_MS = 60_000
 
 export const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
 
+/** The same path in one of 2^128 ways to write it. */
+function keyed(path: string) {
+	const bits = [...randomBytes(16)].flatMap((byte) => Array.from({ length: 8 }, (_, at) => (byte >> at) & 1))
+	return `${dirname(path)}/${bits.map((bit) => (bit ? "./" : "/")).join("")}${basename(path)}`
+}
+
 export class Shells {
 	#folder: string | undefined
 	#server: ReturnType<typeof Bun.serve> | undefined
-	readonly #waiting = new Set<Announced & { key: string; handed: Handed }>()
+	readonly #waiting = new Set<Announced & { path: string; handed: Handed }>()
 	readonly #served = new Set<string>()
 
 	/** `log` hears of each process that asked and got nothing. */
 	constructor(readonly log: (said: string) => void = (said) => console.error(`setups: ${said}`)) {}
 
 	/** The path of a shell that behaves like `shell`, adds the secrets to the variables, and hides them in what comes out.
-	 * The command needs `key` in the variable `KEY`. `ended` has to be called when the call ended or was refused. */
-	announce(shell: string, about: Announced, handed: Omit<Handed, "shell">): { path: string; key: string; ended: (well: boolean) => void } {
-		const key = crypto.randomUUID()
-		const waiting = { ...about, key, cwd: realpathSync(about.cwd), handed: { shell: Bun.which(shell) ?? shell, ...handed } }
+	 * Only the path exactly as it is written here gets anything. `ended` has to be called when the call ended or was refused. */
+	announce(shell: string, about: Announced, handed: Omit<Handed, "shell">): { path: string; ended: (well: boolean) => void } {
+		const mask = join(import.meta.dir, "mask.ts")
+		const script = this.script("shell", basename(shell), `BUN_BE_BUN=1 PROJECTILE_COMMITTING_SOCKET=${quoted(this.#serving())} ${CALLED}="$0" exec ${quoted(process.execPath)} ${quoted(mask)} "$@"`)
+		const path = keyed(script)
+		const waiting = { ...about, path, cwd: realpathSync(about.cwd), handed: { shell: Bun.which(shell) ?? shell, ...handed } }
 		this.#waiting.add(waiting)
 		const forget = () => this.#waiting.delete(waiting)
 		const later = (ms: number) => void setTimeout(forget, ms).unref()
-		if (about.session === undefined) later(AT_ONCE_MS)
-		const mask = join(import.meta.dir, "mask.ts")
-		const path = this.script("shell", basename(shell), `BUN_BE_BUN=1 PROJECTILE_COMMITTING_SOCKET=${quoted(this.#serving())} exec ${quoted(process.execPath)} ${quoted(mask)} "$@"`)
-		return { path, key, ended: (well) => (well ? later(STARTING_MS) : void forget()) }
+		if (!about.waits) later(AT_ONCE_MS)
+		return { path, ended: (well) => (well ? later(STARTING_MS) : void forget()) }
 	}
 
 	/** A small program in the folder `set`. */
@@ -126,9 +135,8 @@ export class Shells {
 			if (!basename(join(readlinkSync(`/proc/${pid}/fd/${pipe}`), "..")).startsWith(PIPE)) return "it named no pipe of its own"
 			const which = `${pid} ${started}`
 			if (this.#served.has(which)) return "it had them already"
-			const session = variables.find((one) => one.startsWith("OPENCODE_SESSION_ID="))?.slice("OPENCODE_SESSION_ID=".length)
 			const cwd = readlinkSync(`/proc/${pid}/cwd`)
-			const found = [...this.#waiting].find((one) => words.includes(one.command) && one.session === session && one.cwd === cwd && variables.includes(`${KEY}=${one.key}`))
+			const found = [...this.#waiting].find((one) => words.includes(one.command) && one.cwd === cwd && variables.includes(`${CALLED}=${one.path}`))
 			if (!found) return "it isn't the command that was announced, or that ran already"
 			this.#waiting.delete(found)
 			this.#served.add(which)

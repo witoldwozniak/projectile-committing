@@ -134,7 +134,7 @@ impl Host for Window {
                 self.asked.push(prompt.clone());
                 self.models.push(model.clone().expect("the model is named").id);
             }
-            Command::Usage { .. } => {}
+            Command::RanWith { .. } => {}
             other => panic!("the overview sent {other:?}"),
         }
         self.live.send(command)

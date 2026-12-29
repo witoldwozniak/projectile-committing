@@ -80,7 +80,15 @@ speaks like that recording of its own. No voice is copied from a person.
 ## When a turn is over
 
 1. After 0.2 seconds of silence, Smart Turn listens whether the sentence sounds finished. If so, it is written down after
-   0.6 seconds, otherwise after the longest pause, which is 3 seconds with the usual patience.
+   0.6 seconds. If the model is unsure, that happens after 1.8 seconds, and if it hears that more will come, after the
+   longest pause. That is 3 seconds with the usual patience. Somebody who talked for less than 2.5 seconds may have given an
+   answer such as "Not yet." or "Nie trzeba.", which often doesn't sound finished. So that is written down after 0.6
+   seconds in any case, and sent if it stands in **`finished.json`**. If it is empty, it was a cough, and the voice goes on.
+
+   A wait is shorter only for what does no harm when more was to come. What gives leave, such as "Yes" or "Go ahead", can
+   be followed by "but not the last one". So it is never in that list, and unless it sounds finished, it waits for the
+   longest pause. **`leave.json`** has the words that such a text begins with. While "Should I send it?" is open, that is
+   true of every yes, and a no counts at once.
 2. A text that surely stops in the middle of a sentence gets that longest pause too, by its last word in
    **`unfinished.json`**, such as "i" or "because". In doubt it is finished, so that nobody waits who has said everything.
 3. Who goes on within 5 seconds after their words were sent, before anything was said, goes on with that message
@@ -97,10 +105,21 @@ Measured with sentences of two synthetic voices and Hex, with a pause of 1.5 sec
 | Polish | 164 | 65 | 47 | 47 |
 | English | 76 | 28 | 28 | 28 |
 
-So the joining does most of the work. Of 80 real ends, 48 of them short everyday sentences, 66 went out after 0.7 seconds.
-The other 14 took 3 seconds, because Smart Turn didn't hear that they were finished. The words delayed none. Of 2.2 million
-sentences from [Tatoeba](https://tatoeba.org) they would delay 1 in 1,400 in Polish and 1 in 3,900 in English, mostly such
-that end with "...".
+So the joining does most of the work. None of 80 real ends was delayed by the words. Of 2.2 million sentences from
+[Tatoeba](https://tatoeba.org) they would delay 1 in 1,400 in Polish and 1 in 3,900 in English, mostly such that end with
+"...".
+
+How long somebody waits who has finished, with 180 other sentences from Tatoeba, spoken by the same two voices. Nothing was
+chosen by looking at them:
+
+| | Sent after 0.6 s | after 1.8 s | after 3 s |
+|---|---|---|---|
+| Without the 1.8 seconds and the lists | 157 | – | 23 |
+| With them | 157 | 16 | 7 |
+
+Of the 47 answers in the list, 9 waited for 3 seconds without it, and none does with it. A pause to think that is shorter
+than 1.8 seconds isn't cut off more often. Of 240 pauses in the middle of a sentence, 54 end the turn after 1.8 seconds
+instead of 3, and what follows is joined.
 
 ## When something doesn't answer
 
@@ -111,31 +130,33 @@ that end with "...".
 - A voice that leaves out a part of a sentence is noticed by its length, and the user is told.
 - A download ends when nothing came for a minute, and can be cancelled.
 
-## Connecting it with the chat
+## In the window
 
-The part "Putting it together" connects this program and [`voice-view`](../voice-view/src/lib.rs) with the window. Nothing
+`crates/app/src/parts/voice.rs` connects this program and [`voice-view`](../voice-view/src/lib.rs) with the window. Nothing
 else of the app knows them.
 
-1. **The program.** Build `voice` beside the window's own program and start it with `voice_wire::Program::start` at the
-   first `VoiceHost::ask_voice`, not before. Give everything from `Program::hear` to `voice_view::hear_voice`. When `hear` or
-   `ask` fails, tell the user and give `Tell::State { state: Off }` and `Tell::Microphone { open: false }`, because
-   nobody listens any more.
-2. **The five calls** of each part: `hear`, `hear_tracker`, `poll`, `key` and the scenes. `poll` has to run for as long as a
-   thread is switched to voice, also while another one is open.
-3. **The held key.** `voice_view::key_up` at the root of the window (`El::on_key_up`), and `voice_view::focus(s, false)`
-   whenever the window loses the focus. Without that the microphone stays open when F9 is let go elsewhere.
-4. **The bar.** Where the text box of a session is drawn, `voice_view::view(s, session)` comes first. It is `None` when the
-   thread isn't switched to voice. `voice_view::button` belongs beside the buttons of the text box, and
-   `voice_view::settings` on the settings page.
-5. **The sign.** `voice_view::sign(s)` in the frame of the window and at the top of every other thread. It is there only
-   while the microphone is open.
-6. **Dictation.** `text_box::dictation::Ears` turns speech into words for the text box. It has its own way to Hex and
-   doesn't need this program. Only one of the two should listen: discard a dictation (`text_box::dictation::discard`)
-   before a thread is switched to voice, and don't offer it while `State::microphone_is_on`.
-7. **The browser** has no program beside the window, so `button` isn't drawn there.
-
-`State` and `VoiceHost` come from `voice-view`. The scenes in `voice-view/src/scenes.rs` show a small window that does all of
-this without the program.
+- **The program** is `projectile-committing-voice`, in the folder of the window's own. It starts when voice is first asked for
+  something, and ends with the window. When it isn't there or ends by itself, the window says so, and shows that nobody
+  listens.
+- **The bar** stands in the place of the text box. What waits for an answer stands above it, because the microphone stays
+  open meanwhile. Words go out with the agent, model and permission mode that were picked beside the text box.
+- **Only one window listens** for each user. The program holds the lock `~/.config/projectile-committing/voice.lock` from
+  "Listen" to "Stop", with the thread's name in it, and the system lets go of it when the program dies. Another window says
+  where voice is on, and can move it to itself. A dictation takes the same lock before it records, in whichever window:
+  voice stops then and says why, and can't be switched on until the dictation has ended. When voice doesn't let go within
+  3 seconds, nobody dictates. A window never waits for a dictation of its own that was thrown away and that Hex still ends:
+  the next one and voice take over from it. With a path of more than about 100 letters to that folder nobody can be asked,
+  because the system takes only short ones for a socket, and voice has to be switched off where it is on.
+- **The held key** works everywhere in the window. It counts as let go when the window loses the focus. After one turn of 5
+  minutes it does nothing until it was really let go, because something may lie on it.
+- **The sign** that the microphone is on stands wherever the bar can't be seen: over every other page and thread, and above
+  every dialog and menu. One click on its button closes the microphone.
+- **When the window closes,** the microphone closes first, also while something is still being saved.
+- **Dictation** ([Text box](../text-box/src/dictation.rs)) has its own way to Hex and doesn't need this program. Only one of
+  the two listens: voice ends a dictation in its own window, whose words stay, and nobody can dictate in a window where a
+  thread is switched to voice.
+- **Sounds** of the app are silent while the user or the agent talks, or somebody dictates.
+- **In a browser** there is no program beside the window, so there is no button.
 
 ## Files
 
@@ -192,6 +213,7 @@ voice has already is copied and not downloaded again.
 
 ```sh
 cargo test -p voice -p voice-wire        # without models, in seconds
+cargo test -p voice-view --features live --test live   # the joining, with a real OpenCode server: bun, and `bun install` in team/
 cargo test -p voice --features models --release --test conversation -- --test-threads 1   # 0.5 GB of models
 cargo test -p voice --features models --release --test models -- --test-threads 1         # 8 GB, every voice
 ```
@@ -203,7 +225,7 @@ folder for the recordings.
 
 ## Try it without the window
 
-Until voice is in a thread, you can talk to the program in a terminal. You need a microphone, a speaker or headphones, and
+To see whether the program itself works, talk to it in a terminal. You need a microphone, a speaker or headphones, and
 the packages from "What it needs". The program answers in lines that begin with `{"tell":`. Nothing you say leaves the
 computer, and no agent hears it.
 
@@ -230,7 +252,7 @@ computer, and no agent hears it.
    answer to you. Talk over it after a few seconds. It stops, and the next turn also says under `heard` how far you listened.
 
    ```json
-   {"ask":"listen","to":"1 test","pressed":true}
+   {"ask":"listen","to":"1 test","pressed":true,"name":"Test","take":false}
    {"ask":"answer","answer":"a","part":0,"text":"All of the tests pass now. The first one was too slow, because it waited for the disk each time. I have changed it so that it keeps the file in memory. That makes the whole run about twice as fast. "}
    {"ask":"answer_done","answer":"a","part":0}
    ```

@@ -10,6 +10,7 @@
 //! | `commands.rs` | What a `/` offers. The command palette can use [`commands::all`] and [`commands::run`] |
 //! | `choice.rs` | Agent, provider, model, effort and permission mode |
 //! | `queue.rs` | The messages that wait for the agent, and those that didn't get to it |
+//! | `provider.rs` | What to do when no model can answer |
 //! | `files.rs`, `dictation.rs`, `markdown.rs` | Files, Hex, and how Markdown is drawn |
 
 use std::collections::HashMap;
@@ -34,6 +35,7 @@ mod keyboard;
 mod lost;
 mod markdown;
 mod menu;
+mod provider;
 mod queue;
 mod scenes;
 mod submit;
@@ -46,8 +48,9 @@ pub use choice::now as choice;
 pub use draft::{Draft, Picked, Unsent};
 pub use keep::{Broken, restore, save};
 pub use menu::{Kind, open};
+pub use provider::Connects;
 pub use scenes::scenes;
-pub use submit::send;
+pub use submit::{goes_with, send};
 pub use written::{Attached, Chip, Written};
 
 /// What the text box itself keeps, for every session it is drawn for.
@@ -80,6 +83,8 @@ pub struct State {
     deaf: Option<(String, String)>,
     /// A copy of a conversation that is ready, while the user looks at another one.
     copy: Option<String>,
+    /// When the command that connects a provider was copied, on the window's clock.
+    copied: Option<f64>,
     keeping: keep::Keeping,
 }
 
@@ -110,6 +115,7 @@ impl State {
             listening: None,
             deaf: None,
             copy: None,
+            copied: None,
             keeping: keep::Keeping::default(),
         }
     }
@@ -199,19 +205,57 @@ pub trait TextBoxHost: Host {
         change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
     ) -> Result<T, String>;
 
+    /// Whether the user can only answer in `session`, because somebody else says who works there and with what: the agent,
+    /// the model, the effort and the mode stay as they are, and so does what was said.
+    fn only_answers(&self, _session: &str) -> bool {
+        false
+    }
+
+    /// What the user answers in `session`. It stands right above what they write.
+    fn answers_to(&self, _session: &str) -> Option<El> {
+        None
+    }
+
+    /// What connects a model provider to the harness of this window.
+    fn connects(&self) -> Connects;
+
     /// The message `message` of `session` went out. `from_field`: it left the text box just now, whose key is `text-box-` and
     /// the session. Others waited above it, and can go out by themselves, also in a conversation that isn't on screen.
     fn sent(&mut self, _session: &str, _message: &str, _from_field: bool, _tx: &mut Tx) {}
+
+    /// Another button of the window's for the text box of `session`. It stands beside the microphone.
+    fn beside_microphone(&self, _session: &str) -> Option<El> {
+        None
+    }
+
+    /// Why nobody can dictate now, such as that something else has the microphone.
+    fn no_dictation(&self) -> Option<String> {
+        None
+    }
+
+    /// What has to be done before a dictation opens the microphone, such as that voice in another window lets go of it.
+    fn before_dictation(&self) -> Option<dictation::First> {
+        None
+    }
+}
+
+/// Whether `session` still has a text box. A click or a key can be on its way when its conversation is deleted, and acts on
+/// what was drawn before. Whatever such a click or key calls asks this first, and then does nothing.
+fn is_there<H: TextBoxHost>(s: &H, session: &str) -> bool {
+    s.text_box().draft(session).is_some()
 }
 
 /// Whether the message in the text box of `session` can be handled as a whole. Says why when it can't.
 fn ready<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
-    let ready = s.text_box().draft(session).expect("an open session has a text box").ready();
+    let Some(ready) = s.text_box().draft(session).map(Draft::ready) else { return false };
     if let Err(why) = ready {
         s.say(why.into());
     }
     ready.is_ok()
 }
+
+/// Why something can't be changed where the user only answers.
+const ONLY_ANSWERS: &str = "Here you only answer. This thread goes on with what its task gives.";
 
 /// Gives the keyboard to the text box of `session`.
 pub fn focus(session: &str, tx: &mut Tx) {
@@ -236,6 +280,9 @@ fn for_touch(look: &Look) -> bool {
 /// session. OpenCode's approvals give the keyboard back to an element with this name.
 const PROMPT: &str = "prompt";
 
+/// Whatever is open on top of the window has Escape before the text box, where it can stop the agent.
+const LAST: rune::EscapeBand = rune::EscapeBand::new("text box", -100);
+
 /// The text box of `session`, with what waits above it. It can be drawn for a thread on the display while the chat has
 /// its own, so every key in it has to name the session.
 pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
@@ -247,7 +294,7 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
     let menu = menu::view(s, session).map(|menu| {
         el().key(format!("list-{session}")).w_full().h(0.0).child(menu.pin(Some(0.0), None, Some(0.0), Some(space::XS)))
     });
-    let dropped = session.to_owned();
+    let (dropped, pressed) = (session.to_owned(), session.to_owned());
     let field = row()
         .key(format!("text-box-{session}"))
         .role("form")
@@ -262,6 +309,8 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .on_drop_file_handles(move |s: &mut H, files: &[rune::FileHandle], _: &mut Tx| {
             files::attach(s, &dropped, files.to_vec());
         })
+        // What a button or the text itself doesn't take. The cursor comes back to where it was last.
+        .on_press(move |_: &mut H, tx: &mut Tx| focus(&pressed, tx))
         .children(attached::<H>(s, draft))
         .child(add_button::<H>(look, session))
         .child(area(s, draft))
@@ -273,9 +322,13 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .padding(space::S)
         .gap(space::XS)
         .fill(look.chat)
+        .on_escape(|s: &mut H, tx: &mut Tx| submit::escape(s, tx))
+        .escape_band(LAST)
         .children(copy(s, session))
         .children(queue::unsent(s, session))
         .children(queue::view(s, session))
+        .children(provider::view(s, session))
+        .children(s.answers_to(session))
         .children(menu)
         .child(field)
         .children(below(s, draft))
@@ -357,13 +410,16 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     let look = s.look();
     let files = draft.files.iter().enumerate().map(|(at, file)| {
         let glyph = if file.mime.starts_with("image/") { &icons::PHOTO } else { &icons::FILE_DOCUMENT };
-        let session = draft.session.clone();
+        let (session, name) = (draft.session.clone(), file.name.clone());
         let remove = look::icon_button(look, &format!("remove-{session}-{at}"), "Take it off", &icons::CLOSE_SMALL)
             .size(least(look, 20.0), least(look, 20.0))
             .on_press(move |s: &mut H, tx: &mut Tx| {
-                let draft = s.text_box_mut().draft_mut(&session).expect("it is drawn");
-                draft.files.remove(at);
-                draft.typed();
+                let Some(draft) = s.text_box_mut().draft_mut(&session) else { return };
+                // Another one may be in its place, such as after the first of two quick clicks.
+                if draft.files.get(at).is_some_and(|file| file.name == name) {
+                    draft.files.remove(at);
+                    draft.typed();
+                }
                 focus(&session, tx);
             });
         row()
@@ -401,6 +457,7 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
 fn buttons<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     group(s.look(), format!("buttons-{}", draft.session))
         .shrink_by(0.0)
+        .children(s.beside_microphone(&draft.session))
         .child(microphone(s, &draft.session))
         .children(other_button(s, draft))
         .children(send_button(s, draft))
@@ -416,6 +473,9 @@ fn group(look: &Look, key: String) -> El {
 fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let look = s.look();
     let session = &draft.session;
+    if s.only_answers(session) {
+        return group(look, format!("picked-{session}")).children(fullness(s, session));
+    }
     let now = choice::now(s, session);
     let picks = |kind: Kind, name: &str, says: String, help: String| {
         let here = session.clone();
@@ -509,6 +569,14 @@ fn fullness<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     Some(button.label(says.clone()).help(says).child(words).on_press(open))
 }
 
+/// The shared icons have none, and a wave stands for voice beside it.
+static MICROPHONE: Icon = Icon {
+    name: "microphone",
+    view: 16.0,
+    body: "<path d=\"M8 1.8A2 2 0 0 1 10 3.8V7.5A2 2 0 0 1 6 7.5V3.8A2 2 0 0 1 8 1.8M3.5 7.5A4.5 4.5 0 0 0 12.5 7.5M8 \
+           12V14.2\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+};
+
 fn microphone<H: TextBoxHost>(s: &H, session: &str) -> El {
     let look = s.look();
     let listening = s.text_box().listening.as_ref().filter(|listening| listening.session == session);
@@ -520,7 +588,7 @@ fn microphone<H: TextBoxHost>(s: &H, session: &str) -> El {
     };
     let color = if listening.is_some_and(|listening| listening.ready) { look.failed } else { look.muted };
     let here = session.to_owned();
-    glyph_button(look, &format!("dictate-{session}"), &says, &icons::WAVEFORM, color).on_press(
+    glyph_button(look, &format!("dictate-{session}"), &says, &MICROPHONE, color).on_press(
         move |s: &mut H, tx: &mut Tx| {
             dictation::toggle(s, &here);
             // Enter and Escape end it.
@@ -803,7 +871,12 @@ fn tick<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
-    files::take_in(s) | dictation::take_in(s) | keep::poll(s, tx) | submit::send_what_waited(s, tx) | tick(s, tx)
+    files::take_in(s)
+        | dictation::take_in(s)
+        | keep::poll(s, tx)
+        | submit::send_what_waited(s, tx)
+        | tick(s, tx)
+        | provider::poll(s)
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.
@@ -812,6 +885,7 @@ pub fn key<H: TextBoxHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.text_box().draft(&session).is_none() {
         return false;
     }
+    // Escape comes here only when no text box is drawn, such as when a narrow window shows the display.
     let plain = !(ev.mods.cmd || ev.mods.alt || ev.mods.shift || ev.mods.ctrl);
     submit::shortcut(s, &session, ev, tx) || (ev.key == rune::Key::Escape && plain && submit::stop(s, &session))
 }

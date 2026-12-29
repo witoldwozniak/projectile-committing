@@ -77,6 +77,50 @@ test("an object is picked in the picture, renamed and moved at once", async () =
   await shut();
 });
 
+test("a name that is changed back while the first change is on its way is changed back", async () => {
+  const program = baku();
+  const names = [];
+  const answer = async (what) => {
+    if (what.ask !== "change") return program.answer(what);
+    names.push([what.change.object, what.change.name]);
+    await sleep(200);
+    return names.length === 1 ? program.answer(what) : program.back();
+  };
+  const { page, calls, shut } = await open("builds", undefined, { answer });
+  await page.locator(".stage").click();
+  for (const name of ["Plinth", "Cube"]) {
+    await page.fill("[name=name]", name);
+    await page.keyboard.press("Enter");
+  }
+  // The same once more is no change.
+  await page.fill("[name=name]", "Cube ");
+  await page.keyboard.press("Enter");
+  await page.evaluate(() => editor.finish());
+  expect(names).toEqual([["Cube", "Plinth"], ["Plinth", "Cube"]]);
+  expect(await calls("say")).toEqual([]);
+  expect(await page.inputValue("[name=name]")).toBe("Cube");
+  await shut();
+});
+
+test("a refused value doesn't take the place of what is typed meanwhile", async () => {
+  const program = baku();
+  const answer = async (what) => {
+    if (what.ask !== "change") return program.answer(what);
+    await sleep(300);
+    throw new Error("Baku says no.");
+  };
+  const { page, calls, shut } = await open("builds", undefined, { answer });
+  await page.locator(".stage").click();
+  const [name, height] = [page.locator("[name=name]"), page.locator("[data-of=location] input").nth(2)];
+  await name.fill("Plinth");
+  await height.fill("3.5");
+  await name.fill("Pedestal");
+  await expect.poll(async () => (await calls("say")).length).toBe(2);
+  await page.waitForTimeout(100);
+  expect([await name.inputValue(), await height.inputValue()]).toEqual(["Pedestal", "3.5"]);
+  await shut();
+});
+
 test("a change is taken back, by the button and by the keys, but not from a field", async () => {
   const program = baku();
   const asked = [];
@@ -189,5 +233,14 @@ test("changes don't wait for pictures", async () => {
   await page.keyboard.press("Enter");
   await page.evaluate(() => editor.finish());
   expect([program.at, program.pictures.length - before]).toEqual([2, 1]);
+  await shut();
+});
+
+test("in a narrow display every button is there", async () => {
+  const { page, shut } = await open("builds", undefined, { answer: baku({ slow: true }).answer, size: { width: 440, height: 700 } });
+  for (const button of await page.locator("header button:visible").all()) {
+    const { x, width } = await button.boundingBox();
+    expect(x >= 0 && x + width <= 440).toBe(true);
+  }
   await shut();
 });

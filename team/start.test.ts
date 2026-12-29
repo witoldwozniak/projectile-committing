@@ -80,6 +80,7 @@ beforeEach(async () => {
 		"projectile-committing",
 		`if [ "$1" = --problem ]; then printf '%s\\n' "$2" >> "$HOME/problems"; exit; fi
 		echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"
+		echo "$PROJECTILE_COMMITTING_CONNECT" > "$HOME/connect"
 		echo "$*" >> "$HOME/windows"
 		if [ -e "$HOME/crash" ]; then echo "the reason" >&2; exit 101; fi
 		while [ ! -e "$HOME/close" ]; do sleep 0.05; done`,
@@ -115,7 +116,7 @@ function start(...given: (string | Record<string, string>)[]) {
 			...extra,
 		},
 		stdin: "pipe",
-		stdout: "ignore",
+		stdout: args[0] === "connect" ? "pipe" : "ignore",
 		stderr: "ignore",
 		// A process group of its own, like that of a terminal.
 		detached: true,
@@ -409,6 +410,66 @@ test("the program that delivers is started again when it ends by itself", async 
 	expect(written("problems")).toBe("")
 })
 
+const phones = () => written("phones").split("\n").filter(Boolean).map((line) => line.split(" "))
+const SERVES = `echo "$$ $1 $OPENCODE_SERVER_URL $OPENCODE_SERVER_PASSWORD \${PROJECTILE_COMMITTING_PASS_TOKEN:-none} \${PROJECTILE_COMMITTING_GITHUB_TOKEN:-none}" >> "$HOME/phones"; exec sleep 60`
+
+test("the phone's program runs only after it was set up, can sign in to the server, and ends with the team", async () => {
+	program("projectile-committing-phone", SERVES)
+	const before = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await Bun.sleep(300)
+	expect(phones()).toEqual([])
+	await start("stop").exited
+	await before.exited
+
+	writeFileSync(join(home, ".local/share/projectile-committing/phone-serve.json"), "{}")
+	const team = start("--desktop", { PROJECTILE_COMMITTING_PASS_TOKEN: "secret", PROJECTILE_COMMITTING_GITHUB_TOKEN: "secret" })
+	await until("the phone's program", () => phones().length === 1)
+	await until("the window", () => windows().length === 2)
+	const [pid, ...given] = phones()[0]!
+	expect(given).toEqual(["serve", `http://127.0.0.1:${port}`, written("password").trim(), "none", "none"])
+	expect(statSync(join(home, ".local/share/projectile-committing/phone.log")).mode & 0o077).toBe(0)
+	process.kill(Number(pid), "SIGKILL")
+	await until("the next one", () => phones().length === 2)
+	expect(await start("stop").exited).toBe(0)
+	expect(await team.exited).toBe(0)
+	expect(commandOf(phones()[1]![0]!)).toBe("")
+	expect(phones()).toHaveLength(2)
+})
+
+test("the phone's program ends with a team that was killed, and a missing one is said", async () => {
+	writeFileSync(join(home, ".local/share/projectile-committing/phone-serve.json"), "{}")
+	program("projectile-committing", `echo "$$ $PROJECTILE_COMMITTING_SAYS" >> "$HOME/windows"; exec sleep 60`)
+	program("projectile-committing-phone", SERVES)
+	const team = start("--desktop")
+	await until("both", () => phones().length === 1 && windows().length === 1)
+	process.kill(team.pid, "SIGKILL")
+	await until("the end of the phone's program", () => commandOf(phones()[0]![0]!) === "")
+	process.kill(Number(windows()[0]!.split(" ")[0]))
+	rmSync(join(home, "bin/projectile-committing-phone"))
+	const next = start("--desktop")
+	await until("the next window", () => windows().length === 2)
+	expect(windows()[1]).toContain("The phone can't connect, because its program isn't installed.")
+	process.kill(Number(windows()[1]!.split(" ")[0]))
+	await next.exited
+})
+
+test("a phone's program that can't be started doesn't end the team, and starts as soon as it can", async () => {
+	const data = join(home, ".local/share/projectile-committing")
+	writeFileSync(join(data, "phone-serve.json"), "{}")
+	program("projectile-committing", `echo "$$ $PROJECTILE_COMMITTING_SAYS" >> "$HOME/windows"; exec sleep 60`)
+	program("projectile-committing-phone", SERVES)
+	// No file can be made in the place of a folder.
+	mkdirSync(join(data, "phone.log"))
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	expect(windows()[0]).toContain("`projectile-committing-phone` can't be started")
+	rmSync(join(data, "phone.log"), { recursive: true })
+	await until("the phone's program", () => phones().length === 1)
+	expect(team.exitCode).toBeNull()
+	expect(await start("stop").exited).toBe(0)
+})
+
 /** The programs whose command line has these words. */
 const running = (...words: string[]) => readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && words.every((word) => commandOf(pid).includes(word)))
 
@@ -664,6 +725,50 @@ test("signing out of the desktop ends the server without a message", async () =>
 	expect(await team.exited).toBe(0)
 	expect(await serverRuns()).toBe(false)
 	expect(written("problems")).toBe("")
+})
+
+/** Connects a provider in a terminal where somebody types `answer`. */
+async function connect(answer: string) {
+	const child = start("connect")
+	const input = child.stdin as Bun.FileSink
+	input.write(`${answer}\n`)
+	input.end()
+	const said = await new Response(child.stdout as ReadableStream).text()
+	return { said, code: await child.exited }
+}
+
+test("connecting a provider stops the team only when the user says so, and names work that this cuts off", async () => {
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	expect((await connect("n")).said).toContain("The team runs, and has to stop for this. Its windows close. Stop it?")
+	await build()
+	const { said, code } = await connect("no")
+	expect(said).toContain("Agents are at work, and what they do right now is cut off.")
+	expect(code).toBe(0)
+	expect(team.exitCode).toBeNull()
+	expect(await serverRuns()).toBe(true)
+
+	const connected = await connect("y")
+	expect(await team.exited).toBe(0)
+	// OpenCode's own command comes next. It wants a terminal, which there is none of here.
+	expect(connected.said).toContain("Pass an integration ID or name when running without an interactive terminal")
+	expect(connected.said).toContain("The team is stopped. Open Projectile Committing again.")
+	expect(await serverRuns()).toBe(false)
+	expect((await connect("")).said).not.toContain("The team runs")
+})
+
+test("connecting a provider says when it can't be read whether agents are at work", async () => {
+	silentServer()
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	expect((await connect("n")).said).toContain("It can't be read whether agents are at work.")
+	expect(team.exitCode).toBeNull()
+})
+
+test("a window gets the command that connects a provider", async () => {
+	start("--desktop")
+	await until("the window", () => windows().length === 1)
+	expect(written("connect").trim()).toBe(`${process.execPath} ${join(import.meta.dir, "start.ts")} connect`)
 })
 
 test("in a terminal: the team outlives its window, Enter opens it again, and the end of the input stops it", async () => {

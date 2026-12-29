@@ -1,7 +1,7 @@
 // Installs Projectile Committing as an app of its own: the window, the team and an entry in the app menu. It's a copy, so
 // work in this folder doesn't change the installed app until this runs again.
 
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 import { launcher, menuEntry } from "./desktop/files.ts"
@@ -18,6 +18,13 @@ const app = join(HOME, "app")
 /** Filled first and then put in place, so that a failure halfway leaves the installed app as it was. */
 const fresh = `${app}.new`
 const old = `${app}.old`
+/** The program for the phone and its page (`crates/phone-server`). Whoever has them keeps them with an update. */
+const phone = process.argv.includes("--phone") || existsSync(join(app, "bin/projectile-committing-phone"))
+const unknown = process.argv.slice(2).filter((word) => word !== "--phone")
+if (unknown.length > 0) {
+	console.error(`${unknown.join(" ")} isn't understood. The only option is --phone, which installs what a phone needs too.`)
+	process.exit(1)
+}
 
 /** How much of a program's output is looked through when it fails. */
 const LAST = 20_000
@@ -43,7 +50,7 @@ async function run(command: string[], cwd: string, before = "") {
 const unchanged = () => (existsSync(app) ? "The app that was installed before is still there, unchanged." : "The app isn't installed.")
 
 /** Says what comes, because some of it takes long. */
-const step = (number: number, what: string) => console.log(`\n== Step ${number} of 3: ${what}`)
+const step = (number: number, what: string) => console.log(`\n== Step ${number} of ${phone ? 4 : 3}: ${what}`)
 
 /** Asks whether Blood's own installer may run, and runs it. */
 async function getBlood() {
@@ -80,7 +87,7 @@ if (lacks) {
 }
 const repository = join(import.meta.dir, "..")
 const built = join(repository, "target")
-const { said, tooLittle } = plan(computer, built)
+const { said, tooLittle } = plan(computer, built, phone)
 console.log(said)
 if (tooLittle) {
 	console.error(`${tooLittle} Nothing was installed.`)
@@ -106,12 +113,12 @@ rmSync(fresh, { recursive: true, force: true })
 const team = join(fresh, "team")
 mkdirSync(team, { recursive: true, mode: 0o700 })
 
-// One build for both, because they share most of what is built. `cargo install` would build that twice, and warn of things
+// One build for all, because they share most of what is built. `cargo install` would build that each time, and warn of things
 // that nobody can do anything about here.
-step(1, "the window and the program that delivers to agents. The first time this takes 10 to 20 minutes, and nothing may move for a minute or two.")
-await run(["cargo", "build", "--release", "--locked", "--target-dir", built, "--package", "projectile-committing", "--package", "delivery"], repository)
+step(1, "the window, the program that delivers to agents and the one for voice. The first time this takes 10 to 20 minutes, and nothing may move for a minute or two.")
+await run(["cargo", "build", "--release", "--locked", "--target-dir", built, "--package", "projectile-committing", "--package", "delivery", "--package", "voice", ...(phone ? ["--package", "phone-server"] : [])], repository)
 mkdirSync(join(fresh, "bin"))
-for (const program of ["projectile-committing", "projectile-committing-delivery"]) cpSync(join(built, "release", program), join(fresh, "bin", program))
+for (const program of ["projectile-committing", "projectile-committing-delivery", "projectile-committing-voice", ...(phone ? ["projectile-committing-phone"] : [])]) cpSync(join(built, "release", program), join(fresh, "bin", program))
 for (const part of ["start.ts", "control.ts", "home.ts", "problem.ts", "repository.ts", "config", "package.json", "bun.lock"]) cpSync(join(import.meta.dir, part), join(team, part), { recursive: true })
 // `config/opencode.json` names it by its place in the repository.
 const plugin = "crates/delivery/plugin"
@@ -122,6 +129,15 @@ await run([builder, "pkg", "fetch"], tracker)
 await run([builder, "build", "tracker.main", "-o", join(fresh, "bin/projectile-committing-tracker")], tracker)
 step(3, "OpenCode, which runs the agents.")
 await run([process.execPath, "install", "--frozen-lockfile", "--production"], team)
+if (phone) {
+	step(4, "the page that the phone opens. The first time this takes about 10 minutes, and nothing may move for a few of them.")
+	const tools = join(built, "tools")
+	const version = /name = "wasm-bindgen"\nversion = "(.+)"/.exec(readFileSync(join(repository, "Cargo.lock"), "utf8"))![1]!
+	// It does nothing when that version is there.
+	await run(["cargo", "install", "wasm-bindgen-cli", "--version", version, "--locked", "--root", tools], repository)
+	await run([process.execPath, "crates/phone/build.ts"], repository)
+	cpSync(join(built, "phone"), join(fresh, "phone"), { recursive: true })
+}
 const program = join(app, "projectile-committing")
 writeFileSync(join(fresh, "projectile-committing"), launcher(app, process.execPath))
 chmodSync(join(fresh, "projectile-committing"), 0o755)

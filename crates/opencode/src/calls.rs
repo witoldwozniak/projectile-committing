@@ -141,6 +141,11 @@ pub(crate) enum What {
         prompt: String,
         model: Option<ModelChoice>,
     },
+    /// The model of the last reply that began no later than `at`.
+    RanWith {
+        session: String,
+        at: Time,
+    },
 
     // Changing
     /// The person's answer to `request`. `directory` is where a question of no session was asked.
@@ -457,8 +462,19 @@ fn tell(sender: &Sender<Heard>, waker: &Waker, heard: Vec<Heard>) -> ControlFlow
     ControlFlow::Continue(())
 }
 
+/// Whether the server certainly doesn't have what a call was to write.
+pub(crate) fn never_arrived(error: &WireError) -> bool {
+    certainly_failed(error, cfg!(target_arch = "wasm32"))
+}
+
+/// A browser says the same of a call that found no server and of one whose answer got lost, and the client calls both
+/// `Unreachable`. One that only reads changed nothing either way.
+fn certainly_failed(error: &WireError, in_browser: bool) -> bool {
+    error.failed_for_sure() && !(in_browser && error.method != "GET" && matches!(error.kind, WireKind::Unreachable(_)))
+}
+
 pub(crate) fn refusal(error: &WireError) -> Refusal {
-    if error.failed_for_sure() { Refusal::Failed(plain(error)) } else { Refusal::Unsure(plain(error)) }
+    if never_arrived(error) { Refusal::Failed(plain(error)) } else { Refusal::Unsure(plain(error)) }
 }
 
 pub(crate) fn refused(ticket: Option<Ticket>, why: Refusal) -> Heard {
@@ -567,6 +583,10 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             Ok(versions) => Heard::Update(Update::Versions(versions)),
             Err(why) => refused(ticket, Refusal::Failed(why)),
         }],
+        What::RanWith { session, at } => vec![match usage::ran_with(server, &session, at).await {
+            Ok(model) => Heard::Update(Update::RanWith { ticket: asked_by(), model }),
+            Err(error) => refused(ticket, refusal(&error)),
+        }],
         What::Compose { prompt, model } => vec![match compose(server, &prompt, model.as_ref()).await {
             Ok(text) => Heard::Update(Update::Composed { ticket: asked_by(), text }),
             Err(why) => refused(ticket, why),
@@ -593,7 +613,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             };
             let taken = match &sent {
                 Ok(()) => Some(true),
-                Err(error) if error.failed_for_sure() => Some(false),
+                Err(error) if never_arrived(error) => Some(false),
                 Err(_) => None,
             };
             if taken == Some(true) {
@@ -950,7 +970,7 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
         Ok(info) => Ok((parse_session(&info["data"]), looked)),
         Err(stopped) => {
             // Nothing was said in it. When the answer got lost, the message may be there, so it stays.
-            if !matches!(&stopped, Stopped::Wire(error) if !error.failed_for_sure()) {
+            if !matches!(&stopped, Stopped::Wire(error) if !never_arrived(error)) {
                 server.delete_session(&session).await.ok();
             }
             Err(stopped)
@@ -1292,7 +1312,7 @@ async fn requeue(server: &Server, ticket: Option<Ticket>, session: String, chang
         match server.cancel_inbox(&session, row["id"].as_str().unwrap_or_default()).await {
             Ok(()) => out.push(row),
             Err(error) => {
-                if !error.failed_for_sure() {
+                if !never_arrived(&error) {
                     // It may be out.
                     out.push(row);
                 }
@@ -1404,6 +1424,17 @@ fn prompt_again(row: &Value, runs: bool) -> Value {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn in_a_browser_a_lost_answer_is_not_taken_for_a_message_that_was_not_sent() {
+        let broken = |kind| WireError::new("POST", "/api/session/s/prompt", kind);
+        let lost = broken(WireKind::Unreachable("connection failed".into()));
+        assert!(certainly_failed(&lost, false) && !certainly_failed(&lost, true));
+        let read = WireError::new("GET", "/api/session/s/inbox", WireKind::Unreachable("connection failed".into()));
+        assert!(certainly_failed(&read, true), "nothing was to be written");
+        let refused = broken(WireKind::Status { status: 400, tag: None, message: None });
+        assert!(certainly_failed(&refused, false) && certainly_failed(&refused, true));
+    }
 
     /// What a server of version 2.6.7 answered, and one that doesn't have the call.
     #[test]
@@ -1883,6 +1914,14 @@ pub(crate) mod tests {
             let asked = asked.lock().unwrap();
             assert_eq!(asked.iter().any(|asked| asked.contains("/synthetic")), goes, "{says} {asked:?}");
             assert_eq!(asked.iter().any(|asked| asked.starts_with("PATCH")), writes, "{says} {asked:?}");
+        }
+    }
+
+    #[test]
+    fn the_latest_conversation_is_one_with_an_id() {
+        for (rows, latest) in [(json!([{"id": "ses_a"}]), Some("ses_a")), (json!([{}]), None), (json!([]), None)] {
+            let (server, _) = played(move |_, _| Some((200, json!({"data": rows}))));
+            assert_eq!(crate::Opencode::new(server).latest_session("/work").unwrap().as_deref(), latest);
         }
     }
 

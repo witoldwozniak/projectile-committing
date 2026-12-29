@@ -140,6 +140,8 @@ pub enum Told {
     Say(String),
     /// Something small that the page gets back the next time that this file is opened.
     Keep(Value),
+    /// The page wants the whole screen for itself, or no more.
+    Present(bool),
 }
 
 /// A file of a page, compressed with gzip.
@@ -184,6 +186,7 @@ pub struct State {
     restored: Option<bool>,
     /// The same, of files that no editor here opens. The next window gets it again.
     strange: Vec<Unsaved>,
+    copies: copies::Copies,
     /// Some of it may still stand in what the window keeps, though it is saved.
     left: bool,
     /// Something changed that wasn't drawn yet.
@@ -255,6 +258,13 @@ pub trait EditorsHost: Host {
     /// Whether the window has the clipboard for pages, with [`Self::copy`] and [`Self::paste`]. A browser of the user's own
     /// needs nobody for that.
     fn has_clipboard(&self) -> bool {
+        false
+    }
+
+    /// Gives the page of the file at `place` the whole screen, or takes it back. Returns whether it can. A browser of the
+    /// user's own does this without anybody.
+    fn present(&mut self, place: &(String, String), on: bool, tx: &mut Tx) -> bool {
+        let _ = (place, on, tx);
         false
     }
 
@@ -549,18 +559,125 @@ pub fn restore<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
     };
     s.editors_mut().restored = Some(true);
     for (left, one) in left {
-        let Some(editor) = editor(&one.path).or(also(&one.path)) else {
-            s.say(format!("What you did in {} last time isn't saved, and no editor here opens it any more.", one.path));
-            s.editors_mut().strange.push(one);
-            continue;
-        };
-        let file = File::left(editor, &one.directory, &one.path, left);
-        let state = s.editors_mut();
-        // One that is open already wasn't read yet: this is the first connection.
-        state.files.insert((one.directory, one.path), file);
-        state.left = true;
+        take_in(s, left, one);
     }
     go(s, tx);
+}
+
+fn take_in<H: EditorsHost>(s: &mut H, left: frame::Left, one: Unsaved) {
+    let place = (one.directory.clone(), one.path.clone());
+    let Some(editor) = editor(&one.path).or(also(&one.path)) else {
+        s.say(format!("What you did in {} last time isn't saved, and no editor here opens it any more.", one.path));
+        s.editors_mut().strange.push(one);
+        return;
+    };
+    // One that is open already without anything in it wasn't read yet: this is the first connection.
+    let known = s.editors().files.get(&place).filter(|file| file.unsaved().is_some());
+    match known.map(|file| file.is_kept(&left)) {
+        None => {
+            let file = File::left(editor, &one.directory, &one.path, left);
+            let state = s.editors_mut();
+            state.files.insert(place, file);
+            state.left = true;
+        }
+        // A crash can leave the same twice: before the window lets go of what it took over.
+        Some(true) => {}
+        Some(false) => {
+            s.say(format!(
+                "Two windows left something in {} that isn't saved. This is one of them, and the other one comes when you \
+                 open the app the next time.",
+                one.path
+            ));
+            s.editors_mut().strange.push(one);
+        }
+    }
+}
+
+/// Copies of what [`to_keep`] gives, for the next window when this one crashes. The window writes them
+/// (`crates/app/src/crash.rs`), and this says what changed.
+pub mod copies {
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// Makes the copy. It can be large, so whoever writes it calls this away from drawing.
+    pub type Make = Box<dyn FnOnce() -> Value + Send>;
+
+    /// What the window has a copy of.
+    #[derive(Default)]
+    pub struct Copies {
+        files: BTreeMap<(String, String), Arc<frame::Left>>,
+        strange: usize,
+    }
+
+    /// How it stands in the copy. [`Unsaved`] has the text in a text, where the window can't put a long one aside.
+    #[derive(Serialize, Deserialize)]
+    struct Copy {
+        directory: String,
+        path: String,
+        left: frame::Left,
+    }
+
+    /// Whether [`changed`] may have something: something isn't saved, or a copy is there.
+    pub fn waits(state: &State) -> bool {
+        !state.copies.files.is_empty()
+            || state.strange.len() != state.copies.strange
+            || state.files.values().any(|file| file.unsaved().is_some())
+    }
+
+    /// What changed since this was last asked, by names that stay the same. `None`: it is saved, so the copy can go.
+    pub fn changed(state: &mut State) -> Vec<(String, Option<Make>)> {
+        let State { files, strange, copies, .. } = state;
+        let mut changed: Vec<(String, Option<Make>)> = Vec::new();
+        let name = |(directory, path): &(String, String)| format!("file {directory}\0{path}");
+        copies.files.retain(|place, _| {
+            let stays = files.get(place).is_some_and(|file| file.unsaved().is_some());
+            changed.extend((!stays).then(|| (name(place), None)));
+            stays
+        });
+        for (place, file) in files {
+            // Only looks, so that a large text is copied only when it changed.
+            if copies.files.get(place).is_some_and(|known| file.is_kept(known)) {
+                continue;
+            }
+            let Some(left) = file.to_keep().map(Arc::new) else { continue };
+            copies.files.insert(place.clone(), left.clone());
+            let (directory, path) = place.clone();
+            let make = move || json!(Copy { directory, path, left: (*left).clone() });
+            changed.push((name(place), Some(Box::new(make))));
+        }
+        // It only ever grows.
+        for (at, one) in strange.iter().enumerate().skip(copies.strange) {
+            let one = one.clone();
+            changed.push((format!("strange {at}"), Some(Box::new(move || json!(one)))));
+        }
+        copies.strange = strange.len();
+        changed
+    }
+
+    /// Takes in the copy of a window that crashed. `Err`: it can't be read.
+    pub fn take_over<H: EditorsHost>(s: &mut H, copy: Value) -> Result<(), String> {
+        let read = if copy["left"].is_string() {
+            serde_json::from_value::<Unsaved>(copy).and_then(|one| Ok((serde_json::from_str(&one.left)?, one)))
+        } else {
+            serde_json::from_value::<Copy>(copy).and_then(|Copy { directory, path, left }| {
+                let one = Unsaved { directory, path, left: serde_json::to_string(&left)? };
+                Ok((left, one))
+            })
+        };
+        let (left, one) = read.map_err(|why| why.to_string())?;
+        take_in(s, left, one);
+        Ok(())
+    }
+
+    /// The window has copies of all that isn't saved, so what an earlier one kept of it goes. Otherwise it would come back
+    /// beside a later copy.
+    pub fn written<H: EditorsHost>(s: &mut H) {
+        let kept = s.kept(UNSAVED).and_then(Value::as_array).is_some_and(|kept| !kept.is_empty());
+        if kept && s.editors().restored == Some(true) {
+            s.keep(UNSAVED, json!([]));
+        }
+    }
 }
 
 /// Takes in answers about files, and that one changed.

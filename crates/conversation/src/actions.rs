@@ -410,7 +410,7 @@ pub(crate) fn menu<H: ConversationHost>(s: &H, session: &str, kit: &Arc<Kit>) ->
         .border(size::LINE, look.line)
         .shadow(6.0, 20.0, rune::Color::BLACK.alpha(0.4))
         .transition(motion::arrive())
-        // Only a modal one gets Escape before the text box, where it would stop the agent.
+        // Nothing else has the keyboard or a click while it is open.
         .focus_group()
         .modal(true, close::<H>)
         .children(items);

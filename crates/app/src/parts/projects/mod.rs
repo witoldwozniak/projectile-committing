@@ -19,7 +19,7 @@ mod records;
 
 use host::Host as _;
 
-use crate::app::App;
+use crate::app::{App, Page};
 use crate::view::{button, troubles};
 
 #[cfg(test)]
@@ -43,6 +43,8 @@ pub struct Part {
     catalogs: HashSet<String>,
     /// Something came or changed, so a catalog may be missing.
     look_for_tasks: bool,
+    /// The thread that is open and has a text box, because it asked something.
+    answers: Option<String>,
 }
 
 impl Part {
@@ -85,7 +87,11 @@ impl ProjectsHost for App {
         if self.text_box.state.draft(session).is_none() {
             return Vec::new();
         }
-        let covered = super::approvals::waits(self);
+        let covered = if super::approvals::waits(self) {
+            Some("Answer what waits here first.")
+        } else {
+            (self.voice.state.session() == Some(session)).then_some("Choose “Write instead” first: voice is on here.")
+        };
         // A thread gets its work from its Coordinator and has no text box, so only what needs none is left.
         let writes = self.store.family.parent(session).is_none();
         let fits = |what: &What| writes || matches!(what, What::Own(Own::Stop | Own::Compact | Own::Fork));
@@ -95,7 +101,7 @@ impl ProjectsHost for App {
                 What::Own(_) => one.says,
                 What::Shortcut(_) => format!("{} ({})", one.says, one.from),
             };
-            let why_not = (covered && in_text_box(&one.what)).then(|| "Answer what waits here first.".to_owned());
+            let why_not = covered.filter(|_| in_text_box(&one.what)).map(str::to_owned);
             Offered { id: id_of(&one.what), name: one.name, says, why_not }
         });
         offered.collect()
@@ -117,6 +123,9 @@ impl ProjectsHost for App {
             self.projects.canvas_first = false;
         }
         commands::run(self, session, &one.what, tx);
+    }
+    fn more_settings(&self) -> Vec<(&'static str, El)> {
+        vec![("Voice", super::voice::settings(self))]
     }
 }
 
@@ -182,7 +191,26 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let ours = ::projects::poll(s, tx);
     // Such as a task that nobody took in time, which can be started again.
     s.projects.look_for_tasks |= ours;
-    changed | ours
+    changed | ours | swap(s, tx)
+}
+
+/// Follows whether the open thread has a text box, which comes with a question and goes with its answer.
+fn swap(s: &mut App, tx: &mut Tx) -> bool {
+    let here = s.page == Page::Talk && projects::answers(s, s.here());
+    let now = here.then(|| s.here().to_owned());
+    let before = std::mem::replace(&mut s.projects.answers, now);
+    if before == s.projects.answers {
+        return false;
+    }
+    // Whoever opens it gets the keyboard there. One that comes by itself takes it from nobody, and one that goes lets it go.
+    if let Some(gone) = before {
+        // Nobody could end that any more.
+        text_box::dictation::finish(s, &gone);
+        if gone == s.here() && std::mem::take(&mut s.writing_mut().edit.focused) {
+            tx.blur();
+        }
+    }
+    true
 }
 
 /// Runs the command that lets the Coordinator write a report, after what it does now.
@@ -227,6 +255,11 @@ pub fn columns(s: &App, p: &Pal, room: f32, chat: impl Fn(bool) -> El, display: 
     col().key("talk").child(heading).child(display).children(troubles(s, p, s.chat_trouble()))
 }
 
+/// Whether the chat is on screen beside a session, or only the display. `room` is what [`columns`] gets.
+pub fn shows_chat(s: &App, room: f32) -> bool {
+    room >= ::projects::BOTH || !s.projects.canvas_first
+}
+
 /// `alone`: the window has no room for the display beside the chat.
 pub fn heading(s: &App, _: &Pal, alone: bool) -> El {
     let to_display: fn(&mut App) = |s| s.projects.canvas_first = true;
@@ -249,7 +282,7 @@ impl PopupHost for App {
         &self.conversation.knobs
     }
     fn clock(&self) -> f64 {
-        self.clock
+        host::Host::clock(self)
     }
     fn project_badge(&self, _: &Pal, home: &str) -> Option<El> {
         Some(::projects::icon(self, home, 16.0))
