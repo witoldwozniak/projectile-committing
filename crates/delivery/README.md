@@ -92,7 +92,8 @@ with a notification, whatever the settings are, with "Remove it" and "It's mine"
 3. Without a clear answer it is asked again every ten seconds, also after a restart, and the note says why it didn't work.
 
 The note never says that a phone can do less than it may. That it may be let in is written down before `keep` is sent, and
-`keep` isn't sent when that can't be written. The ids of phones that were dealt with stay for 30 days, so a `paired` that
+`keep` isn't sent when that can't be written. A no is written down before `remove` is sent too, and sent also when it can't be: the note
+says so then. The ids of phones that were dealt with stay for 30 days, so a `paired` that
 comes again is only confirmed.
 
 After ten minutes without an answer the pairing ends, also when nothing ran meanwhile, and the note says that nothing got in.
