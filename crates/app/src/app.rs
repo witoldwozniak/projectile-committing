@@ -871,9 +871,6 @@ impl App {
         let instead = (!empty || writes && open).then(|| {
             // Otherwise the text box says where the words come from.
             moved.notice = (empty && began).then(|| "The conversation was deleted. This is a new one.".into());
-            if !empty && began {
-                ::projects::set_aside(self, &moved.session, session);
-            }
             self.start(moved)
         });
         if open {

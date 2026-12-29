@@ -3296,6 +3296,10 @@ fn a_line_says_where_the_words_of_a_deleted_conversation_come_from() {
 
     click(&mut drawn, "was-in-close-ses_new");
     assert!(!there(&mut drawn) && text(&drawn).starts_with("Plant the roses"), "only the line goes");
+    let saved = serde_json::to_value(draft(&drawn).to_save().unwrap()).unwrap();
+    let mut next = Draft::new("ses_new".into(), "/work".into());
+    next.load(serde_json::from_value(saved).unwrap(), Comes::First);
+    assert!(draft(&drawn).summary().replaces && next.summary().replaces, "it still begins in the place of that one");
     assert_eq!(draft(&drawn).to_save().map(|saved| load(serde_json::to_value(saved).unwrap())), Some(None));
 
     // The words go out, or the user takes them away. Others that are written after that are not from there.

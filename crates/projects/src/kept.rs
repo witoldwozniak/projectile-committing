@@ -36,8 +36,6 @@ pub struct Kept {
     pub agreed: BTreeMap<String, BTreeMap<String, String>>,
     /// The tasks that the user started and nobody took up since, by their ids. The window can close before that.
     pub untaken: BTreeSet<String>,
-    /// The conversations that began only as a place for words of one that was deleted, by their ids.
-    pub aside: BTreeSet<String>,
     /// The display is in the center, and the chat on the right.
     pub swapped: bool,
     /// How much of the room the column in the center gets. `None`: as designed.

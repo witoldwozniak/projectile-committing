@@ -430,7 +430,7 @@ export class World {
 		const talks = new Map<string, number>()
 		for (const { id, made, fields } of posts) {
 			const from = (made.by as { agent: string }).agent
-			const to = fields.to.session ?? (await this.sessions(this.tracker!.records.get(fields.to.project)!.fields.directory)).find(({ agent }) => agent === "coordinator")?.id
+			const to = fields.to.session ?? (await this.sessions(this.tracker!.records.get(fields.to.project)!.fields.directory)).filter(({ agent }) => agent === "coordinator").sort((one, other) => other.time.created - one.time.created)[0]?.id
 			if (!to) continue
 			const pair = ["between", ...[from, to].sort()].join(" ")
 			talks.set(pair, (talks.get(pair) ?? 0) + 1)

@@ -215,6 +215,7 @@ pub(crate) fn moved(look: Look) -> Window {
         words: Some("Plant the roses beside the gate, and not".into()),
         unsent: false,
         was_in: Some(types::Deleted { name: Some("rose-bed".into()) }),
+        replaces: true,
     });
     stage
 }

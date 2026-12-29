@@ -398,8 +398,8 @@ fn why_a_first_message_was_refused_is_told_and_not_that_a_conversation_was_delet
         assert!(matches!(&said[..], [why] if why.contains("wasn't sent")), "{elsewhere} {writes_on}: {said:?}");
         assert_eq!((draft.summary().was_in, &draft.notice), (None, &None), "nobody saw it begin");
         assert!(draft.unarrived_text().starts_with("Light the harbor."));
-        // It is as good as the first one, and may become the conversation on top.
-        assert!(!serde_json::to_string(&app.kept.part("projects")).unwrap().contains(&draft.session));
+        // It is as good as the first one, and begins as whatever that would have been.
+        assert!(!draft.summary().replaces);
     }
 
     // Somebody deletes it before the server says that it took the first message. That comes back with the reason.
@@ -522,10 +522,11 @@ fn words_of_a_worker_move_into_the_folder_of_its_project() {
         let moved = drafts.iter().find(|draft| draft.summary().was_in.is_some()).expect("it is in the project");
         assert_eq!((&*moved.directory, &*moved.unarrived_text()), ("/work", "Red"), "{later}");
         assert_eq!(moved.summary().was_in.unwrap().name.as_deref(), Some(THREAD), "{later}");
-        // Once something was sent there, it is no Coordinator for that reason.
+        // Once something was sent there, the project has the same Coordinator as before.
         let moved = moved.session.clone();
+        let agent = text_box::choice(&app, &moved).agent.expect("somebody else than the Coordinator");
         let begun = opencode::testing::parse_session(&json!({
-            "id": moved, "title": "Red", "projectID": "p", "agent": "coordinator", "location": {"directory": "/work"},
+            "id": moved, "title": "Red", "projectID": "p", "agent": agent, "location": {"directory": "/work"},
             "time": {"created": app.now(), "updated": app.now()},
         }));
         knows(&mut app, begun);
@@ -533,6 +534,109 @@ fn words_of_a_worker_move_into_the_folder_of_its_project() {
         let (main, others) = ::projects::conversations(&app, "/work");
         assert!(main.as_deref() == Some(ROOT) && others.contains(&moved), "{later}: {main:?} {others:?}");
     }
+}
+
+/// The window and the tasks' plugin name the same Coordinator, by its role: `format/coordinator.json`.
+#[test]
+fn words_of_a_deleted_conversation_begin_a_coordinator_only_where_none_is_left() {
+    let talk = |id: &str, agent: &str, created: i64| {
+        opencode::testing::parse_session(&json!({
+            "id": id, "title": id, "agent": agent, "location": {"directory": "/work"},
+            "time": {"created": created, "updated": created},
+        }))
+    };
+    let leads = |id: &str, created: i64| talk(id, "coordinator", created);
+    let on_top = |app: &App| ::projects::conversations(app, "/work").0;
+    let starts_as = |app: &App, session: &str| text_box::choice(app, session).agent;
+    // The thread of a Coordinator goes before it, or it stays.
+    for stays in [true, false] {
+        let mut app = app();
+        arrive(&mut app, vec![leads(ROOT, 1), session(THREAD, Some(ROOT), "/work", 2)]);
+        app.open(THREAD, &mut Tx::default());
+        app.writing_mut().edit = TextEdit::new("Red");
+        delete(&mut app, THREAD);
+        let place = app.drafts_in("/work")[0].session.clone();
+        assert_eq!((starts_as(&app, &place).as_deref(), on_top(&app).as_deref()), (Some("build"), Some(ROOT)));
+        if !stays {
+            delete(&mut app, ROOT);
+            assert_eq!((starts_as(&app, &place), on_top(&app)), (None, Some(place.clone())));
+            // Another chat that was there changes nothing about that.
+            knows(&mut app, talk("ses_chat", "build", 3));
+            assert_eq!(on_top(&app), Some(place.clone()));
+        }
+        app.open(&place, &mut Tx::default());
+        app.asked.clear();
+        text_box::send(&mut app, &place, When::Now, &mut Tx::default()).expect("the words");
+        let sent = app.asked.iter().find_map(|(_, command)| match command {
+            Command::Start(start) => Some(start.prompt.agent.clone()),
+            _ => None,
+        });
+        assert_eq!(sent, Some(stays.then(|| "build".to_owned())));
+    }
+
+    // One in a folder of the project was no Coordinator of the project, and what comes after it isn't either.
+    let mut app = app();
+    let mut docs = talk("ses_docs", "coordinator", 1);
+    docs.directory = "/work/docs".into();
+    arrive(&mut app, vec![docs, talk("ses_chat", "build", 2)]);
+    app.store.apply(Update::Projects(vec![types::Project { directory: "/work".into(), ..Default::default() }]));
+    app.open("ses_docs", &mut Tx::default());
+    app.writing_mut().edit = TextEdit::new("Red");
+    delete(&mut app, "ses_docs");
+    assert_eq!((&*app.writing().directory, on_top(&app).as_deref()), ("/work/docs", Some("ses_chat")));
+
+    // Whoever picks somebody gets them, also a second Coordinator.
+    let mut app = self::app();
+    arrive(&mut app, vec![leads(ROOT, 1), leads("ses_other", 2)]);
+    app.open("ses_other", &mut Tx::default());
+    app.writing_mut().edit = TextEdit::new("Red");
+    delete(&mut app, "ses_other");
+    let place = app.here().to_owned();
+    // Who is offered there depends on the settings, and the Coordinator isn't who takes the place of "build".
+    for (offers, wanted) in [
+        (&["coordinator", "plan", "build"][..], "build"),
+        (&["coordinator", "plan"], "plan"),
+        (&["coordinator"], "build"),
+    ] {
+        let agent = |id: &&str| types::Agent { id: id.to_string(), for_people: true, ..Default::default() };
+        let mut agents: Vec<types::Agent> = offers.iter().map(agent).collect();
+        agents.insert(1, types::Agent { id: "builder".into(), ..Default::default() });
+        let catalog = types::Catalog { agents, ..Default::default() };
+        app.store.apply(Update::Catalog { directory: "/work".into(), catalog: Ok(catalog) });
+        assert_eq!(starts_as(&app, &place).as_deref(), Some(wanted), "{offers:?}");
+    }
+    app.writing_mut().pick.agent = Some("coordinator".into());
+    assert_eq!(starts_as(&app, &place).as_deref(), Some("coordinator"));
+    // The next window knows it too.
+    app.writing_mut().pick.agent = None;
+    text_box::save(&mut app);
+    let mut next = window_with(Conversation::New("ses_next".into()), as_if_it_crashed(app));
+    arrive(&mut next, vec![leads(ROOT, 1)]);
+    assert_eq!(starts_as(&next, &place).as_deref(), Some("build"));
+}
+
+/// On a new connection the server is asked once more, because it may have been another one, or away.
+#[test]
+fn each_connection_asks_for_the_conversations_whose_words_are_here() {
+    let mut app = app();
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    app.open(ROOT, &mut Tx::default());
+    app.writing_mut().edit = TextEdit::new("Red");
+    text_box::save(&mut app);
+    let mut app = window_with(Conversation::New("ses_next".into()), as_if_it_crashed(app));
+    arrive(&mut app, vec![]);
+    let asked = |app: &mut App| {
+        app.asked.clear();
+        app.poll(0.0, &mut Tx::default());
+        app.asked
+            .iter()
+            .filter(|(_, command)| matches!(command, Command::LookUp { session } if session == ROOT))
+            .count()
+    };
+    app.poll(0.0, &mut Tx::default());
+    assert!(app.looked_up.contains(ROOT) && asked(&mut app) == 0, "once is enough");
+    app.know(Update::Connected);
+    assert_eq!([asked(&mut app), asked(&mut app)], [1, 0]);
 }
 
 /// Nobody sees where the words go while they are on another page.

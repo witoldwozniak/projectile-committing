@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use host::Place;
 use look::{Mark, corner, motion, size, space, text};
 use rune::{El, ScrollSpec, Side, Tx, col, el, row};
-use types::{Session, State as Doing, ThreadsNote};
+use types::{COORDINATOR, Session, State as Doing, ThreadsNote};
 
 use crate::bits::Scrolled;
 use crate::doing::{fresh, is_away, rests, runs_tool, state, words, working};
@@ -14,8 +14,6 @@ use crate::kept::Settled;
 use crate::menu::{self, Of};
 use crate::{ProjectsHost, bits, home_open, keep, usage};
 
-/// The agent whose conversation stands on top.
-pub const COORDINATOR: &str = "coordinator";
 const WORKERS: &str = "workers";
 const OTHERS: &str = "others";
 const AWAY: &str = "away";
@@ -35,18 +33,30 @@ pub fn channels<H: ProjectsHost>(s: &H, home: &str) -> Channels {
     let store = s.store();
     let mut found = Channels::default();
     let mut conversations = store.conversations(home);
-    // One that only holds what was written elsewhere takes nobody's place.
-    let aside = |id: &str| s.projects().kept().aside.contains(id);
     // The latest that was started, not the latest that was used: the list must not jump around.
     conversations.sort_by_key(|info| {
-        let coordinates = info.agent.as_deref() == Some(COORDINATOR);
-        (aside(&info.id), !coordinates, std::cmp::Reverse(info.created), info.id.clone())
+        (info.agent.as_deref() != Some(COORDINATOR), std::cmp::Reverse(info.created), info.id.clone())
     });
+    // One that nothing was sent from yet is there while it is open or holds something.
+    let mut unheard: Vec<String> = s.written_in(home).into_iter().map(str::to_owned).collect();
+    if let Place::Session(open) = s.place()
+        && store.session(&open).is_none()
+        && !unheard.contains(&open)
+    {
+        unheard.push(open);
+    }
+    let replaces = |id: &String| s.draft(id).is_some_and(|draft| draft.replaces && draft.directory == home);
+    let coordinator = store.coordinator(home).map(|info| info.id.clone());
+    // Without one, the one that begins in its place, and then whatever is there.
+    let main = coordinator
+        .or_else(|| unheard.iter().find(|id| replaces(id)).cloned())
+        .or_else(|| conversations.first().map(|info| info.id.clone()))
+        .or_else(|| unheard.first().cloned());
+    unheard.retain(|id| main.as_ref() != Some(id));
     let mut sort = |info: &Session, into: fn(&mut Channels) -> &mut Vec<String>| {
         let list = if is_away(s, info) { &mut found.away } else { into(&mut found) };
         list.push(info.id.clone());
     };
-    let main = conversations.first().filter(|info| !aside(&info.id)).map(|info| info.id.clone());
     let mut threads = threads(s);
     for info in &conversations {
         let threads = threads.remove(info.id.as_str()).unwrap_or_default();
@@ -58,17 +68,6 @@ pub fn channels<H: ProjectsHost>(s: &H, home: &str) -> Channels {
         }
     }
     found.main = main;
-    // One that nothing was sent from yet is there while it is open or holds something.
-    let mut unheard: Vec<String> = s.written_in(home).into_iter().map(str::to_owned).collect();
-    if let Place::Session(open) = s.place()
-        && store.session(&open).is_none()
-        && !unheard.contains(&open)
-    {
-        unheard.push(open);
-    }
-    if found.main.is_none() {
-        found.main = unheard.iter().position(|id| !aside(id)).map(|at| unheard.remove(at));
-    }
     found.others.splice(0..0, unheard);
     found
 }

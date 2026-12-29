@@ -4,7 +4,7 @@ use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use types::agents::PermissionMode;
-use types::{Attachment, Deleted, ModelChoice, Prompt, Refusal, Session};
+use types::{Attachment, COORDINATOR, Deleted, ModelChoice, Prompt, Refusal, Session};
 
 use crate::written::{Attached, Chip, Written};
 
@@ -44,6 +44,8 @@ pub struct Draft {
     /// That one, for as long as the user has to be told where the words come from: until they are gone from here, or the
     /// user has read it.
     pub(crate) was_in: Option<Deleted>,
+    /// It began in the place of a conversation that was deleted. The user didn't start it to have another Coordinator.
+    replaces: bool,
     /// What went out with a message and isn't confirmed by [`types::Update::Session`] yet.
     unconfirmed: Picked,
     change: Option<Change>,
@@ -222,6 +224,8 @@ pub(crate) struct Saved {
     begun: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     was_in: Option<Deleted>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    replaces: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     known: Option<Known>,
     written: Written,
@@ -270,6 +274,7 @@ impl Draft {
             touched: false,
             instead_of: None,
             was_in: None,
+            replaces: false,
             unconfirmed: Picked::default(),
             change: None,
             recalled: None,
@@ -411,7 +416,13 @@ impl Draft {
             words: all.iter().find_map(line).or_else(file),
             unsent: self.unsent(),
             was_in: self.was_in.clone(),
+            replaces: self.replaces && self.pick.agent.as_deref().is_none_or(|agent| agent == COORDINATOR),
         }
+    }
+
+    /// Whether it begins in place of a conversation that was deleted.
+    pub(crate) fn replaces(&self) -> bool {
+        self.replaces
     }
 
     /// Lets go of where the words come from once none of them is here any more. Returns whether it did.
@@ -953,6 +964,7 @@ impl Draft {
         moved.problem = self.problem.clone().filter(|_| !moved.box_is_empty());
         moved.instead_of = Some(self.session.clone());
         moved.was_in = was_in;
+        moved.replaces = self.replaces || !self.never_began();
         moved.touched = true;
         moved
     }
@@ -1015,6 +1027,7 @@ impl Draft {
             directory: self.directory.clone(),
             begun: self.begun,
             was_in: self.was_in.clone(),
+            replaces: self.replaces,
             known: self.known.clone(),
             // An earlier message that is only looked at isn't written.
             written: if self.recalled().is_some() { Written::default() } else { self.own() },
@@ -1046,6 +1059,7 @@ impl Draft {
         self.begun |= saved.begun;
         self.took |= saved.begun;
         self.was_in = self.was_in.take().or(saved.was_in);
+        self.replaces |= saved.replaces;
         self.known = self.known.take().or(saved.known);
         self.unknown.extend(saved.unknown);
         let free = self.box_is_empty() && self.ready().is_ok() && !self.edit.is_composing();

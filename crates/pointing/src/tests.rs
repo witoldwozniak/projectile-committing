@@ -578,6 +578,7 @@ fn window(place: At) -> Window {
         words: None,
         unsent: false,
         was_in: None,
+        replaces: false,
     };
     stage.drafts = vec![draft(ROOT), draft("ses_other")];
     stage.now = START;
