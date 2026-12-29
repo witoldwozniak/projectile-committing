@@ -131,7 +131,7 @@ test("a stop that comes after the end leaves a finished task as it is", async ()
 	const { id } = (await world.records<any>("task")).find(({ fields }) => fields.goal === "Be quick")!
 	await until("it to be done", async () => (await state(id)) === "done")
 	// The window was closed before it could take its word back.
-	await says(id, "failed")
+	const { id: event } = (await says(id, "failed")) as any
 	await Bun.sleep(12_000)
 	expect(await state(id)).toBe("done")
 	// Nor does it fail when something else is changed in it later.
@@ -142,6 +142,12 @@ test("a stop that comes after the end leaves a finished task as it is", async ()
 	expect((await world.events(id)).map(({ what }) => what)).toEqual(["started", "finished", "failed"])
 	// The user did say stop, so nobody has it go on.
 	expect(await world.use(coordinator, "task_go_on", { task: id, text: "More" })).toContain("Only the user can take it up again")
+	// When the window takes its word back after all, it is a finished task like any other.
+	world.tracker!.records.delete(event)
+	world.tracker!.revision++
+	world.answer("> More", done)
+	expect(await world.use(coordinator, "task_go_on", { task: id, text: "More" })).toContain("goes on with the task")
+	await until("it to be done again", async () => (await state(id)) === "done" && (await world.events(id)).filter(({ what }) => what === "finished").length === 2)
 }, LIMIT)
 
 test("a stop counts whatever its clock says and however many events there are", async () => {
