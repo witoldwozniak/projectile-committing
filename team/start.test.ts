@@ -139,7 +139,7 @@ function standIn(does: string) {
 	script = join(home, "team/start.ts")
 	const opencode = join(home, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
 	mkdirSync(dirname(opencode), { recursive: true })
-	for (const file of [...START, "config/pull-requests/github.ts", "config/setups/ours.ts", "config/setups/setup.ts"]) {
+	for (const file of [...START, "config/pull-requests/github.ts", "config/setups/opens.ts", "config/setups/ours.ts", "config/setups/setup.ts"]) {
 		mkdirSync(dirname(join(home, "team", file)), { recursive: true })
 		copyFileSync(join(import.meta.dir, file), join(home, "team", file))
 	}

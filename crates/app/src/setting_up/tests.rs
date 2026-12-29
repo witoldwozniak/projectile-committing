@@ -209,3 +209,12 @@ fn the_program_hears_where_the_server_is_over_its_input_alone() {
         assert!(!std::fs::read_to_string(folder.join(file)).unwrap().contains("lampoil"), "{file}");
     }
 }
+
+#[test]
+fn a_row_opens_the_page_that_it_names() {
+    let mut app = crate::app::tests::app();
+    for (page, opens) in [(setup::Page::Accounts, Page::Accounts), (setup::Page::Tools, Page::Setup)] {
+        app.open_page(page, &mut Tx::default());
+        assert_eq!(app.page, opens);
+    }
+}

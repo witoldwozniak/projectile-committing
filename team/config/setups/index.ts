@@ -155,7 +155,7 @@ const plugin: Plugin.Plugin = {
 					throw problem instanceof Problem ? error("refused", hidden(problem.message, hiding()), {}) : problem
 				}
 			},
-			version: async () => ({ version: VERSION, github: gitHub() !== undefined }) as any,
+			version: async () => ({ version: VERSION, github: gitHub() !== undefined, agents: secrets.told }) as any,
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})
 				const why = answers ? undefined : await started()
@@ -583,7 +583,7 @@ const plugin: Plugin.Plugin = {
 					servers: [...servers].map(([name, on]) => ({ name, on: all.servers[name] ?? on })),
 					skills: [...skills].map(([id, name]) => ({ id, name, on: all.skills[id] ?? true })),
 					held: (await automations.held(home)).map(({ id, name, kind, runs, to, when, why, mark, goal }) => ({ id, name, kind, runs, to: to ?? null, when, why, mark: mark ?? null, goal: goal ?? null })),
-					pass: { state: pass.state, ends: pass.ends ?? null, soon: secrets.endsSoon() !== undefined, why: pass.why === undefined ? null : hidden(pass.why, hiding()) },
+					pass: { state: pass.state, ends: pass.ends ?? null, soon: secrets.endsSoon() !== undefined, why: pass.why === undefined ? null : hidden(pass.why, hiding()), opens: secrets.told.opens },
 					problems,
 				}
 			}

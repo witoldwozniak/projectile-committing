@@ -10,6 +10,7 @@ import { createHash } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
+import { OPENS, readOpens } from "./opens.ts"
 import { shared, TOKEN } from "./ours.ts"
 import { type Env, hidden, run } from "./run.ts"
 import { AGENTS_TOKEN, dataFolder, Problem } from "./setup.ts"
@@ -164,6 +165,15 @@ export class Secrets {
 		const ends = this.#ends()
 		const left = ends === undefined ? Infinity : (Date.parse(ends) - Date.parse(today())) / DAY_MS
 		return left >= 0 && left <= SOON_DAYS ? ends : undefined
+	}
+
+	/** What is known about the sign-in without asking Proton Pass. `opens` are the items, each as `pass://vault/item`, when it was
+	 * made on the page "Set up". */
+	get told(): { token: boolean; ends: string | null; opens: string[] | null } {
+		const token = this.#current()
+		const opens = readOpens(join(dirname(this.folder), OPENS))
+		const isAbout = opens !== undefined && opens.mark === (token === undefined ? "none" : this.#mark())
+		return { token: token !== undefined, ends: this.#ends() ?? null, opens: isAbout || opens?.mark === "none" ? opens!.items : null }
 	}
 
 	/** Every value that was read, to hide it. */
