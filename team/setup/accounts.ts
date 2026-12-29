@@ -35,8 +35,11 @@ interface Known {
 const known = new WeakMap<At, Known>()
 const knows = (at: At) => known.get(at) ?? known.set(at, {}).get(at)!
 
-/** What a program said about why it failed, without addresses: a page to sign in on is for the user alone. */
-const said = (errors: string) => errors.trim().replace(/https?:\/\/\S+/g, "(an address)").slice(-600)
+/** Without a token of GitHub in it: whoever is given one can repeat it when something goes wrong. */
+const hidden = (words: string) => words.replace(/github_pat_\w*/g, "[hidden]")
+/** What a program said about why it failed, without addresses: a page to sign in on is for the user alone. It is cut last, so
+ * that no half of something hidden is left. */
+const said = (errors: string) => hidden(errors).trim().replace(/https?:\/\/\S+/g, "(an address)").slice(-600)
 
 const pass = (at: At, args: string[], input?: string) => at.run([PASS, ...args], undefined, { input, limit: PASS_MS })
 
@@ -199,7 +202,7 @@ async function gitHub(at: At, token: string, path: string, body?: object) {
 			body: body && JSON.stringify(body),
 		})
 		const { message } = (await response.json().catch(() => ({}))) as { message?: string }
-		return { status: response.status, message: String(message ?? "") }
+		return { status: response.status, message: hidden(String(message ?? "")) }
 	} catch {
 		throw new Problem("GitHub can't be reached, so the token wasn't tried and isn't saved.")
 	}
@@ -254,7 +257,10 @@ async function save(at: At, token: string) {
 		await passed(at, "Proton Pass didn't save the token.", ["item", "create", "note", "--vault-name", VAULT, "--from-template", "-"], JSON.stringify(item))
 	} catch (problem) {
 		// The next start would find none.
-		if (had) await rename(old, ITEM)
+		if (had)
+			await rename(old, ITEM).catch(() => {
+				throw new Problem(`${(problem as Error).message}\n\nThe token that was there is called "${old}" in the vault ${VAULT} now. Name it ${ITEM} again in Proton Pass: the start looks for that name.`)
+			})
 		throw problem
 	}
 	const kept = await passed(at, "The token was saved, but can't be read again.", ["item", "view", `pass://${VAULT}/${ITEM}/${FIELD}`])

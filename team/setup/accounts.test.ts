@@ -215,6 +215,32 @@ test("when it can't be saved, the old one stays where the start reads it", async
 	expect(vaults.Agents).toEqual([])
 })
 
+test("a program or a service that repeats the token shows it to nobody", async () => {
+	for (const broken of ["vault list", "item list", "item create", "item view"]) {
+		const { click, at, lines } = world()
+		const { run } = at
+		// Long, so that only the end of it is said, and that begins in the middle of a token.
+		const repeats = `${TOKEN} `.repeat(40)
+		at.run = async (command, say, how) => (command.join(" ").includes(broken) ? (say?.(repeats), { code: 1, out: repeats, errors: `can't read ${how?.input}: ${repeats}` }) : run(command, say, how))
+		const problem = await click("github_token", { token: TOKEN })
+		expect(problem).toContain("[hidden]")
+		expect(problem + lines.join()).not.toMatch(/lampoil|github_pat|0123456789/)
+	}
+	const { click } = world({ gitHub: () => [500, `Bad header: ${TOKEN}`] })
+	const problem = await click("github_token", { token: TOKEN })
+	expect(problem).toContain("500")
+	expect(problem).not.toContain("lampoil")
+})
+
+test("when the old item can't get its name back, the page says what it is called now", async () => {
+	let renamed = 0
+	const { click, vaults } = world({ vaults: { Agents: [{ title: "command-center-github", token: "old" }] }, breaks: (command) => command.startsWith("item create") || (command.startsWith("item update") && renamed++ > 0) })
+	const problem = await click("github_token", { token: TOKEN })
+	expect(problem).toStartWith("Proton Pass didn't save the token.")
+	expect(problem).toContain(`"${vaults.Agents![0]!.title}"`)
+	expect(problem).toContain("command-center-github")
+})
+
 test("a team that doesn't take the token gets it at its next start, and the answer isn't repeated", async () => {
 	const { click, w, vaults } = world()
 	w.serverTakes = false
