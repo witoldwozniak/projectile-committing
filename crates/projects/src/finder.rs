@@ -288,6 +288,7 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
     }
     add("Home", "What waits for you", Act::Go(Place::Home));
     add("Usage", "/usage", Act::Go(Place::Usage));
+    add("Accounts", "Sign in at services with models", Act::Go(Place::Accounts(None)));
     add("Settings", "Ctrl+,", Act::Go(Place::Settings));
     add("Set up", "What the app needs from this computer", Act::Go(Place::SetUp));
     if let Place::Session(here) = s.place() {

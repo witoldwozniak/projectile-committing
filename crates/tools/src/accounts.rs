@@ -440,7 +440,16 @@ pub fn view<H: ToolsHost>(s: &H) -> El {
         .fill(look.chat)
         .child(head)
         .child(look::line_across(look))
-        .child(col().key("accounts-scroll").grow(1.0).min_h(0.0).w_full().scroll(ScrollSpec::default()).child(inside))
+        .child(
+            col()
+                .key("accounts-scroll")
+                .grow(1.0)
+                .min_h(0.0)
+                .w_full()
+                .scroll(ScrollSpec::default())
+                .scroll_margin(look.row)
+                .child(inside),
+        )
 }
 
 /// What somebody who helps needs to know, to read before it is copied.
@@ -597,7 +606,8 @@ fn account<H: ToolsHost>(s: &H, service: &Service, by: &Account, at: usize) -> E
         let says = words(still, text::SMALL, look.text).grow(1.0).min_w(0.0).wrap();
         row().w_full().items_center().gap(space::S).child(says).child(no).child(yes)
     });
-    col().w_full().gap(space::XS).child(line).children(trouble).children(sure)
+    // Tab goes on in here after a button that is gone.
+    col().key(format!("about-{}", by.id)).w_full().gap(space::XS).child(line).children(trouble).children(sure)
 }
 
 /// Every service that can be signed in to.
@@ -672,7 +682,8 @@ fn offer<H: ToolsHost>(s: &H, service: &Service) -> El {
     let name = words(service.name.clone(), text::BODY, look.text).nowrap();
     let line = line(look, &format!("service-{}", service.id)).child(name).child(ways.grow(1.0).min_w(0.0));
     let panel = open.and_then(|open| Some(way_in(s, service, service.ways.get(open.at)?, open)));
-    col().w_full().gap(space::XS).child(line).children(panel)
+    // Tab goes on in here when a key is saved and its field goes.
+    col().key(format!("ways-into-{}", service.id)).w_full().gap(space::XS).child(line).children(panel)
 }
 
 /// What is typed for a way in, and the button that does it.

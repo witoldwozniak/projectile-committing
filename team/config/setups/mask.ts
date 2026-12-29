@@ -12,16 +12,14 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PLAIN } from "./ours.ts"
 import { HIDDEN, shapes } from "./run.ts"
-import { BUNS, FOLDER, type Handed, KEPT, PIPE } from "./shells.ts"
+import { FOLDER, given, type Handed, PIPE } from "./shells.ts"
 
 const FILTER = "--filter"
 
 const { PROJECTILE_COMMITTING_SOCKET: socket, PROJECTILE_COMMITTING_END: end, [FOLDER]: folder } = process.env
-/** What the command gets: nothing of ours, and Bun's own variables under their names again. */
-const env: Record<string, string | undefined> = Object.fromEntries([
-	...Object.entries(process.env).filter(([name]) => !["BUN_BE_BUN", "PROJECTILE_COMMITTING_SOCKET", "PROJECTILE_COMMITTING_END", "PROJECTILE_COMMITTING_CALLED", FOLDER, ...BUNS.map((name) => KEPT + name)].includes(name)),
-	...BUNS.map((name) => [name, process.env[KEPT + name]] as const).filter(([, value]) => value),
-])
+const OURS = ["BUN_BE_BUN", "PROJECTILE_COMMITTING_SOCKET", "PROJECTILE_COMMITTING_END", "PROJECTILE_COMMITTING_CALLED", FOLDER]
+/** What the command gets: nothing of ours, and what is meant for it alone under its own name. */
+const env = given(Object.fromEntries(Object.entries(process.env).filter(([name]) => !OURS.includes(name))))
 const instead = Buffer.from(HIDDEN)
 
 if (process.argv[2] === FILTER && end) await filter(Buffer.from(end), (await Bun.stdin.json()) as string[])
@@ -73,7 +71,7 @@ function pipe() {
 	const folder = mkdtempSync(join(tmpdir(), PIPE))
 	try {
 		const path = join(folder, "pipe")
-		if (Bun.spawnSync(["mkfifo", "-m", "600", path]).exitCode !== 0) throw new Error("mask: no pipe can be made for the output")
+		if (Bun.spawnSync(["/usr/bin/mkfifo", "-m", "600", path]).exitCode !== 0) throw new Error("mask: no pipe can be made for the output")
 		// Opened for both first, because one end alone waits for the other.
 		const both = openSync(path, "r+")
 		const ends = { read: openSync(path, constants.O_RDONLY), write: openSync(path, constants.O_WRONLY) }

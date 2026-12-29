@@ -105,6 +105,25 @@ pub struct Row {
     pub steps: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<Link>,
+    /// The page of the window where the user does it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goes: Option<Goes>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Goes {
+    pub label: String,
+    pub page: Page,
+}
+
+/// Another page of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Page {
+    /// The accounts at services with models.
+    Accounts,
+    /// What agents have to work with.
+    Tools,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,11 +242,12 @@ pub trait SetupHost: Sized + 'static {
         false
     }
     fn start(&mut self, _: &mut Tx) {}
-    /// Whether there is a terminal here that a command can run in.
-    fn has_terminal(&self) -> bool {
+    /// Whether the team runs: only then there is a terminal that a command can run in, and there are other pages.
+    fn has_team(&self) -> bool {
         false
     }
     fn run(&mut self, _command: &str, _: &mut Tx) {}
+    fn open_page(&mut self, _: Page, _: &mut Tx) {}
     fn say(&mut self, why: String);
 }
 

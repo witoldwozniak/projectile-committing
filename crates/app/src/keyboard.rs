@@ -38,6 +38,8 @@ pub struct Keyboard {
     clicked_in: Vec<String>,
     /// They pressed a button, and it is gone. The first letter goes into the message of this chat, and nothing else does.
     waits_for_a_letter: Option<String>,
+    /// What had the keyboard on a page without a chat is gone, a button or a field. No letter has a message to go to there.
+    is_gone: bool,
     /// So many frames the field of an answer was looked for since then.
     looked: u8,
     /// The person pressed something since the window was drawn last. When nothing has the keyboard then, they let go of it,
@@ -90,6 +92,7 @@ pub fn heard(window: El) -> El {
             s.keyboard.begins_a_line = false;
             s.keyboard.clicked_in = parts(s).into_iter().filter(|part| tx.is_hovered(part)).collect();
             (s.keyboard.moved, s.keyboard.pressed, s.keyboard.waits_for_a_letter) = (None, None, None);
+            s.keyboard.is_gone = false;
         })
         .on_key_preview(|s: &mut App, pressed, tx: &mut Tx| {
             s.keyboard.acts.set(true);
@@ -112,7 +115,7 @@ pub fn heard(window: El) -> El {
         .on_focus_within_change(|s: &mut App, has, _: &mut Tx| {
             s.keyboard.lost = !has && !s.keyboard.acts.get();
             if has {
-                s.keyboard.waits_for_a_letter = None;
+                (s.keyboard.waits_for_a_letter, s.keyboard.is_gone) = (None, false);
             }
         })
 }
@@ -193,16 +196,18 @@ fn hits_enter_again(s: &mut App, pressed: &KeyEvent, tx: &Tx) -> bool {
     again
 }
 
-/// Tab after a button that is gone goes on in what the button stood in. Rune begins at the top of the window then.
+/// Tab after a button that is gone, or a field on a page without a chat, goes on in what that stood in. Rune begins at the top
+/// of the window then.
 fn goes_on_from(s: &mut App, pressed: &KeyEvent, tx: &mut Tx) -> bool {
-    let gone = s.keyboard.waits_for_a_letter.is_some() && tx.focused_path().is_none();
+    let gone = (s.keyboard.waits_for_a_letter.is_some() || s.keyboard.is_gone) && tx.focused_path().is_none();
     if !gone || pressed.key != Key::Tab {
         return false;
     }
     let keys: Vec<String> = match &s.keyboard.last {
         Some((path, _)) => {
             let (within, _) = path.rsplit_once('/').unwrap_or_default();
-            let has_key = |part: &&str| !part.starts_with('#') || part.starts_with("#!");
+            // Each field has a "value" inside, so that would lead to any other field.
+            let has_key = |part: &&str| *part != "value" && (!part.starts_with('#') || part.starts_with("#!"));
             within.split('/').filter(has_key).map(key_of).collect()
         }
         None => s.keyboard.clicked_in.clone(),
@@ -215,7 +220,8 @@ fn goes_on_from(s: &mut App, pressed: &KeyEvent, tx: &mut Tx) -> bool {
         None if key == ::projects::COLUMNS[0] => Some(::conversation::view_key(s.here())),
         None => Some(key).filter(|key| !["window", "columns", "chat"].contains(&&**key)),
     };
-    let keys = if pressed.mods.shift { keys.filter_map(messages).collect() } else { keys.collect() };
+    let to_messages = pressed.mods.shift && s.page == Page::Talk;
+    let keys = if to_messages { keys.filter_map(messages).collect() } else { keys.collect() };
     s.keyboard.looks = Some((keys, pressed.mods.shift));
     look_on(s, tx);
     true
@@ -223,7 +229,9 @@ fn goes_on_from(s: &mut App, pressed: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The parts of the window that a click can be in, by their keys, the larger ones first.
 fn parts(s: &App) -> Vec<String> {
-    let columns = ::projects::COLUMNS.map(str::to_owned).into_iter();
+    // Pages without a chat have a key of their own each. The window is there when nothing else is any more.
+    let pages = ["window", "setup", "set-up", "accounts"].into_iter().filter(|_| s.page != Page::Talk);
+    let columns = pages.chain(::projects::COLUMNS).map(str::to_owned);
     columns.chain(::display::parts(s)).collect()
 }
 
@@ -305,7 +313,11 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     if let Some(path) = tx.focused_path() {
         s.keyboard.last = Some((path.to_owned(), is_place(path, tx)));
     }
-    if s.page != Page::Talk || covered(s) || !lost && (swapped.is_empty() || stays(swapped, tx)) {
+    if s.page != Page::Talk {
+        s.keyboard.is_gone |= lost && !covered(s);
+        return false;
+    }
+    if covered(s) || !lost && (swapped.is_empty() || stays(swapped, tx)) {
         return false;
     }
     // Where the person is, unless a narrow window doesn't draw that chat.
@@ -363,14 +375,20 @@ fn wakes(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// A key that nothing took. Of what is gone since the last look here, a word may still be on its way: it goes on in the
 /// message that it was meant for.
 pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.page != Page::Talk || covered(s) {
+    if covered(s) {
         return false;
     }
     if tx.focused_path().is_none() {
         // The window doesn't hear of it otherwise.
         (s.keyboard.presses, s.keyboard.looks) = (None, None);
     }
-    if goes_on_from(s, ev, tx) || wakes(s, ev, tx) {
+    if goes_on_from(s, ev, tx) {
+        return true;
+    }
+    if s.page != Page::Talk {
+        return false;
+    }
+    if wakes(s, ev, tx) {
         return true;
     }
     if !(s.keyboard.lost || s.keyboard.on_its_way || s.keyboard.is_unaware()) {
@@ -607,6 +625,14 @@ fn follow(s: &mut App, tx: &mut Tx) {
     // The text box that the card stands for is no other place, and neither is a field on the card. They wrote on this one
     // before, or are on it to answer.
     let here = |place: &Place| foot.is_some_and(|foot| place.path.split('/').any(|part| part == foot));
+    let on_itself = path.rsplit('/').next().is_some_and(::approvals::is_card);
+    if let Some(place) =
+        place.as_mut().filter(|place| here(place) && !place.written && !::approvals::is_card(&place.path))
+        && on_itself
+    {
+        // The card came over the text box in which they were. No button on it was pressed, so their message goes on there.
+        *place = Place { path: path.to_owned(), answers: false, written: true };
+    }
     place.take_if(|place| here(place) && !place.written);
     place.iter_mut().filter(|place| !here(place)).for_each(|place| place.answers = true);
 }
