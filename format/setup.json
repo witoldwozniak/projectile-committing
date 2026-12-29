@@ -33,6 +33,15 @@
           ]
         },
         {
+          "id": "models",
+          "group": "extra",
+          "title": "Model providers",
+          "why": "Agents answer with the models of a provider: with a key, or signed in with a subscription.",
+          "state": "missing",
+          "says": "None is connected, so no agent can answer yet.",
+          "goes": { "label": "Open Accounts", "page": "accounts" }
+        },
+        {
           "id": "sound",
           "group": "extra",
           "title": "Sound",

@@ -22,6 +22,8 @@ function having(programs: string[], { release = FEDORA, files = [PKEXEC, DNF], i
 	const at: At = {
 		home: join(home, "data"),
 		computer: { ...computer, which: (program) => (has.has(program) ? `/usr/bin/${program}` : null), exists: (path) => files.includes(path) },
+		write: here.write,
+		setups: here.setups,
 		fetch: () => Promise.reject(new Error("nothing is asked here")),
 		read: (path) => (path === "/etc/os-release" ? release : here.read(path)),
 		async run(command, say) {
@@ -175,7 +177,8 @@ let home: string
 beforeEach(() => {
 	home = mkdtempSync(join(tmpdir(), "projectile-committing-setup-"))
 	mkdirSync(join(home, "bin"))
-	for (const program of ["gh", "notify-send"]) {
+	// Not the real Claude Code, which takes long to answer.
+	for (const program of ["gh", "notify-send", "claude"]) {
 		writeFileSync(join(home, "bin", program), "#!/bin/sh\n")
 		chmodSync(join(home, "bin", program), 0o755)
 	}
@@ -208,7 +211,7 @@ test("a line that can't be read is never repeated", async () => {
 test("what a step starts goes on to its end, whoever is gone meanwhile", async () => {
 	const step = `
 		import { here } from ${JSON.stringify(join(import.meta.dir, "run.ts"))}
-		const { code, errors } = await here.run(["sh", "-c", 'echo began; until [ -e "$HOME/go" ]; do sleep 0.02; done; i=0; while [ $i -lt 20000 ]; do echo "Installing: lamp $i"; i=$((i+1)); done; echo last >&2; touch "$HOME/through"; exit 3'], (line) => { if (/began|last|lamp 19999$/.test(line)) console.log(line) })
+		const { code, errors } = await here.run(["sh", "-c", 'echo began; until [ -e "$HOME/go" ]; do sleep 0.02; done; i=0; while [ $i -lt 20000 ]; do echo "Installing: lamp $i"; i=$((i+1)); done; echo last >&2; touch "$HOME/through"; exit 3'], (line) => { if (/began|last|lamp 19999$/.test(line)) console.log(line) }, { whole: true })
 		console.log(code, errors.endsWith("last\\n"))`
 	writeFileSync(join(home, "step.ts"), step)
 	const start = () => Bun.spawn([process.execPath, join(home, "step.ts")], { env: { PATH: process.env.PATH, HOME: home }, stdout: "pipe", detached: true })

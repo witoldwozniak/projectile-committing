@@ -2,10 +2,11 @@
 // of JSON each way (../../format/README.md, "Setting up"). It listens nowhere, so no agent has a tool or an address for it.
 // It ends when its input does.
 
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync } from "node:fs"
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
+import { SetupFile } from "../config/setups/setup.ts"
 import { HOME } from "../home.ts"
 import { computer } from "../needs.ts"
 import { carryOut, look, type At, type Do, type Link, type Shown, type Server } from "./rows.ts"
@@ -29,11 +30,15 @@ export const here: At = {
 	home: HOME,
 	computer,
 	read: (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined),
+	write: (path, text) => writeFileSync(path, text, { mode: 0o600 }),
+	setups: () => new SetupFile().setups(),
 	fetch: (address, init) => fetch(address, init),
-	async run(command, say, { input, limit } = {}) {
-		// What may take only so long, such as a sign-in, may be cut off too.
-		if (say && input === undefined && limit === undefined) return installs(command, say)
-		const child = Bun.spawn(command, { stdio: [input === undefined ? "ignore" : new Blob([input]), "pipe", "pipe"], timeout: limit })
+	async run(command, say, { input, limit, env, whole } = {}) {
+		if (whole) {
+			if (input !== undefined || limit !== undefined) throw new Error("What nothing may cut off has no limit, and what it reads would be lost.")
+			return installs(command, say ?? (() => {}))
+		}
+		const child = Bun.spawn(command, { stdio: [input === undefined ? "ignore" : new Blob([input]), "pipe", "pipe"], timeout: limit, env: { ...process.env, ...env } })
 		const read = async (stream: ReadableStream<Uint8Array>, most = Infinity) => {
 			const decoder = new TextDecoder()
 			let [all, line] = ["", ""]

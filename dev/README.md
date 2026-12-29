@@ -110,8 +110,8 @@ Two tests use the app at random and fail when it ends:
   do with it, so it only runs by hand.
 
 A third one looks after what somebody types. `what_somebody_types_ends_up_where_they_typed_it`
-(`crates/app/src/app/random/rules.rs`) plays somebody who writes, sends, searches and answers, while agents ask and show
-things, conversations are deleted and the window changes its size. Every letter is another one, and after each step these
+(`crates/app/src/app/random/rules.rs`) plays somebody who writes, sends, searches, answers and connects services with keys,
+while agents ask and show things, conversations are deleted and the window changes its size. Every letter is another one, and after each step these
 rules hold:
 
 - A letter is in the message, the answer or the field that it was typed in, once, and in no other conversation.
@@ -121,13 +121,17 @@ rules hold:
 - A message goes to the conversation that it was written in, once, and only when somebody pressed Enter there. What an
   agent has read never comes back as a draft. What nobody read moves with the rest when its conversation is deleted.
 - A request is answered only by a click on its button, and not within half a second of when it came into sight.
+- A key for a service, typed on the page "Accounts", is in one command, the one that hands it over, once and whole. No
+  letter of it is in a message, in another field or command, in the words that a screen reader finds, or in a file that the
+  window keeps. Its field has the keyboard as soon as it is there, and goes only when the key is saved or somebody leaves it.
 - When somebody clicks a button, and it goes, Tab or Shift+Tab and Enter send no message. Every window ends with this.
 
 It says how often each thing happened, and fails when one never did. What it knows to be broken is in the list `Known`, each
 with the name of the test that waits for the repair: when that test passes, take the entry out. It runs only by hand, for
 the same reason as the second one. It doesn't cover: taking back letters, the place of the cursor in a text, pasting, files
 and chips, text files, tables and web pages on the display, terminals, dictation, more than one window, and answers given
-with the keyboard.
+with the keyboard. Of the page "Accounts", it doesn't cover a sign-in in the browser, its code, what else a service asks, and
+what a real server keeps or logs of a key.
 
 Before a release, or after a change to how something opens and closes or to where the keyboard goes, let them run for longer:
 

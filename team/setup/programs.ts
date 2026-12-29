@@ -70,7 +70,7 @@ async function install(at: At, programs: Program[], say: (line: string) => void)
 	// What is missing now, and not what was when the row was drawn.
 	if (check(at, programs).button === undefined) return
 	// Only the desktop asks, in its own dialog, and never a terminal that the app may have been started from.
-	const { code, errors } = await at.run([PKEXEC, "--disable-internal-agent", DNF, "install", "-y", ...missing(at, programs).packages("fedora")], say)
+	const { code, errors } = await at.run([PKEXEC, "--disable-internal-agent", DNF, "install", "-y", ...missing(at, programs).packages("fedora")], say, { whole: true })
 	// pkexec's own: the dialog was closed, or nobody may do this or can be asked.
 	if (code === 126) throw new Problem("Nothing was installed, because the password wasn't given.")
 	if (code === 127) throw new Problem(`Nothing was installed. Your desktop didn't allow it, or couldn't ask for your password. ${errors.trim()}`.trim())
