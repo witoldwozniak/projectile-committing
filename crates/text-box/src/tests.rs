@@ -1744,7 +1744,7 @@ fn the_newest_words_that_were_not_sent_are_in_sight() {
     let mut stage = crate::scenes::left_behind(Look::dark());
     let draft = stage.part.draft_mut(THREAD).unwrap();
     for at in 0..5 {
-        draft.edit = TextEdit::new(&format!("Way number {at}."));
+        draft.edit = TextEdit::new(format!("Way number {at}."));
         draft.throw_away();
     }
     draft.edit = TextEdit::new("The stairs.");
