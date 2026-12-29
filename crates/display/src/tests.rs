@@ -80,6 +80,19 @@ fn another_part_draws_and_saves_its_files_and_agents_wait() {
 }
 
 #[test]
+fn an_editor_does_everything_with_its_file() {
+    let mut stage = one(Look::dark(), a("docs/a.reef"));
+    stage.done.clear();
+    poll(&mut stage, &mut Tx::default());
+    assert!(stage.done.contains(&Done::Said("docs/a.reef is on screen".into())));
+    let asks = stage.done.iter().any(|done| matches!(done, Done::Sent(Command::Read { .. } | Command::Watch { .. })));
+    assert!(!asks, "its editor reads it: {:?}", stage.done);
+    // There is no such file here. The editor says so, and not the display.
+    let says = words(&mut drawn(stage, LONE));
+    assert!(says.contains("The reef of docs/a.reef, on a tab"), "{says}");
+}
+
+#[test]
 fn a_split_folds_into_tabs_without_room_and_comes_back() {
     let sides = |width: f32| {
         let drawn = drawn(split(Look::dark()), (width, 700.0));
@@ -1922,6 +1935,14 @@ fn typing_into_a_large_file_makes_the_record_no_larger_than_what_is_on_screen() 
         .collect();
     assert!(sizes.len() > 10, "each letter is another text");
     assert!(sizes.iter().all(|size| *size < 2000), "{sizes:?}");
+}
+
+#[test]
+fn a_file_in_an_editor_is_in_the_record_by_its_name() {
+    let shown = last(&runs(one(Look::dark(), a("docs/a.reef")), LONE));
+    assert!(
+        matches!(&shown.views[..], [pointing::View { what: pointing::What::File { path }, .. }] if path == "docs/a.reef")
+    );
 }
 
 #[test]

@@ -369,7 +369,9 @@ impl App {
             Update::Problem(problem) => self.problem = Some(problem.clone()),
             // What a part shows in its place isn't said twice, and doesn't push out what is said already.
             Update::Refused { .. }
-                if projects::shows_itself(self, update) || conversation::shows_itself(self, update) => {}
+                if projects::shows_itself(self, update)
+                    || conversation::shows_itself(self, update)
+                    || display::shows_itself(self, update) => {}
             Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
             Update::Projects(_) => {
                 self.lists.0 = true;

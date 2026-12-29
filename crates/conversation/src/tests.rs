@@ -1275,6 +1275,18 @@ fn a_right_click_opens_the_menu_at_the_pointer_and_the_next_menu_stays_there() {
     assert_eq!(place(&drawn).0, at.0);
 }
 
+#[test]
+fn a_menu_opened_at_the_edge_stays_in_the_chat() {
+    let mut stage = chat(Look::dark());
+    let (width, height) = SIZE;
+    crate::actions::open_all(&mut stage, &On::new(ROOM, "m08"), Some([width - 4.0, height - 4.0]));
+    let mut drawn = open(stage);
+    run(&mut drawn, 60);
+    let ([x, y, w, h], _) = drawn.presented(&format!("menu-{ROOM}")).expect("it is open");
+    assert!(x >= 0.0 && y >= 0.0 && x + w <= width && y + h <= height, "{x}, {y}, {w}, {h}");
+    assert!(w > 200.0 && h > 100.0, "all of it: {w}, {h}");
+}
+
 fn touch(drawn: &mut Runtime<Window>, x: f32, y: f32, held: usize) {
     drawn.touch(7, TouchPhase::Started, x, y, 0.0);
     run(drawn, held);
@@ -2013,9 +2025,9 @@ fn over_a_field(s: &Window, cx: &mut rune::Cx<Window>) -> rune::El {
 }
 
 /// A conversation of `count` messages that is scrolled up by `up`, in which `words` leave the field. Returns it as it is in the next frame.
-fn sent_from(count: i64, up: f32, words: &str) -> Runtime<Window> {
+fn sent_from(size: (f32, f32), count: i64, up: f32, words: &str) -> Runtime<Window> {
     let messages = (0..count).map(|at| user(&format!("m{at:02}"), at, "The lamp turns.")).collect();
-    let mut drawn = drawn_as(with(Look::dark(), messages, Vec::new()), SIZE, over_a_field);
+    let mut drawn = drawn_as(with(Look::dark(), messages, Vec::new()), size, over_a_field);
     run(&mut drawn, 60);
     drawn.wheel(300.0, 400.0, up);
     run(&mut drawn, 60);
@@ -2039,7 +2051,7 @@ fn edges(drawn: &Runtime<Window>) -> (f32, f32) {
 #[test]
 fn whoever_reads_a_little_further_up_sees_the_message_that_they_send() {
     for up in [0.0, 20.0, 60.0, 200.0, 350.0, 900.0] {
-        let mut drawn = sent_from(40, up, "Light the harbor.");
+        let mut drawn = sent_from(SIZE, 40, up, "Light the harbor.");
         run(&mut drawn, 180);
         let (upper, lower) = edges(&drawn);
         let field = drawn.presented("field").unwrap().0[1];
@@ -2047,13 +2059,31 @@ fn whoever_reads_a_little_further_up_sees_the_message_that_they_send() {
     }
 }
 
+/// A third of the messages is 280 high here, which is 14 lines.
 #[test]
 fn a_long_message_does_not_fly_over_the_field() {
-    let starts = |words: &str| edges(&sent_from(3, 0.0, words)).0;
     let field = 840.0;
-    let short = starts("Light the harbor.");
-    assert!((short - field).abs() < 60.0, "a short one starts at the field, not at {short}");
-    for long in ["Light the harbor.\n".repeat(11), "Light the harbor. ".repeat(60)] {
-        assert!(starts(&long) < field - 300.0, "it starts at {}", starts(&long));
-    }
+    let flies = |width: f32, words: &str| {
+        let starts = edges(&sent_from((width, SIZE.1), 3, 0.0, words)).0;
+        assert!(starts < field - 300.0 || (starts - field).abs() < 60.0, "it starts at {starts}");
+        starts > field - 300.0
+    };
+    assert!(flies(SIZE.0, "Light the harbor.") && flies(SIZE.0, &"Light the harbor.\n".repeat(12)));
+    assert!(!flies(SIZE.0, &"Light the harbor.\n".repeat(16)));
+    // The same words need more lines where the column is narrow.
+    let words = "Light the harbor. ".repeat(40);
+    assert!(flies(SIZE.0, &words) && !flies(320.0, &words));
+}
+
+/// Until then clicks go through it, and its words can't be selected.
+#[test]
+fn a_flight_is_over_after_a_moment() {
+    let mut drawn = sent_from(SIZE, 3, 0.0, "Light the harbor.");
+    let flies = |drawn: &Runtime<Window>| drawn.state.part.room(ROOM).flies("m99");
+    assert!(flies(&drawn));
+    drawn.update(|s, tx| {
+        s.clock += 1.0;
+        assert!(poll(s, tx), "it is drawn again");
+    });
+    assert!(!flies(&drawn));
 }

@@ -69,6 +69,7 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
     });
     let (keys, rows, count) = (Rc::clone(&d), Rc::clone(&d), d.page.rows.len());
     let (near, tail, chosen) = (session.to_owned(), session.to_owned(), list_key(session));
+    let sized = session.to_owned();
     let list = col()
         .key(format!("rows-{session}"))
         .w_full()
@@ -100,6 +101,10 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         .on_near_top_if(NEAR_TOP, move |s: &mut H, is| state::near_top(s, &near, is))
         .on_scroll_tail_gap_if(BEHIND, move |s: &mut H, is| {
             std::mem::replace(&mut s.conversation_mut().room_mut(&tail).behind, is) != is
+        })
+        .on_layout_tx(move |s: &mut H, [_, _, w, h], tx: &mut Tx| {
+            s.conversation_mut().room_mut(&sized).size = (w, h);
+            tx.live_only();
         })
         .child(top(s, session, room))
         .child(list);
@@ -677,6 +682,8 @@ fn user_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, message: &
     let files = (!message.files.is_empty()).then(|| el().w_full().pt(space::XS).child(files(look, &message.files)));
     let time = message.created.map_or_else(|| "sending".to_owned(), |at| crate::when::clock(at, d.offset));
     let said = col().key(sent_key(&message.id)).w_full().children(words(s, d, &message.id, &message.text, false));
+    // On its way it lies over the text box, whose buttons have to work.
+    let said = if s.conversation().room(&d.session).flies(&message.id) { said.inert() } else { said };
     let mut inside = vec![heading(s, d, &who, time, &[&message.id]), said];
     inside.extend(files);
     inside.extend(below(s, d, &message.id));
