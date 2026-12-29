@@ -207,6 +207,8 @@ impl Writer {
         let refuses = self.used.dice.one_in(4);
         self.say(format!("the server answers {ask:?}, and refuses it: {refuses}"));
         match &ask {
+            // The page takes only the answer to what it asked last.
+            Ask::Look if self.accounts.asked.iter().any(|(_, later)| matches!(later, Ask::Look)) => {}
             Ask::Look => {
                 self.accounts.fails = refuses;
                 if refuses && self.writes.as_ref().is_some_and(|at| *at == At::Field("find-service".into())) {
