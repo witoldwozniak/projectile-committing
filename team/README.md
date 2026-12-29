@@ -28,7 +28,8 @@ On the computer where you'll use it, Linux with an x64 processor:
    | Actions | Read | Seeing whether the tests passed |
 
    Save it in Proton Pass, in the vault `Agents`, as an item `command-center-github` (the program's
-   old name) with a field `token`. The start script reads it from there and doesn't write it down.
+   old name) with a field `token`. The start script reads it from there and doesn't write it down. Without it the team
+   starts all the same, and agents commit their work but can't push, review or merge. The window and the agents say so.
 3. **Models.** Run `bun start connect` once for each provider and pick it from the list. It asks before it stops a team that
    runs. While there is no provider, the app shows this command under the messages:
    - **OpenCode Console**, called "OpenCode" in the list. First add your provider's key in the Console under
