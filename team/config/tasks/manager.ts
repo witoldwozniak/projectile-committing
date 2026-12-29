@@ -522,19 +522,29 @@ export class Manager {
 		const kept = known !== undefined && known.history === now.history && known.revision === record.changed_from && known.says === now.says
 		if (!kept && !(await this.#isTheirs(record))) {
 			// It still says what they were shown, so starting it counts from here too.
-			if (shown && shown.history === now.history && shown.revision === record.changed_from && shown.says === now.says) await this.#storage.set(`shown:${record.id}`, now as any)
+			if (shown && shown.history === now.history && shown.revision === record.changed_from && shown.says === now.says) await this.#note("shown", record)
 			return false
 		}
-		await this.#storage.set(key, now as any)
+		await this.#note("theirs", record)
 		return true
 	}
 
 	/** What this plugin writes down itself leaves the user's word as it was, and what they were shown. */
 	async #carries(before: number, saved: Kept<Task>) {
-		for (const key of ["theirs", "shown"]) {
+		for (const key of ["theirs", "shown"] as const) {
 			const known = (await this.#storage.get(`${key}:${saved.id}`)) as unknown as Seen | undefined
-			if (known?.revision === before && known.history === this.tracker.history) await this.#storage.set(`${key}:${saved.id}`, this.#seenAs(saved) as any)
+			if (known?.revision === before && known.history === this.tracker.history) await this.#note(key, saved)
 		}
+	}
+
+	/** Writes down what is the user's word, or what they were shown. Whoever still has an older task doesn't write over a newer one. */
+	async #note(key: "theirs" | "shown", record: Kept<Task>) {
+		const name = `${key}:${record.id}`
+		await this.#one(name, async () => {
+			const [now, known] = [this.#seenAs(record), (await this.#storage.get(name)) as unknown as Seen | undefined]
+			if (known?.history === now.history && known.revision > now.revision) return
+			await this.#storage.set(name, now as any)
+		})
 	}
 
 	#seenAs({ revision, fields }: Kept<Task>): Seen {
@@ -613,7 +623,7 @@ export class Manager {
 			try {
 				const saved = await this.tracker.save(plan.as, plan.task, plan.revision, plan.fields)
 				await this.#sawOpen(saved)
-				if (plan.theirs) await this.#storage.set(`theirs:${plan.task}`, this.#seenAs(saved) as any)
+				if (plan.theirs) await this.#note("theirs", saved)
 			} catch (problem) {
 				if (problem instanceof Unreachable) throw problem
 				// It is ours when the answer of an earlier try got lost and somebody changed something else since.
@@ -2026,7 +2036,14 @@ export class Manager {
 			const had = this.#followed.get(id)?.had
 			if (had) await this.#followFrom(record, had)
 			// Not simply allowed: a step may have to be asked about for other reasons too. When the Worker does it again, all rules hold.
-			for (const [request, of] of this.#paused.get(session) ?? []) await this.harness.again(of, request, "The user has you go on, and nobody did this step yet. Do it again now.").catch((problem) => this.#say(problem))
+			for (const [request, of] of [...(this.#paused.get(session) ?? [])])
+				try {
+					await this.harness.again(of, request, "The user has you go on, and nobody did this step yet. Do it again now.")
+					// Not only when OpenCode says so: until then it would be asked about once more.
+					this.#waits.get(session)?.delete(request)
+				} catch (problem) {
+					this.#say(problem)
+				}
 			this.#paused.delete(session)
 			await this.#do(id, [
 				...[["stop", ""], ["question", ""], ["nudged", "0"], ["revived", ""], ["held", ""], ["begun", now], ["state", "working"]].map(([name, value]) => ({ keep: { key: `${name}:${id}`, value: value! } })),
