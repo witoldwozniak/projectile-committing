@@ -10,3 +10,8 @@ look.workspace = true
 rune.workspace = true
 serde_json.workspace = true
 types.workspace = true
+
+# The window in which the user picks a file or a place to save one. Rune doesn't build with it for a browser. Every part
+# comes through here, so all of them share one Rune.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { workspace = true, features = ["native-file-dialog"] }

@@ -29,6 +29,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.help_look(help.radius(corner::ROW).font(::look::text::SMALL));
     // Until it is drawn: a narrow window shows only the chat.
     s.display.hidden.set(true);
+    // Nothing else is to be seen then, so nobody can point at the display either.
+    if let Some(page) = display::presented(s) {
+        return row().key("window").w_full().h_full().child(page).children(closing::layer(s));
+    }
     let page = match s.page {
         Page::Start => {
             let places = ::projects::Places { overview: overview::view(s), ..::projects::Places::default() };
@@ -63,6 +67,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(display::layer(s))
         .children(popup)
         .children(closing)
+        .child(
+            el().key(::projects::LAYER)
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .overlay_target(::projects::LAYER),
+        )
+        // Last, because a text field on that layer has such a menu too.
         .children(right_click::layer(s))
 }
 

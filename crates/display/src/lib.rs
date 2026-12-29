@@ -51,7 +51,7 @@ pub use shown::record;
 pub use terminal::{TerminalConfig, TerminalSession};
 #[cfg(not(target_arch = "wasm32"))]
 pub use web::ime;
-pub use web::own_page;
+pub use web::{own_key, own_page};
 
 /// How long to wait before asking again for a display that didn't load.
 const ASK_AGAIN: Duration = Duration::from_secs(3);
