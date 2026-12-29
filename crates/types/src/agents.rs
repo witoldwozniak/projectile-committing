@@ -150,7 +150,8 @@ pub enum Command {
         session: String,
         messages: Vec<String>,
     },
-    /// Changes a message that waits.
+    /// Changes a message that waits. [`Refusal::Unsure`]: it can be changed all the same, or gone, and then
+    /// [`Update::NotSent`] brought it back before this. Any other refusal: nothing was done.
     Rewrite {
         session: String,
         message: String,

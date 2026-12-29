@@ -94,8 +94,12 @@ Somebody decides by what they read there (`changes.rs`, `Item::Asked`), so nothi
 - Lines wrap. One that Rune would still cut, at a word without a place to break it or behind 4096 bytes, gets a row of our
   own. More than 20,000 letters of one line aren't drawn, and that is said.
 - Characters that nobody sees, and spaces that aren't plain ones, are spelled out: `⟨U+202E⟩`.
-- What only a heading says (another name, another mode), other line endings, and whatever can't be read as a change are told
-  above it.
+- Another mode, other line endings, and whatever can't be read as a change are told above it.
+- So is a file that moves or replaces something that is there: the harness finds that out (`Approval::moves` and `replaces`),
+  and it is kept with the change after the answer. When the harness couldn't look, or the request is gone before its change
+  arrives, only the name in the heading is there to go by.
+
+The card that asks opens it in the dialog, which needs no plugin, and says the same as this view in the same words.
 
 One limit: OpenCode takes the indentation that all lines of a part share away before it asks, so a part can stand further
 to the left here than in the file.
@@ -142,6 +146,8 @@ read, has it then. In another window such a tab says that it was opened elsewher
   programs can't use it without its password.
 - The plugin hands out the files (`team/config/canvas/beside.ts`): only what is in the project once every link is followed,
   only what a page without scripts can show, and nothing that looks like a secret or that the rules of an agent deny to read.
+- When this computer gives the proxy no port or no thread, the page isn't shown. Its place says why, and "Try again" asks
+  once more.
 - **One thing goes around the proxy:** the browser looks up the names of WebRTC's TURN servers itself, whatever its settings
   say, and a name can carry what a script has read. A name server that wrote down what it was asked showed it. The engine
   removes the switch that could stop it (`host-resolver-rules`) and can't be started with others. So no script runs in a

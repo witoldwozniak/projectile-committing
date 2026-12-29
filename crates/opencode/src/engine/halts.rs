@@ -51,6 +51,8 @@ pub(crate) struct Halts {
     resumed: HashSet<String>,
     /// The messages on their way that tell sessions to go on, by session.
     going: HashMap<String, Vec<Going>>,
+    /// When the person last stopped each session here.
+    marks: HashMap<String, Time>,
     /// When each session was last told to go on.
     told: HashMap<String, Instant>,
     /// How often in a row that didn't get through.
@@ -74,6 +76,22 @@ fn after_restart(session: &str, busy: Time) -> String {
 }
 
 impl Halts {
+    /// The moment of a stop here, which is later than any that is known.
+    pub fn mark(&mut self, session: &str) -> Time {
+        let known = self.stops(session).unwrap_or_default().into_iter().max().unwrap_or(0);
+        let at = now().max(known + 1);
+        self.marks.insert(session.to_owned(), at);
+        at
+    }
+
+    /// The last stops of `session` that this window knows, its own and what the session says. `None`: it knows nothing of the
+    /// session.
+    fn stops(&self, session: &str) -> Option<Vec<Time>> {
+        let details = self.details.get(session)?;
+        let said = details.note.as_ref().and_then(|note| note.stopped);
+        Some(said.into_iter().chain(self.marks.get(session).copied()).collect())
+    }
+
     /// The messages on their way that tell `session` to go on.
     pub fn going(&self, session: &str) -> Vec<String> {
         self.going.get(session).into_iter().flatten().map(|going| going.id.clone()).collect()
@@ -243,7 +261,7 @@ impl Opencode {
                 (!ids.is_empty()).then(|| (session.clone(), ids))
             };
             for (session, going) in self.halts.going.iter().filter_map(restarted).collect::<Vec<_>>() {
-                self.call(None, What::Stop { session, on_way: Vec::new(), going, mark: false });
+                self.call(None, What::Stop { session, on_way: Vec::new(), going, mark: None });
             }
         }
         if self.link.is_some() && !self.offline {
@@ -363,13 +381,14 @@ impl Opencode {
             // After a stop the queue is what waits. Work in the middle comes before it.
             let waiting = queued.filter(|_| halted.is_none()).map(|waiting| waiting.message.id);
             let model = model.as_ref().map(translate::their_model);
+            let over = self.halts.stops(&session);
             let go_on = GoOn {
                 stop: self.runs.on(&session),
                 session,
                 id: client::message_id(),
                 model,
                 waiting,
-                why: Why::Asked,
+                why: Why::Asked { over },
                 failed: 0,
             };
             return self.tell_to_go_on(Some(ticket), go_on);
