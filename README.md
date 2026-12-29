@@ -146,7 +146,8 @@ plugin's folder in the server's `opencode.json`:
   moment. The second one then goes into the work that the first began.
 - Home says who changed what a task gives since you agreed to it. When an agent takes up a task itself right after you
   start it, it can choose the role, the model and the place without that being said, because the program that starts tasks
-  writes in the agent's name. They stand beside "Start again", and other permissions or another check are always said.
+  writes in the agent's name. The same goes for a task that was taken up while no window was open. They stand beside
+  "Start again", and other permissions or another check are always said.
 - An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a
   command, such as a `cd`, or a formatter changes the file after it was written, the card doesn't say so.
 - What an agent runs, runs as you. A command that you allow can read what you can read, also the password of the app's own

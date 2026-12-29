@@ -41,8 +41,6 @@ pub struct Asks {
     changed: HashMap<String, BTreeMap<String, (Author, Time)>>,
     /// What each task gave when it was last heard of.
     seen: HashMap<String, BTreeMap<String, String>>,
-    /// The tasks that the user started and nobody took up since.
-    untaken: HashSet<String>,
     /// The tracker told of all its records at least once.
     heard: bool,
     /// When each session that works began to, as far as the window saw it.
@@ -173,7 +171,10 @@ pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &Tracked) {
             // Nobody asks about a task that is gone.
             let there: HashSet<&String> = records.iter().map(|record| &record.id).collect();
             if s.projects().kept().agreed.keys().any(|id| !there.contains(id)) {
-                keep(s, |kept| kept.agreed.retain(|id, _| there.contains(id)));
+                keep(s, |kept| {
+                    kept.agreed.retain(|id, _| there.contains(id));
+                    kept.untaken.retain(|id| there.contains(id));
+                });
             }
             let left = left_untrue(s);
             s.projects_mut().asks.untrue.extend(left);
@@ -688,17 +689,19 @@ pub const USUAL_CHECK: &str = "The project's own checks pass, and a pull request
 /// often the plugin's, which notes the session.
 fn agrees<H: ProjectsHost>(s: &mut H, records: &[Record]) {
     let mut agreed: Vec<(String, BTreeMap<String, String>)> = Vec::new();
+    let before = s.projects().kept().untaken.clone();
+    let mut untaken = before.clone();
     for record in records {
         let Content::Task(task) = &record.content else { continue };
         let now = parts(task);
         let kept = s.projects().kept().agreed.get(&record.id).cloned();
         let asks = &mut s.projects_mut().asks;
         let seen = asks.seen.insert(record.id.clone(), now.clone());
-        let started = asks.untaken.remove(&record.id);
+        let started = untaken.remove(&record.id);
         if record.changed.by == Author::User && matches!(task.state, TaskState::Next | TaskState::Working) {
             asks.changed.remove(&record.id);
             if task.state == TaskState::Working && task.session.is_none() {
-                asks.untaken.insert(record.id.clone());
+                untaken.insert(record.id.clone());
             }
             agreed.push((record.id.clone(), now));
             continue;
@@ -732,8 +735,13 @@ fn agrees<H: ProjectsHost>(s: &mut H, records: &[Record]) {
         }
     }
     agreed.retain(|(id, parts)| s.projects().kept().agreed.get(id) != Some(parts));
-    if !agreed.is_empty() {
-        keep(s, |kept| kept.agreed.extend(agreed));
+    if !agreed.is_empty() || untaken != before {
+        keep(s, |kept| {
+            kept.agreed.extend(agreed);
+            // Another window may have kept more since.
+            kept.untaken.retain(|id| untaken.contains(id) || !before.contains(id));
+            kept.untaken.extend(untaken);
+        });
     }
 }
 

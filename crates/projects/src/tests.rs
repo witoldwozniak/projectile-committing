@@ -2290,6 +2290,34 @@ fn what_the_user_left_open_is_not_filled_in_unseen() {
         let unknown = said.contains("This was added since you agreed to it.");
         assert_eq!((unknown, said.contains(" added this at")), (!wanted.is_empty(), false), "{what}: {said}");
     }
+    // The window closes right after the start, and the next one hears only what became of it.
+    for (fills, wanted) in [(false, false), (true, true)] {
+        let mut stage = waiting_task(|_| {}, vec![]);
+        tells(&mut stage, Author::User, &|task| {
+            (task.state, task.agent, task.session) = (TaskState::Working, None, None);
+            task.check = String::new();
+        });
+        let mut again = waiting_task(|_| {}, vec![]);
+        again.kept.clone_from(&stage.kept);
+        again.part.kept = stage.part.kept.clone();
+        tells(&mut stage, program(), &takes);
+        tells(&mut stage, agent(), &|task| {
+            task.state = TaskState::Failed;
+            if fills {
+                task.check = "Push it.".into();
+            }
+        });
+        let update = Tracked::All(stage.store.records.iter().cloned().collect());
+        again.hear_tracker(update.clone());
+        hear_tracker(&mut again, &update, &mut Tx::default());
+        assert!(again.part.kept.untaken.is_empty());
+        let mut drawn = drawn_in(again, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let said = words(&mut drawn);
+        assert_eq!(said.contains("since you agreed to it"), wanted, "{said}");
+        assert_eq!(said.contains("This was added since you agreed to it. Check: Push it"), wanted, "{said}");
+        assert!(!said.contains("Role: builder. "), "{said}");
+    }
     // The user's own check isn't left open, so the usual one doesn't take its place unseen.
     let mut stage = waiting_task(|_| {}, vec![]);
     let start = |task: &mut Task| (task.state, task.session) = (TaskState::Working, None);
