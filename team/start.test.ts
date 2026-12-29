@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { send } from "./control.ts"
 import { START } from "./desktop/files.ts"
-import { shown } from "./terminals.ts"
+import { shown, waits } from "./terminals.ts"
 import { testPort } from "./test-port.ts"
 
 setDefaultTimeout(30_000)
@@ -795,14 +795,20 @@ test("the question names each program in a terminal, also in the place of a shel
 	await terminal(`exec bun -e "await Bun.sleep(60000)" ${secret}`)
 	await ask("experimental/session/ses_d3f000000ffe265J40Jfe9sSnG/terminal", { title: "T", cwd: project(), command: "sleep", args: ["63"], env: {} })
 	await terminal(`exec bash -c "read secret; true"`)
+	const tools = join(project(), "my tools")
+	mkdirSync(tools)
+	copyFileSync(Bun.which("sleep")!, join(tools, "sleep"))
+	await terminal(`exec "${tools}/sleep" 64`)
+	// A shell that waits, although a word follows one of its options.
+	await terminal("exec bash --rcfile /dev/null -i")
 	await Bun.sleep(700)
 	await stopFromMenu(10)
 	expect(await team.exited).toBe(0)
-	expect(questions().sort()).toEqual(["bash, in a terminal", "bun, in a terminal", "bun, in a terminal", "sleep 63, in a terminal"])
+	expect(questions().sort()).toEqual(["bash, in a terminal", "bun, in a terminal", "bun, in a terminal", "sleep 63, in a terminal", "sleep 64, in a terminal"])
 })
 
 test("of a command only the program and a plain word right after it are shown", () => {
-	const shows = (...words: string[]) => shown({ words })
+	const shows = (...words: string[]) => shown({ words, file: "started" })
 	expect(shows("bun", "run", "dev", "--password", "hunter2")).toBe("bun run")
 	expect(shows("/usr/bin/python3", "/home/me/scripts/wait.py", "--password=hunter2")).toBe("python3 wait.py")
 	expect(shows("mysql", "--password", "hunter2")).toBe("mysql")
@@ -811,6 +817,22 @@ test("of a command only the program and a plain word right after it are shown", 
 	// A program can change what stands there.
 	expect(shows("server: me hunter2")).toBe("server:")
 	expect(shows("")).toBe("A program")
+})
+
+test("a space belongs to the name of a program only when its file or the path to it has one", () => {
+	const shows = (word: string, file: string) => shown({ words: [word, "604"], file })
+	expect(shows("/home/me/my tools/sleeper", "sleeper")).toBe("sleeper 604")
+	expect(shows("/home/me/my tools/night watch", "night watch")).toBe("night watch 604")
+	// The system cuts the name after 15 bytes.
+	expect(shows("/home/me/my tools/keeper-of-the-light", "keeper-of-the-l")).toBe("keeper-of-the-light 604")
+	expect(shows("keeper-of-the-light hunter2", "keeper-of-the-l")).toBe("keeper-of-the-light 604")
+	expect(shows("keeper hunter2", "keeper")).toBe("keeper 604")
+})
+
+test("a shell waits when it got nothing but options, also ones that take a value", () => {
+	const idle = (line: string) => waits({ words: line.split(" "), file: "bash" })
+	for (const line of ["bash", "-bash", "bash -l", "bash --rcfile /tmp/rc -i", "bash -i --init-file /tmp/rc", "bash -o vi +O extglob", "zsh -fo vi", "fish --init-command true"]) expect([line, idle(line)]).toEqual([line, true])
+	for (const line of ["bash deploy.sh", "bash --rcfile /tmp/rc deploy.sh", "bash -c read", "bash -o pipefail -c read", "bash -eo pipefail deploy.sh", "bash -i deploy.sh", "vim -o"]) expect([line, idle(line)]).toEqual([line, false])
 })
 
 test("a team whose question can't be asked stops the second time", async () => {

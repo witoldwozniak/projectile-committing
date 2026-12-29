@@ -3275,6 +3275,29 @@ fn words_that_were_open_in_a_new_file_go_with_it_when_it_is_kept() {
     assert_eq!(where_they_are(&app), [kept, new]);
 }
 
+/// Its window was closed or crashed during the move, or an agent kept it while no window was open.
+#[test]
+fn words_find_a_new_file_that_was_kept_while_no_window_was_open() {
+    let (new, kept) = (".projectile/new/Sheet.sheet.json", "Sheet.sheet.json");
+    let (before, _) = shows(new);
+    let folder = before.kept.folder().to_owned();
+    drop(before);
+    let left = json!([{"directory": "/work", "path": new, "where": "cell B4", "text": "half a number", "was": 0}]);
+    Kept::read(folder.clone()).unwrap().keep(::editors::words::OPEN, left).unwrap();
+    let path = |app: &App| ::editors::words::to_keep(&app.display.editors.state)[0]["path"].clone();
+    // The first one doesn't get to see the display.
+    let mut blind = next_window(&folder);
+    blind.poll(0.0, &mut Tx::default());
+    assert_eq!(path(&blind), new);
+    blind.quit();
+    drop(blind);
+    let mut app = next_window(&folder);
+    canvas_event(&mut app, 2, kept);
+    app.poll(0.1, &mut Tx::default());
+    assert_eq!(path(&app), kept);
+    assert_eq!(app.kept("editors-new"), Some(&json!({})), "nothing stays of what is done");
+}
+
 /// An agent can keep a file while somebody types in it. Its page is gone after the move.
 #[test]
 fn words_of_a_page_that_goes_after_the_move_belong_to_the_file_in_its_new_place() {

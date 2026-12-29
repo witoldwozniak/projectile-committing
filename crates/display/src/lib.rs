@@ -773,9 +773,9 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         items.iter().any(is)
     });
     reveal(s, &seen, tx);
-    files::save(s, tx);
+    let saves = files::save(s, tx);
     left(s);
-    files::aim(s, &seen, tx) | web::poll(s, &seen, tx) | term::poll(s, &seen, tx)
+    saves | files::aim(s, &seen, tx) | web::poll(s, &seen, tx) | term::poll(s, &seen, tx)
 }
 
 /// Keeps the open tabs in view when their row is wider than the display.
