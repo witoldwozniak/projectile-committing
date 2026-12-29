@@ -2563,6 +2563,10 @@ fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
     press(&mut drawn, Key::Enter);
     assert_eq!(drawn.take_copy_request().unwrap().to_string(), "bun /home/me/team/start.ts connect");
     assert_eq!(draft(&drawn).edit.text, "Light the harbor.");
+    assert!(
+        draft(&drawn).notice.as_ref().is_some_and(|says| says.contains("copied")),
+        "the list is closed, so it's said"
+    );
 
     drawn.update(|s, _| hear(s, known.models.clone()));
     drawn.frame(0.1);

@@ -124,8 +124,8 @@ pub(crate) enum Does {
     ThrowAway(Broken),
     /// Sends what is in the text box now, as the agent works now, or keeps it until that is done.
     Steer(bool),
-    /// Puts this on the clipboard.
-    Copy(String),
+    /// Copies this command, which connects a provider.
+    Connect(String),
     /// Leaves everything as it is.
     Nothing,
 }
@@ -577,7 +577,12 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         }
         Does::Steer(now) => submit::steer(s, session, now, tx),
         Does::ThrowAway(broken) => aside::throw_away(s, &broken),
-        Does::Copy(words) => tx.copy(words),
+        Does::Connect(command) => {
+            tx.copy(command);
+            if let Some(draft) = s.text_box_mut().draft_mut(session) {
+                draft.notice = Some("The command is copied. Run it in a terminal, and pick a provider there.".into());
+            }
+        }
         Does::Nothing => {}
     }
 }
