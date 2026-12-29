@@ -26,6 +26,9 @@ of these approvals begin as in `held.json`. The window shows one card for all of
 That beginning is a mark: whoever rewords it changes the file and both sides. OpenCode lets a plugin put no other mark on an
 approval, and nothing that an agent writes can stand there.
 
+What a permission mode allows is written into a session as OpenCode's rules, by the window (`crates/opencode`) and by the tasks'
+plugin (`team/config/tasks`). `modes.json` has what both write for some roles.
+
 The words of an approval end as in `each-time.json` when it comes again each time, whatever the user allowed for good: for a
 file with secrets, and for a link that leads out. The window then offers no "Always allow". This is a mark too.
 

@@ -2,6 +2,8 @@
 //! the ones of the server's settings too, and the last one that fits decides. So a mode alone would switch off everything
 //! that the settings forbid. Each mode therefore repeats what is denied behind its own rules.
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 use types::agents::PermissionMode;
 
@@ -97,13 +99,97 @@ fn denied(mode: PermissionMode, agents: &[Value]) -> Vec<Value> {
         let of_action: Vec<Value> = own(mode).into_iter().filter(|rule| rule["action"] == *action).collect();
         if resource == ALL && !of_action.is_empty() {
             all.extend(of_action);
-        } else {
-            let allowed = |rule: &Value| rule["effect"] == "allow";
-            let free = mode == PermissionMode::FullAccess || (!of_action.is_empty() && of_action.iter().all(allowed));
-            all.push(rule(&action, &resource, if free { "allow" } else { "ask" }));
+            continue;
+        }
+        // The mode's narrower rules, such as the one for `*.env`, count there too, and only there: elsewhere it stays denied.
+        let there = |narrower: &Value| {
+            let both = overlap(&resource, &text(narrower, "resource"))?;
+            Some(both.into_iter().map(|both| rule(&action, &both, &text(narrower, "effect"))).collect::<Vec<_>>())
+        };
+        let there: Option<Vec<Vec<Value>>> = of_action.iter().skip(1).map(there).collect();
+        let allowed = of_action.first().is_some_and(|rule| rule["effect"] == "allow");
+        match there.filter(|_| allowed || mode == PermissionMode::FullAccess) {
+            Some(there) => {
+                all.push(rule(&action, &resource, "allow"));
+                all.extend(there.into_iter().flatten());
+            }
+            None => all.push(rule(&action, &resource, "ask")),
         }
     }
     all
+}
+
+/// As many patterns are written down for an overlap.
+const MOST: usize = 32;
+
+/// Patterns that together fit exactly what both `one` and `other` fit. `None` when it takes too many. The tasks' plugin has
+/// the same (`team/config/tasks/modes.ts`), and `format/modes.json` holds both to it.
+fn overlap(one: &str, other: &str) -> Option<Vec<String>> {
+    // A pattern that ends with " *" fits what is before that alone, too.
+    let forms = |pattern: &str| -> Vec<Vec<char>> {
+        let short = pattern.strip_suffix(" *");
+        [Some(pattern), short].into_iter().flatten().map(|form| form.chars().collect()).collect()
+    };
+    let mut all = Vec::new();
+    let mut steps = 0;
+    for a in forms(one) {
+        for b in forms(other) {
+            add(&mut all, "", &meet(&a, &b, &mut HashMap::new(), &mut steps)?);
+        }
+    }
+    (all.len() <= MOST).then_some(all)
+}
+
+fn add(found: &mut Vec<String>, start: &str, rest: &[String]) {
+    for pattern in rest {
+        let pattern = format!("{start}{pattern}");
+        if !found.contains(&pattern) {
+            found.push(pattern);
+        }
+    }
+}
+
+/// What is known already, by how much is left of each pattern.
+type Known = HashMap<(usize, usize), Vec<String>>;
+
+fn meet(a: &[char], b: &[char], known: &mut Known, steps: &mut usize) -> Option<Vec<String>> {
+    if let Some(found) = known.get(&(a.len(), b.len())) {
+        return Some(found.clone());
+    }
+    *steps += 1;
+    if *steps > MOST * MOST {
+        return None;
+    }
+    let mut found = Vec::new();
+    match (a.split_first(), b.split_first()) {
+        (Some(('*', after_a)), Some(('*', after_b))) => {
+            add(&mut found, "*", &meet(after_a, b, known, steps)?);
+            add(&mut found, "*", &meet(a, after_b, known, steps)?);
+        }
+        (Some(('*', after_a)), Some((y, after_b))) => {
+            add(&mut found, "", &meet(after_a, b, known, steps)?);
+            add(&mut found, &y.to_string(), &meet(a, after_b, known, steps)?);
+        }
+        (Some((x, after_a)), Some(('*', after_b))) => {
+            add(&mut found, "", &meet(a, after_b, known, steps)?);
+            add(&mut found, &x.to_string(), &meet(after_a, b, known, steps)?);
+        }
+        (Some((x, after_a)), Some((y, after_b))) if x == y || *x == '?' || *y == '?' => {
+            let sign = if *x == '?' { y } else { x };
+            add(&mut found, &sign.to_string(), &meet(after_a, after_b, known, steps)?);
+        }
+        (Some(_), Some(_)) => {}
+        (None, _) | (_, None) => {
+            if a.iter().chain(b).all(|sign| *sign == '*') {
+                found.push(String::new());
+            }
+        }
+    }
+    if found.len() > MOST {
+        return None;
+    }
+    known.insert((a.len(), b.len()), found.clone());
+    Some(found)
 }
 
 /// The rules of `agent` on the server's list of a folder's agents. `None` stands for the agent that OpenCode takes by
@@ -438,6 +524,18 @@ mod tests {
         }
         assert_eq!(info["permissions"], once);
         assert_eq!(decide(once.as_array().unwrap(), BROWSER, "x"), "allow", "it stays lent");
+    }
+
+    /// The tasks' plugin writes the same for a Worker.
+    #[test]
+    fn the_rules_are_those_of_the_example() {
+        let examples: Value = serde_json::from_str(include_str!("../../../format/modes.json")).unwrap();
+        for example in examples.as_array().unwrap() {
+            let mode = serde_json::from_value(example["mode"].clone()).unwrap();
+            let agent = example["agent"].as_array().unwrap();
+            assert_eq!(Value::from(rules(mode, agent)), example["rules"], "{mode:?} {agent:?}");
+        }
+        assert_eq!(overlap("*a*b*c*d*e*f*", "*f*e*d*c*b*a*"), None);
     }
 
     #[test]
