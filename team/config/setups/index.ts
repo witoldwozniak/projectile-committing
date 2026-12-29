@@ -19,7 +19,7 @@ import { type Env, hidden, run } from "./run.ts"
 import { own as ownPass, Secrets } from "./secrets.ts"
 import { Problem, SetupFile } from "./setup.ts"
 import { Settings } from "./settings.ts"
-import { shells as sharedShells } from "./shells.ts"
+import { kept, shells as sharedShells } from "./shells.ts"
 import { refusing, stopping } from "./shims.ts"
 import { look, type Tool } from "./tools.ts"
 import { refused, type Thread } from "./threads.ts"
@@ -355,12 +355,12 @@ const plugin: Plugin.Plugin = {
 
 			prepare = async (event) => {
 				const base = { ...event.env }
+				const want = wanted.get(event.command)
 				let shell: () => string
 				let found: Awaited<ReturnType<typeof environment>>
 				try {
 					found = await environment(event.cwd, base)
 					const given = Object.fromEntries(found.secret.map((name) => [name, found.env[name]!]))
-					const want = wanted.get(event.command)
 					shell = () => {
 						const { path, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, waits: want !== undefined }, { secrets: given, hide: hiding() })
 						want?.ends.push(ended)
@@ -377,6 +377,9 @@ const plugin: Plugin.Plugin = {
 				for (const name of found.secret) delete found.env[name]
 				// The shell tool sets it after this. Anything else has none, also when the server was started by an agent.
 				delete found.env.OPENCODE_SESSION_ID
+				// Only for an agent's: an automation runs in a shell of its own, which gives no variable its name back, and here it
+				// can't be told from a command that the user runs.
+				if (want) found.env = kept(found.env)
 				for (const name of Object.keys(event.env)) if (!(name in found.env)) delete event.env[name]
 				Object.assign(event.env, found.env)
 				event.shell = shell()
