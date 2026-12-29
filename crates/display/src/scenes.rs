@@ -403,6 +403,20 @@ fn moves(s: &Window, cx: &mut Cx<Window>) -> El {
     rune::col().w_full().h_full().child(bar).child(draw(s, cx).grow(1.0).min_h(0.0))
 }
 
+/// An agent showed two more things while the user typed in the chat of a thread.
+fn waiting(look: Look) -> Window {
+    let mut stage = chat(look);
+    let known = stage.part.canvases.get(ROOT).expect("it shows a chat").clone();
+    let chat = json!({"id": known.sides[0].open, "item": known.sides[0].front().item, "by": "agent", "shown": 1});
+    let tab = |id: &str, item: Item| json!({"id": id, "item": item, "by": "agent", "shown": 2});
+    let sides =
+        json!([{"open": known.sides[0].open, "tabs": [chat, tab("8", a("docs/map.svg")), tab("9", changes())]}]);
+    let canvas = json!({"revision": 2, "next": 10, "front": 0, "ratio": 0.5, "sides": sides});
+    let shown = Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) };
+    hear(&mut stage, &shown, &mut Tx::default());
+    stage
+}
+
 pub fn scenes() -> Vec<Scene> {
     const ONE: (f32, f32) = (740.0, 860.0);
     const TWO: (f32, f32) = (1240.0, 760.0);
@@ -444,6 +458,13 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("display/chat", "The place for a thread's chat", ONE, chat, draw),
+        Scene::new(
+            "display/waiting",
+            "What an agent showed while the user typed waits with a mark",
+            ONE,
+            waiting,
+            draw,
+        ),
         Scene::new("display/empty", "Nothing yet, and what can be opened", ONE, |look| shows(look, &[]), draw),
         Scene::new("display/no-plugin", "A server without the plugin", ONE, no_plugin, draw),
         Scene::new("display/moves", "What moves. The button does what an agent would", TWO, guide, moves),

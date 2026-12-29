@@ -102,6 +102,19 @@ test("an agent asks for one thing that is there", async () => {
 	await expect(show({ thread: "ses_gone" })).rejects.toThrow("There is no session")
 })
 
+test("an agent leaves a chat alone that the user types in", async () => {
+	await show({ thread: THREAD })
+	await window("typing", { tab: "1", until: Date.now() + 60_000 })
+	expect(await show({ file: "docs/guide.md" })).toContain("The user types in tab 1, which stays in front")
+	expect((await window("read", {})).sides[0]!.open).toBe("1")
+	await expect(tools.get("canvas_close")!({ tab: "1" })).rejects.toThrow("The user types in tab 1")
+	await window("typing", { tab: "1", until: 0 })
+	await show({ file: "docs/guide.md" })
+	expect((await window("read", {})).sides[0]!.open).toBe("2")
+	for (const input of [{ until: 0 }, { tab: "1", path: "docs/guide.md", until: 0 }])
+		await expect(window("typing", input)).rejects.toThrow("either a file or a tab")
+})
+
 test("an agent leaves alone what the user types in, until they are done", async () => {
 	await show({ file: "docs/guide.md" })
 	await window("typing", { path: "docs/guide.md", until: Date.now() + 60_000 })

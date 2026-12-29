@@ -3,7 +3,7 @@
 
 use look::{Look, corner, motion, size, space, text};
 use rune::memo::layout_size;
-use rune::{El, Tx, col, row};
+use rune::{El, Tx, col, el, row};
 use rune_core::time::Instant;
 use rune_kit::{MinApplies, SplitAxis, SplitPane, TextInput};
 use rune_theme_opencode::icons;
@@ -202,6 +202,10 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
     let (color, line, ground) =
         if open { (look.text, look.accent, look.chat) } else { (look.muted, look.side, look.side) };
     let name = title(s, session, &tab.item);
+    // An agent showed it behind what the user looked at.
+    let is_new = !open && s.display().canvases.is_unseen(session, &tab.id);
+    let mark =
+        is_new.then(|| el().key("new").size(space::S, space::S).radius(space::S / 2.0).fill(look.text).shrink_by(0.0));
     let close = {
         let (session, id, item) = (session.to_owned(), tab.id.clone(), tab.item.clone());
         let close =
@@ -219,13 +223,21 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .gap(space::XS)
         .pl(space::M)
         .pr(space::XS)
-        .child(rune::text(name.clone()).font(text::BODY).color(color).truncate().grow(1.0).min_w(0.0))
+        .children(mark)
+        .child(
+            rune::text(name.clone())
+                .font(text::BODY)
+                .color(if is_new { look.text } else { color })
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
         .child(close);
     let (session, id) = (session.to_owned(), tab.id.clone());
     row()
         .key(format!("tab-{}", tab.id))
         .role("tab")
-        .label(name)
+        .label(if is_new { format!("{name}, new") } else { name })
         .a11y_selected(open)
         .focusable(true)
         .focus_ring(2.0, -2.0, look.accent)

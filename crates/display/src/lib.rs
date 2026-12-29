@@ -21,6 +21,7 @@ mod folder;
 mod frame;
 #[cfg(not(target_arch = "wasm32"))]
 mod gate;
+mod held;
 mod kind;
 mod links;
 mod merge;
@@ -42,6 +43,7 @@ mod web;
 pub use canvas::{Ask, By, Canvas, Canvases, Missing, Question, Side, Tab};
 pub use files::{Drawn, Id, Raw, typing};
 pub use frame::{layer, name_of, view};
+pub use held::poll as hold;
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use scenes::scenes;
@@ -99,6 +101,8 @@ pub struct State {
     scale: f32,
     /// What was on screen, for marks on a picture of it.
     kept: shown::Kept,
+    /// The tab that the user types in.
+    held: Option<held::Held>,
 }
 
 /// What a ticket of the harness is about.
@@ -728,7 +732,9 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     }
     keep_reading(s, tx);
     let seen = seen(s);
+    let mut unmarked = false;
     for seen in &seen {
+        unmarked |= seen.tab.as_ref().is_some_and(|tab| s.display_mut().canvases.sees(&seen.session, tab));
         match &seen.item {
             Item::File { path, lines } if s.edits(&(seen.directory.clone(), path.clone())) => {
                 let file = (seen.directory.clone(), path.clone());
@@ -764,7 +770,7 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     reveal(s, &seen, tx);
     files::save(s, tx);
     left(s);
-    files::aim(s, &seen, tx) | web::poll(s, &seen, tx) | term::poll(s, &seen, tx)
+    unmarked | files::aim(s, &seen, tx) | web::poll(s, &seen, tx) | term::poll(s, &seen, tx)
 }
 
 /// Keeps the open tabs in view when their row is wider than the display.

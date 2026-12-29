@@ -10,7 +10,7 @@
 
 use std::cell::Cell;
 
-use rune::{El, Tx};
+use rune::{El, Key, Tx};
 
 use crate::app::{App, Page};
 use crate::parts::approvals;
@@ -27,6 +27,8 @@ pub struct Keyboard {
     /// The person pressed something since the window was drawn last. When nothing has the keyboard then, they let go of it,
     /// with Escape or a click on nothing. What goes by itself goes while the window is drawn.
     acts: Cell<bool>,
+    /// They wrote something since the last frame.
+    writes: bool,
 }
 
 /// The place in the window where somebody types or reads, as Rune's path of what has the keyboard.
@@ -40,8 +42,9 @@ struct Place {
 pub fn heard(window: El) -> El {
     window
         .on_any_press(|s: &mut App, _, _, _: &mut Tx| s.keyboard.acts.set(true))
-        .on_key_preview(|s: &mut App, _, _: &mut Tx| {
+        .on_key_preview(|s: &mut App, pressed, _: &mut Tx| {
             s.keyboard.acts.set(true);
+            s.keyboard.writes |= matches!(pressed.key, Key::Text(_) | Key::Backspace | Key::Delete | Key::Enter);
             false
         })
         .on_focus_within_change(|s: &mut App, has, _: &mut Tx| {
@@ -84,6 +87,7 @@ pub fn covered(s: &App) -> bool {
 /// Returns whether the keyboard goes somewhere.
 pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     follow(s, tx);
+    hold(s, tx);
     let lost = std::mem::take(&mut s.keyboard.lost) && tx.focused_path().is_none();
     if s.page != Page::Talk || covered(s) || !lost && (swapped.is_empty() || stays(swapped, tx)) {
         return false;
@@ -97,6 +101,22 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     let goes = chat.is_some();
     chat.into_iter().for_each(|chat| hand_over(s, chat, tx));
     goes
+}
+
+/// Agents leave alone what the person types in on the display.
+fn hold(s: &mut App, tx: &mut Tx) {
+    let path = tx.focused_path().map(str::to_owned);
+    let writes = std::mem::take(&mut s.keyboard.writes)
+        && path.as_ref().is_some_and(|path| {
+            // Words that are written on a card go into the chat's message.
+            is_place(path, tx) || ::approvals::is_card(path)
+        });
+    // Those of an answer count too, as long as the keyboard is there.
+    let answers = tx.text_focused() && path.as_ref().is_some_and(|path| ::approvals::is_card(path));
+    let unsent = move |s: &App, chat: &str| {
+        answers || s.text_box.state.draft(chat).is_some_and(|draft| !draft.edit.text.trim().is_empty())
+    };
+    ::display::hold(s, path.as_deref(), writes, unsent, tx);
 }
 
 /// Whether the keyboard stays where it is although something came or went in the chats `swapped`: where one types or reads,

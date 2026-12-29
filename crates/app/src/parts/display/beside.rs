@@ -1273,3 +1273,25 @@ fn the_keyboard_never_leaves_a_dialog() {
     }
     assert_eq!(text(&drawn, HERE), "");
 }
+
+/// Agents hear that somebody types in a chat on the display, also on the card in it, and not when it is in the main one.
+#[test]
+fn agents_hear_in_which_tab_somebody_types() {
+    let (mut drawn, asked) = window(THERE, "/work");
+    let told = |drawn: &mut Runtime<App>| {
+        let asked = asked.take(&drawn.state.agents).into_iter().filter(|asked| asked.contains(" typing "));
+        asked.map(|asked| (asked.contains("\"tab\":\"1\""), asked.contains("\"until\":0"))).collect::<Vec<_>>()
+    };
+    click(&mut drawn, &in_text_box(HERE));
+    write(&mut drawn, "one");
+    click(&mut drawn, &in_text_box(THERE));
+    assert_eq!(told(&mut drawn), []);
+    write(&mut drawn, "Hel");
+    write(&mut drawn, "lo");
+    assert_eq!(told(&mut drawn), [(true, false)]);
+    press(&mut drawn, Key::Enter);
+    assert_eq!(told(&mut drawn), [(true, true)], "it is sent");
+    event(&mut drawn, THERE, "permission.asked", approval(THERE));
+    write(&mut drawn, "And");
+    assert_eq!(told(&mut drawn), [(true, false)]);
+}

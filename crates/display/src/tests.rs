@@ -2382,3 +2382,71 @@ fn read_what_is_kept(before: &mut Window, next: &mut Window) {
     next.part.restored = false;
     hear(next, &Update::Connected, &mut Tx::default());
 }
+
+/// The plugin hears it with the first letter and then each minute. Agents may cover the tab again 30 seconds after the last
+/// letter, at once when the message is sent, and not while unsent words stand under the user's hands.
+#[test]
+fn agents_leave_the_tab_alone_that_the_user_types_in() {
+    let mut stage = chat(Look::dark());
+    let path = format!("window/display-{ROOT}/side-0/anything/input");
+    let told = |s: &mut Window| -> Vec<i64> {
+        let now = s.now;
+        let calls = std::mem::take(&mut s.done).into_iter().filter_map(|done| match done {
+            Done::Sent(Command::Display { method, input, .. }) if method == "typing" => {
+                assert!(input["tab"].is_string() && input["path"].is_null());
+                Some(input["until"].as_i64().unwrap())
+            }
+            _ => None,
+        });
+        calls.map(|until| if until == 0 { 0 } else { until - now }).collect()
+    };
+    let hold = |s: &mut Window, path: Option<&str>, types, unsent: bool, after| {
+        s.now += after;
+        held::poll(s, path, types, |_, _| unsent, &mut Tx::default());
+        told(s)
+    };
+    let (there, gone) = (Some(&*path), Some("window/chat/input"));
+    told(&mut stage);
+    let nothing = Vec::<i64>::new();
+    assert_eq!(hold(&mut stage, there, false, false, 0), nothing, "they only look at it");
+    assert_eq!(hold(&mut stage, gone, true, false, 0), nothing, "they type elsewhere");
+    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
+    assert_eq!(hold(&mut stage, there, true, true, 1_000), nothing);
+    // They think for an hour over what they wrote.
+    let hour: Vec<i64> = (0..3600).flat_map(|_| hold(&mut stage, there, false, true, 1_000)).collect();
+    assert_eq!(hour.len(), 60);
+    assert!(hour.iter().all(|until| *until == 90_000));
+    // They go elsewhere.
+    assert_eq!(hold(&mut stage, gone, true, true, 0), [0]);
+    assert_eq!(hold(&mut stage, gone, true, true, 100_000), nothing);
+    // Back, and gone within 30 seconds.
+    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
+    assert_eq!(hold(&mut stage, gone, false, true, 29_000), nothing);
+    assert_eq!(hold(&mut stage, gone, false, true, 1_000), [0]);
+    // It is sent.
+    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
+    assert_eq!(hold(&mut stage, there, true, false, 0), [0]);
+    // A file is held by its path, so its tab isn't.
+    let mut file = one(Look::dark(), a("src/lamp.rs"));
+    told(&mut file);
+    assert_eq!(hold(&mut file, there, true, false, 0), nothing);
+}
+
+#[test]
+fn what_an_agent_shows_behind_another_tab_is_marked_until_it_is_seen() {
+    let mut drawn = drawn(waiting(Look::dark()), LONE);
+    let tabs = |drawn: &mut Runtime<Window>| -> Vec<String> {
+        let tree = drawn.accessibility_tree();
+        let new = tree.nodes.iter().filter_map(|(_, node)| node.label()).filter(|label| label.ends_with(", new"));
+        new.map(str::to_owned).collect()
+    };
+    assert_eq!(tabs(&mut drawn).len(), 2, "and not the one that was there before");
+    click(&mut drawn, "tab-8");
+    drawn.update(|s, tx| _ = poll(s, tx));
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(tabs(&mut drawn).len(), 1);
+    // Back in the chat, it is still seen.
+    drawn.update(|s, _| s.part.canvases.open(ROOT, "1"));
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(tabs(&mut drawn).len(), 1);
+}

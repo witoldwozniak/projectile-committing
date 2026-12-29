@@ -50,10 +50,9 @@ fn goes_on(s: &mut App, session: &str, write: impl FnOnce(&mut TextEdit)) -> boo
 pub fn paste(s: &mut App, words: &str, tx: &Tx) {
     let session = s.talks_in().to_owned();
     let card = card(s, &session);
-    if card.is_some() && tx.focused() == card.as_deref() {
-        if goes_on(s, &session, |edit| edit.insert_user(&words.replace("\r\n", "\n"))) {
-            s.keyboard.writes_in_chat();
-        }
+    let on_card = card.is_some() && tx.focused() == card.as_deref();
+    if on_card && goes_on(s, &session, |edit| edit.insert_user(&words.replace("\r\n", "\n"))) {
+        s.keyboard.writes_in_chat();
     }
 }
 
