@@ -36,8 +36,12 @@ impl Window {
     }
 
     fn record(&mut self, id: &str, content: Content) {
+        self.record_by(Author::User, id, content);
+    }
+
+    fn record_by(&mut self, by: Author, id: &str, content: Content) {
         self.revision += 1;
-        let record = Record { revision: self.revision, ..sample(id, Author::User, 5, content) };
+        let record = Record { revision: self.revision, ..sample(id, by, 5, content) };
         let record = Record { changed: tracker::Mark { by: Author::User, at: 1000 + self.revision as i64 }, ..record };
         self.tracker(tracker::Update::Record(Box::new(record)));
     }
@@ -389,7 +393,7 @@ fn the_winners_first_conversation_stays_shown_when_its_task_gets_another_worker(
                 leads_to: Some(tracker::LeadsTo::Session(session(at))),
                 at: 1,
             };
-            window.record(&format!("event_{at}"), Content::Event(event));
+            window.record_by(Author::Agent("tasks".into()), &format!("event_{at}"), Content::Event(event));
         }
     };
     let mut window = running();
@@ -410,7 +414,8 @@ fn the_winners_first_conversation_stays_shown_when_its_task_gets_another_worker(
     later.runs(1, Some(2000));
     assert_eq!(later.store.session(&session(1)).unwrap().model, Some(model("wagtail-3")));
 
-    // An agent that writes such an event about the conversation of an open duel shows nothing with it.
+    // An agent that writes such an event about the conversation of an open duel shows nothing with it, also when it
+    // overwrites the session in the attempt's own task.
     let mut window = running();
     let old = Duel {
         project: "project_1".into(),
@@ -431,7 +436,10 @@ fn the_winners_first_conversation_stays_shown_when_its_task_gets_another_worker(
         leads_to: Some(tracker::LeadsTo::Session(session(0))),
         at: 1,
     };
-    window.record("event_9", Content::Event(event));
+    window.record_by(Author::Agent("ses_a".into()), "event_9", Content::Event(event));
+    assert!(window.blind.hides(&session(0)));
+    let Content::Task(task) = window.blind.tasks["task_0"].content.clone() else { panic!() };
+    window.record("task_0", Content::Task(Box::new(Task { session: Some("ses_elsewhere".into()), ..*task })));
     assert!(window.blind.hides(&session(0)));
 }
 

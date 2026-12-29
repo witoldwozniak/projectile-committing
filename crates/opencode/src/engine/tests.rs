@@ -1263,6 +1263,53 @@ fn what_is_told_before_a_message_arrived_stands_before_it() {
     assert!(!works(&code));
 }
 
+/// The server has it under another id, so only a list without any message that could be it says that it was read.
+#[test]
+fn a_shortcut_comes_back_unless_it_was_read_for_sure() {
+    for (by, comes_back) in [
+        (vec![Author::Unknown], true),
+        (vec![Author::User, Author::Unknown], true),
+        (vec![], false),
+        // The user's own message, and one of an agent.
+        (vec![Author::User, Author::Agent("ses_a".into())], false),
+    ] {
+        let mut code = new();
+        exists(&mut code);
+        event(&mut code, "session.execution.started", json!({}));
+        let shortcut = Some("command:say".into());
+        let prompt = Prompt { id: "msg_a".into(), text: "the sea".into(), shortcut, ..Prompt::default() };
+        code.send(Command::Send { session: ROOT.into(), prompt, when: When::Queued });
+        code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: "msg_a".into() });
+        let row = |(at, by): (usize, &Author)| Waiting {
+            message: UserMessage {
+                id: format!("msg_{at}"),
+                text: "Say it of the sea".into(),
+                by: by.clone(),
+                ..UserMessage::default()
+            },
+            when: When::Queued,
+        };
+        let asked = code.talks.get_mut(ROOT).unwrap().ask();
+        let waiting = Ok(by.iter().enumerate().map(row).collect());
+        code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting });
+        // Somebody else's, which begins to wait later.
+        let asked = code.talks.get_mut(ROOT).unwrap().ask();
+        let waiting = Ok(vec![row((9, &Author::Unknown))]);
+        code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting });
+        code.poll();
+        event(&mut code, "session.deleted", json!({}));
+        let news = code.poll();
+        let back: Vec<_> = news
+            .iter()
+            .filter_map(|news| match news {
+                Update::NotSent { message, text, why: Refusal::Unsure(_), .. } => Some((&**message, &**text)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(back, [("msg_a", "the sea")][..usize::from(comes_back)], "{by:?}");
+    }
+}
+
 /// Nobody waits for an event that can't come any more, or that nobody can tell from others.
 #[test]
 fn a_run_ends_also_when_no_event_told_that_its_message_arrived() {

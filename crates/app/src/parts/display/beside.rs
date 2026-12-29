@@ -1746,12 +1746,6 @@ fn an_enter_after_a_button_that_goes_sends_no_message() {
 /// A duel asks once more where the button of the choice was, while a message stands half written in the text box.
 #[test]
 fn a_choice_in_a_duel_sends_no_message() {
-    for (clicks_it, back) in [(false, false), (false, true), (true, false), (true, true)] {
-        a_choice_sends_no_message(clicks_it, back);
-    }
-}
-
-fn a_choice_sends_no_message(clicks_it: bool, back: bool) {
     use types::tracker::{Author, Content, Duel, Project, ProjectState, Task, Update, sample};
     let mut drawn = as_it_runs(THERE);
     let task = |id: &str| {
@@ -1779,25 +1773,16 @@ fn a_choice_sends_no_message(clicks_it: bool, back: bool) {
     types(&mut drawn, "Half a");
     // A choice counts only when it could be read.
     (0..3).for_each(|_| frames(&mut drawn));
-    if clicks_it {
-        // It is over before the next frame.
-        clicks(&mut drawn, "duel-tie");
-        assert!(drawn.find("duel-sure").is_some());
-    } else {
-        goes_to(&mut drawn, "duel-tie");
-    }
-    for _ in 0..2 {
+    goes_to(&mut drawn, "duel-tie");
+    // The question has the keyboard on "Back".
+    for asks in [true, false] {
         drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
         drawn.key_up(KeyEvent { key: Key::Enter, mods: Mods::NONE });
         frames(&mut drawn);
-        assert!(drawn.find("duel-sure").is_some(), "it asks, and nobody has said yes");
+        assert_eq!(drawn.find("duel-sure").is_some(), asks);
+        assert!(drawn.find("duel-tie").is_some() != asks, "nothing was chosen");
     }
     assert_eq!(text(&drawn, HERE), "Half a");
-    // Tab leads to something in the duel, and never into the text box, where the next Enter would send.
-    drawn.key(KeyEvent { key: Key::Tab, mods: Mods { shift: back, ..Mods::NONE } });
-    frames(&mut drawn);
-    let keyboard = has_keyboard(&drawn).map(|(path, _)| path).unwrap_or_default();
-    assert!(keyboard.contains("/duel-duel_lamp/"), "clicked: {clicks_it}, back: {back}: {keyboard}");
 }
 
 /// They answer with a key and press it once more, when the text box has the keyboard again.

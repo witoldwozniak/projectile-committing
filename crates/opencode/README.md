@@ -49,8 +49,8 @@ What to know about the rest:
 
 - **Messages** come in pages of 80. Whether there are older ones is exact, apart from a conversation whose length is a
   multiple of 80: its last page is empty. They stand in the server's order, which isn't always that of their times: a
-  reply that takes long to begin has an earlier time than what came before it. After a lost connection with more than 80 new ones, the older pages are
-  dropped and can be read again.
+  reply that takes long to begin has an earlier time than what came before it. After a lost connection with more than 80
+  new ones, the older pages are dropped and can be read again.
 - **Events come in their order, but on a busy computer up to seconds late.** The end of an earlier run can therefore be
   told after a new message was sent and the server works on it. A run only counts as a message's own after the event
   that the message arrived (`Talk::arrived`), and what is told before that event stands before the message.
@@ -162,10 +162,13 @@ What to know about the rest:
 - **When a conversation is deleted, what nobody read comes back** (`NotSent`) in the window that wrote it, just before
   the news that the conversation is gone, with the text it was changed to last. Only a window that is still open knows
   what it wrote. When the first message of a new conversation is refused, the window hears why before the adapter takes
-  the empty conversation away.
+  the empty conversation away. OpenCode gives a shortcut an id of its own. So one comes back too, as `Unsure`, unless
+  a list from after it was sent has no message that could be it. While another window changes the order of what waits, a
+  list can lack it for a moment. A shortcut that is taken for read then doesn't come back.
 - **A new worktree** that no conversation came to is removed again, unless one works in it, it has new or changed files,
-  or it may have a commit that is on no branch. For the last two the person hears that it is still there. Files that Git ignores don't count, and go with it. The
-  agents of a new worktree of a named branch, and what its settings forbid, are only looked at once it is made.
+  or it may have a commit that is on no branch. For the last two the person hears that it is still there. Files that Git
+  ignores don't count, and go with it. The agents of a new worktree of a named branch, and what its settings forbid, are
+  only looked at once it is made.
 - **A reason** says what happened and what to do, without the method, the address or the status of a call
   (`reasons.rs`). Those go to the terminal. When the server gives a sentence of its own, that sentence is the reason.
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass.
