@@ -24,6 +24,10 @@ enum Known {
     CardIsNoPlace,
     /// `whoever_types_on_when_their_chat_is_deleted_loses_nothing`: the keyboard goes nowhere then.
     ChatOnTheDisplayIsDeleted,
+    /// `the_last_letter_of_an_answer_goes_where_its_words_go`
+    LastLetterOfAnAnswer,
+    /// `whoever_types_on_the_display_of_a_narrow_window_loses_nothing_when_its_conversation_is_deleted`
+    ChatIsNotDrawn,
     /// `enter_sends_nothing_right_after_the_keyboard_moved_by_itself`
     EnterAfterTheKeyboardMoved,
 }
@@ -34,6 +38,8 @@ const KNOWN: &[Known] = &[
     Known::AddressIsCovered,
     Known::CardIsNoPlace,
     Known::ChatOnTheDisplayIsDeleted,
+    Known::LastLetterOfAnAnswer,
+    Known::ChatIsNotDrawn,
     Known::EnterAfterTheKeyboardMoved,
 ];
 
@@ -49,7 +55,9 @@ enum At {
     Draft(String),
     /// In another field, by its key.
     Field(String),
-    /// The server has the message, or the answer.
+    /// The server has the message of this conversation, and no agent has read it.
+    Unread(String),
+    /// An agent has the message, or the answer.
     Received,
     /// Typed after the field went away under whoever typed. It has to be in the message of the chat that got the keyboard.
     Adrift,
@@ -83,6 +91,8 @@ struct Writer {
     /// They went to a card, typed nothing there yet, and wrote elsewhere before. The cursor may still go back there.
     looks: bool,
     going: Vec<Going>,
+    /// Those that the server has and no agent has read.
+    unread: Vec<Going>,
     requests: Vec<Waits>,
     /// The cards that could be read for long enough.
     old: Vec<String>,
@@ -156,6 +166,7 @@ fn write_in_a_window(seed: u64) -> Did {
         before: None,
         looks: false,
         going: Vec::new(),
+        unread: Vec::new(),
         requests: Vec::new(),
         old: Vec::new(),
         means: None,
@@ -203,6 +214,15 @@ impl Writer {
             .filter(|(_, letters)| !letters.is_empty())
             .map(|(draft, letters)| (draft.clone(), letters))
             .collect();
+        // The same question can stand on the display of the conversation that is open now, and they go on in their answer.
+        if let Some(At::Field(key)) = self.keyboard()
+            && key.starts_with("own-")
+            && self.value(&key).is_some_and(|value| only(&value) == adrift)
+            && found.is_empty()
+        {
+            let to = At::Field(key);
+            return self.letters.values_mut().filter(|at| **at == At::Adrift).for_each(|at| *at = to.clone());
+        }
         // A thread can have no text box, and then there is no message that they could go to.
         let nowhere = found.is_empty() && !self.app().writes_in(self.app().talks_in());
         self.rule(nowhere || matches!(&found[..], [(_, letters)] if *letters == adrift), || {
@@ -478,6 +498,16 @@ impl Writer {
         Some(at)
     }
 
+    /// What stands in the field `key`, when that has the keyboard.
+    fn value(&self, key: &str) -> Option<String> {
+        if self.keyboard() != Some(At::Field(key.to_owned())) {
+            return None;
+        }
+        let tree = self.used.drawn.accessibility_tree();
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus)?;
+        node.value().map(str::to_owned)
+    }
+
     // What comes from outside
 
     fn news(&mut self) {
@@ -537,6 +567,9 @@ impl Writer {
     /// The request is over. What was written as an answer to it is taken with it when it was sent, and goes back to the
     /// conversation otherwise.
     fn is_answered(&mut self, nth: usize, here: bool) {
+        if waits(Known::LastLetterOfAnAnswer) {
+            self.frame();
+        }
         let Waits { id, session, asks } = self.requests.remove(nth);
         if here {
             self.used.hear(Update::Answered(id.clone()));
@@ -570,6 +603,10 @@ impl Writer {
         if waits(Known::SearchEndsWithTheConversation) && ends_here && searches {
             return;
         }
+        let alone = self.app().display.alone.get();
+        if waits(Known::ChatIsNotDrawn) && ends_here && alone && self.writes_on_the_display() {
+            return;
+        }
         let theirs = self.writes == Some(At::Draft(session.clone()));
         if waits(Known::ChatOnTheDisplayIsDeleted) && theirs && self.writes_on_the_display() {
             return;
@@ -587,6 +624,10 @@ impl Writer {
         let known: Vec<String> = self.app().text_box.state.drafts().map(|draft| draft.session.clone()).collect();
         let (open, beside) = (self.app().here() == session, self.writes_on_the_display());
         let root = self.app().store.root(&session).to_owned();
+        // What nobody read comes back, and goes along with the rest.
+        for message in self.unread.extract_if(.., |message| message.session == session).collect::<Vec<_>>() {
+            self.puts(&message.text, At::Draft(session.clone()));
+        }
         let written = At::Draft(session.clone());
         self.event(&session, "session.deleted", json!({}));
         // The window asks what still waits there, and nothing does. That can come right behind it, or later.
@@ -646,26 +687,45 @@ impl Writer {
         };
     }
 
-    /// The server takes a message, or refuses it. An agent reads one that it took at once.
+    /// The server takes a message or refuses it, or an agent reads one.
     fn receives(&mut self) {
         self.look_at_what_was_asked();
+        if !self.unread.is_empty() && self.used.dice.one_in(2) {
+            let Going { session, id, text } = self.unread.remove(0);
+            self.event(&session, "session.inbox.delivered", json!({"inboxID": id}));
+            self.puts(&text, At::Received);
+            return;
+        }
         if self.going.is_empty() {
             return;
         }
-        let Going { session, id, text } = self.going.remove(self.used.dice.upto(self.going.len()));
+        let message = self.going.remove(self.used.dice.upto(self.going.len()));
+        let Going { session, id, text } = &message;
+        let (session, id) = (session.clone(), id.clone());
+        let agents = &mut self.used.drawn.state.agents;
         if self.used.dice.one_in(3) {
             self.did.refused += 1;
-            let why = Refusal::Failed("The server refused it.".into());
-            self.used.hear(Update::NotSent { session, message: id, text, files: Vec::new(), why });
-            return;
+            self.used.log.say(format!("the server refuses {text:?}"));
+            return agents.hear(Incoming::SendFailed {
+                session,
+                id,
+                error: "The server refused it.".to_owned().into(),
+            });
         }
-        for letter in text.chars() {
-            self.letters.entry(letter).and_modify(|at| *at = At::Received);
+        self.used.log.say(format!("the server takes {text:?}"));
+        if self.used.drawn.state.store.session(&session).is_none() {
+            let folder = self.used.folder.to_str().unwrap().to_owned();
+            agents.hear(Incoming::Created(opencode::testing::session(&session, None, &folder, 9), None));
         }
-        self.used.hear(Update::Sent { session: session.clone(), message: id.clone() });
-        let created = Some(1_000 + i64::from(self.next));
-        let message = Message::User(UserMessage { id, created, text, ..UserMessage::default() });
-        self.used.hear(Update::Message { session, message: Box::new(message) });
+        agents.hear(Incoming::PromptAccepted { session: session.clone(), id });
+        self.puts(text, At::Unread(session));
+        self.unread.push(message);
+    }
+
+    fn puts(&mut self, letters: &str, at: At) {
+        for letter in letters.chars() {
+            self.letters.entry(letter).and_modify(|before| *before = at.clone());
+        }
     }
 
     fn writes_on_the_display(&self) -> bool {
@@ -766,12 +826,7 @@ impl Writer {
         });
         let drafts: Vec<(&str, String)> =
             self.app().text_box.state.drafts().map(|draft| (&*draft.session, draft.unarrived_text())).collect();
-        let tree = self.used.drawn.accessibility_tree();
-        let value = |key: &str| {
-            let here = self.keyboard() == Some(At::Field(key.to_owned()));
-            let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus).filter(|_| here);
-            node.and_then(|(_, node)| node.value()).map(str::to_owned)
-        };
+        let value = |key: &str| self.value(key);
         for (letter, at) in &self.letters {
             let holds = |text: &str| text.chars().filter(|found| found == letter).count();
             let found: Vec<(&str, usize)> =
@@ -782,7 +837,7 @@ impl Writer {
                         format!("{letter} was typed in {session}, and is in {found:?}")
                     });
                 }
-                At::Received => {
+                At::Unread(_) | At::Received => {
                     self.rule(found.is_empty(), || format!("{letter} was received, and is a draft again: {found:?}"));
                 }
                 At::Field(key) => {
