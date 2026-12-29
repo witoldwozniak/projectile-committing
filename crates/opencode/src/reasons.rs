@@ -49,14 +49,17 @@ pub fn words(error: &WireError) -> String {
             "Something else than OpenCode answered. Check the address, and whether the network wants you to sign in first"
         }
         // The server's own sentence says it best.
-        WireKind::Status { message: Some(message), .. } if !message.trim().is_empty() => of_server(message),
+        WireKind::Status { message: Some(message), .. } if !message.trim().is_empty() => {
+            return of_server(message);
+        }
         WireKind::Status { status, .. } => match status {
             401 => "OpenCode runs with another password",
             403 => "OpenCode doesn't allow this",
             404 => "OpenCode doesn't have this. It may be gone, or another version of OpenCode is needed",
             413 => "This is too large for OpenCode",
             429 => "OpenCode has too much to do. Try again in a moment",
-            500.. => "Something went wrong in OpenCode. Try again in a moment",
+            502..=504 => "OpenCode can't answer right now. Try again in a moment",
+            500.. => "Something went wrong in OpenCode. Its log says more",
             _ => "OpenCode couldn't do this",
         },
         WireKind::Shape(_) => {
@@ -84,18 +87,28 @@ pub fn is_out_of_queue(error: &WireError) -> bool {
 /// How OpenCode's words for that begin.
 const OUT_OF_QUEUE: &str = "Pending input cannot change";
 
-/// The sentence of the server, without the id that it puts at the end.
-fn of_server(message: &str) -> &str {
+/// OpenCode's words that say nothing to a person, by how they begin, and ours for them.
+const OURS: [(&str, &str); 4] = [
+    (OUT_OF_QUEUE, "The agent has read this message already, or it was taken back"),
+    ("Session not found", "OpenCode doesn't have this conversation"),
+    ("PTY session not found", "This terminal isn't there any more"),
+    ("Unknown RPC method", "The app's plugin in OpenCode can't do this. It may be of another version than the app"),
+];
+
+/// The sentence of the server as a person can read it: without the id at its end, and without the names of its parts.
+pub fn of_server(message: &str) -> String {
     let message = message.trim();
-    if message.starts_with(OUT_OF_QUEUE) {
-        return "The agent has read this message already, or it was taken back";
+    if let Some((_, ours)) = OURS.iter().find(|(theirs, _)| message.starts_with(theirs)) {
+        return (*ours).to_owned();
     }
-    if message.starts_with("Session not found") {
-        return "OpenCode doesn't have this conversation";
+    if let Some(branch) = message.strip_prefix("fatal: invalid reference: ") {
+        return format!("There is no branch \"{branch}\" here");
     }
+    // Git says so before each of its own.
+    let message = message.strip_prefix("fatal: ").unwrap_or(message);
     match message.rsplit_once(": ") {
-        Some((words, last)) if is_id(last) => words,
-        _ => message,
+        Some((words, last)) if is_id(last) => words.to_owned(),
+        _ => message.to_owned(),
     }
 }
 
@@ -169,6 +182,17 @@ pub mod tests {
         assert_eq!(words(&all()[13]), "OpenCode doesn't have this conversation");
         assert_eq!(words(&all()[14]), "The agent has read this message already, or it was taken back");
         assert_eq!(words(&all()[15]), "Permission request not found");
+        for (theirs, ours) in [
+            ("PTY session not found: pty_x", "This terminal isn't there any more"),
+            ("fatal: invalid reference: lamps", "There is no branch \"lamps\" here"),
+            ("fatal: 'lamps' is already used by worktree at '/work'", "'lamps' is already used by worktree at '/work'"),
+            ("The file is too large.", "The file is too large."),
+        ] {
+            assert_eq!(of_server(theirs), ours);
+        }
+        assert!(
+            of_server("Unknown RPC method: canvas.nope").starts_with("The app's plugin in OpenCode can't do this.")
+        );
         assert_eq!(words(&WireError::from("One step wasn't done")), "One step wasn't done");
         assert_eq!(plain_text("One step wasn't done"), "One step wasn't done");
         let missing = std::io::Error::from_raw_os_error(2);
