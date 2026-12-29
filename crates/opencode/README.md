@@ -133,8 +133,8 @@ What to know about the rest:
 - **Who answers when nobody picked an agent:** OpenCode takes its default agent then and doesn't write it into the
   session, so nobody could tell whose conversation it is. A new conversation of the person therefore names that agent,
   once the server has loaded the folder. One without an agent gets it just before the person's next message, unless it
-  runs then. None is named when that isn't sure: the server doesn't say in a second, or a file of the settings is known
-  that can't be read. A thread, a session shown under another one, and one that an agent or a program began never get it.
+  runs then. None is named when that isn't sure: the server doesn't say in a second, or it shows a file with
+  settings that it couldn't read. A thread, a session shown under another one, and one that an agent or a program began never get it.
   A conversation from before this version that the Coordinator has answered already stays under "Other conversations".
   Begin a new one. (OpenCode drops a switch to the agent that gave the last whole reply.)
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass.
