@@ -2481,6 +2481,8 @@ fn one_model_can_be_picked_through_either_provider() {
         words(drawn)
     };
     assert!(searched(&mut drawn, "orch").contains("Orchard · signed out"));
+    let nothing = searched(&mut drawn, "zebra");
+    assert!(nothing.contains("Nothing fits.") && !nothing.contains("Connect one"), "{nothing}");
     searched(&mut drawn, "");
     pick(&mut drawn, "all:garden/large");
     assert!(words(&mut drawn).contains("Large, Garden API"));
@@ -2513,6 +2515,15 @@ fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
     assert_eq!(drawn.take_copy_request().unwrap().to_string(), "bun /home/me/team/start.ts connect");
     drawn.frame(0.1);
     assert!(words(&mut drawn).contains("Copied"));
+
+    // The list has only the row that leads to a provider, and the arrows have nowhere else to go.
+    click(&mut drawn, "model-ses_lighthouse");
+    drawn.frame(1.0);
+    press(&mut drawn, Key::Down);
+    press(&mut drawn, Key::Up);
+    press(&mut drawn, Key::Enter);
+    assert_eq!(drawn.take_copy_request().unwrap().to_string(), "bun /home/me/team/start.ts connect");
+    assert_eq!(draft(&drawn).edit.text, "Light the harbor.");
 
     drawn.update(|s, _| hear(s, known.models.clone()));
     drawn.frame(0.1);

@@ -143,15 +143,18 @@ pub(crate) fn models<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<R
     let out = catalog.providers.iter().filter(|provider| !provider.signed_in);
     // There are over a hundred, so they show only to who looks for one.
     let out = out.filter(|provider| !search.is_empty() && provider.name.to_lowercase().contains(&search));
+    let mut out = out.peekable();
+    let leads_on = search.is_empty() || out.peek().is_some();
     rows.extend(out.map(|provider| Row {
         head: Some(format!("{} · signed out", provider.name)),
         ..Row::note(format!("out:{}", provider.id), "", "")
     }));
     let connect = Does::Copy(s.connects().command);
-    rows.push(Row {
+    // Never the only thing that Enter could pick after words that fit nothing.
+    rows.extend(leads_on.then(|| Row {
         head: Some("More providers".into()),
         ..Row::new("connect", "Connect one", "Copies the command for a terminal", connect)
-    });
+    }));
     rows
 }
 

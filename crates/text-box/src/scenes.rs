@@ -91,6 +91,9 @@ pub fn scenes() -> Vec<Scene> {
         scene("text-box/later", "Messages with another model wait here until the turn is over", WIDE, later),
         scene("text-box/later-touch", "The same for fingers", (390.0, 560.0), |look| later(look.for_touch())),
         scene("text-box/no-provider", "Nobody can answer, because no provider is connected", (760.0, 200.0), alone),
+        scene("text-box/no-provider-on-a-phone", "The same for a finger, in a narrow window", (360.0, 340.0), |look| {
+            alone(look.for_touch())
+        }),
         scene("text-box/steer", "Another model was picked, and the message was to go out now", WIDE, steer),
         scene("text-box/taken-over", "A draft of a window that closed, with picks of its own", WIDE, taken_over),
         scene("text-box/broken", "A draft that another version of the app wrote", WIDE, broken),
