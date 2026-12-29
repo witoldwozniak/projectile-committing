@@ -19,8 +19,7 @@ interface Process {
 const SHELL = /^(ba|z|fi|da|k|a|mk|c|tc)?sh$/
 
 /** The programs in front in the terminals of the server that keeps its data in `home`, one for each terminal where something
- * runs. Only their names, because what a program was given can hold a password. A shell that waits, and what it runs in the
- * background, don't count. */
+ * runs. Each as {@link shown} says. A shell that waits, and what it runs in the background, don't count. */
 export function inTerminals(home: string) {
 	const all = processes()
 	// OpenCode's program for terminals. Each terminal is a child of it, with a session of its own.
@@ -32,7 +31,7 @@ export function inTerminals(home: string) {
 			const front = all.filter((one) => one.session === terminal.pid && one.group === one.front && !waits(one))
 			// The terminal's own program comes last: a shell runs others, but it can have become one itself with `exec`.
 			const [first] = front.sort((one, other) => Number(one === terminal) - Number(other === terminal) || one.pid - other.pid)
-			return first ? [nameOf(first)] : []
+			return first ? [shown(first)] : []
 		})
 }
 
@@ -41,9 +40,20 @@ function waits(one: Process) {
 	return SHELL.test(nameOf(one)) && one.words.slice(1).every((word) => word.startsWith("-"))
 }
 
+/** A plain name, such as of a script or of what the program is to do. An address or a setting isn't one. */
+const PLAIN = /^[A-Za-z0-9._/-]+$/
+
+/** The program and the word right after it, such as `bun run`. Nothing else, because it can hold a password: that is why a
+ * word after an option doesn't count either. */
+export function shown(one: Pick<Process, "words">) {
+	const word = one.words[1] ?? ""
+	const plain = PLAIN.test(word) && !word.startsWith("-") ? basename(word) : ""
+	return plain !== "" && plain.length <= 40 ? `${nameOf(one)} ${plain}` : nameOf(one)
+}
+
 /** A program can write anything in the place of its name, so that ends with the first space. A shell that signs somebody in
  * has a line before it. */
-function nameOf({ words: [program = ""] }: Process) {
+function nameOf({ words: [program = ""] }: Pick<Process, "words">) {
 	return basename(program.split(" ")[0]!).replace(/^-/, "") || "A program"
 }
 

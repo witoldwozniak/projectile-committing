@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { send } from "./control.ts"
 import { START } from "./desktop/files.ts"
+import { shown } from "./terminals.ts"
 import { testPort } from "./test-port.ts"
 
 setDefaultTimeout(30_000)
@@ -776,7 +777,7 @@ test("the menu asks before it cuts something off, and does what the user says", 
 	await stopFromMenu(0)
 	await until("the question", () => questions().length === 2)
 	expect(questions()[0]).toMatch(/^A command that an agent left running, in #./)
-	expect(questions()[1]).toBe("sleep, in a terminal")
+	expect(questions()[1]).toBe("sleep 61, in a terminal")
 	await Bun.sleep(1000)
 	expect(team.exitCode).toBeNull()
 	await stopFromMenu(10)
@@ -785,7 +786,7 @@ test("the menu asks before it cuts something off, and does what the user says", 
 	expect(await serverRuns()).toBe(false)
 })
 
-test("the question names each program in a terminal, and nothing that it was given", async () => {
+test("the question names each program in a terminal, also in the place of a shell", async () => {
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
 	const secret = "--password hunter2"
@@ -797,7 +798,19 @@ test("the question names each program in a terminal, and nothing that it was giv
 	await Bun.sleep(700)
 	await stopFromMenu(10)
 	expect(await team.exited).toBe(0)
-	expect(questions().sort()).toEqual(["bash, in a terminal", "bun, in a terminal", "bun, in a terminal", "sleep, in a terminal"])
+	expect(questions().sort()).toEqual(["bash, in a terminal", "bun, in a terminal", "bun, in a terminal", "sleep 63, in a terminal"])
+})
+
+test("of a command only the program and a plain word right after it are shown", () => {
+	const shows = (...words: string[]) => shown({ words })
+	expect(shows("bun", "run", "dev", "--password", "hunter2")).toBe("bun run")
+	expect(shows("/usr/bin/python3", "/home/me/scripts/wait.py", "--password=hunter2")).toBe("python3 wait.py")
+	expect(shows("mysql", "--password", "hunter2")).toBe("mysql")
+	expect(shows("mysql", "--password=hunter2", "lamps")).toBe("mysql")
+	for (const word of ["https://me:hunter2@example.org", "me:hunter2", "me@example.org", "PASSWORD=hunter2", "two words", "", "/", "a".repeat(41)]) expect(shows("curl", word)).toBe("curl")
+	// A program can change what stands there.
+	expect(shows("server: me hunter2")).toBe("server:")
+	expect(shows("")).toBe("A program")
 })
 
 test("a team whose question can't be asked stops the second time", async () => {
