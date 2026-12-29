@@ -27,10 +27,10 @@ export function loses(command: string, directory: string): string | undefined {
 	if (!/\bworktree\b[\s\S]*\bremove\b/.test(command)) return
 	const listed = Bun.spawnSync(["git", "worktree", "list", "--porcelain"], { cwd: directory, stdin: "ignore", stdout: "pipe", stderr: "ignore" })
 	// It means a repository elsewhere, and nobody has looked there.
-	if (listed.exitCode !== 0) return "This removes a worktree, and with it any file that the user made on the display and hasn't kept yet."
+	if (listed.exitCode !== 0) return "This removes a worktree. Files in it that the user made on the display and hasn't kept yet are deleted for good."
 	const lines = listed.stdout.toString().split("\n").filter((line) => line.startsWith("worktree "))
 	const found = lines.map((line) => line.slice("worktree ".length)).flatMap((at) => made(at).map((file) => join(at, file)))
-	return found.length === 0 ? undefined : `This removes a worktree, and the user made files on the display that Git doesn't see and that would go with theirs: ${names(found)}`
+	return found.length === 0 ? undefined : `This removes a worktree. These files, which the user made on the display and hasn't kept, are deleted for good if they are in it: ${names(found)}`
 }
 
 /** The names for a sentence. */
