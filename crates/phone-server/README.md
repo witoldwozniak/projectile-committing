@@ -118,6 +118,7 @@ looked at, so a mistake there isn't enough to get in.
 | Other websites | `Origin` and `Sec-Fetch-Site` have to be our own page's, `Host` one of the addresses, and the cookie is `SameSite=Strict`, `HttpOnly` and `Secure`. WebSockets are refused |
 | A page in an answer | Answers may run nothing (`Content-Security-Policy: sandbox`), and the page loads nothing from elsewhere |
 | Too much of what OpenCode can do | Only the calls in `src/calls.rs` are passed on, only for folders that OpenCode has a project or conversation in, and never those for terminals, commands, sign-ins and settings, nor going back in a conversation, which can change files. A message can bring files, but no address of one: OpenCode would show what is in any file of the user's. Web pages and terminals can't be put on the computer's display. Keys, and whatever else can hold a secret, are taken out of the lists of providers and settings. What is refused stands in the terminal |
+| Too much of what the window keeps | `window.json` also holds what the user typed and didn't send. Only the colors of the projects are taken out of it, for folders that OpenCode has, and what is said about a mistake in the file never quotes it |
 | Another program that took the tracker's port | The tracker's token goes out only on a connection on which the tracker proved who it is ([format/README.md](../../format/README.md)) |
 | Being used to call others | Notifications go only to the services of Apple, Google, Mozilla and Microsoft |
 

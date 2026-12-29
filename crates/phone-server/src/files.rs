@@ -1,12 +1,14 @@
 //! The files that this program shares with the others, and its own. All of its own are for the user only.
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 const NAME: &str = "projectile-committing";
 
@@ -28,6 +30,37 @@ pub fn data() -> Result<PathBuf, String> {
 /// Where the window keeps the settings.
 pub fn settings() -> Result<PathBuf, String> {
     Ok(folder("XDG_CONFIG_HOME", ".config")?.join("settings.json"))
+}
+
+/// Only this of all that the window keeps may leave the file. The rest is private, such as what the user typed.
+#[derive(Default, Deserialize)]
+struct Window {
+    #[serde(default)]
+    projects: Strip,
+}
+
+#[derive(Default, Deserialize)]
+struct Strip {
+    #[serde(default)]
+    colors: BTreeMap<String, Value>,
+}
+
+/// The color that the window gave each project, by its folder, as `format/window.json` has them. `settings` is the file
+/// beside it. A color that isn't a small number is left out.
+pub fn colors(settings: &Path) -> Result<BTreeMap<String, u8>, String> {
+    let file = settings.with_file_name("window.json");
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(problem) if problem.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(problem) => return Err(format!("{} can't be read: {problem}", file.display())),
+    };
+    // The words of the error could quote what the user typed.
+    let window: Window = serde_json::from_str(&text).map_err(|problem| {
+        let (line, column) = (problem.line(), problem.column());
+        format!("{} has a mistake in line {line}, column {column}.", file.display())
+    })?;
+    let small = |color: Value| color.as_u64().and_then(|color| u8::try_from(color).ok());
+    Ok(window.projects.colors.into_iter().filter_map(|(folder, color)| Some((folder, small(color)?))).collect())
 }
 
 /// Reads a file of JSON. `None`: there is no such file.
@@ -54,4 +87,35 @@ pub fn write(file: &Path, what: &impl Serialize) -> Result<(), String> {
         .and_then(|mut to| to.write_all(text.as_bytes()).and_then(|()| to.sync_all()))
         .and_then(|()| fs::rename(&new, file));
     written.map_err(|problem| format!("{} can't be written: {problem}", file.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_colors_leave_the_file_of_the_window() {
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../format/settings.json");
+        let given = |colors: &[(&str, u8)]| colors.iter().map(|(folder, at)| ((*folder).to_owned(), *at)).collect();
+        assert_eq!(colors(&example), Ok(given(&[("/home/ada/harbor", 0), ("/home/ada/lighthouse", 3)])));
+
+        let folder = std::env::temp_dir().join(format!("projectile-colors-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let read = |text: &str| {
+            fs::write(folder.join("window.json"), text).unwrap();
+            colors(&folder.join("settings.json"))
+        };
+        let odd = r#"{"projects": {"colors": {"/a": 1, "/b": -1, "/c": 1e9, "/d": "typed", "/e": null}}, "text-box": "typed"}"#;
+        assert_eq!(read(odd), Ok(given(&[("/a", 1)])));
+        assert_eq!(read(r#"{"text-box": {"text": "typed"}}"#), Ok(BTreeMap::new()), "the window gave none yet");
+        for broken in
+            [r#"{"projects": "typed"}"#, r#"{"projects": {"colors": "typed"}}"#, r#"{"text-box": "typed" typed"#]
+        {
+            let why = read(broken).unwrap_err();
+            assert!(why.contains("mistake in line 1, column") && !why.contains("typed"), "{why}");
+        }
+        fs::remove_file(folder.join("window.json")).unwrap();
+        assert_eq!(colors(&folder.join("settings.json")), Ok(BTreeMap::new()));
+        fs::remove_dir(&folder).unwrap();
+    }
 }
