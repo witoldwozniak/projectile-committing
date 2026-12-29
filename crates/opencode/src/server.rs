@@ -74,10 +74,10 @@ fn here(password: Option<&str>) -> Server {
     found
 }
 
-/// How long a service that is registered may take to answer, as OpenCode's client has it. One that hangs must not hold up
-/// the start.
+/// How long a service that is registered may take to answer. One that hangs must not hold up the start, and one that is only
+/// slow must not lose its place to another server.
 #[cfg(not(target_arch = "wasm32"))]
-const QUICK: Duration = Duration::from_millis(500);
+const QUICK: Duration = Duration::from_secs(2);
 /// The same for the server on the usual port, behind which there is no other to try.
 #[cfg(not(target_arch = "wasm32"))]
 const SLOW: Duration = Duration::from_secs(5);
@@ -198,7 +198,7 @@ mod tests {
         let (usual, _) = plays(Some(401));
         let began = std::time::Instant::now();
         let chosen = choose(Server::anonymous(&hangs), &usual, Some("secret"));
-        assert!(*chosen.base == *usual && began.elapsed() < SLOW / 2, "{:?}", began.elapsed());
+        assert!(*chosen.base == *usual && began.elapsed() < SLOW, "{:?}", began.elapsed());
         let (gone, usual) = ("http://127.0.0.1:9", "http://127.0.0.1:7");
         for password in [None, Some("secret")] {
             assert_eq!(
