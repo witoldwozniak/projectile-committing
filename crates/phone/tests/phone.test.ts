@@ -89,6 +89,11 @@ async function scroll(page: Page, name: string) {
 		if (y > 60 && y + high < height - 60) return true
 		await finger("touchStart", height / 2)
 		for (let step = 1; step <= 10; step++) await finger("touchMove", height / 2 + (y > height / 2 ? -step : step) * 15)
+		// It rests before it lets go, so nothing glides on. A touch while something still moves doesn't count.
+		for (let rest = 0; rest < 6; rest++) {
+			await Bun.sleep(50)
+			await finger("touchMove", height / 2 + (y > height / 2 ? -150 : 150))
+		}
 		await finger("touchEnd")
 		await Bun.sleep(700)
 		return false

@@ -10,6 +10,7 @@ use host::{Beside, Host, Insert, Place};
 use look::Look;
 use projects::Wanted;
 use rune::{KeyEvent, Tx, Waker};
+use rune_core::time::Instant;
 use serde_json::{Map, Value};
 use text_box::Draft;
 use types::agents::When;
@@ -99,6 +100,8 @@ pub struct App {
     /// How much larger than usual everything is drawn, for people who set large text on their phone.
     pub(crate) scale: f32,
     clock: f64,
+    /// When that was.
+    polled: Instant,
     /// When what was heard was last kept, and whether there was more since.
     kept: (f64, bool),
     refused: u64,
@@ -152,6 +155,7 @@ impl App {
             visible: true,
             scale: 1.0,
             clock: 0.0,
+            polled: Instant::now(),
             kept: (0.0, false),
             refused: u64::MAX,
             news: Vec::new(),
@@ -179,7 +183,7 @@ impl App {
     }
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
-        self.clock = now;
+        (self.clock, self.polled) = (now, Instant::now());
         let mut changed = self.listen(tx);
         changed |= self.arrive(tx);
         self.mark_viewed();
@@ -615,7 +619,8 @@ impl Host for App {
         }
     }
     fn clock(&self) -> f64 {
-        self.clock
+        // While nothing moves no frame is drawn, and then a finger comes from nowhere.
+        self.clock + self.polled.elapsed().as_secs_f64()
     }
     fn now(&self) -> Time {
         now_ms()

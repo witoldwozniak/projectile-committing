@@ -174,6 +174,16 @@ mod tests {
         assert!(asked.borrow().contains(&answer), "{:?}", asked.borrow());
     }
 
+    /// While nothing moves no frame is drawn, and the next thing that the app hears of can be a touch.
+    #[test]
+    fn time_goes_on_between_two_frames() {
+        let mut app = app(Tab::Home, 1.0);
+        app.poll(5.0, &mut Tx::default());
+        let before = app.clock();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!((0.03..5.0).contains(&(app.clock() - before)), "{} after {before}", app.clock());
+    }
+
     #[test]
     fn a_menu_opens_over_the_app() {
         let mut drawn = drawn(app(Tab::Projects, 1.0), SMALL);
