@@ -56,6 +56,8 @@ pub struct Keyboard {
     /// They look for the next button with Tab, and the last one is gone: the keys of what it stood in, the nearest one last, and
     /// whether they go backward.
     looks: Option<(Vec<String>, bool)>,
+    /// What they type next has nothing to do with what stands in the message that gets it, so it begins on a line of its own.
+    begins_a_line: bool,
     /// They wrote a message on a card since the last frame.
     on_card: bool,
     /// They wrote something since the last frame.
@@ -83,6 +85,7 @@ pub fn heard(window: El) -> El {
             (s.keyboard.clicked, s.keyboard.presses, s.keyboard.looks) = (Some(in_foot), None, None);
             // What had the keyboard before says nothing about where they are now. A quick click is over before the next look.
             s.keyboard.last = None;
+            s.keyboard.begins_a_line = false;
             s.keyboard.clicked_in = parts(s).into_iter().filter(|part| tx.is_hovered(part)).collect();
             (s.keyboard.moved, s.keyboard.pressed, s.keyboard.waits_for_a_letter) = (None, None, None);
         })
@@ -92,6 +95,7 @@ pub fn heard(window: El) -> El {
             if hits_enter_again(s, pressed, tx) || hits_enter_unaware(s, pressed, tx) {
                 return true;
             }
+            begin_line(s, pressed, tx);
             s.keyboard.presses =
                 tx.focused_path().filter(|_| presses(pressed, tx)).map(|path| (path.to_owned(), tx.clock()));
             s.keyboard.writes |= matches!(pressed.key, Key::Text(_) | Key::Backspace | Key::Delete | Key::Enter);
@@ -173,7 +177,14 @@ fn goes_on_from(s: &mut App, pressed: &KeyEvent, tx: &mut Tx) -> bool {
         None => s.keyboard.clicked_in.clone(),
     };
     // Never to what stands below the messages: the next Enter there could send a message.
-    let keys = keys.into_iter().take_while(|key| !key.starts_with(&foot_key(""))).collect();
+    let keys = keys.into_iter().take_while(|key| !key.starts_with(&foot_key("")));
+    // Backward, a chat would begin with its last button, which sends. The messages are what comes before that.
+    let messages = |key: String| match s.chats().into_iter().find(|chat| key == beside_key(chat)) {
+        Some(chat) => Some(::conversation::view_key(&chat)),
+        None if key == ::projects::COLUMNS[0] => Some(::conversation::view_key(s.here())),
+        None => Some(key).filter(|key| !["window", "columns", "chat"].contains(&&**key)),
+    };
+    let keys = if pressed.mods.shift { keys.filter_map(messages).collect() } else { keys.collect() };
     s.keyboard.looks = Some((keys, pressed.mods.shift));
     look_on(s, tx);
     true
@@ -354,10 +365,15 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ if s.keyboard.is_unaware() => Some(s.takes_words_for(s.talks_in()).to_owned()),
         _ => Some(s.talks_in().to_owned()).filter(|chat| s.writes_in(chat)),
     };
-    chat.is_some_and(|chat| approvals::writes_on(s, &chat, ev))
+    let Some(chat) = chat else { return false };
+    if std::mem::take(&mut s.keyboard.begins_a_line) && matches!(ev.key, Key::Text(_)) {
+        end_line(s, &chat);
+    }
+    approvals::writes_on(s, &chat, ev)
 }
 
-/// A chat that isn't drawn gets no keyboard while something else has it. It would take it as soon as it is drawn.
+/// A text box that isn't drawn gets no keyboard while something else has it, such as one with a card in its place. It would
+/// take it as soon as it is drawn.
 fn unseen(s: &mut App, tx: &Tx) {
     if tx.focused_path().is_none() || covered(s) {
         return;
@@ -365,7 +381,8 @@ fn unseen(s: &mut App, tx: &Tx) {
     let mut chats = s.chats();
     // The person just went there from the display, and it is drawn next.
     chats.extend((!s.projects.canvas_first).then(|| s.here().to_owned()));
-    let drafts = s.text_box.state.drafts().filter(|draft| draft.edit.focused && !chats.contains(&draft.session));
+    let is_drawn = |chat: &String| chats.contains(chat) && approvals::card(s, chat).is_none();
+    let drafts = s.text_box.state.drafts().filter(|draft| draft.edit.focused && !is_drawn(&draft.session));
     let gone: Vec<String> = drafts.map(|draft| draft.session.clone()).collect();
     for chat in gone {
         s.text_box.state.draft_mut(&chat).expect("it has a draft").edit.focused = false;
@@ -408,6 +425,37 @@ pub fn surprises(s: &mut App, tx: &Tx) {
     // It can happen again before they notice, such as when the question goes first and its conversation after it.
     if (s.keyboard.place.is_some() || s.keyboard.is_unaware()) && s.keyboard.clicked.is_none() {
         s.keyboard.moved = Some(tx.clock());
+        // Words for a question are in the message by then. Whoever closed the search goes on with their message.
+        if let Some(place) = &s.keyboard.place {
+            let answers = ::approvals::answer_field(&place.path).is_some();
+            s.keyboard.begins_a_line = ::projects::is_in_display(&place.path) && !answers;
+        }
+    }
+}
+
+/// Whether they write in the chat of `session` on the display right now.
+pub fn writes_beside(s: &App, session: &str) -> bool {
+    let within = |place: &&Place| place.path.split('/').any(|part| part == beside_key(session));
+    s.keyboard.place.as_ref().filter(within).is_some_and(|place| !place.answers)
+}
+
+/// The first letter in a text box that got the keyboard by itself.
+fn begin_line(s: &mut App, pressed: &KeyEvent, tx: &Tx) {
+    if !std::mem::take(&mut s.keyboard.begins_a_line) || !matches!(pressed.key, Key::Text(_)) {
+        return;
+    }
+    let in_foot = |chat: &String| tx.focus_within(&foot_key(chat));
+    if let Some(chat) = s.chats().into_iter().find(in_foot) {
+        end_line(s, &chat);
+    }
+}
+
+fn end_line(s: &mut App, chat: &str) {
+    let Some(draft) = s.text_box.state.draft_mut(chat) else { return };
+    let edit = &mut draft.edit;
+    if !edit.text.is_empty() && !edit.text.ends_with('\n') {
+        edit.set_caret(edit.text.len());
+        edit.insert_user("\n");
     }
 }
 

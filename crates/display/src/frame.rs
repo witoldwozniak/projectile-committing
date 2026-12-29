@@ -327,7 +327,7 @@ fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item)
         Item::Terminal { name } => term::view(s, session, name),
         Item::Chat { session } => s.chat(session),
         Item::Duel { duel } => s.duel(duel),
-        Item::Picture { .. } => attached::view(s, item),
+        Item::Attached { .. } => attached::view(s, item),
         Item::Asked { request, path } => changes::view(s, session, &changes::Id::Asked(request.clone(), path.clone())),
     };
     shown::placed::<H>(content, shown::key(session, tab))
@@ -353,7 +353,7 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
         Item::Terminal { name } => name.clone(),
         Item::Chat { session } => format!("# {}", s.name(session)),
         Item::Duel { .. } => "Duel".to_owned(),
-        Item::Picture { .. } => attached::title(s.store(), item),
+        Item::Attached { .. } => attached::title(s.store(), item),
         Item::Asked { path, .. } => last(path),
     }
 }
@@ -515,6 +515,12 @@ pub fn bar(look: &Look) -> El {
         .gap(space::S)
         .px(space::M)
         .border_sides([0.0, 0.0, size::LINE, 0.0], look.line)
+}
+
+/// Warns that the lines `hidden` have characters that nobody sees. They can hide words, or turn them around.
+pub fn unseen(look: &Look, hidden: &[u32]) -> Option<El> {
+    let words = || format!("Characters that you can't see are on {}.", crate::kind::named(hidden));
+    (!hidden.is_empty()).then(|| warning(look, &words()))
 }
 
 /// What stands where there is nothing to show, and why.

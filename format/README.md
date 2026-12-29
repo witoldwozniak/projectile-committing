@@ -20,6 +20,11 @@ each find out by themselves, and `coordinator.json` has the rule for all: the on
 folder that was started last, without threads and archived ones. `coordinators` are the answers, each after the one before
 was deleted.
 
+While the tasks' plugin holds a Worker back because it missed a change, OpenCode asks the user before each step, and the words
+of these approvals begin as in `held.json`. The window shows one card for all of them, and lists every other approval.
+That beginning is a mark: whoever rewords it changes the file and both sides. OpenCode lets a plugin put no other mark on an
+approval, and nothing that an agent writes can stand there.
+
 Times are milliseconds since the start of 1970. Names are in `snake_case`. A field that isn't there and one that is
 `null` mean the same, except in an edit, where `null` as the text means that the message was deleted. A reader skips
 fields it doesn't know.
@@ -290,9 +295,9 @@ there already brings its tab forward. With `beside`, a new tab goes to the other
 A tab of the kind `asked` has what a request that waits for the user would change in a file. The window opens it from the
 request, and agents can't. The plugin keeps only the two names, and the window asks the adapter for the change.
 
-A tab of the kind `picture` has a picture that came with a message, or out of a `step` of it, where `at` is its number among
-the files there, from 0. Agents can't open one either. The plugin keeps only these names, and the window has the picture from
-the message.
+A tab of the kind `attached` has a file that came with a message, or out of a `step` of it, where `at` is its number among
+the files there, from 0. Agents can't open one either. The plugin keeps only these names, and the window has the content
+from the message. The kind was called `picture` once, and both sides still understand that.
 
 `typing` says until when the user works on a file, in milliseconds since 1970 and at most ten minutes ahead. Until then
 agents can't change that file with their file tools, cover its tab or close it. For anything else that they type in, such as

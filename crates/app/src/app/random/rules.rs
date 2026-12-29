@@ -6,6 +6,8 @@ use opencode::testing::Incoming;
 use super::*;
 
 const LONG: usize = 120;
+/// Two sides of the display need so much width.
+const TWO_SIDES: f32 = 2.0 * look::size::BESIDE + look::size::LINE;
 /// How many letters one step can have.
 const WORD: usize = 5;
 
@@ -14,13 +16,13 @@ const WORD: usize = 5;
 /// out here when that is there and passes.
 #[derive(Clone, Copy, PartialEq)]
 enum Known {
-    /// `a_search_goes_on_when_the_open_conversation_is_deleted`
-    SearchEndsWithTheConversation,
-    /// `an_answer_is_not_lost_with_the_conversation`
-    AnswerGoesWithTheConversation,
+    /// `an_address_that_comes_back_takes_the_keyboard_from_nobody`
+    AddressComesBack,
+    /// `words_over_a_card_of_a_thread_are_not_lost_when_it_goes_on`
+    ThreadGoesOnUnderACard,
 }
 
-const KNOWN: &[Known] = &[Known::SearchEndsWithTheConversation, Known::AnswerGoesWithTheConversation];
+const KNOWN: &[Known] = &[Known::AddressComesBack, Known::ThreadGoesOnUnderACard];
 
 /// Whether `fault` isn't mended yet.
 fn waits(fault: Known) -> bool {
@@ -93,6 +95,7 @@ struct Did {
     too_soon: usize,
     deleted: usize,
     adrift: usize,
+    gone: usize,
 }
 
 #[test]
@@ -118,20 +121,21 @@ fn what_somebody_types_ends_up_where_they_typed_it() {
             all.too_soon += did.too_soon;
             all.deleted += did.deleted;
             all.adrift += did.adrift;
+            all.gone += did.gone;
         }
-        let Did { letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift } = all;
+        let Did { letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift, gone } = all;
         println!(
             "{windows} windows were used, {broken} broke a rule: {letters} letters, {under_a_card} of them under a card, {sent} messages sent, \
-             {refused} refused, {answered} answers, {too_soon} clicks that came too soon, {deleted} conversations deleted, {adrift} letters after their field was gone"
+             {refused} refused, {answered} answers, {too_soon} clicks that came too soon, {deleted} conversations deleted, {adrift} letters after their field was gone, {gone} buttons that went"
         );
-        (broken, [letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift])
+        (broken, [letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift, gone])
     };
-    let did: Vec<(usize, [usize; 8])> = std::thread::scope(|threads| {
+    let did: Vec<(usize, [usize; 9])> = std::thread::scope(|threads| {
         let all: Vec<_> = (0..side_by_side()).map(|nth| threads.spawn(move || work(nth))).collect();
         all.into_iter().map(|one| one.join().expect("it catches what goes wrong")).collect()
     });
     assert_eq!(did.iter().map(|(broken, _)| broken).sum::<usize>(), 0, "windows broke a rule");
-    let never = (0..8).filter(|which| did.iter().all(|(_, did)| did[*which] == 0)).count();
+    let never = (0..9).filter(|which| did.iter().all(|(_, did)| did[*which] == 0)).count();
     assert_eq!(never, 0, "something never happened, so nothing was found out about it");
 }
 
@@ -159,6 +163,7 @@ fn write_in_a_window(seed: u64) -> Did {
     for _ in 0..LONG {
         writer.step();
     }
+    writer.presses_a_button_that_goes();
     let did = std::mem::take(&mut writer.did);
     drop(writer);
     std::fs::remove_dir_all(home).unwrap();
@@ -203,7 +208,7 @@ impl Writer {
             return self.letters.values_mut().filter(|at| **at == At::Adrift).for_each(|at| *at = to.clone());
         }
         // A thread can have no text box, and then there is no message that they could go to.
-        let nowhere = found.is_empty() && !self.app().writes_in(self.app().talks_in());
+        let nowhere = found.is_empty() && !self.app().writes_in(self.app().here());
         self.rule(nowhere || matches!(&found[..], [(_, letters)] if *letters == adrift), || {
             format!("{adrift} was typed after the field was gone, and is in {found:?}")
         });
@@ -309,6 +314,10 @@ impl Writer {
         }
         self.say(format!("types {letter} in {at:?}, with the keyboard in {:?}", self.focus()));
         self.letters.insert(letter, at);
+        if let Some(path) = self.focus().filter(|path| path.contains("/waits-in-")) {
+            // Whoever writes over a card is there, and comes back to it.
+            self.before = Some(path);
+        }
         self.key(Key::Text(letter.to_string()), Mods::NONE);
         if std::mem::take(&mut self.looks) {
             self.frame();
@@ -499,8 +508,18 @@ impl Writer {
             12 => {
                 let session = self.used.dice.of(&SESSIONS);
                 let ty = self.used.dice.of(&["session.execution.started", "session.execution.succeeded"]);
+                let writes =
+                    self.writes == Some(At::Draft(session.into())) && self.app().store.family.parent(session).is_some();
+                let on_a_card = self.focus().is_some_and(|path| path.contains("/waits-in-"));
+                if waits(Known::ThreadGoesOnUnderACard) && writes && on_a_card {
+                    return;
+                }
                 if self.app().store.session(session).is_some() {
                     self.event(session, ty, json!({}));
+                }
+                if writes {
+                    // A thread that goes on has no text box.
+                    self.writes = Some(At::Adrift);
                 }
             }
             _ => self.shows(),
@@ -567,10 +586,8 @@ impl Writer {
         if self.app().store.session(&session).is_none() {
             return;
         }
-        let open = self.app().here();
-        let ends_here = open == session || self.app().store.root(open) == session;
-        let searches = ::projects::is_open(self.app());
-        if waits(Known::SearchEndsWithTheConversation) && ends_here && searches {
+        let types_an_address = self.writes == Some(At::Field("display-address".into()));
+        if waits(Known::AddressComesBack) && self.app().here() == session && types_an_address {
             return;
         }
         if session == "ses_a" && self.app().store.session("ses_c").is_some() {
@@ -597,7 +614,7 @@ impl Writer {
         let written = At::Draft(session.clone());
         self.event(&session, "session.deleted", json!({}));
         // The window asks what still waits there, and nothing does. That can come right behind it, or later.
-        if self.used.dice.one_in(2) || waits(Known::AnswerGoesWithTheConversation) {
+        if self.used.dice.one_in(2) {
             self.frame();
         }
         let agents = &mut self.used.drawn.state.agents;
@@ -627,9 +644,16 @@ impl Writer {
         // An answer that nobody gets any more goes to where the conversation goes on, or is told where there is none.
         for waits in gone {
             let field = At::Field(format!("own-{}-k", waits.id));
-            let home = if root == session { new.first() } else { Some(&root) };
-            let kept = home.and_then(|home| self.app().text_box.state.draft(home)).map(|draft| draft.unarrived_text());
-            let kept = kept.unwrap_or_default();
+            // With a message that they had begun in the thread, it goes into the new conversation.
+            let written = |home: &&String| {
+                self.app().text_box.state.draft(home).map(|draft| draft.unarrived_text()).unwrap_or_default()
+            };
+            let holds = |home: &&String| {
+                self.letters.iter().any(|(letter, at)| *at == field && written(home).contains(*letter))
+            };
+            let homes = new.first().into_iter().chain((root != session).then_some(&root));
+            let home = homes.into_iter().find(holds);
+            let kept = home.as_ref().map(written).unwrap_or_default();
             let told = self.app().problem.clone().unwrap_or_default();
             let mine: Vec<char> =
                 self.letters.iter().filter(|(_, at)| **at == field).map(|(letter, _)| *letter).collect();
@@ -712,12 +736,22 @@ impl Writer {
         };
         let beside = self.used.dice.one_in(3);
         let typed_in = self.focus();
+        // A narrow display shows one side only.
+        let folds = self
+            .used
+            .drawn
+            .elements()
+            .into_iter()
+            .any(|element| element.path.ends_with(&format!("/display-{session}")) && element.rect[2] < TWO_SIDES);
         let display = self.used.displays.entry(session.clone()).or_default();
         let open = |display: &Canvas| display.sides.iter().map(|(open, _)| open.clone()).collect::<Vec<_>>();
         let before = open(display);
         display.show_unless_held(item, beside);
         // The tab in which they type can stay where it is while another side shows something else.
-        let after = open(display);
+        let mut after = open(display);
+        if folds {
+            after = vec![after[display.front].clone()];
+        }
         let covers =
             |path: String| before.iter().any(|tab| path.contains(&format!("%2F{tab}/")) && !after.contains(tab));
         let covers = before.is_empty() || typed_in.is_some_and(covers);
@@ -732,6 +766,68 @@ impl Writer {
             Some(_) => Some(At::Adrift),
             None => None,
         };
+    }
+
+    /// At the end, somebody who has written something clicks on a button, and it goes. They go on with Tab and press Enter,
+    /// which sends nothing. The button can be any in the window, and nobody knows what the rest looks like after it, so
+    /// nothing comes after this.
+    fn presses_a_button_that_goes(&mut self) {
+        self.settle();
+        let boxes = self.app().text_box.state.drafts().map(|draft| format!("text-box-{}/prompt", draft.session));
+        let boxes: Vec<String> = boxes.filter(|key| self.used.drawn.find(key).is_some()).collect();
+        if boxes.is_empty() || ::projects::is_open(self.app()) {
+            return;
+        }
+        let into = self.used.dice.of(&boxes);
+        self.say(format!("clicks into {into}, and writes"));
+        host::click(&mut self.used.drawn, &into);
+        self.key(Key::Text("half a word".into()), Mods::NONE);
+        if self.used.dice.one_in(2) {
+            self.used.drawn.state.problem = Some("Something is wrong.".into());
+        }
+        (0..10).for_each(|_| self.frame());
+        let is_button = |element: &rune::ElementInfo| {
+            let [x, y, width, height] = element.rect;
+            element.role == "button"
+                && !element.exiting
+                && !element.disabled
+                && width * height > 0.0
+                && x > 0.0
+                && y > 0.0
+        };
+        let buttons: Vec<_> = self.used.drawn.elements().into_iter().filter(is_button).collect();
+        let button = match buttons.iter().find(|button| button.key.as_deref() == Some("close-problem")) {
+            Some(close) => close.clone(),
+            None if buttons.is_empty() => return,
+            None => self.used.dice.of(&buttons),
+        };
+        let ([x, y, width, height], path) = (button.rect, button.path);
+        self.say(format!("clicks on {path}"));
+        self.used.drawn.pointer_move(x + width / 2.0, y + height / 2.0);
+        self.used.drawn.pointer_down(x + width / 2.0, y + height / 2.0);
+        // A quick click is over before the next frame.
+        if self.used.dice.one_in(2) {
+            self.frame();
+        }
+        self.used.drawn.pointer_up(x + width / 2.0, y + height / 2.0);
+        (0..1 + self.used.dice.upto(10)).for_each(|_| self.frame());
+        let is_there = self.used.drawn.elements().iter().any(|element| element.path == path && !element.exiting);
+        if is_there || self.focus().is_some() {
+            return;
+        }
+        self.did.gone += 1;
+        // What the button itself did counts for it.
+        self.used.drawn.state.asked.clear();
+        let shift = self.used.dice.one_in(2);
+        self.say(format!("goes on with Tab, backward: {shift}"));
+        self.key(Key::Tab, Mods { shift, ..Mods::NONE });
+        (0..self.used.dice.upto(6)).for_each(|_| self.frame());
+        self.say(format!("presses Enter, with the keyboard in {:?}", self.focus()));
+        self.key(Key::Enter, Mods::NONE);
+        (0..6).for_each(|_| self.frame());
+        let asked = std::mem::take(&mut self.used.drawn.state.asked);
+        let sent = asked.iter().find(|(_, asked)| matches!(asked, Command::Send { .. } | Command::Start(_)));
+        self.rule(sent.is_none(), || format!("a button went, and Enter after Tab sends {sent:?}"));
     }
 
     // The rules
