@@ -65,6 +65,12 @@ function without<T>(value: T, hide: string[]): T {
 
 const listed = (answer: unknown) => (answer as { data: unknown[] }).data
 
+/** What is asked about an automation. */
+interface Automation {
+	running?: boolean
+	action: { type: string; command?: string }
+}
+
 const plugin: Plugin.Plugin = {
 	id: ID,
 	async setup(ctx) {
@@ -161,8 +167,10 @@ const plugin: Plugin.Plugin = {
 
 			// How far agents may go
 
-			/** The commands of agents as they were written, by their call: a permission is asked for in parts. */
+			/** The commands of agents as they were written, by their thread and call: a permission is asked for in parts. Some
+			 * providers count their calls from the beginning in each thread. */
 			const written = new Map<string, string>()
+			const callOf = ({ sessionID, id }: { sessionID: string; id: string }) => `${sessionID} ${id}`
 			/** Commands that OpenCode is going to start: the calls that want one, and what ends each shell that was made for it.
 			 * OpenCode doesn't say for which call it makes a shell, and two agents can want the same command at the same moment. */
 			const wanted = new Map<string, { calls: Set<string>; ends: ((well: boolean) => void)[]; well: boolean }>()
@@ -183,25 +191,25 @@ const plugin: Plugin.Plugin = {
 				if (event.tool !== "shell") return
 				const command = (event.input as { command?: unknown }).command
 				if (typeof command === "string") {
-					written.set(event.id, command)
+					written.set(callOf(event), command)
 					const want = wanted.get(command) ?? { calls: new Set(), ends: [], well: false }
 					wanted.set(command, want)
-					want.calls.add(event.id)
+					want.calls.add(callOf(event))
 				}
 				// Said here, because the call can only be refused here. A command never runs without what it should have.
 				try {
 					await environment(directory, process.env)
 				} catch (problem) {
-					written.delete(event.id)
-					if (typeof command === "string") over(event.id, command, false)
+					written.delete(callOf(event))
+					if (typeof command === "string") over(callOf(event), command, false)
 					throw problem instanceof Problem ? new Error(`The command didn't run. ${problem.message} Tell the user.`) : problem
 				}
 			}))
 			keep(await ctx.tool.hook("execute.after", async (event) => {
 				// Also when the user refused it, or its session is gone.
-				const command = written.get(event.id)
-				if (command !== undefined) over(event.id, command, event.status === "completed")
-				written.delete(event.id)
+				const command = written.get(callOf(event))
+				if (command !== undefined) over(callOf(event), command, event.status === "completed")
+				written.delete(callOf(event))
 				if (event.tool === "automation_create" && event.status === "completed") {
 					const { id } = ((event.result as { output?: unknown }).output ?? {}) as { id?: unknown }
 					if (typeof id === "string") await ctx.storage.set(`automation:${id}`, event.sessionID)
@@ -225,7 +233,7 @@ const plugin: Plugin.Plugin = {
 				}
 				/** A command that OpenCode runs later on its own, each time that something happens. It is only asked for once. */
 				const automation = event.action === "shell" && event.metadata?.automation !== undefined && typeof event.metadata.command === "string" ? event.metadata.command : undefined
-				const whole = automation ?? (event.source && written.get(event.source.id))
+				const whole = automation ?? (event.source && written.get(callOf({ sessionID: event.sessionID, id: event.source.id })))
 				/** What the rules of the agent leave to the user. */
 				let ask: string | undefined
 				try {
@@ -290,6 +298,16 @@ const plugin: Plugin.Plugin = {
 
 			// Variables and secrets
 
+			/** Why a command gets nothing: an automation with the same text runs now, so it may be that one that asks. */
+			const isAutomated = async (command: string) => {
+				try {
+					const found = (await ctx.experimental.automation.list({} as any)) as unknown as Automation[] | { data: Automation[] }
+					const same = (Array.isArray(found) ? found : found.data).some(({ running, action }) => running && action.type === "shell" && action.command === command)
+					return same ? "The command didn't run. An automation with exactly this text runs just now, and the two can't be told apart. An automation gets no secrets. Wait until it ended, or write the command a little differently." : undefined
+				} catch (problem) {
+					return `The command didn't run. It can't be told whether it is an automation's, which gets no secrets: ${problem instanceof Error ? problem.message : problem}`
+				}
+			}
 			prepare = async (event) => {
 				const base = { ...event.env }
 				let shell: () => string
@@ -297,8 +315,12 @@ const plugin: Plugin.Plugin = {
 				try {
 					found = await environment(event.cwd, base)
 					const given = Object.fromEntries(found.secret.map((name) => [name, found.env[name]!]))
+					// OpenCode doesn't say that this is an automation, and it puts that one's own shell back but keeps the variables. With
+					// a key among them, whoever reads what it was started with could ask for the secrets.
+					const automated = await isAutomated(event.command)
 					const want = wanted.get(event.command)
 					shell = () => {
+						if (automated) return stopping(shells, event.shell, automated)
 						const { path, key, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, waits: want !== undefined }, { secrets: given, hide: hiding() })
 						want?.ends.push(ended)
 						event.env[KEY] = key

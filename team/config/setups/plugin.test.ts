@@ -52,11 +52,12 @@ async function started(broken?: string) {
 		storage: { get: async (key: string) => (fails("storage"), kept.get(key)), set: async (key: string, value: unknown) => (fails("storage"), void kept.set(key, value)), remove: async () => {} },
 		...Object.fromEntries(["tool", "permission", "shell", "command", "worktree", "mcp", "skill", "agent"].map((name) => [name, domain(name)])),
 		session: { ...domain("session"), get: async () => ({ agent: "build" }) },
+		experimental: { automation: { list: async () => (fails("automation.list"), []) } },
 		rpc: { register: async (_: unknown, given: typeof methods) => (fails("rpc"), Object.assign(methods, given)) },
 	}
 	const stop = (await plugin.setup(context as any)) as () => void
 	const decide = async (command: string) => {
-		const call = { id: `call-${command}`, tool: "shell", input: { command } }
+		const call = { id: `call-${command}`, sessionID: "ses_one", tool: "shell", input: { command } }
 		await hooks.get("tool.execute.before")?.(call)
 		const event = { action: "shell", resources: [command], sessionID: "ses_one", source: { id: call.id }, effect: "allow", message: "" }
 		await hooks.get("permission.evaluate")!(event)
@@ -162,10 +163,10 @@ test("what a file of the settings said isn't forgotten while it can't be read", 
 })
 
 test("two agents that start the same command each get their own shell, whichever OpenCode prepares first", async () => {
-	const { stop, hooks } = await started()
+	const { stop, hooks, breaks } = await started()
 	const command = 'echo "here $OPENCODE_SESSION_ID"'
 	const call = (id: string, sessionID: string) => ({ id, sessionID, tool: "shell", input: { command } })
-	const [one, two] = [call("call-1", "ses_one"), call("call-2", "ses_two")]
+	const [one, two] = [call("call_0", "ses_one"), call("call_0", "ses_two")]
 	for (const each of [one, two]) await hooks.get("tool.execute.before")!(each)
 	/** OpenCode doesn't say for which session it makes a shell. */
 	const prepared = async () => {
@@ -194,5 +195,10 @@ test("two agents that start the same command each get their own shell, whichever
 	const late = await prepared()
 	for (const each of [one, two]) await hooks.get("tool.execute.after")!({ ...each, status: "error" })
 	expect(await run(late, "ses_one")).toContain("only OpenCode can start this shell")
+	// When nobody knows whether an automation asks, nothing is given.
+	breaks.part = "automation.list"
+	const unknown = await prepared()
+	expect(unknown.env.PROJECTILE_COMMITTING_CALL).toBeUndefined()
+	expect(await run(unknown, "ses_one")).toContain("It can't be told whether it is an automation's")
 	stop()
 }, 15_000)
