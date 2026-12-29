@@ -626,6 +626,62 @@ fn what_an_attempt_did_before_the_choice_is_no_news_after_it() {
     assert!(!is_compared(&window.store.records, &other));
 }
 
+#[test]
+fn an_error_belongs_to_the_conversation_that_it_begins_with() {
+    let mut window = running();
+    let helper = |id: &str, title: &str| Session {
+        id: id.into(),
+        title: title.into(),
+        parent: Some(session(0)),
+        ..Session::default()
+    };
+    let other = Session { id: "ses_other".into(), title: "Test the door".into(), ..Session::default() };
+    for session in [helper("ses_child", "Test"), helper("ses_same", "Paint"), other] {
+        window.hear(Update::Session(Box::new(session)));
+    }
+    let same = Session { id: "ses_paint".into(), title: "Paint".into(), ..Session::default() };
+    window.hear(Update::Session(Box::new(same)));
+    let mut told = |text: &str| {
+        let told = window.blind.hear(Update::Problem(text.into()));
+        let [Update::Problem(told)] = &*told else { panic!("{told:?}") };
+        told.clone()
+    };
+    for whole in [
+        "Tests can't be read from settings.json: Test file is broken.",
+        "The file Test is broken.",
+        "Test the door couldn't go on: disk full.",
+    ] {
+        assert_eq!(told(whole), whole);
+    }
+    // A helper speaks for its attempt, also when an ordinary conversation is called the same.
+    for hidden in ["Test couldn't go on: disk full.", "Paint couldn't go on: disk full."] {
+        assert_eq!(told(hidden), format!("Attempt A: Light it: something went wrong. {LATER}"));
+    }
+    window.duel(Some(Verdict::Tie));
+    // Another duel with the same models runs.
+    window.record("task_again", Content::Task(Box::new(given("heron-2"))));
+    let duel = Duel {
+        project: "project_1".into(),
+        task: "task_given".into(),
+        attempts: vec!["task_again".into()],
+        kind_of_work: "tests".into(),
+        choice: None,
+    };
+    window.record("duel_2", Content::Duel(duel));
+    let decided = Update::Problem("Attempt B: Light it couldn't go on: heron-2 is gone".into());
+    assert_eq!(window.blind.hear(decided.clone()), [decided]);
+    let general = window.blind.hear(Update::Problem("No word from heron-2".into()));
+    assert_eq!(general, [Update::Problem(format!("No word from {SOMEONE}"))]);
+}
+
+/// A task that works with the model `name`.
+fn given(name: &str) -> Task {
+    let mut window = Window::default();
+    window.task(0, TaskState::Working, true);
+    let Content::Task(task) = window.blind.tasks["task_0"].content.clone() else { unreachable!("it is one") };
+    Task { model: Some(model(name)), ..*task }
+}
+
 /// What a real server said, and errors of every kind.
 fn ordinary() -> Vec<Update> {
     let failed = |text: &str| Refusal::Failed(text.into());

@@ -533,13 +533,22 @@ impl Blind {
 
     /// What may be said of something that went wrong. With an attempt, the reason comes after the choice.
     fn problem(&mut self, text: String) -> String {
-        let about = |session: &&Session| !session.title.is_empty() && text.contains(&session.title);
-        let attempt = self.sessions.values().filter(about).find_map(|session| self.attempt(&session.id));
-        let Some(attempt) = attempt.filter(|attempt| self.hides(attempt)) else {
-            // The adapter begins with the title when it is about a conversation.
-            let known = self.titles.values().any(|title| !title.is_empty() && text.starts_with(&**title));
-            return if known { text } else { self.unnamed_text(&text) };
+        // The adapter begins with the title when it is about a conversation. Of two that fit, the longer one is meant.
+        let ours = self.sessions.values().map(|session| (&session.title, Some(&session.id)));
+        let titles = ours.chain(self.titles.values().map(|title| (title, None)));
+        let begins = |title: &str| {
+            let rest = text.strip_prefix(title).filter(|_| !title.is_empty());
+            rest.is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
         };
+        // An attempt goes first when both are called the same.
+        let about = titles.filter(|(title, _)| begins(title)).max_by_key(|(title, ours)| (title.len(), ours.is_some()));
+        let attempt = match about {
+            Some((_, Some(session))) => self.attempt(session).filter(|attempt| self.hides(attempt)),
+            Some((_, None)) => None,
+            None => return self.unnamed_text(&text),
+        };
+        // One of a decided duel is a conversation like any other.
+        let Some(attempt) = attempt else { return text };
         let title = self.sessions.get(&attempt).map_or("An attempt", |session| &session.title);
         let said = format!("{}: something went wrong. {LATER}", hide(title, &self.all_names()));
         self.problems.push((attempt, text));
