@@ -2493,6 +2493,24 @@ fn one_model_can_be_picked_through_either_provider() {
 }
 
 #[test]
+fn a_press_anywhere_in_the_text_box_puts_the_cursor_there() {
+    for (size, look) in [((420.0, 460.0), Look::dark()), ((350.0, 460.0), Look::dark().for_touch())] {
+        let mut drawn = draw(with(look, SESSION, "Hello"), size, crate::scenes::draw);
+        drawn.update(|_, tx| tx.blur());
+        drawn.frame(0.1);
+        assert!(!draft(&drawn).edit.focused);
+        // On the line of the buttons, between them.
+        let ([x, y, _, h], _) = drawn.presented("buttons-ses_lighthouse").unwrap();
+        drawn.pointer_down(x + 4.0, y + h / 2.0);
+        drawn.pointer_up(x + 4.0, y + h / 2.0);
+        drawn.frame(0.1);
+        assert!(draft(&drawn).edit.focused, "{size:?}");
+        assert_eq!(draft(&drawn).edit.range(), (5, 5));
+        assert!(drawn.state.part.menu.is_none(), "no button took it");
+    }
+}
+
+#[test]
 fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
     let mut stage = with(Look::dark(), SESSION, "Light the harbor.");
     let known = stage.store.catalog("/work/lighthouse").unwrap().clone().unwrap();

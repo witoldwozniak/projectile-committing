@@ -256,7 +256,7 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
     let menu = menu::view(s, session).map(|menu| {
         el().key(format!("list-{session}")).w_full().h(0.0).child(menu.pin(Some(0.0), None, Some(0.0), Some(space::XS)))
     });
-    let dropped = session.to_owned();
+    let (dropped, pressed) = (session.to_owned(), session.to_owned());
     let field = row()
         .key(format!("text-box-{session}"))
         .role("form")
@@ -270,6 +270,15 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .fill(look.raised)
         .on_drop_file_handles(move |s: &mut H, files: &[rune::FileHandle], _: &mut Tx| {
             files::attach(s, &dropped, files.to_vec());
+        })
+        // What a button or the text itself doesn't take. Whoever writes already keeps their place.
+        .on_press(move |s: &mut H, tx: &mut Tx| {
+            let Some(draft) = s.text_box_mut().draft_mut(&pressed) else { return };
+            if !draft.edit.focused {
+                let end = draft.edit.text.len();
+                draft.edit.set_caret(end);
+            }
+            focus(&pressed, tx);
         })
         .children(attached::<H>(s, draft))
         .child(add_button::<H>(look, session))
