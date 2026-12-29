@@ -4,6 +4,7 @@
 //! Nothing here knows OpenCode, Rune or a file system, so a program without a window can use it too. The crate belongs to
 //! "Foundation" (`crates/README.md`): whoever needs a change here asks the coordinator for it.
 
+pub mod accounts;
 pub mod agents;
 pub mod blind;
 mod catalog;

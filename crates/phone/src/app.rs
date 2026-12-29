@@ -925,6 +925,7 @@ impl Host for App {
             }
             Place::Request(request) => self.open_request(&request, tx),
             Place::Setup(_) => self.say("What agents have to work with is set up on the computer.".into()),
+            Place::Accounts(_) => self.say("Providers are connected on the computer, on its page \"Accounts\".".into()),
         }
     }
     fn show(&mut self, item: Item, how: Beside, tx: &mut Tx) {
@@ -968,11 +969,6 @@ impl conversation::ConversationHost for App {
 }
 
 impl text_box::TextBoxHost for App {
-    fn connects(&self) -> text_box::Connects {
-        // On the computer, where the app was installed (`team/install.ts`). The phone's program runs beside that one.
-        let command = "~/.local/share/projectile-committing/app/projectile-committing connect".to_owned();
-        text_box::Connects { command, reopens: true, password: false }
-    }
     fn text_box(&self) -> &text_box::State {
         &self.text_box
     }

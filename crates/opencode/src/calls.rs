@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use types::agents::{PermissionMode, Place, Refusal, Terminal, Update, Waiting};
 use types::{Answer, Attachment, Author, Context, ModelChoice, Ticket, Time, UsageOf, UserMessage};
 
+use crate::accounts;
 use crate::approvals::{self, Rest};
 use crate::authors;
 use crate::computer::Computer;
@@ -136,6 +137,7 @@ pub(crate) enum What {
     },
     Limits,
     Versions,
+    Accounts(types::accounts::Ask),
     /// A text by a model that has neither a session nor tools.
     Compose {
         prompt: String,
@@ -616,6 +618,11 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         }
         What::Versions => vec![match usage::versions(server, computer).await {
             Ok(versions) => Heard::Update(Update::Versions(versions)),
+            Err(why) => refused(ticket, Refusal::Failed(why)),
+        }],
+        What::Accounts(ask) => vec![match accounts::answer(server, ask).await {
+            Ok(Some(told)) => Heard::Update(Update::Accounts { ticket: asked_by(), told }),
+            Ok(None) => Heard::Update(Update::Done(asked_by())),
             Err(why) => refused(ticket, Refusal::Failed(why)),
         }],
         What::RanWith { session, at } => vec![match usage::ran_with(server, &session, at).await {

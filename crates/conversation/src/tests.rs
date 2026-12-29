@@ -446,6 +446,30 @@ fn a_run_that_fails_before_its_first_reply_says_why() {
 }
 
 #[test]
+fn a_key_that_was_refused_leads_to_its_service() {
+    const KEY: &str = "accounts-turn-m1";
+    for (kind, model) in
+        [("provider.auth", Some("openai")), ("provider.auth", None), ("provider.timeout", Some("openai"))]
+    {
+        let mut failed = reply("m2", 1, 1, Vec::new());
+        let Message::Reply(one) = &mut failed else { unreachable!() };
+        one.failure = Some(types::Failure { kind: kind.into(), ..failure("Incorrect API key provided.") });
+        // An attempt in a duel doesn't say whose it is, and the way there doesn't either.
+        one.model = model.map(|provider| types::ModelChoice { provider: provider.into(), ..Default::default() });
+        let s = with(Look::dark(), vec![user("m1", 1, "Hello?"), failed], Vec::new());
+        let mut drawn = drawn_as(s, (760.0, 600.0), |s: &Window, _| view(s, ROOM));
+        drawn.frame(1.0);
+        assert_eq!(drawn.find(KEY).is_some(), kind == "provider.auth");
+        if kind != "provider.auth" {
+            continue;
+        }
+        click(&mut drawn, KEY);
+        let went = Done::Went(Place::Accounts(model.map(str::to_owned)));
+        assert_eq!(drawn.state.done.last(), Some(&went));
+    }
+}
+
+#[test]
 fn what_somebody_stopped_is_no_failure() {
     let mut stopped = reply("m2", 1, 1, vec![text("I start."), does("a", StepState::Stopped)]);
     let Message::Reply(one) = &mut stopped else { unreachable!() };

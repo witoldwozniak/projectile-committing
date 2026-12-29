@@ -1429,6 +1429,67 @@ fn in_window(app: App, size: (f32, f32)) -> rune::Runtime<App> {
     spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0))
 }
 
+/// Somebody pastes a key before they clicked into its field, or types it: none of it may end up in a message, which the window keeps.
+#[test]
+fn a_key_never_lands_in_a_message_or_a_file() {
+    use types::accounts::{Service, Told, Way, WayKind};
+    const KEY: &str = "sk-lamp-oil-4711";
+    let (mut app, _, folder) = on_setup();
+    exists(&mut app);
+    app.go(Place::Session(ROOT.into()), &mut Tx::default());
+    let catalog = Update::Catalog { directory: "/work".into(), catalog: Ok(types::Catalog::default()) };
+    app.store.apply(catalog.clone());
+    app.hear(&catalog, &mut Tx::default());
+    let mut drawn = in_window(app, (1200.0, 900.0));
+    let frames = |drawn: &mut rune::Runtime<App>, count: usize| (0..count).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let types = |drawn: &mut rune::Runtime<App>| {
+        drawn.paste_content(rune::ClipboardContent::new(KEY));
+        for letter in KEY.chars() {
+            drawn.key(rune::KeyEvent { key: rune::Key::Text(letter.to_string().into()), mods: rune::Mods::NONE });
+        }
+        drawn.frame(1.0 / 60.0);
+    };
+    frames(&mut drawn, 200);
+    host::click(&mut drawn, &format!("connect-{ROOT}"));
+    assert_eq!(drawn.state.page, Page::Accounts);
+    types(&mut drawn);
+    frames(&mut drawn, 60);
+    types(&mut drawn);
+    let way = Way { id: None, kind: WayKind::Key, label: "API key".into(), asks: Vec::new() };
+    let service = Service { id: "openai".into(), name: "OpenAI".into(), ways: vec![way], accounts: Vec::new() };
+    drawn.update(|s, tx| {
+        // Whichever of them asked for it: the page takes no other answer.
+        for ticket in (0..200).map(types::Ticket) {
+            s.hear(&Update::Accounts { ticket, told: Told::Services(vec![service.clone()]) }, tx);
+        }
+    });
+    frames(&mut drawn, 60);
+    host::click(&mut drawn, "way-openai-0");
+    // Right after the click, without one into the field.
+    frames(&mut drawn, 3);
+    types(&mut drawn);
+    frames(&mut drawn, 120);
+    assert!(drawn.state.drafts().iter().all(|draft| draft.words.is_none()), "{:?}", drawn.state.drafts());
+    host::click(&mut drawn, "do-way");
+    frames(&mut drawn, 120);
+    drawn.update(|s, tx| s.go(Place::Session(ROOT.into()), tx));
+    frames(&mut drawn, 120);
+    drawn.update(|s, _| s.quit());
+    drop(drawn);
+    let mut files = vec![folder];
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+        } else {
+            assert!(
+                !String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains("lamp-oil"),
+                "{}",
+                path.display()
+            );
+        }
+    }
+}
+
 /// It is held back by an approval, which has the text box's place, or it stands above the text box. However long its goal is
 /// and however low the window, its buttons are in sight, and so is what stands below it.
 #[test]
@@ -1739,7 +1800,7 @@ fn above_the_text_box(size: (f32, f32)) -> f32 {
     let mut drawn = in_window(app, size);
     (0..180).for_each(|_| _ = drawn.frame(1.0 / 60.0));
     let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there")).0;
-    place(&format!("connect-{THREAD}"));
+    place(&format!("no-provider-{THREAD}"));
     place(&format!("unsent-panel-{THREAD}"));
     let ([_, question, _, high], [_, top, _, height]) = (place("asked-here"), place(&format!("text-box-{THREAD}")));
     assert!(top > 0.0 && top + height <= size.1, "{top} {height}");
@@ -2582,10 +2643,17 @@ fn a_sign_in_opens_a_terminal_beside_a_conversation() {
         command: "gh auth login".into(),
         by_hand: "run `gh auth login` in a terminal of your own".into(),
     };
+    // Right after the installation there is no conversation, and the terminal opens beside the new one.
     app.terminal(signs_in.clone(), &mut Tx::default());
-    assert!(app.problem.take().unwrap().contains("run `gh auth login` in a terminal of your own"));
-    assert_eq!(app.page, Page::Setup);
+    let new = app.writing().session.clone();
+    let ticket = app.tools.waits_for();
+    let answer = Ok(json!({}));
+    app.hear(&Update::Display { ticket, session: new.clone(), answer }, &mut Tx::default());
+    assert_eq!((app.problem.take(), app.page), (None, Page::Talk));
+    let sent = asked.take(&app.agents);
+    assert!(sent.contains(&format!("terminal {new} Sign in to gh: gh auth login")), "{sent:?}");
     exists(&mut app);
+    app.go(Place::Setup(None), &mut Tx::default());
     asked.take(&app.agents);
     app.terminal(signs_in.clone(), &mut Tx::default());
     // Without a display nobody would see it, so that is said instead.
