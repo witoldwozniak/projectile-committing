@@ -900,12 +900,92 @@ fn a_stop_that_is_made_again_is_no_error() {
     assert_eq!(drawn.state.problem, None);
 }
 
+const THREAD: &str = "ses_thread";
+
+/// The task that the Worker in [`THREAD`] has.
+fn task_of_worker(state: types::tracker::TaskState, revision: u64) -> types::tracker::Record {
+    use types::tracker::{Author, Content, Task, sample};
+    let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
+            "place": {"folder": "/work"}, "check": "", "state": state, "session": THREAD, "position": 1.0}))
+    .unwrap();
+    let record = sample("task_lamp", Author::User, 1, Content::Task(Box::new(task)));
+    types::tracker::Record { revision, ..record }
+}
+
+/// The records of a project with that task, and the Worker's question about it.
+fn worker_that_asks(state: types::tracker::TaskState) -> Vec<types::tracker::Record> {
+    use types::tracker::{Author, Content, Event, Happened, Project, ProjectState, sample};
+    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let asks: Event = serde_json::from_value(
+        json!({"project": "project_work", "task": "task_lamp", "who": {"agent": THREAD}, "at": 1,
+        "what": Happened::Asked, "text": "Asked: red or blue?", "why": "Red or blue?"}),
+    )
+    .unwrap();
+    let project = sample("project_work", Author::User, 1, Content::Project(is));
+    let asks = sample("event_asks", Author::Agent(THREAD.into()), 2, Content::Event(asks));
+    vec![project, task_of_worker(state, 1), asks]
+}
+
+fn in_window(app: App, size: (f32, f32)) -> rune::Runtime<App> {
+    let spec = rune::AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: rune_theme_opencode::FAMILIES,
+        poll: Some(|s: &mut App, now, tx: &mut Tx| s.poll(now, tx)),
+        ..rune::AppSpec::new("test", size, || unreachable!("the state is made above"), crate::view::view)
+    };
+    spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0))
+}
+
+/// Whatever stands above the text box scrolls, so that it stays in sight.
+#[test]
+fn the_text_box_stays_in_sight_in_a_low_window() {
+    let low = above_the_text_box((640.0, 420.0));
+    let (high, higher) = (above_the_text_box((640.0, 900.0)), above_the_text_box((640.0, 1800.0)));
+    assert!(low < high && high == higher, "it scrolls only where it has to: {low} {high} {higher}");
+}
+
+/// How much room there is above the text box of a Worker that asks, for all that can stand there.
+fn above_the_text_box(size: (f32, f32)) -> f32 {
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1), session(THREAD, Some(ROOT), "/work", 2)]);
+    told.borrow_mut().news.push(types::tracker::Update::All(worker_that_asks(types::tracker::TaskState::NeedsUser)));
+    app.go(Place::Session(THREAD.into()), &mut Tx::default());
+    // Nobody answers at the server's address, which is heard at some moment and would take the place of what is said here.
+    let until = Instant::now() + Duration::from_secs(20);
+    while app.store.catalog("/work").is_none() {
+        assert!(Instant::now() < until, "nobody read what the server can do there");
+        std::thread::sleep(Duration::from_millis(10));
+        app.poll(0.0, &mut Tx::default());
+    }
+    // No provider is connected, and three messages came back.
+    let catalog = types::Update::Catalog { directory: "/work".into(), catalog: Ok(types::Catalog::default()) };
+    let back = [("msg_1", "One"), ("msg_2", "Two"), ("msg_3", "Three")].map(|(id, text)| {
+        let (session, message, text) = (THREAD.to_owned(), id.to_owned(), text.to_owned());
+        let why = types::Refusal::Failed("The server is busy.".into());
+        types::Update::NotSent { session, message, text, files: Vec::new(), why }
+    });
+    for update in [catalog].into_iter().chain(back) {
+        app.store.apply(update.clone());
+        app.hear(&update, &mut Tx::default());
+    }
+    let mut drawn = in_window(app, size);
+    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there")).0;
+    place(&format!("connect-{THREAD}"));
+    place(&format!("unsent-panel-{THREAD}"));
+    let ([_, question, _, high], [_, top, _, height]) = (place("asked-here"), place(&format!("text-box-{THREAD}")));
+    assert!(top > 0.0 && top + height <= size.1, "{top} {height}");
+    assert!(question + high <= top, "the question is nearest to it: {question} {high} {top}");
+    place(&format!("above-{THREAD}"))[3]
+}
+
 /// A thread gets its work from its coordinator, and has no text box. It gets one when its Worker asked the user something,
 /// for as long as the task waits for the answer.
 #[test]
 fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
-    use types::tracker::{Author, Content, Event, Happened, Project, ProjectState, Task, TaskState, Update, sample};
-    const THREAD: &str = "ses_thread";
+    use types::tracker::{TaskState, Update};
     /// Hears nothing, and says that somebody told it to stop.
     struct Ears(std::rc::Rc<std::cell::Cell<bool>>);
     impl text_box::dictation::Ears for Ears {
@@ -925,38 +1005,16 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     let (tracker, told) = Told::new();
     app.tracker = Box::new(tracker);
     arrive(&mut app, vec![session(ROOT, None, "/work", 1), session(THREAD, Some(ROOT), "/work", 2)]);
-    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
-    let task = |state: TaskState, revision: u64| {
-        let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
-            "place": {"folder": "/work"}, "check": "", "state": state, "session": THREAD, "position": 1.0}))
-        .unwrap();
-        let record = sample("task_lamp", Author::User, 1, Content::Task(Box::new(task)));
-        types::tracker::Record { revision, ..record }
-    };
-    let asks: Event = serde_json::from_value(
-        json!({"project": "project_work", "task": "task_lamp", "who": {"agent": THREAD}, "at": 1,
-        "what": Happened::Asked, "text": "Asked: red or blue?", "why": "Red or blue?"}),
-    )
-    .unwrap();
-    let project = sample("project_work", Author::User, 1, Content::Project(is));
-    let asks = sample("event_asks", Author::Agent(THREAD.into()), 2, Content::Event(asks));
-    told.borrow_mut().news.push(Update::All(vec![project, task(TaskState::Working, 1), asks]));
+    told.borrow_mut().news.push(Update::All(worker_that_asks(TaskState::Working)));
     app.go(Place::Session(THREAD.into()), &mut Tx::default());
-    let size = (1300.0, 900.0);
-    let spec = rune::AppSpec {
-        fonts: rune_theme_opencode::FONTS,
-        families: rune_theme_opencode::FAMILIES,
-        poll: Some(|s: &mut App, now, tx: &mut Tx| s.poll(now, tx)),
-        ..rune::AppSpec::new("test", size, || unreachable!("the state is made above"), crate::view::view)
-    };
-    let mut drawn = spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0));
+    let mut drawn = in_window(app, (1300.0, 900.0));
     let settle = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
     let field = format!("text-box-{THREAD}/prompt");
     settle(&mut drawn);
     assert!(drawn.find("thread-bar").is_some() && drawn.find(&field).is_none());
 
     // It takes the keyboard from nobody.
-    told.borrow_mut().news.push(Update::Record(Box::new(task(TaskState::NeedsUser, 2))));
+    told.borrow_mut().news.push(Update::Record(Box::new(task_of_worker(TaskState::NeedsUser, 2))));
     settle(&mut drawn);
     assert!(drawn.find("thread-bar").is_none() && drawn.find(&field).is_some());
     assert!(!drawn.state.writing().edit.focused);
@@ -997,7 +1055,22 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     assert!(drawn.find("thread-bar").is_some() && drawn.find(&field).is_none());
     assert!(!drawn.state.writing().edit.focused);
     assert_eq!(drawn.state.writing().edit.text, "Dark red.");
-    assert!(host::words(&mut drawn).contains("What you wrote here is kept"));
+    // It can be read whole, copied and thrown away there, also when the thread never asks again.
+    let said = host::words(&mut drawn);
+    assert!(said.contains("Not sent.") && said.contains("Dark red."), "{said}");
+    host::click(&mut drawn, &format!("copy-{THREAD}-own"));
+    assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "Dark red.");
+    host::click(&mut drawn, &format!("discard-{THREAD}-own"));
+    settle(&mut drawn);
+    assert!(drawn.state.writing().box_is_empty() && host::words(&mut drawn).contains("Thrown away"));
+    host::click(&mut drawn, &format!("undo-{THREAD}-0"));
+    settle(&mut drawn);
+    let kept = |drawn: &rune::Runtime<App>| drawn.state.writing().unarrived_text().contains("Dark red.");
+    assert!(kept(&drawn) && host::words(&mut drawn).contains("You didn't send this."));
+    host::click(&mut drawn, &format!("discard-{THREAD}-0"));
+    (0..15).for_each(|_| settle(&mut drawn));
+    assert!(!kept(&drawn) && !host::words(&mut drawn).contains("Not sent."));
+    drawn.update(|s, _| s.writing_mut().edit.insert("Dark red."));
     drawn.update(|s, tx| {
         assert!(!text_box_part::key(s, &rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE }, tx))
     });
