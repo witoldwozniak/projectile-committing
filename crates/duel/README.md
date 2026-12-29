@@ -16,19 +16,19 @@ none. The choices add up to a table.
 
 1. **It starts** with the button of the dialog, and with nothing else. "+" on the display opens the dialog, and so does "New duel"
    on the start screen. When an agent calls `task_start` with several models, that is only a suggestion, which the same dialog
-   shows. The dialog names the providers, how many attempts each gets, and how much of their limits is left, where that is known. The rights and the role stand beside that, above the button. An
+   shows. The dialog names the providers, how many attempts each gets, and how much of their limits is left, where that is known. The rights and the role stand beside that, above the button. What has the keyboard is always in sight, and in a low window what it uses up scrolls. An
    agent's suggestion presets no more rights than the project's Coordinator has. More is the user's own choice.
 2. **The window saves** the duel's record alone. Once the tracker has taken it, the window saves the task that was given, and a
    task for each model. When the tracker refuses it, nothing else is saved, so nothing starts, and the dialog says why. "Cancel"
-   and Escape take back a start that the tracker hasn't answered yet. The
-   attempts have random ids, and the order of those is the lot that gives them their letters. When the window ends in between,
+   and Escape take back a start that the tracker hasn't answered yet. What was written stays for the next time that the dialog is
+   opened, until the duel starts, the user empties it or the window ends. The attempts have random ids, and the order of those is the lot that gives them their letters. When the window ends in between,
    nothing begins either, and Home says that the duel isn't whole.
 3. **The plugin begins** when all of them are there. It keeps the models to itself and takes them out of the records, because
    every agent can read those. All attempts begin with the same commit, each in a worktree of its own, and get the same rights.
 4. **When all are through,** the results come at the same moment. Until then every attempt "works", so nobody sees which
    one is the fastest. One that needs the user is shown as "Attempt B" with what it needs. One from which nothing came for
    30 minutes is ended ("It stopped answering"), so that it can't hold up the choice.
-5. **The user chooses,** with a second click, because it can't be changed afterwards. Then the names, times and costs are shown. The
+5. **The user chooses,** with a second click, because it can't be changed afterwards. The question gets the keyboard, on "Back". Then the names, times and costs are shown. The
    winner pushes its work and opens a pull request, which is reviewed and merged like any other. A tie and none end the
    duel. A duel can be given up earlier, which counts as none. What each attempt took and
    cost is written down at that moment, because the winner's grows afterwards.

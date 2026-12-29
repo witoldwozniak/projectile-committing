@@ -127,9 +127,9 @@ fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool
         let (duel, id) = (duel.to_owned(), id.to_owned());
         let name = format!("results-{duel}");
         let button = look::button(look, &format!("duel-best-{letter}"), &format!("{letter} is the best"));
-        let button = button.fill(look.accent).on_press(move |s: &mut H, _: &mut Tx| {
+        let button = button.fill(look.accent).on_press(move |s: &mut H, tx: &mut Tx| {
             if was_read(s, &name) {
-                asks(s, &duel, Verdict::Winner(id.clone()));
+                asks(s, &duel, Verdict::Winner(id.clone()), tx);
             }
         });
         row().key("choose").w_full().padding(space::M).child(button)
@@ -166,7 +166,7 @@ fn result<H: DuelHost>(s: &H, id: &str) -> Vec<El> {
     // The first one: a winner ends its task once more after the choice.
     let ends = s.store().records.iter().filter_map(|record| match &record.content {
         types::tracker::Content::Event(event)
-            if event.task.as_deref() == Some(id) && ended(event) && crate::is_told(record) =>
+            if event.task.as_deref() == Some(id) && ended(event) && types::blind::is_told(record) =>
         {
             Some(event)
         }
@@ -234,14 +234,20 @@ fn wants<H: DuelHost>(s: &H, id: &str, task: &Task, letter: char) -> Vec<El> {
             .width(None)
             .auto_grow(2, 6)
             .on_edit(move |s: &mut H| s.duels_mut().answers.entry(edited.clone()).or_insert_with(|| TextEdit::new("")))
-            .on_submit(move |s: &mut H, _: &mut Tx| crate::answer(s, &sent))
+            .on_submit(move |s: &mut H, tx: &mut Tx| {
+                // The field goes when the agent works on. From a field the window gives the keyboard to the message in the text box,
+                // which another Enter would send, and from a button it doesn't.
+                if crate::answer(s, &sent) {
+                    tx.focus(format!("duel-send-{sent}"), true);
+                }
+            })
             .build(&look.kit())
             .key(format!("duel-answer-{id}"))
             .w_full()
     };
     let task = id.to_owned();
     let send = look::button(look, &format!("duel-send-{id}"), "Send").fill(look.accent);
-    let send = send.on_press(move |s: &mut H, _: &mut Tx| crate::answer(s, &task));
+    let send = send.on_press(move |s: &mut H, _: &mut Tx| _ = crate::answer(s, &task));
     vec![bits::said(look, words), field, row().w_full().child(send)]
 }
 
@@ -301,9 +307,9 @@ fn choice<H: DuelHost>(s: &H, id: &str, duel: &Duel, through: bool) -> El {
     }
     let button = |key: &str, words: &str, verdict: Verdict| {
         let (id, name) = (id.to_owned(), format!("{}-{id}", if through { "results" } else { "runs" }));
-        look::button(look, key, words).on_press(move |s: &mut H, _: &mut Tx| {
+        look::button(look, key, words).on_press(move |s: &mut H, tx: &mut Tx| {
             if was_read(s, &name) {
-                asks(s, &id, verdict.clone());
+                asks(s, &id, verdict.clone(), tx);
             }
         })
     };
@@ -324,11 +330,13 @@ fn choice<H: DuelHost>(s: &H, id: &str, duel: &Duel, through: bool) -> El {
     stands::<H>(bar, format!("results-{id}"))
 }
 
-/// Asks whether the user means it, because the names are shown afterwards.
-fn asks<H: DuelHost>(s: &mut H, id: &str, verdict: Verdict) {
+/// Asks whether the user means it, because the names are shown afterwards. The question takes the place of the button that was
+/// pressed, and so it gets the keyboard, on what changes nothing.
+fn asks<H: DuelHost>(s: &mut H, id: &str, verdict: Verdict, tx: &mut Tx) {
     let state = s.duels_mut();
     state.since.remove(&format!("sure-{id}"));
     state.chooses.insert(id.to_owned(), verdict);
+    tx.focus_in(format!("duel-{id}"), "duel-back", tx.by_keys());
 }
 
 fn sure<H: DuelHost>(s: &H, id: &str, duel: &Duel, verdict: &Verdict) -> El {
@@ -352,8 +360,19 @@ fn sure<H: DuelHost>(s: &H, id: &str, duel: &Duel, verdict: &Verdict) -> El {
         }
     });
     let back = id.to_owned();
-    let back = look::button(look, "duel-back", "Back").on_press(move |s: &mut H, _: &mut Tx| {
-        s.duels_mut().chooses.remove(&back);
+    let back = look::button(look, "duel-back", "Back").on_press(move |s: &mut H, tx: &mut Tx| {
+        let Some(verdict) = s.duels_mut().chooses.remove(&back) else { return };
+        // Where they were before.
+        let button = crate::duel(s, &back).map(|(_, duel)| match &verdict {
+            Verdict::Winner(id) => {
+                let at = duel.attempts.iter().position(|attempt| attempt == id);
+                format!("duel-best-{}", at.map_or('?', bits::letter))
+            }
+            Verdict::Tie => "duel-tie".to_owned(),
+            Verdict::None if are_through(s, duel) => "duel-none".to_owned(),
+            Verdict::None => "duel-give-up".to_owned(),
+        });
+        button.into_iter().for_each(|button| tx.focus_in(format!("duel-{back}"), button, tx.by_keys()));
     });
     let words = bits::body(look, words).wrap().grow(1.0).min_w(0.0);
     stands::<H>(foot(look).role("alert").child(words).child(back).child(yes), name)

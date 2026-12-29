@@ -102,13 +102,20 @@ export class Harness {
 		return modeOf((await this.session(sessionID))?.metadata)
 	}
 
-	/** The latest conversation with the project's Coordinator, which is its main channel. Delivery takes the same one. */
+	/** The conversation with the project's Coordinator that was started last, which is its main channel. The window and Delivery
+	 * take the same one: format/coordinator.json has the rule. All pages are read, from what was changed
+	 * longest ago: one that changes meanwhile moves to the end, where it is still found. */
 	async coordinator(home: string): Promise<Session | undefined> {
+		let latest: Session | undefined
 		for (let cursor: string | undefined; ; ) {
-			const page = (await within("the conversations of a project", this.ctx().session.list((cursor ? { cursor } : { directory: home, parentID: null, archived: false, order: "desc", limit: 100 }) as any))) as unknown as { data: Session[]; cursor?: { next?: string } }
-			const found = page.data.find(({ agent, parentID }) => agent === "coordinator" && !parentID)
+			const page = (await within("the conversations of a project", this.ctx().session.list((cursor ? { cursor } : { directory: home, parentID: null, archived: false, order: "asc", limit: 100 }) as any))) as unknown as { data: Session[]; cursor?: { next?: string } }
+			for (const found of page.data) {
+				if (found.agent !== "coordinator" || found.parentID) continue
+				const later = latest && (found.time.created - latest.time.created || (found.id > latest.id ? 1 : -1))
+				if (later === undefined || later > 0) latest = found
+			}
 			cursor = page.cursor?.next ?? undefined
-			if (found || !cursor || page.data.length === 0) return found
+			if (!cursor || page.data.length === 0) return latest
 		}
 	}
 
