@@ -4,6 +4,7 @@ use rune::{Cx, El, Tx, col};
 use types::tracker::{Author, Content, Mark, MessageRef, Project, ProjectState, Record, Rule, RuleState};
 use types::{Reach, Setups, recordings};
 
+use crate::found::{Pass, PassState};
 use crate::rules::section_of;
 use crate::{Block, Differs, Found, Run, State, ToolsHost, view};
 
@@ -76,6 +77,20 @@ pub(crate) fn scenes() -> Vec<Scene> {
             (1100.0, 620.0),
             |look| refused(look, "gh"),
             project,
+        ),
+        Scene::new(
+            "tools/pass-missing",
+            "The way to a sign-in for agents at Proton Pass",
+            (900.0, 640.0),
+            |look| without_pass(look, PassState::Missing, MISSING),
+            secrets_alone,
+        ),
+        Scene::new(
+            "tools/pass-ended",
+            "The agents' token has ended, and is renewed",
+            (900.0, 520.0),
+            |look| without_pass(look, PassState::Ended, "The agents' token for Proton Pass ended on 2026-12-28."),
+            secrets_alone,
         ),
         Scene::new(
             "tools/changed",
@@ -191,10 +206,29 @@ pub(crate) fn refused(look: Look, tool: &str) -> Window {
 fn troubled(look: Look) -> Window {
     let mut stage = stage(look);
     let mut found = found();
-    found.problems =
-        vec!["The secret for MAP_TOKEN can't be read from pass://agents/maps/token. It says: no such item".into()];
+    let page = "The page \"What agents have to work with\" of this project says under \"Secrets\" what to do.";
+    found.problems = vec![format!(
+        "No command of an agent runs in this project now, because the secret for MAP_TOKEN can't be read. Look whether pass://agents/maps/token is there, and whether the agents' token opens that vault. {page} It says: no such item"
+    )];
     stage.part.state.found(LIGHTHOUSE.into(), Ok(found));
     stage
+}
+
+/// The agents' sign-in at Proton Pass doesn't work.
+pub(crate) fn without_pass(look: Look, state: PassState, why: &str) -> Window {
+    let mut stage = stage(look);
+    let mut found = found();
+    found.pass = Pass { state, ends: None, soon: false, why: Some(why.into()) };
+    stage.part.state.found(LIGHTHOUSE.into(), Ok(found));
+    stage
+}
+
+pub(crate) const MISSING: &str =
+    "Agents aren't signed in to Proton Pass, because their token isn't at pass://agents/lighthouse/token.";
+
+fn secrets_alone(s: &Window, _: &mut Cx<Window>) -> El {
+    let list = crate::page::secrets_of(s, Some(LIGHTHOUSE));
+    col().w_full().h_full().padding(look::space::L).fill(s.look().chat).child(list)
 }
 
 pub(crate) fn general(s: &Window, _: &mut Cx<Window>) -> El {

@@ -343,6 +343,9 @@ What agents really find on the computer is told by the plugin that holds them to
 window calls `POST /api/rpc/projectile-committing.setups/look?location[directory]={folder}` with an empty `input`
 (`setups/look.json`). `held` are the automations that are held back, and `mark` names the end or limit of the task that
 they are held back for. The method `let_go` takes the `id` of one back with its `runs`, `to`, `when`, `why` and `mark`
-as they were shown, and refuses when one is another by now. `problems` are sentences for the user about what doesn't
-work now. A setup with a mistake in it is refused with its reason. `version` (`setups/version.json`) says that a server
-has the plugin at all. The first call for a folder can be answered with `rpc.unavailable` while the plugin starts there.
+as they were shown, and refuses when one is another by now. `pass` is the agents' sign-in at Proton Pass: `state` is
+`works`, `no_program`, `missing`, `refused` or `ended`, and `soon` says that its token ends within a week. The method
+`check_sign_in` takes the token that the user has saved by now, and answers like `pass`, or refuses with what is wrong.
+`problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is refused with its
+reason. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
+answered with `rpc.unavailable` while the plugin starts there.

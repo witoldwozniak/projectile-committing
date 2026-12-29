@@ -224,7 +224,7 @@ test("a command that the user runs with `!` gets the secrets, hidden in what it 
 	expect(server.holding(SECRET)).toEqual([])
 	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/gone" } } } })
 	const [output, exit] = await typed("touch ran")
-	expect([output, exit]).toEqual([expect.stringContaining("The secret for LAMP_TOKEN can't be read from pass://work/lamp/gone."), 1])
+	expect([output, exit]).toEqual([expect.stringContaining("the secret for LAMP_TOKEN can't be read. Look whether pass://work/lamp/gone is there"), 1])
 	expect(existsSync(join(project, "ran"))).toBe(false)
 }, LIMIT)
 
@@ -262,7 +262,7 @@ test("a secret that can't be read stops the command and says why", async () => {
 	const project = server.project("no-secret")
 	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/gone" } } } })
 	const { output } = await server.shell(await server.session(project), "touch ran")
-	expect(output).toContain("The secret for LAMP_TOKEN can't be read from pass://work/lamp/gone. It says: no such item")
+	expect(output).toMatch(/the secret for LAMP_TOKEN can't be read\. Look whether pass:\/\/work\/lamp\/gone is there, .* It says: no such item/)
 	expect(existsSync(join(project, "ran"))).toBe(false)
 	expect((await server.look(project)).problems[0]).toContain("LAMP_TOKEN")
 }, LIMIT)
@@ -432,4 +432,42 @@ test("an MCP server and a skill can be switched for one project", async () => {
 	}
 	expect(await seen(here)).toEqual([false, false])
 	expect(await seen(there)).toEqual([true, true])
+}, LIMIT)
+
+test("a missing sign-in at Proton Pass is said with the way out, and the click on it is enough", async () => {
+	// The one that the tracker knows.
+	const project = existsSync(join(server.home, "ruled")) ? join(server.home, "ruled") : server.project("ruled")
+	server.setups({ projects: { [project]: { secrets: { LAMP_TOKEN: "pass://work/lamp/token" } } } })
+	// The token that the server was started with has ended meanwhile.
+	const renewed = "pst_renewed::KEY"
+	writeFileSync(join(server.home, "standins/pass-good"), `${renewed}\n`)
+	const check = () => server.call("POST", `rpc/projectile-committing.setups/check_sign_in?location%5Bdirectory%5D=${encodeURIComponent(project)}`, { input: {} })
+	try {
+		const session = await server.session(project)
+		const { output } = await server.shell(session, "echo ran")
+		expect(output).toContain("No command of an agent runs in this project now, because the secret for LAMP_TOKEN can't be read.")
+		expect(output).toContain('under \\"Secrets\\" what to do')
+		expect(output).not.toContain("ran\\n")
+		expect((await server.look(project)).pass).toMatchObject({ state: "refused", soon: false })
+		expect((await check()).message).toContain("Your own sign-in at Proton Pass can't read pass://Agents/projectile-committing-agents/token.")
+		writeFileSync(join(server.home, "standins/pass-saved"), `PROTON_PASS_PERSONAL_ACCESS_TOKEN=${renewed}\n`)
+		const ends = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10)
+		writeFileSync(join(server.home, "standins/pass-agents"), `- [pat_1]: lamps (expires: ${ends})\n`)
+		expect((await check()).status).toBe(200)
+		expect((await server.look(project)).pass).toEqual({ state: "works", ends, soon: true, why: null })
+		// The same thread goes on, on the same server, and the new token is hidden like the old one.
+		writeFileSync(join(project, "note.txt"), renewed)
+		expect((await server.shell(session, 'echo "${#LAMP_TOKEN}"; cat note.txt')).output).toContain(`${SECRET.length}\\n[hidden]`)
+		// The user hears of the end once, however many threads there are.
+		await server.shell(await server.session(project), "true")
+		await until("the notice", () => server.events.length > 0)
+		await Bun.sleep(300)
+		expect(server.events).toEqual([expect.objectContaining({ id: `event_pass_${ends}`, fields: expect.objectContaining({ project: "project_one", what: "asked", text: expect.stringContaining(`ends on ${ends}`) }) })])
+		// Only where this test and the stand-in put it.
+		rmSync(join(project, "note.txt"))
+		expect(server.holding(renewed).filter((path) => !path.includes("/standins/"))).toEqual([])
+	} finally {
+		for (const name of ["pass-good", "pass-saved", "pass-agents"]) rmSync(join(server.home, "standins", name), { force: true })
+		await server.restart()
+	}
 }, LIMIT)

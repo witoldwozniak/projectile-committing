@@ -472,7 +472,7 @@ async function passToken(signal?: AbortSignal): Promise<{ found?: string; says?:
 	let needed = true
 	/** Says it in the window too, but only when a project has secrets: without any, nothing is missing. */
 	const without = (why: string) => {
-		const says = `Projects can't use secrets: ${why} team/config/setups/README.md says how to set it up.`
+		const says = `Projects can't use secrets: ${why} The page "What agents have to work with" says under "Secrets" what to do.`
 		console.error(says)
 		return needed ? { says } : {}
 	}
