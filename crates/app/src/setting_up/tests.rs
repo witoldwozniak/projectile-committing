@@ -167,3 +167,28 @@ fn a_window_without_a_team_says_why_it_cannot_look() {
     let mut drawn = host::draw(app, (900.0, 700.0), crate::view::view);
     assert!(host::words(&mut drawn).contains("Open the app from its icon"));
 }
+
+#[test]
+fn the_program_hears_where_the_server_is_over_its_input_alone() {
+    let (command, folder) = program("tr '\\0' '\\n' < /proc/$$/cmdline > \"$home/called\"; env > \"$home/env\"");
+    let mut drawn = alone(command.clone());
+    until("the first question", || asked_of(&folder).contains("check"));
+    assert!(!asked_of(&folder).contains("server"), "there is no team yet");
+    drawn.update(|s, _| {
+        s.part.program = None;
+        let server = Ask::Server { url: "http://127.0.0.1:1".into(), password: Typed("lampoil".into()) };
+        assert!(!format!("{server:?}").contains("lampoil"));
+        let step = Ask::Do { id: "git".into(), given: Default::default(), shown: None };
+        ask(s, |s| &mut s.part, s.waker.clone(), Some(server.clone()), &Ask::Check);
+        ask(s, |s| &mut s.part, s.waker.clone(), Some(server), &step);
+    });
+    until("the step", || folder.join("env").exists() && asked_of(&folder).contains(r#""do""#));
+    let asked = asked_of(&folder);
+    // After what the window before asked.
+    let lines: Vec<_> = asked.lines().skip_while(|line| !line.contains("server")).collect();
+    assert_eq!(lines.len(), 3, "it is said once: {asked}");
+    assert!(lines[0].contains(r#""server""#) && lines[0].contains("lampoil") && lines[1].contains("check"), "{asked}");
+    for file in ["called", "env"] {
+        assert!(!std::fs::read_to_string(folder.join(file)).unwrap().contains("lampoil"), "{file}");
+    }
+}

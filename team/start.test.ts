@@ -139,7 +139,7 @@ function standIn(does: string) {
 	script = join(home, "team/start.ts")
 	const opencode = join(home, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
 	mkdirSync(dirname(opencode), { recursive: true })
-	for (const file of [...START, "config/setups/ours.ts", "config/setups/setup.ts"]) {
+	for (const file of [...START, "config/pull-requests/github.ts", "config/setups/ours.ts", "config/setups/setup.ts"]) {
 		mkdirSync(dirname(join(home, "team", file)), { recursive: true })
 		copyFileSync(join(import.meta.dir, file), join(home, "team", file))
 	}
@@ -321,7 +321,7 @@ test.each([
 ])("without GitHub's token the team starts, says so, and takes one later: %s", async (_, pass, why) => {
 	if (pass) program("pass-cli", pass)
 	else rmSync(join(home, "bin/pass-cli"))
-	program("projectile-committing", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"; echo "$PROJECTILE_COMMITTING_SAYS" > "$HOME/said"; echo x >> "$HOME/windows"; exec sleep 60`)
+	program("projectile-committing", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"; echo "$PROJECTILE_COMMITTING_NO_GITHUB" > "$HOME/said"; echo x >> "$HOME/windows"; exec sleep 60`)
 	start("--desktop")
 	await until("the window", () => windows().length === 1)
 	expect(written("said")).toStartWith("Agents can't push or merge yet: ")
@@ -354,6 +354,10 @@ test.each([
 	expect(refused).toContain("That isn't a token of GitHub")
 	expect(refused).not.toContain("hunter2")
 	expect(await take("ghp_cameLater")).toStartWith("200")
+	// A window that opens now has nothing to say about it.
+	start("--desktop")
+	await until("another window", () => windows().length === 2)
+	expect(written("said")).toBe("\n")
 	await until("the agents are quiet", async () => Object.keys(await ask("session/active")).length === 0)
 	const now = (await hears("Again")).split("What you have to work with in this project")
 	expect(now.length).toBe(3)

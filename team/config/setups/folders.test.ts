@@ -56,3 +56,17 @@ test("a token for GitHub that was replaced stays hidden in each folder", async (
 		await server.stop()
 	}
 }, 60_000)
+
+test("nobody hands anything over without the server's password", async () => {
+	const { server, before } = await started()
+	try {
+		for (const [method, input] of [["take_github_token", { token: NEW }], ["take_sign_in", { token: PASS_TOKEN }], ["check_sign_in", {}]] as const)
+			for (const authorization of [undefined, `Basic ${btoa("opencode:guess")}`]) {
+				const response = await fetch(`${server.url}/api/rpc/projectile-committing.setups/${method}`, { method: "POST", headers: { "content-type": "application/json", ...(authorization && { authorization }) }, body: JSON.stringify({ input }) })
+				expect([method, response.status]).toEqual([method, 401])
+			}
+		expect((await server.shell(await server.session(before), 'echo "[$GH_TOKEN]"')).output).toContain("aren't signed in to Proton Pass")
+	} finally {
+		await server.stop()
+	}
+}, 60_000)

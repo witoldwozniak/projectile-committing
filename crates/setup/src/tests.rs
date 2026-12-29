@@ -5,7 +5,7 @@ use rune::{Key, KeyEvent, Mods, Runtime};
 use crate::scenes::{Window, draw, empty, example, first, tell, there};
 use crate::{Ask, Tell, breaks, check, hear};
 
-const SIZE: (f32, f32) = (720.0, 1200.0);
+const SIZE: (f32, f32) = (720.0, 1800.0);
 
 fn open(s: Window) -> Runtime<Window> {
     drawn(s, SIZE, draw)
@@ -21,10 +21,10 @@ fn typed(drawn: &mut Runtime<Window>, field: &str, words: &str) {
 
 #[test]
 fn the_lines_are_those_of_the_format() {
-    for name in ["rows", "wrote", "ended"] {
+    for name in ["rows", "link", "wrote", "ended"] {
         assert_eq!(serde_json::to_value(tell(name)).unwrap(), example(&format!("tells/{name}")), "{name}");
     }
-    for name in ["check", "do"] {
+    for name in ["check", "do", "server"] {
         let ask: Ask = serde_json::from_value(example(&format!("asks/{name}"))).unwrap();
         assert_eq!(serde_json::to_value(ask).unwrap(), example(&format!("asks/{name}")), "{name}");
     }
@@ -85,7 +85,7 @@ fn a_failure_is_said_and_what_was_typed_stays() {
     assert!(words(&mut drawn).contains("Write your name"));
     click(&mut drawn, "setup-do-git");
     let Some(Ask::Do { given, .. }) = drawn.state.asked.last() else { panic!("nothing was asked") };
-    assert_eq!(given["email"], "ada@example.com");
+    assert_eq!(given["email"].0, "ada@example.com");
     assert!(!words(&mut drawn).contains("Write your name"), "it is tried again");
 }
 
@@ -151,4 +151,101 @@ fn it_fits_into_a_narrow_window() {
         let ([x, _, wide, _], _) = drawn.presented(key).unwrap_or_else(|| panic!("{key} is drawn"));
         assert!(x >= 0.0 && x + wide <= 320.0, "{key}: {x} {wide}");
     }
+}
+
+/// The row of a secret, with something typed into it.
+fn secret() -> Runtime<Window> {
+    let mut s = first(Look::dark());
+    s.starts = false;
+    let mut drawn = open(s);
+    typed(&mut drawn, "setup-github_token-token", "lampoil");
+    drawn
+}
+
+#[test]
+fn a_secret_is_covered_and_sent_once_and_stays_nowhere() {
+    let mut drawn = secret();
+    let said = words(&mut drawn);
+    assert!(!said.contains("lampoil") && said.contains("exactly ada/lighthouse"), "{said}");
+    // Rows that come again take nothing from who types.
+    drawn.update(|s, _| hear(s, tell("rows")));
+    click(&mut drawn, "setup-do-github_token");
+    let Some(ask @ Ask::Do { given, .. }) = drawn.state.asked.last() else { panic!("nothing was asked") };
+    assert_eq!(given["token"].0, "lampoil");
+    assert!(!format!("{ask:?}").contains("lampoil"));
+    assert!(drawn.state.state.edits.values().all(|edit| !edit.text.contains("lampoil")));
+    // It isn't there after a failure either, nor by going a step back in the field.
+    drawn.update(|s, _| {
+        hear(s, tell("rows"));
+        hear(s, Tell::Ended { id: "github_token".into(), problem: Some("GitHub doesn't know this token.".into()) });
+    });
+    drawn.frame(0.1);
+    click(&mut drawn, "setup-github_token-token");
+    drawn.key(KeyEvent { key: Key::Text("z".into()), mods: Mods { ctrl: true, ..Mods::NONE } });
+    click(&mut drawn, "setup-do-github_token");
+    let Some(Ask::Do { given, .. }) = drawn.state.asked.last() else { panic!("nothing was asked") };
+    assert_eq!(given["token"].0, "");
+}
+
+#[test]
+fn whoever_leaves_the_page_leaves_no_secret_on_it() {
+    let mut drawn = secret();
+    typed(&mut drawn, "setup-git-name", "Ada");
+    drawn.update(|s, _| {
+        assert!(s.state.forget());
+        assert!(!s.state.forget());
+    });
+    let left: Vec<_> =
+        drawn.state.state.edits.values().map(|edit| edit.text.clone()).filter(|text| !text.is_empty()).collect();
+    assert_eq!(left, ["Ada"]);
+}
+
+#[test]
+fn the_page_that_a_step_waits_for_can_be_opened_until_it_is_over() {
+    let mut drawn = open(first(Look::dark()));
+    click(&mut drawn, "setup-do-github_token");
+    let Tell::Link { link, .. } = tell("link") else { panic!("no link") };
+    drawn.update(|s, _| hear(s, Tell::Link { id: "github_token".into(), link }));
+    drawn.frame(0.1);
+    assert!(drawn.find("setup-goes-github_token").is_some());
+    drawn.update(|s, _| hear(s, Tell::Ended { id: "github_token".into(), problem: None }));
+    drawn.frame(0.1);
+    assert!(drawn.find("setup-goes-github_token").is_none());
+}
+
+#[test]
+fn a_command_runs_in_the_terminal_of_the_app_where_there_is_one() {
+    let mut drawn = open(first(Look::dark()));
+    assert!(drawn.find("setup-run-sound").is_none(), "there is no team yet, and so no terminal");
+    drawn.update(|s, _| s.starts = false);
+    drawn.frame(0.1);
+    click(&mut drawn, "setup-run-sound");
+    assert_eq!(drawn.state.ran, ["sudo apt install pipewire-bin"]);
+}
+
+#[test]
+fn the_keyboard_goes_into_the_field_that_a_click_opened() {
+    let mut drawn = open(first(Look::dark()));
+    drawn.update(|s, _| hear(s, there()));
+    drawn.frame(0.1);
+    click(&mut drawn, "setup-change-git");
+    drawn.key(KeyEvent { key: Key::Text("!".into()), mods: Mods::NONE });
+    drawn.frame(0.1);
+    let name = drawn.state.state.edits[&("git".to_owned(), "name".to_owned())].text.clone();
+    assert!(name.contains('!') && name.contains("Ada"), "{name}");
+}
+
+/// The keyboard still holds the field that was drawn when the letter comes.
+#[test]
+fn a_letter_right_after_the_row_went_ends_nothing() {
+    let mut drawn = secret();
+    // Without a frame in between.
+    hear(&mut drawn.state, Tell::Rows { rows: Vec::new() });
+    drawn.state.state.edits.clear();
+    drawn.key(KeyEvent { key: Key::Text("x".into()), mods: Mods::NONE });
+    drawn.paste_content(rune::ClipboardContent::new("lampoil"));
+    drawn.frame(0.1);
+    assert!(!words(&mut drawn).contains("lampoil"));
+    let edits = &drawn.state.state.edits;
+    assert!(edits.iter().filter(|((row, _), _)| row == "github_token").all(|(_, edit)| edit.is_secure()));
 }

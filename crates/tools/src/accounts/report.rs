@@ -16,13 +16,26 @@ pub(super) fn report(tried: &str, said: &str) -> String {
 fn harmless(said: &str) -> String {
     let mut out = String::new();
     // Together, so that an address or a pair of a name and its value goes whole.
-    for (at, word) in said.split_whitespace().enumerate() {
+    let all: Vec<&str> = said.split_whitespace().collect();
+    // A code can be written in two parts, such as `123 456` or `WDJB MJHT`.
+    let part = |word: &&str| {
+        let inside = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let all = |is: fn(&char) -> bool| inside.len() >= 3 && inside.chars().all(|c| is(&c));
+        (all(char::is_ascii_digit), all(char::is_ascii_uppercase))
+    };
+    let pair = |one: Option<&&str>, two: Option<&&str>| {
+        let ((digits, capitals), (more, others)) = (one.map_or((false, false), part), two.map_or((false, false), part));
+        digits && more || capitals && others
+    };
+    for (at, word) in all.iter().copied().enumerate() {
+        let parted =
+            pair(at.checked_sub(1).and_then(|at| all.get(at)), all.get(at)) || pair(all.get(at), all.get(at + 1));
         if at > 0 {
             out.push(' ');
         }
         let ends = |c: char| "\"'`()[]{}<>,;:.!?".contains(c);
         let inside = word.trim_matches(ends);
-        if is_harmless(inside) {
+        if inside.is_empty() || is_harmless(inside) && !parted && !crate::secretish::text(inside) {
             out.push_str(word);
         } else {
             let (before, after) = word.split_once(inside).expect("it was cut out of it");
@@ -42,7 +55,7 @@ fn is_harmless(word: &str) -> bool {
     let number = is_number && word.len() <= 5 || word.split('.').count() == 3 && is_number;
     let plain = |c: char| c.is_ascii_alphabetic() || "-_'’".contains(c);
     // Codes to type in are written like `WDJB-MJHT`.
-    let shouts = word.contains('-') && !word.contains(char::is_lowercase);
+    let shouts = word.contains('-') && word.contains(char::is_uppercase) && !word.contains(char::is_lowercase);
     number || word.len() <= 20 && word.chars().all(plain) && !shouts
 }
 
@@ -55,6 +68,7 @@ mod tests {
         for reason in [
             "Token exchange failed: 401 Unauthorized (invalid_grant).",
             "Claude Code 2.1.248 or newer isn't installed.",
+            "HTTP 401 - ACCESS denied, status 403",
             "ProviderAuthError: device-code expired, try again!",
         ] {
             assert_eq!(harmless(reason), reason);
@@ -71,6 +85,9 @@ mod tests {
             "token=lamp",
             "user:lamp",
             "Zażółć",
+            "123 456",
+            "WDJB MJHT",
+            "gsk_lampoil",
         ] {
             for around in ["{}", "It failed ({}).", "key \"{}\", please"] {
                 let said = harmless(&around.replace("{}", secret));
