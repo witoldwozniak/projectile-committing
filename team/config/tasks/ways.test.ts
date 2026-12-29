@@ -317,3 +317,108 @@ test("a Worker whose rights were lowered asks for each tool that could do someth
 	}
 	expect((await world.sessions()).length).toBe(threads)
 }, LIMIT)
+
+test("one word of the user has a Worker go on after a missed change, with the step that waited", async () => {
+	const id = `task_way${++count}`
+	const [gate, files] = [join(world.home, `gate${count}`), ["a", "b"].map((name) => join(world.home, `did${count}${name}`))] as const
+	const say = (goal: string) => world.work(goal, wait(gate), touch(files[0]!), touch(files[0]!), touch(files[1]!), failed)
+	say(`Click ${id}`)
+	await begins(id, `Click ${id}`)
+	const session = await worker(id)
+	await until("the first step to run", async () => (await world.steps(session))[0]?.state.status === "running" && (await pending(session)).length === 0)
+	await seen()
+	await world.tracker!.unseen(async () => {
+		change("agent", id, { position: 3 })
+		change("user", id, { position: 4 })
+	})
+	writeFileSync(gate, "")
+	await until("the question", async () => (await world.events(id)).at(-1)?.what === "asked" && (await world.task(id)).fields.state === "needs_user")
+	const asked = (await world.events(id)).at(-1)
+	expect(asked).toMatchObject({ asks: "go_on", leads_to: { session } })
+	expect(asked.why).toContain("A change of this task was missed")
+	expect(asked.why).toContain("“full_access”")
+	expect((await pending(session)).length).toBe(1)
+	expect(existsSync(files[0]!)).toBe(false)
+	// Nobody's step is done by the click itself: the Worker does it again, and by then nothing holds it back.
+	starts(id)
+	await until("both steps", () => existsSync(files[0]!) && existsSync(files[1]!))
+	expect((await world.steps(session)).filter(({ state }) => state.status === "error").length).toBe(1)
+	await until("its end", async () => (await world.task(id)).fields.state === "failed")
+	expect((await world.events(id)).filter(({ what }) => what === "asked")).toHaveLength(1)
+}, LIMIT)
+
+test("a Worker whose task gives less doesn't get that offer", async () => {
+	const id = `task_way${++count}`
+	const [gate, file] = [join(world.home, `gate${count}`), join(world.home, `did${count}`)]
+	world.work(`Less ${id}`, wait(gate), touch(file), failed)
+	await begins(id, `Less ${id}`)
+	const session = await worker(id)
+	await seen()
+	await world.tracker!.unseen(async () => {
+		change("agent", id, { position: 3 })
+		change("user", id, { permissions: "ask_first" })
+	})
+	writeFileSync(gate, "")
+	await until("the question", async () => (await pending(session)).length > 0 && (await world.task(id)).fields.state === "needs_user")
+	expect((await world.events(id)).at(-1)).toMatchObject({ what: "asked", text: expect.stringContaining("waits for an approval") })
+	expect((await world.events(id)).at(-1).asks).toBeUndefined()
+	expect(existsSync(file)).toBe(false)
+}, LIMIT)
+
+/** A Worker that is held back because of a missed change, which said `first`. */
+async function heldBack(first: object) {
+	const id = `task_way${++count}`
+	const [gate, file] = [join(world.home, `gate${count}`), join(world.home, `did${count}`)]
+	for (const goal of [id, `Second ${id}`, `Third ${id}`]) world.work(goal, wait(gate), touch(file), touch(file), failed)
+	await begins(id, id)
+	const session = await worker(id)
+	await until("the first step to run", async () => (await world.steps(session))[0]?.state.status === "running")
+	await seen()
+	await world.tracker!.unseen(async () => {
+		change("agent", id, { position: 3 })
+		change("agent", id, first)
+	})
+	writeFileSync(gate, "")
+	await until("the question", async () => (await world.task(id)).fields.state === "needs_user")
+	return { id, file, session }
+}
+
+test("the held back Worker itself goes on with a goal that was changed meanwhile, and hears it", async () => {
+	const { id, file, session } = await heldBack({ goal: `Second task_way${count + 1}` })
+	expect((await world.events(id)).at(-1)).toMatchObject({ asks: "go_on", text: `Go on like that? Second ${id}` })
+	starts(id)
+	await until("its end", async () => (await world.task(id)).fields.state === "failed")
+	expect((await world.task(id)).fields.session).toBe(session)
+	expect(existsSync(file)).toBe(true)
+	const word = (await heard(session)).find((text) => text.includes("The user has you go on"))
+	expect(word).toContain("It was changed since you began")
+	expect(word).toContain(`> Second ${id}`)
+}, LIMIT)
+
+for (const [when, order] of [["before the click", (again: () => void, click: () => void) => (again(), click())], ["right after the click", (again: () => void, click: () => void) => (click(), again())]] as const) {
+	test(`a goal that an agent changes a second time ${when} is shown before anything runs`, async () => {
+		const { id, file, session } = await heldBack({ goal: `Second task_way${count + 1}` })
+		order(() => change("agent", id, { goal: `Third ${id}` }), () => starts(id))
+		await until("the second question", async () => (await world.events(id)).at(-1)?.text === `Start it like that? Third ${id}`)
+		await until("the Worker to stop", async () => !(await world.active()).includes(session))
+		expect(await pending(session)).toEqual([])
+		await seen()
+		expect(existsSync(file)).toBe(false)
+		expect((await world.task(id)).fields).toMatchObject({ state: "failed", session })
+		starts(id)
+		await until("the step", () => existsSync(file))
+		await until("its end", async () => (await world.events(id)).at(-1)?.what === "failed")
+		expect((await world.task(id)).fields.session).toBe(session)
+		expect((await heard(session)).filter((text) => text.includes("The user has you go on"))).toEqual([expect.stringContaining(`> Third ${id}`)])
+	}, LIMIT)
+}
+
+test("a held back Worker is stopped when another one gets its task", async () => {
+	const { id, session } = await heldBack({ position: 4 })
+	change("user", id, { check: "It is done.", place: { folder }, agent: "reviewer" })
+	starts(id)
+	await until("another Worker", async () => (await world.task(id)).fields.session !== session)
+	await until("the first to stop", async () => !(await world.active()).includes(session))
+	expect(await pending(session)).toEqual([])
+	expect((await world.events(id)).filter(({ text }) => text.includes("was stopped by the user"))).toEqual([])
+}, LIMIT)

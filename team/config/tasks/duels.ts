@@ -105,6 +105,8 @@ export interface Around {
 	one<T>(task: string, work: () => Promise<T>): Promise<T>
 	/** Writes the steps down, then does them. */
 	do(about: string, steps: any[]): Promise<boolean>
+	/** What a Worker began with (`begun:` in the storage), as if its task had named `model`. */
+	withModel(begun: string, model: Choice): string
 	/** Whether the user ended the task or put it back, whatever an agent wrote into it since. */
 	endedByUser(task: Kept<Task>): Promise<boolean>
 	works(session: Session): boolean
@@ -190,7 +192,8 @@ export class Duels {
 	/** Whether the task is left alone by the manager: it was given to several, or its duel hasn't begun. */
 	async waits(task: string): Promise<boolean> {
 		const found = await this.of(task)
-		if (found) return found.duel.stage !== "runs"
+		// The winner of a decided one is a task like any other.
+		if (found) return found.duel.stage !== "runs" && !(found.duel.stage === "over" && found.duel.winner === task)
 		// Also when the record of the duel was removed since.
 		if ([...(await this.#all()).values()].some((known) => known.task === task)) return true
 		return (await this.#with(await this.around.task(task))).length > 0
@@ -453,7 +456,11 @@ export class Duels {
 		for (const task of known.attempts) {
 			await this.around.one(`task:${task}`, async () => {
 				const model = known.models[task]
-				if (model && (await this.around.task(task))) await this.around.do(task, [{ change: { as, task, set: { model } } }])
+				if (!model || !(await this.around.task(task))) return
+				const begun = await storage.get(`begun:${task}`)
+				// Its record named no model until now. With another one than at the beginning, another Worker would have to go on with it.
+				const same = typeof begun === "string" ? [{ keep: { key: `begun:${task}`, value: this.around.withModel(begun, model) } }] : []
+				await this.around.do(task, [...same, { change: { as, task, set: { model } } }])
 			})
 			if (task !== winner) await this.#endLoser(known, task, as, changed.at)
 		}

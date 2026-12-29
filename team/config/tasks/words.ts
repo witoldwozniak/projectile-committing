@@ -111,8 +111,8 @@ export const unanswered = (id: string, to: string) =>
 	`${FROM}\nNo answer came from ${to}, to which you wrote about your task ${id}, and none is to be expected now. Go on without it, or end the task with \`task_end\` and say what is missing.`
 
 /** The user started a task again whose Worker is still there. */
-export const goesOn = (record: Kept<Task>) =>
-	`${FROM}\nThe user has you go on with your task ${record.id}. What to do:\n${quoted(record.fields.goal)}\nEnd it with \`task_end\`, as before.`
+export const goesOn = ({ id, fields: { goal, check } }: Kept<Task>, other = false) =>
+	`${FROM}\nThe user has you go on with your task ${id}.${other ? " It was changed since you began, and this is what counts now." : ""} What to do:\n${quoted(goal)}\n${other && check ? `It is done when this holds:\n${quoted(check)}\n` : ""}End it with \`task_end\`, as before.`
 
 /** Something happened to a task that its Worker didn't say itself. */
 export function happened(record: Kept<Task>, what: string, why: string): string {

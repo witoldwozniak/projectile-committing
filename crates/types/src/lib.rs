@@ -11,6 +11,7 @@ mod command;
 mod family;
 mod item;
 mod message;
+pub mod naming;
 mod projects;
 pub mod recordings;
 mod request;

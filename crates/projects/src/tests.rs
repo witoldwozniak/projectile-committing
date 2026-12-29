@@ -369,6 +369,12 @@ fn the_search_finds_messages_channels_and_what_happened() {
     assert!(!found(&stage, "write a guide").contains(&before));
     stage.hear_tracker(edit(None));
     assert!(found(&stage, "paint the boat").is_empty());
+    // The agent gets the id of a thread, and the user reads its name.
+    stage.hear_tracker(edit(Some("Ask #first-room (session ses_first_room) to paint")));
+    assert_eq!(found(&stage, "first-room to paint"), ["Ask #first-room to paint"]);
+    stage.place = Place::Home;
+    let home = words(&mut self::drawn(stage));
+    assert!(home.contains("Ask #first-room to paint") && !home.contains("ses_first_room"), "{home}");
 }
 
 #[test]
@@ -3390,7 +3396,11 @@ fn an_open_question_of_a_worker_is_not_replaced_by_the_card() {
         (event(agent(THREAD), Happened::Failed, None), true),
         (event(Author::User, Happened::Started, None), true),
         (event(coordinator(), Happened::Wrote, Some(THREAD)), true),
+        (event(Author::User, Happened::Failed, None), true),
         (event(coordinator(), Happened::Started, None), false),
+        (event(coordinator(), Happened::Answered, None), false),
+        (event(coordinator(), Happened::Finished, None), false),
+        (event(coordinator(), Happened::Failed, None), false),
         (event(coordinator(), Happened::Wrote, Some("ses_land")), false),
         (event(agent(THREAD), Happened::Wrote, Some(THREAD)), false),
     ] {
@@ -3426,6 +3436,16 @@ fn the_card_says_when_nobody_knows_what_the_user_agreed_to() {
     let goal = said.rfind("Choose the lamp for the first room.").unwrap();
     assert!(place("Full access: it runs commands") < goal && place(SAYS) < goal, "{said}");
     place("More below, scroll to read it");
+    // On Home as well, where nothing scrolls by itself.
+    let mut stage = crate::scenes::held_long(Look::dark());
+    stage.place = Place::Home;
+    let mut home = drawn_in(stage, (640.0, 3000.0));
+    settle(&mut home);
+    let there = words(&mut home);
+    let there = &there[there.find("Go on like that?").unwrap()..];
+    let after = there.find(SAYS).unwrap_or_else(|| panic!("{there}"));
+    assert!(there.find("Full access: it runs commands").unwrap() < after, "{there}");
+    assert!(there[after..].contains("Choose the lamp for the first room."), "the goal stands below: {there}");
     let [_, _, _, high] = drawn.presented("gives-task_next_0").unwrap().0;
     assert!(high > 100.0, "{high}");
 }

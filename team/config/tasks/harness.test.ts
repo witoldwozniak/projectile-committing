@@ -14,7 +14,7 @@ function loading(times: number) {
 		model: { list: async () => (calls.push("models"), { data: ++asked > times ? [model] : [] }) },
 		session: { create: async () => void calls.push(asked > times ? "a conversation" : "a conversation without a model") },
 	}
-	return { harness: new Harness(() => ctx as any), calls, model }
+	return { harness: new Harness(() => ctx as any, () => ctx as any), calls, model }
 }
 
 test("the models of a folder are asked for until it is loaded", async () => {

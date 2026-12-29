@@ -237,6 +237,11 @@ pub trait ApprovalsHost: Host {
     fn stands_elsewhere(&self, _session: &str, _request: &Request) -> bool {
         false
     }
+    /// The user typed while a card had the keyboard in the place of the text box of `session`. They were in the middle of a
+    /// message, so that goes on. Returns whether the key did something there.
+    fn typed(&mut self, _session: &str, _ev: &KeyEvent) -> bool {
+        false
+    }
 }
 
 /// The requests to answer in `session`, which works in `directory`, in the order they came.

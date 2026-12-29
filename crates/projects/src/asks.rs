@@ -866,7 +866,9 @@ fn newest<'a, H: ProjectsHost>(s: &'a H, record: &Record, task: &Task) -> Option
                 }
             }
             Happened::Asked => others = Some((other, event)),
-            Happened::Answered | Happened::Finished | Happened::Failed => open = None,
+            Happened::Answered | Happened::Finished | Happened::Failed if by_worker || *by == Author::User => {
+                open = None
+            }
             Happened::Started if *by == Author::User => open = None,
             // An agent answered it in the user's place.
             Happened::Wrote if !by_worker && leads_to(event, worker) => open = None,
@@ -982,12 +984,8 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
     let unknown = goes_on && !s.projects().kept().agreed.contains_key(&record.id);
     let unknown = unknown.then(|| line("Changed", UNKNOWN.to_owned(), look.waits));
     let changed = unknown.or_else(|| changed_since(s, record, task).map(|words| line("Changed", words, look.waits)));
-    // What scrolls begins with what the user mustn't miss. A goal can be long, and an agent wrote it.
-    let first: Vec<El> = if in_thread {
-        rights.into_iter().chain(changed).chain([goal]).collect()
-    } else {
-        [goal].into_iter().chain(changed).chain(rights).collect()
-    };
+    // It begins with what the user mustn't miss. A goal can be long, and an agent wrote it.
+    let first = rights.into_iter().chain(changed).chain([goal]);
     let said = asked(s, record, task).map(|words| line("An agent says", words, look.muted));
     let all = col().w_full().shrink_by(0.0).gap(space::XS).children(first).children(gives).children(said);
     let all = if in_thread { scrolls(s, format!("gives-{}", record.id), all) } else { all };

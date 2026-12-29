@@ -1,5 +1,6 @@
 // Duels on a real OpenCode server, with three names of the stand-in model.
 
+import { Database } from "bun:sqlite"
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -404,6 +405,116 @@ test("the winner goes on by itself when the server ends just after its task was 
 	await until("the winner to end again", async () => (await world.events(attempts[1]!)).some(({ text }) => text.includes("Open.")), 40_000)
 	expect((await world.events(attempts[1]!)).filter(({ what }) => what === "asked")).toEqual([])
 }, LIMIT)
+
+/** A duel that `heron-2` won, whose Worker does `turns` then and is in the first of them. */
+async function won(name: string, ...turns: object[]) {
+	const { id: project, folder } = await world.project(name)
+	const coordinator = await world.session(folder)
+	const goal = `Win, ${name}`
+	for (const model of ["heron-2", "wagtail-3"]) world.answers.unshift({ model, said: `What to do:\n> ${goal}`, turns: [end("done", "Lit."), { text: "(quiet)" }] })
+	world.answer("chose yours", ...(turns as any[]))
+	const { duel, task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL])
+	await until("the choice to be due", async () => (await state(task)) === "needs_user", 30_000)
+	const [winner, session] = [attempts[0]!, await sessionOf(attempts[0]!)]
+	await world.choose(duel, { winner })
+	await until("its next step", async () => (await world.steps(session)).at(-1)?.state.status === "running" && (await state(winner)) === "working")
+	return { winner, session, coordinator }
+}
+
+test("the user stops the winner of a duel, and the same Worker goes on when they start it again", async () => {
+	const { winner, session } = await won("and be stopped", shell("sleep 60"), end("done", "Not this one."))
+	world.answer("The user has you go on", end("done", "It is open now."))
+	const now = await world.task(winner)
+	await world.save(winner, { ...now.fields, state: "failed" }, now.revision)
+	await until("it to stop", async () => !(await world.active()).includes(session))
+	const { fields, revision } = await world.task(winner)
+	await world.start(winner, { ...fields }, revision)
+	await until("its end", async () => (await state(winner)) === "done")
+	expect(await sessionOf(winner)).toBe(session)
+}, LIMIT)
+
+test("the winner of a duel goes on with one click when it is held back afterward", async () => {
+	if (!world.tracker) return
+	const gate = join(world.home, "gate-winner")
+	const { winner, session, coordinator } = await won("and be held back", shell(`while [ ! -e ${gate} ]; do sleep 0.1; done`), shell("touch won"))
+	world.answer("The user has you go on", shell("touch won"), end("done", "It is open now."))
+	await Bun.sleep(1000)
+	await world.tracker.unseen(async () => {
+		for (const position of [7, 8]) {
+			const { revision, fields } = await world.task(winner)
+			saves(coordinator, winner, { ...fields, position }, revision)
+		}
+	})
+	writeFileSync(gate, "")
+	await until("the question", async () => (await state(winner)) === "needs_user")
+	expect((await world.events(winner)).at(-1)).toMatchObject({ what: "asked", asks: "go_on" })
+	const { fields, revision } = await world.task(winner)
+	await world.start(winner, { ...fields }, revision)
+	await until("its end", async () => (await state(winner)) === "done")
+	expect(await sessionOf(winner)).toBe(session)
+	expect(existsSync(join((await world.info(session)).location.directory, "won"))).toBe(true)
+}, LIMIT)
+
+for (const [way, then] of [["is allowed", "done"], ["is over, because the user gives up the duel", "failed"], ["is over, because the user puts back what was given", "failed"], ["is over, because the user chooses the other one", "failed"]] as const)
+	test(`an attempt whose change was missed is held back until its step ${way}, and nobody hears its model`, async () => {
+		if (!world.tracker) return
+		const { id: project, folder } = await world.project(`held-${way.length}`)
+		const coordinator = await world.session(folder)
+		const goal = `Hold it until its step ${way}`
+		const gate = join(world.home, `gate-${way.length}`)
+		world.answers.unshift({ model: "heron-2", said: `What to do:\n> ${goal}`, turns: [shell(`while [ ! -e ${gate} ]; do sleep 0.1; done`), shell("touch held-step"), end("done", "One."), { text: "(quiet)" }] })
+		world.answers.unshift({ model: "wagtail-3", said: `What to do:\n> ${goal}`, turns: [end("done", "Two."), { text: "(quiet)" }] })
+		const { duel, task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL])
+		const attempt = attempts[0]!
+		await begun(attempts)
+		const session = await sessionOf(attempt)
+		await until("its first step to run", async () => (await world.steps(session))[0]?.state.status === "running")
+		await Bun.sleep(1000)
+		await world.tracker.unseen(async () => {
+			for (const position of [3, 4]) {
+				const { revision, fields } = await world.task(attempt)
+				saves(coordinator, attempt, { ...fields, position }, revision)
+			}
+		})
+		writeFileSync(gate, "")
+		const pending = async () => (await world.call("GET", `session/${session}/permission`)).data as { id: string; message?: string }[]
+		await until("its next step to be asked about", async () => (await pending()).length > 0 && (await state(attempt)) === "needs_user" && (await state(task)) === "needs_user")
+		expect((await pending())[0]!.message).toContain("A change of this task was missed")
+		const file = join((await world.info(session)).location.directory, "held-step")
+		expect(existsSync(file)).toBe(false)
+		// Neither its question nor what it would say about the task.
+		const told = async () => (await Promise.all([task, ...attempts].map((id) => world.events(id)))).flat()
+		expect((await told()).filter(({ asks, text }) => asks || text.includes("like that?"))).toEqual([])
+		expect(JSON.stringify(await told())).not.toMatch(/heron|wagtail/i)
+		// Nor does the program take it for shown, which would make a later start the user's word for all that the task says.
+		const kept = new Database(join(world.home, ".local/share/opencode/opencode.db"), { readonly: true })
+		const keys = kept.query<{ key: string }, []>("select key from kv").all().map(({ key }) => key)
+		kept.close()
+		expect(keys.some((key) => key.endsWith(`begun:${attempt}`))).toBe(true)
+		expect(keys.filter((key) => key.endsWith(`shown:${attempt}`))).toEqual([])
+		if (then === "done") {
+			await world.call("POST", `session/${session}/permission/${(await pending())[0]!.id}/reply`, { decision: "once" })
+			await until("the step", () => existsSync(file))
+			// The rest is asked about too, because nothing says that the user wants it like this.
+			await until("its end", async () => {
+				for (const { id } of await pending()) await world.call("POST", `session/${session}/permission/${id}/reply`, { decision: "once" })
+				return (await told()).some(({ what, text }) => what === "asked" && text.startsWith("2 of 2 attempts have a result"))
+			})
+			expect(JSON.stringify(await told())).not.toMatch(/heron|wagtail/i)
+			return expect(await state(attempt)).toBe("done")
+		}
+		if (way.includes("gives up")) await world.choose(duel, "none")
+		else if (way.includes("chooses")) await world.choose(duel, { winner: attempts[1]! })
+		else {
+			const { revision, fields } = await world.task(task)
+			await world.save(task, { ...fields, state: "next" }, revision)
+		}
+		await until("it to be stopped", async () => (await state(attempt)) === "failed" && (await pending()).length === 0 && !(await world.active()).includes(session))
+		await Bun.sleep(1000)
+		expect(existsSync(file)).toBe(false)
+		expect(await state(attempt)).toBe("failed")
+		expect((await told()).filter(({ asks, text }) => asks || text.includes("like that?"))).toEqual([])
+	}, LIMIT)
 
 test("an attempt that wasn't chosen does nothing more by itself, and one that somebody puts back holds up nobody", async () => {
 	if (!world.tracker) return

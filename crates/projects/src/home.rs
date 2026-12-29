@@ -368,7 +368,7 @@ fn quote<H: ProjectsHost>(s: &H, edits: &Edits, on: &MessageRef) -> Option<Strin
         Some(newer) => (*newer)?.to_owned(),
         None => text,
     };
-    Some(text.split_whitespace().take(30).collect::<Vec<_>>().join(" "))
+    Some(types::naming::shown(&text).split_whitespace().take(30).collect::<Vec<_>>().join(" "))
 }
 
 /// A row that leads to a message, with a button at its end.

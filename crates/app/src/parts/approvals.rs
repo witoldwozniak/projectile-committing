@@ -3,7 +3,7 @@
 use approvals::{ApprovalsHost, OnScreen, Polled, State};
 use host::Host as _;
 use opencode_ui::popup;
-use rune::{El, KeyEvent, Tx};
+use rune::{El, Key, KeyEvent, Tx};
 use types::{Ask, Questions, Request, Update, tracker};
 
 use crate::app::App;
@@ -25,6 +25,20 @@ impl ApprovalsHost for App {
     fn stands_elsewhere(&self, session: &str, request: &Request) -> bool {
         beside(self, session, request).is_some()
     }
+    fn typed(&mut self, session: &str, ev: &KeyEvent) -> bool {
+        // A thread that has no text box has nothing that the words could go on in.
+        if !types_words(ev) || !self.writes_in(session) {
+            return false;
+        }
+        let Some(draft) = self.text_box.state.draft_mut(session) else { return false };
+        draft.edit.key(ev, None);
+        true
+    }
+}
+
+/// Whether the key writes or takes back words, and does nothing else, such as sending them.
+fn types_words(ev: &KeyEvent) -> bool {
+    matches!(ev.key, Key::Text(_) | Key::Backspace | Key::Delete)
 }
 
 /// The other chat on screen where `request` stands, and not in that of `session`. The card has to be seen there.
@@ -68,14 +82,22 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return changed;
     }
     popup::dismiss(s, tx);
-    // What waits never takes the keyboard from another chat, where the person may be in the middle of a word.
+    // What waits never takes the keyboard from somebody who may be in the middle of a word elsewhere: in another chat, or
+    // in whatever stands on the display.
     let writes = s.talks_in().to_owned();
-    if swapped.contains(&writes) && !focus(s, tx) {
+    if swapped.contains(&writes) && !types_elsewhere(s, &writes, tx) && !focus(s, tx) {
         // The text box takes the keyboard back, and a thread has none.
         let has_one = s.writes_in(&writes);
         s.text_box.state.draft_mut(&writes).into_iter().for_each(|draft| draft.edit.focused = has_one);
     }
     true
+}
+
+/// Whether the keyboard is where one types, and not under the messages of `session`. A button elsewhere doesn't count: the
+/// keyboard can come to one by itself, when what had it goes.
+fn types_elsewhere(s: &App, session: &str, tx: &Tx) -> bool {
+    let on_display = ::projects::typing_in_display(tx) == Some(true);
+    !tx.focus_within(&crate::view::foot_key(session)) && (tx.text_focused() || on_display || covered(s))
 }
 
 /// Gives the keyboard to what waits in the chat that has it, if something does. It goes to the card and not to a button, so
@@ -135,7 +157,7 @@ pub fn trouble(s: &App, session: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use opencode::testing::{approval, session};
-    use rune::{AppSpec, Env, Key, Runtime};
+    use rune::{AppSpec, Env, Runtime};
 
     use super::*;
     use crate::app::Page;
@@ -204,14 +226,14 @@ mod tests {
         event(&mut drawn, "permission.asked", approval(ROOT));
         assert!(drawn.find("prompt").is_none() && drawn.find(CARD).is_some());
         drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
-        // What was meant for the text box goes nowhere, and presses no button.
-        [Key::Text("l".into()), Key::Text(" ".into()), Key::Enter].into_iter().for_each(|key| press(&mut drawn, key));
-        assert_eq!(drawn.state.writing().edit.text, "Hel");
+        // What was meant for the text box goes there, and presses no button.
+        [Key::Text("lo".into()), Key::Text(" ".into()), Key::Enter].into_iter().for_each(|key| press(&mut drawn, key));
+        assert_eq!(drawn.state.writing().edit.text, "Hello ");
         assert!(!drawn.state.store.answering("per_ses_root"));
         event(&mut drawn, "permission.replied", serde_json::json!({"requestID": "per_ses_root"}));
         assert!(drawn.find("prompt").is_some() && drawn.find(CARD).is_none());
-        press(&mut drawn, Key::Text("lo".into()));
-        assert_eq!(drawn.state.writing().edit.text, "Hello");
+        press(&mut drawn, Key::Text("you".into()));
+        assert_eq!(drawn.state.writing().edit.text, "Hello you");
         // From the card, Tab goes to its first button.
         event(
             &mut drawn,
