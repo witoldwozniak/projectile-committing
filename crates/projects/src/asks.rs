@@ -872,7 +872,7 @@ pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
         return Some(card(s, record, task));
     }
     let (who, words) = match newest(s, record) {
-        Some((by, event)) => (name_of(s, by), event.why.as_ref().unwrap_or(&event.text).clone()),
+        Some((by, event)) => (name_of(s, by), asked_in(task, event)),
         None => (format!("#{}", s.name(session)), "It waits for you, and didn't say why.".to_owned()),
     };
     let words = rune::text(words).selectable(true).font(text::BODY).color(look.text).wrap_anywhere();
@@ -893,9 +893,16 @@ pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     Some(asked)
 }
 
+/// The question itself. In front of it can stand the goal of the task, which is shown beside it.
+fn asked_in(task: &Task, event: &Event) -> String {
+    let words = event.why.as_ref().unwrap_or(&event.text);
+    words.strip_prefix(&format!("{}: ", bits::flat(&task.goal))).unwrap_or(words).to_owned()
+}
+
 /// What the Worker of the task asked last.
 pub fn question<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
-    newest(s, record).map(|(_, event)| event.why.as_ref().unwrap_or(&event.text).clone())
+    let Content::Task(task) = &record.content else { return None };
+    newest(s, record).map(|(_, event)| asked_in(task, event))
 }
 
 /// What an agent wrote last about why the task waits.

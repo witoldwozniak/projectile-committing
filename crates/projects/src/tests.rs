@@ -2971,6 +2971,27 @@ fn a_question_stands_in_the_thread_of_its_worker() {
     assert!(says(&drawn, "Choose the lamp").contains(&"Choose the lamp for the first room, works".to_owned()));
 }
 
+/// A long question keeps its lines where it is read, and begins at once where only its beginning is shown.
+#[test]
+fn a_question_with_many_lines_is_whole_in_its_thread() {
+    let mut stage = crate::scenes::answer(Look::dark());
+    let mut asks = sample::asks("task_next_0", "ses_player_guide");
+    asks.id = "event_long".into();
+    let tracker::Content::Event(event) = &mut asks.content else { panic!("it is an event") };
+    let question = "Hello.\n\nWhich lamp?\n- The old one\n- The new one";
+    (event.why, event.text) = (None, format!("Choose the lamp for the first room: {question}"));
+    stage.hear_tracker(tracker::Update::Record(Box::new(asks)));
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(said.contains(question) && !said.contains("room: Hello"), "{said}");
+    drawn.update(|s, _| s.place = Place::Home);
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(said.contains("\nHello. Which lamp? - The old one"), "{said}");
+    assert!(said.contains("room: Hello. Which lamp? - The old one"), "in the timeline: {said}");
+}
+
 /// A change of its task was missed, so nobody knows whether the user wants it like that. One click is the answer.
 #[test]
 fn a_worker_that_is_held_back_goes_on_with_one_click() {
