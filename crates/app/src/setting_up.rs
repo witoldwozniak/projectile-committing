@@ -53,10 +53,11 @@ impl Program {
                 let tell = line.map_err(|why| why.to_string());
                 let tell =
                     tell.and_then(|line| serde_json::from_str(&line).map_err(|_| "a line that isn't known".into()));
-                if send.send(tell.map_err(|why| format!("What looks at this computer said {why}."))).is_err() {
-                    break;
+                // Once the window is closed nobody hears it. It is still read to the end: a program that can't write any more
+                // ends, and this one can be in the middle of an installation.
+                if send.send(tell.map_err(|why| format!("What looks at this computer said {why}."))).is_ok() {
+                    waker();
                 }
-                waker();
             }
             let ended = child.wait().map_or_else(|why| why.to_string(), |status| status.to_string());
             send.send(Err(format!("What looks at this computer has ended ({ended}). \"Check again\" starts it anew.")))
