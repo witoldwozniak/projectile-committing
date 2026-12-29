@@ -378,7 +378,7 @@ does.
 - `check` asks for `rows`: what the app needs from this computer, and whether it is `there`, `missing` or `unknown`. Only what
   is `missing` in the group `start` keeps the team from starting. `shows` is what the button will do, and `copy` a command for
   a terminal, where no button can do it. `steps` are what the user does first, and `link` is a page of the web that a button
-  opens, only with `https`. A field that is `secret` is drawn covered, and is empty after the click and once the page is left.
+  opens, only with `https`. `goes` names another page of the window, where the user does it: `accounts` or `tools`. A field that is `secret` is drawn covered, and is empty after the click and once the page is left.
 - `do` does what the button of the row with this `id` says, with what was typed in its `fields`. `shown` is what
   `shows` said beside the button: when that is another by now, nothing is done, and the `problem` says so. `wrote` are the lines that
   the step writes, and `link` is a page that the user has to go to for the step to go on. At its end come the `rows` anew and then `ended`, with the `problem` when it didn't work.

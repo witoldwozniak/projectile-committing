@@ -91,6 +91,8 @@ fn one<H: SetupHost>(s: &H, one: &Row) -> El {
         Is::There => (Mark::Done, "Done"),
         Is::Missing if one.group == Group::Start => (Mark::Waits, "Missing"),
         Is::Missing => (Mark::Quiet, "Not there"),
+        // The page that it leads to says how it is.
+        Is::Unknown if one.goes.is_some() => (Mark::Quiet, ""),
         Is::Unknown => (Mark::Quiet, "Not known"),
     };
     let title = rune::text(one.title.clone()).font(text::NAME).color(look.text).wrap().grow(1.0).min_w(0.0);
@@ -115,6 +117,10 @@ fn one<H: SetupHost>(s: &H, one: &Row) -> El {
     }
     if let Some(link) = one.link.as_ref().filter(|_| !changes) {
         buttons.push(opens(s, &format!("setup-link-{id}"), link));
+    }
+    if let Some(goes) = one.goes.as_ref().filter(|_| s.has_team()) {
+        let (page, button) = (goes.page, look::button(look, &format!("setup-opens-{id}"), &goes.label));
+        buttons.push(button.fill(look.selected).on_press(move |s: &mut H, tx: &mut Tx| s.open_page(page, tx)));
     }
     if let Some(says) = one.button.as_ref().filter(|_| changes) {
         let button = look::button(look, &format!("setup-do-{id}"), says).fill(look.selected);
@@ -245,7 +251,7 @@ fn copies<H: SetupHost>(s: &H, id: &str, command: &str) -> El {
         .radius(corner::ROW)
         .border(size::LINE, look.line)
         .child(shown.grow(1.0).min_w(0.0))
-        .children(s.has_terminal().then(|| {
+        .children(s.has_team().then(|| {
             let what = command.to_owned();
             look::button(look, &format!("setup-run-{id}"), "Run it here")
                 .fill(look.selected)

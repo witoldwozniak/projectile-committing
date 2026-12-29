@@ -30,9 +30,11 @@ export const here: At = {
 	computer,
 	read: (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined),
 	fetch: (address, init) => fetch(address, init),
-	async run(command, say, { input, limit } = {}) {
-		// What may take only so long, such as a sign-in, may be cut off too.
-		if (say && input === undefined && limit === undefined) return installs(command, say)
+	async run(command, say, { input, limit, whole } = {}) {
+		if (whole) {
+			if (input !== undefined || limit !== undefined) throw new Error("What nothing may cut off has no limit, and what it reads would be lost.")
+			return installs(command, say ?? (() => {}))
+		}
 		const child = Bun.spawn(command, { stdio: [input === undefined ? "ignore" : new Blob([input]), "pipe", "pipe"], timeout: limit })
 		const read = async (stream: ReadableStream<Uint8Array>, most = Infinity) => {
 			const decoder = new TextDecoder()

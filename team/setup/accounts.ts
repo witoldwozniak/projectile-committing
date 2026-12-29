@@ -172,6 +172,33 @@ async function server<T>(at: At, path: string, input?: object): Promise<T> {
 }
 const RPC = "rpc/projectile-committing.setups"
 
+export const models: Row = {
+	id: "models",
+	group: "extra",
+	title: "Model providers",
+	why: "Agents answer with the models of a provider: with a key, or signed in with a subscription.",
+	async check(at) {
+		if (!at.server) return { state: "unknown", says: "You connect them once the team runs." }
+		const { data } = await server<{ data: { name: string; source?: string; connections: unknown[] }[] }>(at, "integration")
+		// Those of MCP servers belong to the tools.
+		const connected = data.filter(({ source, connections }) => source !== "mcp" && connections.length > 0).map(({ name }) => name)
+		const goes = { label: "Open Accounts", page: "accounts" } as const
+		if (connected.length === 0) return { state: "missing", says: "None is connected, so no agent can answer yet.", goes }
+		return { state: "there", says: `Connected: ${connected.join(", ")}.`, goes }
+	},
+}
+
+export const tools: Row = {
+	id: "tools",
+	group: "extra",
+	title: "Command-line tools for agents",
+	why: "Agents can use tools such as `gh`, `cf` and `just`. None of them is needed.",
+	async check(at) {
+		if (!at.server) return { state: "unknown", says: "You pick them once the team runs." }
+		return { state: "unknown", says: "Which are installed and signed in, and how far agents may go with each, is on a page of its own.", goes: { label: "Open it", page: "tools" } }
+	},
+}
+
 /** The repositories on GitHub of the projects that the team knows. */
 async function repositories(at: At) {
 	const projects = await server<{ canonical: string }[]>(at, "project")

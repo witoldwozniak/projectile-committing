@@ -208,7 +208,7 @@ test("a line that can't be read is never repeated", async () => {
 test("what a step starts goes on to its end, whoever is gone meanwhile", async () => {
 	const step = `
 		import { here } from ${JSON.stringify(join(import.meta.dir, "run.ts"))}
-		const { code, errors } = await here.run(["sh", "-c", 'echo began; until [ -e "$HOME/go" ]; do sleep 0.02; done; i=0; while [ $i -lt 20000 ]; do echo "Installing: lamp $i"; i=$((i+1)); done; echo last >&2; touch "$HOME/through"; exit 3'], (line) => { if (/began|last|lamp 19999$/.test(line)) console.log(line) })
+		const { code, errors } = await here.run(["sh", "-c", 'echo began; until [ -e "$HOME/go" ]; do sleep 0.02; done; i=0; while [ $i -lt 20000 ]; do echo "Installing: lamp $i"; i=$((i+1)); done; echo last >&2; touch "$HOME/through"; exit 3'], (line) => { if (/began|last|lamp 19999$/.test(line)) console.log(line) }, { whole: true })
 		console.log(code, errors.endsWith("last\\n"))`
 	writeFileSync(join(home, "step.ts"), step)
 	const start = () => Bun.spawn([process.execPath, join(home, "step.ts")], { env: { PATH: process.env.PATH, HOME: home }, stdout: "pipe", detached: true })
