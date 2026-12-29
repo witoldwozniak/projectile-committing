@@ -1,7 +1,7 @@
 //! The frame of the display: tabs, two sides beside each other when there is room, the sheet with what can be opened, and
 //! the dialog over the window.
 
-use look::{Look, corner, motion, size, space, text};
+use look::{Look, Ringed, corner, motion, size, space, text};
 use rune::memo::layout_size;
 use rune::{El, Key, KeyEvent, Mods, Tx, col, el, row};
 use rune_core::time::Instant;
@@ -289,7 +289,7 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .label(if is_new { format!("{name}, new") } else { name })
         .a11y_selected(open)
         .focusable(true)
-        .focus_ring(2.0, -2.0, look.accent)
+        .ring_inside(look)
         .h_full()
         .shrink_by(0.0)
         .max_w(200.0)

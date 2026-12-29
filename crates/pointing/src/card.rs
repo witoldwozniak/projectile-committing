@@ -1,6 +1,6 @@
 //! The card above the text box: everything that would go into the message, before anything does.
 
-use look::{Look, corner, size, space, text};
+use look::{Look, Ringed, corner, size, space, text};
 use rune::{El, SurfaceFit, Tx, col, el, row};
 use rune_theme_opencode::icons;
 
@@ -96,7 +96,7 @@ fn body<H: PointingHost>(s: &H, look: &Look, offer: &Offer, session: &str) -> El
             .label(says.clone())
             .help(says)
             .focusable(true)
-            .focus_ring(2.0, 0.0, look.accent)
+            .ring(look)
             // It gets smaller with the card and keeps its shape.
             .w_full()
             .max_w(high * width / height)

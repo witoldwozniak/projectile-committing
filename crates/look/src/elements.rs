@@ -55,6 +55,29 @@ pub fn icon_button(look: &Look, key: &str, says: &str, glyph: &'static Icon) -> 
         .child(icon(glyph, 16.0).color(look.muted))
 }
 
+/// The one ring that shows what has the keyboard. Nothing else in the app sets one, so that it is always the same and always
+/// in a color that can be seen: [`Look::text`], also on a button that is filled.
+pub trait Ringed {
+    /// Around it, outside.
+    fn ring(self, look: &Look) -> El;
+    /// Along its edge, inside: for what touches the next thing, or is cut off at its edge.
+    fn ring_inside(self, look: &Look) -> El;
+}
+
+impl Ringed for El {
+    fn ring(self, look: &Look) -> El {
+        self.focus_ring(size::RING, 0.0, look.text)
+    }
+    fn ring_inside(self, look: &Look) -> El {
+        self.focus_ring(size::RING, -size::RING, look.text)
+    }
+}
+
+/// Gives the same ring to whatever sets none, such as a part of Rune's. Call it in the view of each window.
+pub fn rings<S: 'static>(look: &Look, cx: &mut rune::Cx<S>) {
+    cx.focus_ring(size::RING, 0.0, look.text);
+}
+
 fn pressable(look: &Look, key: &str, says: &str) -> El {
     el().key(key.to_owned())
         .role("button")
@@ -65,7 +88,7 @@ fn pressable(look: &Look, key: &str, says: &str) -> El {
         .radius(corner::ROW)
         .hover(look.selected)
         .press(look.line)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
 }
 
 /// An emoji under a message, with how many gave it. Add `key` and `on_press`.

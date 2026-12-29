@@ -13,7 +13,8 @@ use rune::{Color, TextStyle};
 use rune_kit::Kit;
 
 pub use elements::{
-    Mark, badge, button, icon_button, line_across, line_down, mark, picture, project, reaction, wrapping_button,
+    Mark, Ringed, badge, button, icon_button, line_across, line_down, mark, picture, project, reaction, rings,
+    wrapping_button,
 };
 
 /// The fonts, for `AppSpec::fonts` and `AppSpec::families`: Inter and IBM Plex Mono, both under the SIL Open Font License.
@@ -33,6 +34,8 @@ pub mod corner {
 pub mod size {
     /// Lines between columns, and around the text box.
     pub const LINE: f32 = 1.0;
+    /// The ring around what has the keyboard.
+    pub const RING: f32 = 2.0;
     /// The strip of projects.
     pub const STRIP: f32 = 58.0;
     /// The column of channels.
@@ -112,7 +115,7 @@ pub struct Look {
     pub muted: Color,
     /// Text on [`Self::news`] and on a [`Tint::fill`].
     pub on_fill: Color,
-    /// The line at the open tab, and the ring around what has the keyboard.
+    /// The line at the open tab, and a button that is meant to be pressed. The ring is [`Ringed`].
     pub accent: Color,
     pub link: Color,
     /// Something waits for the user.
@@ -206,7 +209,7 @@ impl Look {
         (c.text_base, c.text_muted, c.text_faint, c.text_accent) = (self.text, self.muted, self.muted, self.link);
         (c.icon_base, c.icon_muted, c.icon_faint, c.icon_accent) = (self.text, self.muted, self.muted, self.link);
         (c.border_base, c.border_muted, c.border_strong) = (self.line, self.line, self.muted);
-        (c.border_focus, c.hover) = (self.accent, self.hover);
+        (c.border_focus, c.hover) = (self.text, self.hover);
         for (state, color) in [
             (&mut c.success, self.done),
             (&mut c.warning, self.waits),
@@ -268,5 +271,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The ring shows where the next key goes, so it has to be seen on whatever lies around it or under it.
+    #[test]
+    fn the_ring_is_seen_on_every_ground() {
+        for (name, look) in [("dark", Look::dark()), ("lighter", Look::lighter())] {
+            let plain = [look.side, look.chat, look.selected, look.raised, look.line, look.sunken];
+            let fills = look.tints.map(|tint| tint.fill);
+            for ground in plain.into_iter().chain([look.accent]).chain(fills) {
+                let seen = contrast(look.text, ground);
+                assert!(seen >= 3.0, "{name}: {seen:.1} on {ground:?}");
+            }
+        }
+    }
+
+    /// One place decides what the ring looks like. A part that set its own could be the one that nobody sees.
+    #[test]
+    fn nothing_else_sets_a_ring() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("it is in crates/");
+        let mut folders: Vec<_> =
+            std::fs::read_dir(crates).unwrap().map(|one| one.unwrap().path().join("src")).collect();
+        folders.retain(|folder| folder.is_dir() && !folder.starts_with(env!("CARGO_MANIFEST_DIR")));
+        let mut read = 0;
+        while let Some(folder) = folders.pop() {
+            for one in std::fs::read_dir(folder).unwrap() {
+                let path = one.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|end| end == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let at =
+                        text.lines().position(|line| line.contains("focus_ring") && !line.contains("no_focus_ring"));
+                    let at = at.map(|line| line + 1);
+                    assert_eq!(at, None, "{}: use `look::Ringed`", path.display());
+                    read += 1;
+                }
+            }
+        }
+        assert!(read > 100, "it read only {read} files");
     }
 }

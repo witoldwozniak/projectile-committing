@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use look::{Look, corner, size, space, text};
+use look::{Look, Ringed, corner, size, space, text};
 use rune::{El, TextEdit, Tx, col, row};
 use rune_kit::{TextArea, TextInput};
 use types::agents::{PermissionMode, Place};
@@ -541,7 +541,7 @@ fn pick<H: DuelHost>(s: &H, form: &Form, model: &Model) -> El {
         .checked(on)
         .label(format!("{}, {}", model.name, model.provider_name))
         .focusable(true)
-        .focus_ring(2.0, -2.0, look.accent)
+        .ring_inside(look)
         .h(look.row)
         .grow(1.0)
         .min_w(0.0)
@@ -624,7 +624,7 @@ fn uses<H: DuelHost>(s: &H, form: &Form) -> El {
         // With the keyboard the arrows scroll it.
         .scroll(rune::ScrollSpec::default())
         .focusable(true)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .gap(space::XS)
         .padding(space::M)
         .radius(corner::ROW)

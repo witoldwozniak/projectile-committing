@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use host::Place;
-use look::{Look, corner, motion, size, space};
+use look::{Look, Ringed, corner, motion, size, space};
 use rune::{El, PayloadHoverPhase, ScrollSpec, Side, Tx, col, el, row};
 
 use crate::bits::{self, Scrolled, count};
@@ -210,7 +210,7 @@ impl<H: ProjectsHost> Strip<'_, H> {
             .h(SLOT)
             .shrink_by(0.0)
             .center()
-            .focus_ring(2.0, -2.0, look.accent)
+            .ring_inside(look)
             .press_scale(motion::PRESSED)
             .child(icon)
             .child(mark)

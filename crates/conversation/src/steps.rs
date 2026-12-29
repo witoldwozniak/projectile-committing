@@ -1,7 +1,7 @@
 //! What an agent did on the way to its answer: a line for each step, which opens to what went in and what came out.
 
 use host::Beside;
-use look::{Look, corner, motion, size, space, text};
+use look::{Look, Ringed, corner, motion, size, space, text};
 use rune::{El, Icon, Tx, col, el, icon, row};
 use rune_kit::diff::{DiffState, DiffView};
 use rune_theme_opencode::icons as shared;
@@ -116,7 +116,7 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &
         .items_center()
         .radius(corner::ROW)
         .hover(look.hover)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .child(icon(glyph, 14.0).color(color))
         .child(rune::text(words).font(text::SMALL).color(color).truncate().shrink().min_w(0.0))
         .children((counts != (0, 0)).then(|| lines(look, Some(counts))))
@@ -234,7 +234,7 @@ pub(crate) fn files<H: ConversationHost>(
             .focusable(true)
             .hover(look.selected)
             .press_scale(motion::PRESSED)
-            .focus_ring(2.0, 0.0, look.accent)
+            .ring(look)
             .on_press(move |s: &mut H, tx: &mut Tx| s.show(item.clone(), how, tx))
     };
     row().w_full().flex_wrap().gap(space::XS).children(files.iter().enumerate().map(file))
