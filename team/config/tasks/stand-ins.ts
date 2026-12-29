@@ -53,6 +53,8 @@ export class Tracker {
 	away = false
 	/** Called before a change is saved, to do something in between. With `false` the change never arrives. */
 	before: ((id: string, fields: any) => boolean | void) | undefined
+	/** Called when something is about to be listed, to do something in between. */
+	listing: (() => void) | undefined
 	/** Whoever lists something waits for this. */
 	#unseen: Promise<void> | undefined
 	readonly #server: Bun.Server<undefined>
@@ -129,6 +131,7 @@ export class Tracker {
 			const { kind, skip = 0, limit = 100, revision, fields, id: record } = params.arguments
 			if (params.name === "list") {
 				await this.#unseen
+				this.listing?.()
 				// What it is now, and not when it was asked for.
 				const all = [...this.records.values()]
 				const found = all.filter((one) => !kind || one.kind === kind)

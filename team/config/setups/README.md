@@ -51,6 +51,16 @@ by its full path or through `npx`, a script in `package.json` that does, or a pr
 (OpenCode's own library: `Service.discover()` in `bun -e`) can still act as the user. What that leaves open is on the page itself (`LIMITS` in
 `crates/tools/src/page.rs`).
 
+`pass-cli` has a program in front, too, wherever agents may use it. It always uses the agents' sign-in, whatever a command did to
+the variables, so a script that calls it by its name can't reach the user's. A command that calls it by a path or a link, or names
+its variables, goes around that and is refused (`by_name` and `keeps` in `known.json`), also where the tool is free. A script that
+calls it by its full path with other variables isn't seen.
+
+`pass-cli` has a program in front, too, wherever agents may use it. It always uses the agents' sign-in, whatever a command did to
+the variables, so a script that calls it by its name can't reach the user's. A command that calls it by a path or a link, or names
+its variables, goes around that and is refused (`by_name` and `keeps` in `known.json`), also where the tool is free. A script that
+calls it by its full path with other variables isn't seen.
+
 ## What holding an automation back means
 
 A plugin can't pause an automation: OpenCode gives it no call for that. So OpenCode's own list still calls one that is held back

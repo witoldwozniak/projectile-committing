@@ -1,6 +1,9 @@
-// The two files that make the app menu start the team.
+// The two files that make the app menu start the team, and what the team's start needs beside them.
 
 import { REPOSITORY } from "../repository.ts"
+
+/** What `start.ts` consists of. The installed app has a copy of each, and doesn't start when one is missing. */
+export const START = ["start.ts", "control.ts", "terminals.ts", "home.ts", "problem.ts", "repository.ts"]
 
 /** The program behind the menu entry. It finds the window that was installed with it before any other. */
 export function launcher(app: string, bun: string) {

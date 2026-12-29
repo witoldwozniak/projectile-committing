@@ -742,7 +742,10 @@ export class Manager {
 			const about = { ...worker, goal: record.fields.goal, state: record.fields.state, ...(mark && { mark }) }
 			if (over) return { ...about, now: "ended", why: over }
 			const pass = await this.#mayRun(record, undefined, "same")
-			return pass instanceof Pass ? { ...about, now: "runs", why: "" } : { ...about, now: "less", why: pass }
+			if (pass instanceof Pass) return { ...about, now: "runs", why: "" }
+			// The user may have stopped it since the first look, and an agent's change on top of that looks like a missed one.
+			const since = await this.#isOver(worker.session, worker.task)
+			return since ? { ...about, now: "ended", why: since } : { ...about, now: "less", why: pass }
 		} catch (problem) {
 			if (!(problem instanceof Unreachable)) throw problem
 			return { ...worker, now: "unknown", why: problem.message }
@@ -991,7 +994,7 @@ export class Manager {
 			// It holds as long as the event is there. The window takes it back when it hears that there was nothing to stop.
 			// The task may have ended between the reading of the record and that of the user's word, so it is read once more.
 			if (await this.#cameLate((await this.#task(id)) ?? record, word)) return true
-			await this.#storage.set(`stop:${id}`, "new")
+			await this.#stopped(id, "user")
 			return true
 		}
 		const ours = await this.#storage.get(`state:${id}`)
@@ -1007,8 +1010,21 @@ export class Manager {
 				return false
 			}
 		}
-		await this.#storage.set(`stop:${id}`, "new")
+		await this.#stopped(id, (await this.#endedRightHere(record)) ? changed.by : undefined)
 		return true
+	}
+
+	/** Remembers a stop that nobody carried out yet, and by whom it was, when that is known. Later the record may say something else. */
+	async #stopped(id: string, by: Author | undefined) {
+		await this.#storage.set(`stopper:${id}`, by ?? "")
+		await this.#storage.set(`stop:${id}`, "new")
+	}
+
+	/** Whether the last change of a task is the one that ended it. When more was changed between two looks, that isn't known, and only
+	 * the last change says who made it. */
+	async #endedRightHere({ id, changed_from }: Kept<Task>): Promise<boolean> {
+		const open = (await this.#storage.get(`open:${id}`)) as unknown as { revision: number; history: string } | undefined
+		return open !== undefined && open.history === this.tracker.history && open.revision === changed_from
 	}
 
 	async #word(task: string): Promise<Word | undefined> {
@@ -1340,6 +1356,10 @@ export class Manager {
 		await this.#change(record.id, async (now) => {
 			const [what] = this.#waits.get(session)?.values() ?? []
 			if (!what || now.fields.session !== session || now.fields.state !== "working") return { steps: [], answer: undefined }
+			// There is nothing to ask about a task that the user has just stopped, and its Worker is stopped in a moment.
+			if (await this.#ended(now)) return { steps: [], answer: undefined }
+			// The user has just had it go on, which the next look carries out. Asked again now, their word would be lost.
+			if ((await this.#storage.get(`state:${now.id}`)) !== "working" && (await this.#started(now.id, await this.#word(now.id)))) return { steps: [], answer: undefined }
 			const begun = await this.#storage.get(`begun:${now.id}`)
 			// With another model, for example, another Worker has to begin.
 			if (this.#paused.get(session)?.size && typeof begun === "string" && onlyWords(begun, now.fields) && (await this.#mayRun(now, undefined, "same")) === MISSED) {
@@ -1663,7 +1683,9 @@ export class Manager {
 		const started = await this.#started(record.id, word)
 		const pressed = started && (await this.#pressed(record, word!))
 		if (state !== "working" && (await this.#storage.get(`wanted:${record.id}`))) await this.#storage.set(`wanted:${record.id}`, false)
-		if (session && (word?.stopped || state === "failed" || state === "done" || state === "next")) await this.#lookAtEnd(record, word)
+		// A step of the Worker may have met the user's stop first, and by now it is taken back.
+		const met = !started && (await this.#storage.get(`stop:${record.id}`)) === "new"
+		if (session && (word?.stopped || met || state === "failed" || state === "done" || state === "next")) await this.#lookAtEnd(record, word)
 		const meddled = made !== undefined && raw.fields.session !== made.session && !this.#locks.has(`task:${raw.id}`) && !(await this.#storage.get(`start:${raw.id}`))
 		// When the user changed it since, what they want comes first.
 		if (meddled && (!isUser(raw.changed.by) || (await this.#storage.get(`state:${raw.id}`)) === state || (await this.#storage.get(`stop:${raw.id}`)) === "told")) return this.#nameWorker(raw, made)
@@ -1780,11 +1802,12 @@ export class Manager {
 			// One that was stopped before its Worker was made has no other Coordinator.
 			const parent = worker ? await this.#parentOf(record) : home && (await this.harness.coordinator(home))?.id
 			// An agent can do it too, with the tracker's own tools, and that must not read as the user's.
-			const by = word?.stopped ? "user" : record.changed.by
 			const state = word?.stopped ?? fields.state
-			// Whatever was changed between two looks isn't known, and only the last change says who made it.
-			const open = (await this.#storage.get(`open:${id}`)) as unknown as { revision: number; history: string } | undefined
-			const known = word?.stopped !== undefined || (open !== undefined && open.history === this.tracker.history && open.revision === record.changed_from)
+			// It was opened again since, so its last change isn't the one that ended it.
+			const opened = !word?.stopped && (state === "working" || state === "needs_user")
+			const stopper = opened ? ((await this.#storage.get(`stopper:${id}`)) as Author | "" | undefined) || undefined : undefined
+			const by = word?.stopped ? "user" : (stopper ?? record.changed.by)
+			const known = word?.stopped !== undefined || stopper !== undefined || (!opened && (await this.#endedRightHere(record)))
 			const what = `${{ done: "was marked as done", next: "was put back" }[state as string] ?? "was stopped"}${!known ? "" : isUser(by) ? " by the user" : ", and not by the user"}`
 			const why = `${!known ? `It isn't known who did it, because the task was changed several times in a short while. The last change is from ${who(by)}.` : isUser(by) ? "The user did it in the tracker." : `It was ${who(by)}, in the tracker.`} It stays like that until the user starts it again.`
 			await this.#one(`task:${id}`, () =>
@@ -1793,6 +1816,8 @@ export class Manager {
 					...(word?.stopped ? [] : [event(session, { project: fields.project, task: id, who: session, what: state === "done" ? "finished" : state === "next" ? "decided" : "failed", text: `${line(fields.goal)}: ${what}`, why, leads_to: { session } }, id, revision, "stopped")]),
 					...(parent ? [{ tell: { session: parent, id: message(word?.at ?? record.changed.at, id, word?.revision ?? revision, "stopped"), text: happened(record, what, why), label: `A task ${what}`, wake: true } }] : []),
 					{ keep: { key: `stop:${id}`, value: "told" } },
+					// What it was held back with is over too.
+					{ keep: { key: `held:${id}`, value: "" } },
 				]),
 			)
 		}
