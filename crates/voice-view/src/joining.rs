@@ -116,8 +116,12 @@ fn settle<H: VoiceHost>(s: &mut H, session: &str, tx: &mut Tx) {
         return;
     };
     let talk = s.store().talk(session);
+    // The adapter takes a message out of the list to change it, and shows it as read until it is back. That is the old text.
+    let is_new = |text: &str| sent.changed.as_ref().is_none_or(|(_, new)| text == new);
     let is_shown = talk.is_some_and(|talk| {
-        talk.messages.iter().any(|message| matches!(message, Message::User(user) if user.id == sent.message))
+        let is_it =
+            |message: &Message| matches!(message, Message::User(user) if user.id == sent.message && is_new(&user.text));
+        talk.messages.iter().any(is_it)
     });
     let was_read = sent.arrived && is_shown;
     let waits = talk.and_then(|talk| {

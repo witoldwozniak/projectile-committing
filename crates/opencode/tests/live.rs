@@ -177,6 +177,19 @@ fn a_conversation_that_nobody_picked_an_agent_for_says_who_answers() {
     assert_eq!(agent(&live, &thread), None, "a thread isn't led by whoever leads the conversation");
 }
 
+/// Without a permission mode nothing else looks at the settings before the conversation begins.
+#[test]
+fn no_agent_is_written_down_while_the_settings_can_not_be_read() {
+    let rules = json!({"rules": [{"said": "Hello", "turns": [{"text": "Yes."}], "again": true}]});
+    let files =
+        [(".opencode/agents/lead.md", "---\nmode: primary\n---\nYou lead."), ("opencode.json", "{\"default_agent\": ")];
+    let mut live = Live::start(&rules, "project", &files);
+    let session = live.say_first("Hello");
+    live.until("the reply", |live| replies(live, &session).iter().any(|reply| reply.text() == "Yes."));
+    let info = live.ask("GET", &format!("/api/session/{session}"), &Value::Null);
+    assert!(info["data"]["id"] == *session && info["data"]["agent"].is_null(), "{info}");
+}
+
 /// Those that were begun before the window named the agent get it with the next message of the person.
 #[test]
 fn a_conversation_from_before_gets_the_agent_with_the_next_message() {
