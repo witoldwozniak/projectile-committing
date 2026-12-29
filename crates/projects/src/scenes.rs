@@ -94,6 +94,7 @@ pub fn scenes() -> Vec<Scene> {
         ),
         Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
         Scene::new("projects/work", "Tasks to start, and reports to ask for", (1300.0, 1300.0), work, draw),
+        Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
         Scene::new("projects/asked", "A question with its answers, in a note and on Home", WINDOW, asked, draw),
         Scene::new(
             "projects/night",
@@ -271,6 +272,23 @@ pub(crate) fn question() -> Note {
 const GIVES: &str = "This task gives everything without asking, in a new worktree, and an agent wrote that or may have \
     changed it. When it was last known to be your own word, it gave edits without asking, in a new worktree. Start it \
     again if you want it like that.";
+
+/// Home with a task that the user stopped, one that is being stopped, and one that failed.
+fn stopped(look: Look) -> Window {
+    let mut stage = work(look);
+    let words = [("task_next_1", "ses_land"), ("task_next_2", "ses_first_room")];
+    for (task, session) in words {
+        let mut record = stage.store.records.get(task).unwrap().clone();
+        let tracker::Content::Task(content) = &mut record.content else { panic!("it is a task") };
+        (content.state, content.session) = (tracker::TaskState::Failed, Some(session.into()));
+        record.changed.at = stage.now;
+        record.revision += 1;
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+        stage.hear_tracker(tracker::Update::Record(Box::new(sample::stopped(task))));
+    }
+    stage.hear(Update::Works { session: "ses_first_room".into(), works: false });
+    stage
+}
 
 /// Home with the tasks that can be started, and projects whose coordinator can be asked for a report.
 pub(crate) fn work(look: Look) -> Window {

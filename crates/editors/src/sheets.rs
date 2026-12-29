@@ -95,21 +95,41 @@ impl Editor for Sheets {
         Ok(())
     }
     fn merge(&self, base: &str, mine: &str, theirs: &str) -> Result<String, String> {
-        let (base, my, mut theirs) = (merge::parse(base)?, merge::parse(mine)?, merge::parse(theirs)?);
+        let (base, mut my, mut theirs) = (merge::parse(base)?, merge::parse(mine)?, merge::parse(theirs)?);
         for (id, sheet) in base["sheets"].as_object().into_iter().flatten() {
             let (i, they) = (&my["sheets"][id], &theirs["sheets"][id]);
-            let changed = |other: &Value| sheet["cellData"] != other["cellData"];
+            let changed = |other: &Value| ["cellData", "mergeData"].iter().any(|of| sheet[*of] != other[*of]);
             // Cells go by their place, so a row that one inserted would get what the other wrote in the row before it.
+            let name = sheet["name"].as_str().unwrap_or(id);
             if changed(i) && changed(they) && (moved(sheet, i) || moved(sheet, they)) {
-                let name = sheet["name"].as_str().unwrap_or(id);
                 return Err(format!("One of you moved cells of the sheet \"{name}\" while the other changed some."));
             }
+            if hides(sheet, i, they) || hides(sheet, they, i) {
+                return Err(format!(
+                    "One of you merged cells of the sheet \"{name}\", and the other wrote into one that is hidden now."
+                ));
+            }
         }
-        // Both have calculated values of the same formulas, from different numbers. The editor calculates them anew.
+        // What is calculated isn't what somebody did. Both have values of the same formulas, from different numbers, and
+        // where only one has another formula or none, the values of the old one don't count. The editor calculates anew.
+        let formula = |cell: Option<&Map<String, Value>>| {
+            cell.and_then(|cell| {
+                Some((cell.get("f").cloned(), cell.get("si").cloned())).filter(|of| *of != (None, None))
+            })
+        };
+        let (mine_before, theirs_before) = (my.clone(), theirs.clone());
         formulas(&mut theirs, |at, cell| {
-            let mine = cell_at(&my, at);
-            if mine.is_some_and(|mine| (mine.get("f"), mine.get("si")) == (cell.get("f"), cell.get("si"))) {
+            let (now, mine) = (formula(Some(cell)), cell_at(&mine_before, at));
+            if formula(mine) == now {
                 take_value(cell, mine);
+            } else if formula(cell_at(&base, at)) == now {
+                take_value(cell, cell_at(&base, at));
+            }
+        });
+        formulas(&mut my, |at, cell| {
+            let now = formula(Some(cell));
+            if formula(cell_at(&base, at)) == now && formula(cell_at(&theirs_before, at)) != now {
+                take_value(cell, cell_at(&base, at));
             }
         });
         Ok(merge::pretty(&merge::json(&base, &my, &theirs, &["rev"])?, mine))
@@ -163,11 +183,36 @@ fn take_value(cell: &mut Map<String, Value>, from: Option<&Map<String, Value>>) 
     }
 }
 
+/// Whether `one` merged cells of the sheet `base` so that a cell that the `other` wrote into can't be seen any more. Only the
+/// first cell of merged ones is.
+fn hides(base: &Value, one: &Value, other: &Value) -> bool {
+    let old = base["mergeData"].as_array().map_or(&[][..], Vec::as_slice);
+    let new = one["mergeData"].as_array().into_iter().flatten().filter(|merged| !old.contains(merged));
+    let mut new = new.filter_map(|merged| {
+        let [top, bottom, left, right] =
+            ["startRow", "endRow", "startColumn", "endColumn"].map(|side| merged[side].as_u64());
+        Some((top?, bottom?, left?, right?))
+    });
+    let rows = || other["cellData"].as_object().into_iter().flatten();
+    new.any(|(top, bottom, left, right)| {
+        rows().filter_map(|(row, cells)| Some((row.parse().ok()?, row, cells.as_object()?))).any(|(at, row, cells)| {
+            (top..=bottom).contains(&at)
+                && cells.iter().any(|(column, cell)| {
+                    let inside = column.parse().is_ok_and(|to| (left..=right).contains(&to) && (at, to) != (top, left));
+                    inside && content(cell).is_some() && content(cell) != content(&base["cellData"][row][column])
+                })
+        })
+    })
+}
+
+/// What a cell says: its formula, or its value.
+fn content(cell: &Value) -> Option<String> {
+    [&cell["f"], &cell["v"]].into_iter().find(|value| !value.is_null()).map(Value::to_string)
+}
+
 /// Whether something in the sheet `new` stands in another place than in `old`. It also says so when somebody typed what
 /// they deleted elsewhere: then the user is asked once too often.
 fn moved(old: &Value, new: &Value) -> bool {
-    let content =
-        |cell: &Value| [&cell["f"], &cell["v"]].into_iter().find(|value| !value.is_null()).map(Value::to_string);
     let cells = |sheet: &Value, other: &Value| -> HashSet<String> {
         let rows = sheet["cellData"].as_object().into_iter().flatten();
         let cells = rows.flat_map(|(row, cells)| cells.as_object().into_iter().flatten().map(move |cell| (row, cell)));
@@ -279,5 +324,63 @@ mod tests {
             "1": {"f": "=A1*2", "v": 8, "t": 2}}}}},
             "resources": [{"name": "NAMES", "data": "4"}, {"name": "PIVOT", "data": "{}"}]});
         assert_eq!(merge::parse(&saved).unwrap(), wanted);
+    }
+
+    /// A file with one sheet that has `about` in it.
+    fn with(about: Value) -> String {
+        let mut file = merge::parse(&Sheets.blank()).unwrap();
+        for (name, value) in about.as_object().unwrap() {
+            file["sheets"]["sheet1"][name] = value.clone();
+        }
+        file.to_string()
+    }
+
+    #[test]
+    fn a_calculated_cell_that_nobody_touched_is_not_asked_about() {
+        // An agent leaves the values of formulas out, and the editor calculates them.
+        let base = with(json!({"cellData": {"0": {"0": {"v": 1}, "1": {"f": "=A1*2"}}}}));
+        let mine = with(json!({"cellData": {"0": {"0": {"v": 4, "t": 2}, "1": {"f": "=A1*2", "v": 8, "t": 2}}}}));
+        for theirs in [json!({"f": "=A1*3"}), json!({"f": "=A1*3", "v": 3}), json!({"v": "none"})] {
+            let their = with(json!({"cellData": {"0": {"0": {"v": 1}, "1": theirs}}}));
+            for (mine, their) in [(&mine, &their), (&their, &mine)] {
+                let both = merge::parse(&Sheets.merge(&base, mine, their).unwrap()).unwrap();
+                let cells = &both["sheets"]["sheet1"]["cellData"]["0"];
+                assert_eq!((&cells["0"]["v"], &cells["1"]), (&json!(4), &theirs));
+            }
+        }
+    }
+
+    #[test]
+    fn what_merged_cells_would_get_wrong_is_asked_about() {
+        let merged = |row: u32| json!([{"startRow": row, "endRow": row + 1, "startColumn": 0, "endColumn": 1}]);
+        let cells = json!({"0": {"0": {"v": "Lamp"}}, "9": {"0": {"v": "All"}}});
+        let base = with(json!({"rowCount": 20, "cellData": cells, "mergeData": merged(5)}));
+        let mut wrote = cells.clone();
+        wrote["6"] = json!({"1": {"v": 7}});
+        let wrote = |merge: Value| with(json!({"rowCount": 20, "cellData": wrote, "mergeData": merge}));
+        let inserted = with(json!({"rowCount": 21, "cellData": {"0": {"0": {"v": "Lamp"}}, "9": {"0": {"v": "All"}}},
+            "mergeData": merged(6)}));
+        let hides = with(json!({"rowCount": 20, "cellData": cells,
+            "mergeData": [merged(5)[0], {"startRow": 0, "endRow": 2, "startColumn": 0, "endColumn": 0}]}));
+        let asks = |mine: &str, theirs: &str, why: &str| {
+            for (mine, theirs) in [(mine, theirs), (theirs, mine)] {
+                let said = Sheets.merge(&base, mine, theirs).expect_err(why);
+                assert!(said.contains(why), "{said}");
+            }
+        };
+        asks(&inserted, &wrote(merged(5)), "moved cells");
+        let below = with(json!({"rowCount": 20, "mergeData": merged(5),
+            "cellData": {"0": {"0": {"v": "Lamp"}}, "1": {"0": {"v": "Rope"}}, "9": {"0": {"v": "All"}}}}));
+        asks(&hides, &below, "merged cells");
+        // The cell that stays to be seen, and one elsewhere, are no problem.
+        for (place, value) in [("0", "Lamps"), ("9", "Sum")] {
+            let mut cells = cells.clone();
+            cells[place]["0"]["v"] = json!(value);
+            let theirs = with(json!({"rowCount": 20, "cellData": cells, "mergeData": merged(5)}));
+            let both = merge::parse(&Sheets.merge(&base, &hides, &theirs).unwrap()).unwrap();
+            let sheet = &both["sheets"]["sheet1"];
+            assert_eq!(sheet["cellData"][place]["0"]["v"], value);
+            assert_eq!(sheet["mergeData"].as_array().unwrap().len(), 2);
+        }
     }
 }

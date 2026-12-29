@@ -223,6 +223,13 @@ before it sends anything.
   (each folder has a line of its own), and three seconds longer, because a plugin that has to be installed first comes
   later. Only then it is said to be missing.
 
+### A text without a session
+
+`Compose` uses `POST /api/experimental/generate/text`. OpenCode offers the model no tools there, drops a call of one that it
+makes anyway, and stores no session, so its cost isn't among what was used. A server without that address answers with
+`Refusal::NotSupported`. Until the server has loaded its own settings it knows no model, and is asked again for up to
+thirty seconds. So a model that doesn't exist is refused only after that.
+
 ### Usage
 
 - Use of a single session is added up from its messages. Subscriptions cost nothing in OpenCode, so what they would have

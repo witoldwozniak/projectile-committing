@@ -500,6 +500,7 @@ impl Opencode {
                 self.link().setups.send(question).expect("the client for setups stopped");
             }
             Command::Usage { of, from, to } => self.call(Some(ticket), What::Usage { of, from, to }),
+            Command::Compose { prompt, model } => self.call(Some(ticket), What::Compose { prompt, model }),
             Command::Limits => self.call(Some(ticket), What::Limits),
             Command::Versions => self.call(Some(ticket), What::Versions),
             Command::Find { directory, words } => self.file(ticket, files::What::Find { directory, words }),
