@@ -474,6 +474,29 @@ mod tests {
         }
     }
 
+    /// A link in a message is a stop of Tab too, so it shows that it has the keyboard.
+    #[test]
+    fn the_link_with_the_keyboard_has_the_ring() {
+        let (mut drawn, _asked) = working();
+        drawn.update(|s, _| {
+            let text = "See [the lamp](https://example.com/lamp) and [the door](https://example.com/door).".to_owned();
+            let said = UserMessage { id: "msg_900".into(), created: Some(2), text, ..Default::default() };
+            s.store.apply(Update::Message { session: HERE.into(), message: Box::new(Message::User(said)) });
+        });
+        run(&mut drawn, 60);
+        drawn.update(|_, tx| tx.focus("https://example.com/lamp", true));
+        run(&mut drawn, 3);
+        let link = |drawn: &Runtime<App>| drawn.state.keyboard.link().map(|(_, to)| to.to_owned());
+        assert_eq!(link(&drawn).as_deref(), Some("https://example.com/lamp"));
+        assert!(drawn.state.keyboard.link().unwrap().0.contains("/text-msg_900"));
+        drawn.key(KeyEvent { key: rune::Key::Tab, mods: rune::Mods::NONE });
+        run(&mut drawn, 3);
+        assert_eq!(link(&drawn).as_deref(), Some("https://example.com/door"));
+        drawn.update(|_, tx| tx.focus(format!("add-{HERE}"), true));
+        run(&mut drawn, 3);
+        assert_eq!(link(&drawn), None);
+    }
+
     /// Something that can be open over the conversation: its key, and how it opens.
     type Opens = (&'static str, fn(&mut Runtime<App>));
 

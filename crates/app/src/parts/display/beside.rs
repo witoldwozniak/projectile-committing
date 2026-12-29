@@ -2223,14 +2223,27 @@ fn whoever_loses_their_chat_on_the_display_hears_where_their_words_are() {
         clicks(&mut drawn, &in_text_box(HERE));
         types(&mut drawn, "Half a");
         clicks(&mut drawn, &in_text_box(THERE));
-        types(&mut drawn, "blu");
+        types(&mut drawn, "blu, and as wide as it was before");
         if card {
             hears(&mut drawn, HERE, "permission.asked", approval(HERE));
         }
         hears(&mut drawn, THERE, "session.deleted", json!({}));
         let said = drawn.state.problem.clone().unwrap_or_default();
-        assert!(said.contains("What you wrote there waits in a new one, \"blu\". What you type now"), "{said}");
+        let line = "The chat on the display was deleted. Your words there are in “blu, and as wide as it w…”. What you type now \
+                    goes in here.";
+        assert_eq!(said, line);
+        // They were about to take back a letter there.
+        for key in [Key::Backspace, Key::Delete] {
+            drawn.key(KeyEvent { key: key.clone(), mods: Mods::NONE });
+            drawn.key_up(KeyEvent { key, mods: Mods::NONE });
+            frames(&mut drawn);
+        }
+        assert_eq!(text(&drawn, HERE), "Half a", "card: {card}");
         ["e", " sky"].into_iter().for_each(|words| types(&mut drawn, words));
         assert_eq!(text(&drawn, HERE), "Half a\ne sky", "card: {card}");
+        // From now on it is their message.
+        drawn.key(KeyEvent { key: Key::Backspace, mods: Mods::NONE });
+        frames(&mut drawn);
+        assert_eq!(text(&drawn, HERE), "Half a\ne sk", "card: {card}");
     }
 }

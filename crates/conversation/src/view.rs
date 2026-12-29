@@ -38,11 +38,14 @@ const CARD: f32 = 440.0;
 pub(crate) struct Drawing {
     pub session: Rc<str>,
     pub kit: Arc<Kit>,
+    look: Look,
     style: MarkdownStyle,
     page: Page,
     offset: i32,
     /// The agent's name, when a message doesn't say it.
     agent: String,
+    /// From [`host::Host::focused_link`].
+    link: Option<(String, String)>,
 }
 
 pub fn view_key(session: &str) -> String {
@@ -66,9 +69,11 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         session: session.into(),
         style: MarkdownStyle::from_kit(&kit).body_font(text::BODY),
         kit: Arc::clone(&kit),
+        look: *look,
         page: Page::new(&state::source(s, session), room.news.as_deref(), offset),
         offset,
         agent: agent.unwrap_or_else(|| "agent".into()),
+        link: s.focused_link().map(|(path, to)| (path.to_owned(), to.to_owned())),
     });
     let (keys, rows, count) = (Rc::clone(&d), Rc::clone(&d), d.page.rows.len());
     let (near, tail, chosen) = (session.to_owned(), session.to_owned(), list_key(session));
@@ -613,8 +618,10 @@ fn disguised(look: &Look, words: &str) -> Option<El> {
 fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown {
     let session = Rc::clone(&d.session);
     let careful: Vec<String> = links::disguised(words).into_iter().map(|(_, leads)| leads).collect();
-    Markdown::new(words.trim())
-        .key(format!("text-{id}"))
+    let key = format!("text-{id}");
+    let link = d.link.as_ref().filter(|(path, _)| path.split('/').any(|part| part == key));
+    look::ringed_link(Markdown::new(words.trim()), &d.look, link.map(|(_, to)| &**to))
+        .key(key)
         .selectable(true)
         .hard_breaks(true)
         .html_as_text(true)

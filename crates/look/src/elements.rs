@@ -1,4 +1,5 @@
-use rune::{El, Icon, col, el, icon, row};
+use rune::{El, Icon, LinkPaint, Span, col, el, icon, row};
+use rune_kit::Markdown;
 
 use crate::{Look, Tint, corner, letters, size, space, text};
 
@@ -76,6 +77,19 @@ impl Ringed for El {
 /// Gives the same ring to whatever sets none, such as a part of Rune's. Call it in the view of each window.
 pub fn rings<S: 'static>(look: &Look, cx: &mut rune::Cx<S>) {
     cx.focus_ring(size::RING, 0.0, look.text);
+}
+
+/// Draws the ring around the links to `focused` in `words`, which is where the link with the keyboard leads. Rune draws none
+/// there by itself.
+pub fn ringed_link(words: Markdown, look: &Look, focused: Option<&str>) -> Markdown {
+    let Some(focused) = focused.map(str::to_owned) else { return words };
+    let (link, under, ring) = (look.link, look.selected, (look.text, size::RING));
+    let is = focused.clone();
+    let style = move |to: &str| {
+        let paint = LinkPaint::new().color(link).bg(under);
+        (to == is).then(|| (Span::new(0, 0).color(link).bg(under, size::RING), LinkPaint { ring: Some(ring), ..paint }))
+    };
+    words.link_style(style).link_ring(move |to| (to == focused).then_some(ring))
 }
 
 fn pressable(look: &Look, key: &str, says: &str) -> El {
