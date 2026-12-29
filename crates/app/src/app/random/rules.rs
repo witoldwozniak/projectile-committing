@@ -5,6 +5,8 @@ use opencode::testing::Incoming;
 
 use super::*;
 
+mod key;
+
 const LONG: usize = 120;
 /// Two sides of the display need so much width.
 const TWO_SIDES: f32 = 2.0 * look::size::BESIDE + look::size::LINE;
@@ -12,12 +14,14 @@ const TWO_SIDES: f32 = 2.0 * look::size::BESIDE + look::size::LINE;
 const WORD: usize = 5;
 
 /// Faults that are known and not mended yet. Whoever writes keeps away from what brings each of them out, so that the test
-/// finds others. No rule makes an exception for one. Each waits for the test of this name in `display/beside.rs`: take it
+/// finds others. No rule makes an exception for one. Each waits for the test of this name, in `display/beside.rs` unless it says where: take it
 /// out here when that is there and passes.
 #[derive(Clone, Copy, PartialEq)]
 enum Known {
     /// `whoever_typed_under_a_card_that_came_goes_back_there`: they stay in the other chat.
     CardCameOverThem,
+    /// `a_key_that_is_typed_right_after_the_click_is_in_its_field`, in `app/tests.rs`: they have to click into the field.
+    KeyFieldHasNoKeyboard,
 }
 
 const KNOWN: &[Known] = &[Known::CardCameOverThem];
@@ -34,6 +38,8 @@ enum At {
     Draft(String),
     /// In another field, by its key.
     Field(String),
+    /// Of a key for a service. It goes to the server once, as the key, and is nowhere else.
+    Key,
     /// The server has the message of this conversation, and no agent has read it.
     Unread(String),
     /// An agent has the message, or the answer.
@@ -81,6 +87,7 @@ struct Writer {
     means: Option<String>,
     /// Enter was pressed in the text box of this conversation.
     sends: Option<String>,
+    accounts: key::Accounts,
     did: Did,
 }
 
@@ -96,6 +103,8 @@ struct Did {
     deleted: usize,
     adrift: usize,
     gone: usize,
+    of_a_key: usize,
+    keys: usize,
 }
 
 #[test]
@@ -122,20 +131,24 @@ fn what_somebody_types_ends_up_where_they_typed_it() {
             all.deleted += did.deleted;
             all.adrift += did.adrift;
             all.gone += did.gone;
+            all.of_a_key += did.of_a_key;
+            all.keys += did.keys;
         }
-        let Did { letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift, gone } = all;
+        let Did { letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift, gone, of_a_key, keys } =
+            all;
         println!(
             "{windows} windows were used, {broken} broke a rule: {letters} letters, {under_a_card} of them under a card, {sent} messages sent, \
-             {refused} refused, {answered} answers, {too_soon} clicks that came too soon, {deleted} conversations deleted, {adrift} letters after their field was gone, {gone} buttons that went"
+             {refused} refused, {answered} answers, {too_soon} clicks that came too soon, {deleted} conversations deleted, {adrift} letters after their field was gone, {gone} buttons that went, \
+             {of_a_key} letters of keys, {keys} keys handed over"
         );
-        (broken, [letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift, gone])
+        (broken, [letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift, gone, of_a_key, keys])
     };
-    let did: Vec<(usize, [usize; 9])> = std::thread::scope(|threads| {
+    let did: Vec<(usize, [usize; 11])> = std::thread::scope(|threads| {
         let all: Vec<_> = (0..side_by_side()).map(|nth| threads.spawn(move || work(nth))).collect();
         all.into_iter().map(|one| one.join().expect("it catches what goes wrong")).collect()
     });
     assert_eq!(did.iter().map(|(broken, _)| broken).sum::<usize>(), 0, "windows broke a rule");
-    let never = (0..9).filter(|which| did.iter().all(|(_, did)| did[*which] == 0)).count();
+    let never = (0..11).filter(|which| did.iter().all(|(_, did)| did[*which] == 0)).count();
     assert_eq!(never, 0, "something never happened, so nothing was found out about it");
 }
 
@@ -155,6 +168,7 @@ fn write_in_a_window(seed: u64) -> Did {
         old: Vec::new(),
         means: None,
         sends: None,
+        accounts: Default::default(),
         did: Did::default(),
     };
     // The order of news, keys and what is drawn has to be the one of the window: `frame` does all three.
@@ -165,6 +179,7 @@ fn write_in_a_window(seed: u64) -> Did {
         writer.step();
     }
     writer.presses_a_button_that_goes();
+    writer.looks_for_the_key_in(&home);
     let did = std::mem::take(&mut writer.did);
     drop(writer);
     std::fs::remove_dir_all(home).unwrap();
@@ -239,6 +254,9 @@ impl Writer {
             // By now they see that their field is gone, and where the cursor is.
             self.writes = self.sees_the_cursor();
         }
+        if self.looks_up_from_the_key() {
+            self.writes = self.sees_the_cursor();
+        }
         let types = self.used.dice.one_in(2);
         // Before the letters, between them, or after them. What comes from outside doesn't wait for a frame.
         let news = self.used.dice.one_in(2);
@@ -303,6 +321,9 @@ impl Writer {
         let Some(at) = self.writes.clone() else { return };
         if self.used.dice.one_in(4) {
             self.say(format!("types a space in {at:?}"));
+            if at == At::Key {
+                self.types_for_the_key(" ");
+            }
             return self.key(Key::Text(" ".into()), Mods::NONE);
         }
         // Letters that a font has, and none that is put together with the one before.
@@ -314,6 +335,10 @@ impl Writer {
             self.did.under_a_card += 1;
         }
         self.say(format!("types {letter} in {at:?}, with the keyboard in {:?}", self.focus()));
+        if at == At::Key {
+            self.did.of_a_key += 1;
+            self.types_for_the_key(&letter.to_string());
+        }
         self.letters.insert(letter, at);
         self.wrote = true;
         if let Some(path) = self.focus().filter(|path| path.contains("/waits-in-")) {
@@ -327,7 +352,10 @@ impl Writer {
     }
 
     fn does(&mut self) {
-        match self.used.dice.upto(12) {
+        if self.on_the_accounts() {
+            return self.does_on_the_accounts();
+        }
+        match self.used.dice.upto(14) {
             0..=2 => self.sends(),
             3..=5 => self.goes_to_a_field(),
             // What lies behind the search can't be clicked.
@@ -353,6 +381,7 @@ impl Writer {
                 self.key(Key::Escape, Mods::NONE);
                 self.finds_the_keyboard();
             }
+            9 | 10 if !::projects::is_open(self.app()) => self.opens_the_accounts(),
             _ => self.answers(),
         }
     }
@@ -458,7 +487,11 @@ impl Writer {
         if let Some(own) = part("own-") {
             return Some(At::Field(own));
         }
-        if let Some(field) = part("finder-field").or_else(|| part("display-address")) {
+        if part("service-key").is_some() {
+            return Some(At::Key);
+        }
+        let fields = ["finder-field", "display-address", "find-service"];
+        if let Some(field) = fields.into_iter().find_map(part) {
             return Some(At::Field(field));
         }
         if let Some(session) = part("text-box-") {
@@ -501,6 +534,10 @@ impl Writer {
             // They haven't begun, so they see where the cursor is after this.
             self.writes = None;
         }
+        if self.waits_for_the_accounts() && self.used.dice.one_in(2) {
+            // Otherwise the page would stay empty for most of the time that somebody is there.
+            return self.accounts_are_told();
+        }
         match self.used.dice.upto(16) {
             0..=4 => self.asks(),
             5 | 6 => self.answered_elsewhere(),
@@ -524,6 +561,7 @@ impl Writer {
                     self.writes = Some(At::Adrift);
                 }
             }
+            13 => self.accounts_are_told(),
             _ => self.shows(),
         }
     }
@@ -758,6 +796,7 @@ impl Writer {
         self.used.hear(Update::Display { ticket: None, session, answer });
         // The search lies over everything, the main chat isn't on the display, and an address that somebody types stays there.
         let stays = !covers
+            || self.on_the_accounts()
             || matches!(&self.writes, Some(At::Field(key)) if main || ["finder-field", "display-address"].contains(&&**key));
         self.writes = match self.writes.take() {
             Some(at) if at == here || stays => Some(at),
@@ -770,6 +809,12 @@ impl Writer {
     /// which sends nothing. The button can be any in the window, and nobody knows what the rest looks like after it, so
     /// nothing comes after this.
     fn presses_a_button_that_goes(&mut self) {
+        if self.on_the_accounts() {
+            if ::projects::is_open(self.app()) {
+                self.key(Key::Escape, Mods::NONE);
+            }
+            self.leaves_the_accounts();
+        }
         self.settle();
         let boxes = self.app().text_box.state.drafts().map(|draft| format!("text-box-{}/prompt", draft.session));
         let boxes: Vec<String> = boxes.filter(|key| self.used.drawn.find(key).is_some()).collect();
@@ -833,6 +878,7 @@ impl Writer {
     /// What the window asked the server for.
     fn look_at_what_was_asked(&mut self) {
         for (ticket, command) in std::mem::take(&mut self.used.drawn.state.asked) {
+            self.has_no_key(&format!("{command:?}"));
             match command {
                 Command::Send { session, prompt, .. } => self.is_sent(session, prompt),
                 // The first message of a new conversation.
@@ -849,6 +895,7 @@ impl Writer {
                     self.used.hear(Update::Done(ticket));
                     self.is_answered(nth, true);
                 }
+                Command::Accounts(ask) => self.accounts_are_asked(ticket, ask),
                 Command::Display { .. } => {
                     self.used.waiting.push_front((ticket, command));
                     self.used.answer();
@@ -886,6 +933,7 @@ impl Writer {
         self.rule(button.is_none(), || {
             format!("they write in {:?}, and a button has the keyboard: {:?}", self.writes, self.focus())
         });
+        self.check_the_key();
         let drafts: Vec<(&str, String)> =
             self.app().text_box.state.drafts().map(|draft| (&*draft.session, draft.unarrived_text())).collect();
         let value = |key: &str| self.value(key);
@@ -912,6 +960,7 @@ impl Writer {
                     let there = value.is_none_or(|value| holds(&value) == 1);
                     self.rule(there, || format!("{letter} was typed in {key}, and isn't there"));
                 }
+                At::Key => self.rule(found.is_empty(), || format!("{letter} of a key is in {found:?}")),
                 At::Gone => {
                     self.rule(found.is_empty(), || format!("{letter} went with its field, and is in {found:?}"))
                 }
