@@ -9,8 +9,8 @@ use types::tracker::{Content, TaskState};
 use types::{State as Doing, Time};
 
 use crate::kept::{Failed, Said};
-use crate::policy::{AN_HOUR, AT_MOST_EVERY, MINUTE};
-use crate::source::{Need, Source, sources};
+use crate::policy::{AN_HOUR, MINUTE};
+use crate::source::{Need, Source, says_nothing_waits, sources};
 use crate::{OverviewHost, change, want};
 
 const HOUR: Time = 60 * MINUTE;
@@ -54,7 +54,9 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
             let failed = kept.failed.get(source.project).filter(|_| need != Need::None);
             let failed = failed.map(|failed| fails(failed, now, kept.only_on_click));
             let count = waits.get(source.home).copied().unwrap_or(0);
-            rows.push(project(s, source.home, said, count, about(source, said, &need), failed));
+            let hushed = said.is_some_and(|said| says_nothing_waits(&said.text)) && (count > 0 || source.names_waits());
+            let about = about(source, said, &need, hushed);
+            rows.push(project(s, source.home, said.filter(|_| !hushed), count, about, failed));
         }
     } else {
         // What was written before is still there without the tracker, and without the server.
@@ -94,6 +96,11 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
     });
     let button = (news && asks.is_none())
         .then(|| look::button(look, "overview-now", "Sum up what is new").on_press(|s: &mut H, _: &mut Tx| want(s)));
+    let stop = (!state.wanted.is_empty()).then(|| {
+        look::button(look, "overview-stop", "Stop after this one").on_press(|s: &mut H, _: &mut Tx| {
+            s.overview_mut().wanted.clear();
+        })
+    });
     let says = if kept.only_on_click { "Sum up by itself" } else { "Only when I ask" };
     let switch = look::button(look, "overview-switch", says).on_press(|s: &mut H, _: &mut Tx| {
         change(s, |kept| kept.only_on_click = !kept.only_on_click);
@@ -111,7 +118,8 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
         .items_center()
         .gap(space::S)
         .child(note(who).key("overview-who").grow(1.0).flex_basis(320.0).min_w(0.0))
-        .children(button)
+        .children(button.filter(|_| stop.is_none()))
+        .children(stop)
         .child(switch);
     Some(
         col()
@@ -128,17 +136,23 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
 
 /// Why there is no newer statement. The reason is what the provider or the server says, so it stands in quotes.
 fn fails(failed: &Failed, now: Time, only_on_click: bool) -> String {
-    let left = (failed.at + AT_MOST_EVERY - now + MINUTE - 1) / MINUTE;
+    let left = failed.next() - now;
     let again = match left {
         _ if only_on_click => String::new(),
-        1..=15 => format!(" It is tried again in {left} min."),
-        _ => " It is tried again.".to_owned(),
+        left if !(1..=failed.pause()).contains(&left) => " It is tried again.".to_owned(),
+        left => match (left + MINUTE - 1) / MINUTE {
+            minutes @ ..=60 => format!(" It is tried again in {minutes} min."),
+            minutes => format!(" It is tried again in {} h.", (minutes + 59) / 60),
+        },
     };
-    format!("The last try, {}, failed: \u{201c}{}\u{201d}.{again}", ago(now, failed.at), failed.why)
+    let (ago, Failed { model, why, .. }) = (ago(now, failed.at), failed);
+    format!("The last try, {ago}, with the model \u{201c}{model}\u{201d} failed: \u{201c}{why}\u{201d}.{again}")
 }
 
 /// What is to be said about a statement beside how old it is.
-fn about(source: &Source, said: Option<&Said>, need: &Need) -> Option<String> {
+fn about(source: &Source, said: Option<&Said>, need: &Need, hushed: bool) -> Option<String> {
+    let hushed =
+        hushed.then(|| "The model's statement isn't shown, because it says that nothing waits for you.".to_owned());
     let left_out = (source.strangers > 0).then(|| match source.strangers {
         1 => "1 newer report is left out, because it isn't known that an agent of this project wrote it.".to_owned(),
         n => format!("{n} newer reports are left out, because it isn't known that agents of this project wrote them."),
@@ -161,7 +175,7 @@ fn about(source: &Source, said: Option<&Said>, need: &Need) -> Option<String> {
         n => format!("{n} reports aren't in it, because their agents use other providers."),
     });
     let waits = source.names_waits().then(|| "The newest report names something that waits for you.".to_owned());
-    let all: Vec<String> = waits.into_iter().chain(new).chain(others).chain(left_out).collect();
+    let all: Vec<String> = waits.into_iter().chain(hushed).chain(new).chain(others).chain(left_out).collect();
     (!all.is_empty()).then(|| all.join(" "))
 }
 

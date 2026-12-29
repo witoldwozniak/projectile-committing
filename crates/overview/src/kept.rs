@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use types::Time;
 
-use crate::policy::{ANSWERS, MINUTE};
+use crate::policy::{AFTER_FAILURES, ANSWERS, MINUTE};
 
 /// The name of this part, for what it keeps.
 pub const PART: &str = "overview";
@@ -62,6 +62,21 @@ impl Asked {
 pub struct Failed {
     pub at: Time,
     pub why: String,
+    /// Which model was asked.
+    pub model: String,
+    /// How often in a row.
+    pub times: usize,
+}
+
+impl Failed {
+    /// When it is asked again by itself.
+    pub fn next(&self) -> Time {
+        self.at + self.pause()
+    }
+
+    pub fn pause(&self) -> Time {
+        AFTER_FAILURES[self.times.clamp(1, AFTER_FAILURES.len()) - 1]
+    }
 }
 
 impl Kept {
@@ -72,6 +87,11 @@ impl Kept {
     /// What holds when nothing can be read: nobody is asked before the user says so again.
     pub fn unreadable() -> Kept {
         Kept { only_on_click: true, ..Kept::default() }
+    }
+
+    /// When the project `id` had its last turn.
+    pub fn turn(&self, id: &str) -> Option<Time> {
+        self.said.get(id).map(|said| said.at).max(self.failed.get(id).map(|failed| failed.at))
     }
 
     /// The questions of the last hour. A time after now is from a clock that was turned back.

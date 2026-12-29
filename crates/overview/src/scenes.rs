@@ -214,7 +214,8 @@ fn reading(look: Look) -> Window {
 
 fn failed(look: Look) -> Window {
     let mut stage = written(look);
-    let failed = Failed { at: NOW - 4 * MINUTE, why: "Usage limit reached".into() };
+    let failed =
+        Failed { at: NOW - 4 * MINUTE, why: "Usage limit reached".into(), model: "standin/standin".into(), times: 1 };
     let failed = [(project_id("Garden"), failed)].into();
     let kept = Kept { failed, ..stage.part.kept.clone() };
     keep(&mut stage, kept);

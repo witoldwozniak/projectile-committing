@@ -27,7 +27,6 @@ use types::{Answer, Attachment, Author, Context, ModelChoice, Ticket, Time, Usag
 use crate::approvals::{self, Rest};
 use crate::authors;
 use crate::computer::Computer;
-use crate::display::{AGAIN, LOADING};
 use crate::engine::{PAGE, now, plain};
 use crate::files;
 use crate::going_back::{self, Lost};
@@ -725,6 +724,8 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
 const COMPOSE: &str = "/api/experimental/generate/text";
 /// How long a model may write. OpenCode itself tries a provider again for about a minute and a half.
 const COMPOSES: Duration = Duration::from_secs(150);
+/// How far apart it is asked again while it knows no model.
+const NO_MODEL: Duration = Duration::from_secs(1);
 
 /// OpenCode offers the model no tools here, drops a call of one that it makes anyway, and stores nothing.
 async fn compose(server: &Server, prompt: &str, model: Option<&ModelChoice>) -> Result<String, Refusal> {
@@ -737,8 +738,9 @@ async fn compose(server: &Server, prompt: &str, model: Option<&ModelChoice>) -> 
         let answer = server.plugin_request("POST", COMPOSE, Some(body.clone()), None, &[], Some(COMPOSES)).await;
         let (status, answer, _) = answer.map_err(|why| Refusal::Unsure(plain_error(&why)))?;
         match composed(status, answer.unwrap_or_default()) {
-            // It knows no model until it has loaded its own settings, which this call has it do.
-            Err(NotComposed::NoModel(_)) if started.elapsed() < LOADING => sleep_async(AGAIN).await,
+            // It knows no model until it has loaded its own settings, which this call has it do. In which folder they are, it
+            // doesn't say, so nobody can ask whether it is done (`guard::is_loading`).
+            Err(NotComposed::NoModel(_)) if started.elapsed() < guard::STARTING => sleep_async(NO_MODEL).await,
             Err(NotComposed::NoModel(why) | NotComposed::Failed(why)) => return Err(Refusal::Failed(why)),
             Err(NotComposed::NoSuchCall) => {
                 return Err(Refusal::NotSupported(

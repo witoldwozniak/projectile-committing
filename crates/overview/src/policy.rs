@@ -12,8 +12,10 @@ pub const LIMITS_TOLD: f64 = 20.0;
 pub const OTHER_WINDOW: f64 = 5.0;
 /// The shortest time between two questions about the same project. The user's click doesn't wait for it.
 pub const AT_MOST_EVERY: Time = 15 * MINUTE;
+/// The same after the first failure in a row, the second, and every later one.
+pub const AFTER_FAILURES: [Time; 3] = [15 * MINUTE, 60 * MINUTE, 4 * 60 * MINUTE];
 /// How many questions are asked by itself within an hour, over all projects.
-pub const AN_HOUR: usize = 30;
+pub const AN_HOUR: usize = 12;
 /// How long before a report the reply that made it can have begun.
 pub const REPLY: Time = 24 * 60 * MINUTE;
 /// After this time no answer comes any more: the window that asked was closed. The adapter gives up earlier.
@@ -29,3 +31,22 @@ pub const PART: usize = 1_500;
 pub const STATEMENT: usize = 400;
 /// How much of what a provider says about a failure is shown, in characters.
 pub const FAILURE: usize = 200;
+/// The same of the name of a model.
+pub const NAME: usize = 60;
+
+/// Parts of words that together say in a sentence that nothing waits. Such a statement isn't shown beside something that
+/// does. It is a help and finds only what somebody thought of, in English and Polish.
+pub const NOTHING_WAITS: [&[&str]; 12] = [
+    &["nothing", "wait"],
+    &["nothing", "need"],
+    &["nothing", "requir"],
+    &["nothing", "to do"],
+    &["nobody", "wait"],
+    &["no one", "wait"],
+    &["not", "waiting"],
+    &["n't", "waiting"],
+    &["no ", "action"],
+    &["nic", "czeka"],
+    &["nie", "czeka"],
+    &["nic", "zrobi"],
+];

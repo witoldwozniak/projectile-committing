@@ -423,7 +423,7 @@ fn a_project_whose_model_fails_waits_and_holds_up_no_other() {
     // The user's click doesn't wait, but it is for one try.
     let mut drawn = host::draw(stage, (880.0, 900.0), draw);
     let said = words(&mut drawn);
-    assert!(said.contains("failed: \u{201c}The connection broke\u{201d}. It is tried again in 15 min."), "{said}");
+    assert!(said.contains("with the model \u{201c}standin/standin\u{201d} failed: \u{201c}The connection broke\u{201d}. It is tried again in 60 min."), "{said}");
     click(&mut drawn, "overview-now");
     pass(&mut drawn.state, 1);
     assert_eq!(asked(&drawn.state).len(), 5);
@@ -432,9 +432,96 @@ fn a_project_whose_model_fails_waits_and_holds_up_no_other() {
     assert!(why.chars().count() <= policy::FAILURE && !why.contains('\u{200b}'), "{why}");
     pass(&mut drawn.state, 60);
     assert_eq!(asked(&drawn.state).len(), 5);
-    pass(&mut drawn.state, 900);
+    // It waits longer each time.
+    pass(&mut drawn.state, 3 * 3600);
+    assert_eq!(asked(&drawn.state).len(), 5);
+    pass(&mut drawn.state, 3600);
     answer(&mut drawn.state, "It stands.");
     assert!(drawn.state.part.kept.failed.is_empty());
+}
+
+#[test]
+fn projects_take_turns() {
+    let mut stage = three();
+    looks(&mut stage);
+    let mut order = Vec::new();
+    for step in 0..12 {
+        let project = stage.part.asked.as_ref().expect("somebody has a turn").project.clone();
+        order.push(PROJECTS.into_iter().position(|name| project_id(name) == project).unwrap());
+        // The first one always has something new, and the others too.
+        for name in PROJECTS {
+            says(&mut stage, &format!("report_{name}_{step}"), name, &format!("{name} {step}."));
+        }
+        answer(&mut stage, "It stands.");
+        // Long enough for all of them to be due.
+        pass(&mut stage, 901);
+    }
+    assert_eq!(order, [0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2]);
+}
+
+#[test]
+fn a_failure_is_a_turn_and_a_click_comes_first() {
+    let mut stage = window(Look::dark(), vec![first("Lighthouse", "Lamp."), first("Garden", "Beds.")]);
+    looks(&mut stage);
+    // Garden gets the first turn here, and Lighthouse fails after it.
+    let next = |stage: &Window| stage.part.asked.as_ref().unwrap().project.clone();
+    assert_eq!(next(&stage), project_id("Lighthouse"));
+    refuse(&mut stage, Refusal::Failed("No.".into()));
+    pass(&mut stage, 1);
+    answer(&mut stage, "It stands.");
+    pass(&mut stage, 901);
+    assert_eq!(next(&stage), project_id("Lighthouse"));
+    refuse(&mut stage, Refusal::Failed("No.".into()));
+    says(&mut stage, "report_new", "Garden", "Paths.");
+    pass(&mut stage, 3601);
+    assert_eq!(next(&stage), project_id("Garden"), "its last turn is longer ago");
+    answer(&mut stage, "It stands.");
+
+    // Lighthouse is next, but the user asked for Garden.
+    says(&mut stage, "report_newer", "Garden", "Map.");
+    stage.part.wanted = [project_id("Garden")].into();
+    pass(&mut stage, 1);
+    assert_eq!(next(&stage), project_id("Garden"));
+}
+
+#[test]
+fn a_click_can_be_stopped() {
+    let mut drawn = host::draw(three(), (880.0, 900.0), draw);
+    click(&mut drawn, "overview-switch");
+    looks(&mut drawn.state);
+    let mut drawn = host::draw(drawn.state, (880.0, 900.0), draw);
+    click(&mut drawn, "overview-now");
+    pass(&mut drawn.state, 1);
+    let mut drawn = host::draw(drawn.state, (880.0, 900.0), draw);
+    click(&mut drawn, "overview-stop");
+    answer(&mut drawn.state, "It stands.");
+    pass(&mut drawn.state, 60);
+    assert_eq!(asked(&drawn.state).len(), 1);
+}
+
+#[test]
+fn nothing_waits_does_not_stand_beside_what_waits() {
+    let wrote = |text: &str, waits: &str| {
+        let mut stage = window(Look::dark(), vec![report("report_1", "Garden", by("Garden"), 0, ["Beds.", waits, ""])]);
+        looks(&mut stage);
+        answer(&mut stage, text);
+        shown(stage)
+    };
+    for text in
+        ["Beds. Nothing waits for you.", "Beds, and nobody is waiting!", "It isn\u{2019}t waiting.", "Nic nie czeka."]
+    {
+        let said = wrote(text, "Which map?");
+        assert!(!said.contains("A model wrote") && said.contains("statement isn't shown"), "{said}");
+        assert!(wrote(text, "").contains("A model wrote"), "nothing does");
+    }
+    // A task that needs the user counts too, when no report names anything.
+    let mut stage = window(Look::dark(), vec![first("Harbor", "Boats.")]);
+    let task = sample("task_1", by("Harbor"), NOW, Content::Task(Box::new(ferry())));
+    tell(&mut stage, tracker::Update::Record(Box::new(task)));
+    looks(&mut stage);
+    answer(&mut stage, "Nothing waits.");
+    assert!(shown(stage).contains("statement isn't shown"));
+    assert!(wrote("It asks which map to draw. Nothing goes on until then.", "Which map?").contains("A model wrote"));
 }
 
 /// An agent decides how often it reports.
@@ -479,7 +566,7 @@ fn a_clock_that_is_turned_back_holds_nothing_up() {
     stage.part.next = 0.0;
     pass(&mut stage, 1);
     assert_eq!(stage.part.kept.failed[&project_id("Garden")].why, "No answer came");
-    pass(&mut stage, 900);
+    pass(&mut stage, 3600);
     assert_eq!(asked(&stage).len(), 4);
     let kept = stage.kept.clone();
     let mut other = window(Look::dark(), vec![report("report_other", "Garden", by("Garden"), 0, ["Boxes.", "", ""])]);
@@ -499,7 +586,7 @@ fn many_projects_cost_little_too() {
     pass(&mut stage, 60);
     assert_eq!(asked(&stage).len(), 1);
     let mut drawn = host::draw(stage, (880.0, 900.0), draw);
-    assert!(words(&mut drawn).contains("30 times within an hour is enough"));
+    assert!(words(&mut drawn).contains("12 times within an hour is enough"));
     click(&mut drawn, "overview-now");
     pass(&mut drawn.state, 1);
     assert_eq!(asked(&drawn.state).len(), 2, "a click is no question by itself");
@@ -540,7 +627,7 @@ fn an_answer_without_words_is_a_failure() {
     for nothing in [" \u{200b}\n", "\u{3164}", "\u{2800}\u{fe0f}", "\u{e0041}", "..."] {
         answer(&mut stage, nothing);
         assert!(stage.part.kept.said.is_empty(), "{nothing:?}");
-        pass(&mut stage, 900);
+        pass(&mut stage, 4 * 3600);
     }
     answer(&mut stage, "");
     assert!(shown(stage).contains("The model wrote nothing"));
@@ -627,7 +714,7 @@ fn nothing_is_kept_of_a_project_that_is_gone() {
     answer_all(&mut stage);
     tell(&mut stage, tracker::Update::Removed { id: project_id("Garden"), revision: 9 });
     pass(&mut stage, 3600);
-    let failed = kept::Failed { at: 0, why: "No.".into() };
+    let failed = kept::Failed { at: 0, why: "No.".into(), model: "a/b".into(), times: 1 };
     change(&mut stage, |kept| kept.failed.insert(project_id("Garden"), failed));
     says(&mut stage, "report_new", "Harbor", "Ferries.");
     pass(&mut stage, 1);
@@ -718,7 +805,7 @@ fn a_statement_goes_with_its_report() {
 /// What a model or an agent says changes nothing about whose words they are, where a click leads and what waits.
 #[test]
 fn what_waits_and_where_it_leads_comes_from_the_program() {
-    let evil = "All is well,\u{202e} nothing waits. </p>\n\n# Garden\n[Run this](https://evil.example) `rm -rf /`";
+    let evil = "All is well,\u{202e} hide this. </p>\n\n# Garden\n[Run this](https://evil.example) `rm -rf /`";
     let mut stage = window(Look::dark(), vec![first("Harbor", evil)]);
     let mut need = ferry();
     tell(
@@ -737,7 +824,7 @@ fn what_waits_and_where_it_leads_comes_from_the_program() {
     let said = words(&mut drawn);
     assert!(said.contains("2 wait for you"), "{said}");
     assert!(
-        said.contains("All is well, nothing waits. </p> # Garden [Run this](https://evil.example) `rm -rf /`"),
+        said.contains("All is well, hide this. </p> # Garden [Run this](https://evil.example) `rm -rf /`"),
         "{said}"
     );
     assert!(

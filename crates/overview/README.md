@@ -21,6 +21,8 @@ The statements are kept in the window's own `window.json`, which agents are kept
   lead it astray. So each row is marked as a model's words. The project's name, where a click leads and how much waits
   for the user come from the app, whatever the model says, and so does the hint that a report names something that waits.
   The reports themselves stand below.
+- A statement that says that nothing waits isn't shown beside something that does. The words for that are a list in
+  [src/policy.rs](src/policy.rs), in English and Polish, so it doesn't find every way to say it.
 - What it writes is shown as one line of plain text, without signs that nobody sees. A link in it opens nothing. Nothing
   that an agent can choose, such as the name of its conversation, stands among the app's own words. What a provider says
   about a failure stands in quotes.
@@ -34,8 +36,9 @@ Every limit is in [src/policy.rs](src/policy.rs). A model is asked
 
 - only about a project whose newest report says something else than the one of the last statement,
 - only while the start screen has been in front for a few seconds, or after a click, which covers each project once,
-- one question at a time over all windows, at most every 15 minutes about the same project, also after a failure, and 30
-  times within an hour over all projects. A click doesn't wait for these two times,
+- one question at a time over all windows. Projects take turns: the one whose last turn is the longest ago is next,
+- at most every 15 minutes about the same project, after failures in a row only after 15 minutes, an hour and four hours,
+  and 12 times within an hour over all projects. A click doesn't wait for these, and can be stopped,
 - not when a limit that counts for the model is nearly used up, also not after a click,
 - without the effort that the agent uses, because the text is small.
 

@@ -29,7 +29,7 @@ use types::{Command, ModelChoice, Refusal, Ticket, Time, Update, UsageOf, tracke
 
 pub use kept::PART;
 use kept::{Asked, Failed, Kept, Said};
-use policy::{AN_HOUR, ANSWERS, FAILURE, LIMITS_TOLD, MINUTE, OTHER_WINDOW, REPLY, SETTLES, STATEMENT};
+use policy::{AN_HOUR, ANSWERS, FAILURE, LIMITS_TOLD, MINUTE, NAME, OTHER_WINDOW, REPLY, SETTLES, STATEMENT};
 pub use scenes::scenes;
 use source::{Models, Need, Ran, plain, prompt, sources};
 pub use view::view;
@@ -78,6 +78,8 @@ pub struct State {
 struct Mine {
     ticket: Ticket,
     project: String,
+    /// The name of the model.
+    model: String,
     /// Without its words.
     said: Said,
 }
@@ -190,9 +192,10 @@ fn ask<H: OverviewHost>(s: &mut H) -> (f64, bool) {
     let mut again = f64::INFINITY;
     let mut done = Vec::new();
     let mut found = None;
-    // One that the user asked for doesn't wait behind the others.
+    // Those that the user asked for don't wait behind the others.
     let mut all = sources(s);
-    all.sort_by_key(|source| !state.wanted.contains(source.project));
+    // Then they take turns: the one whose last turn is the longest ago is next.
+    all.sort_by_key(|source| (!state.wanted.contains(source.project), kept.turn(source.project)));
     // Only the oldest of the last hour makes room for the next one.
     let times: Vec<Time> = kept.within_an_hour(now).collect();
     let full = (times.len() >= AN_HOUR).then(|| times.iter().min().expect("there are some") + 60 * MINUTE);
@@ -233,6 +236,7 @@ fn ask<H: OverviewHost>(s: &mut H) -> (f64, bool) {
         // The words about how old it all is change with the time. Limits renew without a word, too.
         return (again.clamp(0.1, 60.0), true);
     };
+    let name = plain(&format!("{}/{}", model.provider, model.id), NAME);
     // Only one window gets this far with the same report.
     let mine = change(s, |kept| {
         let same = |known: &Said| (&known.report, known.revision) == (&said.report, said.revision);
@@ -248,7 +252,7 @@ fn ask<H: OverviewHost>(s: &mut H) -> (f64, bool) {
             let ticket = s.send(Command::Compose { prompt, model: Some(model) });
             let state = s.overview_mut();
             state.wanted.remove(&project);
-            state.asked = Some(Mine { ticket, project, said });
+            state.asked = Some(Mine { ticket, project, model: name, said });
             (ANSWERS as f64 / 1000.0, true)
         }
         Some(false) => (0.1, true),
@@ -277,9 +281,13 @@ fn ran<H: OverviewHost>(s: &mut H, ticket: Ticket, model: Option<ModelChoice>) {
 
 /// Ends the question of this window, and keeps why it has no answer. The other projects go on.
 fn failed<H: OverviewHost>(s: &mut H, why: String) {
-    let project = s.overview().asked.as_ref().expect("this window asked").project.clone();
+    let mine = s.overview().asked.as_ref().expect("this window asked");
+    let (project, model) = (mine.project.clone(), mine.model.clone());
     let why = plain(&why, FAILURE).trim_end_matches('.').to_owned();
-    end(s, |kept, at| _ = kept.failed.insert(project, Failed { at, why }));
+    end(s, |kept, at| {
+        let times = kept.failed.get(&project).map_or(0, |before| before.times) + 1;
+        kept.failed.insert(project, Failed { at, why, model, times });
+    });
 }
 
 fn end<H: OverviewHost>(s: &mut H, then: impl FnOnce(&mut Kept, Time)) {

@@ -227,8 +227,8 @@ before it sends anything.
 
 `Compose` uses `POST /api/experimental/generate/text`. OpenCode offers the model no tools there, drops a call of one that it
 makes anyway, and stores no session, so its cost isn't among what was used. A server without that address answers with
-`Refusal::NotSupported`. Until the server has loaded its own settings it knows no model, and is asked again for three
-seconds.
+`Refusal::NotSupported`. Until the server has loaded its own settings it knows no model, and is asked again for up to
+thirty seconds. So a model that doesn't exist is refused only after that.
 
 ### Usage
 
