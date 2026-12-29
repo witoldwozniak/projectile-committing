@@ -2,13 +2,13 @@
 // (links.ts), and a search gives nothing out that can't be read freely (contents.ts). It only ever makes things stricter.
 
 import type { Plugin } from "@opencode/plugin"
-import { relative, resolve } from "node:path"
+import { resolve } from "node:path"
 import { last, type Rule } from "../setups/denied.ts"
 import { Manager } from "../tasks/manager.ts"
 import { rules as modeRules } from "../tasks/modes.ts"
 import { inFile, kept, moved, reading, renamed, searched, shown, USUAL } from "./contents.ts"
 import { pathsOf, reaches, stricter, written } from "./links.ts"
-import { files, type Match, search as without } from "./search.ts"
+import { files, search as without } from "./search.ts"
 
 const plugin: Plugin.Plugin = {
 	id: "projectile-committing.links",
@@ -24,7 +24,10 @@ const plugin: Plugin.Plugin = {
 			const lowered = (await Manager.of().holds(sessionID))?.mode
 			return [...found.permissions, ...(lowered ? modeRules(lowered, found.permissions) : (session.permissions ?? []))]
 		}
+		/** What the agent wrote as the `include` of a search for which OpenCode got another one, for the user to see. */
+		const includes = new Map<unknown, string | undefined>()
 		await ctx.permission.hook("evaluate", async (event) => {
+			if (event.metadata && includes.has(event.metadata.include)) event.metadata.include = includes.get(event.metadata.include)
 			const paths = event.effect === "deny" ? undefined : pathsOf(event)
 			if (!paths) return
 			const place = { folder, project: project.directory }
@@ -50,20 +53,23 @@ const plugin: Plugin.Plugin = {
 					const rules = await rulesOf(context.sessionID, context.agent)
 					// One file was asked about by its name, and where searching itself is a question, the user's answer counts.
 					if (inFile(input.path, folder) || last(rules, "grep", input.pattern)?.effect !== "allow" || kept(rules).length === 0) return search(input, context)
-					// This asks what there is to ask, tells what is wrong with the search, and is the result when nothing has to be left out.
-					const all = await search(input, context)
+					// OpenCode's own search asks what there is to ask and tells what is wrong with this one. It opens no file, because how long
+					// it takes, and whether it ends at all, would tell what is in them.
+					const nothing = `!{**,${crypto.randomUUID()}}`
+					includes.set(nothing, input.include)
+					try {
+						await search({ ...input, include: nothing }, context)
+					} finally {
+						includes.delete(nothing)
+					}
 					const root = written(folder, input.path ?? ".")
 					const place = { folder, project: project.directory, rules }
-					const isClosed = (path: string) => reading(path, place) !== "allow"
-					const named = (await files(root, input.include, context.signal)).filter((path) => isClosed(resolve(root, path)))
-					// One of them can be gone again by now.
-					const seen = (all.output as Match[]).map(({ entry }) => entry.path).filter(isClosed)
-					const closed = [...new Set([...named, ...seen.map((path) => relative(root, resolve(folder, path)))])]
-					if (closed.length === 0) return all
-					// Nothing of the first one may tell what is in these files, not even how much it found.
+					const isClosed = (path: string) => reading(resolve(root, path), place) !== "allow"
+					const closed = (await files(root, input.include, context.signal)).filter(({ path }) => isClosed(path))
 					const limit = input.limit ?? USUAL
 					const found = await without(root, input, closed, limit + 1, context.signal)
-					return shown(found.filter(({ entry }) => !isClosed(resolve(root, entry.path))), limit, closed, root, folder)
+					// One can have come since.
+					return shown(found.filter(({ entry }) => !isClosed(entry.path)), limit, closed.map(({ path }) => path), root, folder)
 				}
 			})
 		})

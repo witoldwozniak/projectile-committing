@@ -5,7 +5,7 @@ import { statSync } from "node:fs"
 import { relative, resolve } from "node:path"
 import { last, type Rule } from "../setups/denied.ts"
 import { inside, real, rootsOf, stricter, written } from "./links.ts"
-import type { Match } from "./search.ts"
+import { LINE, type Match, SUBMATCHES } from "./search.ts"
 
 type Effect = Rule["effect"]
 
@@ -81,18 +81,19 @@ const BYTES = 50 * 1024
 /** So many files that were left out are named. */
 const NAMED = 10
 
-/** The result of a search in `root` that left out the files `without`, for the agent. `found` has one line more than it asked for
+/** The result of a search in `root` that left out the files `without`, for the agent, in OpenCode's words. `found` has one line more than it asked for
  * when there are more. */
 export function shown(found: readonly Match[], limit: number, without: readonly string[], root: string, folder: string) {
 	const given = found.slice(0, limit).map((match) => ({ ...match, entry: { ...match.entry, path: relative(folder, resolve(root, match.entry.path)) } }))
 	const names = [...without].sort().slice(0, NAMED).map((path) => relative(folder, resolve(root, path)))
 	const more = without.length - names.length
-	const note = `(Not searched: ${names.join(", ")}${more > 0 ? `, and ${more} more` : ""}. They can't be read without a question: use \`read\`, or \`grep\` with the file itself as \`path\`, and the user is asked.)`
+	const note = without.length > 0 && `(Not searched: ${names.join(", ")}${more > 0 ? `, and ${more} more` : ""}. They can't be read without a question: use \`read\`, or \`grep\` with the file itself as \`path\`, and the user is asked.)`
 	const lines = [given.length === 0 ? "No matches found" : `Found ${given.length} matches`]
-	let bytes = Buffer.byteLength(lines[0]!) + Buffer.byteLength(note)
+	let bytes = Buffer.byteLength(lines[0]!) + Buffer.byteLength(note || "")
 	let [file, count] = ["", 0]
-	for (const { entry, line, text } of given) {
-		const next = [...(entry.path === file ? [] : [...(file ? [""] : []), `${resolve(folder, entry.path)}:`]), `  Line ${line}: ${text}`]
+	for (const { entry, line, text, submatches } of given) {
+		const others = submatches.length > 1 && text.length > LINE ? ` (${submatches.length < SUBMATCHES ? submatches.length : `${submatches.length}+`} matches, showing the first)` : ""
+		const next = [...(entry.path === file ? [] : [...(file ? [""] : []), `${resolve(folder, entry.path)}:`]), `  Line ${line}${others}: ${text}`]
 		bytes += next.reduce((sum, one) => sum + Buffer.byteLength(one) + 1, 0)
 		if (bytes > BYTES - 1024) break
 		lines.push(...next)
@@ -101,5 +102,5 @@ export function shown(found: readonly Match[], limit: number, without: readonly 
 	}
 	const truncated = count < found.length
 	if (truncated) lines.push("", `(Results are truncated: showing first ${count} results. Consider using a more specific path or pattern.)`)
-	return { output: given, content: [...lines, "", note].join("\n"), metadata: { matches: given.length, truncated } }
+	return { output: given, content: [...lines, ...(note ? ["", note] : [])].join("\n"), metadata: { matches: given.length, truncated } }
 }

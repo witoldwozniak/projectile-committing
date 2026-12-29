@@ -195,6 +195,33 @@ test("a search leaves an .env out in a worktree, below the root and behind a lin
 	}
 }, LIMIT)
 
+test("what is wrong with a search is told, and a question about one shows what the agent wrote", async () => {
+	reset()
+	const session = await conversation("accept_edits")
+	const told = async (input: object) => {
+		expect(await asks(session, { name: "grep", input: { pattern: "lamp", ...input } })).toBeUndefined()
+		return (await world.steps(session)).at(-1)!.state.error?.message
+	}
+	expect(await told({ pattern: "la(" })).toContain("Invalid regex pattern")
+	expect(await told({ include: "[" })).toContain("Invalid glob in include")
+	expect(await told({ path: "nowhere" })).toContain("does not exist")
+	for (const include of ["*.md", undefined]) {
+		const asked = (await asks(session, { name: "grep", input: { pattern: "lamp", path: "out", ...(include && { include }) } })) as any
+		expect([asked.resources, asked.metadata.path, asked.metadata.include]).toEqual([["lamp"], "out", include])
+	}
+	// The words are OpenCode's own.
+	writeFileSync(join(folder, "long"), `${"lamp ".repeat(1000)}\n`)
+	const content = async (session: string) => {
+		await gives(session, search("lamp", { include: "{notes,long}" }))
+		const { content, output, metadata } = (await world.steps(session)).at(-1)!.state as any
+		return { content: JSON.stringify(content).split("\\n\\n").sort(), output, metadata }
+	}
+	const [mine, theirs] = [await content(session), await content(await conversation("full_access"))]
+	expect(mine.metadata).toEqual(theirs.metadata)
+	expect(mine.content.join().length).toBe(theirs.content.join().length)
+	rmSync(join(folder, "long"))
+}, LIMIT)
+
 test("in ask first the question about a search is the only one, and its answer counts", async () => {
 	reset()
 	const session = await conversation("ask_first")

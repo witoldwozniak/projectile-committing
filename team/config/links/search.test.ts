@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { MODE, rules } from "../tasks/modes.ts"
 import { World } from "../tasks/stand-ins.ts"
-import { files, search } from "./search.ts"
+import { type File, files, search } from "./search.ts"
 
 const folder = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-search-")))
-const ODD = ["a*.env", "a[b].env", "{x,y}.env", "what?.env", "back\\slash.env", "!not.env", " space .env", "-dash.env", "new\nline.env", "ż.env", "#hash.env"]
+const ODD = ["a*.env", "a[b].env", "{x,y}.env", "what?.env", "back\\slash.env", "!not.env", " space .env", "-dash.env", "new\nline.env", "ż.env", "#hash.env", "space.env ", "tab.env\t", "return.env\r", "two.env  "]
 const put = (path: string, text: string) => {
 	mkdirSync(dirname(join(folder, path)), { recursive: true })
 	writeFileSync(join(folder, path), text)
@@ -16,7 +17,8 @@ for (const name of ODD) for (const at of [name, `deep/${name}`]) put(at, "lamp\n
 const NEAR = ["ab.env", "x.env", "whatx.env", "deep/a.env", "deep/y.env"]
 for (const name of [...NEAR, "notes", ".hidden", ".git/kept", "deep/more/file"]) put(name, "lamp\n")
 
-const found = async (without: string[], wanted: object = {}, most = 1000) => (await search(folder, { pattern: "lamp", ...wanted }, without, most)).map(({ entry }) => entry.path).sort()
+const found = async (without: string[], wanted: object = {}, most = 1000) => (await search(folder, { pattern: "lamp", ...wanted }, known.filter(({ path }) => without.includes(path)), most)).map(({ entry }) => entry.path).sort()
+let known: File[]
 let all: string[]
 let world: World
 const before = process.env.XDG_CACHE_HOME
@@ -27,7 +29,8 @@ beforeAll(async () => {
 	const { folder: project } = await world.project("search")
 	await world.use(await world.session(project, "builder"), "grep", { pattern: "lamp" })
 	process.env.XDG_CACHE_HOME = join(world.home, ".cache")
-	all = (await files(folder, undefined)).sort()
+	known = await files(folder, undefined)
+	all = known.map(({ path }) => path).sort()
 }, 90_000)
 afterAll(async () => {
 	if (before === undefined) delete process.env.XDG_CACHE_HOME
@@ -41,7 +44,7 @@ test("it knows every file that it would open", async () => {
 	expect(all).not.toContain(".git/kept")
 	expect(all).toEqual(expect.arrayContaining(ODD))
 	expect(await found([])).toEqual(all)
-	expect((await files(folder, "*.env")).sort()).toEqual(await found([], { include: "*.env" }))
+	expect((await files(folder, "*.env")).map(({ path }) => path).sort()).toEqual(await found([], { include: "*.env" }))
 })
 
 test("a file that is left out is not opened, whatever it is called, and every other one is", async () => {
@@ -68,5 +71,55 @@ test("it takes what the agent asks for", async () => {
 })
 
 test("too many files to leave out are an error, and not a search with some of them", async () => {
-	expect(search(folder, { pattern: "lamp" }, Array.from({ length: 5001 }, (_, at) => `${at}`), 1)).rejects.toThrow("Search in a smaller folder")
+	const many = (count: number, length: number) => Array.from({ length: count }, (_, at) => ({ path: `${at}`, only: `/${at}`.padEnd(length, "x") }))
+	for (const without of [many(5001, 10), many(2000, 400)]) await expect(search(folder, { pattern: "lamp" }, without, 1)).rejects.toThrow("Search in a smaller folder")
+	expect((await search(folder, { pattern: "lamp" }, many(5000, 90), 1)).length).toBe(1)
 })
+
+test("a name that is no text is left out too", async () => {
+	const odd = join(folder, "odd")
+	mkdirSync(odd)
+	const path = (...bytes: number[]) => Buffer.concat([Buffer.from(`${odd}/`), Buffer.from(bytes), Buffer.from(".env")])
+	for (const name of [path(0xff), path(0x61, 0xc3)]) writeFileSync(name, "lamp\n")
+	writeFileSync(join(odd, "notes"), "lamp\n")
+	const closed = (await files(odd, undefined)).filter(({ path }) => path.endsWith(".env"))
+	expect(closed.length).toBe(2)
+	expect((await search(odd, { pattern: "lamp" }, closed, 10)).map(({ entry }) => entry.path)).toEqual(["notes"])
+})
+
+test("a wrong include is an error", async () => {
+	await expect(files(folder, "[")).rejects.toThrow("Invalid glob in include '['")
+})
+
+// What opens such a file tells by how long it takes, or by failing, whether a guess about it is right.
+test("no search on a server opens a file that can't be read freely", async () => {
+	const real = Bun.which("rg") ?? join(world.home, ".cache/opencode/bin/ripgrep", readdirSync(join(world.home, ".cache/opencode/bin/ripgrep"))[0]!, "rg")
+	const other = await World.start()
+	try {
+		other.quiet()
+		const calls = join(other.home, "calls")
+		mkdirSync(calls)
+		writeFileSync(join(other.home, "bin/rg"), `#!/bin/sh\nprintf '%s\\0' "$PWD" "$@" > "$(mktemp ${calls}/XXXXXX)"\nexec ${real} "$@"\n`, { mode: 0o755 })
+		const { folder: project } = await other.project("opened")
+		mkdirSync(join(project, "deep"))
+		for (const name of [".env", "deep/app.env", "deep/notes"]) writeFileSync(join(project, name), "KEY=hush\n")
+		const permissions = rules("accept_edits", await other.rulesOf(project, "builder"))
+		const session = await other.session(project, "builder", { metadata: { [MODE]: "accept_edits" }, permissions })
+		for (const input of [{}, { include: ".env*" }, { include: "**/{.env,notes}" }, { path: "deep" }, { limit: 1 }, { path: project }, { literal: true, caseSensitive: false }]) {
+			for (const old of readdirSync(calls)) rmSync(join(calls, old))
+			await other.use(session, "grep", { pattern: "KEY", ...input })
+			const opened = readdirSync(calls).flatMap((call) => {
+				const [cwd, ...args] = readFileSync(join(calls, call), "utf8").split("\0").slice(0, -1)
+				if (args.includes("--files")) return []
+				const end = args.indexOf("--")
+				const { stdout, exitCode } = Bun.spawnSync([real, "--files", ...args.slice(0, end).filter((arg) => arg !== "--json"), "--", ...args.slice(end + 2)], { cwd })
+				expect([0, 1]).toContain(exitCode)
+				return stdout.toString().trim().split("\n").filter(Boolean)
+			})
+			expect([input, opened.filter((path) => path.endsWith(".env"))]).toEqual([input, []])
+			if (!(input as { include?: string }).include?.startsWith(".env")) expect([input, opened.some((path) => path.endsWith("notes"))]).toEqual([input, true])
+		}
+	} finally {
+		await other.stop()
+	}
+}, 90_000)

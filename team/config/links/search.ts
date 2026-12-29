@@ -1,5 +1,5 @@
-// A search in a folder that never opens certain files. OpenCode's own goes through all of them, and takes one name at most to
-// leave out. With what it finds in them left out afterwards, their number would still tell an agent whether its guess was right.
+// A search in a folder that never opens certain files. OpenCode's own takes one name at most to leave out. With what it finds in them
+// left out afterwards, how much that is, or how long it takes, would still tell an agent whether its guess was right.
 //
 // The arguments, and how a long line is cut, are like OpenCode's (packages/core/src/ripgrep.ts at e78283a2, MIT, see
 // THIRD_PARTY_NOTICES.md).
@@ -23,11 +23,12 @@ export interface Wanted {
 	caseSensitive?: boolean
 }
 
-const LINE = 2000
-const SUBMATCHES = 100
+export const LINE = 2000
+export const SUBMATCHES = 100
 const LIMIT_MS = 30_000
-/** So many files can be named to the program at once. */
+/** So many files can be named to the program at once, and with so many bytes. */
 const MOST = 5000
+const MOST_BYTES = 500_000
 
 /** The program that OpenCode searches with: the computer's own, or the one that OpenCode has put into its cache. */
 function program(): string {
@@ -66,24 +67,38 @@ async function run(folder: string, args: string[], end: number, signal: AbortSig
 	const code = await child.exited
 	signal?.throwIfAborted()
 	if (timer.aborted) throw new Error("The search took too long. Use a more specific path or pattern.")
-	// 1: nothing was found. 2: some file couldn't be read, or an argument is wrong, which OpenCode's own search has told by then.
+	// 1: nothing was found. 2: some file couldn't be read, or an argument is wrong. OpenCode's own search has told by then about the
+	// pattern, but knows nothing of what the agent wrote as `include`.
+	const glob = code === 2 && /^(?:rg: )?error parsing glob (.*)/s.exec(await said)
+	if (glob) throw new Error(`Invalid glob in include ${glob[1]!.trimEnd()}`)
 	if (code !== 0 && code !== 1 && code !== 2) throw new Error(`The search failed: ${(await said).trim() || `rg ended with ${code}`}`)
 }
 
 const scope = (include: string | undefined) => ["--hidden", "--no-messages", ...(include ? [`--glob=${include}`] : []), "--glob=!**/.git/**"]
 
+export interface File {
+	path: string
+	/** A pattern that fits only this file. */
+	only: string
+}
+
 /** The files that a search would go through, from `folder`. It opens none of them. */
-export async function files(folder: string, include: string | undefined, signal?: AbortSignal): Promise<string[]> {
-	const found: string[] = []
-	await run(folder, ["--files", "--null", ...scope(include), "."], 0, signal, (path) => {
-		found.push(path.toString().replace(/^\.[\\/]/, ""))
+export async function files(folder: string, include: string | undefined, signal?: AbortSignal): Promise<File[]> {
+	const found: File[] = []
+	await run(folder, ["--files", "--null", ...scope(include), "."], 0, signal, (piece) => {
+		const path = piece.toString().replace(/^\.[\\/]/, "")
+		found.push({ path, only: only(path, piece.subarray(piece[0] === 46 && (piece[1] === 47 || piece[1] === 92) ? 2 : 0)) })
 		return false
 	})
 	return found
 }
 
-/** A path as a pattern that fits only itself. */
-const only = (path: string) => `/${(process.platform === "win32" ? path.replaceAll("\\", "/") : path).replace(/[*?[\]{}]/g, "[$&]").replaceAll("\\", "\\\\")}`
+/** White space at the end of a pattern doesn't count unless it stands in brackets. */
+function only(path: string, bytes: Buffer): string {
+	// A name that is no text can't be written as an argument, so each odd byte in it counts as any.
+	const name = Buffer.from(path).equals(bytes) ? path : [...bytes].map((byte) => (byte < 128 ? String.fromCharCode(byte) : "\0")).join("")
+	return `/${(process.platform === "win32" ? name.replaceAll("\\", "/") : name).replace(/[*?[\]{}\s]/g, "[$&]").replaceAll("\\", "\\\\").replaceAll("\0", "?")}`
+}
 
 type Data = { text: string } | { bytes: string }
 const bytes = (data: Data) => ("text" in data ? Buffer.from(data.text) : Buffer.from(data.bytes, "base64"))
@@ -98,11 +113,12 @@ function cut(line: Data, at: number): string {
 }
 
 /** The first `most` lines that fit, in all files but `without`. */
-export async function search(folder: string, { pattern, include, literal, caseSensitive }: Wanted, without: readonly string[], most: number, signal?: AbortSignal): Promise<Match[]> {
-	if (without.length > MOST) throw new Error(`This folder has ${without.length} files that can't be read without a question, too many to leave out of a search. Search in a smaller folder.`)
+export async function search(folder: string, { pattern, include, literal, caseSensitive }: Wanted, without: readonly File[], most: number, signal?: AbortSignal): Promise<Match[]> {
+	const names = without.map(({ only }) => `--glob=!${only}`)
+	if (names.length > MOST || names.reduce((sum, name) => sum + Buffer.byteLength(name), 0) > MOST_BYTES) throw new Error(`This folder has ${without.length} files that can't be read without a question, too many to leave out of a search. Search in a smaller folder.`)
 	const found: Match[] = []
 	const how = [...(literal ? ["--fixed-strings"] : []), ...(caseSensitive === false ? ["--ignore-case"] : [])]
-	await run(folder, ["--json", ...how, ...scope(include), ...without.map((path) => `--glob=!${only(path)}`), "--", pattern, "."], 10, signal, (piece) => {
+	await run(folder, ["--json", ...how, ...scope(include), ...names, "--", pattern, "."], 10, signal, (piece) => {
 		const { type, data } = JSON.parse(piece.toString())
 		if (type !== "match") return false
 		found.push({
