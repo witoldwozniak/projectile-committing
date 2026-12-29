@@ -18,6 +18,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `guard.rs` | Keeps what is forbidden in force: whether the server has read its settings, files that it can't read, the plugin |
 | `going_back.rs` | Which files a step back, or forward again, would overwrite although the person changed them |
 | `files.rs` | Files, changes and terminals |
+| `running.rs` | What runs in the terminals of all conversations. Not in a browser build |
 | `usage.rs` | Tokens and cost, the limits of subscriptions, new versions and models |
 | `computer.rs` | What only the computer of the window can tell. A browser has none |
 | `sessions.rs`, `runs.rs`, `requests.rs`, `flights.rs` | One truth out of events and lists that can be out of date |

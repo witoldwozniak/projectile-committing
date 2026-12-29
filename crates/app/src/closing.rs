@@ -21,7 +21,7 @@ use crate::parts::{display, voice};
 const SAYS: Duration = Duration::from_secs(1);
 /// The longest that a window waits.
 const LONGEST: Duration = Duration::from_secs(10);
-/// How long the server may take to say what runs in terminals. For 500 conversations it takes a second.
+/// How long the server may take to say what runs in terminals. It gives up by itself a little earlier, and takes half a second for 500 conversations.
 const TELLS: Duration = Duration::from_secs(3);
 /// So many lines are shown of a list.
 const LINES: usize = 4;
