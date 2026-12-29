@@ -98,8 +98,9 @@ impl Pairing {
         (self.stage == Stage::Asks).then_some(self.at + policy::PAIRING)
     }
 
-    /// How the user is asked, and told what became of the answer. `trouble` is why that didn't work yet.
-    pub fn notice(&self, id: &str, trouble: Option<&str>) -> Notice {
+    /// How the user is asked, and told what became of the answer. `trouble` is why that didn't work yet,
+    /// and `unsaved` why nothing can be written down.
+    pub fn notice(&self, id: &str, trouble: Option<&str>, unsaved: Option<&str>) -> Notice {
         let choice = |id: &str, label: &str| Choice { id: id.into(), label: label.into() };
         let device = format!("\"{}\", paired {}", self.name, day_and_time(self.at));
         let can = match self.access {
@@ -108,6 +109,9 @@ impl Pairing {
             Access::Yes => "It can see and do everything.",
         };
         let why = trouble.map_or("Your answer is on its way.".into(), |why| format!("{why} The app keeps trying."));
+        let unsaved = unsaved.map_or(String::new(), |why| {
+            format!(" Your answer can't be written down, so the app won't know it after a restart. {why}")
+        });
         let again = |label| if trouble.is_some() { "Try now" } else { label };
         let (title, text, choices) = match self.stage {
             Stage::Asks => (
@@ -128,7 +132,7 @@ impl Pairing {
             ),
             Stage::Removes => (
                 "A device isn't removed yet",
-                format!("{device}. {can} {why}"),
+                format!("{device}. {can} {why}{unsaved}"),
                 vec![choice(REMOVE, again("Remove it"))],
             ),
             Stage::Ended => (
