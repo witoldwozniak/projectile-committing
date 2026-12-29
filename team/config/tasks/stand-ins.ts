@@ -337,12 +337,15 @@ export class World {
 	/** Whether it did, after which it is started again. Otherwise it doesn't happen any more. */
 	async wasKilled(): Promise<boolean> {
 		rmSync(join(this.home, "kill"), { force: true })
-		// It may have read the file just before.
-		await Bun.sleep(100)
-		if (this.#server!.exitCode === null && this.#server!.signalCode === null) return false
+		// Whoever answers now didn't read the file just before. This process may hear only later that the server is gone.
+		const lives = await this.call("GET", "plugin").then(() => true, () => false)
+		if (lives) return false
+		await this.#server!.exited
+		if (this.#server!.signalCode !== "SIGKILL") throw new Error(`The server ended by itself, with ${this.#server!.exitCode}:\n${this.log().slice(-3000)}`)
 		await this.serve()
 		return true
 	}
+
 
 	get gone() {
 		return this.#server!.exitCode !== null || this.#server!.signalCode !== null

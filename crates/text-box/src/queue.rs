@@ -81,6 +81,9 @@ pub(crate) fn unsent<H: TextBoxHost>(s: &H, session: &str) -> Vec<El> {
     [list("unsent", "Not sent", not), list("maybe", "Maybe sent", maybe)].into_iter().flatten().collect()
 }
 
+/// The name of the list of [`left`].
+const LEFT: &str = "left";
+
 /// What was written in `session` and nobody received, for the time while that has no text box: whole, to copy or to throw
 /// away. The agent doesn't get it from here.
 pub fn left<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
@@ -139,7 +142,7 @@ pub fn left<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     }
     // Whether it was sent is said for each of them: one may have arrived, and one was thrown away.
     let words = "What you wrote here".to_owned();
-    (!rows.is_empty()).then(|| panel(look, "left", session, words, None, rows))
+    (!rows.is_empty()).then(|| panel(look, LEFT, session, words, None, rows))
 }
 
 /// Throws away what is in the text box of `session`. For a while it can be taken back.
@@ -223,7 +226,8 @@ fn panel(look: &Look, name: &str, session: &str, words: String, button: Option<E
         .w_full()
         .shrink()
         .max_h(4.5 * row_height(look))
-        .scroll(rune::ScrollSpec::default())
+        // The newest words stand last there, and are seen first.
+        .scroll(rune::ScrollSpec { stick_bottom: name == LEFT })
         .children(rows);
     col()
         .key(format!("{name}-panel-{session}"))

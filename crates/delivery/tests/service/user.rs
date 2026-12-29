@@ -40,6 +40,7 @@ fn event(revision: u64, what: Happened, task: Option<&str>, at: i64) -> types::t
         what,
         text: "The lamp".into(),
         why: None,
+        asks: None,
         leads_to: None,
         at,
     };

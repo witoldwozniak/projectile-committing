@@ -772,6 +772,8 @@ export class Manager {
 	/** Starts a session with something that this program says, when it may run. Otherwise the user is asked. */
 	async #wake(session: string, id: string, text: string, label: string): Promise<boolean> {
 		const record = await this.taskOf(session)
+		// The user has just stopped it, and an agent may have changed it since. There is nothing to ask them either.
+		if (record && (await this.#ended(record))) return false
 		const pass = record ? await this.#mayRun(record, undefined, "same") : new Pass("a Coordinator")
 		if (typeof pass === "string") {
 			this.#asksInstead(record!, pass)
@@ -978,7 +980,8 @@ export class Manager {
 		const word = await this.#word(id)
 		if (word?.stopped) {
 			// It holds as long as the event is there. The window takes it back when it hears that there was nothing to stop.
-			if (await this.#cameLate(record, word)) return true
+			// The task may have ended between the reading of the record and that of the user's word, so it is read once more.
+			if (await this.#cameLate((await this.#task(id)) ?? record, word)) return true
 			await this.#storage.set(`stop:${id}`, "new")
 			return true
 		}
