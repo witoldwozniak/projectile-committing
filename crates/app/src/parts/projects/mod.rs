@@ -19,7 +19,7 @@ mod records;
 
 use host::Host as _;
 
-use crate::app::App;
+use crate::app::{App, Page};
 use crate::view::troubles;
 
 #[cfg(test)]
@@ -257,6 +257,15 @@ pub fn columns(s: &App, p: &Pal, room: f32, chat: impl Fn(bool) -> El, display: 
     let heading = ::projects::alone(s, s.here(), |s: &mut App| s.projects.canvas_first = false);
     let display = display().grow(1.0).min_h(0.0);
     col().key("talk").child(heading).child(display).children(troubles(s, p, s.chat_trouble()))
+}
+
+/// While both columns are there, the one with the keyboard is the one that stays when the window gets too narrow for both.
+/// Otherwise what is typed then would go nowhere.
+pub fn side_in_front(s: &mut App, tx: &Tx) {
+    let both = s.display.window.get().is_some_and(|[width, _]| ::projects::beside(s, width) >= ::projects::BOTH);
+    if let Some(display) = ::projects::typing_in_display(tx).filter(|_| both && s.page == Page::Talk) {
+        s.projects.canvas_first = display;
+    }
 }
 
 /// Whether the chat is on screen beside a session, or only the display. `room` is what [`columns`] gets.

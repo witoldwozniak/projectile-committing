@@ -810,6 +810,19 @@ fn a_finger_can_hit_everything_that_can_be_pressed() {
 }
 
 #[test]
+fn the_folded_channels_do_not_come_back_by_themselves() {
+    let mut drawn = drawn_in(project(Look::dark()), (900.0, 700.0));
+    click(&mut drawn, "show-channels");
+    drawn.frame(0.1);
+    assert!(covers(&drawn.state));
+    for (width, beside) in [(1600.0, true), (900.0, false)] {
+        drawn.set_viewport((width, 700.0), 1.0);
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        assert_eq!((drawn.find("channels").is_some(), covers(&drawn.state)), (beside, false), "{width}");
+    }
+}
+
+#[test]
 fn a_narrow_window_folds_the_channels_behind_a_button() {
     let wide = drawn(project(Look::dark()));
     assert!(wide.find("channels").is_some() && wide.find("show-channels").is_none());

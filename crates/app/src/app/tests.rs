@@ -982,6 +982,41 @@ fn in_window(app: App, size: (f32, f32)) -> rune::Runtime<App> {
     spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0))
 }
 
+/// A window that gets too narrow for both shows the side that the user types in, and they can go on there.
+#[test]
+fn what_is_typed_while_the_window_gets_narrow_goes_where_the_cursor_was() {
+    let write = |drawn: &mut rune::Runtime<App>, words: &str| {
+        drawn.key(rune::KeyEvent { key: rune::Key::Text(words.into()), mods: rune::Mods::NONE });
+    };
+    let values = |drawn: &mut rune::Runtime<App>| -> Vec<String> {
+        let tree = drawn.accessibility_tree();
+        tree.nodes.iter().filter_map(|(_, node)| node.value().map(str::to_owned)).collect()
+    };
+    let after = |key: &str| {
+        let mut app = app();
+        exists(&mut app);
+        app.page = Page::Talk;
+        // Nothing is open on it, so it offers what can be.
+        let canvas = json!({"revision": 1, "next": 1, "sides": [], "front": 0, "ratio": 0.5});
+        event(&mut app, CHANGED, json!({"session": ROOT, "canvas": canvas}));
+        let mut drawn = in_window(app, (1300.0, 800.0));
+        let frames = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        frames(&mut drawn);
+        host::click(&mut drawn, key);
+        write(&mut drawn, "one");
+        frames(&mut drawn);
+        for width in [700.0, 1300.0, 480.0] {
+            drawn.set_viewport((width, 800.0), 1.0);
+            frames(&mut drawn);
+            write(&mut drawn, "two");
+            frames(&mut drawn);
+        }
+        (values(&mut drawn).contains(&"onetwotwotwo".to_owned()), drawn.state.writing().edit.text.to_string())
+    };
+    assert_eq!(after("display-address"), (true, String::new()));
+    assert_eq!(after("prompt"), (true, "onetwotwotwo".into()));
+}
+
 /// Whatever stands above the text box scrolls, so that it stays in sight.
 #[test]
 fn the_text_box_stays_in_sight_in_a_low_window() {
