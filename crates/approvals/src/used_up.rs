@@ -164,6 +164,7 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
             .w_full()
             .shrink_by(0.0)
             .items_center()
+            .flex_wrap()
             .gap(space::S)
             .px(space::S)
             .py(space::XS)
@@ -175,7 +176,14 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
             .on_press(move |s: &mut H, _: &mut Tx| {
                 s.approvals_mut().plans.entry(which.clone()).or_default().picked = picked.clone();
             })
-            .child(rune::text(name).font(if on { text::NAME } else { text::BODY }).color(look.text).truncate().shrink())
+            .child(
+                rune::text(name)
+                    .font(if on { text::NAME } else { text::BODY })
+                    .color(look.text)
+                    .wrap_anywhere()
+                    .shrink()
+                    .min_w(0.0),
+            )
             .children(project.map(|project| badge(look, s.store().projects.name(project))))
             .child(spacer())
             .child(says.nowrap().shrink_by(0.0))
