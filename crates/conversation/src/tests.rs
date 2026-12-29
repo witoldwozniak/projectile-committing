@@ -2217,9 +2217,13 @@ fn a_file_of_a_message_or_a_step_opens_or_says_why_not() {
         file("/work/lighthouse/docs/pier.png", "image/png"),
         file("/work/lighthouse-elsewhere/secret/plan.pdf", "application/pdf"),
         file("/work/lighthouse/../etc/plan.pdf", "application/pdf"),
+        file("docs/costs.pdf", "application/pdf"),
     ];
+    let made = vec![file("chart.pdf", "application/pdf")];
+    let makes = types::Step { files: made, ..step("c2", "charts_draw", "chart", StepState::Done) };
     let looks = types::Step { files: read, ..step("c1", "read", "map.png", StepState::Done) };
-    let messages = vec![asks, reply("m2", 2, 1, vec![Part::Step(Box::new(looks)), text("It is.")])];
+    let messages =
+        vec![asks, reply("m2", 2, 1, vec![Part::Step(Box::new(looks)), Part::Step(Box::new(makes)), text("It is.")])];
     let attached = |message: &str, step: Option<&str>, at| Item::Attached {
         session: ROOM.into(),
         message: message.into(),
@@ -2242,12 +2246,17 @@ fn a_file_of_a_message_or_a_step_opens_or_says_why_not() {
         for at in 0..5 {
             click(&mut drawn, &format!("attached-m1--{at}"));
         }
-        for at in 0..4 {
+        for at in 0..5 {
             click(&mut drawn, &format!("attached-m2-c1-{at}"));
         }
+        click(&mut drawn, &format!("step-{ROOM}-c2"));
+        run(&mut drawn, 60);
+        click(&mut drawn, "attached-m2-c2-0");
         let mine = (0..3).map(|at| Done::Showed(attached("m1", None, at), how));
         let link = Done::Followed("/work/lighthouse/docs/pier 100%25.pdf".into(), false);
         let tools = (1..4).map(|at| Done::Showed(attached("m2", Some("c1"), at), how));
-        assert_eq!(drawn.state.done, mine.chain([link]).chain(tools).collect::<Vec<_>>());
+        let short = Done::Followed("/work/lighthouse/docs/costs.pdf".into(), false);
+        let made = Done::Showed(attached("m2", Some("c2"), 0), how);
+        assert_eq!(drawn.state.done, mine.chain([link]).chain(tools).chain([short, made]).collect::<Vec<_>>());
     }
 }

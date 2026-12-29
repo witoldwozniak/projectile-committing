@@ -183,7 +183,7 @@ fn details<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &Step, ke
         parts.push(code(look, &format!("{key}-error"), error));
     }
     if !step.files.is_empty() {
-        parts.push(files(s, d, (reply, Some(&step.id)), &step.files));
+        parts.push(files(s, d, (reply, Some(step)), &step.files));
     }
     if parts.is_empty() {
         parts.push(rune::text("Nothing more is known about this step.").font(text::SMALL).color(look.muted));
@@ -191,18 +191,20 @@ fn details<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &Step, ke
     col().w_full().pt(space::XS).pb(space::S).gap(space::XS).children(parts)
 }
 
-/// The address of the file called `name` when it is in `directory`, the folder of the project.
-fn in_project(name: &str, directory: &str) -> Option<String> {
-    let rest = name.strip_prefix(directory.trim_end_matches('/'))?.strip_prefix('/')?;
+/// The address of the file called `name` out of `step`, when that is a file in `directory`, the folder of the project.
+fn in_project(name: &str, step: &Step, directory: &str) -> Option<String> {
+    let root = directory.trim_end_matches('/');
+    let path = match name.strip_prefix('/') {
+        Some(_) => name.strip_prefix(root)?.strip_prefix('/')?,
+        // OpenCode's own tool names it from there on. Any other can call what it made as it likes.
+        None if step.tool == "read" => name,
+        None => return None,
+    };
     // A link can't lead there.
-    if !name.starts_with('/')
-        || rest.is_empty()
-        || rest.contains([':', '\\'])
-        || rest.split('/').any(|part| part == "..")
-    {
+    if path.is_empty() || path.contains([':', '\\']) || path.split('/').any(|part| part == "..") {
         return None;
     }
-    Some(name.replace('%', "%25").replace('#', "%23"))
+    Some(format!("{root}/{path}").replace('%', "%25").replace('#', "%23"))
 }
 
 /// The files that came with the message, or out of its step. One opens with a click when something can show it, and
@@ -210,7 +212,7 @@ fn in_project(name: &str, directory: &str) -> Option<String> {
 pub(crate) fn files<H: ConversationHost>(
     s: &H,
     d: &Drawing,
-    (message, step): (&str, Option<&str>),
+    (message, step): (&str, Option<&Step>),
     files: &[Attachment],
 ) -> El {
     let look = s.look();
@@ -218,13 +220,15 @@ pub(crate) fn files<H: ConversationHost>(
         FileLinks::Dialog => Beside::Over,
         FileLinks::Display => Beside::Tab,
     };
+    let id = step.map(|step| &*step.id);
     let directory = s.store().session(&d.session).map_or("", |session| &session.directory);
     let file = |(at, file): (usize, &Attachment)| {
         // A tool names it by its whole path.
         let name = file.name.trim().rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(&file.mime);
         let picture = file.is_picture();
         // A tool's file as it is now, like a link to it. A picture stays the one of the message, with the others there.
-        let there = in_project(file.name.trim(), directory).filter(|_| !picture || file.data.is_none());
+        let there = step.and_then(|step| in_project(file.name.trim(), step, directory));
+        let there = there.filter(|_| !picture || file.data.is_none());
         let glyph = if picture { &shared::PHOTO } else { &shared::FILE_DOCUMENT };
         let words = rune::text(name.to_owned()).font(text::SMALL).color(look.text).truncate();
         let chip = row()
@@ -237,14 +241,14 @@ pub(crate) fn files<H: ConversationHost>(
             .fill(look.raised)
             .child(icon(glyph, 14.0).color(look.muted))
             .child(words.shrink().min_w(0.0));
-        let chip = chip.key(format!("attached-{message}-{}-{at}", step.unwrap_or_default()));
+        let chip = chip.key(format!("attached-{message}-{}-{at}", id.unwrap_or_default()));
         if let (None, Err(why)) = (&there, file.shows()) {
             return chip.help(why.to_owned());
         }
         let item = Item::Attached {
             session: d.session.to_string(),
             message: message.to_owned(),
-            step: step.map(str::to_owned),
+            step: id.map(str::to_owned),
             at,
         };
         chip.role("button")
