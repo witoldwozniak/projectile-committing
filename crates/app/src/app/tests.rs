@@ -2682,6 +2682,8 @@ fn what_was_open_in_a_page_is_there_after_a_crash_and_after_closing() {
     crash(app);
     let mut next = next_window(&folder);
     assert!(next.problem.take().is_some_and(|said| said.contains("a.sheet.json")));
+    // Also when the file is gone and no tab has it.
+    assert_eq!(::display::DisplayHost::left(&next, "/work"), ["a.sheet.json"]);
     within(&mut next, 1.0, |_| copied(&folder, "half a number"));
     next.quit();
     assert!(copies(&folder).is_empty());

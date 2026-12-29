@@ -81,7 +81,8 @@ the window after the next. Data and 3D Builds write each finished change into th
 
 What is still open in a page, such as a cell, a text or a comment that somebody types, is in no change yet. The page sends it
 to the window half a second after it changed (`web/words.ts`), which has a copy of it too. When the page or the window is
-gone before it was taken in, it stands above the file with "Copy" (`src/words.rs`). Nobody puts it back by itself. A
+gone before it was taken in, it stands above the file with "Copy", and "+" lists the file (`src/words.rs`). It can be in
+the file all the same, when the crash came right after it was taken in. Nobody puts it back by itself. A
 whiteboard has a text in the file while it is typed, and a document every letter.
 
 ## Two ways to a file

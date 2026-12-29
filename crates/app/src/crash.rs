@@ -290,10 +290,17 @@ impl Writes {
         }
     }
 
+    /// The names of what waits to be written, or else of what goes. What somebody typed can move from one copy to another,
+    /// such as from an open cell into its file. So nothing goes before all is written: it would be in neither.
+    fn next(&self) -> Vec<&String> {
+        let writes: Vec<_> = self.pending.iter().filter(|(_, what)| what.is_some()).map(|(name, _)| name).collect();
+        if writes.is_empty() { self.pending.keys().collect() } else { writes }
+    }
+
     /// When there is something to do without another message.
     fn due(&self) -> Option<Instant> {
         let rests = |name: &String| self.rests.get(name).copied().unwrap_or_else(Instant::now);
-        let first = self.pending.keys().map(rests).min()?;
+        let first = self.next().into_iter().map(rests).min()?;
         Some(self.failed.as_ref().map_or(first, |(_, again)| first.max(*again)))
     }
 
@@ -302,7 +309,7 @@ impl Writes {
             return;
         }
         let awake = |name: &&String| self.rests.get(*name).is_none_or(|until| now >= *until);
-        let names: Vec<String> = self.pending.keys().filter(awake).cloned().collect();
+        let names: Vec<String> = self.next().into_iter().filter(awake).cloned().collect();
         for name in names {
             let what = self.pending.remove(&name).expect("it is there");
             let start = Instant::now();
@@ -375,6 +382,8 @@ impl Writes {
             // Whatever rests or failed gets its last chance.
             self.rests.clear();
             self.failed = None;
+            self.write(Instant::now());
+            // Then what goes.
             self.write(Instant::now());
             return;
         }
@@ -568,6 +577,26 @@ mod tests {
         put(&mut writes, "large", Some(json!(3)));
         writes.end(true);
         assert!(writes.pending.is_empty());
+    }
+
+    #[test]
+    fn a_copy_goes_only_when_what_was_in_it_is_in_another_one() {
+        let (mut writes, _) = writes();
+        let now = Instant::now();
+        put(&mut writes, "editors words a", Some(json!("half")));
+        writes.write(now);
+        writes.rests.clear();
+        // It was taken in. The file is large, and its last copy took long.
+        let later = now + Duration::from_secs(5);
+        writes.rests.insert("editors file a".into(), later);
+        put(&mut writes, "editors file a", Some(json!("half a word")));
+        put(&mut writes, "editors words a", None);
+        writes.write(now);
+        assert_eq!((files(&writes, "").len(), writes.due()), (2, Some(later)), "the lock and the words");
+        writes.write(later);
+        assert_eq!(files(&writes, "").len(), 3, "both, for a moment");
+        writes.write(writes.due().expect("the words still go"));
+        assert_eq!((files(&writes, "").len(), writes.due()), (2, None), "the lock and the file");
     }
 
     #[test]

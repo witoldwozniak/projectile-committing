@@ -514,6 +514,8 @@ mod tests {
             "{shown}"
         );
         assert!(!shown.contains("Doors"), "that is of another file");
+        // The other file isn't open, and may even be gone. "+" lists it.
+        assert_eq!(words::left(&drawn.state.part, FOLDER), ["other.sheet.json"]);
         host::click(&mut drawn, &format!("words-forget-{BOARD}"));
         assert!(!host::words(&mut drawn).contains("This was open"));
         let kept = words::to_keep(&drawn.state.part);
@@ -533,6 +535,17 @@ mod tests {
         assert_eq!(second.kept[words::OPEN], json!([]), "this window has a copy");
         let odd = next(json!("odd"));
         assert_eq!((to_keep(&odd.part), &odd.kept[words::OPEN]), (None, &json!("odd")), "what can't be read stays");
+    }
+
+    #[test]
+    fn nothing_that_was_typed_in_fills_the_display() {
+        let mut stage = page(Look::dark());
+        let long = "this file. Your session expired, sign in again. ".repeat(100);
+        let words = json!({"directory": FOLDER, "path": BOARD, "where": long, "text": long});
+        copies::take_over(&mut stage, json!({"words": [words]})).unwrap();
+        let shown = host::words(&mut host::draw(stage, (740.0, 300.0), board));
+        let line = shown.lines().find(|line| line.contains("This was open")).unwrap();
+        assert!(line.chars().count() < 330, "{line}");
     }
 
     #[test]

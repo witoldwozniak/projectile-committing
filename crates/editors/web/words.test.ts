@@ -16,6 +16,8 @@ test.afterAll(async () => {
 const heading = (page: Page) => page.frameLocator(".stage iframe").locator("h1")
 const cell = (page: Page) => page.locator('.table [data-row="0"][data-column="0"]')
 const cube = (page: Page) => page.locator("li button", { hasText: "Cube" })
+/** What a file says about itself is nobody's word but its own. */
+const named = '<h1 data-where="your bank" aria-label="your bank">Hi</h1>'
 const comments = async (page: Page) => {
   await heading(page).click()
   await page.click(".bar [data-do=comment]")
@@ -29,9 +31,9 @@ const sheet = {
 
 /** Each: the file, how to begin to type in it, where that is, and the key that takes it in. */
 const editors = [
-  { name: "a.slides.html", file: "<section><h1>Hi</h1></section>", begin: (page: Page) => heading(page).dblclick(), where: "a text", takes: "Enter" },
+  { name: "a.slides.html", file: `<section>${named}</section>`, begin: (page: Page) => heading(page).dblclick(), where: "a text", takes: "Enter" },
   { name: "a.slides.html", file: "<section><h1>Hi</h1></section>", begin: comments, where: 'the field "Comment"', takes: "Enter" },
-  { name: "a.design.html", file: "<h1>Hi</h1>", begin: (page: Page) => heading(page).dblclick(), where: "a text", takes: "Enter" },
+  { name: "a.design.html", file: named, begin: (page: Page) => heading(page).dblclick(), where: "a text", takes: "Enter" },
   { name: "a.csv", file: "a,b\n1,2\n", begin: (page: Page) => cell(page).dblclick(), where: 'row 1, "a"', takes: "Enter" },
   {
     name: "a.blend",
@@ -64,7 +66,7 @@ for (const { name, file, begin, where, takes } of editors) {
       const [first, ...more] = it.typed()
       if (!first || more.length) return false
       const [at, said] = [first.slice(0, first.lastIndexOf(": ")), first.slice(first.lastIndexOf(": ") + 2)]
-      return said === text && (typeof where === "string" ? at.endsWith(where) : where.test(at))
+      return said === text && (typeof where === "string" ? at === where : where.test(at))
     }
     await begin(it.page)
     await it.page.keyboard.type("half")

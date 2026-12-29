@@ -9,8 +9,8 @@
 //! - `GET next?viewer=2&after=3` gives `{"turn": 4, "text": "…", "mixed": false}` once there is a turn after 3, and 204
 //!   when there was none for a while. `mixed` says that the text has changes by the user and by somebody else, so what the
 //!   editor calculates from it belongs into the file.
-//! - `POST change?viewer=2` takes `{"turn": 4, "before": "…", "after": "…"}`: what the editor made of the text of turn 4
-//!   when it opened it, and what the user has made of that since. With `&last=1` the page is being left and nothing in it
+//! - `POST change?viewer=2` takes `{"turn": 4, "before": "…", "after": "…", "open": […]}`: what the editor made of the text of turn 4
+//!   when it opened it, what the user has made of that since, and what `words` would say now. With `&last=1` the page is being left and nothing in it
 //!   is open any more.
 //! - `POST tell?viewer=2` takes something for the window to do, such as a comment ([`crate::Told`]). It is answered once
 //!   the window has done it, with 204, or with 200 when it couldn't and has told the user.
@@ -64,6 +64,9 @@ pub struct Sent {
     pub turn: u64,
     pub before: String,
     pub after: String,
+    /// What is still open there and in none of the two. `None`: the page didn't say.
+    #[serde(default)]
+    pub open: Option<Vec<Words>>,
 }
 
 /// What the window and a page have in common.
@@ -404,7 +407,7 @@ fn read(stream: &TcpStream, at: SocketAddr) -> Option<Asked> {
     let first = next(&mut head)?;
     let (method, target) = first.strip_suffix(" HTTP/1.1")?.split_once(' ')?;
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let most = if ["/ask", "/tell", "/words"].iter().any(|end| path.ends_with(end)) { MOST_WORDS } else { MOST_BODY };
+    let most = if path.ends_with("/ask") || path.ends_with("/tell") { MOST_WORDS } else { MOST_BODY };
     let mut length = 0;
     let mut host = false;
     loop {
@@ -484,7 +487,7 @@ fn reply(asked: &Asked, line: &TcpStream, pages: &Pages) -> Reply {
             Reply::Json(json!({"turn": turn, "text": text, "mixed": desk.mixed}))
         }
         (true, "change") => {
-            let Ok(sent) = serde_json::from_slice::<Sent>(&asked.body) else { return ODD };
+            let Ok(mut sent) = serde_json::from_slice::<Sent>(&asked.body) else { return ODD };
             let mut desk = open.desk();
             if desk.gone || number("viewer") != Some(desk.viewer) {
                 return GONE;
@@ -495,6 +498,9 @@ fn reply(asked: &Asked, line: &TcpStream, pages: &Pages) -> Reply {
             let from = desk.given[0].1.clone();
             // Only the newest of a turn counts: each has all that the user changed since they got it.
             desk.sent.retain(|(before, _)| before.turn != sent.turn);
+            if let Some(open) = sent.open.take() {
+                desk.words = open;
+            }
             desk.sent.push((sent, from));
             if number("last") == Some(1) {
                 desk.busy = false;
@@ -674,7 +680,7 @@ mod tests {
         );
         assert_eq!(ask(&server, "POST", &to("change?viewer=1"), "", &change(1)).0, 204);
         assert_eq!(woken.load(Ordering::Relaxed), 1);
-        let sent = Sent { turn: 1, before: "b".into(), after: "a".into() };
+        let sent = Sent { turn: 1, before: "b".into(), after: "a".into(), open: None };
         assert_eq!(page.sent(), [(sent, "one".to_owned())], "with the text that it was made from");
         assert_eq!(page.sent(), []);
     }
@@ -731,6 +737,11 @@ mod tests {
         to("POST", "open", "");
         assert!(page.left(false).is_empty());
         assert_eq!(to("POST", "words?viewer=3", "odd"), 400);
+        // What is still open comes with a change, so that both are there together.
+        let mixed = json!({"turn": 1, "before": "b", "after": "a", "open": [{"where": "a text", "text": "next"}]});
+        to("GET", "next?viewer=3", "");
+        assert_eq!(to("POST", "change?viewer=3", &mixed.to_string()), 204);
+        assert_eq!((texts(page.words()), page.sent().len()), (vec!["next".to_owned()], 1));
         // The file is closed while the page hangs.
         to("POST", "words?viewer=3", &words("way"));
         assert_eq!(texts(page.left(true)), ["way"]);

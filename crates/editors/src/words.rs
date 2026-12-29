@@ -16,8 +16,9 @@ type Place = (String, String);
 /// The name under which the window keeps what [`to_keep`] gives.
 pub const OPEN: &str = "editors-open";
 
-/// So many letters are shown. All of them are copied.
+/// So many letters are shown of the words, and of what they were typed in. All of the words are copied.
 const SHOWN: usize = 160;
+const PLACE: usize = 60;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Words {
@@ -86,9 +87,30 @@ pub(crate) fn take_in<H: EditorsHost>(s: &mut H, all: Vec<Found>) {
     if !names.is_empty() {
         let names = names.join(", ");
         s.say(format!(
-            "You were in the middle of writing something. It stands above the file when you open it: {names}"
+            "You were in the middle of writing something. It stands above the file when you open it, also under \"+\" on the \
+             display: {names}"
         ));
     }
+}
+
+/// The first `most` letters.
+fn begin(text: &str, most: usize) -> String {
+    let mut letters = text.chars();
+    let mut begins: String = letters.by_ref().take(most).collect();
+    if letters.next().is_some() {
+        begins.push('…');
+    }
+    begins
+}
+
+/// The files in `directory` that something is left of and that aren't open. Such a file may be gone, so that nothing else
+/// leads to it.
+pub fn left(state: &State, directory: &str) -> Vec<String> {
+    let of = state.found.iter().filter(|one| one.directory == directory && !state.is_open(directory, &one.path));
+    let mut paths: Vec<String> = of.map(|one| one.path.clone()).collect();
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 /// What stands above the file: the first words that are left of it.
@@ -96,14 +118,10 @@ pub(crate) fn bar<H: EditorsHost>(s: &H, directory: &str, path: &str) -> Option<
     let look = s.look();
     let one = s.editors().found.iter().find(|one| one.is_of(directory, path))?.clone();
     let name = path.rsplit('/').next().unwrap_or(path);
-    let mut letters = one.words.text.chars();
-    let mut begins: String = letters.by_ref().take(SHOWN).collect();
-    if letters.next().is_some() {
-        begins.push('…');
-    }
+    let (begins, place) = (begin(&one.words.text, SHOWN), begin(&one.words.place, PLACE));
     let says = format!(
-        "This was open in {} of {name} and isn't in the file: {}",
-        look::unseen::spelled(&one.words.place),
+        "This was open in {} of {name} and may not be in the file: {}",
+        look::unseen::spelled(&place),
         look::unseen::spelled(&begins)
     );
     let says = rune::text(says).font(text::BODY).color(look.text).wrap_anywhere().w_full();

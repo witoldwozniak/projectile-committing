@@ -145,7 +145,10 @@ export function connect(editor: Editor): () => void {
       worked = true
       sent = undefined
       try {
-        await answered(post(`change?viewer=${viewer}`, JSON.stringify({ turn, before, after })))
+        // With what is still open, so that the window never has words in both or in neither.
+        const open = editor.open?.() ?? fields()
+        await answered(post(`change?viewer=${viewer}`, JSON.stringify({ turn, before, after, open })))
+        heard = JSON.stringify(open)
         // The file is gone, and that has just been said.
         if (over) return
         sent = after
@@ -179,6 +182,8 @@ export function connect(editor: Editor): () => void {
     if (!viewer || over) return
     const open = JSON.stringify(editor.open?.() ?? fields())
     if (open === heard) return
+    // What was open a moment ago is on its way into the file. Until it is there, the window keeps the words.
+    if (open === "[]" && (touched || sending || editor.busy())) return
     const before = heard
     heard = open
     const answer = await post(`words?viewer=${viewer}`, open).catch(() => {})

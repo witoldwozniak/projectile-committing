@@ -30,6 +30,8 @@ const isLine = (field: Field) => field.tagName === "INPUT"
 const text = (field: Field) => field.value ?? (field.isContentEditable ? field.innerText : "")
 
 function where(field: Field) {
+  // A slide or a design is somebody's file, and could say anything there. Only fields of ours have a name.
+  if (field.ownerDocument !== document) return "a text"
   const name = field.dataset.where ?? field.getAttribute("aria-label") ?? field.closest("label")?.firstChild?.textContent
   return field.dataset.where ?? (name ? `the field "${name.trim()}"` : "a text")
 }
