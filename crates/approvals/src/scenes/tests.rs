@@ -1373,7 +1373,8 @@ fn judged_by(stage: &Window) -> Vec<String> {
         Line::Note(says) => (*says).to_owned(),
         Line::Message(words) | Line::Code(words) | Line::Small(words) | Line::Open(words) => words.clone(),
     };
-    let evidence = Evidence::new(approval, approval.fits(), &Outdated::default());
+    let outdated = stage.part.outdated.get(&first(stage)).cloned().unwrap_or_default();
+    let evidence = Evidence::new(approval, approval.fits(), &outdated);
     evidence.lines().flat_map(|line| words(line).lines().map(str::to_owned).collect::<Vec<_>>()).collect()
 }
 
@@ -1422,6 +1423,19 @@ fn indentation_that_the_harness_leaves_out_stands_there() {
     // OpenCode takes a line that starts with `+++` for the head of a file, and leaves it as it is.
     let headlike = words(&[("a.py", " if lamp:\n+++0\n+    on()\n", "     if lamp:\n+++0\n+        on()\n")], END);
     assert!(headlike.contains("leaves out some of the indentation"), "{headlike}");
+    // It leaves it only where the agent wrote it without indentation. Otherwise it is a line like any other.
+    let deep = "-        i++;\n+        ++i;\n";
+    let counted = words(&[("a.c", "-i++;\n+++i;\n", deep)], END);
+    assert!(counted.contains("leaves out some of the indentation"), "{counted}");
+    // It can have been either of the two, so it's said.
+    let either = words(&[("a.c", "-i++;\n+++i;\n", &format!("{deep}+++i;\n"))], END);
+    assert!(either.contains("leaves out some of the indentation"), "{either}");
+    // And it proves nothing against what another line shows.
+    let shown = " if lamp:\n+++i\n+    on()\n";
+    let beside = words(&[("a.py", shown, "     if lamp:\n+++i\n+  ++i\n+        on()\n")], END);
+    assert!(beside.contains("leaves out some of the indentation"), "{beside}");
+    let flat = words(&[("a.c", "-i++;\n+++i;\n", "-i++;\n+++i;\n")], END);
+    assert!(!flat.contains("indentation"), "{flat}");
     // A line that isn't in the patch at all: nobody can tell.
     let unknown = words(&[("a.py", "+    on()\n", "+off()\n")], END);
     assert!(unknown.contains("may leave out some of the indentation"), "{unknown}");
@@ -1752,4 +1766,79 @@ fn the_name_of_the_tool_is_in_sight_on_a_phone_with_large_letters() {
     let all = drawn.elements();
     let tool = all.iter().find(|one| one.text.as_deref() == Some("shell")).expect("it is named");
     assert!(tool.visible[3] >= tool.rect[3] - 1.0, "{:?} of {:?}", tool.visible, tool.rect);
+}
+
+/// The harness names all files that aren't as they were, and not which of them changed since the last answer.
+#[test]
+fn no_file_is_said_to_have_changed_once_more_when_nobody_knows() {
+    let mut stage = outdated(Look::dark());
+    refuse(&mut stage, &["docs/guide.md", "docs/map.md"]);
+    let words = judged_by(&stage).join("\n");
+    assert!(words.contains("The files changed once more, so again nothing was done."), "{words}");
+    for path in ["docs/guide.md", "docs/map.md"] {
+        let says = format!("{path} was changed after the agent asked. Allowing undoes that change.");
+        assert!(words.contains(&says) && !words.contains(&format!("{path} was changed once more")), "{words}");
+    }
+    // One of the two is as it was again. The other one didn't have to change for that.
+    refuse(&mut stage, &["docs/map.md"]);
+    let words = judged_by(&stage).join("\n");
+    assert!(!words.contains("docs/map.md was changed once more"), "{words}");
+}
+
+#[test]
+fn what_would_be_replaced_is_said_before_what_isnt_known_about_it() {
+    let words = judged_by(&approval_as(Look::dark(), |approval| {
+        approval.uncompared = vec!["/etc/lamps".into()];
+        approval.replaces = vec!["/etc/lamps".into()];
+    }));
+    let at = |wanted: &str| words.iter().position(|line| line == wanted).unwrap_or_else(|| panic!("{words:?}"));
+    let replaces = at("/etc/lamps is there already. Allowing replaces it.");
+    assert!(replaces < at("It isn't known whether /etc/lamps was changed after the agent asked."), "{words:?}");
+}
+
+/// What OpenCode does to the lines of a change before it shows them: `trimDiff` in its `tool/plugin/patch.ts`.
+fn trimmed(lines: &[String]) -> Vec<String> {
+    let takes = |line: &String| !line.starts_with("---") && !line.starts_with("+++");
+    let blanks = |line: &String| line[1..].len() - line[1..].trim_start().len();
+    let words = lines.iter().filter(|line| takes(line) && !line[1..].trim().is_empty());
+    let shared = words.map(blanks).min().unwrap_or(0);
+    let trim = |line: &String| match takes(line) {
+        true => format!("{}{}", &line[..1], line[1..].get(shared..).unwrap_or_default()),
+        false => line.clone(),
+    };
+    lines.iter().map(trim).collect()
+}
+
+/// Whatever a change looks like: when an added line has more in front of it than the card shows, the card says so.
+#[test]
+fn less_indentation_than_the_agent_wrote_is_always_said() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    // xorshift64
+    let mut below = |most: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % most) as usize
+    };
+    let (mut left_out, mut whole) = (0, 0);
+    for _ in 0..5_000 {
+        let (least, last) = (below(3) * 4, below(5));
+        let line = |_| {
+            let sign = ["+", "+", "-", " "][below(4)];
+            let depth = if below(4) == 0 { 0 } else { least + below(3) * 2 };
+            let words = ["on()", "off()", "++i;", "++0", "--i;", "+ 1", "- 1", "", " "][below(9)];
+            format!("{sign}{}{words}", " ".repeat(depth))
+        };
+        let written: Vec<String> = (0..=last).map(line).collect();
+        let shown = trimmed(&written);
+        let hides = written.iter().zip(&shown).any(|(written, shown)| written.starts_with('+') && written != shown);
+        let text = |lines: &[String]| lines.iter().map(|line| format!("{line}\n")).collect::<String>();
+        let part = ("a.c", &*text(&shown), &*text(&written));
+        let words = judged_by(&patched(&[part], "*** End Patch")).join("\n");
+        let says = words.contains("leaves out some of the indentation");
+        assert!(says || !hides, "{written:#?}\nis shown as {shown:#?}\nand the card says\n{words}");
+        left_out += usize::from(hides);
+        whole += usize::from(!says);
+    }
+    assert!(left_out > 500 && whole > 500, "{left_out} with less, {whole} where nothing was said");
 }

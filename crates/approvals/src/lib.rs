@@ -102,6 +102,8 @@ struct Outdated {
     files: Vec<String>,
     /// How often an answer was refused for that.
     times: u32,
+    /// It is one file, and it was the only one the last time as well. So it is the one that changed since.
+    same: bool,
 }
 
 /// An answer on its way. It keeps what was typed, because the harness can refuse it when the question is gone already.
@@ -452,7 +454,8 @@ pub fn hear<H: ApprovalsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             if let (Some(sent), Refusal::Outdated { files, .. }) = (&sent, why) {
                 let outdated = s.approvals_mut().outdated.entry(sent.request.clone()).or_default();
                 // Also when the names are the same: the harness counts what is in the files now as told.
-                (outdated.files, outdated.times) = (files.clone(), outdated.times + 1);
+                let same = files.len() == 1 && outdated.files == *files;
+                *outdated = Outdated { files: files.clone(), times: outdated.times + 1, same };
             }
             s.approvals_mut().refused.extend(sent.iter().map(|sent| sent.request.clone()));
             let gone = sent.filter(|sent| s.store().request(&sent.request).is_none());

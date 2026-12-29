@@ -372,17 +372,18 @@ fn blanks_only(patch: &str) -> bool {
 /// What has to be said about the files because the lines of the change don't show it.
 fn unseen(approval: &Approval, outdated: &Outdated) -> Vec<Line> {
     let plain = |path: &String| card::plain(path);
+    let again = outdated.times > 1 && !outdated.same;
+    let again = again.then(|| "The files changed once more, so again nothing was done.".to_owned());
     let outdated = outdated.files.iter().map(|path| {
         let path = card::plain(path);
-        match outdated.times {
-            0 | 1 => {
-                format!(
-                    "{path} was changed after the agent asked, so nothing was done yet. Allowing undoes that change."
-                )
-            }
-            _ => format!("{path} was changed once more, so again nothing was done. Allowing undoes that change."),
-        }
+        let what = match outdated.times {
+            0 | 1 => "was changed after the agent asked, so nothing was done yet",
+            _ if outdated.same => "was changed once more, so again nothing was done",
+            _ => "was changed after the agent asked",
+        };
+        format!("{path} {what}. Allowing undoes that change.")
     });
+    let outdated = again.into_iter().chain(outdated);
     let uncompared = approval.uncompared.iter().map(|path| {
         let (new, path) = (may_be_there(approval, path), card::plain(path));
         match new {
@@ -400,7 +401,7 @@ fn unseen(approval: &Approval, outdated: &Outdated) -> Vec<Line> {
     });
     let replaces = approval.replaces.iter().map(plain);
     let replaces = replaces.map(|path| format!("{path} is there already. Allowing replaces it."));
-    outdated.chain(uncompared).chain(moves).chain(replaces).map(|says| Line::Says(says.into())).collect()
+    outdated.chain(moves).chain(replaces).chain(uncompared).map(|says| Line::Says(says.into())).collect()
 }
 
 /// Whether something can be at `path`, which the change calls new or moves another file to, and nobody could look.
@@ -494,20 +495,28 @@ fn compare(part: &[&str], shown: &[&str]) -> Indentation {
     }
     // How much can have been left out of every line so far.
     let mut left_out: Option<HashSet<usize>> = None;
-    let mut found = true;
-    // OpenCode takes an added line that starts with `++` for the head of a file, and leaves its indentation.
-    for line in shown.iter().filter(|line| !line.trim().is_empty() && !line.starts_with("++")) {
+    let (mut found, mut perhaps) = (true, false);
+    for line in shown {
         let same = same.get(line.trim_start());
         let blanks = same.into_iter().flatten().filter_map(|one| one.strip_suffix(line));
         let depths: HashSet<usize> = blanks.map(|blanks| blanks.chars().count()).collect();
         found &= !depths.is_empty();
+        let is_flat = depths.contains(&0);
         let deeper: HashSet<usize> = depths.into_iter().filter(|depth| *depth > 0).collect();
+        // OpenCode takes an added line that starts with `++` for the head of a file, and leaves it as it is. So one that
+        // the agent wrote without indentation says nothing about the others. Neither does a line of blanks alone, which can
+        // have fewer than the others lose.
+        if line.trim().is_empty() || line.starts_with("++") && is_flat {
+            perhaps |= !deeper.is_empty();
+            continue;
+        }
         left_out = Some(left_out.map_or_else(|| deeper.clone(), |before| &before & &deeper));
     }
     match left_out {
         _ if !found => Indentation::Unknown,
         // The same lines can stand there without it too. Then nobody can tell, and it's said.
         Some(depths) if !depths.is_empty() => Indentation::LeftOut,
+        None if perhaps => Indentation::LeftOut,
         _ => Indentation::Whole,
     }
 }
