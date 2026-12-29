@@ -106,12 +106,12 @@ rmSync(fresh, { recursive: true, force: true })
 const team = join(fresh, "team")
 mkdirSync(team, { recursive: true, mode: 0o700 })
 
-// One build for both, because they share most of what is built. `cargo install` would build that twice, and warn of things
+// One build for all three, because they share most of what is built. `cargo install` would build that each time, and warn of things
 // that nobody can do anything about here.
-step(1, "the window and the program that delivers to agents. The first time this takes 10 to 20 minutes, and nothing may move for a minute or two.")
-await run(["cargo", "build", "--release", "--locked", "--target-dir", built, "--package", "projectile-committing", "--package", "delivery"], repository)
+step(1, "the window, the program that delivers to agents and the one for voice. The first time this takes 10 to 20 minutes, and nothing may move for a minute or two.")
+await run(["cargo", "build", "--release", "--locked", "--target-dir", built, "--package", "projectile-committing", "--package", "delivery", "--package", "voice"], repository)
 mkdirSync(join(fresh, "bin"))
-for (const program of ["projectile-committing", "projectile-committing-delivery"]) cpSync(join(built, "release", program), join(fresh, "bin", program))
+for (const program of ["projectile-committing", "projectile-committing-delivery", "projectile-committing-voice"]) cpSync(join(built, "release", program), join(fresh, "bin", program))
 for (const part of ["start.ts", "control.ts", "home.ts", "problem.ts", "repository.ts", "config", "package.json", "bun.lock"]) cpSync(join(import.meta.dir, part), join(team, part), { recursive: true })
 // `config/opencode.json` names it by its place in the repository.
 const plugin = "crates/delivery/plugin"

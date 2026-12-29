@@ -58,7 +58,7 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// The messages of `session`, under `header`.
 pub fn view(s: &App, p: &Pal, session: &str, header: El) -> El {
     let messages = ::conversation::view(s, session);
-    col().key(format!("talk-{session}")).grow(1.0).min_h(0.0).w_full().fill(p.bg_base).child(header).child(messages)
+    col().key(format!("chat-of-{session}")).grow(1.0).min_h(0.0).w_full().fill(p.bg_base).child(header).child(messages)
 }
 
 impl TimelineHost for App {
