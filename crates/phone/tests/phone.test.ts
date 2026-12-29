@@ -331,6 +331,29 @@ test("two pages keep their words apart, and those of one that was killed come to
 	await context.close()
 })
 
+test("what nobody read and what was being written go on in a new conversation when theirs is deleted", async () => {
+	const { page, context } = await world.paired()
+	const session = await world.say("Hello")
+	await open(page, session)
+	await says(page, "it works")
+	await world.tell(session, "slow")
+	await says(page, "One more line")
+	await write(page, "Also oil the hinges")
+	await touch(page, "button", /^Send$/)
+	await until("the message to wait", async () => (await (await world.opencode("GET", `/api/session/${session}/inbox`)).text()).includes("Also oil the hinges"))
+	await page.keyboard.insertText("Half a thought")
+	await until("the words", async () => (await drawn(page)).includes("Half a thought"))
+	expect((await world.opencode("DELETE", `/api/session/${session}`)).status).toBe(204)
+	const all = ["Also oil the hinges", "The conversation was deleted before the agent read it.", "Half a thought", "These words were in #Lamps, which was deleted."]
+	const missing = async () => ((now) => all.filter((words) => !now.includes(words)))(await drawn(page))
+	await until("all of it", async () => (await missing()).length === 0).catch(async () => expect(await missing()).toEqual([]))
+	await Bun.sleep(1500)
+	await page.reload()
+	await world.opened(page)
+	await until("all of it after a new start", async () => (await missing()).length === 0).catch(async () => expect(await missing()).toEqual([]))
+	await context.close()
+})
+
 for (const first of ["reason", "deletion"])
 	test(`a first message that is refused isn't lost with its conversation, when the ${first} comes first`, async () => {
 		await world.say("Hello")
@@ -359,6 +382,8 @@ for (const first of ["reason", "deletion"])
 		if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-${first}.png` })
 		const why = first === "reason" ? "No room for a window." : "The conversation was deleted before the agent read it."
 		expect(await drawn(page)).toContain(why)
+		// For the user it never began, so nothing says where the words were.
+		if (first === "reason") expect(await drawn(page)).not.toContain("which was deleted")
 		await page.reload()
 		await world.opened(page)
 		await until("the words", async () => (await drawn(page)).includes(`Paint the window, ${first}`))
