@@ -406,6 +406,10 @@ export class World {
 		return { context, page }
 	}
 
+	/** Removes all phones, because the program takes only so many. */
+	unpair() {
+		for (const [, name] of this.command("phones").text.matchAll(/^(.+) \(paired /gm)) this.command("remove", name!)
+	}
 	/** One that is paired and shows the app. */
 	async paired(options = {}) {
 		const phone = await this.phone(options)
