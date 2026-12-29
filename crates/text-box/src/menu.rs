@@ -384,7 +384,9 @@ pub fn open<H: TextBoxHost>(s: &mut H, session: &str, kind: Kind, tx: &mut Tx) {
     if !is_there(s, session) {
         return;
     }
-    if matches!(kind, Kind::Agent | Kind::Model | Kind::Effort | Kind::Permissions) && s.only_answers(session) {
+    let changes = matches!(kind, Kind::Agent | Kind::Model | Kind::Effort | Kind::Permissions)
+        || matches!(kind, Kind::Rewind | Kind::RewindFiles(_));
+    if changes && s.only_answers(session) {
         return s.say(ONLY_ANSWERS.into());
     }
     // What these offer changes the message as a whole.

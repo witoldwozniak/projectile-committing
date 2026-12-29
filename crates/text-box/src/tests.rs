@@ -1760,23 +1760,41 @@ fn an_answer_changes_nothing_about_who_works_there() {
         change(&mut drawn, |draft| draft.edit = TextEdit::new(""));
         click(&mut drawn, &format!("text-box-{THREAD}/prompt"));
     }
-    // What was picked before, or put aside elsewhere, doesn't go out either.
-    let full =
-        Picked { permissions: Some(PermissionMode::FullAccess), agent: Some("build".into()), ..Picked::default() };
+    // What was picked before doesn't go out either, and a command that was put aside elsewhere is only words.
+    let full = Picked {
+        permissions: Some(PermissionMode::FullAccess),
+        agent: Some("build".into()),
+        model: Some(model("garden", "wide")),
+    };
+    let bare = |drawn: &Drawn, text: &str| {
+        let (prompt, when) = sent(drawn);
+        assert_eq!((&*prompt.text, when), (text, When::Now));
+        assert_eq!((&prompt.agent, &prompt.model, prompt.permissions, &prompt.shortcut), (&None, &None, None, &None));
+        prompt
+    };
     change(&mut drawn, |draft| {
-        draft.pick = full;
+        draft.pick = full.clone();
         draft.edit.insert_pill(Chip::Shortcut("command:init".into()).id(), "/init");
+        draft.edit.insert(" by the long way");
     });
     press(&mut drawn, Key::Enter);
-    assert!(asked(&drawn).is_empty() && matches!(last(&drawn), Done::Said(_)));
+    let prompt = bare(&drawn, "/init by the long way");
+    // It comes back beside what is written now, and goes out again with what was picked for it.
+    type_in(&mut drawn, "Later.");
+    // One that gives more than now wouldn't go out anywhere.
+    let other = Picked { permissions: Some(PermissionMode::AskFirst), ..full };
     change(&mut drawn, |draft| {
-        draft.edit = TextEdit::new("The long way round.");
-        draft.edit.focused = true;
+        draft.pick = Picked::default();
+        draft.pick_for(&prompt.id, other.clone());
     });
-    press(&mut drawn, Key::Enter);
-    let (prompt, when) = sent(&drawn);
-    assert_eq!((&*prompt.text, when), ("The long way round.", When::Now));
-    assert_eq!((prompt.agent, prompt.model, prompt.permissions, prompt.shortcut), (None, None, None, None));
+    let why = Refusal::Failed("The server is busy.".into());
+    let (session, message) = (THREAD.to_owned(), prompt.id);
+    hear(&mut drawn, Update::NotSent { session, message, text: prompt.text, files: Vec::new(), why });
+    let id = draft(&drawn).listed()[0].id;
+    assert_eq!(draft(&drawn).listed()[0].pick, other);
+    drawn.state.done.clear();
+    drawn.update(|s, tx| crate::submit::send_again(s, THREAD, id, tx));
+    bare(&drawn, "/init by the long way");
     // One of the harness's commands can bring its own agent and model.
     assert!(commands::all(&drawn.state, THREAD).iter().all(|command| command.from == "This app"));
 }
