@@ -100,8 +100,16 @@ fn draw_all(folder: &Path, lighter: bool) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::collections::HashSet;
+
+    use host::random::{Dice, Log, apart, numbers, side_by_side};
+    use rune::{Key, KeyEvent, Mods};
+
+    use super::*;
+
+    /// How often each scene is tried out when nobody sets the time, and for how many frames each time.
+    const ROUNDS: u64 = 8;
+    const FRAMES: usize = 12;
 
     #[test]
     fn every_scene_has_a_name_of_its_own_after_its_part() {
@@ -111,5 +119,50 @@ mod tests {
         for part in ["look", "conversation", "text-box", "approvals", "projects", "display", "pdf", "editors"] {
             assert!(names.iter().any(|name| name.split('/').next() == Some(part)), "{part} has no scene");
         }
+    }
+
+    /// Uses the scene `scene` for a while. Several clicks and keys come before a frame, so that one can take away what the
+    /// next one is meant for.
+    fn try_out(scene: &Scene, seed: u64) {
+        let named = [Key::Escape, Key::Escape, Key::Enter, Key::Enter, Key::Tab, Key::Backspace, Key::Delete];
+        let arrows = [Key::Up, Key::Down, Key::Left, Key::Right];
+        let letters = ["x", "q", " ", "/", "@"].map(|letter| Key::Text(letter.into()));
+        let keys: Vec<Key> = named.into_iter().chain(arrows).chain(letters).collect();
+        let (mut dice, log) = (Dice::new(seed), Log::new(format!("{} with the number {seed}", scene.name)));
+        let mut drawn = scene.draw(Look::dark());
+        drawn.frame(1.0);
+        for _ in 0..FRAMES {
+            let mut places = drawn.places();
+            places.retain(|(x, y, _)| (0.0..scene.size.0).contains(x) && (0.0..scene.size.1).contains(y));
+            for _ in 0..1 + dice.upto(4) {
+                if !places.is_empty() && dice.one_in(2) {
+                    let (x, y, what) = dice.of(&places);
+                    log.say(format!("clicks on {what}"));
+                    drawn.press(x, y);
+                } else {
+                    let key = dice.of(&keys);
+                    log.say(format!("presses {key:?}"));
+                    drawn.key(KeyEvent { key, mods: Mods::NONE });
+                }
+            }
+            log.say("draws".into());
+            drawn.frame(if dice.one_in(4) { 0.5 } else { 1.0 / 60.0 });
+        }
+    }
+
+    #[test]
+    fn no_scene_ends_whatever_is_pressed_before_a_frame() {
+        if !apart("tests::no_scene_ends_whatever_is_pressed_before_a_frame") {
+            return;
+        }
+        let work = |nth| {
+            let mut scenes = scenes();
+            // The gallery itself is the program that reads a PDF for them, and this is a test and not the gallery.
+            scenes.retain(|scene| !scene.name.starts_with("pdf/"));
+            let count = scenes.len() as u64;
+            let tried = numbers(ROUNDS * count, nth, side_by_side());
+            println!("{} tries", tried.map(|seed| try_out(&scenes[(seed % count) as usize], seed)).count());
+        };
+        std::thread::scope(|threads| (0..side_by_side()).for_each(|nth| _ = threads.spawn(move || work(nth))));
     }
 }

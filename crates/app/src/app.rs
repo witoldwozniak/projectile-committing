@@ -110,6 +110,9 @@ pub struct App {
     pub closing: Option<Instant>,
     /// The menu of the other mouse button on text: `right_click.rs`.
     pub right_click: Option<rune::PopupMenuRequest>,
+    /// What was asked of the harness, for a test that answers it.
+    #[cfg(test)]
+    asked: Vec<(Ticket, Command)>,
 }
 
 pub fn now_ms() -> Time {
@@ -170,6 +173,8 @@ impl App {
             waker: None,
             closing: None,
             right_click: None,
+            #[cfg(test)]
+            asked: Vec::new(),
         };
         // First, because in a conversation that is open already a draft brings no picks along.
         text_box::restore(&mut app);
@@ -764,7 +769,11 @@ impl App {
 
     /// Asks the harness for something. What that changes at once is in the store right after.
     pub fn ask(&mut self, command: Command) -> Ticket {
+        #[cfg(test)]
+        let asked = command.clone();
         let ticket = self.agents.send(command);
+        #[cfg(test)]
+        self.asked.push((ticket, asked));
         self.take_in();
         // The rest is heard before the next frame.
         self.waker.iter().for_each(|wake| wake());
@@ -859,5 +868,7 @@ impl Host for App {
     }
 }
 
+#[cfg(test)]
+mod random;
 #[cfg(test)]
 mod tests;
