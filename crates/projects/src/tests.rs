@@ -2024,7 +2024,7 @@ fn a_click_that_did_not_count_moves_neither_the_title_nor_the_button() {
         (worked_on(tracker::TaskState::Working, vec![]), "stop-task_next_0"),
         (waiting_task(|_| {}, vec![]), "start-task_next_0"),
     ] {
-        let mut drawn = drawn_in(stage, (740.0, 5000.0));
+        let mut drawn = drawn_in(stage, (390.0, 5000.0));
         settle(&mut drawn);
         let place = drawn.presented(key).map(|(place, _)| place);
         drawn.update(|s, _| settled::miss(s, "task_next_0"));

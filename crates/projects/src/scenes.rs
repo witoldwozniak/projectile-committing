@@ -4,6 +4,7 @@ use crate::sample;
 use host::Stage;
 use look::{Look, text};
 use rune::{Cx, col};
+use types::agents::PermissionMode;
 use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
 
 pub(crate) type Window = Stage<State>;
@@ -288,6 +289,18 @@ fn stopped(look: Look) -> Window {
         stage.hear_tracker(tracker::Update::Record(Box::new(sample::stopped(task))));
     }
     stage.hear(Update::Works { session: "ses_first_room".into(), works: false });
+    // An agent gives another task more than the user agreed to.
+    let coordinator = tracker::Author::Agent(LIGHTHOUSE_COORDINATOR.into());
+    for (by, mode) in [(tracker::Author::User, PermissionMode::AskFirst), (coordinator, PermissionMode::FullAccess)] {
+        let mut record = stage.store.records.get("task_next_3").expect("it is in the sample").clone();
+        let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+        task.permissions = Some(mode);
+        (record.revision, record.changed) = (record.revision + 1, tracker::Mark { by, at: stage.now - bits::HOUR });
+        let update = tracker::Update::Record(Box::new(record));
+        stage.hear_tracker(update.clone());
+        hear_tracker(&mut stage, &update, &mut Tx::default());
+    }
+    poll(&mut stage, &mut Tx::default());
     stage
 }
 
@@ -301,7 +314,7 @@ pub(crate) fn work(look: Look) -> Window {
             && record.id == "task_next_0"
         {
             task.session = None;
-            task.permissions = Some(types::agents::PermissionMode::FullAccess);
+            task.permissions = Some(PermissionMode::FullAccess);
             task.model = Some(types::ModelChoice { provider: "family".into(), id: "large".into(), effort: None });
             task.place = types::agents::Place::NewWorktree { of: sample::folder("Lighthouse"), branch: None };
         }
@@ -325,6 +338,7 @@ pub(crate) fn work(look: Look) -> Window {
         let info = stage.store.session(id).unwrap().clone();
         stage.hear(Update::Session(Box::new(types::Session { agent: Some("coordinator".into()), ..info })));
     }
+    poll(&mut stage, &mut Tx::default());
     stage
 }
 
@@ -339,6 +353,7 @@ pub(crate) fn answer(look: Look) -> Window {
         stage.hear_tracker(tracker::Update::Record(Box::new(record)));
     }
     stage.place = Place::Session(THREAD.into());
+    poll(&mut stage, &mut Tx::default());
     stage
 }
 
