@@ -1491,6 +1491,166 @@ fn a_look_without_a_network_counts_for_nothing_and_is_made_again_soon() {
     }
 }
 
+/// The task and what the user did with it, out of the event that says so in their name.
+fn users_word(change: &tracker::Change) -> (String, tracker::Happened) {
+    let tracker::Change::Save { id, content: tracker::Content::Event(event), revision: 0 } = change else {
+        panic!("{change:?}")
+    };
+    assert!(id.starts_with("event_") && event.who == tracker::Author::User);
+    (event.task.clone().unwrap(), event.what)
+}
+
+/// The window with a Worker of its own for the task that waits for the user, in `state`.
+fn worked_on(state: tracker::TaskState, events: Vec<tracker::Record>) -> Window {
+    let change = |task: &mut tracker::Task| (task.state, task.session) = (state, Some("ses_first_room".into()));
+    let mut stage = waiting_task(change, events);
+    let mut info = stage.store.session("ses_first_room").unwrap().clone();
+    info.directory = "/trees/lamp".into();
+    stage.hear(Update::Session(Box::new(info)));
+    stage
+}
+
+#[test]
+fn a_task_is_stopped_at_once_and_says_when_its_worker_ended() {
+    use tracker::{Change, Content, Happened, TaskState};
+    let (key, again) = ("stop-task_next_0", "start-task_next_0");
+    let mut stage = worked_on(TaskState::Working, vec![]);
+    stage.hear(Update::Works { session: "ses_first_room".into(), works: true });
+    let from = stage.store.records.get("task_next_0").unwrap().clone();
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    assert!(drawn.find(again).is_none());
+    click(&mut drawn, key);
+    let [Done::Saved(word), Done::Saved(Change::Save { id, content, revision })] = &drawn.state.done[..] else {
+        panic!("{:?}", drawn.state.done)
+    };
+    assert_eq!(users_word(word), ("task_next_0".into(), Happened::Failed));
+    let Content::Task(mut before) = from.content.clone() else { panic!("it is a task") };
+    before.state = TaskState::Failed;
+    assert_eq!((&**id, content, *revision), ("task_next_0", &Content::Task(before), from.revision), "only its state");
+    let (word, content) = (word.clone(), content.clone());
+    drawn.frame(1.0 / 60.0);
+    assert!(words(&mut drawn).contains("is being stopped") && drawn.find(key).is_none());
+    // The tracker has it, and the Worker still goes on.
+    let Change::Save { id, content: event, .. } = word else { panic!("it was saved") };
+    let news = [
+        tracker::Update::Record(Box::new(tracker::sample(&id, tracker::Author::User, 9, event))),
+        tracker::Update::Record(Box::new(tracker::Record { revision: from.revision + 1, content, ..from })),
+        tracker::Update::Done(types::Ticket(2)),
+    ];
+    drawn.update(|s, tx| {
+        for update in &news {
+            s.hear_tracker(update.clone());
+            hear_tracker(s, update, tx);
+        }
+        s.now = s.store.records.get("task_next_0").unwrap().changed.at;
+    });
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("is being stopped") && drawn.find(again).is_none());
+    drawn.update(|s, _| s.hear(Update::Works { session: "ses_first_room".into(), works: false }));
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(!said.contains("is being stopped") && said.contains(", stopped") && drawn.find(again).is_some(), "{said}");
+    assert!(said.contains("Its worktree stays, with what isn't committed: /trees/lamp"), "{said}");
+    assert_eq!(said.matches("commit stays in").count(), 0, "only for what the user stopped");
+    assert!(said.contains("1 stopped"), "and it didn't fail: {said}");
+}
+
+/// Somebody else changed the task just then. It is stopped as it is now, and only its state changes.
+#[test]
+fn a_stop_that_met_another_change_is_made_again() {
+    use tracker::{Change, Content, TaskState};
+    let mut stage = worked_on(TaskState::Working, vec![]);
+    let from = stage.store.records.get("task_next_0").unwrap().clone();
+    stage.done.clear();
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    click(&mut drawn, "stop-task_next_0");
+    drawn.state.done.clear();
+    let refused = tracker::Update::Refused { ticket: types::Ticket(2), why: types::Refusal::Changed("no".into()) };
+    assert!(stops_again(&drawn.state, &refused));
+    drawn.update(|s, tx| hear_tracker(s, &refused, tx));
+    settle(&mut drawn);
+    assert!(drawn.state.done.is_empty(), "it isn't known yet what the task is now");
+    assert!(words(&mut drawn).contains("is being stopped"));
+    let Content::Task(mut task) = from.content.clone() else { panic!("it is a task") };
+    task.goal = "Another goal".into();
+    let now = tracker::Record { revision: from.revision + 3, content: Content::Task(task.clone()), ..from.clone() };
+    drawn.update(|s, _| s.hear_tracker(tracker::Update::Record(Box::new(now.clone()))));
+    settle(&mut drawn);
+    task.state = TaskState::Failed;
+    let again = Change::Save { id: from.id.clone(), content: Content::Task(task), revision: from.revision + 3 };
+    assert_eq!(drawn.state.done, [Done::Saved(again)], "once, and without another word of the user");
+}
+
+/// Both clicks can come before the window draws again.
+#[test]
+fn a_double_click_stops_and_starts_a_task_once() {
+    for (state, key) in [(tracker::TaskState::Working, "stop"), (tracker::TaskState::Next, "start")] {
+        let stage = waiting_task(|task| task.state = state, vec![]);
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let (x, y) = drawn.find(&format!("{key}-task_next_0")).unwrap();
+        for _ in 0..2 {
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+        }
+        settle(&mut drawn);
+        assert_eq!(drawn.state.done.len(), 2, "the user's word and the task, once each: {:?}", drawn.state.done);
+    }
+}
+
+/// Another window stopped it, or it was done just then: there is nothing left to stop.
+#[test]
+fn a_stop_that_came_too_late_changes_nothing() {
+    use tracker::{Content, TaskState};
+    for state in [TaskState::Failed, TaskState::Done] {
+        let stage = worked_on(TaskState::Working, vec![]);
+        let from = stage.store.records.get("task_next_0").unwrap().clone();
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        click(&mut drawn, "stop-task_next_0");
+        drawn.state.done.clear();
+        let Content::Task(mut task) = from.content.clone() else { panic!("it is a task") };
+        task.state = state;
+        let now = tracker::Record { revision: from.revision + 1, content: Content::Task(task), ..from };
+        let refused = tracker::Update::Refused { ticket: types::Ticket(2), why: types::Refusal::Changed("no".into()) };
+        drawn.update(|s, tx| {
+            s.hear_tracker(tracker::Update::Record(Box::new(now.clone())));
+            hear_tracker(s, &refused, tx);
+        });
+        settle(&mut drawn);
+        assert!(drawn.state.done.is_empty() && !words(&mut drawn).contains("is being stopped"));
+    }
+}
+
+/// A wrong click on "Stop" is taken back with one more.
+#[test]
+fn a_task_that_ended_can_be_started_again_for_a_day() {
+    use tracker::{Change, Content, Happened, TaskState};
+    let key = "start-task_next_0";
+    // An agent writes that the user stopped it. The tracker says who made that record.
+    let mut lie = sample::stopped("task_next_0");
+    lie.made.by = tracker::Author::Agent("ses_first_room".into());
+    let mut stage = worked_on(TaskState::Failed, vec![lie]);
+    let ended = stage.store.records.get("task_next_0").unwrap().changed.at;
+    stage.now = ended + bits::DAY - 1;
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(said.contains(", failed") && said.contains("What the settings allow"), "{said}");
+    click(&mut drawn, key);
+    let [Done::Saved(word), Done::Saved(Change::Save { content: Content::Task(task), .. })] = &drawn.state.done[..]
+    else {
+        panic!("{:?}", drawn.state.done)
+    };
+    assert_eq!(users_word(word).1, Happened::Started);
+    assert_eq!((task.state, task.session.as_deref()), (TaskState::Working, Some("ses_first_room")), "the same Worker");
+    let mut stage = worked_on(TaskState::Failed, vec![]);
+    stage.now = ended + bits::DAY;
+    assert!(drawn_in(stage, (1300.0, 3000.0)).find(key).is_none());
+}
+
 #[test]
 fn a_task_is_started_with_one_click() {
     let stage = crate::scenes::work(Look::dark());
@@ -1503,13 +1663,15 @@ fn a_task_is_started_with_one_click() {
     let working = tracker::Task { state: tracker::TaskState::Working, session: None, ..*before };
     let content = tracker::Content::Task(Box::new(working.clone()));
     let saved = tracker::Change::Save { id: task.id.clone(), content: content.clone(), revision: task.revision };
-    assert_eq!(drawn.state.done, [Done::Saved(saved)], "and the task behind it isn't opened");
+    let [Done::Saved(word), then] = &drawn.state.done[..] else { panic!("{:?}", drawn.state.done) };
+    assert_eq!(users_word(word), (task.id.clone(), tracker::Happened::Started));
+    assert_eq!(*then, Done::Saved(saved), "after the user's word, and the task behind it isn't opened");
     settle(&mut drawn);
     assert!(drawn.find("start-task_next_2").is_none() && words(&mut drawn).contains("is being started"));
     // It was refused: it can be started again.
     let why = types::Refusal::Changed("Somebody changed it.".into());
     drawn.update(|s, tx| {
-        hear_tracker(s, &tracker::Update::Refused { ticket: types::Ticket(1), why: why.clone() }, tx);
+        hear_tracker(s, &tracker::Update::Refused { ticket: types::Ticket(2), why: why.clone() }, tx);
     });
     settle(&mut drawn);
     assert!(drawn.find("start-task_next_2").is_some());
@@ -1590,7 +1752,7 @@ fn what_a_task_gives_stands_beside_its_start_whatever_an_agent_says() {
         );
         assert!(!said.contains("It gives all."), "only the newest counts");
         click(&mut drawn, key);
-        let [Done::Saved(tracker::Change::Save { id, content: tracker::Content::Task(task), .. })] =
+        let [_, Done::Saved(tracker::Change::Save { id, content: tracker::Content::Task(task), .. })] =
             &drawn.state.done[..]
         else {
             panic!("{:?}", drawn.state.done)
@@ -1668,7 +1830,7 @@ fn a_click_does_not_count_right_after_a_task_changed_or_a_request_came() {
         assert!(drawn.state.done.is_empty(), "nobody has read it yet");
         settle(&mut drawn);
         click(&mut drawn, "start-task_next_0");
-        assert!(matches!(&drawn.state.done[..], [Done::Saved(_)]));
+        assert!(matches!(&drawn.state.done[..], [Done::Saved(_), Done::Saved(_)]));
     }
 }
 
@@ -1713,7 +1875,7 @@ fn a_task_that_nobody_took_can_be_started_again() {
     settle(&mut drawn);
     assert!(words(&mut drawn).contains("nobody started it"));
     click(&mut drawn, "start-task_next_0");
-    assert!(matches!(&drawn.state.done[..], [Done::Saved(_)]));
+    assert!(matches!(&drawn.state.done[..], [Done::Saved(_), Done::Saved(_)]));
 }
 
 #[test]
