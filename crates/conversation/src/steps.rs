@@ -1,10 +1,11 @@
 //! What an agent did on the way to its answer: a line for each step, which opens to what went in and what came out.
 
+use host::Beside;
 use look::{Look, corner, motion, size, space, text};
 use rune::{El, Icon, Tx, col, el, icon, row};
 use rune_kit::diff::{DiffState, DiffView};
 use rune_theme_opencode::icons as shared;
-use types::{Attachment, Change, Step};
+use types::{Attachment, Change, FileLinks, Item, Step};
 
 use crate::page::Goes;
 use crate::view::{Drawing, fold};
@@ -87,7 +88,7 @@ pub(crate) fn dots(look: &Look) -> El {
     row().shrink_by(0.0).gap(3.0).items_center().children((0..3).map(dot))
 }
 
-pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, goes: Goes) -> El {
+pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &Step, goes: Goes) -> El {
     let look = s.look();
     let key = format!("step-{}-{}", d.session, step.id);
     let room = s.conversation().room(&d.session);
@@ -130,7 +131,7 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, goes: G
         let why = rune::text(why.to_owned()).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
         row().w_full().pl(space::XS + 14.0 + space::S).child(why.shrink().min_w(0.0))
     });
-    let inside = room.draws(&key).then(|| details(s, d, step, &key));
+    let inside = room.draws(&key).then(|| details(s, d, reply, step, &key));
     col().w_full().child(line).children(why).child(fold(format!("inside-{key}"), open, inside))
 }
 
@@ -159,7 +160,7 @@ fn toggle<H: ConversationHost>(s: &mut H, session: &str, key: &str, changes: &[C
     }
 }
 
-fn details<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, key: &str) -> El {
+fn details<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &Step, key: &str) -> El {
     let look = s.look();
     let mut parts: Vec<El> = Vec::new();
     if let Some(command) = step.input.get("command").and_then(|command| command.as_str()) {
@@ -182,7 +183,7 @@ fn details<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, key: &str) -> E
         parts.push(code(look, &format!("{key}-error"), error));
     }
     if !step.files.is_empty() {
-        parts.push(files(look, &step.files));
+        parts.push(files(s, d, (reply, Some(&step.id)), &step.files));
     }
     if parts.is_empty() {
         parts.push(rune::text("Nothing more is known about this step.").font(text::SMALL).color(look.muted));
@@ -190,24 +191,53 @@ fn details<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, key: &str) -> E
     col().w_full().pt(space::XS).pb(space::S).gap(space::XS).children(parts)
 }
 
-/// The names of files that came with a message or out of a step.
-pub(crate) fn files(look: &Look, files: &[Attachment]) -> El {
-    let file = |file: &Attachment| {
-        let name = if file.name.trim().is_empty() { &file.mime } else { &file.name };
-        let glyph = if file.mime.starts_with("image/") { &shared::PHOTO } else { &shared::FILE_DOCUMENT };
-        let name = rune::text(name.clone()).font(text::SMALL).color(look.text).truncate();
-        row()
+/// The files that came with the message, or out of its step. A picture opens larger.
+pub(crate) fn files<H: ConversationHost>(
+    s: &H,
+    d: &Drawing,
+    (message, step): (&str, Option<&str>),
+    files: &[Attachment],
+) -> El {
+    let look = s.look();
+    let how = match s.settings().file_links {
+        FileLinks::Dialog => Beside::Over,
+        FileLinks::Display => Beside::Tab,
+    };
+    let file = |(at, file): (usize, &Attachment)| {
+        // A tool names it by its whole path.
+        let name = file.name.trim().rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(&file.mime);
+        let picture = file.is_picture();
+        let glyph = if picture { &shared::PHOTO } else { &shared::FILE_DOCUMENT };
+        let words = rune::text(name.to_owned()).font(text::SMALL).color(look.text).truncate();
+        let chip = row()
             .max_w_full()
-            .h(24.0)
+            .h(if picture { dense(look, 24.0) } else { 24.0 })
             .px(space::S)
             .gap(space::XS)
             .items_center()
             .radius(corner::ROW)
             .fill(look.raised)
             .child(icon(glyph, 14.0).color(look.muted))
-            .child(name.shrink().min_w(0.0))
+            .child(words.shrink().min_w(0.0));
+        if !picture {
+            return chip;
+        }
+        let item = Item::Picture {
+            session: d.session.to_string(),
+            message: message.to_owned(),
+            step: step.map(str::to_owned),
+            at,
+        };
+        chip.key(format!("picture-{message}-{}-{at}", step.unwrap_or_default()))
+            .role("button")
+            .label(format!("Show {name}"))
+            .focusable(true)
+            .hover(look.selected)
+            .press_scale(motion::PRESSED)
+            .focus_ring(2.0, 0.0, look.accent)
+            .on_press(move |s: &mut H, tx: &mut Tx| s.show(item.clone(), how, tx))
     };
-    row().w_full().flex_wrap().gap(space::XS).children(files.iter().map(file))
+    row().w_full().flex_wrap().gap(space::XS).children(files.iter().enumerate().map(file))
 }
 
 /// Words of a program, as they came.

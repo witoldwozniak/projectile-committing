@@ -27,6 +27,8 @@ become in the [plan](plan.md).
 - **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
   Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
   new one if the conversation is deleted. Finished work folds into one line, and older messages load while you scroll up.
+- **A picture** in a message, attached by you or made by a tool, opens larger with a click, where links to files open.
+  The arrow keys go to the message's other pictures.
 - **With a message** you can react, reply in a thread, pass it on, bookmark it, correct or delete your own, and get
   reminded of it: in the bar under the pointer, or with a right click. "Rewind to here" goes back to it, with or without
   the files, and asks first when that would overwrite files that may hold changes of yours.
