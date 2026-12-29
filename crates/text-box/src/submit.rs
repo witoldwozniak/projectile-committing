@@ -351,7 +351,7 @@ pub(crate) fn start_change<H: TextBoxHost>(s: &mut H, session: &str, id: &str, t
     let later = s.text_box().draft(session).map_or(&[][..], |draft| draft.later());
     let ours = later.iter().find(|later| later.id == id);
     let was = match (theirs, ours) {
-        (Some(message), _) => Written::plain(&message.text),
+        (Some(message), _) => Written::sent(&message.text),
         (None, Some(later)) => Written { files: Vec::new(), ..later.written.clone() },
         (None, None) => return,
     };

@@ -24,6 +24,8 @@ use crate::kept;
 const EVERY: f64 = 0.7;
 /// One that took long to write rests this many times as long, so that a large file isn't written all the time.
 const RESTS: u32 = 10;
+/// But no longer than this, because what was typed meanwhile is in no copy. The disk may only have been busy.
+const LONGEST_REST: Duration = Duration::from_secs(5);
 /// How long to wait when nothing could be written: the disk may be full.
 const AGAIN: Duration = Duration::from_secs(10);
 
@@ -74,7 +76,12 @@ impl Copies {
         drop(to);
         let Some(folder) = thread.join().unwrap() else { return };
         let start = Instant::now();
-        while File::create(folder.join(LOCK)).unwrap().try_lock().is_err() {
+        loop {
+            let lock = File::create(folder.join(LOCK)).unwrap();
+            if lock.try_lock().is_ok() {
+                // By itself, because such a program has this one too.
+                return lock.unlock().unwrap();
+            }
             assert!(start.elapsed() < Duration::from_secs(30), "somebody holds {}", folder.display());
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -297,9 +304,14 @@ impl Writes {
         if writes.is_empty() { self.pending.keys().collect() } else { writes }
     }
 
+    /// Until when `name` waits, if it does. What goes takes no time, so it needs no rest.
+    fn rest(&self, name: &str) -> Option<Instant> {
+        self.rests.get(name).copied().filter(|_| self.pending.get(name).is_some_and(Option::is_some))
+    }
+
     /// When there is something to do without another message.
     fn due(&self) -> Option<Instant> {
-        let rests = |name: &String| self.rests.get(name).copied().unwrap_or_else(Instant::now);
+        let rests = |name: &String| self.rest(name).unwrap_or_else(Instant::now);
         let first = self.next().into_iter().map(rests).min()?;
         Some(self.failed.as_ref().map_or(first, |(_, again)| first.max(*again)))
     }
@@ -308,7 +320,8 @@ impl Writes {
         if self.failed.as_ref().is_some_and(|(_, again)| now < *again) {
             return;
         }
-        let awake = |name: &&String| self.rests.get(*name).is_none_or(|until| now >= *until);
+        self.rests.retain(|_, until| now < *until);
+        let awake = |name: &&String| self.rest(name).is_none_or(|until| now >= until);
         let names: Vec<String> = self.next().into_iter().filter(awake).cloned().collect();
         for name in names {
             let what = self.pending.remove(&name).expect("it is there");
@@ -324,7 +337,9 @@ impl Writes {
             if self.failed.take().is_some() {
                 (self.say)(Said::Works);
             }
-            self.rests.insert(name, Instant::now() + start.elapsed() * RESTS);
+            if what.is_some() {
+                self.rests.insert(name, Instant::now() + rest_after(start.elapsed()));
+            }
         }
         if self.pending.is_empty()
             && let Some(dead) = self.dead.take()
@@ -345,7 +360,6 @@ impl Writes {
             let Some((folder, _)) = &self.own else { return Ok(()) };
             remove(&folder.join(file))?;
             self.long.remove(name);
-            self.rests.remove(name);
             return self.tidy();
         };
         if self.own.is_none() {
@@ -409,6 +423,11 @@ impl Dead {
         }
         fs::remove_dir_all(&self.folder).map_err(|why| format!("{} can't be removed: {why}.", self.folder.display()))
     }
+}
+
+/// How long a copy rests that took so long to write.
+fn rest_after(took: Duration) -> Duration {
+    (took * RESTS).min(LONGEST_REST)
 }
 
 /// Makes a folder for this window. No other window looks for folders meanwhile.
@@ -597,6 +616,26 @@ mod tests {
         assert_eq!(files(&writes, "").len(), 3, "both, for a moment");
         writes.write(writes.due().expect("the words still go"));
         assert_eq!((files(&writes, "").len(), writes.due()), (2, None), "the lock and the file");
+    }
+
+    /// A computer that is busy can take seconds for the smallest file, and then the copy rests for half a minute.
+    #[test]
+    fn a_copy_that_nobody_needs_goes_at_once_and_the_next_one_still_rests() {
+        let (mut writes, _) = writes();
+        let now = Instant::now();
+        put(&mut writes, "large", Some(json!(1)));
+        writes.write(now);
+        let later = now + Duration::from_secs(30);
+        writes.rests.insert("large".into(), later);
+        put(&mut writes, "large", None);
+        assert!(writes.due().unwrap() < later);
+        writes.write(now);
+        assert_eq!((files(&writes, "").len(), writes.due()), (1, None), "only the lock");
+        put(&mut writes, "large", Some(json!(2)));
+        assert_eq!(writes.due(), Some(later));
+        let seconds = Duration::from_secs_f64;
+        let rests = [0.01, 0.4, 4.0].map(|took| rest_after(seconds(took)));
+        assert_eq!(rests, [0.1, 4.0, 5.0].map(seconds));
     }
 
     #[test]
