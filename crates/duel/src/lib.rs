@@ -271,11 +271,17 @@ fn go_on<H: DuelHost>(s: &mut H, id: &str) {
 
 /// Sends the user's answer to a question of an attempt. Returns whether there was one.
 fn answer<H: DuelHost>(s: &mut H, id: &str) -> bool {
-    let Some(session) = task(s, id).and_then(|(_, task)| task.session.clone()) else { return false };
-    let Some(directory) = s.store().session(&session).map(|session| session.directory.clone()) else { return false };
-    let Some(field) = s.duels_mut().answers.remove(id).filter(|field| !field.text.trim().is_empty()) else {
+    // An empty one stays: a new one in its place wouldn't have the keyboard.
+    if s.duels().answers.get(id).is_none_or(|field| field.text.trim().is_empty()) {
+        return false;
+    }
+    let session = task(s, id).and_then(|(_, task)| task.session.clone());
+    let place = session.and_then(|session| Some((s.store().session(&session)?.directory.clone(), session)));
+    let Some((directory, session)) = place else {
+        s.say("The answer wasn't sent, because the attempt's conversation isn't there. It stays in its field.".into());
         return false;
     };
+    let field = s.duels_mut().answers.remove(id).expect("it was looked up");
     s.duels_mut().problems.remove(id);
     // The harness takes messages only in a conversation that is open.
     s.send(Command::Open { session: session.clone(), directory });
