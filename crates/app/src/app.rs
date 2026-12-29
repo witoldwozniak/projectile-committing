@@ -840,7 +840,9 @@ impl App {
         // Before the messages are here, the timeline says why they aren't.
         let missing = self.store.talk(session).filter(|talk| talk.loaded).and_then(|talk| talk.problem.clone());
         let written = draft.into_iter().flat_map(|draft| [draft.problem.clone(), draft.notice.clone()]);
-        let unanswered = draft.into_iter().flat_map(|draft| self.store.unanswered(&draft.directory)).cloned();
+        let unanswered = draft.into_iter().flat_map(|draft| {
+            self.store.unanswered_in(session, &draft.directory, draft.pick.agent.is_some()).iter().cloned()
+        });
         unanswered.chain(missing).chain(written.flatten()).chain(approvals::trouble(self, session)).collect()
     }
 
