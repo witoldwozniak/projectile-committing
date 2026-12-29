@@ -38,6 +38,7 @@ use crate::harness::{Harness, now};
 use crate::page::Page;
 use crate::phones::{DAYS, Phone, Phones, Secrets, Subscription};
 use crate::push::Sender;
+use crate::questions::{Questions, Unanswered};
 
 const COOKIE: &str = "projectile-phone";
 const COOKIE_SECONDS: i64 = DAYS * 24 * 60 * 60;
@@ -72,6 +73,7 @@ pub struct Server {
     /// Where the tracker says how to reach it, and where the settings are.
     pub tracker: PathBuf,
     pub settings: PathBuf,
+    pub questions: Arc<Questions>,
 }
 
 /// The content of an answer: whole, or in pieces as they come.
@@ -164,6 +166,13 @@ async fn small<T: DeserializeOwned>(body: Incoming) -> Result<T, No> {
 struct Pair {
     code: String,
     name: String,
+}
+
+/// The user's answer to a question of the program that delivers.
+#[derive(Deserialize)]
+struct Answered {
+    id: String,
+    answer: String,
 }
 
 /// What a phone says about one that was paired after it.
@@ -280,6 +289,24 @@ impl Server {
                 let harness = self.harness.clone();
                 let limits = tokio::task::spawn_blocking(move || harness.limits()).await.expect("it doesn't panic");
                 Ok(said(&json!({ "plans": limits.plans, "problem": limits.problem })))
+            }
+            ("GET", "/phone/questions") => Ok(said(&json!({ "questions": self.questions.open() }))),
+            ("POST", "/phone/questions") => {
+                let Answered { id, answer } = small(request.into_body()).await?;
+                let questions = self.questions.clone();
+                let answered = tokio::task::spawn_blocking(move || questions.answer(&id, &answer)).await;
+                match answered.expect("it doesn't panic") {
+                    Ok(()) => Ok(said(&json!({ "open": true }))),
+                    Err(Unanswered::Closed) => Ok(said(&json!({ "open": false }))),
+                    Err(Unanswered::Unknown) => {
+                        eprintln!("Refused: {} gave an answer that this question doesn't have.", phone.name);
+                        Err(no(StatusCode::BAD_REQUEST, "This question doesn't have that answer."))
+                    }
+                    Err(Unanswered::Away) => {
+                        let why = "The program that delivers to agents isn't running on the computer.";
+                        Err(no(StatusCode::BAD_GATEWAY, why))
+                    }
+                }
             }
             ("PUT", "/phone/push") => {
                 let push: Subscription = small(request.into_body()).await?;

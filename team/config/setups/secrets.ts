@@ -10,7 +10,7 @@ import { createHash } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-import { TOKEN } from "./ours.ts"
+import { shared, TOKEN } from "./ours.ts"
 import { type Env, hidden, run } from "./run.ts"
 import { AGENTS_TOKEN, dataFolder, Problem } from "./setup.ts"
 
@@ -41,7 +41,7 @@ export interface Token {
 	changing?: Promise<void>
 	changes?: number
 }
-const SHARED: Token = { all: new Set() }
+const SHARED = shared<Token>("pass", () => ({ all: new Set() }))
 
 /** How it is with the agents' sign-in, for the page. */
 export interface SignIn {

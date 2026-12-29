@@ -13,9 +13,10 @@ use types::tracker::{self, Tracker as _};
 use types::{Agents as _, Blind, Command, Plan, Settings, Store, Ticket, Time, Update};
 
 use crate::files;
-use crate::notes::{Due, Notes, paired};
+use crate::notes::{self, Due, Notes, paired};
 use crate::phones::Phones;
 use crate::push::{Failure, Sender};
+use crate::questions::Questions;
 
 /// How often to look whether something is due, when nothing else happens.
 const TICK: Duration = Duration::from_millis(500);
@@ -183,6 +184,7 @@ impl Harness {
         chosen: Chosen,
         records: ::tracker::Connection,
         sending: Arc<Sending>,
+        questions: Arc<Questions>,
     ) -> Result<Arc<Harness>, String> {
         let (upstream, opencode) = find()?;
         let harness = Arc::new(Harness {
@@ -203,6 +205,7 @@ impl Harness {
             notes,
             chosen,
             sending,
+            questions,
         };
         std::thread::Builder::new()
             .name("listener".into())
@@ -225,6 +228,7 @@ struct Listener {
     notes: Notes,
     chosen: Chosen,
     sending: Arc<Sending>,
+    questions: Arc<Questions>,
 }
 
 fn connect(opencode: &mut Opencode) -> Receiver<()> {
@@ -334,7 +338,11 @@ impl Listener {
         phones().end_old(now())?;
         let listening: Vec<_> = phones().all().iter().filter(|phone| phone.push.is_some()).cloned().collect();
         let push = |phone: &crate::phones::Phone| phone.push.clone().expect("only those are listed");
-        let own = |phone: &crate::phones::Phone| phones().newer(phone).into_iter().map(paired).collect();
+        let asked = self.questions.open();
+        let asked: Vec<_> = asked.iter().filter_map(|question| notes::asked(question, &self.chosen.settings)).collect();
+        let own = |phone: &crate::phones::Phone| {
+            phones().newer(phone).into_iter().map(paired).chain(asked.iter().cloned()).collect()
+        };
         let addresses: Vec<_> = listening.iter().map(|phone| (push(phone).endpoint, own(phone))).collect();
         let due = self.notes.due(&self.store, &self.chosen.settings, &addresses, now())?;
         let mut gone = HashSet::new();
@@ -397,6 +405,7 @@ mod tests {
             sender: Arc::new(Sender::new(folder, None).unwrap()),
             notes: Notes::read(folder).unwrap(),
             sending: Arc::default(),
+            questions: Arc::default(),
             chosen: Chosen::read(&folder.join("settings.json")).unwrap(),
         }
     }

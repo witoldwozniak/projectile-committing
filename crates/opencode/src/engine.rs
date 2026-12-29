@@ -554,6 +554,7 @@ impl Opencode {
             Command::RanWith { session, at } => self.call(Some(ticket), What::RanWith { session, at }),
             Command::Limits => self.call(Some(ticket), What::Limits),
             Command::Versions => self.call(Some(ticket), What::Versions),
+            Command::Accounts(ask) => self.call(Some(ticket), What::Accounts(ask)),
             Command::Find { directory, words } => self.file(ticket, files::What::Find { directory, words }),
             Command::List { directory, path } => self.file(ticket, files::What::List { directory, path }),
             Command::AskedChange { request, path } => match self.requests.get(&request) {
@@ -1577,8 +1578,12 @@ impl Opencode {
                 if matches!(ty, "agent.updated" | "config.updated") && self.link.is_some() {
                     self.guard_all(data["eventLocation"]["directory"].as_str());
                 }
+                if ty == "integration.updated" {
+                    self.news.push(Update::AccountsChanged);
+                }
                 self.readers.iter().for_each(|(directory, reader)| reader.request(&self.server, directory));
             }
+            "credential.updated" | "credential.switched" => self.news.push(Update::AccountsChanged),
             "project.updated" => self.read_list(List::Projects),
             display::CHANGED => {
                 let session = data["session"].as_str().unwrap_or_default().to_owned();

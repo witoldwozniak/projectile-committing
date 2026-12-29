@@ -1,6 +1,7 @@
 //! The adapter: OpenCode behind the interface of [`types::agents`]. It is the only crate that turns OpenCode's words into
 //! ours, and the one that stays when all of OpenCode's views are replaced. `README.md` says what it can do today.
 
+mod accounts;
 mod approvals;
 mod authors;
 mod calls;

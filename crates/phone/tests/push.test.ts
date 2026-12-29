@@ -97,6 +97,25 @@ test("a request that waits is told once, and one that was answered isn't", async
 	await first.leave()
 })
 
+test("agents that write a lot are told of once, and whether a new phone is the user's isn't asked", async () => {
+	const asked = await phone("asked")
+	await asked.subscribe()
+	const talk = { key: "talk between ses_a ses_b", kind: "question", title: "Agents write to each other a lot", text: "They started each other 20 times.", opens: { session: "ses_a" }, choices: [{ id: "go_on", label: "Let them go on" }, { id: "stop", label: "Stop" }] }
+	world.delivery.ask({ ...talk, key: "phone 0123", title: "Is this device yours?" })
+	// One that is answered at the computer within four seconds isn't told.
+	world.delivery.ask({ ...talk, key: "talk from ses_c" })
+	await Bun.sleep(1_000)
+	world.delivery.settle("talk from ses_c")
+	world.delivery.ask(talk)
+	await until("the notification", () => to("asked").length > 0)
+	await Bun.sleep(5_000)
+	const told = await Promise.all(to("asked").map(({ body }) => decrypted(asked.keys, body)))
+	expect(told).toEqual([{ about: expect.stringMatching(/^talk\/[0-9a-f]{32}$/), title: talk.title, text: talk.text, opens: "home" }])
+	world.delivery.settle(talk.key)
+	world.delivery.settle("phone 0123")
+	await asked.leave()
+})
+
 test("the push service can check who sends", async () => {
 	const signed = await phone("signed")
 	await signed.subscribe()

@@ -12,7 +12,7 @@ use crate::found::{EnvrcState, Found, Kind, PassState, Source, Trouble};
 use crate::write::{self, Block};
 use crate::{Run, State, ToolsHost, change, change_all, decide, known, rules, secretish};
 
-const WIDTH: f32 = 960.0;
+pub(crate) const WIDTH: f32 = 960.0;
 pub const REACHES: [(Reach, &str, &str); 4] = [
     (Reach::Freely, "freely", "Freely"),
     (Reach::LookOnly, "look", "Look only"),

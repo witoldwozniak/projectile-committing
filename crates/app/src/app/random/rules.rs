@@ -16,13 +16,11 @@ const WORD: usize = 5;
 /// out here when that is there and passes.
 #[derive(Clone, Copy, PartialEq)]
 enum Known {
-    /// `an_address_that_comes_back_takes_the_keyboard_from_nobody`
-    AddressComesBack,
-    /// `words_over_a_card_of_a_thread_are_not_lost_when_it_goes_on`
-    ThreadGoesOnUnderACard,
+    /// `whoever_typed_under_a_card_that_came_goes_back_there`: they stay in the other chat.
+    CardCameOverThem,
 }
 
-const KNOWN: &[Known] = &[Known::AddressComesBack, Known::ThreadGoesOnUnderACard];
+const KNOWN: &[Known] = &[Known::CardCameOverThem];
 
 /// Whether `fault` isn't mended yet.
 fn waits(fault: Known) -> bool {
@@ -71,6 +69,8 @@ struct Writer {
     before: Option<String>,
     /// They went to a card, typed nothing there yet, and wrote elsewhere before. The cursor may still go back there.
     looks: bool,
+    /// They typed something since they saw where the cursor is.
+    wrote: bool,
     going: Vec<Going>,
     /// Those that the server has and no agent has read.
     unread: Vec<Going>,
@@ -148,6 +148,7 @@ fn write_in_a_window(seed: u64) -> Did {
         writes: Some(At::Draft("ses_a".into())),
         before: None,
         looks: false,
+        wrote: false,
         going: Vec::new(),
         unread: Vec::new(),
         requests: Vec::new(),
@@ -314,6 +315,7 @@ impl Writer {
         }
         self.say(format!("types {letter} in {at:?}, with the keyboard in {:?}", self.focus()));
         self.letters.insert(letter, at);
+        self.wrote = true;
         if let Some(path) = self.focus().filter(|path| path.contains("/waits-in-")) {
             // Whoever writes over a card is there, and comes back to it.
             self.before = Some(path);
@@ -422,7 +424,11 @@ impl Writer {
         } else {
             self.did.too_soon += 1
         }
-        let before = self.writes.take();
+        // Whoever is on a card and typed nothing has no place there to come back to.
+        let on_a_card = self.focus().is_some_and(|path| path.contains("/waits-in-"));
+        let over_it = self.before.as_ref().is_some_and(|before| before.contains("/waits-in-"));
+        let no_place = on_a_card && (!self.wrote || waits(Known::CardCameOverThem) && !over_it);
+        let before = self.writes.take().filter(|_| !no_place);
         host::click(&mut self.used.drawn, &key);
         self.settle();
         self.means = None;
@@ -467,7 +473,7 @@ impl Writer {
     fn sees_the_cursor(&mut self) -> Option<At> {
         let at = self.keyboard()?;
         let path = self.focus().unwrap_or_default();
-        self.looks = false;
+        (self.looks, self.wrote) = (false, false);
         // The same chat can stand on the display and be the main one later, which is another place.
         let Some((foot, _)) = path.split_once("/waits-in-") else {
             self.before = Some(path);
@@ -510,10 +516,6 @@ impl Writer {
                 let ty = self.used.dice.of(&["session.execution.started", "session.execution.succeeded"]);
                 let writes =
                     self.writes == Some(At::Draft(session.into())) && self.app().store.family.parent(session).is_some();
-                let on_a_card = self.focus().is_some_and(|path| path.contains("/waits-in-"));
-                if waits(Known::ThreadGoesOnUnderACard) && writes && on_a_card {
-                    return;
-                }
                 if self.app().store.session(session).is_some() {
                     self.event(session, ty, json!({}));
                 }
@@ -584,10 +586,6 @@ impl Writer {
     fn deletes(&mut self) {
         let session = self.used.dice.of(&SESSIONS).to_owned();
         if self.app().store.session(&session).is_none() {
-            return;
-        }
-        let types_an_address = self.writes == Some(At::Field("display-address".into()));
-        if waits(Known::AddressComesBack) && self.app().here() == session && types_an_address {
             return;
         }
         if session == "ses_a" && self.app().store.session("ses_c").is_some() {

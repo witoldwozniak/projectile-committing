@@ -3,7 +3,7 @@
 import { REPOSITORY } from "../repository.ts"
 
 /** What `start.ts` consists of. The installed app has a copy of each, and doesn't start when one is missing. */
-export const START = ["start.ts", "control.ts", "terminals.ts", "home.ts", "problem.ts", "repository.ts"]
+export const START = ["start.ts", "control.ts", "terminals.ts", "home.ts", "problem.ts", "repository.ts", "needs.ts", "setup/accounts.ts", "setup/git.ts", "setup/programs.ts", "setup/rows.ts", "setup/run.ts"]
 
 /** The program behind the menu entry. It finds the window that was installed with it before any other. */
 export function launcher(app: string, bun: string) {
@@ -14,6 +14,8 @@ export PATH
 if [ ! -x ${shell(bun)} ]; then
 	exec projectile-committing --problem ${shell(`Bun isn't at ${bun} anymore. To repair the app, clone https://github.com/${REPOSITORY} and run \`bun install\` and \`bun run install-app\` in its \`team\` folder.`)}
 fi
+# Bun reads settings in the folder where it starts, and those of the user's home aren't meant for this.
+cd /
 exec ${shell(bun)} ${shell(`${app}/team/start.ts`)} --desktop "$@"
 `
 }

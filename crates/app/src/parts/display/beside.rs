@@ -2343,3 +2343,46 @@ fn words_over_a_card_of_a_thread_are_not_lost_when_it_goes_on() {
     let written: String = drawn.state.text_box.state.drafts().map(|draft| draft.unarrived_text()).collect();
     assert_eq!(written, "Red roof");
 }
+
+/// Whoever has read that their chat is gone corrects the message that they see.
+#[test]
+fn backspace_works_again_when_they_noticed_that_their_chat_is_gone() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "Half a");
+    clicks(&mut drawn, &in_text_box(THERE));
+    types(&mut drawn, "blu");
+    hears(&mut drawn, THERE, "session.deleted", json!({}));
+    for (waits, left) in [(5, "Half a"), (40, "Half ")] {
+        (0..waits).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        drawn.key(KeyEvent { key: Key::Backspace, mods: Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(text(&drawn, HERE), left);
+    }
+}
+
+/// A request waits in the chat while they close something with a click. It has nothing to do with that: Tab goes on where they
+/// clicked, and not to its first answer. A letter goes into their message, with the keyboard on the card again.
+#[test]
+fn tab_after_a_click_never_leads_to_an_answer_first() {
+    for key in [Key::Tab, Key::Text("b".into())] {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "a");
+        hears(&mut drawn, HERE, "permission.asked", approval(HERE));
+        clicks(&mut drawn, "close-1");
+        let canvas = json!({"revision": 2, "next": 3, "front": 0, "ratio": 0.5, "sides": []});
+        hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+        assert_eq!(has_keyboard(&drawn), None);
+        let types = key != Key::Tab;
+        drawn.key(KeyEvent { key, mods: Mods::NONE });
+        frames(&mut drawn);
+        let keyboard = has_keyboard(&drawn).map(|(path, _)| path).unwrap_or_default();
+        if types {
+            assert!(keyboard.ends_with("/request-per_ses_here"), "{keyboard}");
+            assert_eq!(text(&drawn, HERE), "ab");
+        } else {
+            assert!(keyboard.contains("/display-column/"), "{keyboard}");
+        }
+    }
+}

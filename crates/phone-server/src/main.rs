@@ -12,6 +12,7 @@ mod notes;
 mod page;
 mod phones;
 mod push;
+mod questions;
 mod server;
 
 use std::net::SocketAddr;
@@ -159,9 +160,10 @@ fn serve(options: Option<Options>) -> Result<(), String> {
     let records = ::tracker::Connection::new(tracker.clone());
     let (notes, chosen) = (notes::Notes::read(&folder)?, Chosen::read(&settings)?);
     delivery::start(folder.clone(), phones.clone(), turn);
-    let harness = Harness::start(phones.clone(), sender.clone(), notes, chosen, records, sending)?;
+    let questions = questions::Questions::start(folder.clone());
+    let harness = Harness::start(phones.clone(), sender.clone(), notes, chosen, records, sending, questions.clone())?;
     println!("The phone opens {first}");
-    let server = server::Server { addresses, page, phones, harness, sender, tracker, settings };
+    let server = server::Server { addresses, page, phones, harness, sender, tracker, settings, questions };
     runtime.block_on(Arc::new(server).run(listener));
     Ok(())
 }
