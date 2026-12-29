@@ -10,6 +10,7 @@ use types::tracker::{Content, Record};
 
 use crate::files;
 use crate::notices::Notice;
+use crate::phones::Pairing;
 
 /// Its file in the data folder.
 pub const FILE: &str = "delivery.json";
@@ -50,6 +51,10 @@ pub struct Known {
     pub resets: BTreeMap<String, Time>,
     /// The reminders that came, by their ids, and the times they were due.
     pub reminders: BTreeMap<String, Time>,
+    /// The phones that were paired and aren't dealt with, by the ids of their pairings.
+    pub phones: BTreeMap<String, Pairing>,
+    /// When each of the others was dealt with. The program for phones may say one again, because it missed the answer.
+    pub settled_phones: BTreeMap<String, Time>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -109,6 +114,8 @@ impl Known {
         let times = times.chain(self.lost.iter_mut().map(|lost| &mut lost.at));
         let times = times.chain(self.shown.values_mut().map(|shown| &mut shown.at));
         let times = times.chain(self.acted.values_mut());
+        let times = times.chain(self.phones.values_mut().map(|phone| &mut phone.at));
+        let times = times.chain(self.settled_phones.values_mut());
         let times = times.chain(self.waiting.iter_mut().filter_map(|waiting| waiting.sent.as_mut()));
         times.chain([&mut self.runs]).for_each(|at| *at = (*at).min(now));
     }
