@@ -169,6 +169,20 @@ pub trait ProjectsHost: Host {
     }
 }
 
+/// The conversation that stands on top of the channels of the project in the folder `home`, and the others below it.
+pub fn conversations<H: ProjectsHost>(s: &H, home: &str) -> (Option<String>, Vec<String>) {
+    let found = channels::channels(s, home);
+    (found.main, found.others)
+}
+
+/// The conversation `session` begins only as a place for the words of `gone`, which was deleted.
+pub fn set_aside<H: ProjectsHost>(s: &mut H, session: &str, gone: &str) {
+    keep(s, |kept| {
+        kept.aside.remove(gone);
+        kept.aside.insert(session.to_owned());
+    });
+}
+
 /// Changes what is kept for the next window.
 fn keep<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Kept)) {
     if s.projects().read == Some(Err(())) {

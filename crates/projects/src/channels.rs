@@ -35,15 +35,18 @@ pub fn channels<H: ProjectsHost>(s: &H, home: &str) -> Channels {
     let store = s.store();
     let mut found = Channels::default();
     let mut conversations = store.conversations(home);
+    // One that only holds what was written elsewhere takes nobody's place.
+    let aside = |id: &str| s.projects().kept().aside.contains(id);
     // The latest that was started, not the latest that was used: the list must not jump around.
     conversations.sort_by_key(|info| {
-        (info.agent.as_deref() != Some(COORDINATOR), std::cmp::Reverse(info.created), info.id.clone())
+        let coordinates = info.agent.as_deref() == Some(COORDINATOR);
+        (aside(&info.id), !coordinates, std::cmp::Reverse(info.created), info.id.clone())
     });
     let mut sort = |info: &Session, into: fn(&mut Channels) -> &mut Vec<String>| {
         let list = if is_away(s, info) { &mut found.away } else { into(&mut found) };
         list.push(info.id.clone());
     };
-    let main = conversations.first().map(|info| info.id.clone());
+    let main = conversations.first().filter(|info| !aside(&info.id)).map(|info| info.id.clone());
     let mut threads = threads(s);
     for info in &conversations {
         let threads = threads.remove(info.id.as_str()).unwrap_or_default();
@@ -63,15 +66,10 @@ pub fn channels<H: ProjectsHost>(s: &H, home: &str) -> Channels {
     {
         unheard.push(open);
     }
-    match found.main {
-        None if !unheard.is_empty() => {
-            found.main = Some(unheard.remove(0));
-            found.others.splice(0..0, unheard);
-        }
-        _ => {
-            found.others.splice(0..0, unheard);
-        }
+    if found.main.is_none() {
+        found.main = unheard.iter().position(|id| !aside(id)).map(|at| unheard.remove(at));
     }
+    found.others.splice(0..0, unheard);
     found
 }
 

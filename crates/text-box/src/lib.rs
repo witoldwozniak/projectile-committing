@@ -45,7 +45,7 @@ mod window;
 mod written;
 
 pub use choice::now as choice;
-pub use draft::{Draft, Picked, Unsent};
+pub use draft::{Draft, Known, Picked, Unsent};
 pub use keep::{Broken, restore, save};
 pub use menu::{Kind, open};
 pub use provider::{Connects, view as without_provider};

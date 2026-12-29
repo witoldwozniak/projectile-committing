@@ -1196,7 +1196,7 @@ fn the_next_one_waits_when_the_news_that_the_agent_works_comes_late() {
 fn a_kept_message_of_a_deleted_conversation_says_what_happened() {
     let mut drawn = on_harbor_with(model("garden", "wide"));
     queues(&mut drawn, "one");
-    let moved = draft(&drawn).moved_to("ses_new".into(), types::Deleted::default());
+    let moved = draft(&drawn).moved_to("ses_new".into(), "/work".into(), Some(types::Deleted::default()));
     assert!(moved.listed()[0].why.contains("deleted"), "{}", moved.listed()[0].why);
 }
 
@@ -1263,7 +1263,11 @@ fn a_conversation_that_is_deleted_while_somebody_speaks_into_a_waiting_message_h
             hears(&mut drawn, Heard::SoFar("light".into()));
         }
         drawn.update(|s, tx| {
-            let moved = s.part.draft(HARBOR).unwrap().moved_to("ses_new".into(), types::Deleted::default());
+            let moved = s.part.draft(HARBOR).unwrap().moved_to(
+                "ses_new".into(),
+                "/work".into(),
+                Some(types::Deleted::default()),
+            );
             s.part.insert(moved);
             crate::hear(s, &Update::Gone(HARBOR.into()), tx);
             s.part.remove(HARBOR);
@@ -3023,7 +3027,8 @@ fn what_comes_in_for_a_deleted_conversation_goes_to_the_one_in_its_place() {
     hears(&mut drawn, Heard::SoFar("light".into()));
     drawn.update(|s, tx| {
         s.part.reading = crate::files::Reading::stuck(SESSION);
-        let moved = s.part.draft(SESSION).unwrap().moved_to("ses_new".into(), types::Deleted::default());
+        let moved =
+            s.part.draft(SESSION).unwrap().moved_to("ses_new".into(), "/work".into(), Some(types::Deleted::default()));
         s.part.insert(moved);
         crate::hear(s, &Update::Gone(SESSION.into()), tx);
         s.part.remove(SESSION);
@@ -3294,7 +3299,7 @@ fn the_line_stays_while_a_message_of_the_deleted_conversation_is_here() {
     crate::submit::send(&mut stage, SESSION, When::Now, &mut Tx::default()).expect("something to send");
     stage.part.draft_mut(SESSION).unwrap().edit = TextEdit::new("Second");
     let was = types::Deleted { name: None };
-    let mut moved = stage.part.draft(SESSION).unwrap().moved_to("ses_new".into(), was.clone());
+    let mut moved = stage.part.draft(SESSION).unwrap().moved_to("ses_new".into(), "/work".into(), Some(was.clone()));
     assert_eq!(moved.unarrived_text(), "First\n\nSecond");
     moved.edit = TextEdit::new("");
     assert!(!moved.forget_deleted());

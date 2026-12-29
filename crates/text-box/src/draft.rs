@@ -35,6 +35,8 @@ pub struct Draft {
     pub notice: Option<String>,
     /// The words of a dictation go into the text area.
     pub(crate) listens: bool,
+    /// What the window knew last of the conversation. It may be deleted while no window is open.
+    known: Option<Known>,
     /// Something was written since it was last kept for the next window.
     pub(crate) touched: bool,
     /// The conversation that this one stands in for, because the harness no longer has it.
@@ -66,6 +68,10 @@ pub struct Draft {
     next: u64,
     /// Whether the harness had this conversation when it was last heard of. Its list comes later than the drafts.
     pub(crate) begun: bool,
+    /// The harness took a message here, or had the conversation before this window opened it.
+    took: bool,
+    /// Before that it refused one. Then it takes the conversation away again, and the user never saw it begin.
+    refused_first: bool,
     /// The ids of the queue as it was last drawn.
     queue: Vec<String>,
     rows: Rows,
@@ -216,12 +222,22 @@ pub(crate) struct Saved {
     begun: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     was_in: Option<Deleted>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    known: Option<Known>,
     written: Written,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unsent: Vec<Unsent>,
     pick: Picked,
     #[serde(flatten)]
     unknown: Map<String, Value>,
+}
+
+/// What a window has to know of a conversation for the time when that is gone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Known {
+    pub name: Option<String>,
+    /// The folder for a conversation in its place. That of a thread can be a worktree which goes with its task.
+    pub folder: String,
 }
 
 /// What to do about a message that may have arrived.
@@ -247,6 +263,7 @@ impl Draft {
             problem: None,
             notice: None,
             listens: false,
+            known: None,
             touched: false,
             instead_of: None,
             was_in: None,
@@ -261,6 +278,8 @@ impl Draft {
             stopped: false,
             back: BTreeSet::new(),
             next: 0,
+            took: false,
+            refused_first: false,
             begun: false,
             queue: Vec::new(),
             rows: Rows::Still,
@@ -288,6 +307,18 @@ impl Draft {
             && self.waiting().next().is_none()
     }
 
+    /// What the window knew last of the conversation, also in an earlier window.
+    pub fn known(&self) -> Option<&Known> {
+        self.known.as_ref()
+    }
+
+    pub fn know(&mut self, known: Known) {
+        if self.known.as_ref() != Some(&known) {
+            self.known = Some(known);
+            self.touched = true;
+        }
+    }
+
     /// Whether the harness had this conversation when it was last heard of.
     pub fn has_begun(&self) -> bool {
         self.begun
@@ -295,7 +326,12 @@ impl Draft {
 
     /// The harness has this conversation, whatever its list says.
     pub fn begin(&mut self) {
-        self.begun = true;
+        (self.begun, self.took) = (true, true);
+    }
+
+    /// Whether the conversation never got further than a first message that was refused.
+    pub fn never_began(&self) -> bool {
+        self.refused_first && !self.took
     }
 
     /// Whether a message is on its way.
@@ -749,6 +785,7 @@ impl Draft {
 
     /// The harness took message `id`.
     pub(crate) fn sent(&mut self, id: &str) {
+        self.took = true;
         if let Some(written) = self.outbox.remove(id) {
             self.taken.insert(id.to_owned(), written);
             self.touched = true;
@@ -784,6 +821,7 @@ impl Draft {
     pub(crate) fn give_back(&mut self, id: &str, text: &str, files: &[Attachment], why: &Refusal) {
         let words = why.words();
         let unsure = matches!(why, Refusal::Unsure(_));
+        self.refused_first |= !self.took && !unsure;
         if let Some(unsent) = self.unsent.iter_mut().find(|unsent| unsent.maybe.as_deref() == Some(id)) {
             // Now it is known.
             if !unsure {
@@ -897,9 +935,9 @@ impl Draft {
     // Leaving
 
     /// The same for the new conversation `session`, because the harness no longer has this one: all that nobody received,
-    /// and what was picked. `was_in` is what the user has to know of this one.
-    pub fn moved_to(&self, session: String, was_in: Deleted) -> Draft {
-        let mut moved = Draft::new(session, self.directory.clone());
+    /// and what was picked. `was_in` is what the user has to know of this one, if anything, and `directory` where the new one works.
+    pub fn moved_to(&self, session: String, directory: String, was_in: Option<Deleted>) -> Draft {
+        let mut moved = Draft::new(session, directory);
         let why = "Its conversation was deleted before it arrived.";
         let mut saved = self.saved(|_| (why.into(), None), why);
         self.keep_speaking(&mut saved);
@@ -907,9 +945,11 @@ impl Draft {
         for unsent in &mut moved.unsent {
             unsent.maybe = None;
         }
-        moved.begun = false;
+        (moved.begun, moved.took) = (false, false);
+        // Why the message in the text box wasn't sent matters more than where it was.
+        moved.problem = self.problem.clone().filter(|_| !moved.box_is_empty());
         moved.instead_of = Some(self.session.clone());
-        moved.was_in = Some(was_in);
+        moved.was_in = was_in;
         moved.touched = true;
         moved
     }
@@ -972,6 +1012,7 @@ impl Draft {
             directory: self.directory.clone(),
             begun: self.begun,
             was_in: self.was_in.clone(),
+            known: self.known.clone(),
             // An earlier message that is only looked at isn't written.
             written: if self.recalled().is_some() { Written::default() } else { self.own() },
             unsent: self.waiting().cloned().chain(going).chain(later).chain(changed).collect(),
@@ -999,7 +1040,9 @@ impl Draft {
             self.list_with(written, why, maybe, if own == Picked::default() { pick.clone() } else { own });
         }
         self.begun |= saved.begun;
+        self.took |= saved.begun;
         self.was_in = self.was_in.take().or(saved.was_in);
+        self.known = self.known.take().or(saved.known);
         self.unknown.extend(saved.unknown);
         let free = self.box_is_empty() && self.ready().is_ok() && !self.edit.is_composing();
         if free && pick == Picked::default() {
@@ -1088,6 +1131,26 @@ mod tests {
 
     fn texts(draft: &Draft) -> Vec<String> {
         draft.waiting().map(|unsent| unsent.written.text.clone()).collect()
+    }
+
+    #[test]
+    fn a_conversation_began_unless_its_first_message_was_refused_for_sure() {
+        let after = |first: &Refusal, second: bool| {
+            let mut draft = draft();
+            ["one", "two"].into_iter().for_each(|text| say(&mut draft, text));
+            draft.give_back("one", "one", &[], first);
+            if second {
+                draft.sent("two");
+            }
+            draft.never_began()
+        };
+        let unsure = Refusal::Unsure("no answer came".into());
+        assert_eq!([after(&refused(), false), after(&refused(), true), after(&unsure, false)], [true, false, false]);
+        let mut known = draft();
+        known.begin();
+        say(&mut known, "one");
+        known.give_back("one", "one", &[], &refused());
+        assert!(!known.never_began(), "it was there before");
     }
 
     #[test]
@@ -1271,7 +1334,7 @@ mod tests {
         let mut next = Draft::new("ses_root".into(), "/work".into());
         let kept = serde_json::to_value(draft.to_save().unwrap()).unwrap();
         next.load(serde_json::from_value(kept).unwrap(), Comes::First);
-        for after in [draft.moved_to("ses_new".into(), Deleted::default()), next] {
+        for after in [draft.moved_to("ses_new".into(), "/work".into(), Some(Deleted::default())), next] {
             assert_eq!((&*after.edit.text, after.written().chips.len()), ("#first-room", 1));
             assert_eq!(texts(&after), ["on its way", "queued, and changed"]);
             assert_eq!((after.listed()[0].written.files.len(), &after.pick), (1, &draft.pick));

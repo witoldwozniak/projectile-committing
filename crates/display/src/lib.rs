@@ -892,11 +892,24 @@ fn take_in<H: DisplayHost>(s: &mut H, kept: Kept) {
     state.moved.extend(moved);
     let on = state.comments.restore(comments);
     if !on.is_empty() {
-        s.say(format!(
-            "A comment that you didn't finish is still there. It shows when you open its file: {}",
-            on.join(", ")
-        ));
+        s.say(format!("{UNFINISHED} {}", on.join(", ")));
     }
+}
+
+const UNFINISHED: &str = "A comment that you didn't finish is still there. It shows when you open its file:";
+
+/// What is left of `problem` when it is about unfinished comments, of which some went elsewhere.
+pub fn still_unfinished<H: DisplayHost>(s: &H, problem: String) -> Option<String> {
+    let Some(named) = problem.strip_prefix(UNFINISHED) else { return Some(problem) };
+    let paths: Vec<String> = s.display().comments.to_keep().iter().map(|words| words.path().to_owned()).collect();
+    let left: Vec<&str> = named.trim().split(", ").filter(|path| paths.iter().any(|one| one == path)).collect();
+    (!left.is_empty()).then(|| format!("{UNFINISHED} {}", left.join(", ")))
+}
+
+/// The sessions in which the user is still writing a comment, each with its folder.
+pub fn commented<H: DisplayHost>(s: &H) -> Vec<(String, Option<String>)> {
+    let sessions = s.display().comments.sessions();
+    sessions.map(|(session, directory)| (session.to_owned(), directory.map(str::to_owned))).collect()
 }
 
 /// Takes in what an earlier window left, once there is a connection to save it with.

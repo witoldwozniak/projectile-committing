@@ -210,7 +210,8 @@ pub(crate) fn with(look: Look, session: &str, text: &str) -> Window {
 pub(crate) fn was_in(look: Look) -> Window {
     let stage = with(look, SESSION, "Plant the roses beside the gate, and not");
     let moved = stage.part.draft(SESSION).expect("just made");
-    let mut moved = moved.moved_to("ses_new".into(), types::Deleted { name: Some("rose-bed".into()) });
+    let mut moved =
+        moved.moved_to("ses_new".into(), FOLDER.into(), Some(types::Deleted { name: Some("rose-bed".into()) }));
     moved.edit.focused = true;
     let mut stage = Window { place: Place::Session("ses_new".into()), ..stage };
     stage.part.insert(moved);

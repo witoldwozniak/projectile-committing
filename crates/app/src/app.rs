@@ -1,7 +1,7 @@
 //! The window as a whole: which page and which session is open, and what goes between the harness and the parts. What a
 //! part draws and does is in `parts/`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 
@@ -11,7 +11,7 @@ use opencode::Opencode;
 use rune::{KeyEvent, Tx, Waker};
 use serde_json::Value;
 use session_view::ViewState;
-use text_box::Draft;
+use text_box::{Draft, Known};
 use types::tracker::Tracker;
 use types::{Agents, Colors, Command, Deleted, Item, Request, Session, Settings, State, Store, Ticket, Time, Update};
 
@@ -62,9 +62,8 @@ enum Tracked {
 /// A session that was deleted, with what the store knew of it.
 struct Gone {
     session: String,
-    was: Deleted,
-    /// `None`: only a draft of the window was about it.
-    directory: Option<String>,
+    /// `None`: nobody told what it was.
+    known: Option<Known>,
 }
 
 pub struct App {
@@ -118,6 +117,8 @@ pub struct App {
     /// Sessions that were deleted, and what was said, that the window has yet to act on. The store knows of both.
     gone: Vec<Gone>,
     news: Vec<Update>,
+    /// The sessions with words of the user that the server's list left out, and that it was asked for since the connection.
+    looked_up: HashSet<String>,
     /// What to show in place of the open conversation, which was deleted.
     instead: Option<String>,
     pub waker: Option<Waker>,
@@ -190,6 +191,7 @@ impl App {
             focused: false,
             lists: (false, false),
             gone: Vec::new(),
+            looked_up: HashSet::new(),
             news: Vec::new(),
             instead: None,
             waker: None,
@@ -371,9 +373,13 @@ impl App {
     fn listen(&mut self, tx: &mut Tx) -> bool {
         self.take_in();
         std::mem::take(&mut self.gone).into_iter().for_each(|gone| self.deleted(gone, tx));
+        self.look_up();
         let news = std::mem::take(&mut self.news);
         let mut changed = !news.is_empty();
         news.iter().for_each(|update| self.hear(update, tx));
+        if news.iter().any(|update| matches!(update, Update::Session(_) | Update::Projects(_))) {
+            self.note_known();
+        }
         for update in self.tracker.poll() {
             changed = true;
             self.store.records.apply(update.clone());
@@ -433,19 +439,68 @@ impl App {
     fn take_in(&mut self) {
         for update in self.agents.poll() {
             // A draft of the last window can be for a conversation that isn't on the server's list.
-            let begun = |session: &str| self.text_box.state.draft(session).is_some_and(Draft::has_begun);
             if let Update::Gone(session) = &update
-                && (self.store.session(session).is_some() || begun(session))
+                && (self.store.session(session).is_some() || self.has_words_for(session))
                 && !self.gone.iter().any(|gone| gone.session == *session)
             {
-                // The store lets go of these.
-                let info = self.store.session(session);
-                let title = info.map(|info| info.title.trim().to_owned()).filter(|title| !title.is_empty());
-                let directory = info.map(|info| info.directory.clone());
-                self.gone.push(Gone { session: session.clone(), was: Deleted { name: title }, directory });
+                // The store lets go of it.
+                self.gone.push(Gone { session: session.clone(), known: self.known(session) });
+            }
+            if matches!(update, Update::Connected) {
+                self.looked_up.clear();
             }
             self.store.apply(update.clone());
             self.news.push(update);
+        }
+    }
+
+    /// Whether the user wrote something for `session`, which the harness had, and nobody received it.
+    fn has_words_for(&self, session: &str) -> bool {
+        self.text_box.state.draft(session).is_some_and(Draft::has_begun)
+            || ::display::commented(self).iter().any(|(commented, _)| commented == session)
+    }
+
+    /// What has to be known of `session` for the time when it is gone.
+    fn known(&self, session: &str) -> Option<Known> {
+        let Some(info) = self.store.session(session) else {
+            return self.text_box.state.draft(session).and_then(Draft::known).cloned();
+        };
+        let title = Some(info.title.trim().to_owned()).filter(|title| !title.is_empty());
+        let home = self.store.home(session).unwrap_or(&info.directory);
+        // A conversation can work in a folder of its project. A thread's worktree goes with its task.
+        let stays = info.parent.is_none() && self.store.projects.around(&info.directory) == home;
+        let folder = if stays { info.directory.clone() } else { home.to_owned() };
+        Some(Known { name: title, folder })
+    }
+
+    /// Has the drafts keep that, because a conversation can be deleted while no window is open.
+    fn note_known(&mut self) {
+        // Until the projects are known, a worktree looks like one.
+        if !self.lists.0 {
+            return;
+        }
+        let begun = self.text_box.state.drafts().filter(|draft| draft.has_begun());
+        let sessions: Vec<String> = begun.map(|draft| draft.session.clone()).collect();
+        for session in sessions.iter().filter(|session| self.store.session(session).is_some()) {
+            let known = self.known(session).expect("the store has it");
+            self.text_box.state.draft_mut(session).expect("it was just there").know(known);
+        }
+    }
+
+    /// Asks the server for each conversation with words of the user that it didn't list: it may have been deleted while no
+    /// window was open. Until it answers, nothing moves.
+    fn look_up(&mut self) {
+        if !self.lists.1 || self.store.offline.is_some() {
+            return;
+        }
+        let begun = self.text_box.state.drafts().filter(|draft| draft.has_begun() && !draft.is_empty());
+        let commented = ::display::commented(self).into_iter().map(|(session, _)| session);
+        let unknown = |id: &String| self.store.session(id).is_none() && !self.store.is_gone(id);
+        let asks = begun.map(|draft| draft.session.clone()).chain(commented).filter(unknown);
+        let asks: BTreeSet<String> = asks.filter(|session| !self.looked_up.contains(session)).collect();
+        for session in asks {
+            self.looked_up.insert(session.clone());
+            self.ask(Command::LookUp { session });
         }
     }
 
@@ -521,7 +576,10 @@ impl App {
     fn home_of<'a>(&'a self, draft: &'a Draft) -> &'a str {
         match self.store.session(&draft.session) {
             Some(session) => self.store.projects.home(session),
-            None => self.store.projects.around(&draft.directory),
+            None => draft.known().map_or_else(
+                || self.store.projects.around(&draft.directory),
+                |known| self.store.projects.around(&known.folder),
+            ),
         }
     }
 
@@ -584,6 +642,7 @@ impl App {
         let mut draft = Draft::new(session.to_owned(), info.directory.clone());
         draft.begin();
         self.text_box.state.insert(draft);
+        self.note_known();
         true
     }
 
@@ -730,28 +789,37 @@ impl App {
 
     /// Lets go of the session `session`, which the harness no longer has. What the person wrote in it and nobody
     /// received moves into a new conversation.
-    fn deleted(&mut self, Gone { session, was, directory }: Gone, tx: &mut Tx) {
+    fn deleted(&mut self, Gone { session, known }: Gone, tx: &mut Tx) {
         let session = &*session;
+        let folder = known.as_ref().map(|known| known.folder.clone()).unwrap_or_else(|| self.folder_for(session));
         let comments = display::forget(self, session);
         // Comments that another window left are here before their conversation is opened.
-        if let Some(directory) =
-            directory.filter(|_| !comments.is_empty() && self.text_box.state.draft(session).is_none())
-        {
-            self.text_box.state.insert(Draft::new(session.to_owned(), directory));
+        if !comments.is_empty() && self.text_box.state.draft(session).is_none() {
+            self.text_box.state.insert(Draft::new(session.to_owned(), folder.clone()));
+        }
+        if !comments.is_empty() {
+            self.problem = self.problem.take().and_then(|problem| ::display::still_unfinished(self, problem));
         }
         for comment in comments {
             text_box::insert(self, session, comment, tx);
         }
         pointing::forget(self, session);
         self.last.retain(|_, last| last != session);
+        let was = Deleted { name: known.and_then(|known| known.name) };
         let Some(draft) = self.text_box.state.draft(session) else { return };
-        let (mut moved, open) = (draft.moved_to(self.agents.session_id(), was), self.open == session);
+        // One whose first message was refused never began for the user. Why it was refused is told, and nothing else.
+        let began = !draft.never_began();
+        let was = began.then_some(was);
+        let (mut moved, open) = (draft.moved_to(self.agents.session_id(), folder, was), self.open == session);
         let empty = moved.is_empty();
         // In a thread the person may have written an answer.
         let writes = self.store.family.parent(session).is_none();
         let instead = (!empty || writes && open).then(|| {
             // Otherwise the text box says where the words come from.
-            moved.notice = empty.then(|| "The conversation was deleted. This is a new one.".into());
+            moved.notice = (empty && began).then(|| "The conversation was deleted. This is a new one.".into());
+            if !empty && began {
+                ::projects::set_aside(self, &moved.session, session);
+            }
             self.start(moved)
         });
         if open {
@@ -763,6 +831,15 @@ impl App {
         } else {
             self.let_go(session);
         }
+    }
+
+    /// The folder for the words of a conversation that nobody knows any more: its own when that is in a project, otherwise
+    /// the one that the window was started in. It may have been the worktree of a task.
+    fn folder_for(&self, session: &str) -> String {
+        let commented = || ::display::commented(self).into_iter().find(|(one, _)| one == session)?.1;
+        let own = self.directory_of(session).map(str::to_owned).or_else(commented);
+        let projects = &self.store.projects;
+        own.filter(|own| projects.at(projects.around(own)).is_some()).unwrap_or_else(|| self.directory.clone())
     }
 
     fn let_go(&mut self, session: &str) {

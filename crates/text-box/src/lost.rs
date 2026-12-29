@@ -402,7 +402,8 @@ impl World {
                 std::mem::take(words).iter().for_each(|word| _ = self.out.remove(word));
             }
         }
-        let moved = self.s.part.draft(&gone).unwrap().moved_to(instead.clone(), types::Deleted::default());
+        let moved = self.s.part.draft(&gone).unwrap();
+        let moved = moved.moved_to(instead.clone(), moved.directory.clone(), Some(types::Deleted::default()));
         self.s.part.insert(moved);
         crate::hear(&mut self.s, &Update::Gone(gone.clone()), &mut Tx::default());
         self.s.part.remove(&gone);

@@ -375,6 +375,156 @@ fn a_comment_that_is_being_written_moves_with_the_words_of_a_deleted_conversatio
     }
 }
 
+/// The server makes a conversation for the first message, refuses that, and takes the conversation away again.
+#[test]
+fn why_a_first_message_was_refused_is_told_and_not_that_a_conversation_was_deleted() {
+    for (elsewhere, writes_on) in [(false, false), (true, false), (false, true)] {
+        let mut app = app();
+        arrive(&mut app, vec![session("ses_other", None, "/work", 1)]);
+        let id = say(&mut app, "Light the harbor.");
+        if writes_on {
+            app.writing_mut().edit = TextEdit::new("And the pier.");
+        }
+        knows(&mut app, session(ROOT, None, "/work", 2));
+        if elsewhere {
+            app.open("ses_other", &mut Tx::default());
+        }
+        hear(&mut app, Incoming::SendFailed { session: ROOT.into(), id, error: refused() });
+        delete(&mut app, ROOT);
+        let draft = app.drafts_in("/work")[0];
+        let said = draft.waiting().map(|unsent| unsent.why.clone()).chain(draft.problem.clone()).collect::<Vec<_>>();
+        assert!(matches!(&said[..], [why] if why.contains("wasn't sent")), "{elsewhere} {writes_on}: {said:?}");
+        assert_eq!((draft.summary().was_in, &draft.notice), (None, &None), "nobody saw it begin");
+        assert!(draft.unarrived_text().starts_with("Light the harbor."));
+        // It is as good as the first one, and may become the conversation on top.
+        assert!(!serde_json::to_string(&app.kept.part("projects")).unwrap().contains(&draft.session));
+    }
+
+    // One that took a message was deleted, whatever became of the next one.
+    let mut app = app();
+    let first = say(&mut app, "Light the harbor.");
+    knows(&mut app, session(ROOT, None, "/work", 2));
+    hear(&mut app, Incoming::PromptAccepted { session: ROOT.into(), id: first });
+    let next = say(&mut app, "And the pier.");
+    hear(&mut app, Incoming::SendFailed { session: ROOT.into(), id: next, error: refused() });
+    delete(&mut app, ROOT);
+    let draft = app.writing();
+    assert!(draft.problem.as_ref().is_some_and(|why| why.contains("wasn't sent")), "{:?}", draft.problem);
+    assert!(draft.summary().was_in.is_some());
+}
+
+/// Another window left it, and the conversation was deleted while none was open. Nobody ever opened it here.
+#[test]
+fn a_comment_whose_conversation_is_gone_moves_too_and_nothing_says_that_it_waits_in_its_file() {
+    const WAITS: &str = "A comment that you didn't finish is still there. It shows when you open its file:";
+    let comment = |session: &str, path: &str, directory: Option<&str>| json!({"session": session, "directory": directory, "path": path, "lines": [1, 2], "text": "Brighter"});
+    // Its folder is in the project, it was a worktree that nobody knows, or an older version didn't keep it.
+    for (directory, folder) in [(Some("/work/docs"), "/work/docs"), (Some("/trees/task-1"), "/work"), (None, "/work")] {
+        let mut app = app();
+        let project = || types::Project { id: "p".into(), directory: "/work".into(), ..Default::default() };
+        arrive(&mut app, vec![session("ses_other", None, "/work", 2)]);
+        app.store.apply(Update::Projects(vec![project()]));
+        let comments = [comment("ses_gone", "src/lamp.rs", directory), comment("ses_other", "docs/guide.md", None)];
+        ::display::copies::take_over(&mut app, json!({ "comments": comments })).unwrap();
+        assert_eq!(app.problem.as_deref(), Some(&*format!("{WAITS} src/lamp.rs, docs/guide.md")));
+        app.poll(0.0, &mut Tx::default());
+        let moved = |app: &App| {
+            let drafts = app.text_box.state.drafts().filter(|draft| draft.summary().was_in.is_some());
+            drafts.map(|draft| (draft.directory.clone(), draft.unarrived_text())).collect::<Vec<_>>()
+        };
+        assert!(moved(&app).is_empty(), "until the server answers");
+        assert!(app.looked_up.contains("ses_gone"), "it was asked");
+        hear(&mut app, Incoming::LookupMissing("ses_gone".into()));
+        assert_eq!(moved(&app), [(folder.to_owned(), "src/lamp.rs:1-2: Brighter".to_owned())], "{directory:?}");
+        assert_eq!(app.problem.as_deref(), Some(&*format!("{WAITS} docs/guide.md")), "the other one still waits");
+    }
+}
+
+#[test]
+fn a_conversation_leaves_its_own_folder_only_when_that_is_no_place_in_the_project() {
+    let mut app = app();
+    arrive(&mut app, vec![]);
+    app.store.apply(Update::Projects(vec![types::Project {
+        id: "p".into(),
+        directory: "/work".into(),
+        ..Default::default()
+    }]));
+    let cases = [
+        (None, "/work", "/work"),
+        (None, "/work/docs", "/work/docs"),
+        (None, "/trees/one", "/work"),
+        (Some(ROOT), "/work/docs", "/work"),
+        (Some(ROOT), "/trees/one", "/work"),
+    ];
+    for (parent, directory, folder) in cases {
+        let info = Session {
+            id: "ses_a".into(),
+            title: " Lamp ".into(),
+            parent: parent.map(str::to_owned),
+            project: Some("p".into()),
+            directory: directory.into(),
+            ..Session::default()
+        };
+        app.store.apply(Update::Session(Box::new(info)));
+        let known = app.known("ses_a").unwrap();
+        assert_eq!((known.name.as_deref(), &*known.folder), (Some("Lamp"), folder), "{parent:?} {directory}");
+    }
+}
+
+/// The Worker of a task works in a worktree of its own, which goes with the task.
+#[test]
+fn words_of_a_worker_move_into_the_folder_of_its_project() {
+    let project =
+        || types::Project { id: "p".into(), name: "work".into(), directory: "/work".into(), ..Default::default() };
+    let info = |id: &str, parent: Option<&str>, directory: &str, agent: &str| {
+        opencode::testing::parse_session(&json!({
+            "id": id, "title": id, "parentID": parent, "projectID": "p", "agent": agent,
+            "location": {"directory": directory}, "time": {"created": 1, "updated": 1},
+        }))
+    };
+    let coordinator = || info(ROOT, None, "/work", "coordinator");
+    // It is deleted while the window is open, or while none is.
+    for later in [false, true] {
+        let mut app = app();
+        app.store.apply(Update::Projects(vec![project()]));
+        arrive(&mut app, vec![coordinator(), info(THREAD, Some(ROOT), "/trees/task-1", "builder")]);
+        app.store.apply(Update::Projects(vec![project()]));
+        app.open(THREAD, &mut Tx::default());
+        app.writing_mut().edit = TextEdit::new("Red");
+        app.open(ROOT, &mut Tx::default());
+        if later {
+            text_box::save(&mut app);
+            let mut next = window_with(Conversation::New("ses_next".into()), as_if_it_crashed(app));
+            next.store.apply(Update::Projects(vec![project()]));
+            arrive(&mut next, vec![coordinator()]);
+            next.store.apply(Update::Projects(vec![project()]));
+            app = next;
+            app.poll(0.0, &mut Tx::default());
+            assert_eq!(app.store.projects.order(), ["/work"], "the worktree is no project");
+            hear(&mut app, Incoming::LookupMissing(THREAD.into()));
+        } else {
+            delete(&mut app, THREAD);
+        }
+        app.store.apply(Update::Projects(vec![project()]));
+        app.arrange();
+        assert_eq!(app.store.projects.order(), ["/work"], "{later}");
+        let drafts = app.drafts_in("/work");
+        let moved = drafts.iter().find(|draft| draft.summary().was_in.is_some()).expect("it is in the project");
+        assert_eq!((&*moved.directory, &*moved.unarrived_text()), ("/work", "Red"), "{later}");
+        assert_eq!(moved.summary().was_in.unwrap().name.as_deref(), Some(THREAD), "{later}");
+        // Once something was sent there, it is no Coordinator for that reason.
+        let moved = moved.session.clone();
+        let begun = opencode::testing::parse_session(&json!({
+            "id": moved, "title": "Red", "projectID": "p", "agent": "coordinator", "location": {"directory": "/work"},
+            "time": {"created": app.now(), "updated": app.now()},
+        }));
+        knows(&mut app, begun);
+        app.store.apply(Update::Projects(vec![project()]));
+        let (main, others) = ::projects::conversations(&app, "/work");
+        assert!(main.as_deref() == Some(ROOT) && others.contains(&moved), "{later}: {main:?} {others:?}");
+    }
+}
+
 /// Nobody sees where the words go while they are on another page.
 #[test]
 fn words_of_a_conversation_that_was_deleted_elsewhere_are_found_on_home() {
@@ -460,6 +610,11 @@ fn left_by_a_crash() -> Kept {
     before.open("ses_a", &mut Tx::default());
     before.writing_mut().edit = TextEdit::new("half a thought");
     text_box::save(&mut before);
+    as_if_it_crashed(before)
+}
+
+/// What the window `before` kept, as if it had crashed after that.
+fn as_if_it_crashed(mut before: App) -> Kept {
     // The process of this test goes on, so the draft gets the name of another one.
     let crashed = before.kept.take("text-box", |entries| {
         for draft in entries["drafts"].as_object_mut().unwrap().values_mut() {
@@ -587,13 +742,17 @@ fn a_conversation_that_is_not_listed_is_looked_up_when_it_is_opened() {
         (app, asked)
     };
     let (mut app, asked) = window(Conversation::New(ROOT.into()), left_by_a_crash());
-    assert_eq!(looked_up(&app, &asked), [""; 0]);
+    app.poll(0.0, &mut Tx::default());
+    assert_eq!(looked_up(&app, &asked), [""; 0], "the server's list comes first");
     arrive(&mut app, vec![session("ses_b", None, "/work", 1)]);
-    looked_up(&app, &asked);
+    app.poll(0.0, &mut Tx::default());
+    assert_eq!(looked_up(&app, &asked), ["lookup ses_a"], "what was written there may have to move");
+    app.poll(0.0, &mut Tx::default());
+    assert_eq!(looked_up(&app, &asked), [""; 0], "once");
     let tx = &mut Tx::default();
-    for (open, wanted) in [("ses_b", vec![]), ("ses_a", vec!["lookup ses_a"]), (ROOT, vec![])] {
+    for open in ["ses_b", "ses_a", ROOT] {
         app.open(open, tx);
-        assert_eq!(looked_up(&app, &asked), wanted, "{open}");
+        assert_eq!(looked_up(&app, &asked), [""; 0], "{open}");
     }
     let (app, asked) = window(Conversation::Open("ses_a".into()), Kept::read(crate::kept::tests::nowhere()).unwrap());
     assert_eq!(looked_up(&app, &asked), ["lookup ses_a"]);
@@ -629,8 +788,8 @@ fn a_draft_moves_to_a_new_conversation_when_the_server_says_that_its_own_is_gone
         let drafts: Vec<&Draft> = app.drafts_in("/work");
         assert_eq!(drafts.iter().map(|draft| draft.unarrived_text()).collect::<Vec<_>>(), ["half a thought"]);
         assert!(drafts[0].session != "ses_a" && !drafts[0].has_begun());
-        // The server didn't list it, so nobody knows its name.
-        assert_eq!(drafts[0].summary().was_in, Some(types::Deleted { name: None }));
+        // The last window knew its name.
+        assert_eq!(drafts[0].summary().was_in, Some(types::Deleted { name: Some("ses_a".into()) }));
     }
 }
 
