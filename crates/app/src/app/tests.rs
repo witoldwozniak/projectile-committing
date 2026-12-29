@@ -39,7 +39,7 @@ fn asking() -> (App, Asked) {
     asking_in("/work", false)
 }
 
-fn app() -> App {
+pub fn app() -> App {
     asking().0
 }
 
@@ -849,8 +849,11 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     app.poll(0.0, &mut Tx::default());
     app.poll(60.0, &mut Tx::default());
     let all = app.trouble();
-    let begins = [gone, "The work tracker stopped. Until the work tracker is back,"];
-    assert!(all.len() == 2 && begins.iter().zip(&all).all(|(start, one)| one.starts_with(start)), "{all:?}");
+    assert_eq!(all, [gone]);
+    let missing = crate::missing::missing(&app).unwrap();
+    assert!(
+        missing.says.starts_with("Reactions, replies, tasks") && missing.why.starts_with("The work tracker stopped.")
+    );
 }
 
 /// Somebody else changed the task just then. The window stops it again, so there is nothing to tell.
@@ -931,14 +934,15 @@ fn without_the_program_that_delivers_the_window_says_that_nothing_reaches_the_ag
     let mut app = app();
     let (woke, wakes) = std::sync::mpsc::channel();
     app.projects.delivery.connect(folder, Duration::from_millis(20), std::sync::Arc::new(move || _ = woke.send(())));
-    while app.trouble().is_empty() {
+    let missing = |app: &App| crate::missing::missing(app);
+    while missing(&app).is_none() {
         wakes.recv_timeout(Duration::from_secs(10)).expect("it is told");
         app.poll(0.0, &mut Tx::default());
     }
-    let said = |all: Vec<String>| {
-        all.iter().filter(|one| one.contains("reaches the agents") && one.contains("isn't running")).count()
-    };
-    assert_eq!((said(app.trouble()), said(app.chat_trouble())), (1, 1), "{:?}", app.trouble());
+    let said = missing(&app).unwrap();
+    assert!(said.says.contains("don't reach the agents") && said.says.contains("from its icon"), "{said:?}");
+    assert!(said.why.contains("delivers to agents isn't running"), "{said:?}");
+    assert!(app.trouble().is_empty() && app.chat_trouble().is_empty(), "it is said once");
 }
 
 #[test]
@@ -1587,21 +1591,20 @@ fn a_tracker_that_is_not_there_is_said_until_it_is() {
     // After a crash it is back in a moment.
     polls(&mut app, 10.0, gone());
     polls(&mut app, 12.0, None);
-    assert!(app.chat_trouble().is_empty());
+    let missing = |app: &App| crate::missing::missing(app);
+    assert_eq!(missing(&app), None);
     polls(&mut app, 12.5, Some(Update::All(Vec::new())));
     polls(&mut app, 20.0, gone());
     polls(&mut app, 22.9, None);
-    assert!(app.chat_trouble().is_empty(), "it is counted anew");
+    assert_eq!(missing(&app), None, "it is counted anew");
 
     assert!(polls(&mut app, 23.0, None), "it is drawn");
-    let said = app.chat_trouble();
-    assert_eq!(said.len(), 1, "{said:?}");
-    for words in ["Until the work tracker is back", "reactions", "tasks", "tracker.log", "Nobody answers."] {
-        assert!(said[0].contains(words), "{said:?}");
-    }
+    let said = missing(&app).expect("it is said");
+    assert!(said.says.contains("Reactions") && said.says.contains("tasks"), "{said:?}");
+    assert!(said.why.contains("tracker.log") && said.why.contains("Nobody answers."), "{said:?}");
     assert!(!polls(&mut app, 24.0, None), "and not again and again");
     polls(&mut app, 25.0, Some(Update::All(Vec::new())));
-    assert!(app.chat_trouble().is_empty());
+    assert_eq!(missing(&app), None);
 }
 
 /// The window on the page of the project in `/work`, and the folder with its files.

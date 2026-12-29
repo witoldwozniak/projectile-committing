@@ -5,6 +5,7 @@ mod app;
 mod closing;
 mod kept;
 mod launch;
+mod missing;
 mod notice;
 mod parts;
 mod right_click;

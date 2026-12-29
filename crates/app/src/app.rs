@@ -31,11 +31,6 @@ const LAST_WAIT: Duration = Duration::from_secs(2);
 const UNSAVED: &str = "tracker";
 /// How many seconds the tracker may be away before the person is told. After a crash it is back sooner.
 const TRACKER_AWAY: f64 = 3.0;
-/// What the person has to know while the tracker isn't there. The reason comes before it.
-const NO_TRACKER: &str = "Until the work tracker is back, reactions, replies, tasks, reminders and messages \
-                          between agents don't work. It is tried again by itself. The logs are delivery.log and tracker.log in \
-                          ~/.local/share/projectile-committing.";
-
 /// What fills the window beside the taskbar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -96,6 +91,7 @@ pub struct App {
     directory: String,
     /// The last thing that went wrong outside a conversation.
     pub problem: Option<String>,
+    pub missing: crate::missing::Part,
     /// The person can see the window. The system says so when it changes.
     pub focused: bool,
     /// Whether all projects and all conversations were listed once.
@@ -155,6 +151,7 @@ impl App {
             pointing: pointing::Part::default(),
             clock: 0.0,
             tracker_there: Tracked::There,
+            missing: crate::missing::Part::default(),
             team: None,
             team_looked: f64::NEG_INFINITY,
             page,
@@ -710,17 +707,35 @@ impl App {
         self.store.whole_state(root, self.draft(root).as_ref())
     }
 
-    /// Everything to say about the harness and the window as a whole.
+    /// Why the tracker isn't there, once that lasts so long that the person is told.
+    pub fn tracker_away(&self) -> Option<&str> {
+        self.store.records.offline.as_deref().filter(|_| self.tracker_there == Tracked::Missed)
+    }
+
+    #[cfg(test)]
+    pub fn loses_the_tracker(&mut self, why: &str) {
+        self.store.records.offline = Some(why.into());
+        self.tracker_there = Tracked::Missed;
+    }
+
+    pub fn team_ended(&self) -> bool {
+        self.team.as_ref().is_some_and(|team| team.trouble().is_some())
+    }
+
+    /// Whether a team started this window, and still runs.
+    pub fn has_team(&self) -> bool {
+        self.team.is_some() && !self.team_ended()
+    }
+
+    /// Everything to say about the harness and the window as a whole, but for what [`crate::missing`] says.
     pub fn trouble(&self) -> Vec<String> {
         // Everything else that is wrong then comes from that.
         if let Some(ended) = self.team.as_ref().and_then(Team::trouble) {
             return vec![ended.into()];
         }
-        let missed = self.tracker_there == Tracked::Missed;
-        let tracker = self.store.records.offline.as_ref().filter(|_| missed).map(|why| format!("{why} {NO_TRACKER}"));
-        let delivery = projects::delivery::trouble(self, tracker.is_some());
+        let delivery = projects::delivery::trouble(self, self.tracker_away().is_some());
         let harness = self.store.offline.iter().chain(&self.store.trouble).cloned();
-        harness.chain(tracker).chain(delivery).chain(self.tools.trouble()).collect()
+        harness.chain(delivery).chain(self.tools.trouble()).collect()
     }
 
     /// Everything to say above the text box.
@@ -860,4 +875,4 @@ impl Host for App {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;
