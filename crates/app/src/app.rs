@@ -85,7 +85,8 @@ pub struct App {
     pub pointing: pointing::Part,
     pub tools: tools::Part,
     pub voice: voice::Part,
-    pub clock: f64,
+    /// The window's clock at the last frame, and when that was. Without a change nothing is drawn, and it stands still.
+    pub frame: (f64, Instant),
     tracker_there: Tracked,
     team: Option<Team>,
     /// When it was looked at the last time, by [`Self::clock`].
@@ -157,7 +158,7 @@ impl App {
             display: display::Part::default(),
             pointing: pointing::Part::default(),
             voice: voice::Part::default(),
-            clock: 0.0,
+            frame: (0.0, Instant::now()),
             tracker_there: Tracked::There,
             team: None,
             team_looked: f64::NEG_INFINITY,
@@ -306,7 +307,7 @@ impl App {
     }
 
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
-        self.clock = now;
+        self.frame = (now, Instant::now());
         let mut changed = self.listen(tx);
         changed |= self.miss_tracker(tx) | self.miss_team(tx);
         changed |= projects::poll(self, tx) | overview::poll(self, tx);
@@ -365,12 +366,12 @@ impl App {
         else {
             return false;
         };
-        let left = self.team_looked + team::LOOK - self.clock;
+        let left = self.team_looked + team::LOOK - self.frame.0;
         if left > 0.0 {
             tx.wake_after(Duration::from_secs_f64(left));
             return false;
         }
-        self.team_looked = self.clock;
+        self.team_looked = self.frame.0;
         tx.wake_after(Duration::from_secs_f64(team::LOOK));
         team.look()
     }
@@ -383,11 +384,11 @@ impl App {
             return false;
         }
         let since = match self.tracker_there {
-            Tracked::There => self.clock,
+            Tracked::There => self.frame.0,
             Tracked::Away(since) => since,
             Tracked::Missed => return false,
         };
-        let left = since + TRACKER_AWAY - self.clock;
+        let left = since + TRACKER_AWAY - self.frame.0;
         if left <= 0.0 {
             self.tracker_there = Tracked::Missed;
             return true;
@@ -507,9 +508,10 @@ impl App {
         self.bring(session.to_owned(), tx);
     }
 
-    /// Whether the open conversation takes messages from the person. A thread takes them from its coordinator only.
+    /// Whether the open conversation takes messages from the person. A thread takes them from its coordinator only, until it
+    /// asks the person something.
     pub fn writes(&self) -> bool {
-        self.store.family.parent(&self.open).is_none()
+        self.store.family.parent(&self.open).is_none() || ::projects::answers(self, &self.open)
     }
 
     /// Starts a conversation in the project in the folder `home`. The harness hears of it with its first message.
@@ -638,8 +640,9 @@ impl App {
         let Some(draft) = self.text_box.state.draft(session) else { return };
         let (mut moved, open) = (draft.moved_to(self.agents.session_id()), self.open == session);
         let empty = moved.is_empty();
+        // In a thread the person may have written an answer.
         let writes = self.store.family.parent(session).is_none();
-        let instead = (writes && (open || !empty)).then(|| {
+        let instead = (!empty || writes && open).then(|| {
             let kept = if empty { "" } else { " What you wrote and didn't send is here." };
             moved.notice = Some(format!("The conversation was deleted. This is a new one.{kept}"));
             self.start(moved)
@@ -812,8 +815,10 @@ impl Host for App {
     fn kept(&self, part: &str) -> Option<&Value> {
         self.kept.part(part)
     }
+    /// Also right between two frames, such as at a click after nothing was drawn for a while.
     fn clock(&self) -> f64 {
-        self.clock
+        let (at, since) = self.frame;
+        at + since.elapsed().as_secs_f64()
     }
     fn now(&self) -> Time {
         now_ms()

@@ -290,6 +290,13 @@ fn post<H: TextBoxHost>(
     when: When,
     tx: &mut Tx,
 ) {
+    let (mut message, mut pick) = (message, pick);
+    if s.only_answers(session) {
+        // One that waited brings what was picked then, and one of the harness's commands its own agent and model. Then it
+        // is only words, as when it is typed.
+        pick = Picked::default();
+        message.chips.retain(|(_, _, chip)| !matches!(chip, Chip::Shortcut(_)));
+    }
     let id = s.message_id();
     let runs = s.store().session(session).cloned();
     let draft = s.text_box_mut().draft_mut(session).expect("who sends has a text box");

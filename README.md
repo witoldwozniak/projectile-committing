@@ -142,6 +142,10 @@ plugin's folder in the server's `opencode.json`:
   rule, and doesn't offer it when it isn't known what the rule covers or what will run.
 - When the connection breaks while an editor saves, and somebody else changes the same file before it is back, a line can
   end up with an older text if the lines next to it say the same. It is rare, and nothing says so.
+- Two windows that are open on the same question of a Worker can both send an answer when Enter is pressed in both within a
+  moment. The second one then goes into the work that the first began.
+- An agent that takes a task up itself right after your start can choose or replace its role, model and place without a
+  warning. Its rights and its check are always said beside the start buttons.
 - An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a
   command, such as a `cd`, or a formatter changes the file after it was written, the card doesn't say so.
 - What an agent runs, runs as you. A command that you allow can read what you can read, also the password of the app's own
