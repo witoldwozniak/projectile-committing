@@ -28,6 +28,7 @@ impl ApprovalsHost for Window {
 
 pub fn scenes() -> Vec<Scene> {
     let scene = |name, about, size, make| Scene::new(name, about, size, make, draw);
+    let large = |name, about, size, make| Scene::new(name, about, size, make, draw_large);
     vec![
         scene("approvals/approval", "A tool that asks before it runs", (760.0, 360.0), approval),
         scene("approvals/approval-narrow", "The same in a narrow column", (320.0, 470.0), approval),
@@ -43,6 +44,10 @@ pub fn scenes() -> Vec<Scene> {
         scene("approvals/approval-moved", "A file moves over another, and only blanks change", (760.0, 500.0), moved),
         scene("approvals/approval-outdated", "A file was changed after the agent asked", (760.0, 520.0), outdated),
         scene("approvals/approval-outdated-narrow", "The same in a narrow column", (320.0, 640.0), outdated),
+        large("approvals/approval-long-large", "On a phone, with letters 1.6 times as large", (375.0, 900.0), long),
+        large("approvals/approval-cut-large", "The same for a change that is there in part", (375.0, 1100.0), cut),
+        large("approvals/automation-large", "The same for something that runs by itself", (375.0, 1100.0), automation),
+        large("approvals/used-up-large", "The same for a used-up limit", (375.0, 1300.0), used_up_each),
         scene("approvals/automation", "Something that runs by itself from then on", (760.0, 340.0), automation),
         scene("approvals/approval-low", "In a low window what is above the buttons scrolls", (760.0, 240.0), low),
         scene("approvals/approval-lowest", "Or all of it, and the buttons come last", (320.0, 160.0), lowest),
@@ -405,6 +410,12 @@ fn draw(s: &Window, _: &mut Cx<Window>) -> El {
     let Place::Session(session) = &s.place else { unreachable!("the scenes open one") };
     let foot = view(s, session, FOLDER);
     col().w_full().h_full().fill(s.look.chat).child(spacer()).children(foot)
+}
+
+/// As the phone's app draws it for somebody who reads large letters: all of it is larger.
+fn draw_large(s: &Window, cx: &mut Cx<Window>) -> El {
+    cx.zoom(1.6);
+    draw(s, cx)
 }
 
 /// Nothing waits yet.

@@ -295,7 +295,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<E
     let area = col().key(key.clone()).w_full().min_h(0.0).shrink().scroll(rune::ScrollSpec::default());
     let area = area.on_at_bottom(card::at_bottom::<H>(key)).child(all);
     let more = card::more(look, end, if end { "The end" } else { "More below, the buttons are at the end" }, "");
-    Some(foot.child(area).child(row().w_full().shrink_by(0.0).px(space::M).child(more)))
+    Some(foot.child(area).child(col().w_full().shrink_by(0.0).px(space::M).child(more)))
 }
 
 /// Who asks, and for what kind of thing.
@@ -315,7 +315,7 @@ fn asks<H: ApprovalsHost>(s: &H, session: &str, request: &Request, verb: &str, w
         .gap(space::S)
         .child(card::waits(look, &request.id))
         .child(name.shrink())
-        .child(card::words(look, verb).shrink_by(0.0))
+        .child(card::words(look, verb).shrink())
         .children(what)
 }
 

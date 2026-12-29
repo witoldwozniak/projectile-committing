@@ -1678,3 +1678,78 @@ fn a_file_that_may_be_there_is_not_called_new() {
     assert!(moved.contains(says) && moved.contains("lamps is moved to /etc/lamps."), "{moved}");
     assert!(!told(ChangeKind::Modified, Vec::new()).contains(says));
 }
+
+/// The phone enlarges all of a view, so a card on a screen of 320 with letters 1.6 times as large has only 200 to stand in.
+#[test]
+fn nothing_runs_out_of_a_card_on_a_phone_with_large_letters() {
+    let outdated_and_cut = |look| {
+        let mut stage = cut(look);
+        refuse(&mut stage, &["docs/rooms.md"]);
+        stage
+    };
+    let stages: [(&str, &dyn Fn(Look) -> Window); 18] = [
+        ("approval", &approval),
+        ("long", &long),
+        ("missing", &missing),
+        ("elsewhere", &elsewhere),
+        ("changed", &changed),
+        ("unsure", &unsure),
+        ("anew", &anew),
+        ("file", &file),
+        ("cut", &cut),
+        ("moved", &moved),
+        ("outdated", &outdated),
+        ("outdated and cut", &outdated_and_cut),
+        ("automation", &automation),
+        ("one answer", &one_answer),
+        ("several answers", &several_answers),
+        ("two", &two),
+        ("used up", &used_up),
+        ("used up, each", &used_up_each),
+    ];
+    let mut out = std::collections::BTreeSet::new();
+    for (name, stage) in stages {
+        for (width, height) in [320.0, 375.0, 430.0].into_iter().flat_map(|wide| [(wide, 667.0), (wide, 1400.0)]) {
+            for scale in [1.0, 1.6] {
+                let (wide, high) = (width / scale, height / scale);
+                let drawn = in_window(stage(Look::dark().for_touch()), (wide, high));
+                let elements = drawn.elements();
+                let of_card = |path: &str| path.contains("waits-in-");
+                let edge = wide - look::space::S;
+                for one in elements.iter().filter(|one| of_card(&one.path)) {
+                    let [x, _, w, h] = one.rect;
+                    // A text on one line can be wider than the place that it has.
+                    let w = one.text_size.filter(|_| !one.truncate).map_or(w, |[text, _]| w.max(text));
+                    let inner = if one.text.is_some() || one.role == "button" { look::space::M } else { 0.0 };
+                    let to = if one.path.contains("request-") { edge - inner } else { wide };
+                    let what = one.text.clone().or(one.label.clone()).or(one.key.clone());
+                    // Whose choice it is, and which tool it is about.
+                    if one.text_cut && !what.as_deref().is_some_and(|what| what.starts_with("Next")) {
+                        out.insert(format!("{name} at {width}, {scale}: {what:?} is cut"));
+                    }
+                    if x < -0.5 || x + w > to + 0.5 {
+                        out.insert(format!("{name} at {width}, {scale}: {what:?} ends at {} of {to}", x + w));
+                    }
+                    let around = one.path.rsplit_once('/').map(|(path, _)| path);
+                    let around = elements.iter().find(|other| Some(&*other.path) == around);
+                    if let Some(around) = around.filter(|around| around.role == "button") {
+                        let [_, y, _, room] = around.rect;
+                        if one.rect[1] < y - 0.5 || one.rect[1] + h > y + room + 0.5 {
+                            out.insert(format!("{name} at {width}, {scale}: {what:?} is higher than its button"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(out.is_empty(), "{out:#?}");
+}
+
+/// What scrolls gives way before the line that says who wants to use what.
+#[test]
+fn the_name_of_the_tool_is_in_sight_on_a_phone_with_large_letters() {
+    let drawn = in_window(long(Look::dark().for_touch()), (375.0 / 1.6, 900.0 / 1.6));
+    let all = drawn.elements();
+    let tool = all.iter().find(|one| one.text.as_deref() == Some("shell")).expect("it is named");
+    assert!(tool.visible[3] >= tool.rect[3] - 1.0, "{:?} of {:?}", tool.visible, tool.rect);
+}

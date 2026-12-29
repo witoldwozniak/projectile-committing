@@ -66,8 +66,10 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     card.long(s, "commands", COMMANDS, &(evidence.amount.clone() + amount), evidence.view::<H>(look, id));
 
     let fact = |name: &str, what: El| {
-        let name = rune::text(name.to_owned()).font(text::SMALL).color(look.muted).w(92.0).shrink_by(0.0);
-        row().w_full().shrink_by(0.0).gap(space::S).child(name).child(what.grow(1.0).min_w(0.0))
+        let name = rune::text(name.to_owned()).font(text::SMALL).color(look.muted).w(98.0).shrink_by(0.0);
+        // Beside its name, or below it where that leaves only a word or two to a line.
+        let all = row().w_full().shrink_by(0.0).flex_wrap().gap(2.0);
+        all.child(name).child(what.grow(1.0).min_w(120.0))
     };
     let store = s.store();
     let of_thread = request.session.as_deref().and_then(|asker| store.session(asker)).map(|asker| &*asker.directory);
@@ -229,7 +231,7 @@ impl Evidence {
             Line::Open(path) => {
                 let item = Item::Asked { request: id.to_owned(), path: path.clone() };
                 let opens = move |s: &mut H, tx: &mut Tx| s.show(item.clone(), Beside::Over, tx);
-                let button = look::button(look, &format!("whole-{path}-{id}"), "Open the whole change");
+                let button = look::wrapping_button(look, &format!("whole-{path}-{id}"), "Open the whole change");
                 row().w_full().shrink_by(0.0).child(button.press_scale(motion::PRESSED).on_press(opens))
             }
             Line::Code(words) => {

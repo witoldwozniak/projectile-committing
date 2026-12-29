@@ -102,7 +102,7 @@ pub fn button<H: ApprovalsHost>(
     says: &str,
     press: Option<impl Fn(&mut H, &mut Tx) + 'static>,
 ) -> El {
-    let button = look::button(look, &key, says);
+    let button = look::wrapping_button(look, &key, says);
     match press {
         Some(press) => button.press_scale(motion::PRESSED).on_press(press).on_pressing_change(|s: &mut H, on, _| {
             let now = s.approvals().now();
@@ -128,7 +128,10 @@ const LEAST: f32 = 27.0;
 const LEAST_HEAD: f32 = 21.0;
 
 /// How tall the line that says who asks gets before it scrolls: names can be long.
-const HEAD: f32 = 66.0;
+const HEAD: f32 = 110.0;
+
+/// How much of the missing room that line gives, where the other parts give 1: it names the tool, so it goes last.
+const HEAD_GIVES: f32 = 0.05;
 
 /// The room under the buttons, down to the end of the foot.
 pub const UNDER: f32 = space::M + size::LINE + space::S;
@@ -147,7 +150,11 @@ impl Card<'_> {
     /// Adds the line that says who asks.
     pub fn head<H: ApprovalsHost>(&mut self, s: &H, what: El) {
         let key = format!("asks-{}", self.id);
-        self.add(if self.low { what.key(key) } else { scrolls(s, key, (LEAST_HEAD, HEAD), "", what) });
+        self.add(if self.low {
+            what.key(key)
+        } else {
+            scrolls(s, key, (LEAST_HEAD, HEAD), "", what).shrink_by(HEAD_GIVES)
+        });
         let changed = s.approvals().places.get(self.place).and_then(|stands| stands.changed);
         self.children.extend(changed.map(|says| note(self.look, says).color(self.look.waits).shrink_by(0.0)));
     }
@@ -159,8 +166,8 @@ fn scrolls<H: ApprovalsHost>(s: &H, key: String, (least, most): (f32, f32), abou
     let area = col().key(key.clone()).w_full().max_h(most).min_h(least).shrink().scroll(ScrollSpec::default());
     let area = area.on_at_bottom(at_bottom::<H>(key)).child(what);
     let line = at_end.map(|end| more(look, end, if end { "The end" } else { "More below, scroll to read it" }, about));
-    let least = if line.is_some() { least + space::XS + text::SMALL.line_px() } else { least };
-    col().w_full().min_h(least).shrink().gap(space::XS).child(area).children(line)
+    // The line under it can need several lines of its own, so the whole is as high as both need.
+    col().w_full().shrink().gap(space::XS).child(area).children(line)
 }
 
 /// Notes whether the end of what has the key `key` is on screen.
@@ -178,7 +185,7 @@ pub fn at_bottom<H: ApprovalsHost>(key: String) -> impl Fn(&mut H, bool) + 'stat
 pub fn more(look: &Look, end: bool, says: &str, about: &str) -> El {
     let about = if about.is_empty() { String::new() } else { format!(" · {about}") };
     let color = if end { look.muted } else { look.waits };
-    rune::text(format!("{says}{about}")).font(text::SMALL).color(color).nowrap().shrink_by(0.0)
+    note(look, format!("{says}{about}")).color(color).shrink_by(0.0)
 }
 
 /// How much there is of `text`.
