@@ -444,6 +444,49 @@ test("a Worker whose old turn ends just as it is told to go on isn't reminded", 
 	}
 })
 
+test("a Worker whose old turn ends just as the user answers it isn't reminded, and starts to count anew", async () => {
+	const fake = pretend("answers", () => 0)
+	const { records, sessions } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+		if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+		const { task, session } = started.value
+		const told: string[] = []
+		fake.manager.harness.tell = async (to, _, text) => void (to === session && told.push(text))
+		const turn = async () => {
+			await Bun.sleep(2)
+			Object.assign(sessions.get(session).time, { busy: Date.now() })
+		}
+		const state = () => records.records.get(task)!.fields.state
+		// It was reminded as often as it may be, and then asks.
+		for (const count of [1, 2]) {
+			await turn()
+			await fake.manager.settle(session, false)
+			expect(told).toHaveLength(count)
+		}
+		await fake.manager.end(session, "needs_user", "Red or blue?", undefined, [])
+		await Bun.sleep(2)
+		fake.manager.heardFrom(session, true)
+		await fake.manager.spoke(session, "msg_answer")
+		expect(state()).toBe("working")
+		// Only now the turn is over in which it asked.
+		await fake.manager.settle(session, false)
+		expect([state(), told.length]).toEqual(["working", 2])
+		// The turn that began with the answer ends without a word, and it is asked about that before anybody gives it up.
+		await turn()
+		await fake.manager.settle(session, false)
+		expect([state(), told.length]).toEqual(["working", 3])
+		// The same when the user writes to one that works.
+		await Bun.sleep(2)
+		await fake.manager.spoke(session, "msg_more")
+		await fake.manager.settle(session, false)
+		expect([state(), told.length]).toEqual(["working", 3])
+	} finally {
+		await fake.stop()
+	}
+})
+
 test.each([
 	[{ type: "provider.quota", message: "Usage limit reached" }, "needs_user", "asked", "Usage limit reached"],
 	[{ type: "provider.rate-limit", message: "Usage limit reached, resets in 3 hours" }, "needs_user", "asked", "Usage limit reached"],

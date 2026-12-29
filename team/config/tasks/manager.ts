@@ -1426,15 +1426,21 @@ export class Manager {
 		return idle !== undefined && idle > at && Date.now() - idle > this.#policy.check_every_seconds * SECOND
 	}
 
-	/** The user wrote to a Worker, which answers its question. */
+	/** The user wrote to a Worker, which answers its question if it has one. */
 	async spoke(session: string, id: string) {
 		if (!this.tracker.runs) return
 		const record = await this.taskOf(session)
-		if (!record || !(await this.#storage.get(`question:${record.id}`))) return
+		if (!record) return
+		// The turn before may only end now, and doesn't tell how this one goes (`settle`). What came before isn't counted any more.
+		await this.#storage.set(`sent:${record.id}`, String(Date.now()))
+		await this.#storage.set(`nudged:${record.id}`, "0")
+		if (!(await this.#storage.get(`question:${record.id}`))) return
 		const parent = await this.#parentOf(record)
 		await this.#change(record.id, async (now) => ({
 			steps: now.fields.state !== "needs_user" || (await this.#ended(now)) ? [] : [
 				{ keep: { key: `question:${now.id}`, value: "" } },
+				// The question is no result, however this ends.
+				...((await this.duels.isSilent(now.id)) ? [{ keep: { key: `words:${now.id}`, value: "" } }] : []),
 				{ change: { as: session, task: now.id, session, set: { state: "working" } } },
 				// Without the answer, which may be a password. And not by whom: an agent with a shell can write there too.
 				event(session, { project: now.fields.project, task: now.id, who: session, what: "answered", text: `${line(now.fields.goal)}: answered in the Worker's conversation`, leads_to: { session } }, id, "answered"),

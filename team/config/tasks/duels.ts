@@ -316,7 +316,7 @@ export class Duels {
 			for (const [nth, task] of known.attempts.entries()) {
 				if (!tasks[nth]) continue
 				const said = (await storage.get(`said:${task}`)) as Said | undefined
-				const words = (await storage.get(`words:${task}`)) as { summary: string; check?: string } | undefined
+				const words = ((await storage.get(`words:${task}`)) || undefined) as { summary: string; check?: string } | undefined
 				const done = tasks[nth]?.fields.state === "done"
 				const session = tasks[nth]?.fields.session
 				const [text, why] = done || (said ? said.what !== "asked" : !session) ? ended(said, words, known.names) : ["It was stopped.", ""]
