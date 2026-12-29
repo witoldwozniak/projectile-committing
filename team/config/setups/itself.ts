@@ -1,19 +1,23 @@
 // `opencode` itself. Its command line finds the running server and signs in on its own. So with `opencode api`, an agent could
-// write as the user, answer its own approvals, give itself full access, or start a command as if the user had typed it.
+// write as the user, answer its own approvals, give itself full access, or start a command as if the user had typed it. The
+// program for the user's phone (`crates/phone-server`) is the same: a phone that an agent pairs can do all of that.
 // No agent may use it, whatever the setup says. What only tells its version or its options may pass.
 
 import { basename } from "node:path"
 import type { Word } from "./read.ts"
 import { LAUNCH, programOf, type Step } from "./walk.ts"
 
-export const WHY = "Agents may not use the program `opencode`: it signs in to the running server as the user. Only `opencode --version` and `--help` may run. If something has to be done with it, ask the user to do it in a terminal."
+export const WHY = "Agents may not use the program `opencode`, which signs in to the running server as the user, nor `projectile-committing-phone`, which pairs a phone that can do the same. Only their `--version` and `--help` may run. If something has to be done with it, ask the user to do it in a terminal."
 
 /** What stands in its place on the `PATH` says. The user reads it too, after a command that they ran with `!`. */
 export const INSTEAD = "opencode: this doesn't run in commands of the app, because it signs in to the running server as the user. Use a terminal for this. (Agents: ask the user to do it.)"
 
-const NAME = /^opencode(-ai)?$/
+export const PHONE = "projectile-committing-phone"
+export const INSTEAD_PHONE = `${PHONE}: this doesn't run in commands of the app, because whoever pairs a phone can act as the user. Use a terminal for this. (Agents: ask the user to do it.)`
+
+const NAME = /^(opencode(-ai)?|projectile-committing-phone)$/
 /** As `npx` and its like get it. */
-const PACKAGE = /^(npm:)?(opencode(-ai)?|@opencode(-ai)?\/cli[\w-]*)(@[^/]*)?$/
+const PACKAGE = /^(npm:)?(opencode(-ai)?|projectile-committing-phone|@opencode(-ai)?\/cli[\w-]*)(@[^/]*)?$/
 /** These start a program behind words such as `run` or `x`, and most of them also without one. */
 const MANAGERS = /^(bun|npm|pnpm|yarn|deno)(@.*)?$/
 /** These start nothing else than a program. */
@@ -28,7 +32,7 @@ const TAKES = /^(-F|-C|-w|--filter|--workspace|--cwd|--dir|--prefix|--config|--e
 /** Options of `npx` and its like that take the next word, and may name what is started. */
 const PACKAGES = /^(-p|--package|-c|--call)$/
 /** It in the text of a command. */
-const INSIDE = /(^|[\s;&|(/])opencode(-ai)?(\s|$)/
+const INSIDE = /(^|[\s;&|(/])(opencode(-ai)?|projectile-committing-phone)(\s|$)/
 
 /** What only tells something about the program. `team/config/setups/shims.ts` lets the same through. */
 export const HARMLESS = ["--version", "-v", "--help", "-h", "debug paths"]

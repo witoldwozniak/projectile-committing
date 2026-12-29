@@ -236,14 +236,15 @@ export class World {
 				},
 			},
 			permissions: [{ action: "shell", resource: "*", effect: "ask" }],
-			agents: { build: { permissions: [{ action: "shell", resource: "git push *", effect: "deny" }] } },
+			agents: { coordinator: { mode: "primary" }, build: { permissions: [{ action: "shell", resource: "git push *", effect: "deny" }] } },
 			plugins: [{ package: join(root, "team/config/canvas"), options: { panes: 6 } }],
 		}
 	}
 
 	private get env() {
+		// Without what a command of an agent has, because an agent may run these tests, and the program refuses agents.
 		return {
-			PATH: process.env.PATH,
+			PATH: (process.env.PATH ?? "").split(":").filter((folder) => !folder.includes("projectile-committing-shells-")).join(":"),
 			HOME: this.home,
 			OPENCODE_SERVER_URL: `http://127.0.0.1:${this.opencodePort}`,
 			OPENCODE_SERVER_PASSWORD: "test",
@@ -293,11 +294,23 @@ export class World {
 
 	/** Runs one of the program's commands. */
 	command(...args: string[]) {
-		const done = Bun.spawnSync([PROGRAM, ...args], { env: this.env })
+		return this.commandWith({}, ...args)
+	}
+	/** The same with more variables. */
+	commandWith(more: Record<string, string>, ...args: string[]) {
+		const done = Bun.spawnSync([PROGRAM, ...args], { env: { ...this.env, ...more } })
 		return { ok: done.success, text: done.stdout.toString() + done.stderr.toString() }
 	}
 	code() {
 		return /\b[2-9A-Z]{4}-[2-9A-Z]{4}\b/.exec(this.command("pair").text)![0]
+	}
+
+	/** Says that the phone that was paired last is the user's. Returns its name. */
+	keep() {
+		const name = this.command("phones").text.trim().split("\n").at(-1)!.split(" (")[0]!
+		const { ok, text } = this.command("keep", name)
+		if (!ok) throw new Error(text)
+		return name
 	}
 
 	/** Calls OpenCode, as the window on the computer does. */
@@ -327,8 +340,8 @@ export class World {
 	record = (id: string, kind: string, fields: unknown, revision = 0) => this.ask(`/${id}`, { method: "PUT", body: JSON.stringify({ kind, fields, revision }) })
 
 	/** Starts a conversation on the computer. Returns its id. */
-	async say(text: string) {
-		const made = (await (await this.opencode("POST", "/api/session", { location: { directory: this.project } })).json()) as { data: { id: string } }
+	async say(text: string, agent?: string) {
+		const made = (await (await this.opencode("POST", "/api/session", { location: { directory: this.project }, agent })).json()) as { data: { id: string } }
 		await this.tell(made.data.id, text)
 		return made.data.id
 	}
@@ -351,6 +364,8 @@ export class World {
 		await phone.page.goto(this.url)
 		await phone.page.getByLabel("Code from the computer").fill(this.code())
 		await phone.page.getByRole("button", { name: "Pair" }).tap()
+		await phone.page.getByText("Say on the computer that this device is yours").waitFor()
+		this.keep()
 		await this.opened(phone.page)
 		return phone
 	}

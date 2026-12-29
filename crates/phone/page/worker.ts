@@ -76,7 +76,12 @@ self.addEventListener("fetch", (event) => {
 self.addEventListener("push", (event) => {
 	const { about, title, text, opens } = event.data!.json() as Note
 	const icon = new URL("icon-192.png", scope).href
-	event.waitUntil(self.registration.showNotification(title, { body: text, tag: about, icon, data: { opens } }))
+	const tell = async () => {
+		await self.registration.showNotification(title, { body: text, tag: about, icon, data: { opens } })
+		// An open page asks about the other phone at once.
+		if (about.startsWith("paired/")) for (const page of await self.clients.matchAll({ type: "window" })) page.postMessage({})
+	}
+	event.waitUntil(tell())
 })
 
 self.addEventListener("notificationclick", (event) => {

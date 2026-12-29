@@ -399,8 +399,19 @@ fn tell(sender: &Sender<Heard>, waker: &Waker, heard: Vec<Heard>) -> ControlFlow
     ControlFlow::Continue(())
 }
 
+/// Whether the server certainly doesn't have what a call was to write.
+pub(crate) fn never_arrived(error: &WireError) -> bool {
+    certainly_failed(error, cfg!(target_arch = "wasm32"))
+}
+
+/// A browser says the same of a call that found no server and of one whose answer got lost, and the client calls both
+/// `Unreachable`.
+fn certainly_failed(error: &WireError, in_browser: bool) -> bool {
+    error.failed_for_sure() && !(in_browser && matches!(error.kind, WireKind::Unreachable(_)))
+}
+
 pub(crate) fn refusal(error: &WireError) -> Refusal {
-    if error.failed_for_sure() { Refusal::Failed(plain(error)) } else { Refusal::Unsure(plain(error)) }
+    if never_arrived(error) { Refusal::Failed(plain(error)) } else { Refusal::Unsure(plain(error)) }
 }
 
 pub(crate) fn refused(ticket: Option<Ticket>, why: Refusal) -> Heard {
@@ -521,7 +532,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             };
             let taken = match &sent {
                 Ok(()) => Some(true),
-                Err(error) if error.failed_for_sure() => Some(false),
+                Err(error) if never_arrived(error) => Some(false),
                 Err(_) => None,
             };
             let told = Heard::Answered { request, taken };
@@ -793,7 +804,7 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
         Ok(info) => Ok((parse_session(&info["data"]), looked)),
         Err(stopped) => {
             // Nothing was said in it. When the answer got lost, the message may be there, so it stays.
-            if !matches!(&stopped, Stopped::Wire(error) if !error.failed_for_sure()) {
+            if !matches!(&stopped, Stopped::Wire(error) if !never_arrived(error)) {
                 server.delete_session(&session).await.ok();
             }
             Err(stopped)
@@ -973,7 +984,7 @@ async fn requeue(server: &Server, ticket: Option<Ticket>, session: String, chang
         match server.cancel_inbox(&session, row["id"].as_str().unwrap_or_default()).await {
             Ok(()) => out.push(row),
             Err(error) => {
-                if !error.failed_for_sure() {
+                if !never_arrived(&error) {
                     // It may be out.
                     out.push(row);
                 }
@@ -1080,6 +1091,15 @@ fn prompt_again(row: &Value, runs: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_a_browser_a_lost_answer_is_not_taken_for_a_message_that_was_not_sent() {
+        let broken = |kind| WireError::new("POST", "/api/session/s/prompt", kind);
+        let lost = broken(WireKind::Unreachable("connection failed".into()));
+        assert!(certainly_failed(&lost, false) && !certainly_failed(&lost, true));
+        let refused = broken(WireKind::Status { status: 400, tag: None, message: None });
+        assert!(certainly_failed(&refused, false) && certainly_failed(&refused, true));
+    }
 
     fn row(id: &str) -> Value {
         json!({"id": id, "type": "user", "delivery": "queue", "payload": {"text": id}})

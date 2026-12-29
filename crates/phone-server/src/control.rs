@@ -1,5 +1,6 @@
-//! How the commands `pair`, `phones` and `remove` reach the program that serves the phones: a socket in the data folder that
-//! only the user can open. One line of JSON goes there, and one comes back.
+//! How the commands `pair`, `phones`, `keep` and `remove`, and the program that delivers (`crates/delivery`), reach the
+//! program that serves the phones: a socket in the data folder that only the user can open. One line of JSON goes there, and
+//! one comes back.
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
@@ -12,14 +13,29 @@ use serde::{Deserialize, Serialize};
 use types::Time;
 
 use crate::harness::now;
-use crate::phones::Phones;
+use crate::phones::{Phone, Phones};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ask {
     Pair,
     Phones,
+    /// The user said that the phone with this id is theirs, on the note about it.
+    Keep(String),
+    /// The same with our command.
+    LetIn(String),
     Remove(String),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Listed {
+    pub id: String,
+    pub name: String,
+    pub paired: Time,
+    /// The user has said that it's theirs.
+    pub mine: bool,
+    /// Whether it gets notifications.
+    pub push: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -30,8 +46,9 @@ pub enum Said {
         code: String,
         address: String,
     },
-    /// The name of each, when it was paired, and whether it gets notifications.
-    Phones(Vec<(String, Time, bool)>),
+    Phones(Vec<Listed>),
+    /// `false`: that pairing has ended.
+    Kept(bool),
     Removed(bool),
     Problem(String),
 }
@@ -91,10 +108,55 @@ fn answer(mut stream: UnixStream, phones: &Mutex<Phones>, address: &str) -> Resu
     let said = match ask {
         Ask::Pair => Said::Code { code: phones.new_code(now()), address: address.to_owned() },
         Ask::Phones => {
-            Said::Phones(phones.all().iter().map(|p| (p.name.clone(), p.paired, p.push.is_some())).collect())
+            let listed = |phone: &Phone| Listed {
+                id: phone.id.clone(),
+                name: phone.name.clone(),
+                paired: phone.paired,
+                mine: phone.mine,
+                push: phone.push.is_some(),
+            };
+            let current = phones.end_old(now());
+            current.map_or_else(Said::Problem, |()| Said::Phones(phones.all().iter().map(listed).collect()))
         }
-        Ask::Remove(name) => phones.remove(&name).map_or_else(Said::Problem, Said::Removed),
+        Ask::Keep(id) => phones.keep(&id, false, now()).map_or_else(Said::Problem, Said::Kept),
+        Ask::LetIn(id) => phones.keep(&id, true, now()).map_or_else(Said::Problem, Said::Kept),
+        Ask::Remove(id) => phones.remove(&id).map_or_else(Said::Problem, Said::Removed),
     };
     let line = serde_json::to_string(&said).expect("all keys are text") + "\n";
     stream.write_all(line.as_bytes()).map_err(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the program that delivers says, in its words.
+    #[test]
+    fn a_phone_is_kept_and_removed_by_its_id() {
+        let folder = crate::phones::tests::Folder::new();
+        let phones = Arc::new(Mutex::new(Phones::read(&folder.0).unwrap()));
+        listen(&folder.0, phones.clone(), "https://home.example/".into()).unwrap();
+        let ids: Vec<String> = (0..2)
+            .map(|_| {
+                let mut phones = phones.lock().unwrap();
+                let code = phones.new_code(now());
+                let secrets = phones.pair(&code, "iPhone", now()).unwrap().unwrap();
+                phones.who(&secrets).unwrap().id.clone()
+            })
+            .collect();
+        let say = |line: String| {
+            let mut stream = UnixStream::connect(socket(&folder.0)).unwrap();
+            stream.write_all((line + "\n").as_bytes()).unwrap();
+            let mut answer = String::new();
+            BufReader::new(stream).read_line(&mut answer).unwrap();
+            answer
+        };
+        let keep = |id: &str| say(format!(r#"{{"keep":"{id}"}}"#));
+        let remove = |id: &str| say(format!(r#"{{"remove":"{id}"}}"#));
+        assert_eq!([keep(&ids[0]), keep(&ids[0])], ["{\"kept\":true}\n", "{\"kept\":true}\n"]);
+        assert_eq!([remove(&ids[1]), remove(&ids[1])], ["{\"removed\":true}\n", "{\"removed\":false}\n"]);
+        assert_eq!([keep(&ids[1]), keep("iPhone")], ["{\"kept\":false}\n", "{\"kept\":false}\n"]);
+        std::fs::create_dir(folder.0.join("phones.new")).unwrap();
+        assert!(remove(&ids[0]).starts_with("{\"problem\":\""));
+    }
 }

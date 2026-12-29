@@ -12,7 +12,7 @@ use types::tracker::Tracker as _;
 use types::{Agents as _, Command, Plan, Settings, Store, Ticket, Time, Update};
 
 use crate::files;
-use crate::notes::{Due, Notes};
+use crate::notes::{Due, Notes, paired};
 use crate::phones::Phones;
 use crate::push::{Failure, Sender};
 
@@ -284,9 +284,11 @@ impl Listener {
 
     fn tell(&mut self) -> Result<(), String> {
         let phones = || self.phones.lock().expect("nobody panics while holding it");
+        phones().end_old(now())?;
         let listening: Vec<_> = phones().all().iter().filter(|phone| phone.push.is_some()).cloned().collect();
         let push = |phone: &crate::phones::Phone| phone.push.clone().expect("only those are listed");
-        let addresses: Vec<String> = listening.iter().map(|phone| push(phone).endpoint).collect();
+        let own = |phone: &crate::phones::Phone| phones().newer(phone).into_iter().map(paired).collect();
+        let addresses: Vec<_> = listening.iter().map(|phone| (push(phone).endpoint, own(phone))).collect();
         let due = self.notes.due(&self.store, &self.chosen.settings, &addresses, now())?;
         for Due { phone: address, note } in due {
             let phone = listening.iter().find(|phone| push(phone).endpoint == address).expect("it is one of them");

@@ -175,6 +175,36 @@ mod tests {
     }
 
     #[test]
+    fn a_touch_that_wakes_the_phone_answers_nothing() {
+        use approvals::ApprovalsHost as _;
+        let recorded = recorded();
+        let asked = recorded.asked.clone();
+        let nowhere = Box::new(tracker::Nowhere::default());
+        let mut app = App::new(Box::new(recorded), nowhere, Settings::default(), Box::new(Memory::default()));
+        app.poll(0.0, &mut Tx::default());
+        app.go(Place::Session(LIGHTHOUSE_COORDINATOR.into()), &mut Tx::default());
+        let mut drawn = drawn(app, USUAL);
+        drawn.window_focus(true);
+        let see = |drawn: &mut rune::Runtime<App>, visible: bool| {
+            drawn.state.see(visible);
+            drawn.state.poll(0.5, &mut Tx::default());
+            drawn.invalidate();
+            drawn.frame(FRAME);
+        };
+        see(&mut drawn, true);
+        drawn.state.approvals_mut().shown_for(READ);
+        // The phone is locked and unlocked. The card may be another one than the user last saw.
+        see(&mut drawn, false);
+        see(&mut drawn, true);
+        let answered = || asked.borrow().iter().any(|command| matches!(command, Command::Answer { .. }));
+        host::click(&mut drawn, "once-per_waits");
+        assert!(!answered(), "it was answered before it could be read");
+        drawn.state.approvals_mut().shown_for(READ);
+        host::click(&mut drawn, "once-per_waits");
+        assert!(answered());
+    }
+
+    #[test]
     fn a_tap_right_after_a_question_came_does_not_answer_it() {
         use approvals::ApprovalsHost as _;
         let mut recorded = recorded();

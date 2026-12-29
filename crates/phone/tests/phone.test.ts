@@ -37,6 +37,8 @@ test("a phone is paired, sees what waits and answers it", async () => {
 	await page.getByRole("alert").getByText("This code isn't right").waitFor()
 	await code.fill(world.code())
 	await page.getByRole("button", { name: "Pair" }).tap()
+	await page.getByText("Say on the computer that this device is yours").waitFor()
+	world.keep()
 	await world.opened(page)
 	await says(page, "Home, 1 wait for you")
 	await touch(page, "button", /made-by-agent/)
@@ -132,6 +134,52 @@ test("a task is started on a phone that opened no conversation yet", async () =>
 	const { fields, revision, changed } = await started()
 	expect([fields.goal, changed.by]).toEqual(["Clean the lens", "user"])
 	await world.record(id, "task", { ...fields, state: "done" }, revision)
+	await context.close()
+})
+
+test("a report is asked for on a phone that opened no conversation yet", async () => {
+	await world.say("Hello", "coordinator")
+	const { page, context } = await world.paired()
+	const before = world.model.calls.length
+	await says(page, "Update now")
+	await Bun.sleep(600)
+	await touch(page, "button", "Update now")
+	await until("the request for a report", () => world.model.calls.slice(before).some(({ messages }) => messages.some(({ text }) => text.includes("Write a report."))))
+	await context.close()
+})
+
+test("a message whose answer got lost is there once, whatever the user touches then", async () => {
+	const session = await world.say("Hello")
+	const { page, context } = await world.paired()
+	await open(page, session)
+	await says(page, "it works")
+	const sent = async (text: string) => {
+		const { data } = (await (await world.opencode("GET", `/api/session/${session}/message?limit=80&order=desc`)).json()) as { data: { type: string }[] }
+		return data.filter((message) => message.type === "user" && JSON.stringify(message).includes(text)).length
+	}
+	for (const [text, again] of [["Trim the wick", false], ["Polish the lens", true]] as const) {
+		// The computer gets the message, and the connection breaks before the phone hears of it.
+		await page.route("**/prompt", async (route) => {
+			await route.fetch()
+			await route.abort("connectionreset")
+		})
+		// Nor does the phone hear that the message is there, until the user has touched "Send again".
+		if (again) await page.route(/\/(event|message|inbox)(\?|$)/, (route) => route.abort("connectionreset"))
+		await write(page, text)
+		await touch(page, "button", /^Send/)
+		await says(page, "Maybe sent")
+		expect(await sent(text)).toBe(1)
+		await page.unroute("**/prompt")
+		if (again) {
+			await touch(page, "button", "Send again")
+			await Bun.sleep(1000)
+			await page.unroute(/\/(event|message|inbox)(\?|$)/)
+		}
+		await until("the offer to go away", async () => !/Maybe sent|Send again/.test(await words(page)))
+		await until("the text box to be empty", async () => !(await page.locator("textarea").evaluateAll((all) => all.map((one) => (one as HTMLTextAreaElement).value).join())).includes(text))
+		await Bun.sleep(1000)
+		expect([text, await sent(text)]).toEqual([text, 1])
+	}
 	await context.close()
 })
 

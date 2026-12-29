@@ -2,6 +2,8 @@
 
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
 import { createPublicKey, verify } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { World, until } from "./world.ts"
 
 setDefaultTimeout(60_000)
@@ -42,10 +44,11 @@ const page = () => ({ origin: new URL(world.direct).origin, "content-type": "app
 
 async function phone(name: string) {
 	const answer = await fetch(new URL("phone/pair", world.direct), { method: "POST", headers: page(), body: JSON.stringify({ code: world.code(), name }) })
-	const cookie = answer.headers.get("set-cookie")!.split(";")[0]!
+	world.keep()
+	const signs = { cookie: answer.headers.get("set-cookie")!.split(";")[0]!, "x-projectile-phone": ((await answer.json()) as { secret: string }).secret }
 	const keys = await browserKeys()
-	const call = (method: string, body?: unknown) => fetch(new URL("phone/push", world.direct), { method, headers: { ...page(), cookie }, body: JSON.stringify(body) })
-	return { keys, cookie, subscribe: (endpoint = `${world.push.url}/${name}`) => call("PUT", { endpoint, p256dh: base64(keys.open), auth: base64(keys.auth) }), leave: () => call("DELETE") }
+	const call = (method: string, body?: unknown) => fetch(new URL("phone/push", world.direct), { method, headers: { ...page(), ...signs }, body: JSON.stringify(body) })
+	return { keys, signs, subscribe: (endpoint = `${world.push.url}/${name}`) => call("PUT", { endpoint, p256dh: base64(keys.open), auth: base64(keys.auth) }), leave: () => call("DELETE") }
 }
 
 const waiting = async (session: string) => {
@@ -120,4 +123,24 @@ test("a phone that doesn't take notifications any more gets none, and a service 
 	for (const endpoint of ["https://example.com/x", `http://127.0.0.1:${new URL(world.direct).port}/phone/leave`, "file:///etc/passwd"]) {
 		expect([endpoint, (await other.subscribe(endpoint)).status]).toEqual([endpoint, 400])
 	}
+})
+
+test("a new phone is told to the one before it, which can remove it, and never the other way around", async () => {
+	const before = await phone("before")
+	await before.subscribe()
+	const stranger = await phone("stranger")
+	await stranger.subscribe()
+	const note = await decrypted(before.keys, (await until("the notification", () => to("before")[0])).body)
+	expect(note).toEqual({ about: expect.stringMatching(/^paired\/[0-9a-f]{32}$/), title: "stranger was paired", text: expect.stringContaining("remove it"), opens: "home" })
+	const say = async (who: typeof before, id: string) => ((await (await fetch(new URL("phone/newer", world.direct), { method: "POST", headers: { ...page(), ...who.signs }, body: JSON.stringify({ id, stays: false }) })).json()) as { known: boolean }).known
+	const state = async (who: typeof before) => (await fetch(new URL("phone/state", world.direct), { headers: who.signs })).json() as Promise<{ phone: string | null; newer: { id: string; name: string }[] }>
+	const { newer } = await state(before)
+	expect(newer.map(({ name }) => name)).toEqual(["stranger"])
+	const file = JSON.parse(readFileSync(join(world.home, ".local/share/projectile-committing/phones.json"), "utf8")) as { id: string; name: string }[]
+	const own = file.find(({ name }) => name === "before")!.id
+	expect([(await state(stranger)).newer, await say(stranger, own)]).toEqual([[], false])
+	expect((await state(before)).phone).toBe("before")
+	expect(await say(before, newer[0]!.id)).toBe(true)
+	expect([(await state(stranger)).phone, (await state(before)).newer]).toEqual([null, []])
+	expect(to("stranger")).toEqual([])
 })

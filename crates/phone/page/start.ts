@@ -21,6 +21,10 @@ interface State {
 	phone: string | null
 	/** The computer's key for notifications. */
 	push: string
+	/** The user hasn't said on the computer yet that this phone is theirs. Until then it gets nothing. */
+	waits: boolean
+	/** What was paired after this phone, until its user has seen it. */
+	newer: { id: string; name: string; paired: number }[]
 }
 
 /** What `wasm-bindgen` makes of `crates/phone/src/web.rs`. */
@@ -36,6 +40,18 @@ const kept = (key: string) => `projectile-committing/${key}`
 const SETTINGS = kept("settings")
 /** That the user doesn't want to be asked for notifications again. */
 const NOT_NOW = kept("not-now")
+
+/** The secret that this phone shows beside its cookie (`crates/phone-server/src/server.rs`). A browser sends the cookie to
+ * every port of the computer, and keeps what is in here for this one. */
+const SECRET = kept("secret")
+const plainFetch = window.fetch.bind(window)
+// All that asks the computer goes through here, the app's own calls too.
+window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+	const request = input instanceof Request && !init ? input : new Request(input, init)
+	const secret = localStorage.getItem(SECRET)
+	if (secret && request.url.startsWith(base.href)) request.headers.set("x-projectile-phone", secret)
+	return plainFetch(request)
+}) as typeof window.fetch
 
 class Refused extends Error {}
 class Unreachable extends Error {}
@@ -120,7 +136,8 @@ async function pair() {
 			send.disabled = true
 			wrong.textContent = ""
 			try {
-				await call("POST", "phone/pair", { code: code.value, name: device() })
+				const { secret } = await call("POST", "phone/pair", { code: code.value, name: device() })
+				localStorage.setItem(SECRET, secret)
 				paired()
 			} catch (problem) {
 				wrong.textContent = problem instanceof Refused ? problem.message : "The computer doesn't answer. Is it on?"
@@ -149,6 +166,43 @@ async function forget() {
 	const push = await worker?.pushManager?.getSubscription()
 	await push?.unsubscribe()
 	for (const note of (await worker?.getNotifications()) ?? []) note.close()
+}
+
+let asking = false
+/** Asks about each phone that was paired after this one: it may be a stranger's. */
+async function askAbout(newer: State["newer"]) {
+	if (asking) return
+	asking = true
+	try {
+		for (const { id, name, paired } of newer) {
+			const when = new Date(paired).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })
+			const about = `“${name}” was paired on ${when}. It would answer approvals and write to your agents. If it's yours, say so on the computer.`
+			const answered = choose(["Remove it", "Leave it"], element("h1", "Another phone was paired"), element("p", about))
+			// It can come while the user touches something else.
+			const buttons = [...ask.querySelectorAll("button")]
+			for (const button of buttons) button.disabled = true
+			setTimeout(() => buttons.forEach((button) => (button.disabled = false)), 500)
+			await call("POST", "phone/newer", { id, stays: (await answered) === 1 })
+		}
+		const notes = (await (await navigator.serviceWorker?.getRegistration(base))?.getNotifications()) ?? []
+		for (const note of notes) if (note.tag.startsWith("paired/")) note.close()
+	} finally {
+		asking = false
+	}
+}
+
+/** Looks whether another phone was paired while the app is open. */
+async function lookForNewer() {
+	if (document.hidden || asking) return
+	try {
+		const { newer } = (await call("GET", "phone/state")) as State
+		if (!newer.length) return
+		await askAbout(newer)
+	} catch (problem) {
+		// The app itself says that the computer doesn't answer. It is asked again.
+		console.warn("Other phones weren't looked for:", problem)
+	}
+	ask.hidden = true
 }
 
 function bytes(base64: string) {
@@ -206,28 +260,37 @@ function scale() {
 	return size / (own ? 17 : 16)
 }
 
+/** What the computer knows of this phone. `undefined`: it doesn't answer, and the app can show what it last knew. */
+async function look(): Promise<State | undefined> {
+	for (;;) {
+		try {
+			return (await call("GET", "phone/state")) as State
+		} catch (problem) {
+			if (!(problem instanceof Unreachable)) throw problem
+			if (localStorage.getItem(SETTINGS)) return undefined
+			await choose(["Try again"], element("h1", "The computer doesn't answer"), element("p", "It has to be on, and the program for the phone has to run there."))
+		}
+	}
+}
+
 async function run() {
 	const worker = "serviceWorker" in navigator ? navigator.serviceWorker : undefined
 	worker?.register(new URL("worker.js", base)).catch((problem) => console.warn("No worker:", problem))
 
-	let state: State | undefined
-	while (!state) {
-		try {
-			state = (await call("GET", "phone/state")) as State
-		} catch (problem) {
-			if (!(problem instanceof Unreachable)) throw problem
-			// Once it was paired, the app shows what it last knew.
-			if (localStorage.getItem(SETTINGS)) break
-			await choose(["Try again"], element("h1", "The computer doesn't answer"), element("p", "It has to be on, and the program for the phone has to run there."))
+	let state = await look()
+	while (state && (!state.phone || state.waits)) {
+		if (state.phone) {
+			show(element("h1", "Say on the computer that this device is yours"), element("p", "A note there asks whether it is. This goes on by itself then."), element("p", "Without the note, run `projectile-committing-phone keep` there with this name:", { className: "small" }), element("p", state.phone))
+			await new Promise((later) => setTimeout(later, 1500))
+		} else {
+			if (localStorage.getItem(SETTINGS) !== null) await forget()
+			await pair()
+			window.phoneRemoved = false
 		}
-	}
-	if (state && !state.phone) {
-		const removed = localStorage.getItem(SETTINGS) !== null
-		if (removed) await forget()
-		await pair()
-		window.phoneRemoved = false
+		state = await look()
 	}
 	if (state) {
+		await askAbout(state.newer)
 		const { push } = state
 		await offerNotifications(push)
 		subscribe(push).catch((problem) => console.warn("Notifications aren't on:", problem))
@@ -244,7 +307,13 @@ async function run() {
 		forget().finally(() => location.reload())
 	}
 	window.addEventListener("hashchange", () => app.open(location.hash))
-	worker?.addEventListener("message", ({ data }) => app.open(`#${(data as Note).opens}`))
+	worker?.addEventListener("message", ({ data }) => {
+		const { opens } = data as Partial<Note>
+		if (opens) app.open(`#${opens}`)
+		lookForNewer()
+	})
+	document.addEventListener("visibilitychange", lookForNewer)
+	setInterval(lookForNewer, 60_000)
 	window.addEventListener("waits", async (event) => {
 		const waiting = new Set((event as CustomEvent<string[]>).detail.map((id) => `request/${id}`))
 		navigator.setAppBadge?.(waiting.size).catch(() => {})

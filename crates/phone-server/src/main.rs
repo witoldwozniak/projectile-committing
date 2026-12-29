@@ -5,6 +5,7 @@
 mod address;
 mod calls;
 mod control;
+mod delivery;
 mod files;
 mod harness;
 mod notes;
@@ -22,12 +23,19 @@ use address::{Address, Addresses};
 use control::{Ask, Said};
 use harness::{Chosen, Harness};
 
+/// OpenCode sets the first for every command that an agent runs, and our guard puts a folder with the second in its name in
+/// front of the `PATH`.
+const BY_AGENT: (&str, &str) = ("OPENCODE", "projectile-committing-shells-");
+const NOT_FOR_AGENTS: &str = "Agents may not use this program: whoever pairs a phone can write as the user and answer \
+approvals. Run it in a terminal of your own.";
+
 const USAGE: &str = "\
 Usage: projectile-committing-phone COMMAND
 
   serve [OPTIONS]   serves the app to phones, until it is stopped
   pair              makes a code that pairs one phone
   phones            lists the paired phones
+  keep NAME         says that a new phone is yours, like the button in the window's note. Until then it can do nothing
   remove NAME       removes a phone, which is locked out at once
 
 Options of serve:
@@ -60,7 +68,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
     match words[..] {
         ["pair"] => Ok(Command::Ask("pair".into(), None)),
         ["phones"] => Ok(Command::Ask("phones".into(), None)),
-        ["remove", name] => Ok(Command::Ask("remove".into(), Some(name.into()))),
+        [what @ ("keep" | "remove"), name] => Ok(Command::Ask(what.into(), Some(name.into()))),
         ["--help" | "-h"] => Ok(Command::Help),
         ["serve", ref options @ ..] => {
             let mut found = Options {
@@ -102,6 +110,7 @@ fn serve(options: Options) -> Result<(), String> {
     let tracker = folder.join("tracker.json");
     let records = ::tracker::Connection::new(tracker.clone());
     let (notes, chosen) = (notes::Notes::read(&folder)?, Chosen::read(&settings)?);
+    delivery::start(folder.clone(), phones.clone());
     let harness = Harness::start(phones.clone(), sender.clone(), notes, chosen, records)?;
     println!("The phone opens {first}");
     let server = server::Server { addresses, page, phones, harness, sender, tracker, settings };
@@ -109,29 +118,53 @@ fn serve(options: Options) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether an agent runs this. One that hides these variables isn't noticed, so it stops an agent that takes the short way
+/// and not one that is after it (README.md).
+fn by_agent(variable: impl Fn(&str) -> Option<String>) -> bool {
+    let (name, folder) = BY_AGENT;
+    variable(name).is_some() || variable("PATH").is_some_and(|path| path.contains(folder))
+}
+
 fn run(command: Command) -> Result<(), String> {
+    if command != Command::Help && by_agent(|name| std::env::var(name).ok()) {
+        return Err(NOT_FOR_AGENTS.into());
+    }
+    let folder = files::data()?;
     let ask = match command {
         Command::Help => {
             println!("{USAGE}");
             return Ok(());
         }
         Command::Serve(options) => return serve(options),
-        Command::Ask(_, Some(name)) => Ask::Remove(name),
+        Command::Ask(what, Some(name)) => {
+            let Said::Phones(all) = control::ask(&folder, &Ask::Phones)? else {
+                return Err("The phones can't be listed.".into());
+            };
+            let phone = all.into_iter().find(|phone| phone.name == name);
+            let id = phone.ok_or("There is no phone with this name. `phones` lists them.")?.id;
+            if what == "keep" { Ask::LetIn(id) } else { Ask::Remove(id) }
+        }
         Command::Ask(what, None) if what == "pair" => Ask::Pair,
         Command::Ask(..) => Ask::Phones,
     };
-    match control::ask(&files::data()?, &ask)? {
+    match control::ask(&folder, &ask)? {
         Said::Code { code, address } => {
             println!("Open {address} on the phone and enter this code within {} minutes:", phones::CODE_MINUTES);
             println!("\n  {code}\n");
             println!("On an iPhone, first add the page to the home screen, and enter the code in the app there.");
+            println!(
+                "Then say in the window that the phone is yours, or with `projectile-committing-phone keep NAME`."
+            );
         }
         Said::Phones(all) if all.is_empty() => println!("No phone is paired."),
-        Said::Phones(all) => all.iter().for_each(|(name, paired, push)| {
-            let days = (harness::now() - paired) / (24 * 60 * 60 * 1000);
-            let push = if *push { ", gets notifications" } else { "" };
-            println!("{name} (paired {days} days ago{push})");
+        Said::Phones(all) => all.iter().for_each(|phone| {
+            let days = (harness::now() - phone.paired) / (24 * 60 * 60 * 1000);
+            let push = if phone.push { ", gets notifications" } else { "" };
+            let waits = if phone.mine { "" } else { ", can do nothing until you say that it's yours" };
+            println!("{} (paired {days} days ago{push}{waits})", phone.name);
         }),
+        Said::Kept(true) => println!("The phone is let in."),
+        Said::Kept(false) => return Err("This pairing has ended. Make a new code.".into()),
         Said::Removed(true) => println!("The phone is removed."),
         Said::Removed(false) => return Err("There is no phone with this name. `phones` lists them.".into()),
         Said::Problem(problem) => return Err(problem),
@@ -158,6 +191,14 @@ mod tests {
 
     fn parsed(line: &str) -> Result<Command, String> {
         parse(&line.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_command_of_an_agent_is_recognized() {
+        let with = |set: &'static str, value: &'static str| by_agent(|name| (name == set).then(|| value.to_owned()));
+        assert!(with("OPENCODE", "1"));
+        assert!(with("PATH", "/tmp/projectile-committing-shells-12-ab/never-x:/usr/bin"));
+        assert!(!with("PATH", "/usr/bin") && !with("OPENCODE_SERVER_URL", "http://127.0.0.1:1"));
     }
 
     #[test]

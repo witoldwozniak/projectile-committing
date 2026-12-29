@@ -21,6 +21,8 @@ pub enum Care {
     MakesWorktree,
     /// It puts something on a display, which the computer shows too.
     Shows,
+    /// It is a message, which can have files with it.
+    Brings,
 }
 
 /// The calls of OpenCode. `{ses}` stands for an id that begins with `ses_`, and so on, `{owner}` for a session or for what
@@ -49,22 +51,20 @@ const OPENCODE: &[(&str, &str, Care)] = &[
     ("GET", "/api/session/{ses}/message", Care::None),
     ("GET", "/api/session/{ses}/message/{msg}", Care::None),
     ("GET", "/api/session/{ses}/diff", Care::None),
-    ("POST", "/api/session/{ses}/prompt", Care::None),
+    ("POST", "/api/session/{ses}/prompt", Care::Brings),
     ("POST", "/api/session/{ses}/agent", Care::None),
     ("POST", "/api/session/{ses}/model", Care::None),
     ("POST", "/api/session/{ses}/interrupt", Care::None),
     ("POST", "/api/session/{ses}/view", Care::None),
     ("POST", "/api/experimental/session/{ses}/wait", Care::None),
     ("GET", "/api/experimental/session/{ses}/context/usage", Care::None),
-    // What a message can do: wait in the queue, run a command of the user's, be told to an agent, go back, make a copy.
+    // What a message can do: wait in the queue, run a command of the user's, be told to an agent, make a copy. Going back
+    // isn't among them, because it can change files.
     ("GET", "/api/session/{ses}/inbox", Care::None),
     ("PATCH", "/api/session/{ses}/inbox/{msg}", Care::None),
     ("DELETE", "/api/session/{ses}/inbox/{msg}", Care::None),
-    ("POST", "/api/session/{ses}/command", Care::None),
+    ("POST", "/api/session/{ses}/command", Care::Brings),
     ("POST", "/api/session/{ses}/synthetic", Care::None),
-    ("POST", "/api/session/{ses}/revert/stage", Care::None),
-    ("POST", "/api/session/{ses}/revert/commit", Care::None),
-    ("DELETE", "/api/session/{ses}/revert", Care::None),
     ("POST", "/api/session/{ses}/fork", Care::None),
     ("POST", "/api/session/{ses}/compact", Care::None),
     // Its name, whether it is put away, what it may do without asking, and what the app notes on it.
@@ -178,6 +178,17 @@ pub fn may_show(body: &[u8]) -> bool {
     kind.is_some_and(|kind| ["file", "folder", "changes", "chat"].contains(&kind))
 }
 
+/// Whether the files that go with a message are all in the message itself. OpenCode would also take the address of any file
+/// that the user can read, and show what is in it to whoever asks for the conversation.
+pub fn brings_its_files(body: &[u8]) -> bool {
+    let Ok(Value::Object(body)) = serde_json::from_slice(body) else { return false };
+    let is_whole = |file: &Value| file["uri"].as_str().is_some_and(|uri| uri.starts_with("data:"));
+    match body.get("files") {
+        None => true,
+        Some(files) => files.as_array().is_some_and(|files| files.iter().all(is_whole)),
+    }
+}
+
 fn without_secrets(value: &Value) -> Value {
     match value {
         Value::Object(all) => {
@@ -186,7 +197,15 @@ fn without_secrets(value: &Value) -> Value {
                 !SECRET.contains(&&*name) && !SECRET_NAMES.iter().any(|part| name.contains(part))
             };
             let kept = all.iter().filter(|(name, _)| open(name));
-            kept.map(|(name, value)| (name.clone(), without_secrets(value))).collect::<serde_json::Map<_, _>>().into()
+            // The names in there are the user's own, such as "monkey". Without its rules an agent would seem to be allowed more.
+            let inside = |name: &str, value: &Value| match value {
+                Value::Object(agents) if name == "agents" => {
+                    let agents = agents.iter().map(|(agent, about)| (agent.clone(), without_secrets(about)));
+                    agents.collect::<serde_json::Map<_, _>>().into()
+                }
+                _ => without_secrets(value),
+            };
+            kept.map(|(name, value)| (name.clone(), inside(name, value))).collect::<serde_json::Map<_, _>>().into()
         }
         Value::Array(all) => all.iter().map(without_secrets).collect(),
         other => other.clone(),
@@ -263,7 +282,10 @@ fn decoded(text: &str) -> Option<String> {
 /// The folder that a new session would work in. `None`: the body doesn't say it in the way that is known.
 pub fn folder_of_new(body: &[u8]) -> Option<String> {
     let body: Value = serde_json::from_slice(body).ok()?;
-    body["location"]["directory"].as_str().map(str::to_owned)
+    let place = body["location"].as_object()?;
+    // Whatever else names a place would have to be checked too.
+    place.keys().all(|key| key == "directory").then_some(())?;
+    place["directory"].as_str().map(str::to_owned)
 }
 
 /// The checkout that a new worktree would be made from.
@@ -299,7 +321,9 @@ pub fn reduced(care: Care, answer: &[u8]) -> Option<Vec<u8>> {
             };
             rows.iter().map(|row| json!({ "id": row["id"], "name": row["name"], "connections": of(row) })).collect()
         }
-        Care::None | Care::InFolder | Care::MakesSession | Care::MakesWorktree | Care::Shows => return None,
+        Care::None | Care::InFolder | Care::MakesSession | Care::MakesWorktree | Care::Shows | Care::Brings => {
+            return None;
+        }
     };
     // In the shape that it came in.
     let kept = if answer.get("data").is_some() { json!({ "data": kept }) } else { Value::from(kept) };
@@ -449,6 +473,34 @@ mod tests {
         }
         assert!(is_above("/", "/work/app") && is_above("/work", "/work/app") && is_above("/work/app/", "/work/app"));
         assert!(!is_above("/work/ap", "/work/app") && !is_above("/work/app/src", "/work/app"));
+    }
+
+    #[test]
+    fn an_agent_keeps_its_rules_whatever_its_name_is() {
+        let rules = json!([{ "action": "shell", "resource": "*", "effect": "deny" }]);
+        let agent = json!({ "permissions": rules, "options": { "apiKey": "stays" }, "token": "stays" });
+        let named = |name: &str| json!([{ "type": "document", "info": { "agents": { name: agent.clone() } } }]);
+        for name in ["monkey", "author", "secretary", "options", "mcp", "agents"] {
+            let answer = reduced(Care::Settings, named(name).to_string().as_bytes()).unwrap();
+            let answer: Value = serde_json::from_slice(&answer).unwrap();
+            assert_eq!(answer[0]["info"]["agents"], json!({ name: { "permissions": rules } }), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_message_brings_its_own_files_and_no_address() {
+        let with = |files: Value| brings_its_files(json!({ "text": "Look", "files": files }).to_string().as_bytes());
+        assert!(brings_its_files(br#"{"text": "Look"}"#) && with(json!([])));
+        assert!(with(json!([{ "uri": "data:text/plain;base64,aGk=" }])));
+        for uri in
+            ["file:///etc/passwd", "FILE:///etc/passwd", "/etc/passwd", " data:x", "media:1", "https://a.example"]
+        {
+            assert!(!with(json!([{ "uri": "data:,a" }, { "uri": uri }])), "{uri}");
+        }
+        assert!(!with(json!([{}])) && !with(json!({ "uri": "data:,a" })) && !with(json!("file:///a")));
+        assert!(!brings_its_files(b"") && !brings_its_files(b"[]"));
+        // Two of the same name are read by us and by OpenCode as the last one.
+        assert!(!brings_its_files(br#"{"files": [], "files": [{"uri": "file:///a"}]}"#));
     }
 
     #[test]

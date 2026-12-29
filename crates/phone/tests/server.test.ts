@@ -47,7 +47,10 @@ async function paired(name = "Test phone") {
 	const answer = await send(world.direct, "POST", "/phone/pair", page(own()), JSON.stringify({ code: world.code(), name }))
 	expect(answer.status).toBe(200)
 	const cookie = String(answer.headers["set-cookie"])
-	return { cookie: cookie.split(";")[0]!, whole: cookie, name: JSON.parse(answer.text).phone as string }
+	const { phone, secret } = JSON.parse(answer.text) as { phone: string; secret: string }
+	expect(world.keep()).toBe(phone)
+	const only = cookie.split(";")[0]!
+	return { cookie: only, whole: cookie, name: phone, secret, signs: { cookie: only, "x-projectile-phone": secret } }
 }
 
 test("nobody gets in without pairing, whatever a server in front says about them", async () => {
@@ -86,19 +89,69 @@ test("the cookie stays with our own page", async () => {
 	expect(String(through.headers["set-cookie"])).toContain("Path=/committing/;")
 })
 
+test("another program on the computer gets the cookie, and can do nothing with it", async () => {
+	const phone = await world.paired()
+	// Browsers send a cookie to every port of the same name, so also to a server that an agent started.
+	let got = ""
+	const other = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => ((got = request.headers.get("cookie") ?? got), new Response("Hello")) })
+	const page = await phone.context.newPage()
+	await page.goto(`http://localhost:${other.port}/committing/`)
+	expect(got).toMatch(/^projectile-phone=[0-9a-f]{64}$/)
+	expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([])
+	const secret = (await phone.page.evaluate(() => localStorage.getItem("projectile-committing/secret")))!
+	const headers = { cookie: got, "sec-fetch-site": "same-origin", origin: own(), "content-type": "application/json" }
+	for (const more of [{}, { "x-projectile-phone": "" }, { "x-projectile-phone": got.split("=")[1]! }] as Record<string, string>[]) {
+		for (const path of ["/api/session", "/api/event", "/v1/records", "/phone/settings"]) expect([path, (await send(world.direct, "GET", path, { ...headers, ...more })).status]).toEqual([path, 401])
+		expect((await send(world.direct, "POST", "/phone/leave", { ...headers, ...more }, "{}")).status).toBe(401)
+		expect(JSON.parse((await send(world.direct, "GET", "/phone/state", { ...headers, ...more })).text).phone).toBeNull()
+	}
+	// The other secret alone opens nothing either, and both do.
+	expect((await send(world.direct, "GET", "/api/session", { "x-projectile-phone": secret })).status).toBe(401)
+	expect((await send(world.direct, "GET", "/api/session", { cookie: got, "x-projectile-phone": secret })).status).toBe(200)
+	await phone.context.close()
+	await other.stop(true)
+})
+
+test("a new phone sees and does nothing until the user says on the computer that it's theirs", async () => {
+	const answer = await pair(world.code())
+	const signs = { cookie: String(answer.headers["set-cookie"]).split(";")[0]!, "x-projectile-phone": JSON.parse(answer.text).secret as string }
+	const { phone } = JSON.parse(answer.text) as { phone: string }
+	const ask = (method: string, path: string) => send(world.direct, method, path, { ...signs, ...page(own()) }, method === "GET" ? undefined : "{}")
+	const calls = [["GET", "/api/session"], ["GET", "/api/event"], ["POST", "/api/session"], ["GET", "/v1/records"], ["GET", "/phone/settings"], ["GET", "/phone/limits"], ["PUT", "/phone/push"], ["POST", "/phone/newer"], ["POST", "/phone/leave"]] as const
+	for (const [method, path] of calls) expect([path, (await ask(method, path)).status, (await ask(method, path)).text]).toEqual([path, 403, expect.stringContaining("Say on the computer")])
+	expect(JSON.parse((await ask("GET", "/phone/state")).text)).toMatchObject({ phone, waits: true, newer: [] })
+	expect(world.command("phones").text).toContain(`${phone} (paired 0 days ago, can do nothing until you say that it's yours)`)
+	expect(world.keep()).toBe(phone)
+	expect((await ask("GET", "/api/session")).status).toBe(200)
+	expect(JSON.parse((await ask("GET", "/phone/state")).text)).toMatchObject({ phone, waits: false })
+})
+
+test("the program does nothing for a command of an agent", async () => {
+	const { name } = await paired("Mine")
+	const before = world.command("phones").text
+	const agents: Record<string, string>[] = [{ OPENCODE: "1" }, { PATH: `/tmp/projectile-committing-shells-1-a/never-b:${process.env.PATH}` }]
+	for (const agent of agents) {
+		for (const args of [["pair"], ["phones"], ["keep", name], ["remove", name], ["serve"]]) {
+			const { ok, text } = world.commandWith(agent, ...args)
+			expect([args, ok, text]).toEqual([args, false, expect.stringContaining("Agents may not use this program")])
+		}
+	}
+	expect(world.command("phones").text).toBe(before)
+})
+
 test("the server in front may keep its path in the requests or take it out", async () => {
-	const { cookie } = await paired()
+	const { signs } = await paired()
 	for (const keeps of [true, false]) {
 		world.front.keepsPath = keeps
 		expect((await send(world.url, "GET", "/committing/")).text).toContain("Projectile Committing")
-		expect((await send(world.url, "GET", "/committing/api/project", { cookie })).status).toBe(200)
-		expect((await send(world.url, "GET", "/committing/api/pty", { cookie })).status).toBe(403)
+		expect((await send(world.url, "GET", "/committing/api/project", { ...signs })).status).toBe(200)
+		expect((await send(world.url, "GET", "/committing/api/pty", { ...signs })).status).toBe(403)
 	}
 })
 
 test("another website can't use the phone's cookie", async () => {
-	const { cookie } = await paired()
-	const ask = (headers: Record<string, string>, method = "GET", path = "/api/project") => send(world.direct, method, path, { cookie, ...headers }, method === "GET" ? undefined : "{}")
+	const { signs } = await paired()
+	const ask = (headers: Record<string, string>, method = "GET", path = "/api/project") => send(world.direct, method, path, { ...signs, ...headers }, method === "GET" ? undefined : "{}")
 	expect((await ask({})).status).toBe(200)
 	expect((await ask(page(own()))).status).toBe(200)
 	for (const site of ["https://evil.example", "null", `${own()}.evil.example`, own().replace("http:", "https:")]) {
@@ -115,16 +168,16 @@ test("another website can't use the phone's cookie", async () => {
 })
 
 test("a name that somebody points at this computer doesn't count", async () => {
-	const { cookie } = await paired()
+	const { signs } = await paired()
 	for (const host of ["evil.example", "evil.example:80", "127.0.0.1.evil.example"]) {
-		expect([host, (await send(world.direct, "GET", "/api/project", { cookie, host })).status]).toEqual([host, 421])
+		expect([host, (await send(world.direct, "GET", "/api/project", { ...signs, host })).status]).toEqual([host, 421])
 		expect((await send(world.direct, "GET", "/", { host })).status).toBe(421)
 	}
 })
 
 test("no WebSocket is opened, from our page or another", async () => {
-	const { cookie } = await paired()
-	const upgrade = { cookie, connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": btoa("0123456789abcdef") }
+	const { signs } = await paired()
+	const upgrade = { ...signs, connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": btoa("0123456789abcdef") }
 	for (const site of ["https://evil.example", own()]) {
 		for (const path of ["/api/event", "/api/pty/pty_1/connect"]) {
 			expect((await send(world.direct, "GET", path, { ...upgrade, origin: site })).status).toBe(403)
@@ -133,8 +186,8 @@ test("no WebSocket is opened, from our page or another", async () => {
 })
 
 test("only what the phone needs is passed on", async () => {
-	const { cookie } = await paired()
-	const ask = (method: string, path: string, body?: unknown) => send(world.direct, method, path, { cookie, ...page(own()) }, body === undefined ? undefined : JSON.stringify(body))
+	const { signs } = await paired()
+	const ask = (method: string, path: string, body?: unknown) => send(world.direct, method, path, { ...signs, ...page(own()) }, body === undefined ? undefined : JSON.stringify(body))
 	const session = await world.say("Hello")
 	expect((await ask("GET", `/api/session/${session}/message?limit=80&order=desc`)).status).toBe(200)
 	const refused: [string, string, unknown?][] = [
@@ -146,15 +199,46 @@ test("only what the phone needs is passed on", async () => {
 		["POST", "/mcp", {}],
 		["DELETE", `/api/session/${session}`],
 		["POST", "/api/experimental/fs/write?path=x", {}],
+		// Going back can change files.
+		["POST", `/api/session/${session}/revert/stage`, { messageID: "msg_1", files: false }],
+		["DELETE", `/api/session/${session}/revert`],
 	]
 	for (const [method, path, body] of refused) expect([path, (await ask(method, path, body)).status]).toEqual([path, 403])
 	expect(existsSync(join(world.project, "stolen"))).toBe(false)
+
+	// OpenCode would read the file and put what is in it into the conversation, which the phone can read.
+	const secret = join(world.home, "secret.txt")
+	writeFileSync(secret, "a-secret-of-the-user")
+	for (const uri of [`file://${secret}`, `FILE://${secret}`, secret, ` file://${secret}`, "media:1", "https://example.com/", undefined]) {
+		for (const call of ["prompt", "command"]) {
+			const files = [{ uri: "data:text/plain;base64,aGk=", name: "ok.txt" }, { uri, name: "x.txt" }]
+			expect([call, uri, (await ask("POST", `/api/session/${session}/${call}`, { name: "update-now", text: "Look", files })).status]).toEqual([call, uri, 403])
+		}
+	}
+	expect((await ask("POST", `/api/session/${session}/prompt`, { text: "Look", files: `file://${secret}` })).status).toBe(403)
+	const whole64 = [{ uri: `data:text/plain;base64,${btoa("Lit since 1870")}`, name: "lamp.txt" }]
+	expect((await ask("POST", `/api/session/${session}/prompt`, { text: "Look", files: whole64 })).status).toBe(200)
+	const talk = await until("the message with a file", async () => {
+		const { text } = await ask("GET", `/api/session/${session}/message?limit=80&order=desc`)
+		return text.includes("lamp.txt") ? text : undefined
+	})
+	expect(talk).not.toContain(btoa("a-secret-of-the-user"))
 
 	const inside = encodeURIComponent(world.project)
 	expect((await ask("GET", `/api/agent?location%5Bdirectory%5D=${inside}`)).status).toBe(200)
 	expect((await ask("GET", "/api/agent?location%5Bdirectory%5D=%2Fetc")).status).toBe(403)
 	expect((await ask("POST", "/api/session", { location: { directory: "/etc" } })).status).toBe(403)
 	expect((await ask("POST", "/api/session", {})).status).toBe(403)
+	expect((await ask("POST", "/api/session", { location: { directory: world.project, workspaceID: "x" } })).status).toBe(403)
+	// A new worktree is made of a checkout that OpenCode knows, and nothing else in the call names a place.
+	for (const body of [{ from: "/etc" }, {}, { from: world.project, directory: "/etc" }]) expect([body, (await ask("POST", "/api/worktree", { projectID: "x", ...body })).status]).toEqual([body, 403])
+	// A call for files says which folder it means: OpenCode would take the one that it was started in.
+	for (const path of ["/api/fs/list", "/api/fs/find?query=lamp", "/api/fs/read/notes.md", "/api/vcs/diff?mode=working"]) expect([path, (await ask("GET", path)).status]).toEqual([path, 403])
+	expect((await ask("POST", "/api/experimental/fs/watch", { path: "notes.md" })).status).toBe(403)
+	// Nor does it open a web page or a terminal on the computer.
+	const show = (item: unknown) => ask("POST", `/api/rpc/command-center.canvas/show?location%5Bdirectory%5D=${inside}`, { input: { session, item, beside: false } })
+	expect((await show({ kind: "file", path: "notes.md" })).status).toBe(200)
+	for (const item of [{ kind: "web", address: "https://example.com" }, { kind: "terminal", name: "sh" }]) expect([item, (await show(item)).status]).toEqual([item, 403])
 
 	const config = await ask("GET", `/api/config?location%5Bdirectory%5D=${inside}`)
 	// The adapter works out from these what a session may do. One that is missing would give it more rights.
@@ -173,8 +257,8 @@ test("only what the phone needs is passed on", async () => {
 })
 
 test("an answer can't run as a page of ours", async () => {
-	const { cookie } = await paired()
-	const answer = await send(world.direct, "GET", "/api/project", { cookie })
+	const { signs } = await paired()
+	const answer = await send(world.direct, "GET", "/api/project", { ...signs })
 	expect(answer.headers["content-security-policy"]).toContain("sandbox")
 	expect(answer.headers["x-content-type-options"]).toBe("nosniff")
 	expect(answer.headers["cache-control"]).toBe("no-store")
@@ -183,26 +267,26 @@ test("an answer can't run as a page of ours", async () => {
 })
 
 test("a removed phone is out at once, also from what it still has open", async () => {
-	const { cookie, name } = await paired("Lost phone")
+	const { signs, name } = await paired("Lost phone")
 	const stays = await paired("Kept phone")
 	const { hostname, port } = new URL(world.direct)
-	const listen = (cookie: string) => {
+	const listen = (signs: Record<string, string>) => {
 		const heard = { text: "", closed: false }
 		const socket = connect(Number(port), hostname)
-		socket.write(`GET /api/event HTTP/1.1\r\nhost: ${hostname}:${port}\r\ncookie: ${cookie}\r\nconnection: close\r\n\r\n`)
+		socket.write(`GET /api/event HTTP/1.1\r\nhost: ${hostname}:${port}\r\n${Object.entries(signs).map((one) => one.join(": ")).join("\r\n")}\r\nconnection: close\r\n\r\n`)
 		socket.on("data", (piece) => (heard.text += piece)).on("close", () => (heard.closed = true)).on("error", () => {})
 		return { heard, socket }
 	}
-	const [lost, kept] = [listen(cookie), listen(stays.cookie)]
+	const [lost, kept] = [listen(signs), listen(stays.signs)]
 	await until("both streams", () => lost.heard.text.includes("server.connected") && kept.heard.text.includes("server.connected"))
 	expect(world.command("phones").text).toContain("Lost phone")
 	expect(world.command("remove", name).ok).toBe(true)
 	await until("the end of its stream", () => lost.heard.closed, 2_000)
 	expect(kept.heard.closed).toBe(false)
 	kept.socket.destroy()
-	expect((await send(world.direct, "GET", "/api/project", { cookie })).status).toBe(401)
-	expect((await send(world.url, "GET", "/committing/api/project", { cookie })).status).toBe(401)
-	expect((await send(world.direct, "GET", "/api/project", { cookie: stays.cookie })).status).toBe(200)
+	expect((await send(world.direct, "GET", "/api/project", { ...signs })).status).toBe(401)
+	expect((await send(world.url, "GET", "/committing/api/project", { ...signs })).status).toBe(401)
+	expect((await send(world.direct, "GET", "/api/project", stays.signs)).status).toBe(200)
 	expect(world.command("phones").text).not.toContain("Lost phone")
 	expect(world.command("remove", name).ok).toBe(false)
 })
@@ -213,14 +297,15 @@ test("the program listens on this computer only, and its files are the user's", 
 	// Those in the state 0A listen. 127.0.0.1 stands there backwards.
 	const listening = sockets.map((line) => line.trim().split(/\s+/)).filter((line) => line[1]?.endsWith(`:${port}`) && line[3] === "0A")
 	expect(listening.map((line) => line[1])).toEqual([`0100007F:${port}`])
-	const { cookie } = await paired()
+	const { cookie, secret } = await paired()
 	const data = join(world.home, ".local/share/projectile-committing")
 	for (const file of ["phones.json", "phone.sock", "phone-push-key.json"]) expect([file, statSync(join(data, file)).mode & 0o077]).toEqual([file, 0])
-	expect(readFileSync(join(data, "phones.json"), "utf8")).not.toContain(cookie.split("=")[1]!)
+	const kept = readFileSync(join(data, "phones.json"), "utf8")
+	for (const shown of [cookie.split("=")[1]!, secret]) expect(kept).not.toContain(shown)
 })
 
 test("the tracker gets the window's token, nothing of the browser's, and only after it proved who it is", async () => {
-	const { cookie } = await paired()
+	const { signs } = await paired()
 	const signed: Request[] = []
 	let honest = false
 	const tracker = Bun.serve({
@@ -234,7 +319,7 @@ test("the tracker gets the window's token, nothing of the browser's, and only af
 		},
 	})
 	const file = join(world.home, ".local/share/projectile-committing/tracker.json")
-	const list = () => send(world.direct, "GET", "/v1/records?kind=task", { cookie, ...page(own()) })
+	const list = () => send(world.direct, "GET", "/v1/records?kind=task", { ...signs, ...page(own()) })
 	const none = await list()
 	expect([none.status, JSON.parse(none.text).message]).toEqual([502, "The work tracker isn't running on the computer."])
 	writeFileSync(file, JSON.stringify({ url: `http://127.0.0.1:${tracker.port}`, ...ACCESS }))
@@ -254,7 +339,7 @@ test("the tracker gets the window's token, nothing of the browser's, and only af
 })
 
 test("a change is said to be unsure when the tracker goes away in the middle of it, and a stream ends with the phone", async () => {
-	const { cookie, name } = await paired()
+	const { signs, name } = await paired()
 	const stream = "GET /v1/changes?after=0"
 	const tracker = createServer((socket) => {
 		socket.on("error", () => {})
@@ -273,10 +358,10 @@ test("a change is said to be unsure when the tracker goes away in the middle of 
 	const { port } = tracker.address() as AddressInfo
 	const file = join(world.home, ".local/share/projectile-committing/tracker.json")
 	writeFileSync(file, JSON.stringify({ url: `http://127.0.0.1:${port}`, ...ACCESS }))
-	const change = await send(world.direct, "PUT", "/v1/records/issue_1", { cookie, ...page(own()) }, "{}")
+	const change = await send(world.direct, "PUT", "/v1/records/issue_1", { ...signs, ...page(own()) }, "{}")
 	expect([change.status, JSON.parse(change.text).error]).toEqual([502, "unsure"])
 
-	const open = await fetch(`${world.direct}/v1/changes?after=0`, { headers: { cookie } })
+	const open = await fetch(`${world.direct}/v1/changes?after=0`, { headers: { ...signs } })
 	const reader = open.body!.getReader()
 	expect(new TextDecoder().decode((await reader.read()).value)).toContain(": here")
 	const start = Date.now()

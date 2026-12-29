@@ -4,8 +4,9 @@
 //! 1. It is meant for us (`Host`), so another website's name that points here doesn't count.
 //! 2. It comes from our own page (`Origin`, `Sec-Fetch-Site`), so another website can't use the phone's cookie.
 //! 3. It doesn't ask for a WebSocket. The page needs none.
-//! 4. The files of the page go to anybody. Everything else needs the secret of a paired phone, but for pairing itself.
-//! 5. Only the calls in `calls.rs` go on, as new requests with nothing of the phone's in them but the call.
+//! 4. The files of the page go to anybody. Everything else needs both secrets of a paired phone, but for pairing itself.
+//! 5. Until the user said on the computer that the phone is theirs, it only gets to know that.
+//! 6. Only the calls in `calls.rs` go on, as new requests with nothing of the phone's in them but the call.
 
 use std::convert::Infallible;
 use std::io;
@@ -35,12 +36,14 @@ use crate::calls::{self, Care};
 use crate::files;
 use crate::harness::{Harness, now};
 use crate::page::Page;
-use crate::phones::{Phone, Phones, Subscription};
+use crate::phones::{DAYS, Phone, Phones, Secrets, Subscription};
 use crate::push::Sender;
 
 const COOKIE: &str = "projectile-phone";
-/// As long as browsers keep one.
-const COOKIE_SECONDS: u32 = 400 * 24 * 60 * 60;
+const COOKIE_SECONDS: i64 = DAYS * 24 * 60 * 60;
+/// What the page sends beside the cookie. A browser sends a cookie to every port of the same computer, so another program
+/// there can get it. This secret is kept where only pages of the same port and name can read it.
+const PAGE_SECRET: HeaderName = HeaderName::from_static("x-projectile-phone");
 /// How many connections there can be at once.
 const CONNECTIONS: usize = 256;
 /// How long a phone can take to say what it wants.
@@ -163,6 +166,13 @@ struct Pair {
     name: String,
 }
 
+/// What a phone says about one that was paired after it.
+#[derive(Deserialize)]
+struct Newer {
+    id: String,
+    stays: bool,
+}
+
 impl Server {
     fn phones(&self) -> MutexGuard<'_, Phones> {
         self.phones.lock().expect("nobody panics while holding it")
@@ -238,18 +248,21 @@ impl Server {
             return self.pair(small(request.into_body()).await?, folder);
         }
 
-        let phone = self.phone(headers);
+        let phone = self.phone(headers)?;
         if (&*method, &*path) == ("GET", "/phone/state") {
             let name = phone.as_ref().map(|phone| &phone.name);
-            return Ok(said(&json!({ "phone": name, "push": self.sender.public_key() })));
+            let waits = phone.as_ref().is_some_and(|phone| !phone.mine);
+            let newer: Vec<Value> = match &phone {
+                Some(phone) if phone.mine => self.phones().newer(phone).into_iter().map(newer).collect(),
+                _ => Vec::new(),
+            };
+            let push = self.sender.public_key();
+            return Ok(said(&json!({ "phone": name, "waits": waits, "push": push, "newer": newer })));
         }
         let phone = phone.ok_or_else(|| no(StatusCode::UNAUTHORIZED, "This phone isn't paired."))?;
-        let kept = |done: Result<(), String>| {
-            done.map_err(|problem| {
-                eprintln!("{problem}");
-                no(StatusCode::INTERNAL_SERVER_ERROR, "The computer couldn't write it down.")
-            })
-        };
+        if !phone.mine {
+            return Err(no(StatusCode::FORBIDDEN, "Say on the computer that this device is yours."));
+        }
         match (&*method, &*path) {
             ("GET", "/phone/settings") => {
                 let settings: Option<types::Settings> = kept_settings(&self.settings)?;
@@ -272,8 +285,16 @@ impl Server {
                 kept(self.phones().subscribe(&phone, None))?;
                 Ok(said(&json!({})))
             }
+            ("POST", "/phone/newer") => {
+                let Newer { id, stays } = small(request.into_body()).await?;
+                let known = kept(self.phones().say_of_newer(&phone, &id, stays))?;
+                if known && !stays {
+                    eprintln!("{} removed a phone that was paired after it.", phone.name);
+                }
+                Ok(said(&json!({ "known": known })))
+            }
             ("POST", "/phone/leave") => {
-                kept(self.phones().remove(&phone.name).map(|_| ()))?;
+                kept(self.phones().remove(&phone.id).map(|_| ()))?;
                 eprintln!("{} removed itself.", phone.name);
                 let mut answer = said(&json!({}));
                 let cookie = cookie("", &folder.expect("a POST has a page"), 0);
@@ -298,30 +319,33 @@ impl Server {
 
     fn pair(&self, pair: Pair, folder: &str) -> Result<Answer, No> {
         let paired = self.phones().pair(&pair.code, &pair.name, now());
-        let secret = paired.map_err(|problem| {
+        let secrets = paired.map_err(|problem| {
             eprintln!("A phone wasn't paired: {problem}");
             no(StatusCode::CONFLICT, problem)
         })?;
-        let Some(secret) = secret else {
+        let Some(secrets) = secrets else {
             eprintln!("A phone tried to pair with a code that isn't right or no longer counts.");
             let why = "This code isn't right, or it no longer counts. Make a new one on the computer.";
             return Err(no(StatusCode::FORBIDDEN, why));
         };
-        let name = self.phones().who(&secret).expect("just paired").name.clone();
-        eprintln!("{name} is paired.");
-        let mut answer = said(&json!({ "phone": name }));
-        answer.headers_mut().insert(header::SET_COOKIE, cookie(&secret, folder, COOKIE_SECONDS));
+        let name = self.phones().who(&secrets).expect("just paired").name.clone();
+        eprintln!("{name} is paired, and waits until you say on the computer that it's yours.");
+        let mut answer = said(&json!({ "phone": name, "secret": secrets.page }));
+        answer.headers_mut().insert(header::SET_COOKIE, cookie(&secrets.cookie, folder, COOKIE_SECONDS));
         Ok(answer)
     }
 
-    /// The paired phone that asks, by its cookie. No other header counts.
-    fn phone(&self, headers: &HeaderMap) -> Option<Phone> {
+    /// The paired phone that asks, by its cookie and the secret of its page. No other header counts.
+    fn phone(&self, headers: &HeaderMap) -> Result<Option<Phone>, No> {
+        let page = text(headers, &PAGE_SECRET).unwrap_or_default();
         let cookies = headers.get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok());
         let ours = cookies.flat_map(|all| all.split(';')).filter_map(|one| one.trim().split_once('='));
         // Another app on the same server can have set one of the same name.
         let secrets = ours.filter(|(name, _)| *name == COOKIE).map(|(_, secret)| secret).take(4);
-        let phones = self.phones();
-        secrets.into_iter().find_map(|secret| phones.who(secret).cloned())
+        let mut phones = self.phones();
+        kept(phones.end_old(now()))?;
+        let mut secrets = secrets.map(|cookie| Secrets { cookie: cookie.to_owned(), page: page.to_owned() });
+        Ok(secrets.find_map(|secrets| phones.who(&secrets).cloned()))
     }
 
     /// Sends the call to OpenCode or the tracker, and the answer back.
@@ -367,6 +391,7 @@ impl Server {
                 Some(Care::MakesWorktree) => folders.push(calls::folder_of_worktree(&body).ok_or_else(refused)?),
                 Some(Care::InFolder) if folders.is_empty() => return Err(refused()),
                 Some(Care::Shows) if !calls::may_show(&body) => return Err(refused()),
+                Some(Care::Brings) if !calls::brings_its_files(&body) => return Err(refused()),
                 _ => {}
             }
             if !folders.iter().all(|folder| self.harness.knows(folder)) {
@@ -538,6 +563,17 @@ impl Server {
     }
 }
 
+fn kept<T>(done: Result<T, String>) -> Result<T, No> {
+    done.map_err(|problem| {
+        eprintln!("{problem}");
+        no(StatusCode::INTERNAL_SERVER_ERROR, "The computer couldn't write it down.")
+    })
+}
+
+fn newer(phone: &Phone) -> Value {
+    json!({ "id": phone.id, "name": phone.name, "paired": phone.paired })
+}
+
 /// Why this program can't go on with a tracker that answered `health`.
 fn other_format(health: &str) -> Option<String> {
     let format = serde_json::from_str::<Value>(health).unwrap_or_default()["format"].as_u64();
@@ -555,7 +591,7 @@ fn kept_settings(file: &std::path::Path) -> Result<Option<types::Settings>, No> 
 }
 
 /// `Secure` and `HttpOnly` keep the secret off the network and away from scripts, `SameSite` from other websites.
-fn cookie(secret: &str, folder: &str, seconds: u32) -> HeaderValue {
+fn cookie(secret: &str, folder: &str, seconds: i64) -> HeaderValue {
     let cookie = format!("{COOKIE}={secret}; Path={folder}; Max-Age={seconds}; Secure; HttpOnly; SameSite=Strict");
     cookie.try_into().expect("a path and a secret have plain letters")
 }

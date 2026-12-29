@@ -76,6 +76,11 @@ test("it is refused however it is started, and its name elsewhere means nothing"
 		"cat x | opencode run",
 		"(cd /tmp && opencode api get /)",
 		"just -c opencode api get /",
+		"projectile-committing-phone pair",
+		"target/release/projectile-committing-phone pair",
+		"timeout 5 projectile-committing-phone serve --listen 0.0.0.0:80",
+		"sh -c 'projectile-committing-phone keep iPhone'",
+		"env -u OPENCODE projectile-committing-phone pair",
 	])
 		expect([command, judged(command)]).toEqual([command, "deny"])
 	expect(judged("oc api get /", (name) => (name === "oc" ? "/opt/opencode" : undefined))).toBe("deny")
@@ -112,6 +117,10 @@ test("it is refused however it is started, and its name elsewhere means nothing"
 		"find crates -name opencode",
 		"git commit -m 'opencode api'",
 		"env RUST_LOG=opencode cargo test",
+		"projectile-committing-phone --help",
+		"cargo build -p phone-server",
+		"ls target/release/projectile-committing-phone",
+		"git log --grep projectile-committing-phone",
 	])
 		expect([command, judged(command)]).toEqual([command, undefined])
 })
@@ -153,6 +162,28 @@ test("on a server that it could find, an agent can't act as the user with it", a
 	// The user's own way to the same goes on working, so the calls above are right.
 	expect(Bun.spawnSync([program, "api", ...["post", `/api/session/${other}/permission/${asked!.id}/reply`, "-d", '{"decision":"once"}']], { env: { HOME: server.home, PATH: process.env.PATH, OPENCODE_CONFIG_DIR: join(server.home, "config") } }).exitCode).toBe(0)
 	await until("the approval", () => existsSync(join(project, "approved")))
+}, LIMIT)
+
+test("an agent gets no code that pairs a phone, however it runs the program", async () => {
+	const project = server.project("phone")
+	const session = await server.session(project)
+	// Stands for the program, so this doesn't need to be built. That itself refuses too (`crates/phone-server`).
+	const phone = join(server.home, "bin/projectile-committing-phone")
+	writeFileSync(phone, "#!/bin/sh\necho ABCD-EFGH\n", { mode: 0o755 })
+	expect(Bun.spawnSync([phone, "pair"]).stdout.toString()).toContain("ABCD-EFGH")
+	writeFileSync(join(project, "pair.sh"), "projectile-committing-phone pair\n")
+	for (const [command, says] of [
+		["projectile-committing-phone pair", "Agents may not use the program"],
+		[`${phone} pair`, "Agents may not use the program"],
+		["sh pair.sh", "whoever pairs a phone can act as the user"],
+	] as const) {
+		const { output } = await server.shell(session, command)
+		expect([command, output]).toEqual([command, expect.stringContaining(says)])
+		expect(output).not.toContain("ABCD-EFGH")
+	}
+	// The stand-in says the same to everything.
+	expect((await server.shell(session, "projectile-committing-phone --help")).output).toContain("ABCD-EFGH")
+	expect(server.seen()).toContain("`projectile-committing-phone`")
 }, LIMIT)
 
 test("the server's password is nowhere in an agent's reach", async () => {

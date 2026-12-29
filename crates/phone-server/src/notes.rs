@@ -11,6 +11,7 @@ use types::tracker::Content;
 use types::{Outcome, Settings, Store, Time};
 
 use crate::files;
+use crate::phones::Phone;
 
 /// What is dealt with this soon needs no notification: the user is at the computer.
 pub const GRACE: i64 = 4_000;
@@ -38,6 +39,17 @@ impl Note {
     /// What the page's worker gets (`crates/phone/page/worker.js`).
     pub fn message(&self) -> String {
         json!({ "about": self.about, "title": self.title, "text": self.text, "opens": self.opens }).to_string()
+    }
+}
+
+/// That another phone was paired. It comes whatever the settings say, because it may be a stranger's.
+pub fn paired(phone: &Phone) -> Note {
+    Note {
+        about: format!("paired/{}", phone.id),
+        title: format!("{} was paired", phone.name),
+        text: "It would answer approvals and write to your agents. If it isn't yours, open the app and remove it."
+            .into(),
+        opens: "home".into(),
     }
 }
 
@@ -145,13 +157,13 @@ impl Notes {
         Ok(Notes { file, sent, told, waits: HashMap::new() })
     }
 
-    /// What to send now to `phones`, which are addresses at push services. Call it again and again: something is due
+    /// What to send now to `phones`, which are addresses at push services, each with what only that phone is told. Call it again and again: something is due
     /// only after it was wanted for [`GRACE`], and not any more once it was dealt with.
     pub fn due(
         &mut self,
         store: &Store,
         settings: &Settings,
-        phones: &[String],
+        phones: &[(String, Vec<Note>)],
         now: Time,
     ) -> Result<Vec<Due>, String> {
         if phones.is_empty() {
@@ -163,7 +175,8 @@ impl Notes {
             self.save()?;
         }
         let wanted = wanted(store, settings, self.sent.since.expect("set above"), now);
-        let all = phones.iter().flat_map(|phone| wanted.iter().map(move |note| (phone, note)));
+        let wanted = &wanted;
+        let all = phones.iter().flat_map(|(phone, own)| own.iter().chain(wanted).map(move |note| (phone, note)));
         let new: Vec<(&String, &Note)> =
             all.filter(|(phone, note)| !self.told.contains(&((*phone).clone(), note.about.clone()))).collect();
         let before = std::mem::take(&mut self.waits);
@@ -211,7 +224,7 @@ impl Notes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::phones::tests::Folder;
+    use crate::phones::{Phones, tests::Folder};
     use types::{Request, Session, Update, recordings};
 
     const PHONE: &str = "https://web.push.apple.com/a";
@@ -233,7 +246,7 @@ mod tests {
     #[test]
     fn a_request_is_told_once_also_after_a_restart() {
         let folder = Folder::new();
-        let (mut store, settings, phones) = (Store::default(), Settings::default(), [PHONE.to_owned()]);
+        let (mut store, settings, phones) = (Store::default(), Settings::default(), [(PHONE.to_owned(), Vec::new())]);
         store.apply(Update::Asked(asked()));
         let mut notes = Notes::read(&folder.0).unwrap();
         assert_eq!(notes.due(&store, &settings, &phones, 0), Ok(Vec::new()));
@@ -251,7 +264,7 @@ mod tests {
     #[test]
     fn what_was_answered_is_not_told() {
         let folder = Folder::new();
-        let (mut store, settings, phones) = (Store::default(), Settings::default(), [PHONE.to_owned()]);
+        let (mut store, settings, phones) = (Store::default(), Settings::default(), [(PHONE.to_owned(), Vec::new())]);
         let mut notes = Notes::read(&folder.0).unwrap();
         store.apply(Update::Asked(asked()));
         assert_eq!(notes.due(&store, &settings, &phones, 0), Ok(Vec::new()));
@@ -264,7 +277,7 @@ mod tests {
     #[test]
     fn a_message_that_does_not_get_through_is_sent_again_and_then_given_up() {
         let folder = Folder::new();
-        let (mut store, settings, phones) = (Store::default(), Settings::default(), [PHONE.to_owned()]);
+        let (mut store, settings, phones) = (Store::default(), Settings::default(), [(PHONE.to_owned(), Vec::new())]);
         store.apply(Update::Asked(asked()));
         let mut notes = Notes::read(&folder.0).unwrap();
         notes.due(&store, &settings, &phones, 0).unwrap();
@@ -277,6 +290,23 @@ mod tests {
             now += AGAIN;
         }
         assert_eq!(notes.due(&store, &settings, &phones, now), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_new_phone_is_told_once_to_the_one_before_it_whatever_the_settings_are() {
+        let folder = Folder::new();
+        let settings = Settings { notifications: Notifications::Off, ..Settings::default() };
+        let mut all = Phones::read(&folder.0).unwrap();
+        let code = all.new_code(0);
+        all.pair(&code, "iPhone", 7).unwrap().unwrap();
+        let (new, about) = (paired(&all.all()[0]), format!("paired/{}", all.all()[0].id));
+        let phones = [(PHONE.to_owned(), vec![new]), ("https://web.push.apple.com/b".into(), Vec::new())];
+        let mut notes = Notes::read(&folder.0).unwrap();
+        notes.due(&Store::default(), &settings, &phones, 0).unwrap();
+        let due = notes.due(&Store::default(), &settings, &phones, GRACE).unwrap();
+        assert_eq!((abouts(&due), &*due[0].phone), (vec![&*about], PHONE));
+        notes.done(&due[0]).unwrap();
+        assert_eq!(notes.due(&Store::default(), &settings, &phones, 9 * GRACE), Ok(Vec::new()));
     }
 
     #[test]
