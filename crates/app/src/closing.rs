@@ -10,7 +10,7 @@ use look::{Look, size, space, text};
 use rune::{CloseResponse, El, Tx, col, row};
 
 use crate::app::App;
-use crate::parts::display;
+use crate::parts::{display, voice};
 
 /// Until then it only looks as if the window took a moment.
 const SAYS: Duration = Duration::from_secs(1);
@@ -28,6 +28,7 @@ pub fn asked(s: &mut App, tx: &mut Tx) -> CloseResponse {
     if s.closing.is_some() {
         return CloseResponse::Close;
     }
+    voice::end(s, tx);
     display::quit(s, tx);
     if waits_for(s).is_empty() {
         return CloseResponse::Close;
@@ -86,6 +87,8 @@ pub fn layer(s: &App) -> Option<El> {
         .child(col().w_full().gap(space::XS).children(lines))
         .child(rune::text(words).font(text::SMALL).color(look.muted).wrap())
         .child(buttons);
+    // As "Keep it open".
+    let card = card.on_escape(|s: &mut App, _: &mut Tx| s.closing = None);
     let ground = col().key("closing-ground").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center();
     Some(ground.fill(rune::Color::BLACK.alpha(0.6)).child(card))
 }

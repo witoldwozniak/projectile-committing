@@ -13,7 +13,7 @@ use types::{
     Update, UserMessage,
 };
 
-use crate::dictation::Heard;
+use crate::dictation::{self, Heard};
 use crate::draft::Comes;
 use crate::scenes::{HARBOR, Script, Window, model, picture, queue_stopped, window, with};
 use crate::{Attached, Chip, Draft, Kind, Picked, State, Written, commands};
@@ -2612,6 +2612,37 @@ fn without_hex_the_microphone_says_so() {
 }
 
 #[test]
+fn a_dictation_that_makes_way_leaves_its_words() {
+    let mut drawn = on(with(Look::dark(), SESSION, "Before"));
+    // The user may have stopped it already, and wait for the last words.
+    for ends in [false, true] {
+        click(&mut drawn, "dictate-ses_lighthouse");
+        hears(&mut drawn, Heard::SoFar("and more".into()));
+        if ends {
+            click(&mut drawn, "dictate-ses_lighthouse");
+        }
+        drawn.update(|s, _| dictation::leave(s));
+        assert!(!dictation::goes_on(&drawn.state));
+        hears(&mut drawn, Heard::All("something else".into()));
+    }
+    assert_eq!(text(&drawn), "Before and more and more");
+    type_in(&mut drawn, "!");
+    assert!(text(&drawn).contains('!'), "it can be written in again");
+}
+
+#[test]
+fn a_dictation_into_a_message_that_waits_leaves_its_words_there() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    click(&mut drawn, "change-ses_harbor-msg_3");
+    let before = drawn.state.part.draft(HARBOR).unwrap().edit.text.clone();
+    drawn.update(|s, _| dictation::toggle(s, HARBOR));
+    hears(&mut drawn, Heard::SoFar("and more".into()));
+    drawn.update(|s, _| dictation::leave(s));
+    let draft = drawn.state.part.draft(HARBOR).unwrap();
+    assert_eq!((&*draft.edit.text, draft.changing()), (&*format!("{before} and more"), Some("msg_3")));
+}
+
+#[test]
 fn a_message_that_comes_back_does_not_mix_with_the_words() {
     let mut drawn = on(with(Look::dark(), SESSION, "sent"));
     press(&mut drawn, Key::Enter);
@@ -2764,6 +2795,55 @@ fn a_message_that_waits_with_files_says_so() {
     let waiting = vec![Waiting { message, when: When::Queued }];
     hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting });
     assert!(drawn.find("waits-ses_harbor-msg_9").is_some());
+}
+
+const ELSEWHERE: &str = "ses_elsewhere";
+
+/// The chat of the harbor, that of the lighthouse beside it as on the display, and a field of somebody else.
+fn two_chats(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
+    let edit = &s.part.draft(ELSEWHERE).unwrap().edit;
+    let field = rune::text_input(edit, look::text::BODY)
+        .key("elsewhere")
+        .size(100.0, 30.0)
+        .on_edit(|s: &mut Window| &mut s.part.draft_mut(ELSEWHERE).unwrap().edit);
+    let chat = |session: &str| rune::col().w(400.0).child(crate::view(s, session));
+    rune::row().w_full().h_full().child(chat(HARBOR)).child(chat(SESSION)).child(field)
+}
+
+#[test]
+fn escape_stops_the_agent_of_the_text_box_that_has_the_keyboard() {
+    let both = || {
+        let mut stage = window(Look::dark(), HARBOR);
+        for session in [SESSION, ELSEWHERE] {
+            stage.part.insert(Draft::new(session.into(), "/work".into()));
+        }
+        let mut drawn = draw(stage, (1000.0, 700.0), two_chats);
+        for session in [HARBOR, SESSION] {
+            hear(&mut drawn, Update::Works { session: session.into(), works: true });
+        }
+        drawn
+    };
+    let stops = |drawn: &Drawn| {
+        let asked = asked(drawn).into_iter();
+        asked.filter(|ask| matches!(ask, Ask::Stop { .. })).collect::<Vec<_>>()
+    };
+    let stop = |session: &str| vec![Ask::Stop { session: session.into() }];
+    for session in [HARBOR, SESSION] {
+        let mut drawn = both();
+        click(&mut drawn, &format!("text-box-{session}/prompt"));
+        press(&mut drawn, Key::Escape);
+        assert_eq!(stops(&drawn), stop(session));
+    }
+    // Without the keyboard in either, it is for the conversation.
+    let mut drawn = both();
+    press(&mut drawn, Key::Escape);
+    assert_eq!(stops(&drawn), stop(HARBOR));
+    // A field elsewhere only lets go of the keyboard.
+    let mut drawn = both();
+    click(&mut drawn, "elsewhere");
+    assert_eq!(drawn.presented_focus_key(), Some("elsewhere"));
+    press(&mut drawn, Key::Escape);
+    assert_eq!((stops(&drawn), drawn.presented_focus_key()), (Vec::new(), None));
 }
 
 /// Nothing is chosen in a list where nothing fits.

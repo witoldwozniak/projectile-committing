@@ -33,6 +33,8 @@ pub struct Temporary {
     asked: BTreeMap<Ticket, Asked>,
     /// The files that are kept as soon as they are saved, on whose display, and until when that may take.
     waits: BTreeMap<At, (String, f64)>,
+    /// The files that may have been moved, and when the window looks for them.
+    lost: Vec<(f64, Move)>,
     /// The files that were moved, and how long their tabs may take to follow.
     moved: BTreeMap<At, f64>,
     /// The trash of each folder, as it was last asked for.
@@ -44,11 +46,9 @@ pub struct Temporary {
 }
 
 enum Asked {
-    /// `until`: how long its editor stays out of sight for it. `None`: it took longer, and the editor is back.
-    Keep {
-        place: At,
-        until: Option<f64>,
-    },
+    Keep(Move),
+    /// Nobody knows whether the file was moved, so the new files of its folder are listed.
+    Where(Move),
     /// The user wants to see it, or nobody asked.
     Trash {
         directory: String,
@@ -59,6 +59,19 @@ enum Asked {
         directory: String,
         id: String,
     },
+}
+
+/// A file on its way into the project.
+#[derive(Clone)]
+struct Move {
+    session: String,
+    place: At,
+    /// When the user hears that it takes long. `None`: they have.
+    long: Option<f64>,
+    /// Why there was no clear answer.
+    why: String,
+    /// How often it was seen in its old place since then.
+    seen: usize,
 }
 
 /// The trash of a project (format/README.md, "The display").
@@ -102,10 +115,11 @@ fn ask<H: EditorsHost>(s: &mut H, session: &str, directory: &str, method: &str, 
 /// Whether the file is on its way into the project. Its editor isn't drawn then: what somebody typed now would go into the
 /// old file.
 pub fn is_moving(state: &State, place: &At) -> bool {
-    let Temporary { waits, moved, asked, .. } = &state.temporary;
+    let Temporary { waits, lost, moved, asked, .. } = &state.temporary;
     waits.contains_key(place)
         || moved.contains_key(place)
-        || asked.values().any(|one| matches!(one, Asked::Keep { place: of, until: Some(_) } if of == place))
+        || lost.iter().any(|(_, of)| of.place == *place)
+        || asked.values().any(|one| matches!(one, Asked::Keep(of) | Asked::Where(of) if of.place == *place))
 }
 
 /// Moves the file into the project once all that the user did is in it. Its page finishes what is open, such as a cell.
@@ -161,28 +175,54 @@ fn needs_the_user(state: &State, place: &At) -> bool {
     matches!(stands, Some(Stands::Unsaved(_) | Stands::Torn { .. } | Stands::Shut(_)))
 }
 
-/// Brings back the editors of files whose move takes too long.
-fn come_back<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
+/// Looks for the files that nobody knows the place of, and says so when a move takes long. The editor stays away until it
+/// is known: what is typed before could end up in a second file.
+fn find<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
     let now = s.clock();
+    let temporary = &mut s.editors_mut().temporary;
+    let (due, later) = std::mem::take(&mut temporary.lost).into_iter().partition(|(at, _)| now >= *at);
+    temporary.lost = later;
+    let asked = temporary.asked.values_mut().filter_map(|asked| match asked {
+        Asked::Keep(of) | Asked::Where(of) => Some(of),
+        _ => None,
+    });
     let mut late = Vec::new();
-    for asked in s.editors_mut().temporary.asked.values_mut() {
-        let Asked::Keep { place, until } = asked else { continue };
-        match *until {
+    for of in asked.chain(temporary.lost.iter_mut().map(|(_, of)| of)) {
+        match of.long {
             Some(at) if now >= at => {
-                *until = None;
-                late.push(place.clone());
+                of.long = None;
+                late.push(of.place.1.clone());
             }
             Some(at) => tx.wake_after(Duration::from_secs_f64(at - now)),
             None => {}
         }
     }
-    for place in late {
-        finish(s.editors(), &place, false);
+    temporary.lost.iter().for_each(|(at, _)| tx.wake_after(Duration::from_secs_f64(at - now)));
+    let due: Vec<(f64, Move)> = due;
+    for (_, of) in due {
+        let (session, directory) = (of.session.clone(), of.place.0.clone());
+        ask(s, &session, &directory, "trash", json!({}), Asked::Where(of));
+    }
+    for path in late {
         s.say(format!(
-            "Moving {} into the project takes long. You can go on in it. What you change is saved once that is answered.",
-            name(&place.1)
+            "Moving {} into the project takes long. Its editor comes back as soon as it is known where the file is.",
+            name(&path)
         ));
     }
+}
+
+/// The file is in the project now. Its tab gets the new name by itself.
+fn arrived<H: EditorsHost>(s: &mut H, place: At) {
+    let until = s.clock() + SAVES;
+    let state = s.editors_mut();
+    state.files.get_mut(&place).into_iter().for_each(|file| file.held = false);
+    state.temporary.moved.insert(place, until);
+}
+
+/// The file stays where it is.
+fn stays<H: EditorsHost>(s: &mut H, place: &At, why: &str) {
+    let_go(s.editors_mut(), place);
+    s.say(format!("{} isn't kept: {why}", name(&place.1)));
 }
 
 /// Nothing moves the file any more.
@@ -196,7 +236,7 @@ fn let_go(state: &mut State, place: &At) {
 /// Keeps what is saved by now.
 pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
     look(s, tx);
-    come_back(s, tx);
+    find(s, tx);
     let now = s.clock();
     let state = s.editors_mut();
     let mut moved = std::mem::take(&mut state.temporary.moved);
@@ -209,7 +249,8 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
             s.editors_mut().temporary.waits.remove(&place);
         } else if is_done(s.editors(), &place) {
             s.editors_mut().temporary.waits.remove(&place);
-            let asked = Asked::Keep { place: place.clone(), until: Some(now + SAVES) };
+            let (why, long) = (String::new(), Some(now + SAVES));
+            let asked = Asked::Keep(Move { session: session.clone(), place: place.clone(), long, why, seen: 0 });
             ask(s, &session, directory, "keep", json!({"session": session, "path": path}), asked);
             if let Some(file) = s.editors_mut().files.get_mut(&place) {
                 file.held = true;
@@ -240,18 +281,17 @@ pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         s.editors_mut().temporary.looks = None;
         // No answer comes any more to what was asked before.
         for asked in std::mem::take(&mut s.editors_mut().temporary.asked).into_values() {
-            if let Asked::Keep { place, .. } = asked {
-                let_go(s.editors_mut(), &place);
-                s.say(format!(
-                    "The connection broke while {} was kept. It may be in the project already.",
-                    name(&place.1)
-                ));
+            if let Asked::Keep(mut of) | Asked::Where(mut of) = asked {
+                of.why = "the connection broke.".to_owned();
+                s.editors_mut().temporary.lost.push((now, of));
             }
         }
         return;
     }
     let Update::Display { ticket: Some(ticket), answer, .. } = update else { return };
     let Some(asked) = s.editors_mut().temporary.asked.remove(ticket) else { return };
+    // No answer in time isn't a no: the server may still do it.
+    let is_clear = !matches!(answer, Err(DisplayRefusal::Failed(_)));
     let answer = answer.as_ref().map_err(|refusal| match refusal {
         DisplayRefusal::NoPlugin => "this OpenCode server doesn't have the plugin of the display.",
         DisplayRefusal::Refused(why) | DisplayRefusal::Failed(why) => why,
@@ -259,16 +299,21 @@ pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     let odd = |answer: &Value| format!("The display's plugin gave an answer that this window doesn't know: {answer}");
     match (asked, answer) {
         // Its tab gets the new name by itself.
-        (Asked::Keep { place, .. }, Ok(_)) => {
-            let state = s.editors_mut();
-            // What was typed since it took long can't be written there any more. The user is told, and finds it under "+".
-            state.files.get_mut(&place).into_iter().for_each(|file| file.held = false);
-            state.temporary.moved.insert(place, now + SAVES);
+        (Asked::Keep(of), Ok(_)) => arrived(s, of.place),
+        (Asked::Keep(of), Err(why)) if is_clear => stays(s, &of.place, why),
+        (Asked::Keep(of), Err(why)) => {
+            s.editors_mut().temporary.lost.push((now, Move { why: why.to_owned(), ..of }));
         }
-        (Asked::Keep { place, .. }, Err(why)) => {
-            let_go(s.editors_mut(), &place);
-            s.say(format!("{} isn't kept: {why}", name(&place.1)));
-        }
+        (Asked::Where(mut of), answer) => match answer.map(Trash::deserialize) {
+            Ok(Ok(trash)) if !trash.new.iter().any(|new| new.path == of.place.1) => arrived(s, of.place),
+            // The server may have looked before it did what it was asked first, so it is looked at twice.
+            Ok(Ok(_)) if of.seen > 0 => stays(s, &of.place, &of.why),
+            Ok(Ok(_)) => {
+                of.seen += 1;
+                s.editors_mut().temporary.lost.push((now + SOON, of));
+            }
+            Ok(Err(_)) | Err(_) => s.editors_mut().temporary.lost.push((now + SOON, of)),
+        },
         (Asked::Trash { directory, .. }, Ok(answer)) => match Trash::deserialize(answer) {
             Ok(trash) => drop(s.editors_mut().temporary.trash.insert(directory, trash)),
             Err(_) => s.say(odd(answer)),
