@@ -153,9 +153,9 @@ The same task for several models, which the user compares without knowing whose 
   ended as failed. One that waits for the user or for a limit isn't, a command may be silent as long as OpenCode lets it run, and
   time in which the computer slept doesn't count.
 
-What stays open: all worktrees share one Git repository. Commands are judged by their text, as in [../setups](../setups/README.md), so a script
-that lists the branches or reads the folders beside its own finds the others. A command that names a commit of another attempt
-shows it. An attempt can also start a program that asks GitHub, but nothing of the others is there.
+What stays open: all worktrees share one Git repository, and whoever knows the hash of a commit of another attempt can look at it or
+take it over. Commands are judged by their text, as in [../setups](../setups/README.md), so a script
+that lists the branches or reads the folders beside its own finds the others. An attempt can also start a program that asks GitHub, but nothing of the others is there.
 
 ## What is known not to work
 

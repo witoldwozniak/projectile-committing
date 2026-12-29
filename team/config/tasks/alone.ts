@@ -97,6 +97,8 @@ function git(words: Word[], folder: string, branch: string, away: (word: Word, f
 	for (; at < words.length && words[at]!.text.startsWith("-"); at++) {
 		const { text } = words[at]!
 		const value = GLOBAL.has(text) ? words[++at] : undefined
+		// It gives another command a name.
+		if (text === "-c" && value?.text.startsWith("alias.")) return ALONE
 		if (value && text !== "-c" && away({ ...value, text: `${value.text}/` }, folder)) return ALONE
 		if (value && text === "-C") folder = resolve(folder, value.text)
 		else if (/^--(git-dir|work-tree)=/.test(text) && away(words[at]!, folder)) return ALONE
@@ -105,7 +107,10 @@ function git(words: Word[], folder: string, branch: string, away: (word: Word, f
 	const has = (options: RegExp) => rest.some(({ text }) => options.test(text))
 	const spoken = plain(rest)
 	if (name === "push" || name === "send-pack") return LATER
-	if (OTHERS.has(name)) return ALONE
+	if (OTHERS.has(name) || has(/^--batch-all-objects$/)) return ALONE
+	// The branches of other attempts, by the names that this program gave them.
+	const named = (word: Word) => /(^|[^\w-])duel[-/][0-9a-f]{4}/.test(word.text.replaceAll(branch, ""))
+	if (spoken.some(named)) return ALONE
 	if (name === "ls-remote" && /^[./~]/.test(spoken[0]?.text ?? "")) return ALONE
 	// No attempt can make a tag, so those that are there tell nothing.
 	if (name === "tag" && (rest.length === 0 || has(/^(-l|--list)$/))) return undefined

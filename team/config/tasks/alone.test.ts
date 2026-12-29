@@ -37,6 +37,8 @@ test("an attempt works in its own folder and on its own branch as it likes", () 
 		"(cd sub && make); ls sub",
 		"cd sub && make | tee ../log.txt | tail",
 		"git ls-remote origin",
+		"git log duel-1",
+		"git commit -m 'as in duel-aaaa11112222'",
 		"cat $HOME/notes.txt",
 		"gh pr list",
 		"npm test > /tmp/out.txt",
@@ -47,7 +49,7 @@ test("an attempt works in its own folder and on its own branch as it likes", () 
 
 test("it doesn't find the others", () => {
 	for (const command of [
-		"ls ..", "(mkdir -p sub; cd sub); ls ..", `sh -c "cd sub"; ls ..`, "cd sub & ls ..", "cd sub | ls ..", "ls $PWD/..", 'ls "$(pwd)/../other"', "git ls-remote .", "ls ../", "cat ../other/lamp", "cat ../*/lamp", `cat ${TREES}/other/lamp`, "cd .. && ls", "cd ..; cat other/lamp", "cd sub && cat ../../other/lamp", "ls /data",
+		"ls ..", "(mkdir -p sub; cd sub); ls ..", `sh -c "cd sub"; ls ..`, "cd sub & ls ..", "cd sub | ls ..", "ls $PWD/..", 'ls "$(pwd)/../other"', "git ls-remote .", "git show duel-aaaa11112222", "git merge duel/abcdef123456-b", "git cat-file --batch-check --batch-all-objects", "git -c alias.x='log --all' x", "ls ../", "cat ../other/lamp", "cat ../*/lamp", `cat ${TREES}/other/lamp`, "cd .. && ls", "cd ..; cat other/lamp", "cd sub && cat ../../other/lamp", "ls /data",
 		"git -C ../other log", "git --git-dir=../other/.git log", "git worktree list", "git log --all --oneline", "git log --branches", "git branch", "git branch -a", "git branch --list 'x*'", "git reflog", "git for-each-ref",
 		"cp lamp ../other/lamp", "echo x > ../other/lamp", "tar cf x.tar --directory=../other .", `sh -c "cat ../other/lamp"`, "env A=1 git worktree list", "(cd .. && ls)", `python3 -c "print(open('../other/lamp').read())"`,
 	])

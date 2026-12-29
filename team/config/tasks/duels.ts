@@ -3,8 +3,8 @@
 // only those. How each attempt goes is followed like any other task (manager.ts). Here is what is different until the choice:
 // nobody hears whose an attempt is or how long it took, and the attempts don't find each other.
 
-import { existsSync, realpathSync } from "node:fs"
-import { dirname, resolve } from "node:path"
+import { existsSync, readFileSync, realpathSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
 import { PLENTY, run } from "../setups/run.ts"
 import { ALONE, refusesCommand } from "./alone.ts"
 import type { Choice, Harness, Session } from "./harness.ts"
@@ -214,14 +214,21 @@ export class Duels {
 		if (!home) return
 		const all = attempts.filter((task) => task !== undefined)
 		for (const { id, fields } of all) if (fields.model) known.models[id] = fields.model
-		const [models, providers] = [await harness.models(home), await harness.providers(home)]
+		// Without any model nothing can begin, and the other tasks don't wait for that.
+		const none = (problem: unknown) => {
+			if (problem instanceof Refused) return problem.message
+			throw problem
+		}
+		const loaded = await harness.models(home).catch(none)
+		const models = typeof loaded === "string" ? [] : loaded
+		const providers = await harness.providers(home)
 		known.names = [...new Set(Object.values(known.models).flatMap(({ provider, id }) => [provider, id, ...models.filter((one) => one.providerID === provider && one.id === id).map(({ name }) => name ?? id), ...providers.filter((one) => one.id === provider).map(({ name }) => name)]))]
 		const place = given?.fields.place
 		if (place && "new_worktree" in place) {
 			const found = await git(place.new_worktree.of, "rev-parse", "--verify", `${place.new_worktree.branch ?? "HEAD"}^{commit}`)
 			if (found.ok) known.base = found.out
 		}
-		const why = partly ? "Not all of it was written down, so it doesn't begin. Start another duel." : wrong(given, all, this.around.policy)
+		const why = partly ? "Not all of it was written down, so it doesn't begin. Start another duel." : typeof loaded === "string" ? loaded : wrong(given, all, this.around.policy)
 		await this.#keep(given ? known : { ...known, stage: "over" })
 		if (!why) return
 		for (const { id } of all) {
@@ -505,6 +512,7 @@ export class Duels {
 		if (/^(tracker_|opencode_session_|opencode_worktree_|automation_)/.test(tool)) return ALONE
 		const own = task?.fields.session && ((await this.around.storage.get(`worker:${task.fields.session}`)) as { directory: string } | undefined)?.directory
 		const worktrees = own ? dirname(own) : undefined
+		const shared = own && sharedGit(own)
 		/** Whether the path is outside its own folder and leads to the others. */
 		const leads = (path: string) => {
 			if (!own || !worktrees) return false
@@ -512,6 +520,8 @@ export class Duels {
 			const real = existsSync(full) ? realpathSync(full) : full
 			return [full, real].some((one) => {
 				const mine = one === own || one.startsWith(`${own}/`)
+				// The branches and the worktrees of all stand in there.
+				if (shared && (one === shared || one.startsWith(`${shared}/`))) return true
 				return !mine && (one === worktrees || one.startsWith(`${worktrees}/`) || worktrees.startsWith(`${one}/`))
 			})
 		}
@@ -563,6 +573,17 @@ function wrong(given: Kept<Task>, attempts: Kept<Task>[], { duel }: Policy): str
 async function git(cwd: string, ...words: string[]) {
 	const ran = await run(["git", ...words], { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, limit: GIT_MS, most: PLENTY })
 	return { ok: ran.exit === 0 && !ran.cut, out: ran.out.trim(), errors: ran.errors.trim().slice(-500) }
+}
+
+/** The folder that Git keeps for all worktrees of a repository. A worktree's own `.git` is a file that leads into it. */
+function sharedGit(worktree: string): string | undefined {
+	try {
+		const [, own] = /^gitdir: (.+)$/m.exec(readFileSync(join(worktree, ".git"), "utf8")) ?? []
+		return own && dirname(dirname(resolve(worktree, own)))
+	} catch {
+		// It isn't there any more, or is no worktree, so it leads nowhere.
+		return undefined
+	}
 }
 
 /** Puts a new worktree of an attempt on its own branch. After a kill it may be there from the try before, in which nobody worked. */
