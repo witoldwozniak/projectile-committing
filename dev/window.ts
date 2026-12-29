@@ -77,10 +77,11 @@ export class Window {
 
 	ask(method: string, params: object = {}): Promise<any> {
 		const id = ++this.#next
-		return new Promise((resolve, reject) => {
+		const answer = new Promise<any>((resolve, reject) => {
 			this.#waits.set(id, { resolve, reject })
 			this.#socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`)
 		})
+		return within(`an answer of the window to ${method} ${JSON.stringify(params)}`, answer)
 	}
 
 	/** All that fits now. */
@@ -149,10 +150,22 @@ async function run(command: string[], display: string) {
 	if ((await child.exited) !== 0) throw new Error(`\`${command.join(" ")}\` failed: ${await new Response(child.stderr).text()}`)
 }
 
+/** Waits for `answer`, but not forever. */
+async function within<T>(what: string, answer: Promise<T>, limit = PATIENCE_MS): Promise<T> {
+	const { promise: late, reject } = Promise.withResolvers<never>()
+	const timer = setTimeout(() => reject(new Error(`It took too long: ${what}`)), limit)
+	try {
+		return await Promise.race([answer, late])
+	} finally {
+		clearTimeout(timer)
+	}
+}
+
 export async function until<T>(what: string, look: () => Promise<T | undefined | false>, limit = PATIENCE_MS): Promise<T> {
 	const end = Date.now() + limit
 	for (;;) {
-		const found = await look()
+		// What it asks may hang, such as a window that doesn't answer.
+		const found = await within(what, look(), Math.max(end - Date.now(), 0))
 		if (found) return found
 		if (Date.now() > end) throw new Error(`It took too long: ${what}`)
 		await Bun.sleep(100)

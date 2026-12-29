@@ -3,7 +3,7 @@
 // the team's roles and plugins, the tracker, the program that delivers, and the window on a screen of its own, which gets
 // the pointer and the keys as from a hand. How to run it is in README.md.
 
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { GitHubStandIn } from "../team/config/tasks/stand-ins.ts"
@@ -80,7 +80,7 @@ function prepare() {
 	// The program that delivers asks it for the limits of a subscription, and nobody has one here.
 	program("claude", "exit 1")
 	program("systemd-inhibit", "cat > /dev/null")
-	program("projectile-committing", `exec ${join(programs!, "projectile-committing")} --inspect-socket "$HOME/window.sock" "$@"`)
+	program("projectile-committing", `echo $$ > "$HOME/window.pid"\nexec ${join(programs!, "projectile-committing")} --inspect-socket "$HOME/window.sock" "$@"`)
 	for (const name of NAMES.slice(1)) program(name, `exec ${join(programs!, name)} "$@"`)
 
 	mkdirSync(project, { recursive: true })
@@ -106,6 +106,7 @@ async function screen(): Promise<string> {
 	const child = Bun.spawn([...WITH_THIS, "Xvfb", "-displayfd", "1", "-screen", "0", "1400x900x24", "-nolisten", "tcp"], { stdout: "pipe", stderr: "ignore" })
 	running.push(child)
 	const { value } = await child.stdout.getReader().read()
+	if (!value) throw new Error("Xvfb gave no screen. Is it installed?")
 	return `:${new TextDecoder().decode(value).trim()}`
 }
 
@@ -154,7 +155,7 @@ async function start(display: string) {
 /** The tracker's records, as the window reads them. */
 async function records(kind: string): Promise<any[]> {
 	const { url, tokens } = JSON.parse(readFileSync(join(data, "tracker.json"), "utf8"))
-	const response = await fetch(`${url}/v1/records`, { headers: { authorization: `Bearer ${tokens.window}` } })
+	const response = await fetch(`${url}/v1/records`, { headers: { authorization: `Bearer ${tokens.window}` }, signal: AbortSignal.timeout(120_000) })
 	return ((await response.json()) as any).records.filter((record: any) => record.kind === kind)
 }
 
@@ -225,7 +226,11 @@ async function run() {
 		await window.see({ text: "1 note about this thread waits" })
 		await window.click({ key: "to-coordinator" })
 		await window.press("Return")
+		await window.see({ text: `${PLACE}: ${COMMENT}` })
 		await until("the second commit", async () => git(server, "log", "--format=%s", branch).includes("Brighter still"))
+	})
+	await step("The same approval again, because it was allowed once", async () => {
+		await window.click({ label: "Allow once" })
 	})
 	await step("A review and a merge", async () => {
 		await until("the merge", async () => github.merges.length === 1)
@@ -249,6 +254,8 @@ async function run() {
 }
 
 const GOAL = "Make the lamp brighter"
+/** The changed line, as an agent reads it. */
+const PLACE = "lamp.txt:3-3"
 const COMMENT = "Even brighter, please."
 const ONCE_MORE = "Go up to 30"
 const commit = (brightness: number, words: string) =>
@@ -264,7 +271,8 @@ function builder(task: string) {
 		{ text: "Done." },
 	)
 	answers(ONCE_MORE,
-		use("shell", { command: `${commit(30, "Brighter still")} && gh pr view 1`, description: "Make it brighter still" }),
+		use("shell", { command: commit(30, "Brighter still"), description: "Make it brighter still" }),
+		use("shell", { command: `gh pr create --title "${GOAL}" --body "It is brighter still."`, description: "Say it in the pull request" }),
 		done("The lamp is three times as bright now."),
 		{ text: "Done." },
 	)
@@ -283,9 +291,18 @@ function coordinator(task: string) {
 		{ text: "It is being reviewed." },
 	)
 	answers("is done: Review pull request 1", use("merge_pull", { pull: 1, why: "The lamp was dim" }), { text: "It is merged." })
-	// With the thread's name and the line before it.
-	answers(COMMENT, use("task_go_on", { task, text: `${ONCE_MORE}: the user finds it still too dim.` }), { text: "The Worker makes it brighter still." })
+	// With the thread's name before it.
+	answers(`${PLACE}: ${COMMENT}`, use("task_go_on", { task, text: `${ONCE_MORE}: the user finds it still too dim.` }), { text: "The Worker makes it brighter still." })
 	answers("how the project stands now", use("project_report", { now: "The lamp shines three times as bright.", waits: "", next: "Nothing." }), { text: "(quiet)" })
+}
+
+/** The start script asks the window to end, and one that hangs doesn't hear that. */
+function endWindow() {
+	const file = join(home, "window.pid")
+	if (!existsSync(file)) return
+	const pid = readFileSync(file, "utf8").trim()
+	const command = `/proc/${pid}/cmdline`
+	if (existsSync(command) && readFileSync(command, "utf8").startsWith(join(programs!, "projectile-committing"))) process.kill(Number(pid), "SIGKILL")
 }
 
 /** Ends everything that was started, and leaves only the pictures and the logs. */
@@ -294,6 +311,7 @@ async function tidy() {
 		child.kill()
 		await child.exited
 	}
+	endWindow()
 	for (const log of ["server.log", "delivery.log", "tracker.log"]) if (existsSync(join(data, log))) copyFileSync(join(data, log), join(pictures!, log))
 	await Promise.all([model.stop(), github.stop(), pulls.stop(true)])
 	rmSync(home, { recursive: true, force: true })
@@ -311,6 +329,8 @@ async function stopped(signal: string) {
 }
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => void stopped(signal))
 mkdirSync(pictures, { recursive: true })
+// What an earlier run left there. Anything else stays.
+for (const name of readdirSync(pictures)) if (/^(\d\d-.*\.png|stopped\.png|(start|server|delivery|tracker)\.log)$/.test(name)) rmSync(join(pictures, name))
 let failed = false
 try {
 	prepare()

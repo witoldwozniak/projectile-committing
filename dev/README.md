@@ -78,6 +78,9 @@ program that delivers. Only the model, GitHub and Proton Pass are stand-ins. The
 moves its pointer and presses its keys. Where a button is, the window says itself, on the inspect socket that Rune has in a
 debug build (`window.ts`). It takes about half a minute, and GitHub does it for each pull request (the job `whole`).
 
+That something is in the window means that it is in the tree of its elements. What is there and can't be seen, such as a
+card that is fully transparent, passes. The pictures show it.
+
 ```sh
 mkdir -p /tmp/programs && cp target/debug/projectile-committing{,-delivery} tracker/build/projectile-committing-tracker /tmp/programs
 bun dev/whole.ts /tmp/programs /tmp/pictures   # a picture after each step, and the logs
