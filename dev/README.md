@@ -118,8 +118,8 @@ rules hold:
 - When that field goes away under whoever types, what they type next stands in the message of the chat that got the
   keyboard, whole and in order. No key of the same run of typing sends it.
 - No button gets the keyboard while somebody writes.
-- A message goes to the conversation that it was written in, once, and only when somebody pressed Enter there. What the
-  server has never comes back as a draft.
+- A message goes to the conversation that it was written in, once, and only when somebody pressed Enter there. What an
+  agent has read never comes back as a draft. What nobody read moves with the rest when its conversation is deleted.
 - A request is answered only by a click on its button, and not within half a second of when it came into sight.
 
 It says how often each thing happened, and fails when one never did. What it knows to be broken is in the list `Known`, each

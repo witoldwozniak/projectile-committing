@@ -1602,6 +1602,11 @@ impl Opencode {
     fn take_session_event(&mut self, session: &str, ty: &str, data: &Value) {
         match ty {
             "session.inbox.enqueued" | "session.inbox.cancelled" | "session.inbox.delivery.changed" => {
+                if let (Some(talk), Some(id), "session.inbox.enqueued") =
+                    (self.talks.get_mut(session), data["inboxID"].as_str(), ty)
+                {
+                    talk.arrived(id, &mut self.runs);
+                }
                 self.read_queue(session);
             }
             // A message reached the session. It may have been written in another app.
