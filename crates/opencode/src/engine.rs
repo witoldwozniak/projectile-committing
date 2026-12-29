@@ -1007,7 +1007,11 @@ impl Opencode {
                 self.talks.values_mut().for_each(Talk::gap);
                 self.offline = true;
                 self.missed.extend(self.requests.iter().map(|request| request.id().to_owned()));
-                self.news.push(Update::Offline(format!("Not connected to {}: {}", address(&self.server), plain(&e))));
+                let place = address(&self.server);
+                self.news.push(Update::Offline(match e.status() {
+                    Some(401) => format!("Not connected to {place}, because it was started with another password."),
+                    _ => format!("Not connected to {place}: {}", plain(&e)),
+                }));
             }
             Incoming::Failed(e) => self.failed(&e),
             // Parts of OpenCode this app doesn't show.

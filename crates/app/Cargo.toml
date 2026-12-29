@@ -12,6 +12,7 @@ approvals.workspace = true
 conversation.workspace = true
 delivery.workspace = true
 display.workspace = true
+editors.workspace = true
 host.workspace = true
 look.workspace = true
 # For ids that are made from a folder. The tracker uses it too.
@@ -25,6 +26,7 @@ tools.workspace = true
 tracker.workspace = true
 types.workspace = true
 rune.workspace = true
+rune-core.workspace = true
 rune-kit = { workspace = true, features = ["menu"] }
 rune-knobs.workspace = true
 rune-theme-opencode.workspace = true
