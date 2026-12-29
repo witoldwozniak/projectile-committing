@@ -318,6 +318,8 @@ test("the user makes, starts and stops tasks in the tracker, and that wins over 
 	expect(await world.use(coordinator, "task_go_on", { task: "task_users1", text: "Go on" })).toContain("Only the user can take it up again")
 	expect(await world.use(worker, "task_end", { state: "done", summary: "Swept.", check: "Yes." })).toContain("This task was ended in the tracker already")
 	expect(await state("task_users1")).toBe("failed")
+	// The plugin has to see that the agent only moved it. Otherwise it may have put back rights that the user took away.
+	await Bun.sleep(2500)
 	// Until the user starts it again: the same Worker goes on, because the task says the same.
 	world.answer("The user has you go on", done("Swept."))
 	await world.save("task_users1", { ...moved.fields, state: "working" }, moved.revision)
@@ -332,7 +334,7 @@ test("the user makes, starts and stops tasks in the tracker, and that wins over 
 	// At once, so that nobody sees the agent's change in between.
 	await world.save("task_users2", { ...made, state: "working" }, agents.revision)
 	await until("it to be shown", async () => (await state("task_users2")) === "needs_user")
-	expect((await events("task_users2", 1)).at(-1)).toMatchObject({ what: "asked", why: expect.stringContaining("The permission mode is now “full_access”, and was none of its own. The rest is as you left it.") })
+	expect((await events("task_users2", 1)).at(-1)).toMatchObject({ what: "asked", why: expect.stringContaining("The permission mode is now “full_access”, and was none of its own. The rest is as it was then.") })
 }, LIMIT)
 
 test("an agent that ends a task in the tracker isn't taken for the user", async () => {

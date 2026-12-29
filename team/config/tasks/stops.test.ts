@@ -138,7 +138,7 @@ test("a start that an agent's change crosses starts nothing, and the user is ask
 	await meddles(coordinator, id, { position: 9 })
 	await until("the question", async () => (await world.events(id)).at(-1)?.what === "asked")
 	await until("the task to wait with its button", async () => (await state(id)) === "failed")
-	expect((await world.events(id)).at(-1).why).toContain(`the agent ${coordinator} changed it just when you started it`)
+	expect((await world.events(id)).at(-1).why).toContain(`the agent ${coordinator} changed this task just when you started it. It may say something else than what you saw.`)
 	expect(await runs(worker)).toBe(false)
 	expect(await world.use(coordinator, "task_go_on", { task: id, text: "Go on" })).toContain("Only the user can take it up again")
 	// That start is answered, so an agent can't use it for one of its own.
@@ -182,6 +182,38 @@ test("an agent can't put back what the user takes away as they start", async () 
 		await Bun.sleep(1500)
 		expect([name, await state(id), await runs(worker), (await world.task(id)).fields.session]).toEqual([name, "failed", false, worker])
 		expect((await heard(worker)).some((text) => text.includes("The user has you go on"))).toBe(false)
+	}
+}, LIMIT)
+
+test("the same Worker doesn't go on with rights that an agent put back, however long ago", async () => {
+	const { id: project, folder } = await world.project("rights put back")
+	const coordinator = await world.session(folder)
+	for (const pause of [0, 1500]) {
+		const [id, goal] = [`task_putback${pause}`, `Keep to it ${pause}`]
+		world.work(goal, slow)
+		await world.save(id, { project, goal, place: { folder }, agent: "builder", check: "", state: "working", position: 1, permissions: "full_access" })
+		await until("the Worker", async () => runs((await world.task(id)).fields.session ?? ""))
+		const worker = (await world.task(id)).fields.session!
+		await stops(id)
+		await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped by the user")))
+		const { revision, fields } = await world.task(id)
+		await world.save(id, { ...fields, permissions: "ask_first" }, revision)
+		await Bun.sleep(pause)
+		await meddles(coordinator, id, { permissions: "full_access" })
+		await Bun.sleep(pause)
+		await starts(id)
+		await until("the question", async () => (await world.events(id)).at(-1)?.what === "asked")
+		await until("the task to wait", async () => (await state(id)) === "failed")
+		const { why } = (await world.events(id)).at(-1)
+		// What was seen of their own change is named, and what wasn't isn't claimed.
+		if (pause > 0) expect(why).toContain("The permission mode is now “full_access”, and was “ask_first”.")
+		else expect(why).toContain("it may say something else than what you last wrote")
+		expect(why).toContain("“full_access”")
+		expect((await heard(worker)).some((text) => text.includes("The user has you go on"))).toBe(false)
+		// Having read that, their start is their word.
+		world.answer("The user has you go on", done)
+		await starts(id)
+		await until("it to be done", async () => (await state(id)) === "done")
 	}
 }, LIMIT)
 

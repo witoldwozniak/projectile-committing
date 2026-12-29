@@ -79,6 +79,11 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
 - Any other task that the user starts is held to what the project's Coordinator may give. When it gives more, it becomes
   `needs_user`, and an event names every part that differs from the user's own last word, whole. When the user starts it again as
   it is, that is their word. A change by an agent in between is shown again. With a tracker that doesn't say `changed_from`, it becomes `failed`.
+- One place decides whether a Worker may run (`#mayRun` in manager.ts), and nothing that starts one works without its pass. A
+  Worker keeps the mode, the role and the place that it began with. So when any of these was taken away since, it doesn't go on:
+  not with `task_go_on`, a message, a reminder, after a restart, or while its folder is still prepared. The user is asked, and
+  their start makes a new Worker. What they change while it works doesn't stop it: "Stop" does.
+- That also holds when the same Worker would go on: only with what is the user's word, or what the Coordinator may give.
 - A task that the user makes and starts within about two seconds counts as one of these, when it gives more.
 - Who starts, ends or reports is always the session that calls the tool. Nothing in a message or in a session's metadata says it.
 - In "ask first" and "accept edits" the Coordinator's own tools ask the user too, so each start of a task waits for them.
