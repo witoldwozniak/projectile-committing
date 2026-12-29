@@ -113,6 +113,7 @@ fn times(words: &str, text: &str) -> usize {
 }
 
 /// `words` of the file at `place` belong to nobody any more.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn found(state: &mut State, place: &Place, words: Vec<Words>) {
     let text = state.files.get(place).map(|file| file.text());
     let all: Vec<_> = words.into_iter().map(|words| Found::new(place, words, text)).collect();
@@ -189,8 +190,9 @@ pub(crate) fn bar<H: EditorsHost>(s: &H, directory: &str, path: &str) -> Option<
     let name = path.rsplit('/').next().unwrap_or(path);
     let (begins, place, name) = (begin(&one.words.text, SHOWN), begin(&one.words.place, PLACE), begin(name, PLACE));
     let says = format!(
-        "This was open in {} of {name} and may not be in the file: {}",
+        "This was open in {} of {} and may not be in the file: {}",
         look::unseen::spelled(&place),
+        look::unseen::spelled(&name),
         look::unseen::spelled(&begins)
     );
     let says = rune::text(says).font(text::BODY).color(look.text).wrap_anywhere().w_full();
