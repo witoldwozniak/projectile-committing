@@ -163,6 +163,11 @@ impl Shared {
         hold(&self.stopped).insert(message.to_owned());
     }
 
+    /// It is wanted again.
+    pub fn begin(&self, message: &str) {
+        hold(&self.stopped).remove(message);
+    }
+
     pub fn is_stopped(&self, message: &str) -> bool {
         hold(&self.stopped).contains(message)
     }

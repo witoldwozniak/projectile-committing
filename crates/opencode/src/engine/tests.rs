@@ -1104,10 +1104,10 @@ fn a_used_up_limit_waits_for_the_person_and_goes_on_when_its_time_has_come() {
     // The person can stop it before the server knows of it.
     code.send(Command::Stop { session: ROOT.into() });
     let stops = asked.take(&code);
-    assert!(stops.contains(&"stop ses_root going on".to_owned()), "{stops:?}");
+    assert!(stops.contains(&"stop ses_root going on everywhere".to_owned()), "{stops:?}");
     code.hear_call(Heard::WentOn { session: ROOT.into(), id: "msg_later".into(), failed: None, asked_for: false });
     code.send(Command::Stop { session: ROOT.into() });
-    assert_eq!(asked.take(&code), ["stop ses_root"], "that one is over");
+    assert_eq!(asked.take(&code), ["stop ses_root everywhere"], "that one is over, but another window may have one");
 }
 
 /// A model can be gone for good.
@@ -1146,7 +1146,7 @@ fn what_never_gets_through_is_tried_less_often_and_then_waits_for_the_person() {
         let ends = tried == Some(30 * hour);
         let words = if ends { "waits for you" } else { "tried again" };
         assert!(said.contains(words) && said.contains("doesn't have it"), "{said}");
-        assert_eq!(asked.has(&code, "keep ses_root"), ends);
+        assert_eq!(asked.has(&code, "forget ses_root"), ends);
         code.halts.told_ago(20);
         code.poll();
         assert_eq!(asked.has(&code, "go on ses_root after 1"), !ends, "{tried:?}");

@@ -440,15 +440,20 @@ impl Opencode {
             }
             Command::Withdraw { session, message } => self.call(Some(ticket), What::Withdraw { session, message }),
             Command::Stop { session } => {
+                let is_known = self.halts.details.contains_key(&session);
                 self.forget_later(&session);
                 let on_way = self.talks.get(&session).map(Talk::on_way).unwrap_or_default();
                 let going = self.halts.going(&session);
-                if !(on_way.is_empty() && going.is_empty()) && self.runs.on(&session) {
+                let runs = self.runs.on(&session);
+                // Whoever stops an agent that rests means what is about to begin, maybe in another window.
+                let halted = self.sessions.get(&session).is_some_and(|info| self.halted(info).is_some());
+                let mark = !runs || !is_known || halted || !going.is_empty();
+                if runs && (mark || !on_way.is_empty()) {
                     // What takes back a message waits for it. What runs ends now.
-                    let (on_way, going) = (Vec::new(), Vec::new());
-                    self.call(None, What::Stop { session: session.clone(), on_way, going });
+                    let (session, on_way, going) = (session.clone(), Vec::new(), Vec::new());
+                    self.call(None, What::Stop { session, on_way, going, mark: false });
                 }
-                self.call(Some(ticket), What::Stop { session, on_way, going });
+                self.call(Some(ticket), What::Stop { session, on_way, going, mark });
             }
             Command::GoOn { session, model, at } => self.go_on(ticket, session, model, at),
             Command::GoOnAfterRestart(go_on) => {

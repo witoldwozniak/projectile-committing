@@ -81,7 +81,9 @@ pub struct Approval {
     pub input_cut: bool,
     /// The files of the change where nobody can tell for sure whether they were changed since the agent asked, by the paths
     /// in `step`: the harness doesn't show them, or this window came later than the request and knows only the lines around
-    /// each change. It is allowed all the same, so the window has to say so.
+    /// each change. It is allowed all the same, so the window has to say so. A file that the change calls new, or moves
+    /// another one to, stands here and in `replaces` when something is there that nobody could read, and only here when
+    /// nobody can tell whether anything is there. A moved file has the name in [`Moved::from`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub uncompared: Vec<String>,
     /// The files that would be moved. The change shows only the new path.

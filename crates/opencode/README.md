@@ -102,7 +102,12 @@ What to know about the rest:
   writing there is a moment that nobody watches.
 - **What a patch does without showing it:** of a moved file OpenCode names only the new path (`Approval::moves` has both),
   and a file that it calls new, or moves another one to, can exist already. Allowing replaces that, so
-  `Approval::replaces` names it.
+  `Approval::replaces` names it. OpenCode says "there is no such file" also of a link that leads out of the folder and of
+  what is behind it, and would write there. So the adapter has the server run a command that looks whether anything is at
+  the path. No word of the path stands in that command, only numbers, because an agent chose it. What is found this way
+  can't be compared, so it is in `uncompared` too. When the command can't be run, or the shell isn't one that knows `[`,
+  the file is in `uncompared` alone: it may exist. **A new file behind a linked folder doesn't say that it ends up
+  elsewhere.**
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and
   add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes
@@ -188,8 +193,13 @@ What to know about the rest:
 - **Going on later** is kept in the session's metadata under `projectile-committing`, so another window knows it. Some
   window has to be open at that time. Several send the same message id, so it arrives once. When it doesn't get through,
   it is tried again every minute for an hour, then every ten minutes, and the conversation says how many tries it took.
-  After a day the work waits for the person, and `Problem` says why. `Stop` ends it at any moment before the message is
-  sent.
+  After a day the work waits for the person, and `Problem` says why.
+- **A "no" holds in every window.** `Stop` leaves its moment in the session's note, unless the agent just works. Whoever is
+  about to tell the agent to go on, for whichever reason, reads the note as the last thing before that, and sends nothing
+  when the person stopped it meanwhile, when its time was taken off, or when the note can't be read. No window writes back
+  what another one took off. `GoOnAfterRestart(false)` stops what waits after a restart in the window that got it. The
+  server has no way to write only when nothing changed: a stop within the few milliseconds between that look and the
+  message can come too late for the look, and then it stops the run only if the message arrives before it does.
 
 ### A server that has no model
 
