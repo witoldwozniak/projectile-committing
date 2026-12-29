@@ -175,7 +175,7 @@ test("after a backup took the place of the records, an old revision is nobody's 
 	const { revision } = await world.save("task_backup", fields)
 	await until("the plugin to see it", async () => (await heard(coordinator)).some((text) => text.includes("task_backup")))
 	world.tracker!.history = "history_2"
-	await world.save("task_backup", { ...fields, state: "working" }, revision)
+	await world.start("task_backup", { ...fields }, revision)
 	await until("it to be shown", async () => (await world.task("task_backup")).fields.state === "needs_user")
 }, LIMIT)
 

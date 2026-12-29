@@ -434,6 +434,13 @@ export class World {
 		return this.#ask("PUT", `records/${id}`, { kind: id.split("_")[0], revision, fields })
 	}
 
+	#started = 0
+	/** The user starts a task in the window, which writes down their word first. */
+	async start(id: string, fields: { project?: string; [name: string]: unknown }, revision: number): Promise<Kept> {
+		await this.save(`event_start${++this.#started}`, { project: fields.project, task: id, who: "user", what: "started", text: "Started it.", at: Date.now() })
+		return this.save(id, { ...fields, state: "working" }, revision)
+	}
+
 	async task(id: string): Promise<Kept<Task>> {
 		return (await this.records<Task>("task")).find((task) => task.id === id)!
 	}
