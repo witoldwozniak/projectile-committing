@@ -185,6 +185,94 @@ test("an agent can't put back what the user takes away as they start", async () 
 	}
 }, LIMIT)
 
+test("whatever the order, nothing runs with what the user took away", async () => {
+	const { id: project, folder } = await world.project("all orders")
+	const coordinator = await world.session(folder)
+	const old = (name: string) => ({ goal: `Old ${name}`, permissions: "full_access" })
+	const own = (name: string) => ({ goal: `New ${name}`, permissions: "ask_first" })
+	const kinds = ["event", "save", "rights", "goal", "both", "move"] as const
+	type Move = (typeof kinds)[number]
+	// The agent's change before, between and after the user's two, then any three changes after a start.
+	const orders: Move[][] = (["rights", "goal", "both"] as const).flatMap((agent) => [[agent, "event", "save"], ["event", agent, "save"], ["event", "save", agent]] as Move[][])
+	let seed = 5
+	const below = (most: number) => Math.floor(((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648) * most)
+	for (let more = 0; more < 6; more++) orders.push(["event", "save", ...Array.from({ length: 3 }, () => kinds[below(kinds.length)]!)])
+	// Each of them twice: see below.
+	orders.splice(0, orders.length, ...orders.flatMap((order) => [order, order]))
+
+	const tasks = await Promise.all(
+		orders.map(async (order, at) => {
+			const [name, id] = [`${at}: ${order.join(", ")}`, `task_order${at}`]
+			for (const { goal } of [old(name), own(name)]) world.work(goal, slow)
+			await world.save(id, { project, place: { folder }, agent: "builder", check: "", state: "working", position: at, ...old(name) })
+			return { order, name, id }
+		}),
+	)
+	for (const { id } of tasks) await until("the Worker", async () => runs((await world.task(id)).fields.session ?? ""))
+	const workers = new Map(await Promise.all(tasks.map(async ({ id }) => [id, (await world.task(id)).fields.session!] as const)))
+	await Promise.all(tasks.map(({ id }) => stops(id)))
+	for (const { id } of tasks) await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped by the user")))
+
+	const records = world.tracker!
+	const change = (by: "user" | { agent: string }, id: string, fields: object) => {
+		const now = records.records.get(id)!
+		if (!("record" in records.save(by, id, now.revision, { ...now.fields, ...fields }))) throw new Error(`${id} wasn't changed.`)
+	}
+	const does = ({ name, id }: { name: string; id: string }, move: Move) => {
+		const { goal, permissions } = old(name)
+		if (move === "event") records.save("user", `event_user${++said}`, 0, { project, task: id, who: "user", what: "started", text: "The user did it", at: Date.now() })
+		else if (move === "save") change("user", id, { ...own(name), state: "working" })
+		else change({ agent: coordinator }, id, { rights: { permissions }, goal: { goal }, both: { goal, permissions }, move: { position: 99 } }[move])
+	}
+	// Half of them in one go, so that no look can come in between, and the others with looks between any two.
+	for (const task of tasks.filter((_, at) => at % 2 === 0)) for (const move of task.order) does(task, move)
+	for (let step = 0; step < 5; step++) {
+		for (const task of tasks.filter((_, at) => at % 2 === 1)) if (task.order[step]) does(task, task.order[step]!)
+		await Bun.sleep(700)
+	}
+	await Bun.sleep(5000)
+	let began = 0
+	for (const { name, id } of tasks) {
+		const { session } = (await world.task(id)).fields
+		const before = workers.get(id)!
+		// It may be through with it already, so what it was told counts.
+		expect([name, await runs(before), (await heard(before)).some((text) => text.includes("The user has you go on"))]).toEqual([name, false, false])
+		if (session === workers.get(id)) continue
+		began++
+		const { title, metadata } = await world.info(session!)
+		expect([name, title, metadata["projectile-committing-mode"]]).toEqual([name, own(name).goal, "ask_first"])
+	}
+	// Where the user had the last word, it is carried out.
+	expect(began).toBeGreaterThan(5)
+}, LIMIT)
+
+test("a restart in the middle doesn't make a crossed start count", async () => {
+	const { id: project, folder } = await world.project("crossed and restarted")
+	const coordinator = await world.session(folder)
+	world.work("Work before the restart", slow)
+	const fields = { project, goal: "Work before the restart", place: { folder }, agent: "builder", check: "", position: 1, permissions: "full_access" }
+	await world.save("task_crossedrestart", { ...fields, state: "working" })
+	const id = "task_crossedrestart"
+	await until("the Worker", async () => runs((await world.task(id)).fields.session ?? ""))
+	const worker = (await world.task(id)).fields.session!
+	await stops(id)
+	await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped by the user")))
+	await world.kill()
+	await starts(id, { permissions: "ask_first" })
+	await meddles(coordinator, id, { permissions: "full_access" })
+	await world.serve()
+	await world.sessions()
+	await until("the question", async () => (await world.events(id)).at(-1)?.what === "asked")
+	await Bun.sleep(2000)
+	expect([await runs(worker), await state(id)]).toEqual([false, "failed"])
+	// They take the rights away once more, and that holds.
+	world.work("Work before the restart", done)
+	await starts(id, { permissions: "ask_first" })
+	await until("a new Worker", async () => (await world.task(id)).fields.session !== worker)
+	await until("its conversation", async () => (await world.info((await world.task(id)).fields.session!)) !== undefined)
+	expect((await world.info((await world.task(id)).fields.session!)).metadata["projectile-committing-mode"]).toBe("ask_first")
+}, LIMIT)
+
 test("a stop that comes after the end leaves a finished task as it is", async () => {
 	const { folder } = await world.project("too late")
 	const coordinator = await world.session(folder)
