@@ -609,14 +609,14 @@ impl Talk {
     fn taken_back(&mut self, id: &str) {
         self.remove(id);
         self.waiting.retain(|waiting| waiting.message.id != id);
-        if let Some(changing) = &mut self.changing {
-            changing.waiting.retain(|waiting| waiting.message.id != id);
-        }
         self.gone.insert(id.to_owned(), self.asked);
     }
 
     fn remove(&mut self, id: &str) {
         self.posted.retain(|posted| posted.waiting.message.id != id);
+        if let Some(changing) = &mut self.changing {
+            changing.waiting.retain(|waiting| waiting.message.id != id);
+        }
         self.direct.remove(id);
         self.mine.remove(id);
         self.talk.messages.retain(|message| message.id() != id);
@@ -779,6 +779,17 @@ mod tests {
         let last = talk.ask();
         talk.waits(Vec::new(), last);
         assert_eq!(shown(&talk, &runs), is(&[]), "the agent read it");
+    }
+
+    #[test]
+    fn a_message_that_is_taken_back_goes_also_while_the_queue_is_changed() {
+        let (mut talk, runs) = talk();
+        let asked = talk.ask();
+        talk.waits(["a", "b"].map(|id| waiting(id, When::Queued)).into(), asked);
+        talk.change(&Requeue::Order(["b", "a"].map(str::to_owned).into()), &runs);
+        assert_eq!(queue(&talk, &runs), ["b", "a"]);
+        talk.forget("a");
+        assert_eq!(queue(&talk, &runs), ["b"]);
     }
 
     fn page(ids: std::ops::Range<u32>) -> Vec<Message> {

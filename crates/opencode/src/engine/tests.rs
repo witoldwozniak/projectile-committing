@@ -982,6 +982,51 @@ fn a_waiting_message_that_is_changed_never_looks_read_with_its_old_text() {
     assert_eq!(talk.waiting.iter().map(|waiting| &*waiting.message.text).collect::<Vec<_>>(), ["New"]);
 }
 
+/// The server is down, or stopped the message: it is in the text box again, and nowhere else.
+#[test]
+fn a_changed_message_that_comes_back_to_the_person_does_not_wait_any_more() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) });
+    event(&mut code, "session.execution.started", json!({}));
+    let id = code.message_id();
+    let prompt = Prompt { id: id.clone(), text: "Old".into(), ..Prompt::default() };
+    code.send(Command::Send { session: ROOT.into(), prompt, when: When::Queued });
+    code.send(Command::Rewrite { session: ROOT.into(), message: id.clone(), text: "New".into() });
+    assert_eq!(window.hear(&mut code).talk(ROOT).unwrap().waiting.len(), 1);
+    code.hear(Incoming::SendFailed { session: ROOT.into(), id, error: refused() });
+    assert_eq!(window.hear(&mut code).talk(ROOT).unwrap().waiting, []);
+}
+
+/// What the person saw at once wasn't done, and another window took one back meanwhile.
+#[test]
+fn a_change_that_was_refused_gives_way_to_what_the_server_says() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) });
+    event(&mut code, "session.execution.started", json!({}));
+    let row = |id: &str| Waiting {
+        message: UserMessage { id: id.into(), text: id.into(), ..UserMessage::default() },
+        when: When::Queued,
+    };
+    let list = |code: &mut Opencode, ids: &[&str]| {
+        let asked = code.talks.get_mut(ROOT).unwrap().asked();
+        let waiting = ids.iter().map(|id| row(id)).collect();
+        code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(waiting) });
+    };
+    let shown = |window: &mut Window, code: &mut Opencode| -> Vec<String> {
+        let waiting = &window.hear(code).talk(ROOT).unwrap().waiting;
+        waiting.iter().map(|waiting| waiting.message.id.clone()).collect()
+    };
+    list(&mut code, &["a", "b", "c"]);
+    assert_eq!(shown(&mut window, &mut code), ["a", "b", "c"]);
+    code.send(Command::Order { session: ROOT.into(), messages: ["c", "b", "a"].map(str::to_owned).into() });
+    assert_eq!(shown(&mut window, &mut code), ["c", "b", "a"], "it shows at once");
+    code.hear_call(Heard::Requeued { session: ROOT.into() });
+    list(&mut code, &["a", "c"]);
+    assert_eq!(shown(&mut window, &mut code), ["a", "c"]);
+}
+
 /// Several messages in a row, each with a model of its own.
 #[test]
 fn what_the_server_puts_before_a_message_stands_behind_those_that_the_agent_has() {
