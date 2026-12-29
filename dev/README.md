@@ -124,10 +124,10 @@ rules hold:
 - When somebody clicks a button, and it goes, Tab or Shift+Tab and Enter send no message. Every window ends with this.
 
 It says how often each thing happened, and fails when one never did. What it knows to be broken is in the list `Known`, each
-with the name of the test that waits for the repair: when that test passes, take the entry out. It runs only by hand, for the
-same reason as the second one. It doesn't cover: taking back letters, the place of the cursor in a text, pasting, files and
-chips, text files, tables and web pages on the display, terminals, dictation, more than one window, and answers given with the
-keyboard.
+with the name of the test that waits for the repair: when that test passes, take the entry out. It runs only by hand, for
+the same reason as the second one. It doesn't cover: taking back letters, the place of the cursor in a text, pasting, files
+and chips, text files, tables and web pages on the display, terminals, dictation, more than one window, and answers given
+with the keyboard.
 
 Before a release, or after a change to how something opens and closes or to where the keyboard goes, let them run for longer:
 
