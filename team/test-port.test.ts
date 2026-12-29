@@ -38,8 +38,7 @@ test("a port that somebody took meanwhile is stepped around, a few times", async
 	expect(await onFreePort(start(20_003), async () => ports[tried.length]!)).toBe(20_003)
 	expect(tried).toEqual(ports)
 	tried.length = 0
-	expect(onFreePort(start(99_999), async () => 20_001)).rejects.toThrow("Is port 20001 in use")
-	await Bun.sleep(5)
+	await expect(onFreePort(start(99_999), async () => 20_001)).rejects.toThrow("Is port 20001 in use")
 	expect(tried.length).toBe(5)
 })
 
@@ -49,8 +48,7 @@ test("a server that ended for another reason isn't started again, and that is sa
 		starts++
 		mustRun({ exitCode: 3, signalCode: null }, port, () => `Is port ${port + 1} in use? The settings are wrong.`)
 	}
-	expect(onFreePort(start)).rejects.toThrow(/ended by itself, with 3[^]*The settings are wrong/)
-	await Bun.sleep(300)
+	await expect(onFreePort(start)).rejects.toThrow(/ended by itself, with 3[^]*The settings are wrong/)
 	expect(starts).toBe(1)
 	expect(() => mustRun({ exitCode: null, signalCode: "SIGKILL" }, 1, () => "")).toThrow("SIGKILL")
 	expect(mustRun({ exitCode: null, signalCode: null }, 1, () => "Is port 1 in use?")).toBeUndefined()

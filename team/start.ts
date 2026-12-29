@@ -216,8 +216,10 @@ class Team {
 			if (!(await tracked(signal))) console.error(NO_TRACKER)
 		})
 		this.#server = server
-		void server.exited.then(() => this.#end.reject(stopped()))
+		let ran = false
+		void server.exited.then(() => this.#end.reject(stopped(ran)))
 		await ready(server, password, signal)
+		ran = true
 		this.#says = says
 		// After the server, because it looks for that at once. The system ends it when this process is killed.
 		if (existsSync(PHONE)) {
@@ -531,8 +533,16 @@ async function environment(token: string, password: string): Promise<Env> {
 
 const TAKEN = `Something already runs on ${url}. If a team or \`bun start connect\` is open in a terminal, end it there with Ctrl+C. After a crash, \`fuser -k ${PORT}/tcp\` ends the server that it left behind.`
 
-/** Why the server ended by itself. Somebody can take the port right before it does. */
-const stopped = () => new Problem(readFileSync(log, "utf8").includes(`Is port ${PORT} in use?`) ? TAKEN : `The server stopped. Its log is in ${log}`)
+/** Why the server ended by itself. `ran`: it had been ready. Before that, somebody can have taken the port right before it did. */
+function stopped(ran: boolean) {
+	let said = ""
+	try {
+		if (!ran) said = readFileSync(log, "utf8")
+	} catch {
+		// Whoever takes the log away still has to hear that the server stopped.
+	}
+	return new Problem(said.includes(`Is port ${PORT} in use?`) ? TAKEN : `The server stopped. Its log is in ${log}`)
+}
 
 /** How long the server of a team that was just killed may take to end. */
 const PORT_MS = 5000
@@ -614,7 +624,7 @@ async function ready(server: Bun.Subprocess, password: string, signal?: AbortSig
 	while (Date.now() < end) {
 		signal?.throwIfAborted()
 		const patience = AbortSignal.any([AbortSignal.timeout(ANSWER_MS), ...(signal ? [signal] : [])])
-		if (server.exitCode !== null) throw stopped()
+		if (server.exitCode !== null) throw stopped(false)
 		try {
 			const agents = await ask<{ id: string }[]>("agent", password, patience)
 			const roles = ROLES.filter((role) => !agents.some((agent) => agent.id === role))
