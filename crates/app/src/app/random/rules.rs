@@ -1,0 +1,584 @@
+//! Somebody who writes, while agents ask, conversations are deleted and the window changes its size. Every letter is another
+//! one, so it is always known where each of them has to be. `dev/README.md` lists the rules, and what they leave out.
+
+use super::*;
+
+const LONG: usize = 120;
+/// How many letters one step can have.
+const WORD: usize = 5;
+
+/// Where a letter is.
+#[derive(Clone, Debug, PartialEq)]
+enum At {
+    /// It wasn't sent from the conversation, or not received.
+    Draft(String),
+    /// In another field, by its key.
+    Field(String),
+    /// The server has the message, or the answer.
+    Received,
+    /// The field went away under whoever typed, so nothing says where it has to be. It is in none of the conversations, but
+    /// perhaps in this one.
+    Astray(Option<String>),
+}
+
+/// A message, from Enter until the server has it.
+struct Going {
+    session: String,
+    id: String,
+    text: String,
+}
+
+/// A request that waits.
+struct Waits {
+    id: String,
+    session: String,
+    asks: bool,
+}
+
+struct Writer {
+    used: Used,
+    /// The next letter, as a number.
+    next: u32,
+    letters: BTreeMap<char, At>,
+    /// The field that somebody types in, as they see it.
+    writes: Option<At>,
+    going: Vec<Going>,
+    requests: Vec<Waits>,
+    /// The cards that could be read for long enough.
+    old: Vec<String>,
+    /// The request whose button was clicked, when that counts.
+    means: Option<String>,
+    /// Enter was pressed in the text box of this conversation.
+    sends: Option<String>,
+    did: Did,
+}
+
+/// How often something happened. A rule about what never happens proves nothing.
+#[derive(Default)]
+struct Did {
+    letters: usize,
+    under_a_card: usize,
+    sent: usize,
+    refused: usize,
+    answered: usize,
+    too_soon: usize,
+    deleted: usize,
+}
+
+#[test]
+#[ignore = "a window doesn't do the same twice, so this could fail for a change that has nothing to do with it: dev/README.md"]
+fn what_somebody_types_ends_up_where_they_typed_it() {
+    if !apart("app::random::rules::what_somebody_types_ends_up_where_they_typed_it") {
+        return;
+    }
+    let work = |nth| {
+        let (mut windows, mut broken, mut all) = (0, 0, Did::default());
+        for seed in numbers(WINDOWS, nth, side_by_side()) {
+            windows += 1;
+            // The others go on, so that a long run finds more than one thing. What is wrong was told by then.
+            let Ok(did) = std::panic::catch_unwind(|| write_in_a_window(seed)) else {
+                broken += 1;
+                continue;
+            };
+            all.letters += did.letters;
+            all.under_a_card += did.under_a_card;
+            all.sent += did.sent;
+            all.refused += did.refused;
+            all.answered += did.answered;
+            all.too_soon += did.too_soon;
+            all.deleted += did.deleted;
+        }
+        let Did { letters, under_a_card, sent, refused, answered, too_soon, deleted } = all;
+        println!(
+            "{windows} windows were used, {broken} broke a rule: {letters} letters, {under_a_card} of them under a card, {sent} messages sent, \
+             {refused} refused, {answered} answers, {too_soon} clicks that came too soon, {deleted} conversations deleted"
+        );
+        (broken, [letters, under_a_card, sent, refused, answered, too_soon, deleted])
+    };
+    let did: Vec<(usize, [usize; 7])> = std::thread::scope(|threads| {
+        let all: Vec<_> = (0..side_by_side()).map(|nth| threads.spawn(move || work(nth))).collect();
+        all.into_iter().map(|one| one.join().expect("it catches what goes wrong")).collect()
+    });
+    assert_eq!(did.iter().map(|(broken, _)| broken).sum::<usize>(), 0, "windows broke a rule");
+    let never = (0..7).filter(|which| did.iter().all(|(_, did)| did[*which] == 0)).count();
+    assert_eq!(never, 0, "something never happened, so nothing was found out about it");
+}
+
+fn write_in_a_window(seed: u64) -> Did {
+    let home = std::env::temp_dir().join(format!("writes-{}-{seed}", std::process::id()));
+    let mut writer = Writer {
+        used: Used::new(seed, &home),
+        next: 0,
+        letters: BTreeMap::new(),
+        writes: Some(At::Draft("ses_a".into())),
+        going: Vec::new(),
+        requests: Vec::new(),
+        old: Vec::new(),
+        means: None,
+        sends: None,
+        did: Did::default(),
+    };
+    writer.settle();
+    writer.writes = writer.keyboard();
+    for _ in 0..LONG {
+        writer.step();
+    }
+    let did = std::mem::take(&mut writer.did);
+    drop(writer);
+    std::fs::remove_dir_all(home).unwrap();
+    did
+}
+
+/// The request that a card or something on it is about.
+fn button(id: &str) -> String {
+    format!("once-{id}")
+}
+
+impl Writer {
+    fn app(&self) -> &App {
+        &self.used.drawn.state
+    }
+
+    fn say(&self, what: String) {
+        self.used.log.say(what);
+    }
+
+    /// Something happens elsewhere. The window hears of it before the next frame.
+    fn event(&mut self, session: &str, ty: &str, mut data: Value) {
+        data["sessionID"] = session.into();
+        self.say(format!("the server says {ty} {data}"));
+        self.used.drawn.state.agents.hear_event(ty, &data);
+    }
+
+    fn step(&mut self) {
+        let types = self.used.dice.one_in(2);
+        // Before the letters, between them, or after them. What comes from outside doesn't wait for a frame.
+        let news = self.used.dice.one_in(2);
+        if types {
+            let count = 1 + self.used.dice.upto(WORD);
+            let at = self.used.dice.upto(count + 1);
+            for nth in 0..count {
+                if news && nth == at {
+                    self.news();
+                }
+                self.types_a_letter();
+                if self.used.dice.one_in(3) {
+                    self.frame();
+                }
+            }
+            if news && at == count {
+                self.news();
+            }
+        } else {
+            if news {
+                self.news();
+            }
+            self.does();
+        }
+        self.settle();
+    }
+
+    fn frame(&mut self) {
+        let clock = self.app().frame.0 + 0.05;
+        self.used.drawn.update(|s, tx| _ = crate::poll(s, clock, tx));
+        self.used.drawn.frame(0.05);
+    }
+
+    fn settle(&mut self) {
+        (0..5).for_each(|_| self.frame());
+        self.look_at_what_was_asked();
+        (0..2).for_each(|_| self.frame());
+        self.old.retain(|id| self.used.drawn.find(&format!("request-{id}")).is_some());
+        if ::projects::is_open(self.app()) {
+            // It lies over the cards.
+            self.old.clear();
+        }
+        self.check();
+    }
+
+    // What the person does
+
+    fn key(&mut self, key: Key, mods: Mods) {
+        let event = KeyEvent { key, mods };
+        self.used.drawn.key(event.clone());
+        self.used.drawn.key_up(event);
+    }
+
+    fn types_a_letter(&mut self) {
+        // Whoever types nowhere types nothing.
+        let Some(at) = self.writes.clone() else { return };
+        if self.used.dice.one_in(4) {
+            self.say(format!("types a space in {at:?}"));
+            return self.key(Key::Text(" ".into()), Mods::NONE);
+        }
+        // Letters that a font has, and none that is put together with the one before.
+        let letters = ('\u{100}'..='\u{24f}').chain('\u{400}'..='\u{481}').chain('\u{48a}'..='\u{52f}');
+        let Some(letter) = letters.clone().nth(self.next as usize) else { return };
+        self.next += 1;
+        self.did.letters += 1;
+        if self.focus().is_some_and(|path| path.contains("/request-")) {
+            self.did.under_a_card += 1;
+        }
+        self.say(format!("types {letter} in {at:?}"));
+        self.letters.insert(letter, at);
+        self.key(Key::Text(letter.to_string()), Mods::NONE);
+    }
+
+    fn does(&mut self) {
+        match self.used.dice.upto(12) {
+            0..=2 => self.sends(),
+            3..=5 => self.goes_to_a_field(),
+            6 => {
+                let sessions: Vec<String> =
+                    self.app().text_box.state.drafts().map(|draft| draft.session.clone()).collect();
+                let all: Vec<String> = SESSIONS.map(str::to_owned).into_iter().chain(sessions).collect();
+                let session = self.used.dice.of(&all);
+                if self.app().store.session(&session).is_none() && self.app().directory_of(&session).is_none() {
+                    return;
+                }
+                self.say(format!("opens {session}"));
+                self.used.drawn.update(|app, tx| app.open(&session, tx));
+                self.finds_the_keyboard();
+            }
+            7 => {
+                self.say("searches".into());
+                self.key(Key::Command('k'), Mods { ctrl: true, ..Mods::NONE });
+                self.finds_the_keyboard();
+            }
+            8 if ::projects::is_open(self.app()) => {
+                self.say("closes the search".into());
+                self.key(Key::Escape, Mods::NONE);
+                self.finds_the_keyboard();
+            }
+            _ => self.answers(),
+        }
+    }
+
+    /// They look where the cursor is before they go on.
+    fn finds_the_keyboard(&mut self) {
+        self.writes = None;
+        self.settle();
+        self.writes = self.keyboard();
+        // What was typed into a search or an address is gone with it. An answer stays on its card.
+        let left = |at: &At| matches!(at, At::Field(key) if !key.starts_with("own-"));
+        self.letters.values_mut().filter(|at| left(at)).for_each(|at| *at = At::Astray(None));
+        self.say(format!("sees the cursor in {:?}, {:?}", self.writes, self.focus()));
+    }
+
+    fn sends(&mut self) {
+        let Some(At::Draft(session)) = self.writes.clone() else { return };
+        self.say(format!("presses Enter in {session}"));
+        self.sends = Some(session);
+        self.key(Key::Enter, Mods::NONE);
+    }
+
+    fn goes_to_a_field(&mut self) {
+        let drafts = self.app().text_box.state.drafts();
+        let boxes = drafts.map(|draft| format!("text-box-{}/prompt", draft.session));
+        let own = self.requests.iter().map(|waits| format!("own-{}-k", waits.id));
+        let mut fields: Vec<String> = boxes.chain(own).chain(["display-address".to_owned()]).collect();
+        fields.retain(|key| self.used.drawn.find(key).is_some());
+        if fields.is_empty() {
+            return;
+        }
+        let field = self.used.dice.of(&fields);
+        self.say(format!("clicks into {field}"));
+        host::click(&mut self.used.drawn, &field);
+        self.finds_the_keyboard();
+    }
+
+    fn answers(&mut self) {
+        // Time passes only when everything on screen was drawn.
+        if self.used.dice.one_in(2) {
+            self.settle();
+            let time = self.used.dice.of(&[0, 200, 499, 500, 3000]);
+            self.say(format!("{time} ms pass"));
+            self.used.drawn.state.approvals.state.shown_for(std::time::Duration::from_millis(time));
+            self.old.clear();
+            if time >= 500 && !::projects::is_open(self.app()) {
+                let ids = self.requests.iter().map(|waits| waits.id.clone());
+                self.old = ids.filter(|id| self.used.drawn.find(&format!("request-{id}")).is_some()).collect();
+            }
+        }
+        let buttons = self.requests.iter().map(|waits| {
+            let key = if waits.asks { format!("send-{}", waits.id) } else { button(&waits.id) };
+            (waits.id.clone(), key)
+        });
+        let mut buttons: Vec<(String, String)> = buttons.collect();
+        buttons.retain(|(_, key)| self.used.drawn.find(key).is_some());
+        if buttons.is_empty() || ::projects::is_open(self.app()) {
+            return;
+        }
+        let (id, key) = self.used.dice.of(&buttons);
+        let old = self.old.contains(&id);
+        self.say(format!("clicks on {key}, which could be read: {old}"));
+        if old {
+            self.means = Some(id.clone())
+        } else {
+            self.did.too_soon += 1
+        }
+        let before = self.writes.take();
+        host::click(&mut self.used.drawn, &key);
+        self.settle();
+        self.means = None;
+        if self.requests.iter().any(|waits| waits.id == id) {
+            // It still waits, so they see where the cursor is now.
+            self.writes = self.keyboard();
+        } else {
+            // Whoever answered goes on where they were, unless that was the answer.
+            let gone =
+                matches!(&before, Some(At::Field(key)) if key.contains(&id)) || matches!(before, Some(At::Astray(_)));
+            self.writes = if gone { self.keyboard() } else { before.or_else(|| self.keyboard()) };
+        }
+        self.say(format!("goes on in {:?}", self.writes));
+    }
+
+    /// Rune's path of what has the keyboard.
+    fn focus(&self) -> Option<String> {
+        let mut elements = self.used.drawn.elements().into_iter();
+        elements.find(|element| element.focused && !element.exiting).map(|element| element.path)
+    }
+
+    /// The field that has the keyboard. While it is on a card, what is typed goes on in the draft that it stands for.
+    fn keyboard(&self) -> Option<At> {
+        let path = self.focus()?;
+        let part = |name: &str| path.split('/').find(|part| part.starts_with(name)).map(str::to_owned);
+        if let Some(own) = part("own-") {
+            return Some(At::Field(own));
+        }
+        if let Some(field) = part("finder-field").or_else(|| part("display-address")) {
+            return Some(At::Field(field));
+        }
+        if let Some(session) = part("text-box-") {
+            return Some(At::Draft(session["text-box-".len()..].to_owned()));
+        }
+        let card = path.rsplit('/').next().is_some_and(|last| last.starts_with("request-"));
+        let session = part("foot-of-").filter(|_| card)?["foot-of-".len()..].to_owned();
+        self.app().writes_in(&session).then_some(At::Draft(session))
+    }
+
+    // What comes from outside
+
+    fn news(&mut self) {
+        match self.used.dice.upto(16) {
+            0..=4 => self.asks(),
+            5 | 6 => self.answered_elsewhere(),
+            7 => self.deletes(),
+            8..=10 => self.receives(),
+            11 => {
+                let size = self.used.dice.of(&[(1400.0, 900.0), (1100.0, 900.0), (700.0, 800.0)]);
+                self.say(format!("the window is {size:?} large"));
+                self.used.drawn.set_viewport(size, 1.0);
+            }
+            12 => {
+                let session = self.used.dice.of(&SESSIONS);
+                let ty = self.used.dice.of(&["session.execution.started", "session.execution.succeeded"]);
+                if self.app().store.session(session).is_some() {
+                    self.event(session, ty, json!({}));
+                }
+            }
+            _ => self.shows(),
+        }
+    }
+
+    fn asks(&mut self) {
+        let session = self.used.dice.of(&SESSIONS);
+        if self.app().store.session(session).is_none() || self.requests.len() > 3 {
+            return;
+        }
+        self.used.asked += 1;
+        let nth = self.used.asked;
+        let asks = self.used.dice.one_in(2);
+        let id = if asks { format!("frm_{nth}") } else { format!("per_{nth}") };
+        if asks {
+            let options = json!([{"value": "top", "label": "Top", "description": ""}]);
+            let field = json!({"key": "k", "type": "string", "title": "Place", "description": "Where?",
+                "options": options, "custom": true});
+            self.event(session, "form.created", json!({"id": id, "fields": [field]}));
+        } else {
+            self.event(session, "permission.asked", json!({"id": id, "action": "shell", "resources": ["ls"]}));
+        }
+        self.requests.push(Waits { id, session: session.into(), asks });
+    }
+
+    fn answered_elsewhere(&mut self) {
+        if self.requests.is_empty() {
+            return;
+        }
+        let nth = self.used.dice.upto(self.requests.len());
+        self.is_answered(nth, false);
+    }
+
+    /// The request is over. What was written as an answer to it is taken with it when it was sent, and goes back to the
+    /// conversation otherwise.
+    fn is_answered(&mut self, nth: usize, here: bool) {
+        let Waits { id, session, asks } = self.requests.remove(nth);
+        let ty = if asks { "form.replied" } else { "permission.replied" };
+        self.event(&session, ty, json!({"id": id, "requestID": id}));
+        let field = At::Field(format!("own-{id}-k"));
+        let root = self.app().store.root(&session).to_owned();
+        let has_draft = self.app().directory_of(&root).is_some();
+        let to = match (here, has_draft) {
+            (true, _) => At::Received,
+            (false, true) => At::Draft(root.clone()),
+            (false, false) => At::Astray(None),
+        };
+        self.letters.values_mut().filter(|at| **at == field).for_each(|at| *at = to.clone());
+        if self.writes.as_ref() == Some(&field) {
+            self.writes = Some(At::Astray(Some(root)));
+        }
+    }
+
+    /// Somebody deletes a conversation in another window.
+    fn deletes(&mut self) {
+        let session = self.used.dice.of(&SESSIONS).to_owned();
+        if self.app().store.session(&session).is_none() {
+            return;
+        }
+        // What was asked for until now is looked at first, because it isn't about the next conversation.
+        self.settle();
+        self.did.deleted += 1;
+        let known: Vec<String> = self.app().text_box.state.drafts().map(|draft| draft.session.clone()).collect();
+        let open = self.app().here() == session;
+        let written = At::Draft(session.clone());
+        self.event(&session, "session.deleted", json!({}));
+        self.requests.retain(|waits| waits.session != session);
+        self.going.retain(|going| going.session != session);
+        self.frame();
+        let new = self.app().text_box.state.drafts().map(|draft| draft.session.clone());
+        let new: Vec<String> = new.filter(|session| !known.contains(session)).collect();
+        assert!(new.len() < 2, "one conversation makes way for one: {new:?}");
+        // Without a new one, nothing was written there.
+        let to = new.first().map_or(At::Astray(None), |new| At::Draft(new.clone()));
+        let lost: Vec<char> =
+            self.letters.iter().filter(|(_, at)| **at == written).map(|(letter, _)| *letter).collect();
+        assert!(lost.is_empty() || !new.is_empty(), "{lost:?} went with {session}");
+        self.letters.values_mut().filter(|at| **at == written).for_each(|at| *at = to.clone());
+        if self.writes.as_ref() == Some(&written) {
+            self.writes = Some(if open { to } else { At::Astray(new.first().cloned()) });
+        }
+    }
+
+    /// The server takes a message, or refuses it. An agent reads one that it took at once.
+    fn receives(&mut self) {
+        self.look_at_what_was_asked();
+        if self.going.is_empty() {
+            return;
+        }
+        let Going { session, id, text } = self.going.remove(self.used.dice.upto(self.going.len()));
+        if self.used.dice.one_in(3) {
+            self.did.refused += 1;
+            let why = Refusal::Failed("The server refused it.".into());
+            self.used.hear(Update::NotSent { session, message: id, text, files: Vec::new(), why });
+            return;
+        }
+        for letter in text.chars() {
+            self.letters.entry(letter).and_modify(|at| *at = At::Received);
+        }
+        self.used.hear(Update::Sent { session: session.clone(), message: id.clone() });
+        let created = Some(1_000 + i64::from(self.next));
+        let message = Message::User(UserMessage { id, created, text, ..UserMessage::default() });
+        self.used.hear(Update::Message { session, message: Box::new(message) });
+    }
+
+    /// An agent shows something on the display of the conversation that is open. What stood there may be what somebody
+    /// types in.
+    fn shows(&mut self) {
+        let session = self.app().here().to_owned();
+        let item = match self.used.dice.upto(4) {
+            0 => json!({"kind": "file", "path": "notes.md"}),
+            1 => json!({"kind": "chat", "session": "ses_c"}),
+            _ => json!({"kind": "chat", "session": "ses_b"}),
+        };
+        let beside = self.used.dice.one_in(3);
+        let display = self.used.displays.entry(session.clone()).or_default();
+        display.show(item, beside);
+        let answer = Ok(display.told());
+        let (here, main) = (At::Draft(session.clone()), self.app().talks_in() == session);
+        self.used.hear(Update::Display { ticket: None, session, answer });
+        // The search lies over everything, and the main chat isn't on the display.
+        let stays =
+            matches!(&self.writes, Some(At::Field(key)) if key == "finder-field" || main && key != "display-address");
+        self.writes = match self.writes.take() {
+            Some(at) if at == here || stays => Some(at),
+            Some(At::Draft(session)) => Some(At::Astray(Some(session))),
+            Some(At::Field(_)) => Some(At::Astray(None)),
+            other => other,
+        };
+    }
+
+    // The rules
+
+    /// What the window asked the server for.
+    fn look_at_what_was_asked(&mut self) {
+        for (ticket, command) in std::mem::take(&mut self.used.drawn.state.asked) {
+            match command {
+                Command::Send { session, prompt, .. } => {
+                    self.say(format!("the window sends {:?} to {session}", prompt.text));
+                    assert_eq!(self.sends.take().as_ref(), Some(&session), "nobody sent this there");
+                    let from = At::Draft(session.clone());
+                    for letter in prompt.text.chars().filter(|letter| *letter != ' ') {
+                        assert_eq!(self.letters.get(&letter), Some(&from), "{letter} is sent to {session}");
+                        let again = self.going.iter().any(|going| going.text.contains(letter));
+                        assert!(!again, "{letter} is sent twice");
+                    }
+                    self.did.sent += 1;
+                    self.going.push(Going { session, id: prompt.id, text: prompt.text });
+                }
+                Command::Answer { request, .. } => {
+                    self.say(format!("the window answers {request}"));
+                    assert_eq!(self.means.take().as_ref(), Some(&request), "nobody meant to answer this");
+                    self.did.answered += 1;
+                    let nth = self.requests.iter().position(|waits| waits.id == request).expect("it waits");
+                    self.used.drawn.state.store.apply(Update::Done(ticket));
+                    self.is_answered(nth, true);
+                }
+                Command::Display { .. } => {
+                    self.used.waiting.push_back((ticket, command));
+                    self.used.answer();
+                }
+                // Nobody asked for these. A space can press a button.
+                Command::Stop { .. } | Command::Move { .. } | Command::Order { .. } => {
+                    panic!("nobody asked for {command:?}")
+                }
+                _ => {}
+            }
+        }
+        // Enter that sent nothing by now never will.
+        self.sends = None;
+    }
+
+    fn check(&self) {
+        let drafts: Vec<(&str, String)> =
+            self.app().text_box.state.drafts().map(|draft| (&*draft.session, draft.unarrived_text())).collect();
+        let tree = self.used.drawn.accessibility_tree();
+        let value = |key: &str| {
+            let here = self.keyboard() == Some(At::Field(key.to_owned()));
+            let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus).filter(|_| here);
+            node.and_then(|(_, node)| node.value()).map(str::to_owned)
+        };
+        for (letter, at) in &self.letters {
+            let holds = |text: &str| text.chars().filter(|found| found == letter).count();
+            let found: Vec<(&str, usize)> =
+                drafts.iter().map(|(session, text)| (*session, holds(text))).filter(|(_, count)| *count > 0).collect();
+            match at {
+                At::Draft(session) => assert_eq!(found, [(&**session, 1)], "{letter} was typed in {session}"),
+                At::Received => assert!(found.is_empty(), "{letter} was received, and is a draft again: {found:?}"),
+                At::Field(key) => {
+                    assert!(found.is_empty(), "{letter} was typed in {key}, and is in {found:?}");
+                    let types = self.writes.as_ref() == Some(at);
+                    let value = if types { value(key) } else { None };
+                    assert!(!types || value.is_some(), "{key} has no keyboard any more");
+                    assert!(
+                        value.is_none_or(|value| holds(&value) == 1),
+                        "{letter} was typed in {key}, and isn't there"
+                    );
+                }
+                At::Astray(from) => {
+                    let elsewhere = found.iter().any(|(session, _)| Some(*session) != from.as_deref());
+                    assert!(!elsewhere, "{letter} was typed for {from:?}, and is in {found:?}");
+                }
+            }
+        }
+    }
+}

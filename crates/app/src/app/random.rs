@@ -13,7 +13,7 @@ use delivery::windows::{About, Problem, Told};
 use host::Place;
 use host::random::{Dice, Log, apart, numbers, side_by_side};
 use opencode::testing::session;
-use rune::{Key, KeyEvent, Mods, Runtime};
+use rune::{AppSpec, Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use types::agents::{self, DisplayRefusal, Entry, Terminal};
 use types::tracker::{self as records, Author, Content, Happened, LeadsTo, MessageRef, Record, Tracker, sample};
@@ -23,6 +23,8 @@ use super::*;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
 use crate::parts::projects::delivery as notes;
+
+mod rules;
 
 /// How often something happens in one window, and how many windows are used when nobody sets the time.
 const STEPS: usize = 200;
@@ -444,7 +446,7 @@ fn use_window(seed: u64) {
         // Often nothing is drawn in between, so that what comes next meets something else than what is on screen.
         if !used.dice.one_in(3) {
             let clock = used.drawn.state.clock() + 0.05;
-            used.change(|app, tx| _ = app.poll(clock, tx));
+            used.change(|app, tx| _ = crate::poll(app, clock, tx));
         }
         if !used.dice.one_in(3) {
             // Now and then for so long that something that moves arrives.
@@ -489,7 +491,15 @@ impl Used {
         for _ in 0..2 + dice.upto(3) {
             display.show(json!({"kind": "file", "path": dice.of(&FILES)}), dice.one_in(3));
         }
-        let mut drawn = host::draw(app, (1400.0, 900.0), crate::view::view);
+        // As in `main.rs`: a key that nothing takes goes to the window.
+        let spec = AppSpec {
+            fonts: look::FONTS,
+            families: look::FAMILIES,
+            on_key: Some(crate::on_key),
+            ..AppSpec::new("test", (1400.0, 900.0), || unreachable!("the state is made above"), crate::view::view)
+        };
+        let mut drawn = spec.with_state(app).headless_runtime((1400.0, 900.0), Env::new(true, 1.0));
+        drawn.frame(0.0);
         drawn.window_focus(true);
         let used = Used {
             dice,
@@ -750,7 +760,7 @@ impl Used {
             cut: vec![path.clone()],
             ..Approval::default()
         };
-        let session = Some(self.dice.of(&SESSIONS[..2]).to_owned());
+        let session = Some(self.dice.of(&SESSIONS).to_owned());
         self.hear(Update::Asked(Request { id: id.clone(), session, directory: None, ask: Ask::Approval(approval) }));
         if self.dice.one_in(2) {
             self.log.say(format!("looks at the whole change of {id}"));
@@ -761,7 +771,12 @@ impl Used {
     fn change_session(&mut self) {
         let session = self.dice.of(&SESSIONS);
         match self.dice.upto(5) {
-            0 => self.hear(Update::Gone(session.into())),
+            // Somebody deletes it elsewhere.
+            0 => {
+                self.log.say(format!("{session} is deleted"));
+                let gone = json!({"sessionID": session});
+                self.change(|app, _| app.agents.hear_event("session.deleted", &gone));
+            }
             1 => self.hear(messages(session)),
             2 => {
                 let message = format!("msg_{session}_{:03}", self.dice.upto(12));
