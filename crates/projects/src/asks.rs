@@ -398,7 +398,8 @@ pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<El> 
     let button =
         small(s.look(), &format!("stop-{}", record.id), "Stop").label(format!("Stop this task: {}", task.goal));
     Some(button.help("Stop this task").on_press(move |s: &mut H, _: &mut Tx| {
-        if settled::settled(s) {
+        // The second of two clicks can come before the button is gone.
+        if settled::settled(s) && !stopping(s, &record, &task) {
             word(s, &record.id, &task, Happened::Failed, "Stopped it.");
             save_stopped(s, &record, &task);
         }
@@ -503,7 +504,8 @@ pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<El>
     let (id, revision, this) = (record.id.clone(), record.revision, record.clone());
     let button = small(look, &format!("start-{id}"), name).label(format!("{name}: {}", task.goal));
     Some(button.help("Gives this task to an agent").on_press(move |s: &mut H, _: &mut Tx| {
-        if !settled::settled(s) {
+        // The second of two clicks can come before the button is gone.
+        if !settled::settled(s) || starting(s, &this) {
             return;
         }
         // Without anybody to start it, it would stand there as one that is worked on.

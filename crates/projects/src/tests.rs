@@ -1583,6 +1583,47 @@ fn a_stop_that_met_another_change_is_made_again() {
     assert_eq!(drawn.state.done, [Done::Saved(again)], "once, and without another word of the user");
 }
 
+/// Both clicks can come before the window draws again.
+#[test]
+fn a_double_click_stops_and_starts_a_task_once() {
+    for (state, key) in [(tracker::TaskState::Working, "stop"), (tracker::TaskState::Next, "start")] {
+        let stage = waiting_task(|task| task.state = state, vec![]);
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let (x, y) = drawn.find(&format!("{key}-task_next_0")).unwrap();
+        for _ in 0..2 {
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+        }
+        settle(&mut drawn);
+        assert_eq!(drawn.state.done.len(), 2, "the user's word and the task, once each: {:?}", drawn.state.done);
+    }
+}
+
+/// Another window stopped it, or it was done just then: there is nothing left to stop.
+#[test]
+fn a_stop_that_came_too_late_changes_nothing() {
+    use tracker::{Content, TaskState};
+    for state in [TaskState::Failed, TaskState::Done] {
+        let stage = worked_on(TaskState::Working, vec![]);
+        let from = stage.store.records.get("task_next_0").unwrap().clone();
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        click(&mut drawn, "stop-task_next_0");
+        drawn.state.done.clear();
+        let Content::Task(mut task) = from.content.clone() else { panic!("it is a task") };
+        task.state = state;
+        let now = tracker::Record { revision: from.revision + 1, content: Content::Task(task), ..from };
+        let refused = tracker::Update::Refused { ticket: types::Ticket(2), why: types::Refusal::Changed("no".into()) };
+        drawn.update(|s, tx| {
+            s.hear_tracker(tracker::Update::Record(Box::new(now.clone())));
+            hear_tracker(s, &refused, tx);
+        });
+        settle(&mut drawn);
+        assert!(drawn.state.done.is_empty() && !words(&mut drawn).contains("is being stopped"));
+    }
+}
+
 /// A wrong click on "Stop" is taken back with one more.
 #[test]
 fn a_task_that_ended_can_be_started_again_for_a_day() {
