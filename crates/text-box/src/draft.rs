@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use types::agents::PermissionMode;
 use types::{Attachment, Deleted, ModelChoice, Prompt, Refusal, Session};
 
-use crate::written::{Attached, Written};
+use crate::written::{Attached, Chip, Written};
 
 /// What the person is writing in one conversation. It stays with the conversation while they look at another.
 ///
@@ -351,6 +351,11 @@ impl Draft {
         all
     }
 
+    /// How often `chip` stands in what nobody received yet.
+    pub(crate) fn names(&self, chip: &Chip) -> usize {
+        self.unarrived().iter().flat_map(|written| &written.chips).filter(|(.., one)| one == chip).count()
+    }
+
     pub fn unarrived_text(&self) -> String {
         self.unarrived().into_iter().map(|written| written.text).collect::<Vec<_>>().join("\n\n")
     }
@@ -465,8 +470,10 @@ impl Draft {
     /// Shows an earlier message in place of nothing or of another earlier one. `None` leaves nothing.
     pub(crate) fn recall(&mut self, message: Option<(String, String)>) {
         assert!(self.box_is_empty() || self.recalled().is_some(), "it would replace what was written");
-        self.fill(message.as_ref().map(|(_, text)| Written::plain(text)).unwrap_or_default());
-        self.recalled = message;
+        let written = message.as_ref().map(|(_, text)| Written::sent(text)).unwrap_or_default();
+        let recalled = message.map(|(id, _)| (id, written.text.clone()));
+        self.fill(written);
+        self.recalled = recalled;
     }
 
     /// Brings `written` into the text box. What is there makes room, and waits beside it.
@@ -791,7 +798,7 @@ impl Draft {
         }
         // One that this window didn't send has only its text and files.
         let taken = self.taken.remove(id).map(|written| written.reworded(text));
-        let theirs = || Written { files: files.iter().cloned().map(Attached::from).collect(), ..Written::plain(text) };
+        let theirs = || Written { files: files.iter().cloned().map(Attached::from).collect(), ..Written::sent(text) };
         let back = self.outbox.remove(id).or(taken).unwrap_or_else(theirs);
         let pick = self.picked_for.remove(id).unwrap_or_default();
         if unsure {

@@ -369,6 +369,12 @@ fn the_search_finds_messages_channels_and_what_happened() {
     assert!(!found(&stage, "write a guide").contains(&before));
     stage.hear_tracker(edit(None));
     assert!(found(&stage, "paint the boat").is_empty());
+    // The agent gets the id of a thread, and the user reads its name.
+    stage.hear_tracker(edit(Some("Ask #first-room (session ses_first_room) to paint")));
+    assert_eq!(found(&stage, "first-room to paint"), ["Ask #first-room to paint"]);
+    stage.place = Place::Home;
+    let home = words(&mut self::drawn(stage));
+    assert!(home.contains("Ask #first-room to paint") && !home.contains("ses_first_room"), "{home}");
 }
 
 #[test]
@@ -398,6 +404,15 @@ fn a_folder_becomes_a_project_by_its_whole_path() {
     assert_eq!(done, [Done::Went(Place::New(format!("{here}/src")))]);
 }
 
+fn with_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
+    view_page(s, Places::default()).w_full().h_full()
+}
+
+fn without_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
+    let connects = rune::el().key("connects").w_full().h(120.0);
+    view_page(s, Places { provider: Some(connects), ..Places::default() }).w_full().h_full()
+}
+
 #[test]
 fn home_shows_the_first_steps_until_somebody_wrote() {
     let begin = || {
@@ -419,6 +434,57 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     assert!(drawn.find("first-folder").is_none() && words(&mut drawn).contains("Projects"));
     click(&mut drawn, "first-conversation");
     assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New("/work/lamp".into()))));
+
+    // Whatever is heard in the first seconds, that button stays where it is, and nothing slips away between its press and
+    // the release.
+    let place = |provider: bool, offline: bool| {
+        let mut stage = begin();
+        stage.store.arrange(&["/work/lamp".into()]);
+        stage.store.records.offline = offline.then(|| "It isn't running.".into());
+        let mut drawn = host::draw(stage, (1300.0, 900.0), if provider { without_provider } else { with_provider });
+        assert_eq!(drawn.presented("connects").is_some(), provider);
+        let place = drawn.presented("first-conversation").unwrap().0;
+        let card = drawn.presented("open-/work/lamp").is_some();
+        let [x, y, w, h] = place;
+        drawn.pointer_down(x + w / 2.0, y + h / 2.0);
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New("/work/lamp".into()))));
+        (place, card)
+    };
+    let all = [(false, false), (true, false), (false, true), (true, true)].map(|(one, other)| place(one, other));
+    assert!(all.iter().all(|one| *one == all[0]), "{all:?}");
+
+    // Only a mouse does something at the press, and only here. A finger may be about to scroll, and later a card is as ever.
+    let middle = |drawn: &Runtime<Window>, key: &str| {
+        let [x, y, w, h] = drawn.presented(key).unwrap().0;
+        (x + w / 2.0, y + h / 2.0)
+    };
+    for (key, first) in [("first-conversation", true), ("open-/work/lamp", true), ("open-/work/lighthouse", false)] {
+        let made = || {
+            let mut stage = if first { begin() } else { start(Look::dark()) };
+            if first {
+                stage.store.arrange(&["/work/lamp".into()]);
+            }
+            stage.done.clear();
+            self::drawn(stage)
+        };
+        let went = |drawn: &Runtime<Window>| drawn.state.done.iter().any(|done| matches!(done, Done::Went(_)));
+        let mut drawn = made();
+        let (x, y) = middle(&drawn, key);
+        drawn.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+        drawn.frame(1.0 / 60.0);
+        for at in 1..=10_u8 {
+            drawn.touch(1, rune::TouchPhase::Moved, x, y - 6.0 * f32::from(at), 0.02 * f64::from(at));
+            drawn.frame(1.0 / 60.0);
+        }
+        drawn.touch(1, rune::TouchPhase::Ended, x, y - 60.0, 0.3);
+        drawn.frame(1.0 / 60.0);
+        assert!(!went(&drawn), "a finger that scrolls: {key}");
+        let mut drawn = made();
+        drawn.pointer_down(x, y);
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(went(&drawn), first, "a mouse: {key}");
+    }
 
     // Without the tracker a task may wait, which nobody knows. That is no reason to keep the steps from a new user.
     let mut stage = begin();

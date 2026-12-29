@@ -9,7 +9,6 @@ use std::time::Duration;
 use opencode_kit::async_task::{AsyncQueue, async_queue, sleep_async};
 use opencode_kit::client::Server;
 use opencode_kit::integration::location_query;
-use opencode_kit::plain_error::plain_error;
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
 use rune_core::time::Instant;
@@ -18,6 +17,7 @@ use types::Ticket;
 use types::agents::DisplayRefusal;
 
 use crate::guard;
+use crate::reasons::plain;
 
 /// The name of the plugin's calls. OpenCode keeps what each session shows under the plugin's id, which is the same, so
 /// it has the program's old name: with another one, every canvas would be empty.
@@ -126,7 +126,7 @@ fn refusal(error: &WireError) -> DisplayRefusal {
         _ if is_unavailable(error) => DisplayRefusal::NoPlugin,
         // The words of the plugin when it refused, without the transport's.
         WireKind::Status { status: 400, message: Some(message), .. } => DisplayRefusal::Refused(message.clone()),
-        _ => DisplayRefusal::Failed(plain_error(&error.to_string())),
+        _ => DisplayRefusal::Failed(plain(error)),
     }
 }
 

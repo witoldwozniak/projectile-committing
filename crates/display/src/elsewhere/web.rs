@@ -59,3 +59,8 @@ pub fn own_page<H: DisplayHost>(s: &H, _: &str, title: &str) -> El {
 pub fn page<H: DisplayHost>(s: &H, _: &str, _: &files::Id) -> El {
     frame::note(s.look(), "This page shows on the computer only", "Its source can be read here.")
 }
+
+/// There is none here that could have the keyboard.
+pub fn leads_here(_: &str) -> bool {
+    false
+}

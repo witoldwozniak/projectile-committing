@@ -366,6 +366,7 @@ fn messages<H: ProjectsHost>(s: &H) -> Vec<Entry> {
                 Some(Some(newer)) => (*newer).to_owned(),
                 None => written,
             };
+            let text = types::naming::shown(&text);
             let on = MessageRef { session: info.id.clone(), message: message.id().to_owned() };
             let note = format!("#{name} {}", bits::when(now, at));
             let found = Found { group: "Messages", title: text, note, act: Act::Go(Place::Message(on)), off: false };

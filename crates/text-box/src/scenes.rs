@@ -221,6 +221,7 @@ fn alone(look: Look) -> Window {
     let mut stage = with(look, SESSION, "Light the harbor.");
     let catalog = Catalog { models: Vec::new(), ..catalog() };
     stage.hear(Update::Catalog { directory: FOLDER.into(), catalog: Ok(catalog) });
+    crate::provider::say(&mut stage, SESSION);
     stage
 }
 
