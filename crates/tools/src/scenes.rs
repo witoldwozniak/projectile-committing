@@ -107,6 +107,9 @@ pub(crate) fn scenes() -> Vec<Scene> {
             rules_alone,
         ),
     ]
+    .into_iter()
+    .chain(crate::accounts::scenes())
+    .collect()
 }
 
 /// The example of the format.

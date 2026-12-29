@@ -88,7 +88,6 @@ beforeEach(async () => {
 		`if [ "$1" = --problem ]; then printf '%s\\n' "$2" >> "$HOME/problems"; exit; fi
 		if [ "$1" = --stop ]; then shift; printf '%s\n' "$@" >> "$HOME/questions"; exit "$(cat "$HOME/answer")"; fi
 		echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"
-		echo "$PROJECTILE_COMMITTING_CONNECT" > "$HOME/connect"
 		echo $$ >> "$HOME/pids"
 		echo "$*" >> "$HOME/windows"
 		if [ -e "$HOME/crash" ]; then echo "the reason" >&2; exit 101; fi
@@ -1153,12 +1152,6 @@ test("whoever stopped the team to connect a provider hears that it's stopped, al
 	expect(await team.exited).toBe(0)
 	expect(said).toContain("The team is stopped. Open Projectile Committing again.")
 	expect(code).toBe(1)
-})
-
-test("a window gets the command that connects a provider", async () => {
-	start("--desktop")
-	await until("the window", () => windows().length === 1)
-	expect(written("connect").trim()).toBe(`${process.execPath} ${join(import.meta.dir, "start.ts")} connect`)
 })
 
 test("in a terminal: the team outlives its window, Enter opens it again, and the end of the input stops it", async () => {

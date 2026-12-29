@@ -590,7 +590,8 @@ impl Used {
             }
             13 => self.change_session(),
             14 => {
-                let page = self.dice.of(&[Page::Talk, Page::Talk, Page::Talk, Page::Start, Page::Setup]);
+                let page =
+                    self.dice.of(&[Page::Talk, Page::Talk, Page::Talk, Page::Start, Page::Setup, Page::Accounts]);
                 self.log.say(format!("goes to the page {page:?}"));
                 self.change(|app, _| app.page = page);
             }

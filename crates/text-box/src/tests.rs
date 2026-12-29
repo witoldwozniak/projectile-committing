@@ -2742,7 +2742,7 @@ fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
     assert!(!words(&mut drawn).contains("no model provider is connected"));
     later(&mut drawn, 2.5);
     let shown = words(&mut drawn);
-    assert!(shown.contains("no model provider is connected") && shown.contains("start.ts connect"), "{shown}");
+    assert!(shown.contains("no model provider is connected"), "{shown}");
     press(&mut drawn, Key::Enter);
     assert_eq!(draft(&drawn).edit.text, "Light the harbor.");
     assert!(
@@ -2750,14 +2750,13 @@ fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
         "somebody may have connected one: {:?}",
         last(&drawn)
     );
-    click(&mut drawn, "copy-connect-ses_lighthouse");
-    assert_eq!(drawn.take_copy_request().unwrap().to_string(), "bun /home/me/team/start.ts connect");
-    drawn.frame(0.1);
-    assert!(words(&mut drawn).contains("Copied"));
-    drawn.state.clock += 3.0;
-    drawn.update(|s, tx| assert!(crate::poll(s, tx)));
-    drawn.frame(0.1);
-    assert!(!words(&mut drawn).contains("Copied"));
+    click(&mut drawn, "connect-ses_lighthouse");
+    let went = |drawn: &Runtime<Window>| {
+        drawn.state.done.iter().filter(|done| **done == Done::Went(Place::Accounts(None))).count()
+    };
+    assert_eq!(went(&drawn), 1);
+    drawn.update(|s, _| s.place = Place::Session(SESSION.into()));
+    drawn.frame(1.0);
 
     // The list has only the row that leads to a provider, and the arrows have nowhere else to go.
     click(&mut drawn, "model-ses_lighthouse");
@@ -2765,12 +2764,9 @@ fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
     press(&mut drawn, Key::Down);
     press(&mut drawn, Key::Up);
     press(&mut drawn, Key::Enter);
-    assert_eq!(drawn.take_copy_request().unwrap().to_string(), "bun /home/me/team/start.ts connect");
+    assert_eq!(went(&drawn), 2);
+    drawn.update(|s, _| s.place = Place::Session(SESSION.into()));
     assert_eq!(draft(&drawn).edit.text, "Light the harbor.");
-    assert!(
-        draft(&drawn).notice.as_ref().is_some_and(|says| says.contains("copied")),
-        "the list is closed, so it's said"
-    );
 
     drawn.update(|s, _| hear(s, known.models.clone()));
     drawn.frame(0.1);
