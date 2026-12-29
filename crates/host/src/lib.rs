@@ -138,6 +138,8 @@ pub enum Place {
     Settings,
     /// What agents have to work with in the project in this folder, or, without one, in all projects.
     Setup(Option<String>),
+    /// What the app itself needs from this computer.
+    SetUp,
 }
 
 /// Where something new is shown.

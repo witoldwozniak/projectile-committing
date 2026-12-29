@@ -58,6 +58,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             let said = troubles(s, s.trouble());
             rune::col().key("setup").child(tools::view(s).grow(1.0).min_h(0.0)).children(said)
         }
+        Page::SetUp => {
+            let said = troubles(s, s.trouble());
+            rune::col().key("set-up-page").child(setup::view(s).grow(1.0).min_h(0.0)).children(said)
+        }
         Page::Talk => projects::columns(s, room, |alone| chat(s, alone), || display::view(s)),
     };
     let page = page.w_full().grow(1.0).min_h(0.0);
@@ -329,7 +333,7 @@ mod tests {
 
     #[test]
     fn the_desktop_does_not_change_the_colors() {
-        for page in [Page::Start, Page::Talk, Page::Setup] {
+        for page in [Page::Start, Page::Talk, Page::Setup, Page::SetUp] {
             for (colors, look) in [(Colors::Dark, Look::dark()), (Colors::Lighter, Look::lighter())] {
                 let mut dark = drawn(page, colors, true);
                 let mut light = drawn(page, colors, false);

@@ -73,6 +73,9 @@ You can also leave the team out and only talk with one agent.
   server while it runs, and with that do what you can do in the app. The rules and questions keep an agent from the ordinary ways
   to do that. They don't stop a program that hides what it does. Only a computer, a user account or a container of its own
   does.
+- **An agent can't set up this computer in the app:** the page "Set up" is no tool, and the server of the agents doesn't know of it.
+  But a command of an agent runs as you, so it could start the same installers itself. What stands in between is your answer
+  to the command, and the password that your desktop asks for.
 - **"Always allow" allows more than the command you see,** for every agent in the project, and can't be taken back in the app. The card shows
   the rule. It doesn't offer it when it isn't known what the rule covers or what will run.
 - **What you write goes to the provider of the model** that you picked, as in any other program for agents. Who that is stands in the list

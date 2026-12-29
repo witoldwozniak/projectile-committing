@@ -26,6 +26,7 @@ overview = { path = "crates/overview" }
 projects = { path = "crates/projects" }
 text-box = { path = "crates/text-box" }
 tracker = { path = "crates/tracker" }
+setup = { path = "crates/setup" }
 tools = { path = "crates/tools" }
 duel = { path = "crates/duel" }
 voice-view = { path = "crates/voice-view" }

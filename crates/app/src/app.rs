@@ -24,6 +24,7 @@ use crate::launch::{Conversation, Launch};
 use crate::parts::{
     approvals, conversation, display, overview, pointing, projects, text_box as text_box_part, tools, voice,
 };
+use crate::setting_up;
 use crate::team::{self, Team};
 use crate::unsaved::{self, Answered, Unsaved};
 
@@ -43,6 +44,8 @@ pub enum Page {
     Talk,
     /// What agents have to work with.
     Setup,
+    /// What the app needs from this computer.
+    SetUp,
 }
 
 /// For what goes wrong when there is no window any more to say it in. Whoever listened may be gone too, and `eprintln!`
@@ -118,6 +121,7 @@ pub struct App {
     /// Something was said that may not be drawn yet.
     said: bool,
     pub missing: crate::missing::Part,
+    pub setting_up: setting_up::Part,
     /// The person can see the window. The system says so when it changes.
     pub focused: bool,
     /// Whether all projects and all conversations were listed once.
@@ -192,6 +196,7 @@ impl App {
             frame: (0.0, Instant::now()),
             tracker_there: Tracked::There,
             missing: crate::missing::Part::default(),
+            setting_up: setting_up::Part::default(),
             team: None,
             team_looked: f64::NEG_INFINITY,
             page,
@@ -286,6 +291,10 @@ impl App {
         if focused {
             // They may come from another one that they closed.
             text_box::restore(self);
+            // They may have run a command in a terminal.
+            if self.page == Page::SetUp {
+                setup::check(self);
+            }
         }
     }
 
@@ -359,6 +368,7 @@ impl App {
         changed |= display::poll(self, tx) | tools::poll(self, tx);
         ::duel::poll(self, tx);
         changed |= crash::poll(self, tx);
+        changed |= setting_up::poll(self);
         changed |= pointing::poll(self, tx);
         self.mark_viewed();
         changed |= closing::poll(self, tx);
@@ -811,6 +821,14 @@ impl App {
         self.moved(tx);
     }
 
+    /// Shows what the app needs from this computer.
+    fn open_set_up(&mut self, tx: &mut Tx) {
+        self.page = Page::SetUp;
+        self.writing_mut().edit.focused = false;
+        self.moved(tx);
+        setup::check(self);
+    }
+
     /// Puts `session` on screen.
     fn bring(&mut self, session: String, tx: &mut Tx) {
         self.page = Page::Talk;
@@ -941,6 +959,7 @@ impl App {
         match self.page {
             Page::Start => NAME.to_owned(),
             Page::Setup => format!("What agents have to work with - {NAME}"),
+            Page::SetUp => format!("Set up - {NAME}"),
             Page::Talk => format!("{} - {NAME}", self.store.projects.name(self.home())),
         }
     }
@@ -1096,6 +1115,7 @@ impl Host for App {
             Page::Start => projects::start_page(self),
             Page::Talk => Place::Session(self.open.clone()),
             Page::Setup => Place::Setup(self.tools.home.clone()),
+            Page::SetUp => Place::SetUp,
         }
     }
     fn settings(&self) -> &Settings {
@@ -1153,6 +1173,7 @@ impl Host for App {
             }
             Place::Request(request) => self.open_request(&request, tx),
             Place::Setup(home) => self.open_setup(home, tx),
+            Place::SetUp => self.open_set_up(tx),
         }
     }
     fn show(&mut self, item: Item, how: Beside, tx: &mut Tx) {

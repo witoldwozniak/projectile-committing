@@ -70,7 +70,8 @@ function program(name: string, script: string) {
 
 function prepare() {
 	for (const folder of ["bin", "tmp"]) mkdirSync(join(home, folder))
-	writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n")
+	// Without the name and address of the user, who gives them in the window.
+	writeFileSync(join(home, ".gitconfig"), "[init]\n\tdefaultBranch = main\n")
 	// GitHub's address leads to a folder, but only when something is fetched or pushed: the tools read the address.
 	const real = Bun.which("git")!
 	program("git", `case " $* " in *" fetch "*|*" push "*) exec ${real} -c "url.${home}/.insteadOf=https://github.com/own/" "$@";; esac; exec ${real} "$@"`)
@@ -87,7 +88,7 @@ function prepare() {
 	writeFileSync(join(project, "lamp.txt"), "The lamp of the harbor.\nIt is lit at dusk.\nbrightness = 10\n")
 	git(project, "init", "-q")
 	git(project, "add", "-A")
-	git(project, "commit", "-qm", "Begin")
+	git(project, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "Begin")
 	git(home, "clone", "-q", "--bare", project, "lamps.git")
 	git(project, "remote", "add", "origin", "https://github.com/own/lamps.git")
 	git(project, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -184,8 +185,21 @@ async function step(what: string, does: () => Promise<unknown>) {
 async function run() {
 	const display = await screen()
 	await start(display)
-	await step("The window opens", async () => {
+	await step("What is missing is set up in a window", async () => {
 		window = await Window.at(join(home, "window.sock"), display)
+		await window.click({ key: "setup-git-name" })
+		await window.type("Test")
+		await window.click({ key: "setup-git-email" })
+		await window.type("test@example.com")
+		await window.click({ key: "setup-do-git" })
+		await window.see({ text: "Test <test@example.com>" })
+	})
+	await step("The window opens", async () => {
+		await window.click({ key: "setup-start" })
+		window = await until("the team's window", async () => {
+			const next = await Window.at(join(home, "window.sock"), display)
+			return (await next.all({ key: "setup-start" }).catch(() => [0])).length === 0 ? next : undefined
+		})
 		await window.see({ key: "strip" })
 	})
 	await step("A conversation with the Coordinator", async () => {
