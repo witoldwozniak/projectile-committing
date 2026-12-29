@@ -96,7 +96,7 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
             s.editors_mut().temporary.waits.remove(&place);
         } else if is_done(s.editors(), &place) {
             s.editors_mut().temporary.waits.remove(&place);
-            ask(s, &session, directory, "keep", json!({"path": path}), Asked::Keep(place.clone()));
+            ask(s, &session, directory, "keep", json!({"session": session, "path": path}), Asked::Keep(place.clone()));
         } else if now >= until {
             s.editors_mut().temporary.waits.remove(&place);
             finish(s.editors(), &place, false);
@@ -165,7 +165,8 @@ pub fn bar<H: EditorsHost>(s: &H, session: &str, directory: &str, path: &str) ->
         || temporary.asked.values().any(|one| matches!(one, Asked::Keep(of) if *of == place));
     let (key, session) = (format!("keep-{directory}/{path}"), session.to_owned());
     let button = if is_on_its_way {
-        rune::text("Keeping it…").font(text::SMALL).color(look.muted)
+        // As high as the button, so that nothing below it moves.
+        look::button(look, &key, "Keeping it…").disabled(true)
     } else {
         look::button(look, &key, "Keep").on_press(move |s: &mut H, tx: &mut Tx| keep(s, &session, &place, tx))
     };

@@ -11,6 +11,8 @@ let home: string
 let tree: string
 let storage: Storage
 let ended: Set<string>
+/** Conversations that OpenCode doesn't know. */
+let unknown: Set<string>
 /** What issues and reports say. Nothing: the tracker isn't there. */
 let written: string | undefined
 let heirs: Map<string, string>
@@ -32,6 +34,7 @@ beforeEach(() => {
 		},
 	}
 	ended = new Set()
+	unknown = new Set()
 	written = ""
 	heirs = new Map()
 })
@@ -39,7 +42,7 @@ afterEach(() => rmSync(dirname(home), { recursive: true }))
 
 const trash = (directory = home) =>
 	new Trash(directory, home, 7, storage, {
-		ended: async (session) => ended.has(session),
+		stands: async (session) => (unknown.has(session) ? "unknown" : ended.has(session) ? "ended" : "goes on"),
 		heir: async (_, path) => heirs.get(path),
 		written: async () => {
 			if (written === undefined) throw new Error("no tracker")
@@ -118,6 +121,36 @@ test("a file that another conversation shows is that one's then", async () => {
 	ended.add("ses_b")
 	await it.sweep()
 	expect(existsSync(join(home, PLAN))).toBe(false)
+})
+
+test("a file of a conversation that hasn't begun goes only when nobody touches it for long", async () => {
+	write(home, PLAN)
+	const it = trash()
+	unknown.add("ses_a")
+	await it.made("ses_a", PLAN)
+	const now = Date.now()
+	await it.sweep(now + 6 * DAY)
+	expect(existsSync(join(home, PLAN))).toBe(true)
+	await it.sweep(now + 8 * DAY)
+	expect(existsSync(join(home, PLAN))).toBe(false)
+	// It began after all.
+	unknown.clear()
+	await it.sweep()
+	expect(existsSync(join(home, PLAN))).toBe(true)
+})
+
+test("a file goes at once when its conversation was deleted, whoever saw it begin", async () => {
+	for (const see of [(it: Trash) => it.sweep(), (it: Trash) => it.deleted("ses_a")]) {
+		write(home, PLAN)
+		const it = trash()
+		unknown.add("ses_a")
+		await it.made("ses_a", PLAN)
+		unknown.delete("ses_a")
+		await see(it)
+		unknown.add("ses_a")
+		await it.sweep()
+		expect(existsSync(join(home, PLAN))).toBe(false)
+	}
 })
 
 test("what was made in a worktree outlives it", async () => {

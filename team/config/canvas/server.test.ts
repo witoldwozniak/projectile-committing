@@ -140,10 +140,16 @@ test("a new file goes to the trash with its conversation and comes back", async 
 		tracker.save("user", "report_1", 0, { now: "The lamps are drawn in .projectile/new/Linked.md." })
 		mkdirSync(join(server.home, ".local/share/projectile-committing"), { recursive: true })
 		writeFileSync(join(server.home, ".local/share/projectile-committing/tracker.json"), JSON.stringify(tracker.access), { mode: 0o600 })
+		// A conversation begins with its first message. Until then OpenCode doesn't know the one that the window shows.
+		const draft = ".projectile/new/Draft.md"
+		writeFileSync(join(server.home, draft), "words")
+		await rpc("show", { session: "ses_draft", item: { kind: "file", path: draft }, beside: false })
 		const last = await withNew("Last.md")
 		await server.call("DELETE", `session/${last.session}`)
 		await until(() => !archived.isThere() && !deleted.isThere() && !last.isThere())
-		expect(linked.isThere()).toBe(true)
+		expect([linked.isThere(), existsSync(join(server.home, draft))]).toEqual([true, true])
+		expect((await rpc("keep", { session: "ses_draft", path: draft })).body.output).toEqual({ path: "Draft.md" })
+		expect((await rpc("read", { session: "ses_draft" })).body.output.sides[0].tabs[0].item.path).toBe("Draft.md")
 		const files = await trash()
 		expect(files.map(({ path }) => path).sort()).toEqual([archived.path, deleted.path, last.path].sort())
 		for (const { until } of files) expect(Math.abs(until - Date.now() - 7 * 24 * 60 * 60_000)).toBeLessThan(60_000)
@@ -163,10 +169,10 @@ test("a new file goes to the trash with its conversation and comes back", async 
 test("a new file that is kept moves into the project, and its tab with it", async () => {
 	const { session, path } = await withNew("Kept.md")
 	const before = (await rpc("read", { session })).body.output
-	expect((await rpc("keep", { path })).body.output).toEqual({ path: "Kept.md" })
+	expect((await rpc("keep", { session, path })).body.output).toEqual({ path: "Kept.md" })
 	expect(readFileSync(join(server.home, "Kept.md"), "utf8")).toBe("Kept.md")
 	const [side] = before.sides
 	const moved = { ...before, revision: before.revision + 1, sides: [{ ...side, tabs: [{ ...side.tabs[0], item: { kind: "file", path: "Kept.md" } }] }] }
 	expect((await rpc("read", { session })).body.output).toEqual(moved)
-	expect((await rpc("keep", { path: "Kept.md" })).body.message).toContain("in the project already")
+	expect((await rpc("keep", { session, path: "Kept.md" })).body.message).toContain("in the project already")
 })

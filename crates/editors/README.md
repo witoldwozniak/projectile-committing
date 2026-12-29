@@ -30,6 +30,15 @@ makes the file and refuses a second one of the same name, so two windows never g
 and then writes, so there two windows could, if both ask in the same moment. Baku makes a new build by itself, in the
 same folder.
 
+**What becomes of it:** a new file goes to the trash when its conversation is deleted or put away, and is deleted there a
+week later. It stays while another conversation shows it, and while an issue or a report has its path in it: it isn't moved
+then, so the link goes on working. While the tracker can't be asked, nothing goes to the trash. "Keep" above the editor moves
+the file into the project's folder, once its page has finished and all is saved, and `canvas_keep` does it for an agent.
+The file opens anew under its new place, so what was done before can't be undone there any more. "Trash" under "+" shows
+what is in it, and a click takes a file back. The display's plugin does all of this (`team/config/canvas/trash.ts`), and
+`src/temporary.rs` is the window's side. The trash is in the project's main folder, so it outlives a worktree. It is only
+emptied while somebody works in the project.
+
 **The clipboard** of a page goes through the window (`web/clipboard.ts`). The display's browser can't do it: it only knows
 text, asks for a permission that pages don't get, and on Wayland its clipboard isn't the user's. `navigator.clipboard` and
 the events for copying and pasting work in the page as everywhere, so an editor from outside needs no change. A page can
@@ -37,9 +46,9 @@ read the clipboard at any time, not only when the user presses Ctrl+V, so nothin
 the window answers, so what is typed right behind a paste stays there. The window marks each copy, and only a paste of that
 very copy gets all of it back, such as formulas.
 
-A worktree takes the folder with it when it is removed. So the app refuses to remove one that holds such files unless the
-user says so, and an agent that runs `git worktree remove` has to ask then (`team/config/setups/made.ts`). Deleting the
-folder in another way, such as with `rm` or `git clean -x`, isn't noticed.
+A worktree takes the folder with it when it is removed, also before its conversation has ended. So the app refuses to
+remove one that holds such files unless the user says so, and an agent that runs `git worktree remove` has to ask then
+(`team/config/setups/made.ts`). Deleting the folder in another way, such as with `rm` or `git clean -x`, isn't noticed.
 
 **A deleted file** is never made again by itself, also not when the user types on or closes its tab. What isn't saved then
 waits under "+", first in the list, until the user picks "Try again" or "Discard".

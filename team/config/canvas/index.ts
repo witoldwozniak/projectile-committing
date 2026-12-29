@@ -37,7 +37,7 @@ const RPC = {
 		},
 		beside: { input: object({ path: text }), output: object({ data: { type: "string" } }), errors: refused },
 		typing: { input: object({ session: text, path: text, until: { type: "integer" } }), output: layout, errors: refused },
-		keep: { input: object({ path: text }), output: object({ path: text }), errors: refused },
+		keep: { input: object({ session: text, path: text }), output: object({ path: text }), errors: refused },
 		trash: { input: object({}), output: object({ files: { type: "array" } }) },
 		back: { input: object({ session: text, id: text }), output: object({ path: text }), errors: refused },
 	},
@@ -56,6 +56,9 @@ const NAMES = kinds.map(({ name }) => name)
 /** How often the plugin looks for new files that were left behind, and how soon again when it couldn't. */
 const SWEEP_MS = 60 * 60_000
 const AGAIN_MS = 60_000
+
+/** How many days a file stays in the trash, unless the option `trash_days` says otherwise. */
+const WEEK = 7
 
 /** What OpenCode says about a conversation, as far as it's needed here. */
 interface Session {
@@ -94,8 +97,9 @@ const plugin: Plugin.Plugin = {
 		const limit = ctx.options.panes
 		if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1)
 			throw new Error('canvas: the option "panes" is required, the number of tabs that agents may open on a canvas')
-		const days = ctx.options.trash_days
-		if (typeof days !== "number" || !(days > 0)) throw new Error('canvas: the option "trash_days" is required, how long a file stays in the trash')
+		// Whoever set the plugin up before there was a trash has only the first option.
+		const days = ctx.options.trash_days ?? WEEK
+		if (typeof days !== "number" || !(days > 0)) throw new Error('canvas: the option "trash_days" is a number above 0, how many days a file stays in the trash')
 		const { directory, project } = ctx.location
 		const typing = new Typing()
 
@@ -149,7 +153,10 @@ const plugin: Plugin.Plugin = {
 					failures,
 				)
 			},
-			keep: (input, failures) => told(keep((input as { path: string }).path).then((path) => ({ path })), failures),
+			keep: (input, failures) => {
+				const { session, path } = input as { session: string; path: string }
+				return told(keep(session, path).then((path) => ({ path })), failures)
+			},
 			trash: async () => ({ files: await trash.list() }),
 			back: (input, failures) => {
 				const { session, id } = input as { session: string; id: string }
@@ -166,15 +173,22 @@ const plugin: Plugin.Plugin = {
 				throw problem
 			}
 		}
-		const ended = async (id: string): Promise<boolean> => {
+		const stands = async (id: string): Promise<"goes on" | "ended" | "unknown"> => {
 			const known = await session(id)
-			return !known || known.time.archived != null || (known.parentID !== undefined && (await ended(known.parentID)))
+			if (!known) return "unknown"
+			if (known.time.archived != null) return "ended"
+			// A thread is deleted with the conversation that started it.
+			return known.parentID === undefined ? "goes on" : await stands(known.parentID)
 		}
 		const tracker = new Tracker()
 		const trash = new Trash(directory, project.canonical === "/" ? directory : project.canonical, days, ctx.storage, {
-			ended,
+			stands,
 			async heir(directory, path) {
-				for (const id of await store.showing(path)) if (!(await ended(id)) && (await session(id))?.location.directory === directory) return id
+				for (const id of await store.showing(path)) {
+					if ((await stands(id)) === "ended") continue
+					// The display of one that was deleted is forgotten, so this one hasn't begun. It may be in this folder.
+					if (((await session(id))?.location.directory ?? directory) === directory) return id
+				}
 				return undefined
 			},
 			written: async () => JSON.stringify([await tracker.all("issue"), await tracker.all("report")]),
@@ -186,11 +200,12 @@ const plugin: Plugin.Plugin = {
 			if (item.kind === "file") await trash.made(id, item.path)
 			return canvas
 		}
-		/** Moves a new file into the project, on every display that has it. Returns where it is. */
-		const keep = async (path: string, as?: string) => {
+		/** Moves a new file into the project, on every display that has it. Returns where it is. `by` is the conversation that asks,
+		 * which OpenCode may not know yet. */
+		const keep = async (by: string, path: string, as?: string) => {
 			const from = await inside(directory, path)
 			const to = await trash.keep(from, as)
-			for (const id of await store.showing(from)) if ((await session(id))?.location.directory === directory) await store.rename(id, from, to)
+			for (const id of await store.showing(from)) if (id === by || (await session(id))?.location.directory === directory) await store.rename(id, from, to)
 			return to
 		}
 
@@ -311,10 +326,10 @@ const plugin: Plugin.Plugin = {
 					required: ["file"],
 					additionalProperties: false,
 				},
-				execute: async (input) => {
+				execute: async (input, context) => {
 					const { file, as } = input as { file: string; as?: string }
 					if (await typing.has(directory, file)) throw new Refusal(`The user types in ${JSON.stringify(file)} now. Keep it a few minutes after they stop.`)
-					return { content: `It is ${JSON.stringify(await keep(file, as))} now.` }
+					return { content: `It is ${JSON.stringify(await keep(context.sessionID, file, as))} now.` }
 				},
 			})
 			tools.add({
@@ -353,7 +368,10 @@ const plugin: Plugin.Plugin = {
 		const listening = (async () => {
 			const types = ["session.deleted", "session.archived", "session.unarchived"] as const
 			for await (const event of ctx.event.subscribe({ types: [...types], signal: closing.signal })) {
-				if (event.type === "session.deleted") await store.forget(event.data.sessionID)
+				if (event.type === "session.deleted") {
+					await trash.deleted(event.data.sessionID)
+					await store.forget(event.data.sessionID)
+				}
 				void sweep()
 			}
 		})()

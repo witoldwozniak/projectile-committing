@@ -27,6 +27,8 @@ interface Made {
 	home: string
 	path: string
 	session: string
+	/** Whether OpenCode has known the conversation. It begins with its first message, and has a display before that. */
+	began: boolean
 }
 
 interface About extends Made {
@@ -44,9 +46,10 @@ export interface Trashed {
 
 /** What is asked of OpenCode and the tracker. */
 export interface World {
-	/** Whether the conversation was deleted or put away, or the one that started it was. */
-	ended(session: string): Promise<boolean>
-	/** Another conversation in `directory` that has `path` on its display and hasn't ended. */
+	/** Whether the conversation goes on, or was put away, or the one that started it was. OpenCode knows neither one that was
+	 * deleted nor one whose first message wasn't sent yet. */
+	stands(session: string): Promise<"goes on" | "ended" | "unknown">
+	/** Another conversation in `directory` that has `path` on its display and wasn't put away. */
 	heir(directory: string, path: string): Promise<string | undefined>
 	/** All that issues and reports say. It throws when the tracker can't be asked. */
 	written(): Promise<string>
@@ -74,12 +77,19 @@ export class Trash {
 		})
 	}
 
+	/** `session` was deleted, so it had begun. */
+	deleted(session: string): Promise<void> {
+		return this.#inTurn(async () => {
+			for (const [key, made] of await this.#all()) if (made.session === session) await this.storage.set(key, { ...made, began: true })
+		})
+	}
+
 	/** Puts what was left behind into the trash, and deletes what has been there long enough. */
 	sweep(now = Date.now()): Promise<void> {
 		return this.#inTurn(async () => {
 			for (const { id, about } of await this.#thrown())
 				// A conversation that goes on after all has its files again.
-				if (about.directory === this.directory && !(await this.world.ended(about.session))) await this.#return(id, about, about.session)
+				if (about.directory === this.directory && (await this.world.stands(about.session)) === "goes on") await this.#return(id, about, about.session)
 				else if (about.at + this.days * DAY <= now) await rm(join(this.home, TRASH, id), { recursive: true, force: true })
 			let written: string | undefined
 			for (const [key, made] of await this.#all()) {
@@ -88,10 +98,16 @@ export class Trash {
 					await this.storage.remove(key)
 					continue
 				}
-				if (!(await this.world.ended(made.session))) continue
+				const stands = await this.world.stands(made.session)
+				if (stands === "goes on") {
+					if (!made.began) await this.storage.set(key, { ...made, began: true })
+					continue
+				}
+				// One that never began may be open in a window now. When nobody has touched the file for so long, it was given up.
+				if (stands === "unknown" && !made.began && (await lstat(file)).mtimeMs + this.days * DAY > now) continue
 				const heir = await this.world.heir(made.directory, made.path)
 				if (heir) {
-					await this.storage.set(key, { ...made, session: heir })
+					await this.storage.set(key, { ...made, session: heir, began: false })
 					continue
 				}
 				written ??= await this.world.written()
@@ -141,8 +157,9 @@ export class Trash {
 		return `${MADE}${JSON.stringify([directory, path])}`
 	}
 
-	#belongs(session: string, path: string) {
-		return this.storage.set(this.#key(path), { directory: this.directory, home: this.home, path, session } satisfies Made)
+	async #belongs(session: string, path: string) {
+		const began = (await this.world.stands(session)) !== "unknown"
+		await this.storage.set(this.#key(path), { directory: this.directory, home: this.home, path, session, began } satisfies Made)
 	}
 
 	async #all(): Promise<[string, Made][]> {

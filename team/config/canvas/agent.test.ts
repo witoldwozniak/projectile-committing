@@ -30,7 +30,7 @@ beforeEach(async () => {
 	const hooks: ((event: object) => Promise<void> | void)[] = []
 	tools = new Map()
 	const context = {
-		options: { panes: 6, trash_days: 7 },
+		options: { panes: 6 },
 		location: { directory, project: { canonical: directory } },
 		rpc: { register: async (_: object, methods: object) => (Object.assign(calls, methods), { events: { emit: async () => {} } }) },
 		storage: {

@@ -5,6 +5,7 @@
     "path": "/api/rpc/command-center.canvas/keep?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
     "body": {
       "input": {
+        "session": "ses_lighthouse",
         "path": ".projectile/new/Document.md"
       }
     }

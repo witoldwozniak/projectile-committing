@@ -258,7 +258,7 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `resize` | `session`, `ratio` | `display/resize.json` |
 | `typing` | `session`, `path`, `until` | `display/typing.json` |
 | `beside` | `path` | `display/beside.json` |
-| `keep` | `path` | `display/keep.json` |
+| `keep` | `session`, `path` | `display/keep.json` |
 | `trash` | nothing | `display/trash.json` |
 | `back` | `session`, `id` | `display/back.json` |
 
@@ -287,10 +287,10 @@ styles, pictures, fonts, sound and films. Files and folders whose names begin wi
 `read` or ask for. This works on a server on Linux only, and another one says so.
 
 New files that the user makes on the display are in `.projectile/new/`, which Git doesn't see. The first session that shows
-one is the one it belongs to. When that session is deleted or archived, the plugin moves the file to `.projectile/trash/`
-in the project's main folder, and deletes it there after the days that the option `trash_days` says. It stays as long as
-another session of that folder shows it, or an issue or a report has its path in it. `trash` lists what is there, of all
-the project's worktrees, and `back` puts one into `.projectile/new/` again. `keep` moves a new file into the session's
+one is the one it belongs to. When that session is deleted or archived, or never got a message and nobody has changed the
+file for a week, the plugin moves the file to `.projectile/trash/` in the project's main folder. It deletes it there after
+seven days, or as many as its option `trash_days` says. A file stays as long as another session of that folder shows it, or
+an issue or a report has its path in it. `trash` lists what is there, of all the project's worktrees, and `back` puts one into `.projectile/new/` again. `keep` moves a new file into the session's
 folder, under the next free name when its own is taken, and changes its tabs, which `changed` brings.
 
 The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals and the chats of

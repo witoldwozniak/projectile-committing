@@ -646,7 +646,9 @@ mod tests {
         assert!(host::words(&mut drawn).contains("Keeping it"));
         taken(&mut drawn.state, Ok(()));
         let example = example("keep");
-        assert_eq!(asked(&drawn.state), [("keep", &example["request"]["body"]["input"])]);
+        let mut input = example["request"]["body"]["input"].clone();
+        input["session"] = json!(LIGHTHOUSE_COORDINATOR);
+        assert_eq!(asked(&drawn.state), [("keep", &input)]);
         answers(&mut drawn.state, Ok(example["response"]["body"]["output"].clone()));
         assert!(!drawn.state.done.iter().any(|done| matches!(done, host::Done::Said(_))));
     }
