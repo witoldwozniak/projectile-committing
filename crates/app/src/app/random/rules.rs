@@ -16,22 +16,6 @@ const TWO_SIDES: f32 = 2.0 * look::size::BESIDE + look::size::LINE;
 /// How many letters one step can have.
 const WORD: usize = 5;
 
-/// Faults that are known and not mended yet. Whoever writes keeps away from what brings each of them out, so that the test
-/// finds others. No rule makes an exception for one. Each waits for the test of this name in `display/beside.rs`: take it
-/// out here when that is there and passes.
-#[derive(Clone, Copy, PartialEq)]
-enum Known {
-    /// `letters_are_not_lost_when_a_thread_on_the_display_goes_on`: nothing has the keyboard after that.
-    ThreadOnTheDisplayGoesOn,
-}
-
-const KNOWN: &[Known] = &[Known::ThreadOnTheDisplayGoesOn];
-
-/// Whether `fault` isn't mended yet.
-fn waits(fault: Known) -> bool {
-    KNOWN.contains(&fault)
-}
-
 /// Where a letter is.
 #[derive(Clone, Debug, PartialEq)]
 enum At {
@@ -660,9 +644,6 @@ impl Writer {
                 let ty = self.used.dice.of(&["session.execution.started", "session.execution.succeeded"]);
                 let writes =
                     self.writes == Some(At::Draft(session.into())) && self.app().store.family.parent(session).is_some();
-                if writes && self.writes_on_the_display() && waits(Known::ThreadOnTheDisplayGoesOn) {
-                    return;
-                }
                 if self.app().store.session(session).is_some() {
                     self.event(session, ty, json!({}));
                 }
