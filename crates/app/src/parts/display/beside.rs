@@ -77,7 +77,11 @@ fn click(drawn: &mut Runtime<App>, key: &str) {
 }
 
 fn press(drawn: &mut Runtime<App>, key: Key) {
-    let key = KeyEvent { key, mods: Mods::default() };
+    press_with(drawn, key, Mods::default());
+}
+
+fn press_with(drawn: &mut Runtime<App>, key: Key, mods: Mods) {
+    let key = KeyEvent { key, mods };
     drawn.key(key.clone());
     drawn.key_up(key);
     frame(drawn);
@@ -153,6 +157,83 @@ fn a_question_where_somebody_types_loses_no_word_and_answers_nothing() {
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello".into()));
 }
 
+/// An agent can show it again at any moment, such as while somebody writes a comment.
+#[test]
+fn a_chat_that_comes_back_takes_the_keyboard_from_nobody() {
+    let (mut drawn, asked) = window(THERE, "/work");
+    click(&mut drawn, &in_text_box(THERE));
+    write(&mut drawn, "for the other");
+    show_chat(&mut drawn, THREAD);
+    assert!(drawn.find(&in_text_box(THERE)).is_none(), "another tab is in front");
+    click(&mut drawn, &in_text_box(HERE));
+    event(&mut drawn, HERE, "permission.asked", approval(HERE));
+    show_chat(&mut drawn, THERE);
+    assert!(drawn.find(&in_text_box(THERE)).is_some(), "it is back");
+    write(&mut drawn, " lost?");
+    assert_eq!(text(&drawn, THERE), "for the other");
+    // Nor does Escape stop its agent.
+    event(&mut drawn, THERE, "session.execution.started", json!({}));
+    asked.take(&drawn.state.agents);
+    press(&mut drawn, Key::Escape);
+    let asked = asked.take(&drawn.state.agents);
+    assert!(!asked.iter().any(|asked| asked.starts_with(&format!("stop {THERE}"))), "{asked:?}");
+}
+
+/// A narrow window shows the chat or the display.
+#[test]
+fn the_main_chat_is_on_screen_only_while_it_is_drawn() {
+    let (mut drawn, _) = window_of(THERE, "/work", (900.0, 700.0));
+    assert_eq!(drawn.state.chats(), [HERE]);
+    event(&mut drawn, HERE, "permission.asked", approval(HERE));
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    drawn.state.projects.canvas_first = true;
+    frame(&mut drawn);
+    assert_eq!(drawn.state.chats(), [THERE]);
+    drawn.state.projects.canvas_first = false;
+    frame(&mut drawn);
+    assert_eq!(drawn.state.chats(), [HERE]);
+    click(&mut drawn, &format!("once-per_{HERE}"));
+    assert!(!drawn.state.store.answering("per_ses_here"), "it has only just come back");
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    click(&mut drawn, &format!("once-per_{HERE}"));
+    assert!(drawn.state.store.answering("per_ses_here"));
+}
+
+/// Whatever lay over it: nobody could read it there.
+#[test]
+fn a_request_counts_from_when_nothing_lies_over_it_any_more() {
+    let (mut drawn, _) = window(THERE, "/work");
+    event(&mut drawn, HERE, "permission.asked", approval(HERE));
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    let once = format!("once-per_{HERE}");
+    press_with(&mut drawn, Key::Command('k'), Mods { ctrl: true, ..Mods::default() });
+    assert!(::projects::is_open(&drawn.state), "the command palette");
+    press(&mut drawn, Key::Escape);
+    assert!(!::projects::is_open(&drawn.state));
+    click(&mut drawn, &once);
+    assert!(!drawn.state.store.answering("per_ses_here"), "it has only just come into sight");
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    click(&mut drawn, &once);
+    assert!(drawn.state.store.answering("per_ses_here"));
+}
+
+/// The other way round: the thread is the main chat, and its conversation stands on the display.
+#[test]
+fn a_request_stands_once_also_when_the_thread_is_the_main_chat() {
+    let (mut drawn, _) = window(THERE, "/work");
+    drawn.update(|s, tx| s.open(THREAD, tx));
+    frame(&mut drawn);
+    let tab = json!({"id": "1", "item": {"kind": "chat", "session": HERE}, "by": "user", "shown": 1});
+    let canvas = json!({"revision": 1, "next": 2, "sides": [{"open": "1", "tabs": [tab]}], "front": 0, "ratio": 0.5});
+    let data = json!({"session": THREAD, "canvas": canvas});
+    event(&mut drawn, THREAD, "rpc.command-center.canvas.changed", data);
+    assert_eq!(drawn.state.chats(), [THREAD, HERE]);
+    event(&mut drawn, THREAD, "permission.asked", approval(THREAD));
+    frame(&mut drawn);
+    assert_eq!(foots(&drawn), [false, true]);
+    assert!(host::words(&mut drawn).contains("waits for you, in its own chat"));
+}
+
 /// Whether the card of the thread's request stands in the main chat, and in its own.
 fn foots(drawn: &Runtime<App>) -> [bool; 2] {
     let card = format!("request-per_{THREAD}");
@@ -203,7 +284,7 @@ fn a_threads_request_stands_in_its_own_chat_and_leaves_the_main_one_free() {
     write(&mut drawn, "Go ");
     event(&mut drawn, THREAD, "permission.asked", approval(THREAD));
     assert_eq!(foots(&drawn), [false, true]);
-    assert!(host::words(&mut drawn).contains("waits for you, in its chat on the display"));
+    assert!(host::words(&mut drawn).contains("waits for you, in its own chat"));
     write(&mut drawn, "on");
     assert_eq!(text(&drawn, HERE), "Go on", "the Coordinator can be written to meanwhile");
     let once = format!("once-per_{THREAD}");

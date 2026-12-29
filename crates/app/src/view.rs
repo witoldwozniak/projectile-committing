@@ -33,8 +33,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Until it is drawn: a narrow window shows only the chat.
     s.display.hidden.set(true);
     s.display.drawn.set(false);
+    s.display.alone.set(false);
     // Nothing else is to be seen then, so nobody can point at the display either.
     if let Some(page) = display::presented(s) {
+        s.display.alone.set(true);
         return row()
             .key("window")
             .w_full()
@@ -46,6 +48,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let room = cx.window_size().0 - projects::BAR;
     // Before anything is drawn, because what the main chat shows depends on the chats on the display.
     s.display.drawn.set(s.page == Page::Talk && projects::shows_display(s, room));
+    s.display.alone.set(s.page == Page::Talk && !projects::shows_chat(s, room));
     let page = match s.page {
         Page::Start => {
             let places = ::projects::Places { overview: overview::view(s), ..::projects::Places::default() };
@@ -58,8 +61,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::Talk => projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s)),
     };
     let page = page.w_full().grow(1.0).min_h(0.0);
-    let shows = |session: &str| if session == s.here() { projects::shows_chat(s, room) } else { true };
-    let bar = s.chats().iter().any(|session| voice::is_on(s, session) && shows(session));
+    let bar = s.chats().iter().any(|session| voice::is_on(s, session));
     let line = voice::line(s, bar);
     let (overlays, popup, closing) = (session_view::overlays(s, p, cx), popup::view(s, p), closing::layer(s));
     let (width, height) = cx.window_size();
@@ -111,12 +113,22 @@ pub fn colors(look: &Look) -> Pal {
 /// no room for the canvas beside it.
 fn chat(s: &App, p: &Pal, alone: bool) -> El {
     let session = s.here();
-    rune::col()
-        .key("chat")
+    measured(rune::col().key("chat"), display::MAIN)
         .child(conversation::view(s, p, session, Some(projects::heading(s, p, alone))))
         .children(troubles(s, p, s.chat_trouble()))
         .children(pointing::view(s))
         .child(foot(s, session))
+}
+
+/// Notes how large the `chat` of `session` is, or the main one. That doesn't depend on what waits in it, so it can't go back and forth.
+/// One that comes into sight is new here, so another look follows, by which its cards know since when they can be read.
+fn measured(chat: El, session: &str) -> El {
+    let session = session.to_owned();
+    chat.on_layout_tx(move |s: &mut App, [_, _, width, height], tx: &mut Tx| {
+        if s.display.rooms.insert(session.clone(), [width, height]) == Some([width, height]) {
+            tx.live_only();
+        }
+    })
 }
 
 /// The chat of another conversation or thread, on the display beside that. Its tab has its name.
@@ -136,23 +148,18 @@ pub fn chat_beside(s: &App, session: &str) -> El {
     if s.directory_of(session).is_none() {
         return chat.child(note("Loading"));
     }
-    let (there, drawn) = (session.to_owned(), session.to_owned());
-    // How large it is doesn't depend on what waits in it, so that can't go back and forth.
-    let chat = chat.on_layout_tx(move |s: &mut App, [_, _, width, height], tx: &mut Tx| {
-        if s.display.rooms.insert(drawn.clone(), [width, height]) == Some([width, height]) {
-            tx.live_only();
-        }
-    });
-    chat.on_focus_within_change(move |s: &mut App, within, _: &mut Tx| {
-        if within {
-            s.display.keyboard = Some(there.clone());
-        } else if s.display.keyboard.as_ref() == Some(&there) {
-            s.display.keyboard = None;
-        }
-    })
-    .child(conversation::view(s, p, session, None))
-    .children(said(p, s.trouble_in(session)))
-    .child(foot(s, session))
+    let there = session.to_owned();
+    measured(chat, session)
+        .on_focus_within_change(move |s: &mut App, within, _: &mut Tx| {
+            if within {
+                s.display.keyboard = Some(there.clone());
+            } else if s.display.keyboard.as_ref() == Some(&there) {
+                s.display.keyboard = None;
+            }
+        })
+        .child(conversation::view(s, p, session, None))
+        .children(said(p, s.trouble_in(session)))
+        .child(foot(s, session))
 }
 
 /// The key of what stands under the messages of `session`.

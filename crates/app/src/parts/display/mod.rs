@@ -29,7 +29,9 @@ pub struct Part {
     pdfs: Pdfs,
     /// Whether the display is in the frame that is drawn, or was in the last one, also when something lies over it.
     pub drawn: Cell<bool>,
-    /// How large each chat on the display was drawn last, by its session.
+    /// Whether that frame has the display without the main chat.
+    pub alone: Cell<bool>,
+    /// How large each chat on screen was drawn last, by its session, and the main one by [`MAIN`].
     pub rooms: HashMap<String, [f32; 2]>,
     /// The session of the chat on the display that has the keyboard.
     pub keyboard: Option<String>,
@@ -140,24 +142,38 @@ pub fn chats(s: &App) -> Vec<String> {
     all.into_iter().filter(|session| session != App::here(s)).collect()
 }
 
+/// The main chat in [`Part::rooms`]. It keeps its size when it shows another session, and then nobody measures it again.
+pub const MAIN: &str = "";
+
 /// The least room in which the card of a request can be read and its buttons reached: a card that doesn't fit scrolls.
 const LEAST: [f32; 2] = [280.0, 260.0];
 
-/// Whether something that waits in the chat of `session` on the display can be seen there. The tab can be in front and have
+/// Whether something that waits in the chat of `session`, which is on screen, can be seen there. The tab can be in front and have
 /// next to no room, such as in a low window with the list of what can be opened under it.
 pub fn has_room(s: &App, session: &str) -> bool {
-    let room = s.display.rooms.get(session);
+    let room = s.display.rooms.get(if session == App::here(s) { MAIN } else { session });
     room.is_some_and(|[width, height]| *width >= LEAST[0] && *height >= LEAST[1])
 }
 
 /// Opens what came to the front since the last frame.
 fn open_chats(s: &mut App) -> bool {
+    let on_screen = s.chats();
+    let main = !s.display.alone.get();
+    s.display.rooms.retain(|session, _| if session == MAIN { main } else { on_screen.contains(session) });
     let chats = chats(s);
     let keeps = s.display.keyboard.as_ref().is_none_or(|session| chats.contains(session));
     if !keeps {
         s.display.keyboard = None;
     }
-    s.display.rooms.retain(|session, _| chats.contains(session));
+    // One that isn't drawn keeps no keyboard. It would take it from another when it comes back. The main chat of a narrow
+    // window gets it again, unless the person went on in another.
+    let main = s.display.keyboard.is_none().then(|| s.here().to_owned());
+    let stays = |session: &String| on_screen.contains(session) || main.as_ref() == Some(session);
+    let focused = s.text_box.state.drafts().filter(|draft| draft.edit.focused).map(|draft| draft.session.clone());
+    let gone: Vec<String> = focused.filter(|session| !stays(session)).collect();
+    for session in gone {
+        s.text_box.state.draft_mut(&session).expect("it has a draft").edit.focused = false;
+    }
     if s.display.opened == chats {
         return false;
     }

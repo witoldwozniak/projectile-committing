@@ -532,12 +532,14 @@ impl App {
         self.store.family.parent(session).is_none() || ::projects::answers(self, session)
     }
 
-    /// The sessions whose chat is on screen: the open one first, then those on the display.
+    /// The sessions whose chat is on screen: the open one first, then those on the display. A narrow window that shows the
+    /// display doesn't draw the open one.
     pub fn chats(&self) -> Vec<String> {
         if self.page != Page::Talk {
             return Vec::new();
         }
-        [self.open.clone()].into_iter().chain(display::chats(self)).collect()
+        let main = (!self.display.alone.get()).then(|| self.open.clone());
+        main.into_iter().chain(display::chats(self)).collect()
     }
 
     /// The session whose chat gets the keys that nothing with the focus takes: a chat on the display while the keyboard is

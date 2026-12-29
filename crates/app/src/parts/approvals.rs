@@ -20,18 +20,18 @@ impl ApprovalsHost for App {
     fn approvals_mut(&mut self) -> &mut State {
         &mut self.approvals.state
     }
-    /// The request of a thread whose chat is on the display stands only there. So the person can write to its Coordinator
+    /// The request of a thread whose chat is on screen too stands only there. So the person can write to its Coordinator
     /// meanwhile, and one thing isn't asked twice side by side.
     fn stands_elsewhere(&self, session: &str, request: &Request) -> bool {
         beside(self, session, request).is_some()
     }
 }
 
-/// The chat on the display where `request` stands, and not in that of `session`. The card has to be seen there.
+/// The other chat on screen where `request` stands, and not in that of `session`. The card has to be seen there.
 fn beside(s: &App, session: &str, request: &Request) -> Option<String> {
     let (asker, family) = (request.session.as_ref()?, &s.store.family);
     let nearer = |chat: &String| chat != session && family.descends(chat, session) && family.descends(asker, chat);
-    super::display::chats(s).into_iter().find(|chat| nearer(chat) && super::display::has_room(s, chat))
+    s.chats().into_iter().find(|chat| nearer(chat) && super::display::has_room(s, chat))
 }
 
 /// Says in the chat of `session` that threads wait beside it, because nothing else there does.
@@ -43,9 +43,15 @@ pub fn waits_beside(s: &App, session: &str) -> Option<String> {
     chats.dedup();
     match &chats[..] {
         [] => None,
-        [one] => Some(format!("“{}” waits for you, in its chat on the display.", s.name(one))),
-        all => Some(format!("{} threads wait for you, in their chats on the display.", all.len())),
+        [one] => Some(format!("“{}” waits for you, in its own chat.", s.name(one))),
+        all => Some(format!("{} threads wait for you, in their own chats.", all.len())),
     }
+}
+
+/// Whether a dialog, the palette or a menu lies over the window, so that nobody reads what waits, or means to press it.
+fn covered(s: &App) -> bool {
+    let menu = s.right_click.is_some() || ::conversation::covers(s) || ::projects::is_open(s);
+    menu || s.display.state.has_dialog() || crate::closing::layer(s).is_some()
 }
 
 /// Swaps the text box for what waits, and back.
@@ -55,8 +61,8 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         Some((session, directory))
     };
     let sessions = s.chats().into_iter().filter_map(folder).collect();
-    // Under the display's dialog nobody can read it, as in a window that is behind another.
-    let focused = s.focused && !s.display.state.has_dialog();
+    // What lies over it hides it, as when the window is behind another.
+    let focused = s.focused && !covered(s);
     let Polled { changed, swapped } = ::approvals::poll(s, OnScreen { sessions, focused }, tx);
     if swapped.is_empty() {
         return changed;

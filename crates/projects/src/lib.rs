@@ -277,8 +277,13 @@ pub fn side<H: ProjectsHost>(s: &H) -> El {
 
 /// Whether one of those is there, so that something of the window can be behind it.
 pub fn covers<H: ProjectsHost>(s: &H) -> bool {
-    let state = s.projects();
-    state.finder.is_some() || state.menu.is_some() || notes::on_screen(s).next().is_some()
+    is_open(s) || notes::on_screen(s).next().is_some()
+}
+
+/// Whether the palette or a menu is open, so that nobody reads or presses what is behind it. A note in the corner leaves the
+/// rest as it was.
+pub fn is_open<H: ProjectsHost>(s: &H) -> bool {
+    s.projects().finder.is_some() || s.projects().menu.is_some()
 }
 
 /// The name of the layer over the whole window, for `overlay_target`. The window has to draw it.
