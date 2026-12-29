@@ -565,3 +565,53 @@ test("putting a task back or moving it approves nothing that the user was shown"
 	await until("it to be done", async () => (await state(id)) === "done")
 	expect((await world.info((await world.task(id)).fields.session!)).metadata["projectile-committing-mode"]).toBe("full_access")
 }, LIMIT)
+
+/** A Worker with many short steps, whose task is stopped by `stop` and opened by `open` again, after a step met that and before anybody
+ * looked. Gives what the timeline and the Coordinator were told about it. */
+async function met(stop: (one: { world: World; id: string; coordinator: string }) => Promise<unknown>, open: (one: { world: World; id: string; coordinator: string }) => Promise<unknown>) {
+	// So seldom that the step comes first.
+	const slowly = await World.start({ look_every_seconds: 5, check_every_seconds: 60 })
+	slowly.quiet()
+	try {
+		const { folder } = await slowly.project("the step comes first")
+		const coordinator = await slowly.session(folder)
+		slowly.work("Many steps", ...Array.from({ length: 400 }, () => ({ tools: [{ name: "shell", input: { command: "sleep 0.1", description: "Work" } }] })))
+		await slowly.use(coordinator, "task_start", { goal: "Many steps", why: "x", where: "folder" })
+		const { id, fields } = (await slowly.records<any>("task"))[0]!
+		await until("its first steps", async () => (await slowly.steps(fields.session)).length > 1)
+		await stop({ world: slowly, id, coordinator })
+		await until("a step to be refused", async () => (await slowly.steps(fields.session)).some(({ state }) => state.status === "error"))
+		await open({ world: slowly, id, coordinator })
+		await until("the task to say so", async () => (await slowly.task(id)).fields.state === "failed")
+		await until("the Coordinator to hear it", async () => (await slowly.messages(coordinator)).some(({ text }) => text?.includes("was stopped")))
+		const told = (await slowly.messages(coordinator)).findLast(({ text }) => text?.includes("was stopped"))!.text as string
+		return { event: (await slowly.events(id)).find(({ what }) => what === "failed"), told }
+	} finally {
+		await slowly.stop()
+	}
+}
+
+test("a stop that only the Worker's next step met before it was taken back still ends the task", async () => {
+	const { event, told } = await met(
+		async ({ world, id }) => world.save("event_stop", { project: (await world.task(id)).fields.project, task: id, who: "user", what: "failed", text: "Stopped it.", at: Date.now() }),
+		async ({ world }) => {
+			world.tracker!.records.delete("event_stop")
+			world.tracker!.revision++
+		},
+	)
+	expect(event).toMatchObject({ text: expect.stringContaining("was stopped by the user"), why: expect.stringContaining("The user did it") })
+	expect(told).toContain("was stopped by the user")
+}, LIMIT)
+
+test.each(["failed", "done"])("a stop by an agent that only the Worker's next step met isn't the user's, when it said %s", async (state) => {
+	const agent = (state: string) => async ({ world, id, coordinator }: { world: World; id: string; coordinator: string }) => {
+		const { revision, fields } = await world.task(id)
+		expect(world.tracker!.save({ agent: coordinator }, id, revision, { ...fields, state })).toHaveProperty("record")
+	}
+	const { event, told } = await met(agent(state), agent("working"))
+	for (const text of [`${event.text} ${event.why}`, told]) {
+		expect(text).toContain("not by the user")
+		expect(text).not.toContain("The user did it")
+	}
+	expect(event.why).toContain("It was the agent")
+}, LIMIT)
