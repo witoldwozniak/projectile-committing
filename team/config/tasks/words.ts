@@ -53,13 +53,15 @@ export interface Brief {
 	parent?: string
 	/** What was prepared in its folder. */
 	prepared?: string
+	/** The check is the Coordinator's, in a task that somebody else wrote. */
+	added?: boolean
 }
 
 /** The first message to a Worker. */
-export function brief({ id, task, from, parent, prepared }: Brief): string {
+export function brief({ id, task, from, parent, prepared, added }: Brief): string {
 	return [
 		`${FROM}\nYou have a task, ${id}. ${from ? `The Coordinator of this project, ${from}, gives it to you.` : "The user started it."} What to do:\n${quoted(task.goal)}`,
-		`It is done when this holds:\n${quoted(task.check || "The goal is reached, and you have checked it yourself.")}`,
+		`${added ? "The Coordinator says when it is done, and not whoever wrote the task" : "It is done when this holds"}:\n${quoted(task.check || "The goal is reached, and you have checked it yourself.")}`,
 		...(task.issue ? [`It belongs to the issue ${task.issue} in the tracker.`] : []),
 		...(prepared ? [prepared] : []),
 		"Do the check yourself before you say that the task is done. When you are through, call `task_end` once, with `done` or `failed`, or with `needs_user` when only the user can answer something. " +

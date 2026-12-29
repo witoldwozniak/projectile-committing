@@ -42,6 +42,8 @@ struct Shared {
     did: Vec<Did>,
     updates: VecDeque<Update>,
     tickets: u64,
+    /// How many signs of life the windows got.
+    signs: usize,
     /// Whether the test answers itself when the service looks a conversation up. Otherwise the harness has none.
     looks_up: bool,
     answered: bool,
@@ -106,6 +108,11 @@ impl Desktop for Outer {
 impl Windows for Outer {
     fn tell(&mut self, who: Who, what: &Told) {
         self.did(Did::Told(who, what.clone()));
+    }
+
+    /// Not among what it did, because it does it all the time.
+    fn alive(&mut self) {
+        self.0.borrow_mut().signs += 1;
     }
 
     fn start(&mut self, _: Option<&str>) -> Result<(), String> {
@@ -181,6 +188,11 @@ impl World {
     pub fn hear(&mut self, heard: Heard) {
         self.service.hear(heard, self.clocks());
         self.hear_answers();
+    }
+
+    /// How many signs of life the windows got since the last call.
+    pub fn signs(&mut self) -> usize {
+        std::mem::take(&mut self.outer.0.borrow_mut().signs)
     }
 
     /// From now on the test sees what is looked up, and answers it.

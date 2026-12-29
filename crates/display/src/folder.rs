@@ -149,7 +149,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
     let (get, get_mut, toggled, session) = (id.clone(), id.clone(), id.clone(), session.to_owned());
     let tree = Tree::new(
         move |s: &H| &s.display().folders.0[&get].tree,
-        move |s: &mut H| &mut s.display_mut().folders.0.get_mut(&get_mut).expect("it is drawn").tree,
+        move |s: &mut H| &mut s.display_mut().folders.0.get_mut(&get_mut).expect("no folder is ever let go of").tree,
         FileNode::label,
     )
     .name("Files")
@@ -159,8 +159,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         crate::show(s, &session, Item::File { path: path.to_owned(), lines: None }, host::Beside::Tab, tx);
     })
     .on_toggle(move |s: &mut H, path, open, _: &mut Tx| {
-        let folder = s.display_mut().folders.0.get_mut(&toggled).expect("it is drawn");
-        if open {
+        if open && let Some(folder) = s.display_mut().folders.0.get_mut(&toggled) {
             folder.listed.entry(path.to_owned()).or_insert(Listed::Old);
         }
     })

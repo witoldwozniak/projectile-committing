@@ -92,7 +92,16 @@ function answer(socket: Socket, take: (request: Request) => void) {
 	socket.on("data", (data) => {
 		text += data
 		if (!text.endsWith("\n")) return
-		take(JSON.parse(text) as Request)
+		let request: Request
+		try {
+			request = JSON.parse(text)
+		} catch (problem) {
+			// Whoever asked hears that it wasn't taken, and the team goes on.
+			console.error(`A request that can't be read: ${problem}`)
+			socket.destroy()
+			return
+		}
+		take(request)
 		socket.end("ok\n")
 	})
 }

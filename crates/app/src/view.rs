@@ -1,18 +1,19 @@
 //! What the window draws, put together from its parts.
 
 use host::Host as _;
-use look::Look;
+use look::{Look, corner};
 use opencode_ui::focus::FocusExt as _;
 use opencode_ui::palette::{Pal, kit, pal};
 use opencode_ui::style::UI;
 use opencode_ui::{popup, widgets};
-use rune::{Cx, El, Icon, Tx, el, icon, row, text};
+use rune::{Cx, El, HelpLook, Icon, Tx, el, icon, row, text};
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
 use crate::closing;
 use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box, tools};
+use crate::right_click;
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if s.settings().less_motion {
@@ -21,7 +22,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let scale = cx.env().scale;
     opencode_ui::scroller::set_device_scale(scale);
     projects::less_motion(s, cx.is_reduced_motion());
-    let p = &colors(s.look());
+    let look = s.look();
+    let p = &colors(look);
+    // The words beside a button that the pointer rests on.
+    let help = HelpLook::system(true).fill(look.raised).ink(look.text);
+    cx.help_look(help.radius(corner::ROW).font(::look::text::SMALL));
     // Until it is drawn: a narrow window shows only the chat.
     s.display.hidden.set(true);
     let page = match s.page {
@@ -40,7 +45,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     };
     let (overlays, popup, closing) = (session_view::overlays(s, p, cx), popup::view(s, p), closing::layer(s));
     let (width, height) = cx.window_size();
-    let covered = !overlays.is_empty() || !popup.is_empty() || closing.is_some() || ::projects::covers(s);
+    let covered = !overlays.is_empty()
+        || !popup.is_empty()
+        || closing.is_some()
+        || s.right_click.is_some()
+        || ::projects::covers(s);
     s.display.window.set(Some([width, height]));
     s.display.hidden.set(s.display.hidden.get() || covered);
     row()
@@ -54,6 +63,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(display::layer(s))
         .children(popup)
         .children(closing)
+        .children(right_click::layer(s))
 }
 
 /// What is still drawn with OpenCode's pieces, in the colors of the app. The desktop may prefer light ones, and the app

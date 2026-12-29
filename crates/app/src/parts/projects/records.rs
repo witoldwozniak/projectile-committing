@@ -13,8 +13,9 @@ use crate::app::App;
 pub struct Records {
     /// All records were heard. Before that a missing one says nothing.
     known: bool,
-    /// What was saved already, as the last name of each folder. What was refused isn't tried again.
-    saved: HashMap<String, String>,
+    /// What was saved already: the last name of each folder, and for a record that was removed the number of that. What was
+    /// refused isn't tried again.
+    saved: HashMap<String, (String, u64)>,
     /// The folders of the records that are being made.
     made: HashMap<Ticket, String>,
 }
@@ -33,7 +34,10 @@ pub fn hear_tracker(s: &mut App, update: &Update) {
         Update::Done(ticket) => _ = s.projects.records.made.remove(ticket),
         Update::Refused { ticket, .. } => {
             let removed = says_itself(s, update);
-            if let Some(home) = s.projects.records.made.remove(ticket).filter(|_| removed) {
+            let Some(home) = s.projects.records.made.remove(ticket).filter(|_| removed) else { return };
+            // The first try may not have known that it was removed. With the number of that it can be made again.
+            let known = s.store.records.removed(&id_of(&home)).unwrap_or(0);
+            if s.projects.records.saved.get(&home).is_none_or(|(_, tried)| *tried == known) {
                 projects::record_removed(s, home);
             }
         }
@@ -61,19 +65,24 @@ pub fn poll(s: &mut App) {
         };
         let Some(record) = records.project_at(directory) else {
             let project = Project { name, directory: directory.to_owned(), state: ProjectState::Active };
-            return Some((directory.to_owned(), project, id_of(directory), 0));
+            let id = id_of(directory);
+            let removed = records.removed(&id).unwrap_or(0);
+            return Some((directory.to_owned(), project, id, removed, true));
         };
         let Content::Project(project) = &record.content else { unreachable!("it was found as one") };
         // A folder that the harness has no project for is called by its last part, which is no reason to change a name.
         let differs = projects.at(home).is_some() && project.name != name;
-        differs.then(|| (directory.to_owned(), Project { name, ..project.clone() }, record.id.clone(), record.revision))
+        differs.then(|| {
+            (directory.to_owned(), Project { name, ..project.clone() }, record.id.clone(), record.revision, false)
+        })
     };
     let changes: Vec<_> = projects.order().iter().filter_map(change).collect();
-    for (home, project, id, revision) in changes {
-        let last = s.projects.records.saved.insert(home.clone(), project.name.clone());
-        if last.as_ref() != Some(&project.name) {
+    for (home, project, id, revision, new) in changes {
+        let now = (project.name.clone(), if new { revision } else { 0 });
+        let last = s.projects.records.saved.insert(home.clone(), now.clone());
+        if last != Some(now) {
             let ticket = s.save(Change::Save { id, content: Content::Project(project), revision });
-            if revision == 0 {
+            if new {
                 s.projects.records.made.insert(ticket, home);
             }
         }
