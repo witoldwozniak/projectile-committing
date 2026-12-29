@@ -1987,6 +1987,17 @@ fn a_double_click_on_a_file_shows_it_once() {
     assert_eq!(drawn.state.done.len(), 2, "later it brings the tab to the front");
 }
 
+/// The agent needs the id, and the user knows the thread by its name.
+#[test]
+fn the_user_reads_the_name_of_a_thread_and_not_its_id() {
+    let said = "Look at #the-map (session ses_map), please.";
+    let edit = edit("e1", "m2", Some("Then #the-map (session ses_map) again."));
+    let messages = vec![user("m1", 1, said), user("m2", 2, "And then?")];
+    let shown = words(&mut open(with(Look::dark(), messages, vec![edit])));
+    assert!(shown.contains("Look at #the-map, please.") && shown.contains("Then #the-map again."), "{shown}");
+    assert!(!shown.contains("ses_map"), "{shown}");
+}
+
 #[test]
 fn a_program_and_an_unknown_agent_do_not_pass_for_somebody_else() {
     use types::Author as By;

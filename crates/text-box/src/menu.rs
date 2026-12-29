@@ -1,13 +1,12 @@
 //! The lists above the text box: what a `/` or an `@` offers while it is typed, and what the buttons open. All of them
 //! are rows that the arrow keys and Enter pick, so there is one place that draws them and one that acts on them.
 
-use host::Insert;
 use look::{Look, corner, size, space, text};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
 use types::agents::PermissionMode;
-use types::{Command as Ask, Item, ModelChoice, Time};
+use types::{Command as Ask, Item, ModelChoice, Time, naming};
 
 use crate::commands::{self, Own, What};
 use crate::draft::Rows;
@@ -278,14 +277,17 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
             let search = words.to_lowercase();
             let said = commands::messages(s, session).into_iter();
             let said = said.filter(|(_, text)| text.to_lowercase().contains(&search));
-            said.map(|(id, text)| Row::new(id, first_line(text), "", Does::Menu(Kind::RewindFiles(id.to_owned()))))
-                .collect()
+            said.map(|(id, text)| {
+                Row::new(id, first_line(&naming::shown(text)), "", Does::Menu(Kind::RewindFiles(id.to_owned())))
+            })
+            .collect()
         }
         Kind::Earlier => {
             let search = words.to_lowercase();
             let said = commands::messages(s, session).into_iter();
             let said = said.filter(|(_, text)| text.to_lowercase().contains(&search));
-            said.map(|(id, text)| Row::new(id, first_line(text), "", Does::Write(text.to_owned()))).collect()
+            said.map(|(id, text)| Row::new(id, first_line(&naming::shown(text)), "", Does::Write(text.to_owned())))
+                .collect()
         }
         Kind::Full => {
             let used = crate::fullness_words(s, session).unwrap_or_default();
@@ -574,7 +576,7 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         Does::Menu(kind) => open(s, session, kind, tx),
         Does::PickFiles => submit::pick_files::<H>(session, tx),
         Does::PutAside => aside::put(s, session),
-        Does::Write(text) => commands::insert(s, session, Insert::Text(text), None),
+        Does::Write(text) => commands::write(s, session, &Written::sent(&text)),
         Does::BringBack(name) => aside::bring_back(s, session, &name),
         Does::Rewind(to, files, overwrite) => {
             let session = session.to_owned();

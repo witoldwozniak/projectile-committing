@@ -453,8 +453,10 @@ impl Draft {
     /// Shows an earlier message in place of nothing or of another earlier one. `None` leaves nothing.
     pub(crate) fn recall(&mut self, message: Option<(String, String)>) {
         assert!(self.box_is_empty() || self.recalled().is_some(), "it would replace what was written");
-        self.fill(message.as_ref().map(|(_, text)| Written::plain(text)).unwrap_or_default());
-        self.recalled = message;
+        let written = message.as_ref().map(|(_, text)| Written::sent(text)).unwrap_or_default();
+        let recalled = message.map(|(id, _)| (id, written.text.clone()));
+        self.fill(written);
+        self.recalled = recalled;
     }
 
     /// Brings `written` into the text box. What is there makes room, and waits beside it.
@@ -779,7 +781,7 @@ impl Draft {
         }
         // One that this window didn't send has only its text and files.
         let taken = self.taken.remove(id).map(|written| written.reworded(text));
-        let theirs = || Written { files: files.iter().cloned().map(Attached::from).collect(), ..Written::plain(text) };
+        let theirs = || Written { files: files.iter().cloned().map(Attached::from).collect(), ..Written::sent(text) };
         let back = self.outbox.remove(id).or(taken).unwrap_or_else(theirs);
         let pick = self.picked_for.remove(id).unwrap_or_default();
         if unsure {

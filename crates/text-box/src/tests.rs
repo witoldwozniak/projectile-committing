@@ -2049,6 +2049,24 @@ fn the_arrows_bring_back_earlier_messages() {
     assert_eq!(text(&drawn), "two\nlines!", "a changed one is a draft like any other");
 }
 
+/// It went out with its id, for the agent.
+#[test]
+fn a_thread_in_an_earlier_message_is_a_chip_again() {
+    let mut stage = window(Look::dark(), SESSION);
+    let messages = vec![says("msg_1", "Ask #first-room (session ses_first_room) first.")];
+    stage.hear(Update::Messages { session: SESSION.into(), messages, older: false });
+    let mut drawn = on(stage);
+    press(&mut drawn, Key::Up);
+    let written = draft(&drawn).written();
+    assert_eq!(written.text, "Ask #first-room first.");
+    assert_eq!(written.chips, [(4, 15, Chip::Thread("ses_first_room".into()))]);
+    press(&mut drawn, Key::Down);
+    assert_eq!(text(&drawn), "", "it is still the earlier message, and no draft");
+    press(&mut drawn, Key::Up);
+    press(&mut drawn, Key::Enter);
+    assert_eq!(sent(&drawn).0.text, "Ask #first-room (session ses_first_room) first.");
+}
+
 #[test]
 fn an_earlier_message_with_a_picture_is_a_draft() {
     let mut drawn = on(window(Look::dark(), SESSION));

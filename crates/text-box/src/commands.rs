@@ -472,6 +472,13 @@ fn latest<'a, H: TextBoxHost>(s: &'a H, session: &str) -> Option<&'a str> {
     Some(said.id())
 }
 
+/// Puts `written` behind what is in the text box of `session`.
+pub(crate) fn write<H: TextBoxHost>(s: &mut H, session: &str, written: &Written) {
+    if let Some(draft) = s.text_box_mut().draft_mut(session) {
+        draft.write_behind(|edit| written.write_into(edit));
+    }
+}
+
 /// Puts what another part hands over behind what is in the text box of `session`. With `about` it begins with the name of
 /// that thread.
 pub(crate) fn insert<H: TextBoxHost>(s: &mut H, session: &str, insert: Insert, about: Option<&str>) {
