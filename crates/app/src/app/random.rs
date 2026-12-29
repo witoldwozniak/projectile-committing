@@ -442,7 +442,7 @@ fn use_window(seed: u64) {
         used.step();
         // Often nothing is drawn in between, so that what comes next meets something else than what is on screen.
         if !used.dice.one_in(3) {
-            let clock = used.drawn.state.clock + 0.05;
+            let clock = used.drawn.state.clock() + 0.05;
             used.change(|app, tx| _ = app.poll(clock, tx));
         }
         if !used.dice.one_in(3) {
