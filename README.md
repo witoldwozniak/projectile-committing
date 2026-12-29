@@ -37,7 +37,8 @@ What it does today:
   conversation and thread has a canvas of its own. Markdown, web pages, tables, drawings and pictures show formatted,
   code shows at the lines the agent names, and a file that changes on disk changes on screen. You can close a pane, drag
   the dividers (a double-click centers one), switch to a file's source, and follow a link to another file of the project.
-  Chat and canvas swap places with a button or `Ctrl+\`. A narrow window shows one of them, with a button to switch.
+  Chat and canvas swap places with a button or `Ctrl+\`. In a narrow window the list of conversations folds
+  behind a button, and a narrower one shows the chat or the canvas, with a button to switch.
 - **Editors.** Documents, sheets, whiteboards, slides, tables of data, designs and 3D builds open on the canvas and can be
   changed there, by you and by an agent at the same time. Each is an ordinary file, and `+` on the canvas makes a new one.
 - **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists

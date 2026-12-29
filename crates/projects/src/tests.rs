@@ -783,6 +783,35 @@ fn a_finger_can_hit_everything_that_can_be_pressed() {
 }
 
 #[test]
+fn a_narrow_window_folds_the_channels_behind_a_button() {
+    let wide = drawn(project(Look::dark()));
+    assert!(wide.find("channels").is_some() && wide.find("show-channels").is_none());
+    for size in [(900.0, 700.0), (700.0, 700.0)] {
+        let mut drawn = drawn_in(project(Look::dark()), size);
+        let before = drawn.state.place();
+        assert!(drawn.find("channels").is_none() && !covers(&drawn.state), "{size:?}");
+        let press = |drawn: &mut Runtime<Window>, key: &str| {
+            click(drawn, key);
+            (0..60).for_each(|_| {
+                drawn.frame(1.0 / 60.0);
+            });
+        };
+        press(&mut drawn, "show-channels");
+        assert!(drawn.find("channels").is_some() && covers(&drawn.state), "{size:?}");
+        drawn.key(KeyEvent { key: Key::Escape, mods: Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+        assert!(!covers(&drawn.state), "Escape folds them");
+        // Whoever chooses the open one wants to see it, as with another one.
+        for chosen in [LIGHTHOUSE_COORDINATOR, "ses_first_room"] {
+            press(&mut drawn, "show-channels");
+            press(&mut drawn, &format!("channel-{chosen}"));
+            assert!(drawn.find("channels").is_none(), "{chosen} at {size:?}");
+        }
+        assert_ne!(drawn.state.place(), before);
+    }
+}
+
+#[test]
 fn projects_next_to_each_other_have_different_colors() {
     let mut stage = project(Look::dark());
     // More than there are colors, so some names get the same, and one color that somebody chose.

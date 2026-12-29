@@ -39,6 +39,7 @@ icons! {
     PUT_AWAY r#"<path d="M3 8.4L6.4 11.8L13 4.6"/>"#
     BRING_BACK r#"<path d="M6 3.5L3 6.5L6 9.5M3 6.5H9.5A3.2 3.2 0 0 1 9.5 12.9H6"/>"#
     CLOSE r#"<path d="M4 4L12 12M12 4L4 12"/>"#
+    CHANNELS r#"<path d="M2.5 4H13.5M2.5 8H13.5M2.5 12H13.5"/>"#
     DISPLAY r#"<path d="M2.5 3H13.5V13H2.5ZM9 3V13"/>"#
 }
 

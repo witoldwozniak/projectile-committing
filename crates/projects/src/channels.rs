@@ -131,6 +131,16 @@ fn is_open<H: ProjectsHost>(s: &H, name: &str) -> bool {
     (name == AWAY) == s.projects().kept().turned.contains(name)
 }
 
+/// The channels over the session, in a window without room for them beside it.
+pub fn over<H: ProjectsHost>(s: &H) -> Option<El> {
+    let close = |s: &mut H| s.projects_mut().channels_over = None;
+    crate::channels_over(s).then(|| {
+        let list = view(s).transition(motion::arrive()).focus_return("show-channels").modal(true, close);
+        let behind = row().key("channels-behind").pin(Some(crate::STRIP), Some(0.0), Some(0.0), Some(0.0));
+        behind.fill(rune::Color::BLACK.alpha(0.5)).child(list).child(look::line_down(s.look()))
+    })
+}
+
 pub fn view<H: ProjectsHost>(s: &H) -> El {
     let look = s.look();
     let column = col()
@@ -303,8 +313,11 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
     };
     let row = if here { row.fill(look.selected).landmark_entry() } else { row };
     let session = id.to_owned();
-    menu::opens::<H>(row, Of::Channel(id.to_owned()), key, Side::Bottom)
-        .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(session.clone()), tx))
+    menu::opens::<H>(row, Of::Channel(id.to_owned()), key, Side::Bottom).on_press(move |s: &mut H, tx: &mut Tx| {
+        // Also when it is the open one: whoever chose it wants to see it.
+        s.projects_mut().channels_over = None;
+        s.go(Place::Session(session.clone()), tx);
+    })
 }
 
 fn row_end(button: El) -> El {

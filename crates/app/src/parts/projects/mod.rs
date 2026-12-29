@@ -5,9 +5,8 @@ use std::collections::HashSet;
 
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::{Popup, PopupHost};
-use opencode_ui::style::HEADER_H;
 use projects::{Offered, Places, ProjectsHost, Wanted};
-use rune::{El, KeyEvent, Tx, Waker, col, row};
+use rune::{El, KeyEvent, Tx, Waker, col};
 use rune_knobs::Knobs;
 use text_box::commands::{self, Own, What};
 use types::agents::When;
@@ -20,14 +19,11 @@ mod records;
 use host::Host as _;
 
 use crate::app::App;
-use crate::view::{button, troubles};
+use crate::view::troubles;
 
 #[cfg(test)]
 pub use ::projects::{going_on, working};
 pub use ::projects::{is_ours, page as start_page, shows_itself, turn_to};
-
-/// The width of everything beside the chat and the display.
-pub const BAR: f32 = projects::SIDE;
 
 #[derive(Default)]
 pub struct Part {
@@ -232,8 +228,7 @@ pub fn columns(s: &App, p: &Pal, room: f32, chat: impl Fn(bool) -> El, display: 
     if !s.projects.canvas_first {
         return chat(true);
     }
-    let back = button(p, "show-chat", "Show the chat", |s: &mut App, _: &mut Tx| s.projects.canvas_first = false);
-    let heading = row().w_full().h(HEADER_H).shrink().items_center().px(12.0).child(back);
+    let heading = ::projects::alone(s, s.here(), |s: &mut App| s.projects.canvas_first = false);
     let display = display().grow(1.0).min_h(0.0);
     col().key("talk").child(heading).child(display).children(troubles(s, p, s.chat_trouble()))
 }

@@ -3,11 +3,10 @@
 use host::Host as _;
 use look::{Look, corner};
 use opencode_ui::focus::FocusExt as _;
-use opencode_ui::palette::{Pal, kit, pal};
+use opencode_ui::palette::{Pal, pal};
+use opencode_ui::popup;
 use opencode_ui::style::UI;
-use opencode_ui::{popup, widgets};
 use rune::{Cx, El, HelpLook, Icon, Tx, el, icon, row, text};
-use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
@@ -42,7 +41,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             .children(closing::layer(s))
             .children(voice::sign(s, false, true));
     }
-    let room = cx.window_size().0 - projects::BAR;
+    let room = ::projects::beside(s, cx.window_size().0);
     let page = match s.page {
         Page::Start => {
             let places = ::projects::Places { overview: overview::view(s), ..::projects::Places::default() };
@@ -155,10 +154,6 @@ pub fn icon_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon) -> El 
         .press(p.pressed)
         .focus_inset(p)
         .child(icon(glyph, 16.0).color(p.icon_muted))
-}
-
-pub fn button(p: &Pal, key: &str, label: &str, press: impl Fn(&mut App, &mut Tx) + 'static) -> El {
-    widgets::button(label, ButtonVariant::Neutral).build(&kit(p)).key(key.to_owned()).on_press(press)
 }
 
 #[cfg(test)]

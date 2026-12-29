@@ -37,7 +37,7 @@ pub use asks::{
     wanted as wanted_reports, without_record,
 };
 pub use channels::view as channels;
-pub use columns::{BOTH, heading, swap, view as columns};
+pub use columns::{BOTH, alone, heading, swap, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, Offered, open as open_finder};
 pub use icons::{found as found_icon, icon};
@@ -52,8 +52,9 @@ pub use strip::view as strip;
 
 use kept::Kept;
 
-/// The width of the strip and the channels together, with the lines after them.
-pub const SIDE: f32 = size::STRIP + size::CHANNELS + 2.0 * size::LINE;
+/// The width of the strip and of the channels, each with the line after it.
+const STRIP: f32 = size::STRIP + size::LINE;
+const CHANNELS: f32 = size::CHANNELS + size::LINE;
 
 /// What this part itself keeps.
 #[derive(Default)]
@@ -79,6 +80,10 @@ pub struct State {
     share: Option<f32>,
     /// Less motion is asked for, by the system or by the setting. The window says so with each frame.
     still: std::cell::Cell<bool>,
+    /// The window has no room for the channels beside a session. It says how wide it is with each frame.
+    narrow: std::cell::Cell<bool>,
+    /// In such a window, the channels lie over this session.
+    channels_over: Option<Place>,
     /// Until when chat and display are covered, on the window's clock.
     covered: Option<f64>,
     /// How far the strip and the channels are scrolled.
@@ -258,12 +263,27 @@ pub fn open<H: ProjectsHost>(s: &H) -> Option<String> {
 
 use open as home_open;
 
+/// What a window that is `width` wide has beside [`side`]. Without room there for the chat and the display, the channels
+/// fold, and a button in the heading lays them over the session.
+pub fn beside<H: ProjectsHost>(s: &H, width: f32) -> f32 {
+    let room = width - STRIP - CHANNELS;
+    let narrow = room < BOTH;
+    s.projects().narrow.set(narrow);
+    if narrow { width - STRIP } else { room }
+}
+
+/// Whether the folded channels lie over the session. They go once another one is open.
+fn channels_over<H: ProjectsHost>(s: &H) -> bool {
+    let state = s.projects();
+    state.narrow.get() && open(s).is_some() && state.channels_over.as_ref() == Some(&s.place())
+}
+
 /// The left of the window: the strip, and beside a session the channels. Menus, the palette and the notes hang on it, and
 /// lie over the whole window.
 pub fn side<H: ProjectsHost>(s: &H) -> El {
     let look = s.look();
     let mut side = row().h_full().shrink_by(0.0).child(strip::view(s)).child(look::line_down(look));
-    if open(s).is_some() {
+    if open(s).is_some() && !s.projects().narrow.get() {
         side = side.child(channels::view(s)).child(look::line_down(look));
     }
     with_layers(s, side)
@@ -272,7 +292,7 @@ pub fn side<H: ProjectsHost>(s: &H) -> El {
 /// Whether one of those is there, so that something of the window can be behind it.
 pub fn covers<H: ProjectsHost>(s: &H) -> bool {
     let state = s.projects();
-    state.finder.is_some() || state.menu.is_some() || notes::on_screen(s).next().is_some()
+    channels_over(s) || state.finder.is_some() || state.menu.is_some() || notes::on_screen(s).next().is_some()
 }
 
 /// The name of the layer over the whole window, for `overlay_target`. The window has to draw it.
@@ -280,7 +300,7 @@ pub const LAYER: &str = "over-the-window";
 
 /// Hangs the menus, the palette and the notes on `on`, over the whole window.
 pub fn with_layers<H: ProjectsHost>(s: &H, on: El) -> El {
-    let over = [menu::view(s), finder::view(s), notes::view(s)];
+    let over = [channels::over(s), menu::view(s), finder::view(s), notes::view(s)];
     over.into_iter().flatten().fold(on, |on, layer| on.portal(LAYER, layer))
 }
 
