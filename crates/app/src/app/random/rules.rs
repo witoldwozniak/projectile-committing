@@ -8,6 +8,7 @@ use opencode::testing::Incoming;
 use super::*;
 
 mod key;
+mod set_up;
 
 const LONG: usize = 120;
 /// Two sides of the display need so much width.
@@ -42,6 +43,8 @@ enum At {
     Field(String),
     /// Of a key for a service. It goes to the server once, as the key, and is nowhere else.
     Key,
+    /// Of a token, on the page "Set up". The same goes for it.
+    Token,
     /// The server has the message of this conversation, and no agent has read it.
     Unread(String),
     /// An agent has the message, or the answer.
@@ -50,6 +53,12 @@ enum At {
     Adrift,
     /// It went with its field, or was told. No message has it.
     Gone,
+}
+
+impl At {
+    fn is_secret(&self) -> bool {
+        matches!(self, At::Key | At::Token)
+    }
 }
 
 /// A message, from Enter until the server has it.
@@ -90,6 +99,7 @@ struct Writer {
     /// Enter was pressed in the text box of this conversation.
     sends: Option<String>,
     accounts: key::Accounts,
+    set_up: set_up::SetUp,
     did: Did,
 }
 
@@ -107,6 +117,7 @@ struct Did {
     gone: usize,
     of_a_key: usize,
     keys: usize,
+    set_up: usize,
 }
 
 #[test]
@@ -135,22 +146,38 @@ fn what_somebody_types_ends_up_where_they_typed_it() {
             all.gone += did.gone;
             all.of_a_key += did.of_a_key;
             all.keys += did.keys;
+            all.set_up += did.set_up;
         }
-        let Did { letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift, gone, of_a_key, keys } =
-            all;
+        let Did {
+            letters,
+            under_a_card,
+            sent,
+            refused,
+            answered,
+            too_soon,
+            deleted,
+            adrift,
+            gone,
+            of_a_key,
+            keys,
+            set_up,
+        } = all;
         println!(
             "{windows} windows were used, {broken} broke a rule: {letters} letters, {under_a_card} of them under a card, {sent} messages sent, \
              {refused} refused, {answered} answers, {too_soon} clicks that came too soon, {deleted} conversations deleted, {adrift} letters after their field was gone, {gone} buttons that went, \
-             {of_a_key} letters of keys, {keys} keys handed over"
+             {of_a_key} letters of keys, {keys} keys handed over, {set_up} times what Set up needs"
         );
-        (broken, [letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift, gone, of_a_key, keys])
+        (
+            broken,
+            [letters, under_a_card, sent, refused, answered, too_soon, deleted, adrift, gone, of_a_key, keys, set_up],
+        )
     };
-    let did: Vec<(usize, [usize; 11])> = std::thread::scope(|threads| {
+    let did: Vec<(usize, [usize; 12])> = std::thread::scope(|threads| {
         let all: Vec<_> = (0..side_by_side()).map(|nth| threads.spawn(move || work(nth))).collect();
         all.into_iter().map(|one| one.join().expect("it catches what goes wrong")).collect()
     });
     assert_eq!(did.iter().map(|(broken, _)| broken).sum::<usize>(), 0, "windows broke a rule");
-    let never = (0..11).filter(|which| did.iter().all(|(_, did)| did[*which] == 0)).count();
+    let never = (0..12).filter(|which| did.iter().all(|(_, did)| did[*which] == 0)).count();
     assert_eq!(never, 0, "something never happened, so nothing was found out about it");
 }
 
@@ -171,8 +198,10 @@ fn write_in_a_window(seed: u64) -> Did {
         means: None,
         sends: None,
         accounts: Default::default(),
+        set_up: Default::default(),
         did: Did::default(),
     };
+    writer.used.drawn.state.setting_up.instead = Some(set_up::program(&home));
     // The order of news, keys and what is drawn has to be the one of the window: `frame` does all three.
     writer.used.drawn.poll = Some(poll);
     NEWS.take();
@@ -189,18 +218,33 @@ fn write_in_a_window(seed: u64) -> Did {
     did
 }
 
+enum News {
+    Server(Box<Update>),
+    /// From the program behind the page "Set up".
+    SetUp(setup::Tell),
+}
+
 thread_local! {
     /// What the server says next, besides what goes through the adapter.
-    static NEWS: RefCell<Vec<Update>> = const { RefCell::new(Vec::new()) };
+    static NEWS: RefCell<Vec<News>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Hears the news as a window does: before the keys that came since the last picture, and with a picture after that.
 fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     let news = NEWS.take();
     let has_news = !news.is_empty();
-    for update in news {
-        app.store.apply(update.clone());
-        app.hear(&update, tx);
+    for news in news {
+        match news {
+            News::Server(update) => {
+                app.store.apply((*update).clone());
+                app.hear(&update, tx);
+            }
+            // Nobody listens to that program once the page is closed, unless a step goes on.
+            News::SetUp(tell) if app.page == Page::SetUp || setup::SetupHost::setup(app).is_busy() => {
+                setup::hear(app, tell)
+            }
+            News::SetUp(_) => {}
+        }
     }
     App::poll(app, now, tx) || has_news
 }
@@ -263,7 +307,7 @@ impl Writer {
 
     fn hears(&mut self, update: Update) {
         self.say(format!("hears {}", format!("{update:?}").chars().take(140).collect::<String>()));
-        NEWS.with_borrow_mut(|news| news.push(update));
+        NEWS.with_borrow_mut(|news| news.push(News::Server(update.into())));
     }
 
     /// Something happens elsewhere. The window hears of it before the next frame.
@@ -280,6 +324,9 @@ impl Writer {
         }
         if self.looks_up_from_the_key() {
             self.writes = self.sees_the_cursor();
+        }
+        if self.waits_for_set_up() {
+            self.writes = None;
         }
         let types = self.used.dice.one_in(2);
         // Before the letters, between them, or after them. What comes from outside doesn't wait for a frame.
@@ -332,6 +379,7 @@ impl Writer {
         }
         self.find_what_went_adrift();
         self.check();
+        self.check_set_up();
     }
 
     // What the person does
@@ -350,6 +398,7 @@ impl Writer {
             if at == At::Key {
                 self.types_for_the_key(" ");
             }
+            self.types_on_set_up(&at, " ");
             return self.key(Key::Text(" ".into()), Mods::NONE);
         }
         // Letters that a font has, and none that is put together with the one before.
@@ -365,6 +414,7 @@ impl Writer {
             self.did.of_a_key += 1;
             self.types_for_the_key(&letter.to_string());
         }
+        self.types_on_set_up(&at, &letter.to_string());
         self.letters.insert(letter, at);
         self.wrote = true;
         if let Some(path) = self.focus().filter(|path| path.contains("/waits-in-")) {
@@ -381,7 +431,10 @@ impl Writer {
         if self.on_the_accounts() {
             return self.does_on_the_accounts();
         }
-        match self.used.dice.upto(14) {
+        if self.is_on_set_up() {
+            return self.does_on_set_up();
+        }
+        match self.used.dice.upto(15) {
             0..=2 => self.sends(),
             3..=5 => self.goes_to_a_field(),
             // What lies behind the search can't be clicked.
@@ -408,6 +461,7 @@ impl Writer {
                 self.finds_the_keyboard();
             }
             9 | 10 if !::projects::is_open(self.app()) => self.opens_the_accounts(),
+            11 if !::projects::is_open(self.app()) => self.opens_set_up(),
             _ => self.answers(),
         }
     }
@@ -516,7 +570,10 @@ impl Writer {
         if part("service-key").is_some() {
             return Some(At::Key);
         }
-        let fields = ["finder-field", "display-address", "find-service"];
+        if part("setup-github_token-token").is_some() {
+            return Some(At::Token);
+        }
+        let fields = ["finder-field", "display-address", "find-service", "setup-git-name", "setup-git-email"];
         if let Some(field) = fields.into_iter().find_map(part) {
             return Some(At::Field(field));
         }
@@ -563,6 +620,9 @@ impl Writer {
         if self.waits_for_the_accounts() && self.used.dice.one_in(2) {
             // Otherwise the page would stay empty for most of the time that somebody is there.
             return self.accounts_are_told();
+        }
+        if self.is_on_set_up() && self.used.dice.one_in(3) {
+            return self.set_up_is_told();
         }
         match self.used.dice.upto(16) {
             0..=4 => self.asks(),
@@ -823,6 +883,7 @@ impl Writer {
         // The search lies over everything, the main chat isn't on the display, and an address that somebody types stays there.
         let stays = !covers
             || self.on_the_accounts()
+            || self.is_on_set_up()
             || matches!(&self.writes, Some(At::Field(key)) if main || ["finder-field", "display-address"].contains(&&**key));
         self.writes = match self.writes.take() {
             Some(at) if at == here || stays => Some(at),
@@ -840,6 +901,12 @@ impl Writer {
                 self.key(Key::Escape, Mods::NONE);
             }
             self.leaves_the_accounts();
+        }
+        if self.is_on_set_up() {
+            if ::projects::is_open(self.app()) {
+                self.key(Key::Escape, Mods::NONE);
+            }
+            self.leaves_set_up();
         }
         self.settle();
         let boxes = self.app().text_box.state.drafts().map(|draft| format!("text-box-{}/prompt", draft.session));
@@ -987,7 +1054,7 @@ impl Writer {
                     let there = value.is_none_or(|value| holds(&value) == 1);
                     self.rule(there, || format!("{letter} was typed in {key}, and isn't there"));
                 }
-                At::Key => self.rule(found.is_empty(), || format!("{letter} of a key is in {found:?}")),
+                At::Key | At::Token => self.rule(found.is_empty(), || format!("{letter} of a key is in {found:?}")),
                 At::Gone => {
                     self.rule(found.is_empty(), || format!("{letter} went with its field, and is in {found:?}"))
                 }

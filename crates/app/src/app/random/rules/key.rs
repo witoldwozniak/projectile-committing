@@ -231,7 +231,7 @@ impl Writer {
 
     pub fn check_the_key(&self) {
         let letters: Vec<char> =
-            self.letters.iter().filter(|(_, at)| **at == At::Key).map(|(letter, _)| *letter).collect();
+            self.letters.iter().filter(|(_, at)| at.is_secret()).map(|(letter, _)| *letter).collect();
         let finds = |text: &str| letters.iter().find(|letter| text.contains(**letter));
         let tree = self.used.drawn.accessibility_tree();
         let words = tree.nodes.iter().flat_map(|(_, node)| [node.label(), node.value()]).flatten();
@@ -248,7 +248,7 @@ impl Writer {
 
     /// Nothing that the window asks of anybody has a letter of the key.
     pub fn has_no_key(&self, asked: &str) {
-        let of_key = |letter: &char| self.letters.get(letter) == Some(&At::Key);
+        let of_key = |letter: &char| self.letters.get(letter).is_some_and(At::is_secret);
         let found = asked.chars().find(of_key);
         self.rule(found.is_none(), || format!("{found:?} of the key is in {asked}"));
     }
@@ -259,11 +259,14 @@ impl Writer {
         let mut paths = vec![home.to_owned()];
         while let Some(path) = paths.pop() {
             if path.is_dir() {
+                // The keys that were handed over stand in the file of who got them.
                 paths.extend(std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
+                paths.retain(|path| *path != set_up::asked(home));
             } else {
                 let kept = std::fs::read(&path).unwrap();
-                let found =
-                    String::from_utf8_lossy(&kept).chars().find(|letter| self.letters.get(letter) == Some(&At::Key));
+                let found = String::from_utf8_lossy(&kept)
+                    .chars()
+                    .find(|letter| self.letters.get(letter).is_some_and(At::is_secret));
                 self.rule(found.is_none(), || format!("{found:?} of the key is kept in {}", path.display()));
             }
         }
