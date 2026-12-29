@@ -1,12 +1,12 @@
 //! Pictures that came with a message: attached by the user, or made by a tool. Their content is in the message, so it needs
 //! no file and no plugin.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use look::Look;
 use rune::{El, Image, ImageCache, SurfaceFit, Tx, col, el, row};
 use rune_theme_opencode::icons;
-use types::{Attachment, Item, Message, Store};
+use types::{Attachment, Command, Item, Message, Store};
 
 use crate::{DisplayHost, frame, kind};
 
@@ -15,33 +15,43 @@ use crate::{DisplayHost, frame, kind};
 pub struct Attached {
     /// Reads them in the background.
     cache: Option<ImageCache>,
-    known: HashMap<Item, Result<Image, &'static str>>,
+    known: HashMap<Item, Result<Image, String>>,
+    /// The sessions whose messages were asked for, and whether the harness had named them by then.
+    asked: HashSet<(String, bool)>,
 }
 
 const LOADING: &str = "Its message is still loading.";
 const GONE: &str =
     "Its message isn't loaded here. Scroll up in the conversation until it shows, and open the picture there.";
+const DELETED: &str = "Its conversation or thread was deleted.";
 const EMPTY: &str = "OpenCode told only its name, and not what is in it.";
 
 /// The files that came with what `item` is out of, or why they aren't here.
-fn files<'a>(store: &'a Store, item: &Item) -> Result<&'a [Attachment], &'static str> {
+fn files<'a>(store: &'a Store, item: &Item) -> Result<&'a [Attachment], String> {
     let Item::Picture { session, message, step, .. } = item else { unreachable!("only a picture is asked for") };
+    if store.is_gone(session) {
+        return Err(DELETED.into());
+    }
     let talk = store.talk(session).ok_or(LOADING)?;
     let Some(found) = talk.messages.iter().find(|known| known.id() == message) else {
-        return Err(if talk.loaded { GONE } else { LOADING });
+        return Err(match &talk.problem {
+            _ if talk.loaded => GONE.into(),
+            Some(why) => format!("The messages of its conversation didn't load: {why}"),
+            None => LOADING.into(),
+        });
     };
     let files = match (found, step) {
         (Message::User(message), None) => Some(&message.files),
         (Message::Reply(reply), Some(step)) => reply.steps().find(|known| known.id == *step).map(|step| &step.files),
         _ => None,
     };
-    files.map(Vec::as_slice).ok_or(GONE)
+    files.map(Vec::as_slice).ok_or(GONE.into())
 }
 
 /// The file that `item` names, or why it isn't here.
-fn file<'a>(store: &'a Store, item: &Item) -> Result<&'a Attachment, &'static str> {
+fn file<'a>(store: &'a Store, item: &Item) -> Result<&'a Attachment, String> {
     let Item::Picture { at, .. } = item else { unreachable!("only a picture is asked for") };
-    files(store, item)?.get(*at).ok_or(GONE)
+    files(store, item)?.get(*at).ok_or(GONE.into())
 }
 
 /// The pictures of the same message or step, and which of them `item` is.
@@ -92,6 +102,11 @@ impl Attached {
         self.known.is_empty()
     }
 
+    /// The connection was lost, and what was asked for may never come.
+    pub fn gap(&mut self) {
+        self.asked.clear();
+    }
+
     /// Waits until the pictures were read, for scenes. A phone has no other thread to wait for.
     pub fn wait(&self) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -108,16 +123,36 @@ pub fn title(store: &Store, item: &Item) -> String {
     name.filter(|name| !name.is_empty()).unwrap_or("Picture").to_owned()
 }
 
+/// Asks for the messages of the conversation that `item` is out of, once. A tab outlives the chat that it came from, and
+/// then nobody else reads them.
+fn ask<H: DisplayHost>(s: &mut H, item: &Item) {
+    let Item::Picture { session, .. } = item else { unreachable!("only a picture is asked for") };
+    if s.store().is_gone(session) || s.store().talk(session).is_some_and(|talk| talk.loaded) {
+        return;
+    }
+    let directory = s.directory(session);
+    if !s.display_mut().attached.asked.insert((session.clone(), directory.is_some())) {
+        return;
+    }
+    let session = session.clone();
+    // One that is archived or old isn't on the harness's list. It is opened when it is found.
+    s.send(match directory {
+        Some(directory) => Command::Open { session, directory },
+        None => Command::LookUp { session },
+    });
+}
+
 /// Reads the pictures `on` the screen that weren't read yet, and forgets the others. Returns whether something changed.
 pub fn need<H: DisplayHost>(s: &mut H, on: &[&Item]) -> bool {
     s.display_mut().attached.known.retain(|item, _| on.contains(&item));
     let mut changed = false;
     for item in on {
+        ask(s, item);
         let known = s.display().attached.known.get(*item);
         if matches!(known, Some(Ok(_))) {
             continue;
         }
-        let bytes = file(s.store(), item).and_then(|file| kind::bytes(file).ok_or(EMPTY));
+        let bytes = file(s.store(), item).and_then(|file| kind::bytes(file).ok_or(EMPTY.into()));
         if let (Some(Err(before)), Err(now)) = (known, &bytes)
             && before == now
         {

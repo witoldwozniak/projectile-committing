@@ -638,6 +638,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             state.canvases.gap();
             // An answer that was on its way may never come, and changes may have been missed.
             state.asked.clear();
+            state.attached.gap();
             state.files.gap();
             state.folders.gap();
             state.changes.gap();
