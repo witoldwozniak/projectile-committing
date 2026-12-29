@@ -2,7 +2,7 @@
 
 use rune::{El, KeyEvent, Tx, Waker};
 use serde_json::{Map, Value};
-use text_box::{Connects, State, TextBoxHost};
+use text_box::{State, TextBoxHost};
 use types::{Command, Update, tracker};
 
 use crate::app::{App, Page};
@@ -26,9 +26,6 @@ impl TextBoxHost for App {
     }
     fn duels(&self, model: &types::ModelChoice) -> Option<String> {
         ::duel::won(self, model)
-    }
-    fn connects(&self) -> Connects {
-        crate::team::connects()
     }
     fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
         self.kept.take(part, change)

@@ -29,20 +29,21 @@ On the computer where you'll use it, Linux with an x64 processor:
 
    Save it in Proton Pass, in the vault `Agents`, as an item `command-center-github` (the program's
    old name) with a field `token`. The start script reads it from there and doesn't write it down.
-3. **Models.** Run `bun start connect` once for each provider and pick it from the list. It asks before it stops a team that
-   runs. While there is no provider, the app shows this command under the messages:
-   - **OpenCode Console**, called "OpenCode" in the list. First add your provider's key in the Console under
-     *API › BYOK*. The Console then keeps that key, and prompts go through its servers. To avoid that, connect the
-     provider itself with its key instead.
-     OpenCode saves these sign-ins and keys unencrypted, in a file that only your user can read.
-   - **Claude Agent**, for a Claude subscription. It uses the Claude Code on this computer, 2.1.248 or newer, so run
-     `claude auth login` first. In the Console, leave *API › Models › External providers in OpenCode* open to other
-     providers, because "Only your providers" blocks this one.
-
-4. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents, the one for
+3. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents, the one for
    voice and the work tracker, and puts **Projectile Committing** in the app menu. It first says what is missing, how long it takes and how much space
    it needs. The tracker is written in Blood, whose own installer it runs if you say yes.
    With `--phone` it also builds what an iPhone needs: [crates/phone-server](../crates/phone-server/README.md) has all the steps.
+4. **Models.** Open the app. It says that nobody can answer yet, and "Connect a provider" leads to the page "Accounts", which is
+   also in the settings. Paste a key or sign in there, at any time and also while agents work:
+   - **OpenCode Console**, called "OpenCode" in the list. First add your provider's key in the Console under
+     *API › BYOK*. The Console then keeps that key, and prompts go through its servers. To avoid that, connect the
+     provider itself with its key instead.
+     OpenCode saves these sign-ins and keys unencrypted, in a file that only your user can read. The app never shows one.
+   - **Claude Agent**, for a Claude subscription. It uses the Claude Code on this computer, 2.1.248 or newer. The page has a
+     button that signs you in there. In the Console, leave *API › Models › External providers in OpenCode* open to other
+     providers, because "Only your providers" blocks this one.
+
+   `bun start connect` does the same in a terminal, without the window. It asks before it stops a team that runs.
 
 ## Use it
 

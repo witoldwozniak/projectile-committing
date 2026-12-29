@@ -176,11 +176,10 @@ pub(crate) fn models<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<R
         head: Some(format!("{} · signed out", provider.name)),
         ..Row::note(format!("out:{}", provider.id), "", "")
     }));
-    let connect = Does::Connect(s.connects().command);
     // Never the only thing that Enter could pick after words that fit nothing.
     rows.extend(leads_on.then(|| Row {
         head: Some("More providers".into()),
-        ..Row::new("connect", "Connect one", "Copies the command for a terminal", connect)
+        ..Row::new("connect", "Connect one", "With a key or a sign-in", Does::Connect)
     }));
     rows
 }

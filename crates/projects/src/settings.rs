@@ -341,6 +341,13 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         vec![
             line(
                 s,
+                "Accounts",
+                "The services whose models answer: signed in with a key, a subscription or Claude Code.",
+                look::button(look, "open-accounts", "Open")
+                    .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Accounts(None), tx)),
+            ),
+            line(
+                s,
                 "What agents have to work with",
                 "Tools, secrets, commands and rules, for all projects. Each project's own is in its menu.",
                 look::button(look, "open-setup", "Open")
