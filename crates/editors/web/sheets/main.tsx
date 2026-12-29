@@ -26,10 +26,16 @@ const book = () => api.getActiveWorkbook()!
 
 type Cells = Record<string, Record<string, ICellData | null> | undefined>
 
+/** Agents and other programs write `null` for what isn't there. Univer only takes that where nothing is written. */
+function without(all: object) {
+  return Object.fromEntries(Object.entries(all).filter(([, value]) => value !== null))
+}
+
 const changed = connect({
   text: () => JSON.stringify(book().save()),
   show(file, first) {
-    const data: Partial<IWorkbookData> = JSON.parse(file)
+    const data: Partial<IWorkbookData> = without(JSON.parse(file))
+    data.sheets = Object.fromEntries(Object.entries(data.sheets!).map(([id, sheet]) => [id, without(sheet)]))
     let at: { sheet: string; range?: string; row: number; column: number } | undefined
     if (!first) {
       const sheet = book().getActiveSheet()

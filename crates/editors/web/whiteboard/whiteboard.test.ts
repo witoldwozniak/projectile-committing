@@ -343,3 +343,17 @@ test("what another program copied is pasted onto the board, and into and out of 
   await until(() => texts().some((one) => one.text === "Now Hi from elsewhere"), "the text is saved")
   await done(board)
 })
+
+test("the link of a shape goes to the window, which decides about it", async () => {
+  const box = { id: "box", type: "rectangle", x: 0, y: 0, width: 300, height: 200, backgroundColor: "#ffc9c9" }
+  const board = await open("board.excalidraw", JSON.stringify({ ...written, elements: [{ ...box, link: "../notes.md" }] }))
+  await turned(board.page, 1)
+  const { width, height } = board.page.viewportSize()!
+  await sleep(500)
+  await board.page.mouse.click(width / 2, height / 2)
+  await board.page.locator(".excalidraw-hyperlinkContainer a").click()
+  await until(() => board.heard.some((one: any) => JSON.stringify(one).includes("../notes.md")), "the window heard of it")
+  expect(board.page.context().pages()).toHaveLength(1)
+  expect(board.outside).toEqual([])
+  await done(board)
+})

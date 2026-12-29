@@ -444,3 +444,13 @@ test("what is typed after a click on a sheet that isn't drawn yet is kept", asyn
   await until(() => cell(sheet, 0, 0)?.v === 4, "the number is in the first cell")
   await done(sheet)
 })
+
+test("a file with nothing in place of a list or an object opens, and what is typed is saved", async () => {
+  const empty = { resources: null, styles: null, locale: null, name: null }
+  const main = { ...written.sheets.main, mergeData: null, rowData: null, columnData: null }
+  const sheet = await open("costs.sheet.json", JSON.stringify({ ...written, ...empty, sheets: { ...written.sheets, main } }))
+  await ready(sheet, 1)
+  await type(sheet, 5, 1, "7")
+  await until(() => cell(sheet, 5, 1)?.v === 7, "the number is in the file")
+  await done(sheet)
+})

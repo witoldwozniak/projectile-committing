@@ -262,6 +262,18 @@ mod tests {
     }
 
     #[test]
+    fn pasted_lines_of_windows_end_as_the_others_in_the_file() {
+        for (before, after) in [("a\r\n", "a\r\nb\r\nc\r\n"), ("a\n", "a\nb\nc\n"), ("", "b\nc\n")] {
+            let mut drawn = host::draw(opened(Look::dark(), DOC, before), SIZE, doc);
+            host::click(&mut drawn, &on("text"));
+            press(&mut drawn, Key::End, true);
+            drawn.paste("b\r\nc\r\n");
+            drawn.frame(1.0 / 60.0);
+            assert_eq!(text(&drawn), after);
+        }
+    }
+
+    #[test]
     fn what_the_agent_writes_comes_in_while_the_user_writes() {
         let mut drawn = host::draw(opened(Look::dark(), DOC, "one\n\ntwo\n"), SIZE, doc);
         host::click(&mut drawn, &on("text"));
