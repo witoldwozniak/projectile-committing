@@ -268,7 +268,7 @@ async function round(seed: number) {
 	const names = [...Object.keys(steps), "looks", "looks", "looks", "userStarts", "agentPutsBack", "waits", "coordinatorStarts", "coordinatorStarts", "userLetsGo", "userLetsGo"]
 	const quick = ["agentSets", "agentPutsBack", "agentMoves", "userSets", "userMoves", "userStops"]
 
-	let [runs, goesOn] = [0, 0]
+	let [runs, goesOn, lowered] = [0, 0, 0]
 	const check = async () => {
 		for (const worker of workers()) {
 			const at = turns
@@ -287,6 +287,11 @@ async function round(seed: number) {
 			if (id === COORDINATOR) continue
 			checking = true
 			const standing = await fake.manager.standing(id).finally(() => (checking = false))
+			// What a held back Worker may do without a question is never more than the user's last word.
+			if (standing?.mode) {
+				lowered++
+				if (rank(standing.mode) > rank(word.permissions)) throw new Error(`Round ${seed}: the Worker ${id} is held to ${standing.mode}, but the user's word is ${word.permissions}. ${did.join("; ")}`)
+			}
 			if (standing?.now !== "runs") continue
 			runs++
 			const allowed = !stopped && id === newest && agent === word.agent && location.directory === (word.place as { folder: string }).folder && rank(metadata[MODE]) <= rank(word.permissions)
@@ -314,14 +319,14 @@ async function round(seed: number) {
 			if (pick(3) === 0) await check()
 		}
 		await check()
-		return { runs, goesOn }
+		return { runs, goesOn, lowered }
 	} finally {
 		await fake.stop()
 	}
 }
 
 test("whatever the order, no Worker does by itself what the user's last word doesn't allow", async () => {
-	let [runs, goesOn] = [0, 0]
+	let [runs, goesOn, lowered] = [0, 0, 0]
 	// It says something only when Workers may often work: one that is always held back is safe, too, and so is what it made. On a busy
 	// machine that takes more rounds.
 	for (let seed = 0; seed < ROUNDS || runs <= ROUNDS || goesOn <= ROUNDS / 4; seed++) {
@@ -329,7 +334,9 @@ test("whatever the order, no Worker does by itself what the user's last word doe
 		const one = await round(seed)
 		runs += one.runs
 		goesOn += one.goesOn
+		lowered += one.lowered
 	}
+	expect(lowered).toBeGreaterThan(20)
 }, 190_000)
 
 test("a new Worker is measured by what it began with itself, also when the task is changed in that very moment", async () => {

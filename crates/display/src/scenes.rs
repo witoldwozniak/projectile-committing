@@ -392,7 +392,7 @@ fn lost(look: Look) -> Window {
 
 /// Nobody can write in it.
 fn notes(look: Look) -> Window {
-    let text = "# How bright each lamp is, in candelas\n[lamps]\nfirst = 1200\npier = 300\n\n[turns]\nseconds = 7.5\n";
+    let text = "# How bright each lamp is, in candelas\n[lamps]\nfirst = 1200\npier = 300\n\n[turns]\nseconds = 7.5 # \u{202e}evil\u{202c}\n";
     let mut stage = attached(look, None);
     let file =
         Attachment { name: "lamps.toml".into(), mime: "text/plain".into(), data: Some(kind::base64(text.as_bytes())) };
