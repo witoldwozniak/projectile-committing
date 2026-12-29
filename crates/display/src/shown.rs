@@ -121,6 +121,8 @@ fn thing<H: DisplayHost>(s: &H, seen: &crate::Seen) -> Option<Thing> {
     let mut file = None;
     let mut key = key(&seen.session, seen.tab.as_deref());
     let what = match &seen.item {
+        // Its text isn't known here, and it can look like anything.
+        Item::File { path, .. } if s.edits(path) => What::File { path: path.clone() },
         Item::File { path, .. } => {
             let id = (seen.directory.clone(), path.clone());
             let path = path.clone();

@@ -1765,6 +1765,164 @@ fn two_windows_leave_each_others_unsaved_text_alone() {
     assert_eq!(window().part(::display::PART).unwrap()["unsaved"], json!([left("c.md")]));
 }
 
+// The editors on the display
+
+/// The window on a conversation whose display shows `file`, as it is drawn next.
+fn shows(file: &str) -> (App, Asked) {
+    let (mut app, asked) = asking();
+    hear(&mut app, Incoming::Opened);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    canvas_event(&mut app, 1, file);
+    asked.take(&app.agents);
+    app.poll(0.0, &mut Tx::default());
+    (app, asked)
+}
+
+/// Answers whatever was asked: whoever didn't ask it leaves it alone.
+fn answer_all(app: &mut App, update: impl Fn(Ticket) -> Update) {
+    // Backwards, so that what is asked meanwhile gets no answer yet.
+    (1..200).rev().for_each(|ticket| display::hear(app, &update(Ticket(ticket)), &mut Tx::default()));
+}
+
+fn arrives(app: &mut App, data: &str) {
+    let file = types::Attachment { data: Some(data.into()), ..Default::default() };
+    answer_all(app, |ticket| Update::File { ticket, file: file.clone(), version: "1".into() });
+}
+
+fn edited<'a>(app: &'a mut App, file: &str) -> &'a mut ::editors::File {
+    app.display.editors.state.file_mut("/work", file).expect("it is open")
+}
+
+fn is_open(app: &App, file: &str) -> bool {
+    app.display.editors.state.is_open("/work", file)
+}
+
+#[test]
+fn a_file_on_screen_is_opened_by_its_editor_and_closed_with_its_tab() {
+    let (mut app, asked) = shows("a.md");
+    arrives(&mut app, "b25lCg==");
+    assert_eq!(edited(&mut app, "a.md").text(), "one\n");
+    app.poll(0.0, &mut Tx::default());
+    edited(&mut app, "a.md").change("two\n".into(), 1, 0.0);
+    app.poll(0.0, &mut Tx::default());
+    let asks = asked.take(&app.agents);
+    assert!(asks.iter().any(|ask| ask.starts_with("display ses_root typing")), "agents wait: {asks:?}");
+
+    // Nobody knows what is on the display while the connection is gone.
+    app.display.state.canvases.gap();
+    app.poll(0.1, &mut Tx::default());
+    assert!(is_open(&app, "a.md"));
+    canvas_event(&mut app, 2, "b.rs");
+    app.poll(0.2, &mut Tx::default());
+    assert!(is_open(&app, "a.md"), "what was typed is on its way");
+    answer_all(&mut app, |ticket| Update::Written { ticket, version: "2".into() });
+    app.poll(0.3, &mut Tx::default());
+    assert!(!is_open(&app, "a.md") && !is_open(&app, "b.rs"));
+}
+
+#[test]
+fn a_file_that_cannot_be_saved_comes_back_and_its_text_stays() {
+    let (mut app, asked) = shows("a.md");
+    arrives(&mut app, "b25lCg==");
+    edited(&mut app, "a.md").change("two\n".into(), 1, 0.0);
+    canvas_event(&mut app, 2, "b.rs");
+    app.poll(0.0, &mut Tx::default());
+    asked.take(&app.agents);
+    let full = types::Refusal::Failed("the disk is full".into());
+    answer_all(&mut app, |ticket| Update::Refused { ticket, why: full.clone() });
+    assert!(app.problem.take().unwrap().contains("a.md was closed and couldn't be saved: the disk is full"));
+    for _ in 0..3 {
+        app.poll(0.1, &mut Tx::default());
+    }
+    let asks = asked.take(&app.agents);
+    let shows = asks.iter().filter(|ask| ask.starts_with("display ses_root show") && ask.contains("a.md")).count();
+    assert_eq!(shows, 1, "{asks:?}");
+    assert_eq!(edited(&mut app, "a.md").text(), "two\n");
+    app.quit();
+    let left = app.kept.part(::editors::UNSAVED).expect("it is kept");
+    assert!(left[0]["left"].as_str().unwrap().contains("two"), "{left}");
+}
+
+#[test]
+fn what_was_typed_in_a_deleted_file_waits_under_plus() {
+    let (mut app, asked) = shows("a.md");
+    arrives(&mut app, "b25lCg==");
+    let changed = Update::FileChanged { directory: "/work".into(), path: "a.md".into() };
+    display::hear(&mut app, &changed, &mut Tx::default());
+    let gone = types::Refusal::NoFile { why: "There is no file a.md.".into(), path: "a.md".into() };
+    answer_all(&mut app, |ticket| Update::Refused { ticket, why: gone.clone() });
+    app.problem = None;
+    edited(&mut app, "a.md").change("two\n".into(), 1, 0.0);
+    canvas_event(&mut app, 2, "b.rs");
+    asked.take(&app.agents);
+    let tx = &mut Tx::default();
+    app.poll(9.0, tx);
+    let said = app.problem.take().unwrap();
+    assert!(said.contains("isn't saved") && said.ends_with("It waits under \"+\" on the display."), "{said}");
+    assert!(display::layer(&app).is_none(), "nothing pops up by itself");
+    app.poll(9.1, tx);
+    assert_eq!(app.problem, None, "it is said once");
+    assert_eq!(edited(&mut app, "a.md").text(), "two\n");
+    assert_eq!(::display::DisplayHost::left(&app, "/work"), ["a.md"]);
+    assert!(::display::DisplayHost::left(&app, "/other").is_empty());
+    let item = Item::File { path: "a.md".into(), lines: None };
+    display::show(&mut app, item, Beside::Over, tx);
+    app.poll(9.15, tx);
+    assert!(display::layer(&app).is_some() && ::display::DisplayHost::left(&app, "/work").is_empty());
+    let asks = asked.take(&app.agents);
+    assert!(!asks.iter().any(|ask| ask.starts_with("display ses_root show")), "no tab can have it: {asks:?}");
+    edited(&mut app, "a.md").discard();
+    display::key(&mut app, &KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE }, tx);
+    app.poll(9.2, tx);
+    assert!(!is_open(&app, "a.md"));
+}
+
+#[test]
+fn a_window_that_closes_waits_for_an_editor_and_the_next_one_has_what_was_left() {
+    let (mut app, _) = shows("a.md");
+    arrives(&mut app, "b25lCg==");
+    let tx = &mut Tx::default();
+    edited(&mut app, "a.md").change("two\n".into(), 1, 0.0);
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    app.closing = Some(Instant::now() - Duration::from_secs(10));
+    app.poll(0.0, tx);
+    assert!(closing::ends(&app));
+    app.quit();
+    let left = app.kept.part(::editors::UNSAVED).unwrap().clone();
+
+    let (mut next, _) = asking();
+    next.keep(::editors::UNSAVED, left.clone());
+    next.quit();
+    assert_eq!(next.kept.part(::editors::UNSAVED), Some(&left), "it closed before its first connection");
+    let mut next = self::app();
+    next.keep(::editors::UNSAVED, left);
+    hear(&mut next, Incoming::Opened);
+    next.poll(0.0, tx);
+    assert_eq!(edited(&mut next, "a.md").text(), "two\n");
+    arrives(&mut next, "b25lCg==");
+    answer_all(&mut next, |ticket| Update::Written { ticket, version: "2".into() });
+    next.poll(0.0, tx);
+    assert!(!is_open(&next, "a.md"), "nobody has it on a display, and it is saved");
+    assert_eq!(next.kept.part(::editors::UNSAVED), Some(&json!([])));
+}
+
+#[test]
+fn a_page_lives_as_long_as_its_file_and_is_shown_by_the_display() {
+    let (mut app, _) = shows("a.excalidraw");
+    assert!(::display::DisplayHost::own_pages(&app).is_empty());
+    // {"type":"excalidraw","elements":[]}
+    arrives(&mut app, "eyJ0eXBlIjoiZXhjYWxpZHJhdyIsImVsZW1lbnRzIjpbXX0=");
+    let pages = ::display::DisplayHost::own_pages(&app);
+    assert_eq!(pages.len(), 1);
+    assert!(pages[0].address.starts_with("http://127.0.0.1:"));
+    assert_eq!(pages[0].file, ("/work".to_owned(), "a.excalidraw".to_owned()));
+    canvas_event(&mut app, 2, "b.rs");
+    // Its file is closed first, because `poll` of the display would start a browser.
+    display::forget(&mut app, ROOT);
+    app.poll(0.1, &mut Tx::default());
+    assert!(::display::DisplayHost::own_pages(&app).is_empty());
+}
+
 // Pointing at the display
 
 /// A capture with a picture and no marks, made in the open conversation.
