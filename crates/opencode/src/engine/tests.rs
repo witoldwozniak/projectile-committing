@@ -1006,25 +1006,35 @@ fn a_message_that_was_taken_back_goes_from_the_conversation() {
 fn a_file_with_settings_that_keeps_the_agent_out_is_named_until_it_is_mended() {
     let (mut code, mut window) = (new(), Window::default());
     let home = || vec!["/home/me/opencode.json".to_owned()];
-    let nameless = |directory: &str, files| Heard::Nameless { directory: directory.into(), files };
+    let told = |directory: &str, answers| Heard::Answers { directory: directory.into(), answers };
+    let nameless = |directory: &str, files| told(directory, Answers::Unreadable(files));
+    let named = |directory: &str| told(directory, Answers::Agent("lead".into()));
     let settings = |unreadable| Heard::Settings(Looked { directory: "/work".into(), unreadable, full: false });
     let who = |folders: &str| {
         let what = format!("/home/me/opencode.json can't be read, so it isn't known who answers in {folders}.");
         format!("{what} Mend it and begin a new conversation.")
     };
     let kept = "What was forbidden before stays forbidden, and nothing gets full access.";
+    let unknown = |why: &str| format!("It isn't known who answers in /work: {why}");
     for (heard, words) in [
         (nameless("/work", home()), vec![who("/work")]),
         (nameless("/work", home()), vec![who("/work")]),
         (nameless("/other", home()), vec![who("/other and /work")]),
         (settings(home()), vec![format!("{} {kept}", who("/other and /work"))]),
-        (nameless("/other", Vec::new()), vec![format!("{} {kept}", who("/work"))]),
-        (nameless("/work", Vec::new()), vec![format!("/home/me/opencode.json can't be read. {kept}")]),
+        (named("/other"), vec![format!("{} {kept}", who("/work"))]),
+        (named("/work"), vec![format!("/home/me/opencode.json can't be read. {kept}")]),
         (nameless("/work", home()), vec![format!("{} {kept}", who("/work"))]),
         (settings(Vec::new()), Vec::new()),
+        (told("/work", Answers::Unknown), vec![unknown("OpenCode didn't say in time")]),
+        (told("/work", Answers::Unfit), vec![unknown("the settings name an agent that isn't there")]),
+        (settings(Vec::new()), vec![unknown("the settings name an agent that isn't there")]),
+        (named("/work"), Vec::new()),
     ] {
         code.hear_call(heard);
-        assert_eq!(window.hear(&mut code).trouble, words);
+        let trouble = &window.hear(&mut code).trouble;
+        // The last ones are named by how they begin.
+        let fits = trouble.iter().zip(&words).all(|(said, words)| said.starts_with(words.as_str()));
+        assert!(trouble.len() == words.len() && fits, "{trouble:?} {words:?}");
     }
 }
 

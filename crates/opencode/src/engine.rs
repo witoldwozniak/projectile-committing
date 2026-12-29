@@ -27,7 +27,7 @@ use crate::computer::Computer;
 use crate::display::{self, Question};
 use crate::files;
 use crate::flights::Flights;
-use crate::guard::{self, Looked, Stopped};
+use crate::guard::{self, Answers, Looked, Stopped};
 use crate::permissions;
 use crate::reasons::{self, plain};
 use crate::requests::{GLOBAL, Requests};
@@ -195,8 +195,8 @@ pub struct Opencode {
     loading: HashMap<String, usize>,
     /// Files of the settings that can't be read, by the folder where they count.
     unreadable: HashMap<String, Vec<String>>,
-    /// Those that keep new conversations from getting their agent, by folder.
-    nameless: HashMap<String, Vec<String>>,
+    /// Why the last new conversation got no agent, by folder.
+    nameless: HashMap<String, Answers>,
     /// The folders where the server doesn't hold what is forbidden, and those that it was asked about.
     open: HashSet<String>,
     holds_asked: HashSet<String>,
@@ -1183,15 +1183,15 @@ impl Opencode {
                     self.read_requests(session, directory);
                 }
             }
-            Heard::Nameless { directory, files } if files.is_empty() => _ = self.nameless.remove(&directory),
-            Heard::Nameless { directory, files } => _ = self.nameless.insert(directory, files),
+            Heard::Answers { directory, answers: Answers::Agent(_) } => _ = self.nameless.remove(&directory),
+            Heard::Answers { directory, answers } => _ = self.nameless.insert(directory, answers),
             Heard::Settings(Looked { directory, unreadable, full }) => {
                 if full {
                     self.ask_holds(directory.clone());
                 }
                 if unreadable.is_empty() {
                     self.unreadable.remove(&directory);
-                    self.nameless.remove(&directory);
+                    self.nameless.retain(|folder, why| *folder != directory || !matches!(why, Answers::Unreadable(_)));
                 } else {
                     self.unreadable.insert(directory, unreadable);
                 }
@@ -1820,15 +1820,31 @@ impl Opencode {
         }
     }
 
-    /// What the person has to know of each file with settings that can't be read, once however many folders it is about.
+    /// What the person has to know of each file with settings that can't be read, once however many folders it is about, and
+    /// of the folders where nobody knows who answers.
     fn unreadable_words(&self) -> Vec<String> {
         let mut files: BTreeMap<&String, (bool, BTreeSet<&String>)> = BTreeMap::new();
         for file in self.unreadable.values().flatten() {
             files.entry(file).or_default().0 = true;
         }
-        for (directory, named) in &self.nameless {
-            named.iter().for_each(|file| _ = files.entry(file).or_default().1.insert(directory));
+        let mut others = Vec::new();
+        for (directory, why) in &self.nameless {
+            match why {
+                Answers::Unreadable(named) => {
+                    named.iter().for_each(|file| _ = files.entry(file).or_default().1.insert(directory));
+                }
+                Answers::Unfit => others.push(format!(
+                    "It isn't known who answers in {directory}: the settings name an agent that isn't there or only helps \
+                     others. Mend them and begin a new conversation."
+                )),
+                Answers::Unknown => others.push(format!(
+                    "It isn't known who answers in {directory}: OpenCode didn't say in time. Begin a new conversation, or \
+                     pick an agent."
+                )),
+                Answers::Agent(_) => unreachable!("that one has its agent"),
+            }
         }
+        others.sort_unstable();
         let words = files.into_iter().map(|(file, (forbids, folders))| {
             let folders: Vec<&str> = folders.into_iter().map(String::as_str).collect();
             let unknown = (!folders.is_empty()).then(|| {
@@ -1843,7 +1859,7 @@ impl Opencode {
             });
             unknown.into_iter().chain(forbids).collect::<Vec<_>>().join(" ")
         });
-        words.collect()
+        words.chain(others).collect()
     }
 
     /// Whether `request` is an approval that isn't known whole yet.

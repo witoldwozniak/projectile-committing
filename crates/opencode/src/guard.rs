@@ -269,6 +269,8 @@ pub enum Answers {
     Agent(String),
     /// These files with settings can't be read, and may name another one.
     Unreadable(Vec<String>),
+    /// The settings name one that isn't there, or can't answer the person.
+    Unfit,
     /// The server didn't say in time.
     Unknown,
 }
@@ -283,6 +285,44 @@ enum Untold {
     Gone,
     /// Its settings and its agents don't fit together.
     Unsettled,
+    /// The person doesn't want the message sent any more.
+    Stopped,
+}
+
+/// Several questions in a row, and how long to wait for their answers.
+struct Questions<'a> {
+    /// For all of them.
+    end: Instant,
+    /// For a single one.
+    each: Duration,
+    /// The message that waits for them. When the person stops it, nothing more is asked.
+    message: Option<(&'a Shared, &'a str)>,
+    /// What was answered, by path. After one that fails only the rest is asked again.
+    kept: HashMap<String, Value>,
+}
+
+impl Questions<'_> {
+    fn until(end: Instant) -> Questions<'static> {
+        Questions { end, each: Duration::MAX, message: None, kept: HashMap::new() }
+    }
+
+    async fn get(&mut self, server: &Server, path: String) -> Result<Value, Untold> {
+        if let Some(known) = self.kept.get(&path) {
+            return Ok(known.clone());
+        }
+        let answer = ask(server, "GET", &path, None, self.left()?).await?;
+        self.kept.insert(path, answer.clone());
+        Ok(answer)
+    }
+
+    /// For the next one.
+    fn left(&self) -> Result<Duration, Untold> {
+        if self.message.is_some_and(|(shared, message)| shared.is_stopped(message)) {
+            return Err(Untold::Stopped);
+        }
+        let left = self.end.checked_duration_since(Instant::now()).ok_or(Untold::Silent)?;
+        Ok(left.min(self.each))
+    }
 }
 
 async fn ask(
@@ -290,10 +330,9 @@ async fn ask(
     method: &'static str,
     path: &str,
     body: Option<Value>,
-    end: Instant,
+    most: Duration,
 ) -> Result<Value, Untold> {
-    let left = end.checked_duration_since(Instant::now()).ok_or(Untold::Silent)?;
-    match server.plugin_request(method, path, body, None, &[], Some(left)).await {
+    match server.plugin_request(method, path, body, None, &[], Some(most)).await {
         Ok((status, body, _)) if (200..300).contains(&status) => Ok(body.unwrap_or_default()),
         // It says so while it starts itself.
         Ok((503, ..)) => Err(Untold::Loading),
@@ -313,7 +352,7 @@ pub async fn quick(
     body: Option<Value>,
     end: Instant,
 ) -> Option<Value> {
-    ask(server, method, path, body, end).await.ok()
+    ask(server, method, path, body, Questions::until(end).left().ok()?).await.ok()
 }
 
 /// The agent that OpenCode takes by itself in `directory`, before `message` begins a conversation there. It waits until the
@@ -328,18 +367,25 @@ pub async fn agent_for_new(
     // Of the folder, as far as anybody knows.
     let mut loaded = Instant::now();
     let mut unsettled = None;
-    // The person can stop the message only between two questions, so the first ones are short.
-    let mut longest = QUICK;
+    // The person can stop the message only between two questions, so they are short at first.
+    let mut questions =
+        Questions { each: QUICK, message: Some((shared, message)), ..Questions::until(loaded + PATIENT) };
     loop {
-        match told(server, directory, (Instant::now() + longest).min(loaded + PATIENT)).await {
+        questions.end = loaded + PATIENT;
+        match told(server, directory, &mut questions).await {
             Ok(answers) => return Ok(answers),
             // The message can't be sent either, and that says why.
             Err(Untold::Gone) => return Ok(Answers::Unknown),
-            Err(Untold::Loading) => loaded = Instant::now(),
-            Err(Untold::Silent) => longest *= 2,
+            Err(Untold::Loading) => {
+                questions.kept.clear();
+                loaded = Instant::now();
+            }
+            Err(Untold::Silent) => questions.each *= 2,
+            Err(Untold::Stopped) => return Err(Stopped::ByPerson),
             Err(Untold::Unsettled) => {
+                questions.kept.clear();
                 if unsettled.get_or_insert_with(Instant::now).elapsed() >= UNSETTLED {
-                    return Ok(Answers::Unknown);
+                    return Ok(Answers::Unfit);
                 }
             }
         }
@@ -355,22 +401,21 @@ pub async fn agent_for_new(
 
 /// The same for a conversation that is there already, by `end`.
 pub async fn default_agent(server: &Server, directory: &str, end: Instant) -> Option<String> {
-    match told(server, directory, end).await {
+    match told(server, directory, &mut Questions::until(end)).await {
         Ok(Answers::Agent(agent)) => Some(agent),
         _ => None,
     }
 }
 
-async fn told(server: &Server, directory: &str, end: Instant) -> Result<Answers, Untold> {
+async fn told(server: &Server, directory: &str, questions: &mut Questions<'_>) -> Result<Answers, Untold> {
     let query = location_query(Some(directory));
-    let get = async |what: &str| ask(server, "GET", &format!("/api/{what}{query}"), None, end).await;
     // Until then the list has only the agents that OpenCode brings.
-    if loads(&get("plugin").await?) {
+    if loads(&questions.get(server, format!("/api/plugin{query}")).await?) {
         return Err(Untold::Loading);
     }
-    let agents = get("agent").await?;
-    let settings = get("config").await?;
-    let files = all_left_out(server, directory, &settings, end).await?;
+    let agents = questions.get(server, format!("/api/agent{query}")).await?;
+    let settings = questions.get(server, format!("/api/config{query}")).await?;
+    let files = all_left_out(server, directory, &settings, questions).await?;
     if !files.is_empty() {
         return Ok(Answers::Unreadable(files));
     }
@@ -504,18 +549,29 @@ async fn unreadable(server: &Server, directory: &str, settings: &Value) -> (Vec<
     (files, closed)
 }
 
-/// The files with settings that the server shows and didn't take, if it says so by `end`. A folder that it
+/// The files with settings that the server shows and didn't take, if it says so in time. A folder that it
 /// won't show doesn't count: that stays so, and no conversation there would ever get an agent.
-async fn all_left_out(server: &Server, directory: &str, settings: &Value, end: Instant) -> Result<Vec<String>, Untold> {
+async fn all_left_out(
+    server: &Server,
+    directory: &str,
+    settings: &Value,
+    questions: &mut Questions<'_>,
+) -> Result<Vec<String>, Untold> {
     let mut files = Vec::new();
     for folder in folders(directory, settings) {
-        let left = end.checked_duration_since(Instant::now()).ok_or(Untold::Silent)?;
-        let answer = server.plugin_request("GET", &listing(directory, folder), None, None, &[], Some(left)).await;
-        let (status, listed, _) = answer.map_err(|_| Untold::Silent)?;
-        let listed = listed.unwrap_or_default();
-        if status == 200 {
-            files.extend(left_out(folder, &listed, directory, settings));
-        }
+        let path = listing(directory, folder);
+        let listed = match questions.kept.get(&path) {
+            Some(known) => known.clone(),
+            None => {
+                let left = questions.left()?;
+                let answer = server.plugin_request("GET", &path, None, None, &[], Some(left)).await;
+                let (status, listed, _) = answer.map_err(|_| Untold::Silent)?;
+                let listed = listed.filter(|_| status == 200).unwrap_or_default();
+                questions.kept.insert(path, listed.clone());
+                listed
+            }
+        };
+        files.extend(left_out(folder, &listed, directory, settings));
     }
     Ok(files)
 }
@@ -698,10 +754,110 @@ pub async fn holds(server: &Server, directory: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
     use serde_json::json;
 
     use super::*;
     use crate::calls::tests::{careful, played};
+
+    /// A server whose agent is `lead`. `trouble` can answer in its place, or take its time.
+    fn led(trouble: impl Fn(&str) -> Option<(u16, Value)> + Send + 'static) -> Server {
+        let answers = move |_: usize, words: &str| {
+            let path = words.split(['?', ' ']).nth(1).unwrap();
+            trouble(path).or_else(|| match path {
+                "/api/agent" => Some((200, json!({"data": [{"id": "lead", "mode": "primary"}]}))),
+                _ => careful(words),
+            })
+        };
+        played(answers).0
+    }
+
+    fn lead_for_new(server: &Server, shared: &Shared) -> Result<Answers, Stopped> {
+        opencode_kit::async_task::block_on_fast(agent_for_new(server, shared, "/work", "m"))
+    }
+
+    fn is_lead(answers: &Result<Answers, Stopped>) -> bool {
+        matches!(answers, Ok(Answers::Agent(agent)) if agent == "lead")
+    }
+
+    /// Together the answers take longer than the first tries may, and each comes in time.
+    #[test]
+    fn the_agent_is_told_when_every_answer_takes_its_time() {
+        let server = led(|_| {
+            std::thread::sleep(PATIENT / 5);
+            None
+        });
+        assert!(is_lead(&lead_for_new(&server, &Shared::default())));
+    }
+
+    /// Otherwise a slow server has to say everything again for each answer that is late.
+    #[test]
+    fn what_was_answered_is_not_asked_again() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (told, failed) = (asked.clone(), AtomicUsize::new(0));
+        let server = led(move |path| {
+            hold(&told).push(path.to_owned());
+            let fails = path == "/api/config" && failed.fetch_add(1, Ordering::Relaxed) < 2;
+            fails.then_some((500, Value::Null))
+        });
+        assert!(is_lead(&lead_for_new(&server, &Shared::default())));
+        let settings = "/api/config";
+        assert_eq!(*hold(&asked), ["/api/plugin", "/api/agent", settings, settings, settings, "/api/fs/list"]);
+    }
+
+    #[test]
+    fn a_single_answer_may_take_longer_than_the_first_try_waits() {
+        let server = led(|path| {
+            if path == "/api/agent" {
+                std::thread::sleep(QUICK + QUICK / 10);
+            }
+            None
+        });
+        assert!(is_lead(&lead_for_new(&server, &Shared::default())));
+    }
+
+    /// What fails after that has all of its time again.
+    #[test]
+    fn a_folder_that_loads_for_long_does_not_use_up_the_time_for_the_agent() {
+        for still in [(503, Value::Null), (200, json!({"data": []}))] {
+            let (began, failed) = (Instant::now(), AtomicBool::new(false));
+            let case = format!("{still:?}");
+            let server = led(move |path| match path {
+                "/api/plugin" if began.elapsed() < PATIENT + QUICK / 5 => Some(still.clone()),
+                "/api/agent" if !failed.swap(true, Ordering::Relaxed) => Some((500, Value::Null)),
+                _ => None,
+            });
+            assert!(is_lead(&lead_for_new(&server, &Shared::default())), "{case}");
+        }
+    }
+
+    #[test]
+    fn an_agent_that_the_settings_name_and_that_is_not_there_is_told_from_no_answer() {
+        let of = |path: &'static str, answer: (u16, Value)| led(move |asked| (asked == path).then(|| answer.clone()));
+        let nobody = (200, json!([{"info": {"default_agent": "nobody"}}]));
+        for (server, told) in
+            [(of("/api/config", nobody), Answers::Unfit), (of("/api/config", (500, Value::Null)), Answers::Unknown)]
+        {
+            let answers = lead_for_new(&server, &Shared::default());
+            assert!(matches!(&answers, Ok(answers) if *answers == told), "{told:?}");
+        }
+    }
+
+    #[test]
+    fn a_stop_is_heard_between_two_questions() {
+        let shared = Arc::new(Shared::default());
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (person, count) = (shared.clone(), asked.clone());
+        let server = led(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            person.stop("m");
+            None
+        });
+        assert!(matches!(lead_for_new(&server, &shared), Err(Stopped::ByPerson)));
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+    }
 
     /// The message can't be sent either, and nobody should wait to hear that.
     #[test]

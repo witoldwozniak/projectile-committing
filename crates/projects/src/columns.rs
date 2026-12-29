@@ -108,6 +108,26 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     true
 }
 
+/// Lays the channels over the session, in a window without room for them beside it.
+fn to_channels<H: ProjectsHost>(s: &H) -> Option<El> {
+    s.projects().narrow.get().then(|| {
+        look::icon_button(s.look(), "show-channels", "Show the conversations", &bits::CHANNELS)
+            .on_press(|s: &mut H, _: &mut Tx| s.projects_mut().channels_over = Some(s.place()))
+    })
+}
+
+/// What stands over the display while it has the place of the chat of `session`: the way back to that.
+pub fn alone<H: ProjectsHost>(s: &H, session: &str, to_chat: fn(&mut H)) -> El {
+    let look = s.look();
+    let back = look::button(look, "show-chat", "Back to the chat")
+        .fill(look.accent)
+        .on_press(move |s: &mut H, _: &mut Tx| to_chat(s));
+    let bar = row().key("heading").w_full().h(size::HEADING).items_center().gap(space::S).px(space::M);
+    let name = rune::text(s.name(session)).font(text::HEADING).color(look.text).truncate();
+    let bar = bar.children(to_channels(s)).child(back).child(name);
+    col().w_full().shrink_by(0.0).child(bar).child(look::line_across(look))
+}
+
 /// The heading of the chat of `session`. `to_display` is there while the window is too narrow for both columns, and shows
 /// the display in the chat's place.
 pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut H)>) -> El {
@@ -153,6 +173,7 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
         .items_center()
         .gap(space::S)
         .px(space::L)
+        .children(to_channels(s))
         .child(rune::text("#").font(text::HEADING).color(look.muted))
         .child(name)
         .children(from)
