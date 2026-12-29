@@ -14,14 +14,12 @@ const TWO_SIDES: f32 = 2.0 * look::size::BESIDE + look::size::LINE;
 const WORD: usize = 5;
 
 /// Faults that are known and not mended yet. Whoever writes keeps away from what brings each of them out, so that the test
-/// finds others. No rule makes an exception for one. Each waits for the test of this name, in `display/beside.rs` unless it says where: take it
+/// finds others. No rule makes an exception for one. Each waits for the test of this name in `display/beside.rs`: take it
 /// out here when that is there and passes.
 #[derive(Clone, Copy, PartialEq)]
 enum Known {
     /// `whoever_typed_under_a_card_that_came_goes_back_there`: they stay in the other chat.
     CardCameOverThem,
-    /// `a_key_that_is_typed_right_after_the_click_is_in_its_field`, in `app/tests.rs`: they have to click into the field.
-    KeyFieldHasNoKeyboard,
 }
 
 const KNOWN: &[Known] = &[Known::CardCameOverThem];

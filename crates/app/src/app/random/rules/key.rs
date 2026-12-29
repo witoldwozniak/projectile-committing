@@ -43,8 +43,7 @@ impl Writer {
 
     /// They want to connect something. Whoever has the key ready begins before a field is there.
     pub fn opens_the_accounts(&mut self) {
-        let comes_for_one = self.used.dice.one_in(3) && !waits(Known::KeyFieldHasNoKeyboard);
-        let service = comes_for_one.then(|| self.used.dice.of(&SERVICES).to_owned());
+        let service = self.used.dice.one_in(3).then(|| self.used.dice.of(&SERVICES).to_owned());
         self.say(format!("opens the accounts, for {service:?}"));
         self.accounts.open.clone_from(&service);
         self.used.drawn.update(|app, tx| app.go(Place::Accounts(service), tx));
@@ -122,9 +121,6 @@ impl Writer {
         host::click(&mut self.used.drawn, &format!("way-{id}-0"));
         if closes {
             return;
-        }
-        if waits(Known::KeyFieldHasNoKeyboard) {
-            return self.finds_the_keyboard();
         }
         // Whoever has the key ready types right after the click.
         (0..3).for_each(|_| self.frame());
