@@ -5,6 +5,7 @@
 const BEGINNINGS: &[&str] = &[
     "ghp_",
     "gho_",
+    "gsk_",
     "ghu_",
     "ghs_",
     "ghr_",

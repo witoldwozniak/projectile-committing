@@ -17,6 +17,7 @@ pub(crate) struct Window {
     /// Whether this is the window before there is a team, and how often it started one.
     pub starts: bool,
     pub started: u32,
+    pub ran: Vec<String>,
 }
 
 impl SetupHost for Window {
@@ -38,6 +39,15 @@ impl SetupHost for Window {
     fn start(&mut self, _: &mut Tx) {
         self.started += 1;
     }
+    fn has_terminal(&self) -> bool {
+        !self.starts
+    }
+    fn run(&mut self, command: &str, _: &mut Tx) {
+        self.ran.push(command.to_owned());
+    }
+    fn say(&mut self, why: String) {
+        panic!("{why}");
+    }
 }
 
 pub(crate) fn example(name: &str) -> Value {
@@ -52,7 +62,7 @@ pub(crate) fn tell(name: &str) -> Tell {
 
 /// Before anything is known.
 pub(crate) fn empty(look: Look) -> Window {
-    Window { look, state: State::default(), asked: Vec::new(), starts: true, started: 0 }
+    Window { look, state: State::default(), asked: Vec::new(), starts: true, started: 0, ran: Vec::new() }
 }
 
 pub(crate) fn first(look: Look) -> Window {
@@ -69,7 +79,7 @@ pub(crate) fn there() -> Tell {
     }
     (rows[0].button, rows[1].says) = (None, Some("Ada <ada@example.com>".into()));
     for (field, value) in rows[1].fields.iter_mut().zip(["Ada", "ada@example.com"]) {
-        field.value = value.into();
+        field.value = Some(value.into());
     }
     Tell::Rows { rows }
 }
@@ -105,6 +115,15 @@ fn broken(look: Look) -> Window {
     s
 }
 
+/// In the settings, where the team runs already.
+fn token(look: Look) -> Window {
+    let mut s = ready(look);
+    s.starts = false;
+    let edit = s.state.edits.get_mut(&("github_token".to_owned(), "token".to_owned()));
+    edit.expect("the field is there").insert("github_pat_lampoil");
+    s
+}
+
 pub(crate) fn draw(s: &Window, _: &mut Cx<Window>) -> El {
     view(s)
 }
@@ -116,6 +135,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("setup/works", "A program is being installed, and what that says shows", size, works, draw),
         Scene::new("setup/failed", "The password wasn't given, and a name was left out", (720.0, 900.0), failed, draw),
         Scene::new("setup/ready", "Everything is there, and the team can start", (720.0, 560.0), ready, draw),
+        Scene::new("setup/token", "The token for GitHub is typed, once the team runs", (720.0, 1060.0), token, draw),
         Scene::new("setup/broken", "The window was started without the app", (720.0, 260.0), broken, draw),
     ]
 }

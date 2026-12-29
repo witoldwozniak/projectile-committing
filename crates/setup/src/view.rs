@@ -4,7 +4,7 @@ use look::{Mark, corner, size, space, text};
 use rune::{El, ScrollSpec, Tx, col, row};
 use rune_kit::TextInput;
 
-use crate::{Field, Group, Is, Row, SetupHost, act, check};
+use crate::{Field, Group, Is, Link, Row, SetupHost, act, check};
 
 /// How high the output of a step gets before it scrolls.
 const OUTPUT: f32 = 180.0;
@@ -103,11 +103,19 @@ fn one<H: SetupHost>(s: &H, one: &Row) -> El {
     let changes = !there || state.changes.contains(id);
     let mut more = Vec::new();
     if changes {
+        more.extend((!one.steps.is_empty()).then(|| steps(s, one)));
+        more.extend(one.link.as_ref().map(|link| row().child(opens(s, &format!("setup-link-{id}"), link))));
         more.extend(one.fields.iter().map(|field| input(s, one, field, does)));
         more.extend(one.shows.as_ref().map(|shows| note(s, shows).wrap_anywhere().selectable(true).w_full()));
         more.extend(one.copy.as_ref().map(|command| copies(s, id, command)));
     }
     let mut buttons = Vec::new();
+    if let Some(link) = state.links.get(id).filter(|_| does) {
+        buttons.push(opens(s, &format!("setup-goes-{id}"), link));
+    }
+    if let Some(link) = one.link.as_ref().filter(|_| !changes) {
+        buttons.push(opens(s, &format!("setup-link-{id}"), link));
+    }
     if let Some(says) = one.button.as_ref().filter(|_| changes) {
         let button = look::button(look, &format!("setup-do-{id}"), says).fill(look.selected);
         let button = button.disabled(state.is_busy()).opacity(if state.is_busy() { 0.5 } else { 1.0 });
@@ -116,7 +124,7 @@ fn one<H: SetupHost>(s: &H, one: &Row) -> El {
     } else if there && !one.fields.is_empty() {
         let id = id.clone();
         let change = look::button(look, &format!("setup-change-{id}"), "Change").fill(look.selected);
-        buttons.push(change.on_press(move |s: &mut H, _: &mut Tx| _ = s.setup_mut().changes.insert(id.clone())));
+        buttons.push(change.on_press(move |s: &mut H, _: &mut Tx| crate::change(s, &id)));
     }
     let wrote = state.wrote.get(id).filter(|lines| !lines.is_empty());
     let shown = state.unfolded.contains(id);
@@ -172,18 +180,50 @@ fn one<H: SetupHost>(s: &H, one: &Row) -> El {
 fn input<H: SetupHost>(s: &H, one: &Row, field: &Field, does: bool) -> El {
     let look = s.look();
     let key = (one.id.clone(), field.id.clone());
-    let (edits, id) = (key.clone(), one.id.clone());
+    // News may take the row away in the moment in which a letter comes.
+    let (edits, id, empty) = (key.clone(), one.id.clone(), field.clone());
     let label = note(s, &field.label);
     let Some(edit) = s.setup().edits.get(&key) else { return label };
-    let input = TextInput::new(edit)
+    let input = TextInput::new(edit);
+    let input = if field.secret { input.secure() } else { input };
+    let input = input
         .label(field.label.clone())
         .width(None)
         .read_only(does)
-        .on_edit(move |s: &mut H| s.setup_mut().edits.entry(edits.clone()).or_default())
+        .on_edit(move |s: &mut H| {
+            let edits_of = &mut s.setup_mut().edits;
+            edits_of.entry(edits.clone()).or_insert_with(|| empty.edit())
+        })
         .on_submit(move |s: &mut H, _: &mut Tx| act(s, &id))
         .build(&look.kit())
         .key(format!("setup-{}-{}", one.id, field.id));
     col().w_full().max_w(420.0).gap(space::XS).child(label).child(input.w_full().min_h(look.row))
+}
+
+/// What the user does before the button, with a number each.
+fn steps<H: SetupHost>(s: &H, one: &Row) -> El {
+    let each = one.steps.iter().enumerate().map(|(at, step)| {
+        let number = words(&format!("{}.", at + 1)).color(s.look().muted).w(16.0).shrink_by(0.0);
+        let step = words(step).color(s.look().text).wrap_anywhere().selectable(true).grow(1.0).min_w(0.0);
+        row().role("listitem").w_full().items_start().gap(space::S).child(number).child(step)
+    });
+    col().role("list").w_full().gap(space::XS).children(each)
+}
+
+/// A button that opens a page of the web, and nothing else.
+fn opens<H: SetupHost>(s: &H, key: &str, link: &Link) -> El {
+    let address = link.address.clone();
+    let button = look::button(s.look(), key, &link.label).fill(s.look().selected);
+    button.on_press(move |s: &mut H, tx: &mut Tx| {
+        let opened = if address.starts_with("https://") {
+            tx.open_url(&address).map_err(|why| why.to_string())
+        } else {
+            Err("it is no page of the web".into())
+        };
+        if let Err(why) = opened {
+            s.say(format!("The browser doesn't open: {why}."));
+        }
+    })
 }
 
 /// A command that the user has to run themselves.
@@ -196,7 +236,7 @@ fn copies<H: SetupHost>(s: &H, id: &str, command: &str) -> El {
         tx.copy(what.clone());
         s.setup_mut().copied = Some(of.clone());
     });
-    let command = rune::text(command.to_owned()).font(text::CODE).color(look.text).wrap_anywhere().selectable(true);
+    let shown = rune::text(command.to_owned()).font(text::CODE).color(look.text).wrap_anywhere().selectable(true);
     let command = row()
         .w_full()
         .items_center()
@@ -204,7 +244,14 @@ fn copies<H: SetupHost>(s: &H, id: &str, command: &str) -> El {
         .padding(space::S)
         .radius(corner::ROW)
         .border(size::LINE, look.line)
-        .child(command.grow(1.0).min_w(0.0))
+        .child(shown.grow(1.0).min_w(0.0))
+        .children(s.has_terminal().then(|| {
+            let what = command.to_owned();
+            look::button(look, &format!("setup-run-{id}"), "Run it here")
+                .fill(look.selected)
+                .help("It opens in a terminal of this app.")
+                .on_press(move |s: &mut H, tx: &mut Tx| s.run(&what, tx))
+        }))
         .child(copy);
     let says = note(s, "Run this in a terminal, then come back here:").wrap().w_full();
     col().w_full().gap(space::XS).child(says).child(command)

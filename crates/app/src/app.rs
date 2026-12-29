@@ -128,6 +128,8 @@ pub struct App {
     /// Something was said that may not be drawn yet.
     said: bool,
     pub missing: crate::missing::Part,
+    /// Why agents can't push or merge yet.
+    pub no_github: Option<String>,
     pub setting_up: setting_up::Part,
     /// The person can see the window. The system says so when it changes.
     pub focused: bool,
@@ -203,6 +205,7 @@ impl App {
             frame: (0.0, Instant::now()),
             tracker_there: Tracked::There,
             missing: crate::missing::Part::default(),
+            no_github: None,
             setting_up: setting_up::Part::default(),
             team: None,
             team_looked: f64::NEG_INFINITY,
