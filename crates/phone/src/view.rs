@@ -20,6 +20,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.zoom(s.scale);
     let [top, right, bottom, left] = cx.safe_area();
     let look = &s.look;
+    look::rings(look, cx);
     let page = match s.tab {
         Tab::Home => home(s),
         Tab::Projects => projects_and_channels(s),
@@ -134,7 +135,7 @@ fn home(s: &App) -> El {
     if s.has_no_projects() {
         return empty(s, NO_PROJECTS).fill(s.look.chat);
     }
-    projects::view_page(s, Places::default()).fill(s.look.chat)
+    projects::view_page(s, Places { duels: duel::glance(s), ..Places::default() }).fill(s.look.chat)
 }
 
 /// The strip of projects, and beside it the channels of one.

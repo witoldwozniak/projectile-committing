@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use look::Look;
+use look::{Look, unseen};
 use std::sync::Arc;
 
 use rune::{El, Image, ImageCache, SurfaceFit, TextEdit, Tx, col, el, row};
@@ -44,7 +44,8 @@ impl std::ops::Deref for Picture {
 enum Content {
     Picture(Picture),
     Pdf(Arc<[u8]>),
-    Text(Box<TextEdit>),
+    /// With the lines that have characters that nobody sees.
+    Text(Box<TextEdit>, Vec<u32>),
     /// What came isn't what it is said to be.
     Broken(&'static str),
 }
@@ -150,7 +151,7 @@ impl Attached {
         self.known
             .values()
             .flatten()
-            .find_map(|content| if let Content::Text(edit) = content { Some(&**edit) } else { None })
+            .find_map(|content| if let Content::Text(edit, _) = content { Some(&**edit) } else { None })
     }
 
     /// The connection was lost, and what was asked for may never come.
@@ -206,9 +207,10 @@ fn read(file: &Attachment, cache: &mut ImageCache) -> Result<Content, String> {
             let Some(text) = String::from_utf8(bytes).ok().filter(|text| !text.contains('\0')) else {
                 return Ok(Content::Broken("It says that it is text, and isn't."));
             };
+            let hidden = unseen::hidden(&text);
             let mut edit = TextEdit::new(text);
             edit.set_caret(0);
-            Content::Text(Box::new(edit))
+            Content::Text(Box::new(edit), hidden)
         }
     })
 }
@@ -246,7 +248,9 @@ pub fn view<H: DisplayHost>(s: &H, item: &Item) -> El {
         Some(Err(why)) => return failed(s, item, why),
         Some(Ok(Content::Broken(why))) => return frame::note(look, "The file can't be shown", why),
         Some(Ok(Content::Pdf(bytes))) => return pdf(s, item, bytes),
-        Some(Ok(Content::Text(edit))) => return words::<H>(look, &title(s.store(), item), item, edit),
+        Some(Ok(Content::Text(edit, hidden))) => {
+            return words::<H>(look, &title(s.store(), item), item, edit, hidden);
+        }
         Some(Ok(Content::Picture(picture))) => picture,
     };
     if let Some(why) = picture.error() {
@@ -292,7 +296,7 @@ fn pdf<H: DisplayHost>(s: &H, item: &Item, bytes: &Arc<[u8]>) -> El {
 }
 
 /// Text to read and to copy. It is in the message, so nobody changes it.
-fn words<H: DisplayHost>(look: &Look, name: &str, item: &Item, edit: &TextEdit) -> El {
+fn words<H: DisplayHost>(look: &Look, name: &str, item: &Item, edit: &TextEdit, hidden: &[u32]) -> El {
     let (key, there) = (frame::name_of(item), item.clone());
     let editor = CodeEditor::new(edit)
         .key(key.clone())
@@ -301,12 +305,14 @@ fn words<H: DisplayHost>(look: &Look, name: &str, item: &Item, edit: &TextEdit) 
         .language_opt(lang_for_path(name).map(str::to_owned))
         .style(look::text::CODE)
         .on_edit_opt(move |s: &mut H| match s.display_mut().attached.known.get_mut(&there) {
-            Some(Ok(Content::Text(edit))) => Some(edit),
+            Some(Ok(Content::Text(edit, _))) => Some(edit),
             _ => None,
         });
     // The editor itself scrolls only when it is told how high it is.
-    let room = col().key(format!("{key}/scroll")).w_full().h_full().scroll(rune::ScrollSpec { stick_bottom: false });
-    room.child(editor.build(&look.kit()).w_full().grow(1.0).shrink_by(0.0))
+    let room = col().key(format!("{key}/scroll")).w_full().grow(1.0).min_h(0.0);
+    let room = room.scroll(rune::ScrollSpec { stick_bottom: false });
+    let room = room.child(editor.build(&look.kit()).w_full().grow(1.0).shrink_by(0.0));
+    col().w_full().h_full().children(frame::unseen(look, hidden)).child(room)
 }
 
 /// `picture` in the middle, no larger than it is. `on` gets what holds its pixels.

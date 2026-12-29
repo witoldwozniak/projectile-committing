@@ -29,7 +29,9 @@ impl ApprovalsHost for App {
         self.writes_in(session)
     }
     fn typed(&mut self, session: &str, ev: &KeyEvent) -> bool {
-        if self.writes_in(session) {
+        // A thread can go on, and lose its text box, while somebody writes over its card. What they wrote stays there, and so
+        // does the rest.
+        if self.writes_in(session) || self.keyboard.wrote_on_card_of(session) {
             let writes = writes_on(self, session, ev);
             if writes {
                 self.keyboard.writes_in_chat();

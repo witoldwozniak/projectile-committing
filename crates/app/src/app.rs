@@ -68,6 +68,11 @@ struct Gone {
     known: Option<Known>,
 }
 
+/// So many letters of a conversation's name stand in a line about it.
+const NAMED: usize = 24;
+/// The end of the line about a chat that was deleted while somebody wrote in it.
+const GOES_HERE: &str = " What you type now goes in here.";
+
 pub struct App {
     /// Whatever runs the agents. It is named here and in `launch.rs` only, and by OpenCode's own views in `parts/`.
     pub agents: Opencode,
@@ -367,7 +372,7 @@ impl App {
         let (cards, swapped) = approvals::poll(self, tx);
         changed |= cards | conversation::poll(self, tx) | text_box_part::poll(self, tx);
         // Last, because each of them can give the keyboard to something.
-        changed |= keyboard::poll(self, &swapped, tx);
+        changed |= keyboard::poll(self, &swapped, tx) | keyboard::link(self, tx);
         // No part has to remember that it said something.
         changed | std::mem::take(&mut self.said)
     }
@@ -881,15 +886,27 @@ impl App {
             let directory = self.writing().directory.clone();
             self.instead = instead.or(home).or_else(|| Some(self.start_draft(directory)));
         } else {
-            if let Some(new) = instead.filter(|_| keyboard::writes_beside(self, session)) {
-                let new = host::Host::name(self, &new);
-                let goes = if self.writes() { " What you type now goes into this message." } else { "" };
-                let words = "The conversation on the display was deleted. What you wrote there waits in a new one";
-                let words = format!("{words}, \"{new}\".{goes}");
-                host::Host::say(self, words);
+            if keyboard::writes_beside(self, session) {
+                self.say_deleted(instead.as_deref());
             }
             self.let_go(session);
         }
+    }
+
+    /// Says that the chat on the display in which somebody writes was deleted. `instead` has their words, if there were any.
+    fn say_deleted(&mut self, instead: Option<&str>) {
+        let kept = instead.map(|new| {
+            let name = host::Host::name(self, new);
+            let mut short: String = name.chars().take(NAMED).collect();
+            if short.len() < name.len() {
+                short.truncate(short.trim_end().len());
+                short.push('…');
+            }
+            format!(" Your words there are in \u{201c}{short}\u{201d}.")
+        });
+        let kept = format!("The chat on the display was deleted.{}", kept.unwrap_or_default());
+        let line = if self.writes() { format!("{kept}{GOES_HERE}") } else { kept };
+        host::Host::say(self, line);
     }
 
     /// The folder for the words of a conversation that nobody knows any more: its own when that is in a project, otherwise
@@ -929,6 +946,10 @@ impl App {
 
     /// Something else is under the pointer now, so a click on its way isn't meant for it.
     fn moved(&mut self, tx: &mut Tx) {
+        // It was true where they were.
+        if let Some(kept) = self.problem.as_ref().and_then(|line| line.strip_suffix(GOES_HERE)) {
+            self.problem = Some(kept.to_owned());
+        }
         if (self.page != Page::Talk || !self.writes()) && !::projects::searches(self) {
             tx.blur();
         }
@@ -1176,6 +1197,9 @@ impl Host for App {
     fn say(&mut self, problem: String) {
         self.problem = Some(problem);
         self.said = true;
+    }
+    fn focused_link(&self) -> Option<(&str, &str)> {
+        self.keyboard.link()
     }
 }
 
