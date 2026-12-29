@@ -135,6 +135,11 @@ Whatever shows approvals and questions calls `approvals::poll` before each frame
 whether the window has the focus, as `crates/app/src/parts/approvals.rs` does. A click counts only when the card could be
 read before, and without this call its buttons don't work.
 
+Two chats can be on screen: the main one, and that of a thread or another conversation on the display
+(`crates/app/src/view.rs`, `chat_beside`). `App::chats` has both. `App::talks_in` is the one with the keyboard, which gets the
+keys that nothing with the focus takes. So a part never asks `Host::place` whose chat something is in, and every key names its
+session. The request of a thread whose chat is on the display stands only there, and the main chat keeps its text box.
+
 Two windows can change what is kept at the same time: `crates/app/src/kept.rs` merges their changes key by key, and lists
 entry by entry. So whatever belongs together stands under a key of its own, and an entry of a list that can be there twice
 has an id, such as `BankedReset::id`. A part that keeps only the keys it knows adds the others again
@@ -144,11 +149,6 @@ What other parts fill or connect later:
 
 - `projects::Places` holds what stands on the start screen below the projects. The app fills only the overview, in
   `crates/app/src/view.rs`. The timeline, tasks, reports, bookmarks and reminders then come from the tracker's records.
-- `DisplayHost::chat` draws the chat of a thread on the display. It has a note in its place until "Putting it together"
-  draws the messages, the text box and the requests there. Then a file's card in that chat needs a look: it asks whether
-  the file has a tab on the display of its own session (`ConversationHost::has_tab`), while a click opens it on the display
-  of the session that is open. So the card could keep the name of a tab that is there (`display::name_of`), and Rune matches
-  only one of two elements with the same name.
 - `tracker::Nowhere` refuses every change. It stands in for the tracker in a browser and in tests.
 - The settings page has a place for every setting, but the window acts on few of them yet. Each part acts on its own.
 - `Command::GoOnAfterRestart` is sent once at the start and with each change of `Settings::go_on`. Before the first one the

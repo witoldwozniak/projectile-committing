@@ -1,6 +1,7 @@
 //! The "Display" part: connects the display to this window, and to the display PDFs and the editors (`editors.rs`).
 
 use std::cell::Cell;
+use std::collections::HashMap;
 
 use display::{DisplayHost, Drawn, Id, OwnPage, Raw, State, TerminalConfig, TerminalSession};
 use host::Beside;
@@ -26,6 +27,14 @@ pub struct Part {
     /// Whether nobody saw it there: it wasn't drawn, or something of the window lay over it.
     pub hidden: Cell<bool>,
     pdfs: Pdfs,
+    /// Whether the display is in the frame that is drawn, or was in the last one, also when something lies over it.
+    pub drawn: Cell<bool>,
+    /// How large each chat on the display was drawn last, by its session.
+    pub rooms: HashMap<String, [f32; 2]>,
+    /// The session of the chat on the display that has the keyboard.
+    pub keyboard: Option<String>,
+    /// The chats on the display that were opened, which their sessions stay for as long as they are in front.
+    opened: Vec<String>,
 }
 
 impl DisplayHost for App {
@@ -41,6 +50,9 @@ impl DisplayHost for App {
     fn here(&self) -> Option<String> {
         // Also a new conversation, which the harness doesn't have yet.
         (self.page == Page::Talk).then(|| App::here(self).to_owned())
+    }
+    fn chat(&self, session: &str) -> El {
+        crate::view::chat_beside(self, session)
     }
     fn bring_forward(&mut self) {
         self.projects.canvas_first = true;
@@ -116,10 +128,47 @@ pub fn view(s: &App) -> El {
     display::view(s, App::here(s))
 }
 
-/// Shows `item` on the display of the open session, or in the dialog.
+/// Shows `item` on the display that is on screen, or in the dialog. It comes from the chat with the keyboard.
 pub fn show(s: &mut App, item: Item, how: Beside, tx: &mut Tx) {
-    let session = App::here(s).to_owned();
-    display::show(s, &session, item, how, tx);
+    let session = s.talks_in().to_owned();
+    display::show_from(s, &session, item, how, tx);
+}
+
+/// The sessions whose chat is on the display, on screen. The main chat has its own only once.
+pub fn chats(s: &App) -> Vec<String> {
+    let all = if s.display.drawn.get() { display::chats(s) } else { Vec::new() };
+    all.into_iter().filter(|session| session != App::here(s)).collect()
+}
+
+/// The least room in which the card of a request can be read and its buttons reached: a card that doesn't fit scrolls.
+const LEAST: [f32; 2] = [280.0, 260.0];
+
+/// Whether something that waits in the chat of `session` on the display can be seen there. The tab can be in front and have
+/// next to no room, such as in a low window with the list of what can be opened under it.
+pub fn has_room(s: &App, session: &str) -> bool {
+    let room = s.display.rooms.get(session);
+    room.is_some_and(|[width, height]| *width >= LEAST[0] && *height >= LEAST[1])
+}
+
+/// Opens what came to the front since the last frame.
+fn open_chats(s: &mut App) -> bool {
+    let chats = chats(s);
+    let keeps = s.display.keyboard.as_ref().is_none_or(|session| chats.contains(session));
+    if !keeps {
+        s.display.keyboard = None;
+    }
+    s.display.rooms.retain(|session, _| chats.contains(session));
+    if s.display.opened == chats {
+        return false;
+    }
+    let before = std::mem::take(&mut s.display.opened);
+    for session in chats {
+        // One that the harness hasn't described yet is tried again.
+        if before.contains(&session) || s.open_beside(&session) {
+            s.display.opened.push(session);
+        }
+    }
+    s.display.opened != before
 }
 
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
@@ -136,7 +185,7 @@ pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let waker = App::waker(s);
     let changed = display::poll(s, tx) | s.display.pdfs.poll(&waker, tx);
-    editors::poll(s, tx) | changed
+    editors::poll(s, tx) | changed | open_chats(s)
 }
 
 /// The window closes: see `closing.rs`.
@@ -160,3 +209,6 @@ pub fn to_keep(s: &App) -> Vec<(&'static str, Value)> {
     let edited = ::editors::to_keep(&s.display.editors.state).map(|kept| (::editors::UNSAVED, kept));
     display::to_keep(s).into_iter().chain(edited).collect()
 }
+
+#[cfg(test)]
+mod beside;

@@ -1448,14 +1448,17 @@ fn the_chat_knows_which_files_have_a_tab() {
     use ::conversation::ConversationHost as _;
     let (mut app, _) = asking();
     hear(&mut app, Incoming::Opened);
-    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1), session("ses_other", None, "/work", 2)]);
     let file = |path: &str, lines| Item::File { path: path.into(), lines };
     assert!(!app.has_tab(ROOT, &file("a.md", None)));
     canvas_event(&mut app, 1, "a.md");
     assert!(app.has_tab(ROOT, &file("a.md", None)));
     assert!(app.has_tab(ROOT, &file("a.md", Some((2, 5)))), "at whatever lines");
     assert!(!app.has_tab(ROOT, &file("b.md", None)));
+    assert!(app.has_tab("ses_other", &file("a.md", None)), "its chat can only be beside the display that is on screen");
+    app.open("ses_other", &mut Tx::default());
     assert!(!app.has_tab("ses_other", &file("a.md", None)), "each conversation has a display of its own");
+    app.open(ROOT, &mut Tx::default());
     canvas_event(&mut app, 2, "b.md");
     assert!(!app.has_tab(ROOT, &file("a.md", None)), "it was closed");
 }

@@ -456,8 +456,8 @@ pub(crate) fn preview<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, t
     }
 }
 
-/// Escape, when nothing is open on top that it closes. There can be two text boxes: it is for the one with the keyboard,
-/// and otherwise for the conversation. The agent is only stopped when nothing smaller is left to leave.
+/// Escape, when nothing is open on top that it closes. There can be two chats: it is for the one with the keyboard, also
+/// when that is in its messages, and otherwise for the conversation that is open. The agent is only stopped when nothing smaller is left to leave.
 pub(crate) fn escape<H: TextBoxHost>(s: &mut H, tx: &mut Tx) {
     let sessions = s.text_box().drafts().map(|draft| draft.session.clone());
     let inside = sessions.into_iter().find(|session| tx.focus_within(&format!("text-box-{session}")));
@@ -466,11 +466,9 @@ pub(crate) fn escape<H: TextBoxHost>(s: &mut H, tx: &mut Tx) {
         // A field elsewhere in the window: it lets go of the keyboard, as it does without a text box.
         return tx.blur();
     }
-    let place = match s.place() {
-        host::Place::Session(session) => Some(session),
-        _ => None,
+    let Some(session) = inside.or_else(|| s.chat_with_keyboard()).filter(|session| is_there(s, session)) else {
+        return;
     };
-    let Some(session) = inside.or(place).filter(|session| is_there(s, session)) else { return };
     let draft = s.text_box().draft(&session).expect("checked above");
     let (empty, listens) = (draft.box_is_empty(), draft.listens);
     let list = menu::key(s, &session, &KeyEvent { key: Key::Escape, mods: rune::Mods::NONE }, tx);

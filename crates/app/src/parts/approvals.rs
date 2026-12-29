@@ -1,12 +1,12 @@
 //! The "Approvals and questions" part, connected to the window.
 
 use approvals::{ApprovalsHost, OnScreen, Polled, State};
-use opencode_ui::palette::Pal;
+use host::Host as _;
 use opencode_ui::popup;
 use rune::{El, KeyEvent, Tx};
 use types::{Ask, Questions, Request, Update, tracker};
 
-use crate::app::{App, Page};
+use crate::app::App;
 
 #[derive(Default)]
 pub struct Part {
@@ -20,34 +20,67 @@ impl ApprovalsHost for App {
     fn approvals_mut(&mut self) -> &mut State {
         &mut self.approvals.state
     }
+    /// The request of a thread whose chat is on the display stands only there. So the person can write to its Coordinator
+    /// meanwhile, and one thing isn't asked twice side by side.
+    fn stands_elsewhere(&self, session: &str, request: &Request) -> bool {
+        beside(self, session, request).is_some()
+    }
+}
+
+/// The chat on the display where `request` stands, and not in that of `session`. The card has to be seen there.
+fn beside(s: &App, session: &str, request: &Request) -> Option<String> {
+    let (asker, family) = (request.session.as_ref()?, &s.store.family);
+    let nearer = |chat: &String| chat != session && family.descends(chat, session) && family.descends(asker, chat);
+    super::display::chats(s).into_iter().find(|chat| nearer(chat) && super::display::has_room(s, chat))
+}
+
+/// Says in the chat of `session` that threads wait beside it, because nothing else there does.
+pub fn waits_beside(s: &App, session: &str) -> Option<String> {
+    let directory = s.directory_of(session).unwrap_or_default();
+    let ours = s.store.requests().iter().filter(|request| s.store.shows(session, directory, request));
+    let mut chats: Vec<String> = ours.filter_map(|request| beside(s, session, request)).collect();
+    chats.sort_unstable();
+    chats.dedup();
+    match &chats[..] {
+        [] => None,
+        [one] => Some(format!("“{}” waits for you, in its chat on the display.", s.name(one))),
+        all => Some(format!("{} threads wait for you, in their chats on the display.", all.len())),
+    }
 }
 
 /// Swaps the text box for what waits, and back.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let here = (s.page == Page::Talk).then(|| (s.here().to_owned(), s.writing().directory.clone()));
+    let folder = |session: String| {
+        let directory = s.directory_of(&session)?.to_owned();
+        Some((session, directory))
+    };
+    let sessions = s.chats().into_iter().filter_map(folder).collect();
     // Under the display's dialog nobody can read it, as in a window that is behind another.
     let focused = s.focused && !s.display.state.has_dialog();
-    let on_screen = OnScreen { sessions: here.into_iter().collect(), focused };
-    let Polled { changed, swapped } = ::approvals::poll(s, on_screen, tx);
+    let Polled { changed, swapped } = ::approvals::poll(s, OnScreen { sessions, focused }, tx);
     if swapped.is_empty() {
         return changed;
     }
     popup::dismiss(s, tx);
-    if !focus(s, tx) {
+    // What waits never takes the keyboard from another chat, where the person may be in the middle of a word.
+    let writes = s.talks_in().to_owned();
+    if swapped.contains(&writes) && !focus(s, tx) {
         // The text box takes the keyboard back, and a thread has none.
-        let writes = s.writes();
-        s.writing_mut().edit.focused = writes;
+        let has_one = s.writes_in(&writes);
+        s.text_box.state.draft_mut(&writes).into_iter().for_each(|draft| draft.edit.focused = has_one);
     }
     true
 }
 
-/// Gives the keyboard to what waits here, if something does. It goes to the card and not to a button, so that a key that
-/// was meant for the text box presses nothing.
+/// Gives the keyboard to what waits in the chat that has it, if something does. It goes to the card and not to a button, so
+/// that a key that was meant for the text box presses nothing.
 pub fn focus(s: &mut App, tx: &mut Tx) -> bool {
-    let card = approvals::card(s, s.here(), &s.writing().directory);
+    let session = s.talks_in().to_owned();
+    let card = approvals::card(s, &session, s.directory_of(&session).unwrap_or_default());
     if let Some(card) = &card {
-        s.writing_mut().edit.focused = false;
-        tx.focus(card.clone(), false);
+        s.text_box.state.draft_mut(&session).into_iter().for_each(|draft| draft.edit.focused = false);
+        // The same request can stand in both chats.
+        tx.focus_in(crate::view::foot_key(&session), card.clone(), false);
     }
     card.is_some()
 }
@@ -68,9 +101,9 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     ::approvals::key(s, ev, tx)
 }
 
-/// Whether something stands in the text box's place in the open session.
-pub fn waits(s: &App) -> bool {
-    approvals::card(s, s.here(), &s.writing().directory).is_some()
+/// Whether something stands in the text box's place in `session`.
+pub fn waits(s: &App, session: &str) -> bool {
+    approvals::card(s, session, s.directory_of(session).unwrap_or_default()).is_some()
 }
 
 /// The request to answer first in `session`.
@@ -78,15 +111,15 @@ pub fn first<'a>(s: &'a App, session: &str) -> Option<&'a Request> {
     approvals::waiting(s, session, s.directory_of(session).unwrap_or_default()).first().copied()
 }
 
-/// What waits in the open session, in the place of its text box.
-pub fn request(s: &App, _: &Pal) -> Option<El> {
-    approvals::view(s, s.here(), &s.writing().directory)
+/// What waits in `session`, in the place of its text box.
+pub fn request(s: &App, session: &str) -> Option<El> {
+    approvals::view(s, session, s.directory_of(session).unwrap_or_default())
 }
 
 /// What to say when a question waits whose every field is of a kind OpenCode's client leaves out, such as a link to open.
-pub fn trouble(s: &App) -> Option<String> {
+pub fn trouble(s: &App, session: &str) -> Option<String> {
     let empty = |request: &&Request| matches!(&request.ask, Ask::Questions(Questions { questions, .. }) if questions.is_empty());
-    let waits = approvals::waiting(s, s.here(), &s.writing().directory);
+    let waits = approvals::waiting(s, session, s.directory_of(session).unwrap_or_default());
     let words = "An agent asks for something this app can't show, and waits. Answer it in OpenCode's own app.";
     waits.iter().any(empty).then(|| words.to_owned())
 }
@@ -97,6 +130,7 @@ mod tests {
     use rune::{AppSpec, Env, Key, Runtime};
 
     use super::*;
+    use crate::app::Page;
     use crate::kept::Kept;
     use crate::launch::{Conversation, Launch};
 

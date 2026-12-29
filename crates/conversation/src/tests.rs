@@ -1999,7 +1999,7 @@ fn only_the_card_that_was_opened_turns_into_the_tab() {
     let mut open = |card: &str| {
         drawn.update(|s, tx| {
             let item = Item::File { path: "src/map.rs".into(), lines: None };
-            s.part.room_mut(ROOM).turns("tab".into(), card.into(), item);
+            s.part.turns(ROOM, "tab".into(), card.into(), item);
             // Two at once would turn into each other.
             assert!(s.part.room(ROOM).cards.get("tab").is_none_or(|known| known.key == card));
             poll(s, tx);
@@ -2009,6 +2009,16 @@ fn only_the_card_that_was_opened_turns_into_the_tab() {
     open("one");
     open("two");
     open("two");
+    // The same file has a card in the chat of a thread on the display, and that one is clicked.
+    let item = Item::File { path: "src/map.rs".into(), lines: None };
+    drawn.state.part.turns("ses_beside", "tab".into(), "three".into(), item.clone());
+    assert!(cards(&drawn).is_empty(), "only one element may have the tab's name");
+    drawn.state.part.turns(ROOM, "tab".into(), "two".into(), item);
+    drawn.update(|s, tx| {
+        poll(s, tx);
+    });
+    assert!(drawn.state.part.room("ses_beside").cards.is_empty(), "it let go before it ever turned");
+    assert_eq!(cards(&drawn)["tab"].key, "two");
     // A tab of this session that goes with it must not turn into a card of the next one.
     drawn.update(|s, tx| {
         s.place = Place::Home;

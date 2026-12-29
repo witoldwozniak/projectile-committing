@@ -300,7 +300,9 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
             s.send(Command::Stop { session: session.clone() });
         })
     });
-    let back = (root != session && s.store().session(&root).is_some()).then(|| {
+    // On the display, it stands beside that conversation mostly.
+    let open = s.place() == Place::Session(root.clone());
+    let back = (root != session && !open && s.store().session(&root).is_some()).then(|| {
         look::button(look, "to-coordinator", "Open the conversation")
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(root.clone()), tx))
     });

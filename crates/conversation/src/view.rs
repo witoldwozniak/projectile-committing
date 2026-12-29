@@ -1375,7 +1375,7 @@ fn changed<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, one: &Row, turn
                 let clock = s.clock();
                 let room = s.conversation_mut().room_mut(&session);
                 if room.shows(&name, clock) {
-                    room.turns(name.clone(), key.clone(), item.clone());
+                    s.conversation_mut().turns(&session, name.clone(), key.clone(), item.clone());
                     s.show(item.clone(), Beside::Tab, tx);
                 }
             })
