@@ -1603,14 +1603,17 @@ fn the_chat_knows_which_files_have_a_tab() {
     use ::conversation::ConversationHost as _;
     let (mut app, _) = asking();
     hear(&mut app, Incoming::Opened);
-    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1), session("ses_other", None, "/work", 2)]);
     let file = |path: &str, lines| Item::File { path: path.into(), lines };
     assert!(!app.has_tab(ROOT, &file("a.md", None)));
     canvas_event(&mut app, 1, "a.md");
     assert!(app.has_tab(ROOT, &file("a.md", None)));
     assert!(app.has_tab(ROOT, &file("a.md", Some((2, 5)))), "at whatever lines");
     assert!(!app.has_tab(ROOT, &file("b.md", None)));
+    assert!(app.has_tab("ses_other", &file("a.md", None)), "its chat can only be beside the display that is on screen");
+    app.open("ses_other", &mut Tx::default());
     assert!(!app.has_tab("ses_other", &file("a.md", None)), "each conversation has a display of its own");
+    app.open(ROOT, &mut Tx::default());
     canvas_event(&mut app, 2, "b.md");
     assert!(!app.has_tab(ROOT, &file("a.md", None)), "it was closed");
 }
@@ -2550,16 +2553,25 @@ fn copies(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
     files.filter(|file| file.extension().is_some_and(|end| end == "json")).collect()
 }
 
-/// Draws on from `at` until `is_so`, for two seconds at most. Returns how long it took.
-fn within(app: &mut App, at: f64, mut is_so: impl FnMut(&App) -> bool) -> f64 {
+/// Waits for the thread that writes. The limit is only for a test that would never end.
+fn until(is_so: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is_so() {
+        assert!(start.elapsed() < Duration::from_secs(30), "it didn't happen");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Draws on from `at` until `is_so`.
+fn within(app: &mut App, at: f64, mut is_so: impl FnMut(&App) -> bool) {
     let start = Instant::now();
     loop {
         let passed = start.elapsed().as_secs_f64();
         app.poll(at + passed, &mut Tx::default());
         if is_so(app) {
-            return passed;
+            return;
         }
-        assert!(passed < 2.0, "it didn't happen: {:?}", app.problem);
+        assert!(passed < 30.0, "it didn't happen: {:?}", app.problem);
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -2596,8 +2608,9 @@ fn typed_in(file: &str, text: &str) -> (App, std::path::PathBuf) {
 #[test]
 fn what_was_typed_a_second_before_a_crash_is_in_the_next_window() {
     let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
-    let took = within(&mut app, 0.0, |_| copied(&folder, "one\\ntwo"));
-    assert!(took < 1.1, "{took}");
+    // By the window's clock. How long the disk takes then is another matter, on a computer that is busy with other tests.
+    app.poll(0.75, &mut Tx::default());
+    until(|| copied(&folder, "one\\ntwo"));
     crash(app);
     let mut next = next_window(&folder);
     assert_eq!(edited(&mut next, "a.md").text(), "one\ntwo\n");
@@ -2739,20 +2752,51 @@ fn a_file_without_an_editor_is_copied_too() {
 }
 
 #[test]
-fn a_disk_that_takes_nothing_is_said_and_what_was_typed_stays_in_the_window() {
+fn a_disk_that_takes_nothing_is_said_for_as_long_as_it_is_so() {
     let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
     // Nothing can be made below a file.
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("unsaved"), "").unwrap();
-    within(&mut app, 0.0, |app| {
-        app.problem.as_ref().is_some_and(|said| said.contains("isn't saved in a file is lost"))
-    });
-    assert_eq!(edited(&mut app, "a.md").text(), "one\ntwo\n");
-    app.problem = None;
-    within(&mut app, 3.0, |_| true);
-    assert_eq!(app.problem, None, "it is said once");
+    let says = |app: &App| app.chat_trouble().iter().any(|said| said.contains("isn't saved in a file is lost"));
+    within(&mut app, 0.0, says);
+    // Whatever else goes wrong meanwhile.
+    app.hear(
+        &Update::Refused { ticket: Ticket(1), why: types::Refusal::Failed("It isn't running.".into()) },
+        &mut Tx::default(),
+    );
+    assert!(app.problem.is_some() && says(&app));
     app.quit();
     assert!(app.kept.part(::editors::UNSAVED).unwrap()[0]["left"].as_str().unwrap().contains("two"));
+}
+
+#[test]
+fn a_window_that_closes_and_cannot_keep_its_text_leaves_the_copy() {
+    let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
+    within(&mut app, 0.0, |_| copied(&folder, "two"));
+    // A folder stands where the file would be.
+    let file = folder.join("window.json");
+    let before = std::fs::read(&file).ok();
+    std::fs::remove_file(&file).ok();
+    std::fs::create_dir(&file).unwrap();
+    app.quit();
+    assert!(copied(&folder, "two"), "nobody else has it");
+    drop(app);
+    std::fs::remove_dir(&file).unwrap();
+    before.into_iter().for_each(|before| std::fs::write(&file, before).unwrap());
+    assert_eq!(edited(&mut next_window(&folder), "a.md").text(), "one\ntwo\n");
+}
+
+#[test]
+fn a_copy_comes_before_what_an_earlier_window_kept() {
+    let (mut app, folder) = typed_in("a.md", "one\nnewer\n");
+    within(&mut app, 0.0, |_| copied(&folder, "newer"));
+    crash(app);
+    let older = json!({"text": "one\nolder\n", "base": "one\n", "version": "1", "unsure": null, "torn": null});
+    let older = json!([{"directory": "/work", "path": "a.md", "left": older.to_string()}]);
+    Kept::read(folder.clone()).unwrap().keep(::editors::UNSAVED, older).unwrap();
+    let mut next = next_window(&folder);
+    assert_eq!(edited(&mut next, "a.md").text(), "one\nnewer\n");
+    within(&mut next, 1.0, |_| copied(&folder, "older") && copied(&folder, "newer"));
 }
 
 #[test]
@@ -2768,6 +2812,42 @@ fn a_copy_that_nobody_can_read_stays() {
     std::thread::sleep(Duration::from_millis(100));
     app.quit();
     assert_eq!(copies(&folder).len(), 2);
+}
+
+#[test]
+fn what_was_open_in_a_page_is_there_after_a_crash_and_after_closing() {
+    use std::io::{Read as _, Write as _};
+    let (mut app, _) = shows("a.sheet.json");
+    let sheet = ::editors::editor("a.sheet.json").unwrap().blank();
+    let base64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, sheet);
+    arrives(&mut app, &base64);
+    app.poll(0.0, &mut Tx::default());
+    // As the page does.
+    let address = app.display.editors.state.address("/work", "a.sheet.json").expect("it has a page").to_owned();
+    let (host, path) = address.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let post = |to: &str, body: &str| {
+        let mut stream = std::net::TcpStream::connect(host).unwrap();
+        let length = body.len();
+        write!(stream, "POST /{path}{to} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {length}\r\n\r\n{body}").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 20"), "{answer}");
+    };
+    post("open", "");
+    post("words?viewer=1", r#"[{"where": "cell B4", "text": "half a number"}]"#);
+    let folder = app.kept.folder().to_owned();
+    within(&mut app, 0.0, |_| copied(&folder, "half a number"));
+    crash(app);
+    let mut next = next_window(&folder);
+    assert!(next.problem.take().is_some_and(|said| said.contains("a.sheet.json")));
+    // Also when the file is gone and no tab has it.
+    assert_eq!(::display::DisplayHost::left(&next, "/work"), ["a.sheet.json"]);
+    within(&mut next, 1.0, |_| copied(&folder, "half a number"));
+    next.quit();
+    assert!(copies(&folder).is_empty());
+    let last = next_window(&folder);
+    let left = ::editors::words::to_keep(&last.display.editors.state);
+    assert_eq!((&left[0]["where"], &left[0]["text"]), (&json!("cell B4"), &json!("half a number")));
 }
 
 /// The process of [`what_was_typed_is_there_after_a_kill`].
@@ -2801,7 +2881,7 @@ fn what_was_typed_is_there_after_a_kill() {
         .unwrap();
     let mut lines = std::io::BufReader::new(window.stdout.take().unwrap()).lines();
     assert!(lines.any(|line| line.unwrap().contains("typed")));
-    std::thread::sleep(Duration::from_millis(1_100));
+    until(|| copied(&folder, "before the kill"));
     window.kill().unwrap();
     window.wait().unwrap();
     let mut next = next_window(&folder);

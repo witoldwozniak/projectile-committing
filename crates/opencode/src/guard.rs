@@ -34,8 +34,13 @@ const TRIES: usize = 30;
 const TRY_AGAIN: Duration = Duration::from_millis(200);
 /// How long a server may take to load a folder. A slow computer needs several seconds after a start of the server.
 pub const STARTING: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
-/// How long the first message waits at most to learn which agent the server takes by itself.
+/// How long a message in an older conversation waits at most to learn which agent the server takes by itself.
 pub const QUICK: Duration = Duration::from_secs(1);
+/// How long the first message of a new one does, once the server has loaded the folder. Without its agent the conversation
+/// isn't known as whose it is, for good once it is answered, and a computer that just started is slow.
+const PATIENT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 10 });
+/// How long the settings may name another agent than the server's list. Then they name one that isn't there.
+const UNSETTLED: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 2 });
 /// After this the person hears what their message waits for.
 const NOTICED: Duration = Duration::from_secs(1);
 /// A file that is being saved can be read a moment later.
@@ -255,6 +260,38 @@ pub async fn is_loading(server: &Server, directory: &str) -> Result<bool, WireEr
     server.get_ready(&format!("/api/plugin{}", location_query(Some(directory)))).await.map(|plugins| loads(&plugins))
 }
 
+/// Why it can't be told now which agent the server takes by itself.
+enum Untold {
+    /// The server still loads the folder.
+    Loading,
+    /// It didn't answer, or not with what was asked for.
+    Silent,
+    /// Nothing listens there.
+    Gone,
+    /// Its settings and its agents don't fit together.
+    Unsettled,
+}
+
+async fn ask(
+    server: &Server,
+    method: &'static str,
+    path: &str,
+    body: Option<Value>,
+    end: Instant,
+) -> Result<Value, Untold> {
+    let left = end.checked_duration_since(Instant::now()).ok_or(Untold::Silent)?;
+    match server.plugin_request(method, path, body, None, &[], Some(left)).await {
+        Ok((status, body, _)) if (200..300).contains(&status) => Ok(body.unwrap_or_default()),
+        // It says so while it starts itself.
+        Ok((503, ..)) => Err(Untold::Loading),
+        Ok(_) => Err(Untold::Silent),
+        Err(why) => {
+            let kind = WireError::parse(&why).map(|error| error.kind);
+            Err(if matches!(kind, Some(WireKind::Unreachable(_))) { Untold::Gone } else { Untold::Silent })
+        }
+    }
+}
+
 /// Asks something that can be done without. `None` when there was no good answer by `end`, so that it holds up nobody.
 pub async fn quick(
     server: &Server,
@@ -263,43 +300,65 @@ pub async fn quick(
     body: Option<Value>,
     end: Instant,
 ) -> Option<Value> {
-    let left = end.checked_duration_since(Instant::now())?;
-    let answer = server.plugin_request(method, path, body, None, &[], Some(left)).await;
-    answer.ok().filter(|(status, ..)| (200..300).contains(status)).map(|(_, body, _)| body.unwrap_or_default())
+    ask(server, method, path, body, end).await.ok()
 }
 
-/// Whether the server has loaded `directory` before `message` begins a session there. It waits while the server says that it
-/// loads. One that says nothing soon isn't waited for.
-pub async fn loaded(server: &Server, shared: &Shared, directory: &str, message: &str) -> Result<bool, Stopped> {
-    let path = format!("/api/plugin{}", location_query(Some(directory)));
+/// The agent that OpenCode takes by itself in `directory`, before `message` begins a conversation there. It waits until the
+/// server has loaded the folder, and tries again what fails. `None` when it can't be told all the same.
+pub async fn agent_for_new(
+    server: &Server,
+    shared: &Shared,
+    directory: &str,
+    message: &str,
+) -> Result<Option<String>, Stopped> {
     let mut loading = Loading::new(shared, directory, Some(message));
+    // Of the folder, as far as anybody knows.
+    let mut loaded = Instant::now();
+    let mut unsettled = None;
+    // The person can stop the message only between two questions, so the first ones are short.
+    let mut longest = QUICK;
     loop {
-        match server.plugin_request("GET", &path, None, None, &[], Some(QUICK)).await {
-            // It says so while it starts itself.
-            Ok((503, ..)) => {}
-            Ok((200, Some(plugins), _)) if loads(&plugins) => {}
-            answer => return Ok(matches!(answer, Ok((200, ..)))),
+        match told(server, directory, (Instant::now() + longest).min(loaded + PATIENT)).await {
+            Ok(agent) => return Ok(agent),
+            // The message can't be sent either, and that says why.
+            Err(Untold::Gone) => return Ok(None),
+            Err(Untold::Loading) => loaded = Instant::now(),
+            Err(Untold::Silent) => longest *= 2,
+            Err(Untold::Unsettled) => {
+                if unsettled.get_or_insert_with(Instant::now).elapsed() >= UNSETTLED {
+                    return Ok(None);
+                }
+            }
+        }
+        if loaded.elapsed() >= PATIENT {
+            return Ok(None);
         }
         match loading.wait().await {
-            Err(Stopped::Starting) => return Ok(false),
+            Err(Stopped::Starting) => return Ok(None),
             waited => waited?,
         }
     }
 }
 
-/// The agent that OpenCode takes by itself in `directory`. `None` when that can't be told by `end`, or not for sure: the
-/// server still loads the folder, or a file of the settings that can't be read may name another one.
+/// The same for a conversation that is there already, by `end`.
 pub async fn default_agent(server: &Server, directory: &str, end: Instant) -> Option<String> {
+    told(server, directory, end).await.ok()?
+}
+
+/// `None` when a file of the settings can't be read: it may name another agent.
+async fn told(server: &Server, directory: &str, end: Instant) -> Result<Option<String>, Untold> {
     let query = location_query(Some(directory));
+    let get = async |what: &str| ask(server, "GET", &format!("/api/{what}{query}"), None, end).await;
     // Until then the list has only the agents that OpenCode brings.
-    let plugins = quick(server, "GET", &format!("/api/plugin{query}"), None, end).await?;
-    if loads(&plugins) {
-        return None;
+    if loads(&get("plugin").await?) {
+        return Err(Untold::Loading);
     }
-    let agents = quick(server, "GET", &format!("/api/agent{query}"), None, end).await?;
-    let settings = quick(server, "GET", &format!("/api/config{query}"), None, end).await?;
-    let agent = permissions::default_agent(&agents["data"], &settings)?;
-    took_all(server, directory, &settings, end).await?.then_some(agent)
+    let agents = get("agent").await?;
+    let settings = get("config").await?;
+    if !took_all(server, directory, &settings, end).await? {
+        return Ok(None);
+    }
+    permissions::default_agent(&agents["data"], &settings).map(Some).ok_or(Untold::Unsettled)
 }
 
 /// The facts about `directory`, read after `since`. `message` is the one that waits for them, if any.
@@ -429,18 +488,19 @@ async fn unreadable(server: &Server, directory: &str, settings: &Value) -> (Vec<
     (files, closed)
 }
 
-/// Whether the server took every file with settings that it shows. `None` when it doesn't say so by `end`. A folder that it
+/// Whether the server took every file with settings that it shows, if it says so by `end`. A folder that it
 /// won't show doesn't count: that stays so, and no conversation there would ever get an agent.
-async fn took_all(server: &Server, directory: &str, settings: &Value, end: Instant) -> Option<bool> {
+async fn took_all(server: &Server, directory: &str, settings: &Value, end: Instant) -> Result<bool, Untold> {
     for folder in folders(directory, settings) {
-        let left = end.checked_duration_since(Instant::now())?;
+        let left = end.checked_duration_since(Instant::now()).ok_or(Untold::Silent)?;
         let answer = server.plugin_request("GET", &listing(directory, folder), None, None, &[], Some(left)).await;
-        let (status, listed, _) = answer.ok()?;
-        if status == 200 && !left_out(folder, &listed?, directory, settings).is_empty() {
-            return Some(false);
+        let (status, listed, _) = answer.map_err(|_| Untold::Silent)?;
+        let listed = listed.unwrap_or_default();
+        if status == 200 && !left_out(folder, &listed, directory, settings).is_empty() {
+            return Ok(false);
         }
     }
-    Some(true)
+    Ok(true)
 }
 
 /// Of the server's computer, which may be one with Windows.
@@ -625,6 +685,16 @@ mod tests {
 
     use super::*;
     use crate::calls::tests::{careful, played};
+
+    /// The message can't be sent either, and nobody should wait to hear that.
+    #[test]
+    fn a_server_that_is_not_there_is_not_waited_for() {
+        let (server, began) = (Server::new("http://127.0.0.1:9"), Instant::now());
+        let shared = Shared::default();
+        let agent = agent_for_new(&server, &shared, "/work", "m");
+        assert!(matches!(opencode_kit::async_task::block_on_fast(agent), Ok(None)));
+        assert!(began.elapsed() < PATIENT / 2, "{:?}", began.elapsed());
+    }
 
     #[test]
     fn no_agent_is_named_while_a_file_of_the_settings_can_not_be_read() {
