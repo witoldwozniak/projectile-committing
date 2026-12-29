@@ -46,7 +46,8 @@ Every command is carried out. What the server can't do is refused with a reason:
 What to know about the rest:
 
 - **Messages** come in pages of 80. Whether there are older ones is exact, apart from a conversation whose length is a
-  multiple of 80: its last page is empty. After a lost connection with more than 80 new ones, the older pages are
+  multiple of 80: its last page is empty. They stand in the server's order, which isn't always that of their times: a
+  reply that takes long to begin has an earlier time than what came before it. After a lost connection with more than 80 new ones, the older pages are
   dropped and can be read again.
 - **A reply that is opened while it's written** grows on at once. OpenCode's pieces of text don't say where they belong,
   so the adapter asks for the messages once more after the first piece and joins both (`holes.rs`). Its thoughts show
@@ -197,7 +198,8 @@ What to know about the rest:
 - **A "no" holds in every window.** `Stop` leaves its moment in the session's note, unless the agent just works. Whoever is
   about to tell the agent to go on, for whichever reason, reads the note as the last thing before that, and sends nothing
   when the person stopped it meanwhile, when its time was taken off, or when the note can't be read. No window writes back
-  what another one took off. `GoOnAfterRestart(false)` stops what waits after a restart in the window that got it. The
+  what another one took off. "Go on" that the person asks for sends when every stop that is in the note then was known in
+  that window as they asked. `GoOnAfterRestart(false)` stops what waits after a restart in the window that got it. The
   server has no way to write only when nothing changed: a stop within the few milliseconds between that look and the
   message can come too late for the look, and then it stops the run only if the message arrives before it does.
 
@@ -213,6 +215,8 @@ before it sends anything.
 - **Once it has loaded the folder**, a message waits up to three seconds for a model and is sent all the same: then the
   server says best what is missing. Work that goes on waits up to ten seconds, and is refused after that. When the
   options of a plugin change, the server has no model for 20 to 40 milliseconds.
+- **The window's own plugins** aren't there before that either. A call to one waits while the server loads the folder, and
+  three seconds longer, because a plugin that has to be installed first comes later. Only then it is said to be missing.
 
 ### Usage
 

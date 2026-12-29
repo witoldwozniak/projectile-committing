@@ -410,16 +410,21 @@ impl Talk {
         if ty == "session.inbox.delivered" {
             self.delivered.extend(data["inboxID"].as_str().map(str::to_owned));
         }
-        // The adapter changes these before it sends a message, which stands there already. The server puts them before every
-        // message that the agent doesn't have yet.
-        let is_before = matches!(ty, "session.model.selected" | "session.agent.selected" | "session.moved");
-        if is_before && self.talk.messages.len() > count {
-            let mut messages = self.talk.messages.clone();
-            let mine = messages
-                .iter()
-                .position(|message| self.mine.contains(message.id()) && !self.delivered.contains(message.id()));
-            if let Some(at) = mine.filter(|at| at + 1 < messages.len()) {
-                messages[at..].rotate_right(1);
+        let messages = &self.talk.messages;
+        let added = messages.len().saturating_sub(count);
+        if added > 0 && !messages[count..].iter().any(|message| self.mine.contains(message.id())) {
+            // The adapter changes these before it sends a message, which stands there already. The server puts them before
+            // every message that the agent doesn't have yet.
+            let is_before = matches!(ty, "session.model.selected" | "session.agent.selected" | "session.moved");
+            // Anything else comes before a message that was written while the agent worked and that it doesn't have yet. One
+            // that a resting agent got is what it works on.
+            let is_behind = |message: &Message| {
+                let id = message.id();
+                self.mine.contains(id) && !self.delivered.contains(id) && (is_before || !self.direct.contains(id))
+            };
+            if let Some(at) = messages[..count].iter().position(is_behind) {
+                let mut messages = messages.clone();
+                messages[at..].rotate_right(added);
                 self.talk = Transcript::new(self.id.clone(), messages);
             }
         }

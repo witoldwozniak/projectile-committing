@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use types::Ticket;
 use types::agents::DisplayRefusal;
 
+use crate::guard;
+
 /// The name of the plugin's calls. OpenCode keeps what each session shows under the plugin's id, which is the same, so
 /// it has the program's old name: with another one, every canvas would be empty.
 pub const RPC: &str = "command-center.canvas";
@@ -23,9 +25,33 @@ pub const RPC: &str = "command-center.canvas";
 pub const SETUPS: &str = "projectile-committing.setups";
 /// The event that brings what changed.
 pub const CHANGED: &str = "rpc.command-center.canvas.changed";
-/// How long the server gets to load the plugins of a folder, and how often it's asked meanwhile.
-pub const LOADING: Duration = Duration::from_secs(3);
-pub const AGAIN: Duration = Duration::from_millis(200);
+/// How long a plugin may still come once the server has loaded the folder: it installs some only after that. And how often
+/// it's asked meanwhile.
+const LATE: Duration = Duration::from_secs(3);
+const AGAIN: Duration = Duration::from_millis(200);
+
+/// Asks again for a plugin that isn't there yet.
+#[derive(Default)]
+pub struct Patience {
+    began: Option<Instant>,
+    loaded: Option<Instant>,
+}
+
+impl Patience {
+    /// Waits a moment. `false`: the server has loaded `directory`, and the plugin isn't there.
+    pub async fn wait(&mut self, server: &Server, directory: &str) -> bool {
+        let began = *self.began.get_or_insert_with(Instant::now);
+        // When the server doesn't say, the plugin gets as long as any other that is late.
+        let loads = self.loaded.is_none()
+            && began.elapsed() < guard::STARTING
+            && guard::is_loading(server, directory).await.unwrap_or(false);
+        if !loads && self.loaded.get_or_insert_with(Instant::now).elapsed() >= LATE {
+            return false;
+        }
+        sleep_async(AGAIN).await;
+        true
+    }
+}
 
 pub struct Question {
     pub ticket: Ticket,
@@ -62,10 +88,10 @@ pub fn connect(rpc: &'static str, server: Server, waker: Waker) -> (AsyncQueue<Q
 
 async fn put(rpc: &str, server: &Server, question: &Question) -> Result<Value, WireError> {
     let path = format!("/api/rpc/{rpc}/{}{}", question.method, location_query(Some(&question.directory)));
-    let started = Instant::now();
+    let mut patience = Patience::default();
     let mut answer = loop {
         match server.write("POST", &path, Some(json!({ "input": question.input }))).await {
-            Err(error) if is_unavailable(&error) && started.elapsed() < LOADING => sleep_async(AGAIN).await,
+            Err(error) if is_unavailable(&error) && patience.wait(server, &question.directory).await => {}
             answer => break answer?,
         }
     };
@@ -119,7 +145,12 @@ mod tests {
         let answering = std::thread::spawn(move || {
             let loading = json!({"type": "rpc.unavailable", "message": format!("RPC is unavailable: {RPC}")});
             let done = json!({"output": {"revision": 1}});
-            for (status, body) in [("400 Bad Request", loading), ("200 OK", done)] {
+            // In between it is asked whether it still loads the folder, for longer than a plugin may be late.
+            let still = ("200 OK", json!({"data": []}));
+            let loading = ("400 Bad Request", loading);
+            let rounds = (LATE.as_millis() / AGAIN.as_millis()) as usize + 3;
+            let waits = std::iter::repeat_n([loading, still], rounds).flatten();
+            for (status, body) in waits.chain([("200 OK", done)]) {
                 let mut request = BufReader::new(listener.accept().unwrap().0);
                 let mut length = 0;
                 loop {

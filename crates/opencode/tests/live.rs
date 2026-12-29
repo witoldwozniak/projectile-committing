@@ -1794,6 +1794,41 @@ fn a_patch_of_indented_code_and_a_moved_file_is_compared_with_what_it_starts_fro
     assert_eq!(to(&live).as_deref(), Some("New\n"), "so it has to be said");
 }
 
+/// The second message brings another model, and the agent hasn't answered the first one yet.
+#[test]
+fn quick_messages_stand_in_the_order_of_the_server_with_their_replies() {
+    let script = answers(&[("M1", json!({"text": "One.", "wait": 800})), ("M2", json!({"text": "Two."}))]);
+    let mut live = start(&script);
+    let session = live.say_first("M1");
+    let sent = std::time::Instant::now();
+    live.until("a moment", |_| sent.elapsed() > std::time::Duration::from_millis(300));
+    let other = types::ModelChoice { provider: "standin".into(), id: "other".into(), effort: None };
+    let prompt = Prompt { model: Some(other), ..live.prompt("M2") };
+    live.send(Command::Send { session: session.clone(), prompt, when: When::Now });
+    let order = |live: &Live| -> Vec<String> {
+        let messages = live.store.talk(&session).map(|talk| talk.messages.clone()).unwrap_or_default();
+        let words = messages.iter().map(|message| match message {
+            Message::User(message) => message.text.clone(),
+            Message::Notice(notice) => notice.text.clone(),
+            Message::Reply(reply) => reply.text(),
+            other => format!("{other:?}"),
+        });
+        words.collect()
+    };
+    live.until("both replies", |live| {
+        order(live).iter().filter(|text| text.ends_with("e.") || *text == "Two.").count() == 2
+    });
+    live.until_quiet(&session);
+    let here = order(&live);
+    live.new_window();
+    let directory = live.folder();
+    live.send(Command::Open { session: session.clone(), directory });
+    live.until("the messages", |live| order(live).len() == here.len());
+    assert_eq!(here, order(&live));
+    let place = |text: &str| here.iter().position(|one| one == text).unwrap();
+    assert!(place("M1") < place("One.") && place("One.") < place("M2") && place("M2") < place("Two."), "{here:?}");
+}
+
 /// Nobody touched a file, so nothing may be called changed, whatever the change looks like.
 #[test]
 fn a_change_that_nobody_disturbed_is_allowed_at_once() {
