@@ -3866,3 +3866,93 @@ fn an_attempt_has_no_row_no_stop_and_no_new_start_among_the_tasks() {
         assert_eq!(with(user(), winner, state), bare, "the winner is a task like any other: {state:?}");
     }
 }
+
+/// Nobody ever starts what was given to several, so under "Tasks" it would stand as "nobody started it".
+#[test]
+fn what_was_given_to_a_duel_stands_only_under_duels() {
+    use tracker::TaskState;
+    let rows = |by: tracker::Author, state: TaskState, choice: Option<tracker::Verdict>| {
+        let duel = tracker::Duel {
+            project: "project_1".into(),
+            task: "task_next_0".into(),
+            attempts: vec!["task_a".into(), "task_b".into()],
+            kind_of_work: "tests".into(),
+            choice,
+        };
+        let duel = tracker::sample("duel_1", by, 1, tracker::Content::Duel(duel));
+        let change = |task: &mut tracker::Task| (task.state, task.session) = (state, None);
+        let mut drawn = drawn_in(waiting_task(change, vec![duel]), (1300.0, 3000.0));
+        settle(&mut drawn);
+        drawn.find("task-task_next_0").is_some()
+    };
+    for state in [TaskState::Working, TaskState::NeedsUser, TaskState::Failed] {
+        for choice in [None, Some(tracker::Verdict::None)] {
+            assert!(!rows(tracker::Author::User, state, choice), "{state:?}");
+        }
+        assert!(
+            rows(tracker::Author::Agent("ses_any".into()), state, None),
+            "an agent's duel hides nothing: {state:?}"
+        );
+    }
+}
+
+/// The user chose the winner without knowing its model, and the program for tasks writes that into the task afterwards.
+#[test]
+fn the_model_that_a_duel_tells_is_no_change_and_any_other_is() {
+    use tracker::{Author, Content, Duel, Event, Happened, TaskState, Verdict};
+    let model = |id: &str| types::ModelChoice { provider: "pond".into(), id: id.into(), effort: Some("high".into()) };
+    let program = || Author::Agent("tasks".into());
+    let agent = || Author::Agent("ses_land".into());
+    // Who says whose it was, what was chosen, what the task names, and whether that is somebody's change.
+    let cases = [
+        ("the duel says it", program(), Some(Verdict::Winner("task_next_0".into())), "heron-2", false),
+        ("an agent says it", agent(), Some(Verdict::Winner("task_next_0".into())), "heron-2", true),
+        ("the task names another one", program(), Some(Verdict::Winner("task_next_0".into())), "reed-4", true),
+        ("nobody has chosen", program(), None, "heron-2", true),
+    ];
+    for (what, by, choice, names, changed) in cases {
+        let mut stage = waiting_task(|_| {}, vec![]);
+        tells(&mut stage, Author::User, &|task| {
+            (task.state, task.session, task.model) = (TaskState::Working, Some("ses_stairs".into()), None);
+        });
+        let duel = Duel {
+            project: "project_1".into(),
+            task: "task_given".into(),
+            attempts: vec!["task_other".into(), "task_next_0".into()],
+            kind_of_work: "tests".into(),
+            choice,
+        };
+        let told = Event {
+            project: "project_1".into(),
+            task: Some("task_next_0".into()),
+            who: agent(),
+            what: Happened::Decided,
+            text: "Attempt B was pond/heron-2/high".into(),
+            why: None,
+            asks: None,
+            leads_to: None,
+            at: 1,
+        };
+        for record in [
+            tracker::sample("duel_1", Author::User, 1, Content::Duel(duel)),
+            tracker::sample("event_whose", by, 2, Content::Event(told)),
+        ] {
+            let update = tracker::Update::Record(Box::new(record));
+            stage.hear_tracker(update.clone());
+            hear_tracker(&mut stage, &update, &mut Tx::default());
+        }
+        tells(&mut stage, agent(), &|task| task.model = Some(model(names)));
+        let record = stage.store.records.get("task_next_0").unwrap();
+        let Content::Task(task) = &record.content else { panic!() };
+        let said = asks::changed_since(&stage, record, task);
+        assert_eq!(said.as_ref().is_some_and(|said| said.contains("Model: pond/")), changed, "{what}: {said:?}");
+        // What else somebody changes is said all the same.
+        tells(&mut stage, agent(), &|task| task.check = "Push it.".into());
+        let record = stage.store.records.get("task_next_0").unwrap();
+        let Content::Task(task) = &record.content else { panic!() };
+        assert!(
+            asks::changed_since(&stage, record, task).is_some_and(|said| said.contains("Check: Push it")),
+            "{what}"
+        );
+    }
+}

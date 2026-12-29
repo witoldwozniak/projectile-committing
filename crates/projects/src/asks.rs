@@ -806,7 +806,9 @@ pub fn changed_since<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Op
     // Each one with all that they changed, and apart from that with what the user had left open.
     type By<'a> = (&'static str, Option<&'a (Author, Time)>);
     let mut said: Vec<(By, Vec<String>)> = Vec::new();
-    for name in differing(before, &now) {
+    // Whose the attempt was is said with the user's choice, and nobody changed it.
+    let told = types::blind::is_model_told(&s.store().records, record);
+    for name in differing(before, &now).into_iter().filter(|name| !told || *name != "Model") {
         let words = |parts: &'_ BTreeMap<String, String>| parts.get(name).cloned();
         let now = words(&now).unwrap_or_else(|| "nothing".into());
         let (did, part) = match words(before) {

@@ -1,5 +1,6 @@
 //! The attempts of a duel side by side, and the choice between them.
 
+use host::Host;
 use look::{Look, Mark, corner, size, space, text};
 use rune::{El, TextEdit, Tx, col, row, spacer};
 use rune_kit::TextArea;
@@ -13,13 +14,13 @@ use crate::{Changes, DuelHost, bits, event, stands, task, was_read};
 const NARROW: f32 = 340.0;
 
 /// Whether every attempt has ended.
-pub fn are_through<H: DuelHost>(s: &H, duel: &Duel) -> bool {
+pub fn are_through<H: Host>(s: &H, duel: &Duel) -> bool {
     let through = |state: TaskState| matches!(state, TaskState::Done | TaskState::Failed);
     duel.attempts.iter().all(|id| task(s, id).is_some_and(|(_, task)| through(task.state)))
 }
 
 /// Whether an attempt waits for the user.
-pub fn needs<H: DuelHost>(s: &H, duel: &Duel) -> bool {
+pub fn needs<H: Host>(s: &H, duel: &Duel) -> bool {
     duel.attempts.iter().any(|id| task(s, id).is_some_and(|(_, task)| task.state == TaskState::NeedsUser))
 }
 
