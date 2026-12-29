@@ -1328,38 +1328,31 @@ fn a_click_anywhere_in_a_terminal_gives_it_the_keyboard() {
     }
 }
 
+/// The harness has a conversation only after its first message.
 #[test]
-fn a_terminal_of_a_new_conversation_starts_with_the_first_message() {
-    let mut stage = shows(Look::dark(), &[]);
+fn a_terminal_of_a_new_conversation_opens_at_once_and_stays() {
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
     let talk = stage.store.session(ROOT).unwrap().clone();
-    stage.hear(Update::Gone(ROOT.into()));
+    let terminals = stage.store.talk(ROOT).unwrap().terminals.clone();
     let (session, directory) = (ROOT.to_owned(), talk.directory.clone());
+    stage.hear(Update::Gone(ROOT.into()));
     stage.drafts.push(types::Draft { session, directory, words: None, unsent: false });
-    stage.done.clear();
+    stage.hear(Update::Terminals { session: ROOT.into(), terminals });
+    poll(&mut stage, &mut Tx::default());
+    assert!(term::is_open(&stage, "pty_1"), "nobody ended it");
     let mut drawn = drawn(stage, LONE);
-    click(&mut drawn, "open-terminal");
-    let terminal = Item::Terminal { name: "Terminal 1".into() };
-    assert_eq!(asked(&drawn.state).last().unwrap().1["item"], json!(terminal), "its tab opens");
-    let tab = json!({"id": "0", "item": terminal, "by": "user", "shown": 1});
-    let sides = json!([{"open": "0", "tabs": [tab]}]);
-    let canvas = json!({"revision": 9, "next": 1, "front": 0, "sides": sides, "ratio": 0.5});
+    assert!(words(&mut drawn).contains("running 3 tests"));
+    click(&mut drawn, "terminal-pty_1");
     drawn.update(|s, tx| {
-        s.part.canvases.changed(ROOT, &canvas).unwrap();
+        s.hear(Update::Session(Box::new(talk)));
         poll(s, tx);
     });
-    drawn.frame(1.0 / 60.0);
-    let says = words(&mut drawn);
-    assert!(says.contains("Terminal 1 starts with your first message"), "{says}");
-    let start = Done::Sent(Command::StartTerminal { session: ROOT.into(), name: "Terminal 1".into(), command: None });
-    let starts = |drawn: &Runtime<Window>| drawn.state.done.iter().filter(|done| **done == start).count();
-    assert_eq!(starts(&drawn), 0, "the harness doesn't have the conversation yet");
-    for _ in 0..2 {
-        drawn.update(|s, tx| {
-            s.hear(Update::Session(Box::new(talk.clone())));
-            poll(s, tx);
-        });
-        assert_eq!(starts(&drawn), 1);
-    }
+    assert!(term::is_open(&drawn.state, "pty_1"), "it stays when the conversation begins");
+    drawn.update(|s, tx| {
+        s.hear(Update::Terminals { session: ROOT.into(), terminals: Vec::new() });
+        poll(s, tx);
+    });
+    assert!(!term::is_open(&drawn.state, "pty_1"), "it was ended");
 }
 
 #[test]

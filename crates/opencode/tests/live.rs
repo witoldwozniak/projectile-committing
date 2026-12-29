@@ -725,7 +725,7 @@ fn each_permission_mode_asks_for_what_it_should() {
         (PermissionMode::FullAccess, &[]),
     ] {
         let mut live = start(&turns("Go", steps.clone()));
-        let (place, prompt) = (Place::Folder(live.folder()), live.prompt("Go"));
+        let (place, prompt) = (types::agents::Place::Folder(live.folder()), live.prompt("Go"));
         let session = live.begin(place, None, Some(mode), prompt);
         let mut asked = Vec::new();
         loop {
@@ -790,7 +790,7 @@ fn what_is_denied_stays_denied_in_every_mode() {
             live.send(Command::Answer { request: request.id.clone(), answer: Answer::Once });
             live.until("the answer", |live| live.store.request(&request.id).is_none());
         };
-        let (place, prompt) = (Place::Folder(live.folder()), live.prompt("Go"));
+        let (place, prompt) = (types::agents::Place::Folder(live.folder()), live.prompt("Go"));
         let session = live.begin(place, None, Some(mode), prompt);
         agree(&mut live, &session, "Done.");
         let there = |live: &Live| {
@@ -2367,6 +2367,30 @@ fn a_session_has_terminals() {
     assert_eq!(terminal.name, "Tests");
     live.carry_out(Command::EndTerminal { terminal: terminal.id });
     live.until("its end", |live| terminals(live).len() == 1);
+}
+
+/// The server has a conversation only after its first message.
+#[test]
+fn a_conversation_has_terminals_before_its_first_message() {
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let session = live.opencode.session_id();
+    live.send(Command::Open { session: session.clone(), directory: live.folder() });
+    let command = Some("pwd > where.txt".to_owned());
+    live.carry_out(Command::StartTerminal { session: session.clone(), name: "Terminal 1".into(), command });
+    let terminals = |live: &Live| live.store.talk(&session).map(|talk| talk.terminals.clone()).unwrap_or_default();
+    live.until("the terminal", |live| terminals(live).len() == 1);
+    let where_it_runs = live.project.join("where.txt");
+    live.until("the command", |_| std::fs::read_to_string(&where_it_runs).is_ok_and(|words| words.ends_with('\n')));
+    assert_eq!(std::fs::read_to_string(&where_it_runs).unwrap().trim_end(), live.folder());
+    let before = terminals(&live);
+
+    let (place, prompt) = (types::agents::Place::Folder(live.folder()), live.prompt("Hello"));
+    let start = types::agents::Start { session: session.clone(), place, parent: None, permissions: None, prompt };
+    live.send(Command::Start(Box::new(start)));
+    live.until_quiet(&session);
+    live.carry_out(Command::StartTerminal { session: session.clone(), name: "Terminal 2".into(), command: None });
+    live.until("both terminals", |live| terminals(live).len() == 2);
+    assert!(before[0].runs && terminals(&live).contains(&before[0]), "it stays with the conversation");
 }
 
 /// The plugin for tools and project setups, asked as its page asks.

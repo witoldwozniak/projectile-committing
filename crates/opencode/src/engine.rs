@@ -527,7 +527,9 @@ impl Opencode {
             Command::Changes { directory, since } => self.file(ticket, files::What::Changes { directory, since }),
             Command::Terminals { session } => self.file(ticket, files::What::Terminals { session }),
             Command::StartTerminal { session, name, command } => {
-                self.file(ticket, files::What::StartTerminal { session, name, command });
+                let talk = self.talks.get(&session).filter(|_| self.sessions.get(&session).is_none());
+                let folder = talk.map(|talk| talk.directory.clone());
+                self.file(ticket, files::What::StartTerminal { session, folder, name, command });
             }
             Command::EndTerminal { terminal } => {
                 let runs_in = self.terminals.iter().find(|(_, terminals)| terminals.contains(&terminal));

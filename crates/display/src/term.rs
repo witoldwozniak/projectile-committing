@@ -24,8 +24,6 @@ pub struct Terminals {
     open: HashMap<String, Open>,
     /// Sessions whose terminals were asked for.
     asked: std::collections::HashSet<String>,
-    /// Conversations and names of those that start once the harness has the conversation, which begins with its first message.
-    waiting: std::collections::HashSet<(String, String)>,
     /// What the user pastes into which terminal, when they have to say yes first.
     pasting: Option<(String, String)>,
 }
@@ -39,6 +37,8 @@ impl Terminals {
 }
 
 struct Open {
+    /// The conversation or thread it belongs to.
+    of: String,
     session: TerminalSession,
     /// Columns and rows that the program was told.
     size: Cell<(u16, u16)>,
@@ -103,22 +103,16 @@ fn find<H: DisplayHost>(s: &H, session: &str, name: &str) -> Option<(String, boo
     Some((found.id.clone(), found.runs))
 }
 
-/// Whether nothing was sent in this conversation yet. The harness doesn't have it, so nothing can run in it.
-fn is_unsent<H: DisplayHost>(s: &H, session: &str) -> bool {
-    s.store().session(session).is_none() && s.draft(session).is_some()
-}
-
-/// Starts a terminal. In a conversation that nothing was sent in yet, [`poll`] does it after the first message.
-pub fn start<H: DisplayHost>(s: &mut H, session: &str, name: &str) {
-    if !is_unsent(s, session) {
-        s.send(Command::StartTerminal { session: session.to_owned(), name: name.to_owned(), command: None });
-    }
-}
-
 /// Breaks the connection to the terminal `id`.
 #[cfg(test)]
 pub fn break_off<H: DisplayHost>(s: &mut H, id: &str) {
     s.display_mut().terminals.open.get_mut(id).expect("it is open").broken = true;
+}
+
+/// Whether the window is attached to the terminal `id`.
+#[cfg(test)]
+pub fn is_open<H: DisplayHost>(s: &H, id: &str) -> bool {
+    s.display().terminals.open.contains_key(id)
 }
 
 /// How many columns the terminal `id` has.
@@ -132,14 +126,6 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
     let mut changed = false;
     for seen in seen {
         let Item::Terminal { name } = &seen.item else { continue };
-        let place = (seen.session.clone(), name.clone());
-        if is_unsent(s, &seen.session) {
-            changed |= s.display_mut().terminals.waiting.insert(place);
-            continue;
-        }
-        if s.display_mut().terminals.waiting.remove(&place) {
-            start(s, &seen.session, name);
-        }
         if s.display_mut().terminals.asked.insert(seen.session.clone()) {
             s.send(Command::Terminals { session: seen.session.clone() });
         }
@@ -151,6 +137,7 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
                 Ok(session) => {
                     // It hears its size below. Until then it holds back what is typed.
                     let open = Open {
+                        of: seen.session.clone(),
                         session,
                         size: Cell::new((0, 0)),
                         drawn: 0,
@@ -175,12 +162,10 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
         changed |= std::mem::replace(&mut open.drawn, now) != now;
     }
     // One whose program was ended and forgotten.
-    let gone = |id: &String| {
-        s.store().sessions().all(|session| {
-            s.store().talk(&session.id).is_none_or(|talk| talk.terminals.iter().all(|one| one.id != *id))
-        })
+    let gone = |(id, open): &(&String, &Open)| {
+        s.store().talk(&open.of).is_none_or(|talk| talk.terminals.iter().all(|one| one.id != **id))
     };
-    let gone: Vec<String> = s.display().terminals.open.keys().filter(|id| gone(id)).cloned().collect();
+    let gone: Vec<String> = s.display().terminals.open.iter().filter(gone).map(|(id, _)| id.clone()).collect();
     gone.iter().for_each(|id| drop(s.display_mut().terminals.open.remove(id)));
     changed
 }
@@ -192,14 +177,11 @@ fn key(id: &str) -> String {
 pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
     let look: &Look = s.look();
     let Some((id, runs)) = find(s, session, name) else {
-        let place = (session.to_owned(), name.to_owned());
-        if s.display().terminals.waiting.contains(&place) {
-            let words = format!("{name} starts with your first message");
-            return frame::note(look, &words, "A conversation begins with it, and terminals belong to a conversation.");
-        }
-        let button = look::button(look, "terminal-start", "Start it")
-            .on_press(move |s: &mut H, _: &mut Tx| start(s, &place.0, &place.1));
-        return frame::note(look, &format!("Nothing runs as {name}"), "").child(button);
+        let (start, words) = ((session.to_owned(), name.to_owned()), format!("Nothing runs as {name}"));
+        let button = look::button(look, "terminal-start", "Start it").on_press(move |s: &mut H, _: &mut Tx| {
+            s.send(Command::StartTerminal { session: start.0.clone(), name: start.1.clone(), command: None });
+        });
+        return frame::note(look, &words, "").child(button);
     };
     let open = s.display().terminals.open.get(&id);
     let status = open.map(Open::status);
@@ -584,7 +566,7 @@ mod tests {
         let attach = || {
             let made = TerminalSession::spawn_stream(TerminalConfig::default(), None, std::sync::Arc::new(|| {}));
             let (session, program) = made.unwrap();
-            (Open { session, size: Cell::new((0, 0)), drawn: 0, broken: false }, program)
+            (Open { of: String::new(), session, size: Cell::new((0, 0)), drawn: 0, broken: false }, program)
         };
         let ((works, _keeps), (broke, program)) = (attach(), attach());
         program.exit(None);
@@ -594,7 +576,7 @@ mod tests {
             std::thread::yield_now();
         }
         let open = HashMap::from([("pty_1".to_owned(), works), ("pty_2".to_owned(), broke)]);
-        let mut terminals = Terminals { open, asked: ["ses_root".to_owned()].into(), ..Terminals::default() };
+        let mut terminals = Terminals { open, asked: ["ses_root".to_owned()].into(), pasting: None };
         terminals.gap();
         assert_eq!(terminals.open.keys().collect::<Vec<_>>(), ["pty_1"]);
         assert!(terminals.asked.is_empty());
