@@ -132,7 +132,7 @@ change the tests' workflow file.
 | `config/pull-requests/` | `review_pull` and `merge_pull`. `rules.ts` decides, `github.ts` talks to GitHub |
 | `config/canvas/` | `canvas_show`, `canvas_close` and `canvas_look`, and what the window asks. The calls are in [format/](../format/README.md). `layout.ts` splits the canvas, `files.ts` says which files may be shown, `store.ts` keeps each canvas in OpenCode's plugin storage |
 | `config/test-server.ts` | A real OpenCode server for the tests |
-| `test-port.ts` | A port that a test's server can have |
+| `test-port.ts` | A port that a test's server can have, and another one when somebody else is quicker |
 | `start.ts` | Starts the program that delivers to agents ([crates/delivery](../crates/delivery/README.md)), which starts the tracker, then the server and the window |
 | `needs.ts` | What the installation needs to build everything |
 | `control.ts` | How a second start reaches the team that runs |
