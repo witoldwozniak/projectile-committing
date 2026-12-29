@@ -12,7 +12,7 @@ use types::rules::{Contradicted, contradicted, outcome, project_of};
 use types::tracker::{
     Author, Bookmark, Change, Content, Edit, Forward, MessageRef, Reaction, Reminder, Reply, Rule, RuleState, new_id,
 };
-use types::{Command, Message, Prompt, Store, Ticket, Time};
+use types::{Command, Message, Prompt, Store, Ticket, Time, naming};
 
 use crate::page::{Marks, Page, count, place, said};
 use crate::state::{Kind, Menu, Saving, Sending, Step, Toggle, Way, Writing, source, thread_fold};
@@ -146,7 +146,8 @@ pub(crate) fn send_reply<H: ConversationHost>(s: &mut H, session: &str, root: &s
 fn begin_edit<H: ConversationHost>(s: &mut H, on: &On) {
     let Some(words) = words(s, on) else { return };
     let edits = &mut s.conversation_mut().room_mut(&on.0.session).edits;
-    let writing = edits.entry(on.0.message.clone()).or_insert_with(|| Writing { edit: focused(&words), saving: false });
+    let writing =
+        edits.entry(on.0.message.clone()).or_insert_with(|| Writing { edit: corrected(&words), saving: false });
     writing.edit.focused = true;
 }
 
@@ -155,7 +156,7 @@ pub(crate) fn save_edit<H: ConversationHost>(s: &mut H, session: &str, message: 
     let on = On::new(session, message);
     let edits = &s.conversation().room(session).edits;
     let Some(writing) = edits.get(message).filter(|writing| !writing.saving) else { return };
-    let text = writing.edit.text.trim().to_owned();
+    let text = agent_reads(&writing.edit).trim().to_owned();
     if words(s, &on).as_deref() == Some(&text) {
         s.conversation_mut().room_mut(session).edits.remove(message);
         return;
@@ -225,6 +226,40 @@ pub(crate) fn focused(words: &str) -> TextEdit {
     let mut edit = TextEdit::new(words);
     edit.focused = true;
     edit
+}
+
+/// The same for a message that the user corrects. A thread that it names stands there as one piece, by its name alone.
+pub(crate) fn corrected(words: &str) -> TextEdit {
+    let mut edit = TextEdit::new("");
+    let mut at = 0;
+    for thread in naming::named(words) {
+        edit.insert(&words[at..thread.start]);
+        edit.insert_pill(naming::chip(thread.session), &words[thread.start..thread.name_ends]);
+        at = thread.end;
+    }
+    edit.insert(&words[at..]);
+    let marks = edit.marks().to_vec();
+    // It starts like this, so there is nothing to undo.
+    let mut edit = focused(&edit.text);
+    edit.set_marks(marks);
+    edit.set_caret(edit.text.len());
+    edit
+}
+
+/// What the agent reads of a correction: the threads that are still named in it have their ids again.
+fn agent_reads(edit: &TextEdit) -> String {
+    let (mut words, mut at) = (String::new(), 0);
+    for (piece, id) in edit.pills() {
+        words.push_str(&edit.text[at..piece.start]);
+        let label = &edit.text[piece.clone()];
+        match naming::of_chip(id) {
+            Some(session) => words.push_str(&naming::name(label, session)),
+            // A file or a model, copied from the text box.
+            None => words.push_str(label),
+        }
+        at = piece.end;
+    }
+    words + &edit.text[at..]
 }
 
 // Rules out of corrections

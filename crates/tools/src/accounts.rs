@@ -33,6 +33,8 @@ const KEPT: &str = "OpenCode keeps it unencrypted in a file that only your user 
 #[derive(Default)]
 pub(crate) struct State {
     services: Option<Result<Vec<Service>, String>>,
+    /// Why the last look didn't work, while an older list still shows. A key may be in the middle of being typed there.
+    outdated: Option<String>,
     /// The answer to this is awaited. An older one doesn't count.
     looks: Option<Ticket>,
     /// It was asked since something changed.
@@ -260,10 +262,15 @@ pub(crate) fn hear<H: ToolsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         Update::Accounts { ticket, told: Told::Services(all) } if state.looks == Some(*ticket) => {
             state.looks = None;
             state.services = Some(Ok(all.clone()));
+            state.outdated = None;
         }
         Update::Refused { ticket, why } if state.looks == Some(*ticket) => {
             state.looks = None;
-            state.services = Some(Err(why.words().to_owned()));
+            let why = why.words().to_owned();
+            match state.services {
+                Some(Ok(_)) => state.outdated = Some(why),
+                _ => state.services = Some(Err(why)),
+            }
         }
         Update::Accounts { ticket, .. } | Update::Done(ticket) | Update::Refused { ticket, .. } => {
             let Some((_, doing)) = state.waits.take_if(|(waits, _)| waits == ticket) else { return };
@@ -422,16 +429,21 @@ pub fn view<H: ToolsHost>(s: &H) -> El {
             .fill(look.raised)
             .child(done)
     });
+    let failed = |why: String| words(why, text::BODY, look.failed).role("alert").w_full().wrap();
+    // It has a key, so what stands below keeps its place when this comes or goes.
+    let outdated = state.outdated.as_ref().map(|why| {
+        failed(format!("What stands here may be outdated. OpenCode was asked again, and it didn't work: {why}"))
+            .key("accounts-outdated")
+    });
     let body = match &state.services {
         None => vec![words("Asking OpenCode which services there are…".into(), text::BODY, look.muted)],
         Some(Err(why)) => {
-            let why = format!("Which services there are can't be told now: {why}");
-            vec![words(why, text::BODY, look.failed).role("alert").w_full().wrap()]
+            vec![failed(format!("Which services there are can't be told now: {why}"))]
         }
         Some(Ok(all)) => vec![signed_in(s, all), others(s, all)],
     };
     let inside = col().w_full().max_w(WIDTH).px(space::XL).pt(space::L).pb(space::XL).gap(space::XL);
-    let inside = inside.children(done).children(to_paste(s)).children(waiting(s)).children(body);
+    let inside = inside.children(outdated).children(done).children(to_paste(s)).children(waiting(s)).children(body);
     col()
         .key("accounts-page")
         .role("main")
@@ -902,6 +914,13 @@ fn typing(look: Look) -> Window {
     stage
 }
 
+/// The services were asked for again meanwhile.
+fn outdated(look: Look) -> Window {
+    let mut stage = typing(look);
+    stage.tools_mut().accounts.outdated = Some("The server doesn't answer.".into());
+    stage
+}
+
 fn asking(look: Look) -> Window {
     let mut stage = stage(look, services());
     let mut open = Open::new("github-copilot", 0);
@@ -946,6 +965,7 @@ pub(crate) fn scenes() -> Vec<Scene> {
     vec![
         scene("accounts/none", "Nobody is signed in anywhere yet", (900.0, 560.0), |look| stage(look, services())),
         scene("accounts/key", "A key is typed for a service", (900.0, 680.0), typing),
+        scene("accounts/outdated", "The same while a new look didn't work", (900.0, 720.0), outdated),
         scene("accounts/asks", "A service that wants to know more first", (900.0, 760.0), asking),
         scene("accounts/browser", "A sign-in that waits for the browser", (900.0, 900.0), in_the_browser),
         scene("accounts/wrong", "A sign-in that didn't work", (900.0, 760.0), went_wrong),

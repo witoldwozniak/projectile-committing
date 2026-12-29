@@ -731,6 +731,36 @@ fn a_correction_stays_in_its_field_until_the_tracker_has_it() {
 }
 
 #[test]
+fn a_correction_shows_the_names_of_threads_and_the_agent_still_gets_their_ids() {
+    let (one, other) = (types::naming::name("#lamp", "ses_one"), types::naming::name("#lamp", "ses_other"));
+    let said = format!("Look at {one} and {other}, please.");
+    let mut drawn = open(with(Look::dark(), vec![user("m01", 1, &said)], Vec::new()));
+    let says = |drawn: &Runtime<Window>| drawn.state.part.room(ROOM).edits["m01"].edit.text.clone();
+    let begin = |drawn: &mut Runtime<Window>| {
+        press(drawn, "m01", "more-m01");
+        run(drawn, 60);
+        click(drawn, "do-edit-m01");
+        run(drawn, 5);
+    };
+    begin(&mut drawn);
+    assert_eq!(says(&drawn), "Look at #lamp and #lamp, please.");
+    assert!(!words(&mut drawn).contains("ses_"), "nobody reads an id");
+    enter(&mut drawn, Mods::NONE);
+    assert!(drawn.state.done.is_empty(), "nothing was corrected");
+
+    // The second of the two threads has the same name as the first, which goes.
+    begin(&mut drawn);
+    drawn.update(|s, _| {
+        let edit = &mut s.part.room_mut(ROOM).edits.get_mut("m01").expect("it is corrected").edit;
+        edit.set_selection(8, 18);
+    });
+    typed(&mut drawn, "only ");
+    assert_eq!(says(&drawn), "Look at only #lamp, please.");
+    enter(&mut drawn, Mods::NONE);
+    assert_eq!(stored(&drawn)["fields"]["text"], format!("Look at only {other}, please."));
+}
+
+#[test]
 fn a_note_stays_until_the_message_is_passed_on() {
     let mut drawn = scene("conversation/chat");
     press(&mut drawn, "m08", "forward-m08");
