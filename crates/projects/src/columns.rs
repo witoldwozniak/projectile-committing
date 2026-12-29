@@ -90,6 +90,11 @@ pub fn view<H: ProjectsHost>(s: &H, room: f32, chat: El, display: El) -> El {
     row().key("columns").w_full().h_full().min_w(0.0).child(first).child(line).child(second).children(cover)
 }
 
+/// Whether Rune's path `path` leads into the column with the display.
+pub fn is_in_display(path: &str) -> bool {
+    path.split('/').any(|part| part == DISPLAY.0)
+}
+
 /// Which column has the keyboard: whether it is the display. `None`: neither.
 pub fn typing_in_display(tx: &Tx) -> Option<bool> {
     let within = |key: &str| tx.focus_within(key);

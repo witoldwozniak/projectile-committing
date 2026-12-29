@@ -1104,10 +1104,13 @@ fn whoever_closes_something_with_a_key_goes_on_in_the_text_box() {
     drawn.update(|s, _| s.problem = Some("Something is wrong.".into()));
     frames(&mut drawn);
     goes_to(&mut drawn, "close-problem");
+    // Another line comes above it, and leaves the keyboard on the button.
+    drawn.update(|s, _| s.store.apply(types::Update::Offline("The server is away.".into())));
+    frames(&mut drawn);
     drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
     drawn.key_up(KeyEvent { key: Key::Enter, mods: Mods::NONE });
     frames(&mut drawn);
-    assert!(drawn.state.problem.is_none());
+    assert_eq!(drawn.state.problem, None);
     types(&mut drawn, " here");
     assert_eq!(text(&drawn, HERE), " here");
 }
@@ -1502,6 +1505,22 @@ fn enter_sends_nothing_right_after_the_keyboard_moved_by_itself() {
     press(&mut drawn, Key::Enter);
     press(&mut drawn, Key::Enter);
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("lo\n\n".into(), "Hel".into()));
+    // They had only clicked into it.
+    let mut drawn = as_it_runs(THERE);
+    hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", {
+        json!({"session": HERE, "canvas": {"revision": 2, "next": 3, "front": 0, "ratio": 0.5, "sides": []}})
+    });
+    clicks(&mut drawn, "display-address");
+    let tab = json!({"id": "3", "item": {"kind": "chat", "session": THERE}, "by": "agent", "shown": 3});
+    let canvas = json!({"revision": 3, "next": 4, "front": 0, "ratio": 0.5, "sides": [{"open": "3", "tabs": [tab]}]});
+    says(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    letters(&mut drawn);
+    press(&mut drawn, Key::Enter);
+    assert_eq!(text(&drawn, HERE), "lo\n");
+    let mut drawn = covered();
+    letters(&mut drawn);
+    press(&mut drawn, Key::Enter);
     // They stop for a moment, click, or go back a letter: now they know where they are.
     (0..40).for_each(|_| _ = drawn.frame(1.0 / 60.0));
     press(&mut drawn, Key::Enter);
@@ -1546,4 +1565,120 @@ fn whoever_types_on_when_their_chat_is_deleted_loses_nothing() {
     hears(&mut drawn, THERE, "session.deleted", json!({}));
     types(&mut drawn, "two");
     assert_eq!(text(&drawn, HERE), "two");
+}
+
+/// The open conversation and the one that the app would show instead are deleted at the same time, while somebody types on the
+/// display. The next letters go into the message of the new one, and an Enter sends it nowhere yet.
+#[test]
+fn whoever_types_on_when_all_is_deleted_loses_nothing_and_sends_nothing() {
+    for field in ["address", "own", "chat"] {
+        let mut drawn = as_it_runs(if field == "chat" { THERE } else { THREAD });
+        if field == "chat" {
+            clicks(&mut drawn, &in_text_box(THERE));
+        } else if field == "own" {
+            hears(&mut drawn, THREAD, "form.created", question());
+            clicks(&mut drawn, "own-frm_1-k");
+        } else {
+            clicks(&mut drawn, "display-plus");
+            clicks(&mut drawn, "display-address");
+        }
+        types(&mut drawn, "one");
+        says(&mut drawn, if field == "chat" { THREAD } else { THERE }, "session.deleted", json!({}));
+        hears(&mut drawn, HERE, "session.deleted", json!({}));
+        let new = drawn.state.here().to_owned();
+        types(&mut drawn, "two");
+        drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+        frames(&mut drawn);
+        let written = text(&drawn, &new);
+        assert!(written.ends_with("two\n"), "{field}: {written:?} in {new}, {:?}", has_keyboard(&drawn));
+    }
+}
+
+/// The field for an answer goes when somebody else answers. What was written is in the message then, which nobody meant to
+/// send.
+#[test]
+fn enter_sends_nothing_right_after_a_question_was_answered_elsewhere() {
+    let mut drawn = as_it_runs(THERE);
+    types(&mut drawn, "Half a message");
+    hears(&mut drawn, HERE, "form.created", question());
+    clicks(&mut drawn, "own-frm_1-k");
+    types(&mut drawn, "on the ");
+    hears(&mut drawn, HERE, "form.replied", json!({"id": "frm_1", "answer": {}}));
+    types(&mut drawn, "roof");
+    drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+    frames(&mut drawn);
+    let written = text(&drawn, HERE);
+    assert!(
+        written.contains("Half a message") && written.contains("on the") && written.contains("roof"),
+        "{written:?}"
+    );
+}
+
+/// The letter comes in the same frame as the news that the question is over.
+#[test]
+fn the_last_letter_of_an_answer_is_not_lost_when_its_question_goes() {
+    let mut drawn = as_it_runs(THERE);
+    hears(&mut drawn, HERE, "form.created", question());
+    clicks(&mut drawn, "own-frm_1-k");
+    types(&mut drawn, "on the roo");
+    drawn.key(KeyEvent { key: Key::Text("f".into()), mods: Mods::NONE });
+    hears(&mut drawn, HERE, "form.replied", json!({"id": "frm_1", "answer": {}}));
+    assert_eq!(text(&drawn, HERE), "on the roof");
+}
+
+/// A narrow window shows only the display. What they type in there goes, and there is no other chat in it.
+#[test]
+fn a_narrow_window_shows_the_chat_when_what_somebody_types_in_goes() {
+    for (all, card) in [(false, false), (true, false), (true, true)] {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(THERE));
+        if card {
+            hears(&mut drawn, THERE, "permission.asked", approval(THERE));
+        }
+        types(&mut drawn, "one");
+        drawn.set_viewport((700.0, 800.0), 1.0);
+        frames(&mut drawn);
+        assert!(drawn.find(&in_text_box(HERE)).is_none());
+        if all {
+            says(&mut drawn, THREAD, "session.deleted", json!({}));
+            hears(&mut drawn, HERE, "session.deleted", json!({}));
+        } else {
+            let canvas = json!({"revision": 2, "next": 3, "front": 0, "ratio": 0.5, "sides": []});
+            let data = json!({"session": HERE, "canvas": canvas});
+            hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", data);
+        }
+        types(&mut drawn, "two");
+        let here = drawn.state.here().to_owned();
+        assert_eq!(text(&drawn, &here), "two", "all: {all}, card: {card}, {:?}", has_keyboard(&drawn));
+    }
+}
+
+/// The same when the question is a thread's that has no text box: its words go into the message of the conversation.
+#[test]
+fn the_last_letter_of_an_answer_goes_with_the_others() {
+    for before in [false, true] {
+        let mut drawn = as_it_runs(THREAD);
+        hears(&mut drawn, THREAD, "form.created", question());
+        clicks(&mut drawn, "own-frm_1-k");
+        types(&mut drawn, "on the r");
+        // Several can come in one frame.
+        let letter = |drawn: &mut Runtime<App>| {
+            for letter in ["o", "o", "f"] {
+                drawn.key(KeyEvent { key: Key::Text(letter.into()), mods: Mods::NONE });
+                drawn.key_up(KeyEvent { key: Key::Text(letter.into()), mods: Mods::NONE });
+            }
+        };
+        if before {
+            letter(&mut drawn);
+        }
+        says(&mut drawn, THREAD, "form.replied", json!({"id": "frm_1", "answer": {}}));
+        if !before {
+            letter(&mut drawn);
+        }
+        frames(&mut drawn);
+        assert_eq!(text(&drawn, HERE), "on the roof", "before: {before}");
+        // They don't stop, and nothing has the keyboard there.
+        types(&mut drawn, "!");
+        assert_eq!(text(&drawn, HERE), "on the roof!");
+    }
 }

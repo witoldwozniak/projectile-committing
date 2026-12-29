@@ -216,14 +216,16 @@ pub fn troubles(s: &App, p: &Pal, words: Vec<String>) -> Vec<El> {
     if let Some(problem) = &s.problem {
         let close = icon_button(p, "close-problem", "Close this message", &icons::CLOSE_SMALL)
             .on_press(|s: &mut App, _: &mut Tx| s.problem = None);
-        lines.extend(said(p, vec![problem.clone()]).into_iter().map(|line| line.child(close.clone())));
+        lines.extend(said(p, vec![problem.clone()]).into_iter().map(|line| line.key("problem").child(close.clone())));
     }
     lines
 }
 
+/// Each has a key of its own, so that a button on another one keeps the keyboard when one comes or goes.
 fn said(p: &Pal, words: Vec<String>) -> Vec<El> {
     let line = |words: String| {
         row()
+            .key(format!("says-{words}"))
             .px(24.0)
             .py(4.0)
             .gap(8.0)
@@ -232,7 +234,8 @@ fn said(p: &Pal, words: Vec<String>) -> Vec<El> {
             .role("alert")
             .child(text(words).selectable(true).font(UI).color(p.muted).wrap_anywhere().shrink().min_w(0.0))
     };
-    words.into_iter().map(line).collect()
+    let mut before = std::collections::HashSet::new();
+    words.into_iter().filter(|words| before.insert(words.clone())).map(line).collect()
 }
 
 pub fn icon_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon) -> El {

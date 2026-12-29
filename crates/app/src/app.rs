@@ -758,6 +758,7 @@ impl App {
     fn leave_deleted(&mut self, tx: &mut Tx) {
         let Some(instead) = self.instead.take() else { return };
         let gone = self.open.clone();
+        keyboard::surprises(self, tx);
         if self.page != Page::Talk {
             // Nobody looked at it, so its project opens on whatever is the latest there.
             let kept = self.text_box.state.draft(&instead).is_some();
