@@ -432,6 +432,21 @@ fn a_message_to_a_conversation_that_exists_never_starts_one() {
     assert_eq!(app.writing().edit.text, "Hello");
 }
 
+#[test]
+fn a_project_with_only_a_draft_opens_that() {
+    let mut app = app();
+    let tx = &mut Tx::default();
+    arrive(&mut app, Vec::new());
+    app.open_new("/notes".into(), tx);
+    let draft = app.here().to_owned();
+    app.writing_mut().edit = TextEdit::new("half a thought");
+    app.go(Place::Home, tx);
+    // The next window doesn't know what was open last in it.
+    app.last.clear();
+    app.go(Place::Project("/notes".into()), tx);
+    assert_eq!(app.here(), draft);
+}
+
 /// The server's list comes after the drafts.
 #[test]
 fn a_draft_of_the_last_window_is_no_new_conversation() {

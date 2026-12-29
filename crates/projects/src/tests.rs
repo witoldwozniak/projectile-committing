@@ -452,7 +452,10 @@ fn a_folder_with_everything_in_it_opens_only_when_the_user_means_it() {
     for typed in [home.clone(), format!("{home}/../{name}/"), "~".into(), "~/".into()] {
         assert!(enter(&typed).contains("This is your home folder"), "{typed}");
     }
-    assert!(enter("/").contains("Your home folder is in there"));
+    // Such as /home, and what is above that.
+    for above in std::path::Path::new(&home).ancestors().skip(1) {
+        assert!(enter(above.to_str().unwrap()).contains("Your home folder is in there"), "{above:?}");
+    }
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert_eq!(drawn.state.done, [Done::Went(Place::New("/".into()))]);
 }

@@ -594,10 +594,13 @@ impl App {
         found
     }
 
-    /// Shows a project: the conversation that was last open in it, otherwise its latest one, otherwise a new one.
+    /// Shows a project: the conversation that was last open in it, otherwise its latest one, otherwise one that only holds
+    /// what the person wrote, otherwise a new one.
     pub fn open_project(&mut self, home: &str, tx: &mut Tx) {
         let last = self.last.get(home).filter(|id| self.can_open(id));
-        match last.cloned().or_else(|| self.store.conversations(home).first().map(|session| session.id.clone())) {
+        let latest = || self.store.conversations(home).first().map(|session| session.id.clone());
+        let written = || self.drafts_in(home).first().map(|draft| draft.session.clone());
+        match last.cloned().or_else(latest).or_else(written) {
             Some(session) => self.open(&session, tx),
             None => self.open_new(home.to_owned(), tx),
         }
