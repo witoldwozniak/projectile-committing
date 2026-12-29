@@ -75,6 +75,8 @@ pub struct App {
     agents: Box<dyn Agents>,
     tracker: Box<dyn Tracker>,
     keeper: Box<dyn Keeper>,
+    /// Whose an attempt in a duel is stays hidden here too, until the user has chosen.
+    blind: types::Blind,
     window: Option<Box<dyn Window>>,
     /// When to ask it for the colors, and whether to ask once more when one is missing.
     colors: (Option<f64>, bool),
@@ -144,6 +146,7 @@ impl App {
             agents,
             tracker,
             keeper,
+            blind: types::Blind::default(),
             window: None,
             colors: (None, false),
             heard: Store::default(),
@@ -267,7 +270,17 @@ impl App {
             projects::hear(self, update, tx);
             display::hear(self, update, tx);
         }
-        for update in self.tracker.poll() {
+        let heard = self.tracker.poll().into_iter().map(|update| self.blind.hear_tracker(update));
+        let (told, said): (Vec<_>, Vec<_>) = heard.unzip();
+        // The parts hear of it before the next frame.
+        for update in said.into_iter().flatten() {
+            self.know(update);
+            self.waker.iter().for_each(|wake| wake());
+        }
+        for command in self.blind.commands() {
+            self.ask(command);
+        }
+        for update in told.into_iter().flatten() {
             changed = true;
             if let tracker::Update::Refused { why, .. } = &update
                 && !projects::stops_again(self, &update)
@@ -342,9 +355,21 @@ impl App {
             {
                 continue;
             }
-            self.heard.apply(update.clone());
-            self.news.push(update);
+            self.blind.hear(update).into_iter().for_each(|update| self.know(update));
         }
+    }
+
+    fn know(&mut self, update: Update) {
+        self.heard.apply(update.clone());
+        self.news.push(update);
+    }
+
+    fn ask(&mut self, command: Command) -> Ticket {
+        let ticket = self.agents.send(command.clone());
+        let more = self.blind.asked(ticket, &command);
+        let more = more.into_iter().map(|command| self.agents.send(command)).collect::<Vec<_>>();
+        self.blind.parts(ticket, more);
+        ticket
     }
 
     fn hear(&mut self, update: &Update) {
@@ -559,7 +584,7 @@ impl App {
         let session = session.unwrap_or_else(|| {
             let session = self.agents.session_id();
             self.asked.insert(session.clone());
-            self.agents.send(Command::Open { session: session.clone(), directory: home.clone() });
+            self.ask(Command::Open { session: session.clone(), directory: home.clone() });
             session
         });
         self.project = Some(home.clone());
@@ -737,7 +762,7 @@ impl Host for App {
             let why = "There is no connection to the computer yet. Try again when it is back.";
             self.refuse(command, Refusal::Failed(why.into()))
         } else {
-            self.agents.send(command)
+            self.ask(command)
         };
         self.take_in();
         // The rest is heard before the next frame.
@@ -900,6 +925,9 @@ impl projects::ProjectsHost for App {
     fn same_folders(&self) -> bool {
         // The folders are the computer's, and the phone can't pick one of those.
         false
+    }
+    fn open_duel(&mut self, _: &str, _: &mut Tx) {
+        self.say("A duel is compared and decided on the computer.".into());
     }
     fn written_in(&self, home: &str) -> Vec<&str> {
         let new = |draft: &&Draft| self.store().session(&draft.session).is_none() && draft.summary().words.is_some();

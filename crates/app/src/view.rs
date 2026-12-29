@@ -50,7 +50,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     s.display.alone.set(s.page == Page::Talk && !projects::shows_chat(s, room));
     let page = match s.page {
         Page::Start => {
-            let places = ::projects::Places { overview: overview::view(s), ..::projects::Places::default() };
+            let places =
+                ::projects::Places { overview: overview::view(s), duels: ::duel::list(s), ..Default::default() };
             projects::home(s, p, places)
         }
         Page::Setup => {
@@ -64,7 +65,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let line = voice::line(s, bar);
     let (overlays, popup, closing) = (session_view::overlays(s, p, cx), popup::view(s, p), closing::layer(s));
     let (width, height) = cx.window_size();
+    let duel = ::duel::layer(s);
     let covered = !overlays.is_empty()
+        || duel.is_some()
         || !popup.is_empty()
         || closing.is_some()
         || s.right_click.is_some()
@@ -84,6 +87,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .child(rune::col().grow(1.0).min_w(0.0).h_full().fill(p.bg_base).children(line).child(page))
         .children(overlays)
         .children(dialog)
+        .children(duel)
         .children(popup)
         .children(closing)
         .child(

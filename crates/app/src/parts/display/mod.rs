@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 use display::{DisplayHost, Drawn, Id, OwnPage, Raw, State, TerminalConfig, TerminalSession};
-use host::Beside;
+use host::{Beside, Host};
 use pdf::{Pdf, PdfHost, Pdfs};
 use rune::{El, Tx, Waker};
 use serde_json::Value;
@@ -68,6 +68,9 @@ impl DisplayHost for App {
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String> {
         self.agents.terminal(id, config, App::waker(self))
     }
+    fn duel(&self, duel: &str) -> El {
+        ::duel::view(self, duel)
+    }
     fn edits(&self, file: &Id) -> bool {
         editors::edits(self, file)
     }
@@ -90,7 +93,9 @@ impl DisplayHost for App {
         editors::pages(self)
     }
     fn more(&self, session: &str) -> Vec<El> {
-        editors::buttons(self, session)
+        let button = look::button(Host::look(self), "open-duel", "Duel: one task for several models");
+        let duel = button.on_press(|s: &mut App, tx: &mut Tx| ::duel::open_start(s, tx));
+        editors::buttons(self, session).into_iter().chain([duel]).collect()
     }
     fn notice(&self, session: &str) -> Option<El> {
         editors::notice(self, session)

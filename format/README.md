@@ -308,11 +308,11 @@ folder, each with the issue or report that it stays for (`linked`), if there is 
 `.projectile/new/` again. `keep` moves a new file into the session's folder, under the next free name when its own is taken,
 and changes its tabs, which `changed` brings.
 
-The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals and the chats of
-other sessions, with the names that `types::Item` has. A web page with the `profile` `user` gets the user's sign-ins, and
-its `address` is only a name, `page-…`: which page it is, the window alone knows, and the plugin refuses a real address
-there. Agents hear of it as "a page of the user's". The plugin never gives an agent such a page: without a profile it is
-the agents' own. An editor's file and a PDF are files too.
+The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals, the chats of
+other sessions, and the results of a duel, which only the user opens, with the names that `types::Item` has. A web page
+with the `profile` `user` gets the user's sign-ins, and its `address` is only a name, `page-…`: which page it is, the
+window alone knows, and the plugin refuses a real address there. Agents hear of it as "a page of the user's". The plugin
+never gives an agent such a page: without a profile it is the agents' own. An editor's file and a PDF are files too.
 
 The name `command-center.canvas` is the program's old one. OpenCode keeps the plugin's data under it, so with another
 name every display would be empty. A display that an older version kept, with panes in place of tabs, is turned into this
