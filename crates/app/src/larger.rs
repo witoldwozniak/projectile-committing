@@ -1,9 +1,10 @@
 //! How much larger everything is drawn, because the text on the user's desktop is larger than usual. Rune knows it from
 //! GNOME's settings (`Cx::system_text_scale`). KDE Plasma has no such number: there it is the size of the general font.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 
-use rune::Cx;
+use rune::{Cx, Tx};
 
 /// The size of Plasma's general font, in points, when nobody changed it.
 const USUAL: f32 = 10.0;
@@ -46,6 +47,47 @@ pub fn draw<S>(cx: &mut Cx<S>, chose: Option<u16>, more: f32) -> (f32, [f32; 2])
     cx.zoom(larger);
     // Rune counts it in these points already. Right after a change it still has the old ones, and then the view is built again.
     (larger, cx.window_size().into())
+}
+
+/// The size of one of the small windows that open without the main one. It grows with what is in it, or its buttons would
+/// have no room.
+pub struct Small {
+    usual: (f32, f32),
+    chose: Option<u16>,
+    more: f32,
+    larger: Cell<f32>,
+    /// As large as it was made for.
+    made_for: f32,
+}
+
+impl Small {
+    /// `usual`: how large the window is while everything has its usual size.
+    pub fn new(usual: (f32, f32), chose: Option<u16>, more: f32) -> Small {
+        Small { usual, chose, more, larger: Cell::new(1.0), made_for: 1.0 }
+    }
+
+    /// As the user has it in the settings and on the desktop.
+    pub fn as_chosen(usual: (f32, f32)) -> Small {
+        Small::new(usual, crate::kept::size(), by_plasma())
+    }
+
+    pub fn draw<S>(&self, cx: &mut Cx<S>) {
+        self.larger.set(draw(cx, self.chose, self.more).0);
+    }
+
+    /// Gives the window the room that this needs, once for each size. Returns whether it did.
+    pub fn fit(&mut self, tx: &mut Tx) -> bool {
+        let room = self.room();
+        room.iter().for_each(|room| tx.resize_window_instant(*room));
+        room.is_some()
+    }
+
+    /// The room that it needs now, unless the window was already made for that.
+    pub fn room(&mut self) -> Option<(f32, f32)> {
+        let larger = self.larger.get();
+        let before = std::mem::replace(&mut self.made_for, larger);
+        (before != larger).then_some((self.usual.0 * larger, self.usual.1 * larger))
+    }
 }
 
 #[cfg(test)]

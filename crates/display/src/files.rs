@@ -312,6 +312,8 @@ impl Files {
 
     /// Changes and answers may have been missed.
     pub fn gap(&mut self) {
+        // A server that started again has forgotten it.
+        self.told.clear();
         for known in self.known.values_mut() {
             (known.asked, known.watched) = (false, false);
             match known.words_mut() {
@@ -445,8 +447,10 @@ pub fn need<H: DisplayHost>(s: &mut H, id: &Id) {
     }
 }
 
-/// Saves what the user typed, brings changes together, and tells the plugin whose files agents leave alone.
-pub fn save<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
+/// Saves what the user typed, brings changes together, and tells the plugin whose files agents leave alone. Returns whether
+/// there is something new to draw: that agents wait ends with time alone.
+pub fn save<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let mut changed = false;
     let now = s.now();
     let ids: Vec<Id> =
         s.display().files.known.iter().filter(|(_, known)| known.content.is_some()).map(|(id, _)| id.clone()).collect();
@@ -455,6 +459,7 @@ pub fn save<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
         s.display_mut().files.words_mut(&id).into_iter().for_each(|words| words.shared.seen(seen));
         s.display_mut().files.another(&id, now);
         while let Some(next) = s.display_mut().files.words_mut(&id).and_then(|words| words.shared.next(now)) {
+            changed = true;
             let (directory, path) = id.clone();
             match next {
                 Next::Read => request(s, Command::Read { directory, path }, Asked::Read(id.clone())),
@@ -467,6 +472,7 @@ pub fn save<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
         let wake = s.display_mut().files.words_mut(&id).and_then(|words| words.shared.wake());
         wake.into_iter().for_each(|at| wake_at(now, at, tx));
     }
+    changed
 }
 
 /// Whether the file is open on a display that is known here, or in the dialog.

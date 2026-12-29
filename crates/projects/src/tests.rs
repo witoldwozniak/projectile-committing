@@ -1190,6 +1190,25 @@ fn a_mark_at_the_edge_leads_to_what_waits_out_of_sight() {
     }
 }
 
+/// In a narrow window, or with everything twice as large. Nobody has to widen it to get a smaller size again.
+#[test]
+fn the_words_of_a_setting_keep_their_room_in_a_narrow_window() {
+    for width in [460.0, 700.0, 1300.0] {
+        let mut drawn = drawn_in(crate::scenes::settings(Look::dark()), (width, 4000.0));
+        settle(&mut drawn);
+        let place = |key: &str| drawn.presented(key).expect("it is drawn").0;
+        let options: Vec<[f32; 4]> = (0..8).map(|at| place(&format!("size-{at}"))).collect();
+        assert!(options.iter().all(|[left, _, wide, _]| left + wide <= width), "{width}: {options:?}");
+        let texts = drawn.elements();
+        let note =
+            texts.iter().find(|one| one.text.as_deref().is_some_and(|text| text.starts_with("Of everything in")));
+        let [left, top, wide, high] = note.expect("the note is there").rect;
+        assert!(high < 45.0, "{width}: two lines at most, and not {high}");
+        let over = |[x, y, w, h]: &[f32; 4]| *x < left + wide && left < x + w && *y < top + high && top < y + h;
+        assert!(!options.iter().any(over), "{width}: {options:?}");
+    }
+}
+
 #[test]
 fn usage_and_settings_are_one_click_away_everywhere() {
     for place in [Place::Home, Place::Session("ses_garden".into()), Place::Usage] {

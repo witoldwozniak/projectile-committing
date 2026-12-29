@@ -312,6 +312,11 @@ impl Page {
         self.open.turned.notify_all();
     }
 
+    /// Whether it was asked to, and that wasn't taken back.
+    pub fn is_to_finish(&self) -> bool {
+        self.open.desk().finish
+    }
+
     /// The earliest turn that a page can still send a change of.
     pub fn oldest(&self) -> u64 {
         let desk = self.open.desk();
