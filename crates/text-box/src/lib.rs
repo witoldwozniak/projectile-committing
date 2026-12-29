@@ -204,9 +204,15 @@ pub trait TextBoxHost: Host {
     fn sent(&mut self, _session: &str, _message: &str, _from_field: bool, _tx: &mut Tx) {}
 }
 
+/// Whether `session` still has a text box. A click or a key can be on its way when its conversation is deleted, and acts on
+/// what was drawn before. Whatever such a click or key calls asks this first, and then does nothing.
+fn is_there<H: TextBoxHost>(s: &H, session: &str) -> bool {
+    s.text_box().draft(session).is_some()
+}
+
 /// Whether the message in the text box of `session` can be handled as a whole. Says why when it can't.
 fn ready<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
-    let ready = s.text_box().draft(session).expect("an open session has a text box").ready();
+    let Some(ready) = s.text_box().draft(session).map(Draft::ready) else { return false };
     if let Err(why) = ready {
         s.say(why.into());
     }
@@ -357,13 +363,16 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     let look = s.look();
     let files = draft.files.iter().enumerate().map(|(at, file)| {
         let glyph = if file.mime.starts_with("image/") { &icons::PHOTO } else { &icons::FILE_DOCUMENT };
-        let session = draft.session.clone();
+        let (session, name) = (draft.session.clone(), file.name.clone());
         let remove = look::icon_button(look, &format!("remove-{session}-{at}"), "Take it off", &icons::CLOSE_SMALL)
             .size(least(look, 20.0), least(look, 20.0))
             .on_press(move |s: &mut H, tx: &mut Tx| {
-                let draft = s.text_box_mut().draft_mut(&session).expect("it is drawn");
-                draft.files.remove(at);
-                draft.typed();
+                let Some(draft) = s.text_box_mut().draft_mut(&session) else { return };
+                // Another one may be in its place, such as after the first of two quick clicks.
+                if draft.files.get(at).is_some_and(|file| file.name == name) {
+                    draft.files.remove(at);
+                    draft.typed();
+                }
                 focus(&session, tx);
             });
         row()

@@ -47,9 +47,11 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
 fn draw_later<H: TextBoxHost>(s: &H, session: &str, later: &Later, can: (bool, bool), changing: bool) -> El {
     let look = s.look();
     let id = &later.id;
-    let up_or_down = |s: &mut H, session: &str, id: &str, up: bool| draft(s, session).move_later(id, up);
+    let up_or_down = |s: &mut H, session: &str, id: &str, up: bool| {
+        s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.move_later(id, up));
+    };
     let buttons = tools::<H>(look, session, id, can, up_or_down, |s, session, id| {
-        if let Err(why) = draft(s, session).take_back_later(id) {
+        if let Some(Err(why)) = s.text_box_mut().draft_mut(session).map(|draft| draft.take_back_later(id)) {
             s.say(why.into());
         }
     });
@@ -65,10 +67,6 @@ fn draw_later<H: TextBoxHost>(s: &H, session: &str, later: &Later, can: (bool, b
     let words = if written.text.trim().is_empty() { "Files" } else { &written.text };
     let row = entry(look, format!("waits-{session}-{id}"), words, written.files.len(), None, Some(says), buttons);
     if changing { row.fill(look.selected) } else { row }
-}
-
-fn draft<'a, H: TextBoxHost>(s: &'a mut H, session: &str) -> &'a mut Draft {
-    s.text_box_mut().draft_mut(session).expect("it is drawn")
 }
 
 /// The messages that didn't get to the agent, or may not have, and wait beside the text box.
@@ -97,7 +95,7 @@ fn didnt_arrive<H: TextBoxHost>(s: &H, session: &str, unsent: &Unsent) -> El {
         )
     };
     fn stand<H: TextBoxHost>(s: &mut H, session: &str, id: u64, stands: Stands) {
-        s.text_box_mut().draft_mut(session).expect("it is drawn").stand(id, stands);
+        s.text_box_mut().draft_mut(session).into_iter().for_each(|draft| draft.stand(id, stands));
     }
     let whole = || unsent.why.trim_start_matches(NOT_SENT).to_owned();
     let (why, color, buttons) = match unsent.stands {
@@ -139,7 +137,7 @@ fn didnt_arrive<H: TextBoxHost>(s: &H, session: &str, unsent: &Unsent) -> El {
 
 /// Whether a click on a row is meant for it. The rows may have moved since the person aimed.
 fn is_still<H: TextBoxHost>(s: &H, session: &str) -> bool {
-    s.text_box().draft(session).is_none_or(Draft::is_still)
+    s.text_box().draft(session).is_some_and(Draft::is_still)
 }
 
 fn panel(look: &Look, name: &str, session: &str, words: String, button: Option<El>, rows: Vec<El>) -> El {

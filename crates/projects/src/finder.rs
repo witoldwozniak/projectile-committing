@@ -34,7 +34,7 @@ pub enum Mode {
 
 pub struct Finder {
     mode: Mode,
-    query: TextEdit,
+    pub(crate) query: TextEdit,
     /// The row that Enter takes.
     at: usize,
     /// The session that was open, which its commands are about.
@@ -494,10 +494,11 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .align_y(Align::Center)
         .grow(1.0)
         .min_w(0.0)
-        .on_edit(|s: &mut H| {
-            let finder = s.projects_mut().finder.as_mut().expect("the field is in the finder");
+        .on_edit_opt(|s: &mut H| {
+            // A letter can be on its way while it closes.
+            let finder = s.projects_mut().finder.as_mut()?;
             finder.problem = None;
-            &mut finder.query
+            Some(&mut finder.query)
         })
         .on_input_key(|s: &mut H, ev, tx: &mut Tx| keys(s, &ev.key, tx))
         .on_submit(|s: &mut H, tx: &mut Tx| enter(s, tx));

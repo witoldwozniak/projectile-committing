@@ -22,12 +22,12 @@ pub enum Of {
 }
 
 pub struct Menu {
-    of: Of,
+    pub(crate) of: Of,
     /// The key of what it came out of.
     from: String,
     side: Side,
     /// The name of a folder, while it is changed.
-    name: TextEdit,
+    pub(crate) name: TextEdit,
 }
 
 /// Opens the menu of `of` with the other mouse button, or with the menu key.
@@ -149,6 +149,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             }
         }
     }
+    let of = menu.of.clone();
     let name = matches!(menu.of, Of::Folder(_)).then(|| {
         rune::text_input(&menu.name, text::BODY)
             .key("folder-name")
@@ -163,7 +164,10 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             .mb(space::XS)
             .radius(corner::ROW)
             .fill(look.sunken)
-            .on_edit(|s: &mut H| &mut s.projects_mut().menu.as_mut().expect("the name is in the menu").name)
+            // A letter can be on its way while the menu closes, or another one opens.
+            .on_edit_opt(move |s: &mut H| {
+                s.projects_mut().menu.as_mut().filter(|menu| menu.of == of).map(|menu| &mut menu.name)
+            })
             .on_submit(|s: &mut H, _: &mut Tx| close(s))
     });
     let view = col()
