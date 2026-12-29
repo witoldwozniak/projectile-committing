@@ -705,6 +705,16 @@ test("connecting a provider says when it can't be read whether agents are at wor
 	expect(team.exitCode).toBeNull()
 })
 
+test("whoever stopped the team to connect a provider hears that it's stopped, also when the start fails", async () => {
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	program("pass-cli", "exit 1")
+	const { said, code } = await connect("y")
+	expect(await team.exited).toBe(0)
+	expect(said).toContain("The team is stopped. Open Projectile Committing again.")
+	expect(code).toBe(1)
+})
+
 test("a window gets the command that connects a provider", async () => {
 	start("--desktop")
 	await until("the window", () => windows().length === 1)
