@@ -78,12 +78,15 @@ fn wording<H: ToolsHost>(s: &H, record: &Record, rule: &Rule) -> El {
     let look = s.look();
     match &s.tools().rewriting {
         Some((id, edit)) if *id == record.id => {
-            let kit = look.kit();
+            let (kit, edits) = (look.kit(), record.id.clone());
             let field = TextArea::new(edit)
                 .label("The rule")
                 .width(None)
                 .auto_grow(1, 8)
-                .on_edit(|s: &mut H| &mut s.tools_mut().rewriting.as_mut().expect("it is drawn only then").1);
+                // A letter can be on its way while the field goes, or another rule's opens.
+                .on_edit_opt(move |s: &mut H| {
+                    s.tools_mut().rewriting.as_mut().filter(|(id, _)| *id == edits).map(|(_, words)| words)
+                });
             field.build(&kit).key(format!("words-{}", record.id))
         }
         _ => words(rule.text.clone(), text::BODY, look.text).w_full().wrap_anywhere(),

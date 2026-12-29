@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use rune::{ClipboardContent, FileHandle, Waker};
 use types::Attachment;
 
-use crate::TextBoxHost;
 use crate::draft::CHANGES;
 use crate::written::Attached;
+use crate::{TextBoxHost, is_there};
 
 /// What the server takes in one file.
 const MOST: u64 = 20 << 20;
@@ -68,6 +68,8 @@ impl Reading {
 }
 
 /// Reads `files` for the text box of `session`.
+/// The dialog to pick them can be open for long: when `session` is deleted meanwhile, they go to the conversation in its
+/// place, or `take_in` says that they went nowhere.
 pub fn attach<H: TextBoxHost>(s: &mut H, session: &str, files: Vec<FileHandle>) {
     for file in files {
         if let Some(why) = refuses(s, session, file.name(), file.size()) {
@@ -140,6 +142,9 @@ pub fn take_in<H: TextBoxHost>(s: &mut H) -> bool {
 
 /// Takes the files or the picture out of what was pasted. Returns whether there were any: otherwise it's text.
 pub fn paste<H: TextBoxHost>(s: &mut H, session: &str, pasted: &ClipboardContent) -> bool {
+    if !is_there(s, session) {
+        return false;
+    }
     if !pasted.files().is_empty() {
         attach(s, session, pasted.files().iter().map(FileHandle::from_path).collect());
         return true;

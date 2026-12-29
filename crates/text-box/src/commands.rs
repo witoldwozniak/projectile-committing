@@ -9,7 +9,7 @@ use types::{Catalog, Command as Ask, Item, Message, Profile, ShortcutFrom, Short
 
 use crate::menu::{self, Does, Kind, Row};
 use crate::written::{Chip, Written};
-use crate::{Asked, TextBoxHost, focus, has_begun, ready, submit};
+use crate::{Asked, TextBoxHost, focus, has_begun, is_there, ready, submit};
 
 /// The app's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +167,9 @@ pub(crate) fn search<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<C
 
 /// Carries out `what`, or puts it into the text box when more has to be written behind it. What was written there stays.
 pub fn run<H: TextBoxHost>(s: &mut H, session: &str, what: &What, tx: &mut Tx) {
+    if !is_there(s, session) {
+        return;
+    }
     if let What::Own(own) = what
         && let Err(why) = own.fits(s, session)
     {
@@ -272,7 +275,7 @@ pub(crate) fn typed<H: TextBoxHost>(s: &mut H, session: &str, own: Own, rest: &W
 
 /// `does` is the one that was meant of several commands with the name `name`, which was typed out.
 pub(crate) fn meant<H: TextBoxHost>(s: &mut H, session: &str, name: &str, does: Does, tx: &mut Tx) {
-    let Does::Run(what) = does else { unreachable!("the list has only commands") };
+    let Does::Run(what) = does else { return };
     let draft = s.text_box_mut().draft_mut(session).expect("its list shows");
     let written = draft.written();
     let Some((_, rest)) = submit::command(&written).filter(|(typed, _)| *typed == name) else { return };
@@ -341,7 +344,9 @@ pub(crate) fn task<H: TextBoxHost>(s: &mut H, session: &str, goal: &str) {
 
 /// Brings the latest message back `after` that many milliseconds.
 pub(crate) fn remind<H: TextBoxHost>(s: &mut H, session: &str, after: Time, note: &str) {
-    let message = latest(s, session).expect("without a message the command isn't offered").to_owned();
+    let Some(message) = latest(s, session).map(str::to_owned) else {
+        return s.say("There is no message to bring back yet.".into());
+    };
     let on = MessageRef { session: session.to_owned(), message };
     let reminder = Reminder { on, at: s.now() + after, note: note.to_owned(), done: false };
     let written = format!("/remind {} {note}", span(after));

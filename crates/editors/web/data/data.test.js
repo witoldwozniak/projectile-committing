@@ -1,8 +1,9 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 
 import { expect, test } from "@playwright/test";
 
-import { open, stop } from "../slides/stage.js";
+import { browser, open, stop } from "../slides/stage.js";
 import { ticks } from "./chart.js";
 import example from "./example.json" with { type: "json" };
 
@@ -177,4 +178,239 @@ test("the numbers beside a chart are round and hold all of it", () => {
     expect(all[0]).toBeLessThanOrEqual(least);
     expect(all.at(-1)).toBeGreaterThanOrEqual(most * (1 - 1e-9));
   }
+});
+
+test("in a narrow display every button is there", async () => {
+  const { page, shut } = await open("data", undefined, { answer: reader().answer, size: { width: 440, height: 600 } });
+  for (const button of await page.locator("header button:visible").all()) {
+    const { x, width } = await button.boundingBox();
+    expect(x >= 0 && x + width <= 440).toBe(true);
+  }
+  await shut();
+});
+
+test("a table that takes a while says so", async () => {
+  const { answer } = reader();
+  let go;
+  const waits = new Promise((done) => (go = done));
+  const slow = async (what) => (what.ask === "open" && (await waits), answer(what));
+  const opening = open("data", undefined, { answer: slow });
+  const { contexts } = await browser().then((chrome) => ({ contexts: () => chrome.contexts() }));
+  await expect.poll(async () => (await contexts().at(-1)?.pages()[0]?.textContent(".where").catch(() => "")) ?? "").toBe("Reading…");
+  go();
+  const { page, shut } = await opening;
+  await expect(page.locator(".where")).toHaveText(/rows/);
+  await shut();
+});
+
+test("what is typed reaches the picked cell, wherever the table was scrolled to", async () => {
+  const rows = [...Array(30_000)].map((_, at) => [{ text: `a${at}` }, { number: String(at === 29_999 ? 1_111_111 : at) }]);
+  const changes = [];
+  const answer = async (what) => {
+    const about = { stamp: "1", count: rows.length, columns: [{ name: "a", kind: "" }, { name: "n", kind: "" }], table: "", tables: [], changes: true };
+    if (what.ask === "open") return about;
+    if (what.ask === "rows") return { stamp: "1", rows: rows.slice(what.first, what.first + what.count) };
+    changes.push(what.change);
+    return about;
+  };
+  const { page, shut } = await open("data", undefined, { answer, size: { width: 500, height: 400 } });
+  await cell(page, 2, 0).click();
+  await page.keyboard.press("End");
+  await expect(cell(page, 2, 1)).toHaveClass(/picked/);
+  await page.keyboard.press("Home");
+  await expect(cell(page, 2, 0)).toHaveClass(/picked/);
+  // Far enough for its rows to be forgotten.
+  for (let at = 1; at <= 60; at++) {
+    await page.locator(".table").evaluate((table, at) => (table.scrollTop = at * 28 * 450), at);
+    await page.waitForTimeout(20);
+  }
+  await expect(cell(page, 2, 0)).toHaveCount(0);
+  await page.keyboard.type("Typed");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => changes.map(({ set }) => [set.row, set.to])).toEqual([[2, "Typed"]]);
+  // A number is never cut: there is room for the longest that was seen.
+  await page.keyboard.press("Control+End");
+  const last = cell(page, 29_999, 1);
+  await expect(last).toHaveText("1111111");
+  await expect.poll(() => last.evaluate((one) => one.scrollWidth <= one.clientWidth)).toBe(true);
+  await shut();
+});
+
+/** A file of `count` rows that all look the same, so that a value in the wrong row isn't refused. Its rows come late. */
+function slow(count, wait, changes = () => 0) {
+  const rows = [...Array(count)].map(() => ["7", "7"]);
+  const cells = (row) => row.map((one) => (one === "" ? "null" : { number: one }));
+  let version = 1;
+  const about = () => {
+    const columns = ["a", "b"].map((name) => ({ name, kind: "" }));
+    return { stamp: String(version), count: rows.length, columns, table: "", tables: [], changes: true };
+  };
+  const answer = async (what) => {
+    if (what.ask === "open") return about();
+    if (what.ask === "rows") {
+      const answer = { stamp: String(version), rows: rows.slice(what.first, what.first + what.count).map(cells) };
+      await sleep(wait());
+      return answer;
+    }
+    await sleep(changes());
+    if (what.stamp !== String(version)) throw new Error("Somebody else changed it.");
+    const { set, remove_row: gone } = what.change;
+    if (gone) rows.splice(gone.row, 1);
+    else {
+      if (JSON.stringify(cells(rows[set.row])[set.column]) !== JSON.stringify(set.was)) throw new Error("It is another cell.");
+      rows[set.row][set.column] = set.to;
+    }
+    version++;
+    return about();
+  };
+  return { answer, rows };
+}
+
+test("a column of numbers that is typed before its rows are here goes where it was typed", async () => {
+  const file = slow(3000, () => 400);
+  const { page, calls, shut } = await open("data", undefined, { answer: file.answer, size: { width: 500, height: 400 } });
+  await cell(page, 0, 0).click();
+  await page.keyboard.press("Control+End");
+  for (let at = 0; at < 20; at++) await page.keyboard.press("ArrowUp");
+  for (const key of ["1", "2", "Enter", "1", "3", "Enter", "x", "Escape", "ArrowDown", "a", "b", "Backspace", "Tab", "5", "Enter"]) {
+    await page.keyboard.press(key);
+  }
+  await page.evaluate(() => editor.finish());
+  const wanted = [...Array(3000)].map(() => ["7", "7"]);
+  [wanted[2979][0], wanted[2980][0], wanted[2982][0], wanted[2982][1]] = ["12", "13", "a", "5"];
+  expect(file.rows).toEqual(wanted);
+  expect(await calls("say")).toEqual([]);
+  await shut();
+});
+
+test("a value that goes back to what the page still shows is saved too", async () => {
+  for (const [wanted, ...keys] of [
+    [["7", "7"], "9", "9", "8", "Enter", "ArrowUp", "7", "Enter"],
+    [["7", "7"], "ArrowRight", "9", "9", "8", "Tab", "7", "Enter"],
+    [["7", "7"], "9", "Enter", "ArrowUp", "Delete", "7", "Enter"],
+    [["", "7"], "Delete", "9", "Enter", "ArrowUp", "Delete"],
+    // A field that is only opened and closed changes nothing, whatever it shows.
+    [["9", "7"], "9", "Enter", "ArrowUp", "Enter", "Enter"],
+  ]) {
+    for (const wait of [0, 150]) {
+      const file = slow(20, () => 0, () => wait);
+      const { page, calls, shut } = await open("data", undefined, { answer: file.answer, size: { width: 500, height: 400 } });
+      await cell(page, 1, 0).click();
+      for (const key of keys) await page.keyboard.press(key);
+      await page.evaluate(() => editor.finish());
+      expect([keys, wait, file.rows[1], await calls("say")]).toEqual([keys, wait, wanted, []]);
+      expect(file.rows.filter((_, at) => at !== 1).flat().every((one) => one === "7")).toBe(true);
+      await shut();
+    }
+  }
+});
+
+// With `few` values and cells, they are often changed back while the change before is still on its way.
+for (const few of [false, true]) test(`whatever keys are pressed, and however late the rows come, each value goes into its own cell${few ? ", also with few values" : ""}`, async () => {
+  for (let seed = 1; seed <= 8; seed++) {
+    // The keys are the same each time, whenever the page asks for something.
+    const chance = (state) => (below) => (state = (state * 48271) % 2147483647) % below;
+    const [random, late] = [chance(seed * 7919), chance(seed * 104729)];
+    const file = slow(2000, () => late(4) * 60, () => (few ? late(3) * 40 : 0));
+    const { page, calls, shut } = await open("data", undefined, { answer: file.answer, size: { width: 500, height: 400 } });
+    await cell(page, 1, 0).click();
+    const jump = (await page.locator(".table").evaluate((table) => Math.floor((table.clientHeight - 28) / 28))) - 1;
+    // What the keys mean: the picked cell, and the field over it, whose words are all selected at first.
+    const wanted = file.rows.map((row) => [...row]);
+    let [row, column, field] = [1, 0, undefined];
+    const pressed = [];
+    const press = async (key) => {
+      pressed.push(key);
+      await page.keyboard.press(key);
+    };
+    const go = (by, over) => ([row, column] = [Math.max(0, Math.min(1999, row + by)), Math.max(0, Math.min(1, over))]);
+    const commit = () => {
+      if (field.changed) wanted[row][column] = field.words;
+      field = undefined;
+    };
+    for (let at = 0; at < 60; at++) {
+      const kind = random(10);
+      if (kind < 4) {
+        const digit = String(few ? 7 + random(2) : random(10));
+        await press(digit);
+        field = { words: field && !field.all ? field.words + digit : digit, changed: true };
+      } else if (kind === 4 && field) {
+        await press("Backspace");
+        field = { words: field.all ? "" : field.words.slice(0, -1), changed: true };
+      } else if (kind === 4) {
+        await press("Delete");
+        wanted[row][column] = "";
+      } else if (kind === 5 && field) {
+        await press("Escape");
+        field = undefined;
+      } else if (kind === 6 && field) {
+        await press("Tab");
+        commit();
+        go(0, column + 1);
+      } else if (kind === 7 && !field) {
+        const [key, by] = [["ArrowDown", 1], ["ArrowUp", -1], ["PageDown", jump], ["PageUp", -jump]][random(few ? 2 : 4)];
+        // Above the first row are the names of the columns.
+        if (row + by < 0) continue;
+        await press(key);
+        go(by, column);
+      } else if (kind === 8 && !field) {
+        const end = !few && random(2);
+        await press(end ? "Control+End" : "Home");
+        if (end) row = 1999;
+        else column = 0;
+      } else {
+        await press("Enter");
+        if (field) {
+          commit();
+          go(1, column);
+        } else field = { words: "", all: true, changed: false };
+      }
+    }
+    if (field) commit();
+    await page.evaluate(() => editor.finish());
+    const differ = file.rows.flatMap((cells, at) => (String(cells) === String(wanted[at]) ? [] : [[at, cells, wanted[at]]]));
+    expect({ seed, differ, pressed: differ.length ? pressed.join(" ") : "", said: await calls("say") }).toEqual({ seed, differ: [], pressed: "", said: [] });
+    await shut();
+  }
+});
+
+test("a click ends what is typed before its row is here, and it stays with its cell", async () => {
+  const file = slow(3000, () => 300);
+  const { page, shut } = await open("data", undefined, { answer: file.answer, size: { width: 500, height: 400 } });
+  await cell(page, 0, 0).click();
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type("42");
+  await cell(page, 2995, 1).click();
+  await page.keyboard.type("43");
+  await page.evaluate(() => editor.finish());
+  expect([file.rows[2999], file.rows[2995]]).toEqual([["42", "7"], ["7", "43"]]);
+  expect(file.rows.flat().filter((one) => one !== "7").length).toBe(2);
+  await shut();
+});
+
+test("a value stays in its row when one above it is removed at the same time", async () => {
+  const file = slow(50, () => 0);
+  // No change is done before all keys are pressed, so the table still shows the rows as they were.
+  let go;
+  const pressed = new Promise((done) => (go = done));
+  const late = async (what) => (what.ask === "change" && (await pressed), file.answer(what));
+  const { page, calls, shut } = await open("data", undefined, { answer: late, size: { width: 500, height: 600 } });
+  file.rows.forEach((row, at) => (row[1] = String(at)));
+  await cell(page, 3, 0).click();
+  await page.click("[data-do=remove]");
+  await cell(page, 9, 0).click();
+  await page.keyboard.type("42");
+  await page.keyboard.press("Enter");
+  // The row that is just going, and a second removal of it.
+  await cell(page, 3, 0).click();
+  await page.click("[data-do=remove]");
+  await cell(page, 3, 0).click();
+  await page.keyboard.type("43");
+  await page.keyboard.press("Enter");
+  go();
+  await page.evaluate(() => editor.finish());
+  expect(file.rows.length).toBe(49);
+  expect(file.rows.filter(([a]) => a !== "7")).toEqual([["42", "9"]]);
+  expect(await calls("say")).toEqual([["The row was removed. You wrote: 43"]]);
+  await shut();
 });
