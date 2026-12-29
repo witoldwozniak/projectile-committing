@@ -356,7 +356,7 @@ fn above<H: EditorsHost>(s: &H, doc: &Doc, file: &File) -> El {
     let switch = look::button(look, &key("switch"), if doc.reads { "Write" } else { "Read" }).on_press(switch);
     let saved = rune::text(saved).font(text::SMALL).color(look.muted).nowrap();
     // Its own row where the others leave no room.
-    let right = row().shrink_by(0.0).items_center().gap(space::S).child(saved).child(switch);
+    let right = row().key(key("right")).shrink_by(0.0).items_center().gap(space::S).child(saved).child(switch);
     row()
         .flex_wrap()
         .w_full()
