@@ -68,6 +68,7 @@ export class Server {
 	#said = 0
 	#service = false
 	#given: Record<string, string> = {}
+	#pass = true
 	readonly rules: { id: string; revision: number; kind: "rule"; fields: Rule }[] = []
 	/** What the plugin told the user in the timeline. */
 	readonly events: { id: string; revision: number; kind: "event"; fields: object }[] = []
@@ -93,8 +94,9 @@ export class Server {
 		})
 	}
 
-	/** As a `service`, it writes down where it is and how to sign in, and `opencode api` finds it. `agents` is a folder with roles. `settings` are added to those of the server, and `given` to its variables, as team/start.ts does it. Without the plugin it is OpenCode as it comes. */
-	static async start({ settings = {}, plugin = true, agents, service = false, given = {} }: { given?: Record<string, string>; settings?: object; plugin?: boolean; agents?: string; service?: boolean } = {}) {
+	/** As a `service`, it writes down where it is and how to sign in, and `opencode api` finds it. `agents` is a folder with roles. `settings` are added to those of the server, and `given` to its variables, as team/start.ts does it. Without `pass`
+	 * the agents' token for Proton Pass isn't in its variables, as at the start of the app. Without the plugin it is OpenCode as it comes. */
+	static async start({ settings = {}, plugin = true, agents, service = false, given = {}, pass = true }: { pass?: boolean; given?: Record<string, string>; settings?: object; plugin?: boolean; agents?: string; service?: boolean } = {}) {
 		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-test-")))
 		const server = new Server(home, [])
 		for (const folder of ["bin", "standins", "config", ".config/projectile-committing", ".local/share/projectile-committing"]) mkdirSync(join(home, folder), { recursive: true })
@@ -112,6 +114,7 @@ export class Server {
 		writeFileSync(join(home, ".local/share/projectile-committing/tracker.json"), JSON.stringify({ url: `http://127.0.0.1:${server.#tracker.port}`, tokens: { window: "window-token", agents: "agents-token", delivery: "delivery-token" }, proof: PROOF }))
 		server.#service = service
 		server.#given = given
+		server.#pass = pass
 		// A service reads its password here, and the command that finds it does too.
 		if (service) for (const folder of ["config", ".config/opencode"]) {
 			mkdirSync(join(home, folder), { recursive: true })
@@ -164,7 +167,7 @@ export class Server {
 				OPENCODE_DISABLE_MODELS_FETCH: "1",
 				OPENCODE_DISABLE_FREE_MODELS: "1",
 				...marked({ OPENCODE_SERVER_PASSWORD: PASSWORD, ...this.#given }),
-				[TOKEN]: PASS_TOKEN,
+				...(this.#pass && { [TOKEN]: PASS_TOKEN }),
 				// Not in opencode.json, so that the model is there when a test breaks that file.
 				OPENCODE_CONFIG_CONTENT: JSON.stringify({
 					update: "disable",
