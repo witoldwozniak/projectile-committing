@@ -87,7 +87,8 @@ pub(crate) mod here {
     fn scene(look: Look, name: &str) -> Window {
         let mut stage = Stage::new(Part::default(), look, &recordings::lighthouse(), At::Session(ROOT.into()));
         let directory = "/work/lighthouse".to_owned();
-        stage.drafts = vec![Draft { session: ROOT.into(), directory, words: None, unsent: false }];
+        stage.drafts =
+            vec![Draft { session: ROOT.into(), directory, words: None, unsent: false, was_in: None, replaces: false }];
         stage.part.record.note(split(START - 5000));
         // Both captures are over.
         stage.now = START + 120_000;

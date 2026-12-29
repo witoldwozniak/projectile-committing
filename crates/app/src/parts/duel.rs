@@ -21,9 +21,8 @@ impl DuelHost for App {
         let item = Item::Duel { duel: duel.to_owned() };
         if self.page != Page::Talk {
             // It belongs beside the conversation in which its project is talked about.
-            let talks = self.store.conversations(home);
-            let coordinator = talks.iter().find(|session| session.agent.as_deref() == Some("coordinator"));
-            let Some(session) = coordinator.or(talks.first()).map(|session| session.id.clone()) else {
+            let first = || self.store.conversations(home).into_iter().next();
+            let Some(session) = self.store.coordinator(home).or_else(first).map(|session| session.id.clone()) else {
                 // The project has none, and a dialog needs none.
                 return self.show(item, Beside::Over, tx);
             };

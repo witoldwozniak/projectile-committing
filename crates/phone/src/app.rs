@@ -409,7 +409,7 @@ impl App {
     /// has that one. That goes on in its place when it is open.
     fn move_words(&mut self, session: &str) {
         let Some(draft) = self.text_box.draft(session) else { return };
-        let mut moved = draft.moved_to(self.agents.session_id());
+        let mut moved = draft.moved_to(self.agents.session_id(), draft.directory.clone(), None);
         if !moved.is_empty() {
             let words = "The conversation was deleted. This is a new one. What you wrote and didn't send is here.";
             moved.notice = Some(words.into());
