@@ -187,12 +187,15 @@ const plugin: Plugin.Plugin = {
 			const written = new Map<string, string>()
 			/** Commands that OpenCode is going to start: the calls that want one, and what ends each shell that was made for it.
 			 * OpenCode doesn't say for which call it makes a shell, and two agents can want the same command at the same moment. */
-			const wanted = new Map<string, { calls: Set<string>; ends: ((well: boolean) => void)[] }>()
+			const wanted = new Map<string, { calls: Set<string>; ends: ((well: boolean) => void)[]; well: boolean }>()
 			const over = (id: string, command: string, well: boolean) => {
 				const want = wanted.get(command)
-				if (!want?.calls.delete(id) || want.calls.size > 0) return
+				if (!want?.calls.delete(id)) return
+				// One that ended well may still be starting its command in the background, whatever became of the others.
+				want.well ||= well
+				if (want.calls.size > 0) return
 				wanted.delete(command)
-				for (const end of want.ends) end(well)
+				for (const end of want.ends) end(want.well)
 			}
 			keep(await ctx.tool.hook("execute.before", async (event) => {
 				if (/^(opencode_session|automation)_/.test(event.tool)) {
@@ -203,7 +206,7 @@ const plugin: Plugin.Plugin = {
 				const command = (event.input as { command?: unknown }).command
 				if (typeof command === "string") {
 					written.set(event.id, command)
-					const want = wanted.get(command) ?? { calls: new Set(), ends: [] }
+					const want = wanted.get(command) ?? { calls: new Set(), ends: [], well: false }
 					wanted.set(command, want)
 					want.calls.add(event.id)
 				}
