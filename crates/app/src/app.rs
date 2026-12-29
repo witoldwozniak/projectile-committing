@@ -783,10 +783,12 @@ impl App {
         let drafts = self.text_box.state.drafts().filter(shown).map(|draft| self.home_of(draft).to_owned());
         let around = self.store.projects.around(&self.directory).to_owned();
         let drafts = drafts.chain(self.opened.iter().cloned());
-        let open: HashSet<String> = drafts.filter(|home| *home != around).collect();
+        let mut open: HashSet<String> = drafts.collect();
+        // Named or not, it is a project once the person opened it here or wrote in it.
+        let meant = open.remove(&around) || !self.by_chance;
         let mut open: Vec<String> = open.into_iter().collect();
         open.sort_unstable();
-        if !self.by_chance {
+        if meant {
             open.insert(0, around);
         }
         self.store.arrange(&open);

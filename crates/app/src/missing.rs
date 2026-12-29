@@ -61,7 +61,7 @@ pub fn view(s: &App) -> Option<El> {
             .hover(look.hover)
             .press(look.selected)
             .focus_ring(2.0, 0.0, look.accent)
-            .child(rune::text(words.to_owned()).font(text::SMALL).color(look.text).nowrap())
+            .child(rune::text(words.to_owned()).font(text::SMALL).color(look.text).wrap().shrink().min_w(0.0))
     };
     let around = col().key("missing").w_full().px(space::L).py(space::XS).gap(space::XS).role("status");
     if s.missing.folded.as_ref() == Some(&says) {

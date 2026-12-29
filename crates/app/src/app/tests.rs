@@ -878,6 +878,10 @@ fn a_home_folder_that_nobody_named_is_no_project() {
     app.go(Place::New("/notes".into()), &mut Tx::default());
     app.go(Place::Home, &mut Tx::default());
     assert_eq!(app.store.projects.order(), ["/notes"], "nothing was said there yet");
+    // The person opens the home folder after all.
+    app.go(Place::New("/work".into()), &mut Tx::default());
+    app.go(Place::Home, &mut Tx::default());
+    assert_eq!(app.store.projects.order(), ["/notes", "/work"]);
 }
 
 /// Somebody else changed the task just then. The window stops it again, so there is nothing to tell.
