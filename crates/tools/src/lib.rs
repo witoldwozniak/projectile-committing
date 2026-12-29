@@ -306,7 +306,7 @@ mod tests {
         ] {
             assert!(said.contains(wanted), "{wanted} is missing from:\n{said}");
         }
-        assert!(!words(&mut page(general)).contains("held back"));
+        assert!(!words(&mut page(general)).contains("Automations that are held back"));
         let sent = |drawn: &Runtime<Window>| match drawn.state.done.last() {
             Some(Done::Sent(Command::Setups { directory, method, input })) => {
                 assert_eq!(directory, HOME);

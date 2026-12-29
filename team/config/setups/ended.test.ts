@@ -80,11 +80,19 @@ test("it runs while the task does, and not after the user stopped it, and the us
 	expect(lines(beats)).toBe(1)
 }, LIMIT)
 
-test("nor after the Worker ended it, the user put it back, removed it or took rights away", async () => {
+test("nor after the Worker ended it, the user put it back, removed it, gave it to another or took rights away", async () => {
 	const ways: Record<string, (task: string) => Promise<unknown>> = {
 		finished: async () => {},
 		later: (task) => change(task, { state: "next" }),
 		removed: async (task) => (world.tracker!.records.delete(task), world.tracker!.revision++),
+		given: async (task) => {
+			const { session } = (await world.task(task)).fields
+			world.work("Work on given", slow as any)
+			await change(task, { state: "failed" }, "failed")
+			await until("the end of the first", async () => !(await world.active()).includes(session!))
+			await change(task, { agent: "reviewer", state: "working" }, "started")
+			await until("another Worker", async () => (await world.task(task)).fields.session !== session)
+		},
 		lowered: (task) => change(task, { permissions: "ask_first" }),
 	}
 	for (const [name, end] of Object.entries(ways)) {
