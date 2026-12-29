@@ -38,6 +38,8 @@ pub use table::words as won;
 pub struct State {
     start: Option<start::Form>,
     begins: Option<start::Begins>,
+    /// The duels that the user took back before the tracker had answered, by what it answers.
+    dropped: HashMap<Ticket, String>,
     /// The duel that was written down just now, with the folder of its project. It is opened with the next frame.
     opens: Option<(String, String)>,
     /// What changed in the folder of each attempt, by its task.

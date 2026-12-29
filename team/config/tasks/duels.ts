@@ -189,7 +189,9 @@ export class Duels {
 
 	async look() {
 		for (const record of await this.around.tracker.all<Duel>("duel")) {
-			const known = (await this.#all()).get(record.id)
+			const before = (await this.#all()).get(record.id)
+			// The record was taken back and made anew, with other attempts: that is another duel.
+			const known = before && JSON.stringify(before.attempts) === JSON.stringify(record.fields.attempts) ? before : undefined
 			// What an agent wrote is a suggestion. It starts when the user says so in the window, which makes one of their own.
 			if (!isUser(record.made.by) || known?.stage === "over") continue
 			await this.around.one(`duel:${record.id}`, async () => {

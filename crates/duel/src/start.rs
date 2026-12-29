@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use look::{Look, corner, size, space, text};
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row};
+use rune::{El, TextEdit, Tx, col, row};
 use rune_kit::{TextArea, TextInput};
 use types::agents::{PermissionMode, Place};
 use types::tracker::{self, Author, Change, Content, Duel, Event, Happened, Task, TaskState, new_id};
-use types::{Catalog, Command, Model, ModelChoice, Ticket};
+use types::{Catalog, Command, Model, ModelChoice, Refusal, Ticket};
 
 use crate::{DuelHost, bits, list, stands, task, was_read};
 
@@ -218,15 +218,36 @@ fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
     rest.extend(attempts.into_iter().map(|(id, content)| Change::Save { id, content, revision: 0 }));
     rest.push(new(Content::Event(event)));
     let (home, from) = (form.home.clone(), form.from.clone());
-    let ticket = s.save(Change::Save { id: id.clone(), content: duel, revision: 0 });
+    // One that was taken back leaves its number behind.
+    let revision = s.store().records.removed(&id).unwrap_or(0);
+    let ticket = s.save(Change::Save { id: id.clone(), content: duel, revision });
     self::form(s).problem = None;
     s.duels_mut().begins = Some(Begins { ticket, duel: id, home, rest, from });
+}
+
+/// Closes the dialog. A start that is on its way is taken back: its tasks aren't sent yet, so nothing has begun.
+fn close<H: DuelHost>(s: &mut H, _: &mut Tx) {
+    let state = s.duels_mut();
+    state.start = None;
+    if let Some(begins) = state.begins.take() {
+        state.dropped.insert(begins.ticket, begins.duel);
+    }
 }
 
 /// The tracker has taken the duel's record, or not.
 pub fn hear<H: DuelHost>(s: &mut H, update: &tracker::Update) {
     let ours = |ticket: &Ticket| s.duels().begins.as_ref().is_some_and(|begins| begins.ticket == *ticket);
     match update {
+        tracker::Update::Done(ticket) if s.duels().dropped.contains_key(ticket) => {
+            let id = s.duels_mut().dropped.remove(ticket).expect("it was looked up");
+            let record = s.store().records.get(&id).filter(|record| record.made.by == Author::User);
+            if let Some(revision) = record.map(|record| record.revision) {
+                s.save(Change::Remove { id, revision });
+            }
+        }
+        tracker::Update::Refused { ticket, .. } if s.duels().dropped.contains_key(ticket) => {
+            s.duels_mut().dropped.remove(ticket);
+        }
         tracker::Update::Done(ticket) if ours(ticket) => {
             let begins = s.duels_mut().begins.take().expect("it is ours");
             for change in begins.rest {
@@ -241,7 +262,9 @@ pub fn hear<H: DuelHost>(s: &mut H, update: &tracker::Update) {
         }
         tracker::Update::Refused { ticket, why } if ours(ticket) => {
             let begins = s.duels_mut().begins.take().expect("it is ours");
-            let there = s.store().records.get(&begins.duel).is_some_and(|record| record.made.by == Author::User);
+            // The refusal can come before the record that is there.
+            let there = s.store().records.get(&begins.duel);
+            let there = there.map_or(matches!(why, Refusal::Changed(_)), |record| record.made.by == Author::User);
             let why = if there {
                 "It was started already, maybe in another window. Nothing more was started.".to_owned()
             } else {
@@ -260,7 +283,6 @@ pub fn hear<H: DuelHost>(s: &mut H, update: &tracker::Update) {
 pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
     let look = s.look();
     let form = s.duels().start.as_ref()?;
-    let close = |s: &mut H, _: &mut Tx| s.duels_mut().start = None;
     let project = s.store().projects.name(&form.home).to_owned();
     let title = rune::text("A duel").role("heading").font(text::TITLE).color(look.text);
     let about = "Each model does the same task, in a worktree of its own and without seeing the others. You compare the \
@@ -285,7 +307,7 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
         .items_center()
         .gap(space::S)
         .child(rune::text(wrong.unwrap_or_default()).font(text::SMALL).color(look.waits).wrap().grow(1.0).min_w(0.0))
-        .child(look::button(look, "duel-cancel", "Cancel").on_press(close))
+        .child(look::button(look, "duel-cancel", "Cancel").on_press(close::<H>))
         .child(start);
     let foot = stands::<H>(foot, NAME.to_owned());
     let content = col()
@@ -303,14 +325,8 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
         .key("duel-dialog")
         .role("dialog")
         .label("A duel")
-        .modal_tx(true, close)
-        .on_key(|s: &mut H, ev: &KeyEvent, _: &mut Tx| {
-            let leaves = ev.key == Key::Escape;
-            if leaves {
-                s.duels_mut().start = None;
-            }
-            leaves
-        })
+        .modal_tx(true, close::<H>)
+        .on_escape(close::<H>)
         .w_full()
         .max_w(720.0)
         .h_full()

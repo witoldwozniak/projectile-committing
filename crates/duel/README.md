@@ -19,7 +19,8 @@ none. The choices add up to a table.
    shows. The dialog names the providers, how many attempts each gets, and how much of their limits is left, where that is known. The rights and the role stand beside that, above the button. An
    agent's suggestion presets no more rights than the project's Coordinator has. More is the user's own choice.
 2. **The window saves** the duel's record alone. Once the tracker has taken it, the window saves the task that was given, and a
-   task for each model. When the tracker refuses it, nothing else is saved, so nothing starts, and the dialog says why. The
+   task for each model. When the tracker refuses it, nothing else is saved, so nothing starts, and the dialog says why. "Cancel"
+   and Escape take back a start that the tracker hasn't answered yet. The
    attempts have random ids, and the order of those is the lot that gives them their letters. When the window ends in between,
    nothing begins either, and Home says that the duel isn't whole.
 3. **The plugin begins** when all of them are there. It keeps the models to itself and takes them out of the records, because

@@ -364,4 +364,14 @@ test("a duel of which not all was written down begins nothing, and is refused af
 	await until("it to be refused", async () => (await world.events(ids.attempts[0])).some(({ why }) => why?.includes("Not all of it was written down")))
 	expect(await state(ids.attempts[0]!)).toBe("failed")
 	expect((await world.sessions()).filter(({ title }) => title?.includes("Half of it"))).toEqual([])
+	// Taken away and started again, it has the same id, because that follows from the suggestion.
+	const last = world.tracker.records.get(ids.duel)!
+	const [again, ...attempts] = ["task_again", "task_againa", "task_againb"] as const
+	world.tracker.records.delete(ids.duel)
+	world.tracker.revision++
+	await Bun.sleep(1000)
+	await world.save(ids.duel, { ...last.fields, task: again, attempts })
+	await world.save(again, task)
+	for (const [at, id] of attempts.entries()) await world.save(id, { ...task, model: [HERON, WAGTAIL][at] })
+	await until("both to begin", async () => (await Promise.all(attempts.map(sessionOf))).every(Boolean))
 }, LIMIT)

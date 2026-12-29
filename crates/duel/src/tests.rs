@@ -542,3 +542,48 @@ fn an_agents_duel_that_names_a_strangers_task_takes_nothing_away() {
     crate::list::remove(&mut drawn.state, "duel_bell");
     assert_eq!(removed(&drawn.state), ["task_bell_0", "task_bell", "duel_bell"], "the user's task stays");
 }
+
+#[test]
+fn cancel_takes_a_start_back_that_is_on_its_way() {
+    for escape in [false, true] {
+        let mut drawn = started(false);
+        if escape {
+            drawn.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+            drawn.frame(1.0 / 60.0);
+        } else {
+            click(&mut drawn, "duel-cancel");
+        }
+        let ticket = last(&drawn.state);
+        // The dialog is open again when the answer comes, and stays.
+        drawn.update(|s, tx| {
+            start::from_suggestion(s, "duel_bell");
+            let (id, content, _) = saved(s).remove(0);
+            record(s, &id, Author::User, content);
+            crate::hear_tracker(s, &tracker::Update::Done(ticket));
+            crate::poll(s, tx);
+        });
+        let id = ids_of(&drawn.state).remove(0);
+        assert_eq!((saved(&drawn.state).len(), removed(&drawn.state)), (1, vec![id.clone()]), "{escape}");
+        assert_eq!(drawn.state.part.opened, [""; 0]);
+        // And it can be started after all, on top of the removal.
+        drawn.update(|s, _| {
+            let gone = tracker::Update::Removed { id: id.clone(), revision: 900 };
+            s.store.records.apply(gone);
+        });
+        read(&mut drawn);
+        click(&mut drawn, "duel-begin");
+        let (again, _, revision) = saved(&drawn.state).pop().unwrap();
+        assert_eq!((again, revision), (id, 900));
+    }
+}
+
+#[test]
+fn a_refusal_that_comes_before_the_other_windows_record_says_the_same() {
+    let mut drawn = started(false);
+    drawn.update(|s, _| {
+        let (ticket, why) = (last(s), Refusal::Changed("It was changed since.".into()));
+        crate::hear_tracker(s, &tracker::Update::Refused { ticket, why });
+    });
+    look(&mut drawn);
+    assert!(words(&mut drawn).contains("It was started already, maybe in another window."));
+}
