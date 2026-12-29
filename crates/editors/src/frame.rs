@@ -3,6 +3,7 @@
 use base64::Engine;
 use look::{space, text};
 use rune::{El, Tx, col, row};
+use serde::{Deserialize, Serialize};
 use types::{Command, Refusal, Ticket, Update};
 
 use crate::{Editor, EditorsHost};
@@ -14,6 +15,10 @@ const LONGEST: f64 = 5.0;
 /// How long closing waits for the page to finish what the user is in the middle of, in seconds. A large sheet takes 1.5 on
 /// a slow computer, and browsers slow down pages that are out of sight.
 const LAST_WORDS: f64 = 5.0;
+
+/// When a file is so large that the user hears of it. The harness takes no more than 64 MB (`crates/opencode/src/files.rs`).
+#[cfg(not(target_arch = "wasm32"))]
+const LARGE: [usize; 2] = [16 << 20, 48 << 20];
 
 /// One file that is open in an editor. It holds two versions of the text: the one on disk, as far as is known, and the
 /// one the user sees. When they differ, the user's is saved. When the one on disk changes, both are brought together.
@@ -51,6 +56,26 @@ pub struct File {
     closing: bool,
     /// Until when closing waits for the page.
     page: Option<f64>,
+    /// The user changed something since [`Self::typed`] was asked.
+    typed: bool,
+    /// How many of `LARGE` the user was told of.
+    #[cfg(not(target_arch = "wasm32"))]
+    told_large: usize,
+    /// It isn't a file of the project, so nothing is asked about it, whatever happens.
+    outside: bool,
+}
+
+/// What the user did and no file has, for the next window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Left {
+    text: String,
+    /// What it was made from.
+    base: String,
+    version: Option<String>,
+    /// What was on its way to the disk, and may be there.
+    unsure: Option<String>,
+    /// The user had to pick: why, and what the other one is.
+    torn: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,7 +86,8 @@ pub enum Stands {
     Shut(String),
     /// It can be changed.
     Open,
-    /// It can be changed, and isn't saved until the user tries again or changes more.
+    /// It can be changed, and isn't saved until the user tries again or changes more. When the file is gone, changing more
+    /// isn't enough.
     Unsaved(String),
     /// Somebody else changed the same, or made something of it that the editor can't open. The user picks with
     /// [`File::keep`], and nothing is saved until then.
@@ -112,7 +138,83 @@ impl File {
             blind: None,
             closing: false,
             page: None,
+            typed: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            told_large: 0,
+            outside: false,
         }
+    }
+
+    /// A file that stays shut: its path leads out of the project's folder, through a link on the disk.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn outside(editor: &'static dyn Editor, directory: &str, path: &str) -> File {
+        let mut file = File::open(editor, directory, path);
+        file.stands = Stands::Shut("it is a link to a file outside of the project".to_owned());
+        (file.outside, file.stale) = (true, false);
+        file
+    }
+
+    /// A file with what an earlier window left. It is read first, and then both are brought together.
+    pub(crate) fn left(editor: &'static dyn Editor, directory: &str, path: &str, left: Left) -> File {
+        let mut file = File::open(editor, directory, path);
+        let Left { text, base, version, unsure, torn } = left;
+        file.stands = match torn {
+            Some((why, theirs)) => Stands::Torn { why, theirs, version: version.clone() },
+            None => Stands::Open,
+        };
+        (file.mine, file.base, file.unsure) = (text, (base, version), unsure);
+        file
+    }
+
+    /// What the user did and isn't on disk.
+    pub(crate) fn to_keep(&self) -> Option<Left> {
+        let nothing = self.mine == self.base.0 || matches!(self.stands, Stands::Reads | Stands::Shut(_));
+        // Two changes of the same can stand against each other with the user's text in both places.
+        let (torn, version) = match &self.stands {
+            Stands::Torn { why, theirs, version } => (Some((why.clone(), theirs.clone())), version),
+            _ => (None, &self.base.1),
+        };
+        let unsure = match &self.asked {
+            Some(Asked::Write(_, text)) => Some(text.clone()),
+            _ => self.unsure.clone(),
+        };
+        let (text, base) = (self.mine.clone(), self.base.0.clone());
+        (!nothing).then(|| Left { text, base, version: version.clone(), unsure, torn })
+    }
+
+    /// Whether something of the user's is on its way to the disk, and nobody has to do anything for that.
+    pub(crate) fn is_saving(&self) -> bool {
+        self.stands == Stands::Open && (!self.is_on_disk() || self.busy) || matches!(self.asked, Some(Asked::Write(..)))
+    }
+
+    /// Whether the user changed something since this was last asked.
+    pub(crate) fn typed(&mut self) -> bool {
+        std::mem::take(&mut self.typed)
+    }
+
+    /// Says once for each of [`LARGE`] that the file has become that large by what the user did.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn grows(&mut self) -> Option<String> {
+        let size = |text: &str| LARGE.iter().filter(|large| text.len() >= **large).count();
+        let (now, before) = (size(&self.mine), size(&self.base.0).max(self.told_large));
+        self.told_large = now.max(self.told_large);
+        let mb = self.mine.len().div_ceil(1 << 20);
+        (now > before).then(|| {
+            format!(
+                "{} is {mb} MB now. Pictures make it large, and one that grows much further can't be saved.",
+                self.name()
+            )
+        })
+    }
+
+    /// Whether the answer with this ticket is for this file. It says itself what went wrong.
+    pub(crate) fn asked_for(&self, ticket: Ticket) -> bool {
+        self.answers(ticket) || self.watch == Some(ticket)
+    }
+
+    /// No view will send anything any more that it made of a turn before `turn`.
+    pub(crate) fn seen(&mut self, turn: u64) {
+        self.given.retain(|(given, _)| *given >= turn);
     }
 
     /// A new file, which is written at once. If there is one already, the answer says so, and that one is read.
@@ -125,6 +227,11 @@ impl File {
 
     pub fn editor(&self) -> &'static dyn Editor {
         self.editor
+    }
+
+    /// Its name without the folder.
+    fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
     }
 
     pub fn stands(&self) -> &Stands {
@@ -152,6 +259,11 @@ impl File {
         self.stands != Stands::Reads && self.mine == self.base.0 && self.base.1.is_some()
     }
 
+    /// Whether it isn't on the disk, as far as is known. Nothing but its editor can show it then.
+    pub fn is_gone(&self) -> bool {
+        self.base.1.is_none()
+    }
+
     /// Whether the user has it in front of them.
     pub fn is_open(&self) -> bool {
         matches!(self.stands, Stands::Open | Stands::Unsaved(_) | Stands::Torn { .. })
@@ -161,6 +273,7 @@ impl File {
     /// brought together.
     pub fn change(&mut self, text: String, turn: u64, now: f64) {
         self.given_up = false;
+        self.typed |= text != self.mine;
         if let (Stands::Shut(why), true) = (&self.stands, self.turn > 0) {
             // A page sent it off just before somebody else made something of the file that can't be opened.
             let (theirs, version) = self.base.clone();
@@ -200,7 +313,10 @@ impl File {
         self.changed = Some(now);
         self.first.get_or_insert(now);
         self.unheard = None;
-        if let Stands::Unsaved(_) = self.stands {
+        // One that isn't on the disk any more is made again only with [`Self::save`].
+        if self.base.1.is_some()
+            && let Stands::Unsaved(_) = self.stands
+        {
             self.stands = Stands::Open;
         }
     }
@@ -221,6 +337,13 @@ impl File {
         }
         self.unheard = None;
         (self.changed, self.first) = (None, None);
+    }
+
+    /// The same for a window that closes. What didn't save before waits for the user.
+    pub(crate) fn hurry(&mut self) {
+        if self.stands == Stands::Open {
+            (self.changed, self.first) = (None, None);
+        }
     }
 
     /// Gives up what isn't saved. A file that is gone is shut then.
@@ -249,12 +372,16 @@ impl File {
     /// The page says whether the user is in the middle of something.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn set_busy(&mut self, busy: bool) {
+        self.typed |= busy && !self.busy && !self.given_up;
         self.busy = busy && !self.given_up;
         if !self.busy
             && let Some(before) = self.unheard.take()
         {
-            // The page is done after all, and has sent what there was. What came from the disk meanwhile stays.
-            if let Stands::Unsaved(_) = self.stands {
+            // The page is done after all, and has sent what there was. What came from the disk meanwhile stays, also that the
+            // file is gone.
+            if self.base.1.is_some()
+                && let Stands::Unsaved(_) = self.stands
+            {
                 self.stands = before;
             }
         }
@@ -306,7 +433,7 @@ impl File {
     pub(crate) fn close(&mut self, there: bool, now: f64) -> Result<(), String> {
         match &self.stands {
             Stands::Torn { why, .. } => Err(why.clone()),
-            Stands::Unsaved(why) if self.mine != self.base.0 => Err(format!("{} isn't saved: {why}", self.path)),
+            Stands::Unsaved(why) if self.mine != self.base.0 => Err(why.clone()),
             // It is gone, and nobody wants it back, unless something is still open in the page.
             Stands::Unsaved(_) => {
                 self.closing = true;
@@ -320,6 +447,10 @@ impl File {
                 Ok(())
             }
         }
+    }
+
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -358,6 +489,9 @@ impl File {
 
     /// What is to be asked for now. Goes out before the next call of this, and [`Self::sent`] is told.
     pub(crate) fn next(&mut self, now: f64) -> Option<Command> {
+        if self.outside {
+            return None;
+        }
         let (directory, path) = (self.directory.clone(), self.path.clone());
         // Watching starts first, so that no change falls between the two.
         if !std::mem::replace(&mut self.watched, true) {
@@ -432,7 +566,7 @@ impl File {
                     (Some(Asked::Write(_, text)), Refusal::Unsure(_)) => {
                         (self.stale, self.unsure) = (true, Some(text));
                     }
-                    (Some(Asked::Read(_)), why) => {
+                    (Some(Asked::Read(_)), why) | (_, why @ Refusal::NoFile { .. }) => {
                         // It may be gone. If it isn't, writing it as a new one is refused, and it is read again.
                         self.base.1 = None;
                         self.failed(why.words().to_owned());
@@ -499,13 +633,16 @@ impl File {
     }
 }
 
+/// How wide words get that stand alone.
+const WORDS: f32 = 480.0;
+
 /// What stands above the editor, and in its place when the file isn't open.
 pub(crate) fn view<H: EditorsHost>(s: &H, file: &File, editor: impl FnOnce(&H) -> El) -> El {
     let look = s.look();
     let key = |what: &str| format!("{what}-{}/{}", file.directory, file.path);
     let all = col().key(key("editor")).w_full().h_full().fill(look.chat);
     let instead = |words: String| {
-        let words = rune::text(words).font(text::BODY).color(look.muted);
+        let words = rune::text(words).font(text::BODY).color(look.muted).wrap_anywhere().max_w(WORDS);
         col().w_full().h_full().center().padding(space::XL).child(words)
     };
     let button = |what: &str, words: &str, act: fn(&mut File)| {
@@ -516,14 +653,17 @@ pub(crate) fn view<H: EditorsHost>(s: &H, file: &File, editor: impl FnOnce(&H) -
         })
     };
     let bar = |what: &str, words: String, buttons: Vec<El>| {
-        let words = col().grow(1.0).min_w(0.0).child(rune::text(words).font(text::BODY).color(look.text));
-        let bar = row().w_full().items_center().gap(space::S).px(space::L).py(space::S).fill(look.raised);
-        let bar = bar.role("alert").child(words).children(buttons);
+        let words = rune::text(words).font(text::BODY).color(look.text).wrap_anywhere().w_full();
+        // Without room beside the words, the buttons go below them.
+        let words = col().grow(1.0).min_w(260.0).child(words);
+        let buttons = row().shrink_by(0.0).gap(space::S).children(buttons);
+        let bar = row().flex_wrap().w_full().items_center().gap(space::S).px(space::L).py(space::S).fill(look.raised);
+        let bar = bar.role("alert").child(words).child(buttons);
         col().key(key(what)).w_full().shrink_by(0.0).child(bar).child(look::line_across(look))
     };
     let above = match file.stands() {
         Stands::Reads => return all.child(instead(format!("Reading {}…", file.path))),
-        Stands::Shut(why) => return all.child(instead(format!("{} can't be opened here: {why}", file.path))),
+        Stands::Shut(why) => return all.child(instead(format!("{} can't be opened here: {why}", file.name()))),
         Stands::Open => None,
         Stands::Unsaved(why) => {
             let discard = button("discard", "Discard", File::discard);
@@ -587,8 +727,11 @@ mod tests {
                         let file = Attachment { name: "a.md".into(), mime: "text/markdown".into(), data: Some(data) };
                         Update::File { ticket, file, version }
                     }
-                    _ => refused(Refusal::Failed("there is no such file".into())),
+                    _ => refused(Refusal::NoFile { why: "there is no such file".into(), path: "a.md".into() }),
                 },
+                Command::Write { from: Some(_), .. } if self.text.is_none() => {
+                    refused(Refusal::NoFile { why: "it was deleted".into(), path: "a.md".into() })
+                }
                 Command::Write { from, .. } if from != self.version() => refused(Refusal::Changed("changed".into())),
                 Command::Write { text, .. } => {
                     self.text = Some(text);
@@ -1100,7 +1243,10 @@ mod tests {
         disk.typed("the cell\n");
         disk.file.heard_out();
         disk.run();
-        assert!(disk.file.is_closed());
+        assert!(!disk.file.is_closed() && disk.file.is_gone() && disk.text.is_none());
+        assert!(disk.file.comes_back().is_some(), "only the user can say what becomes of it");
+        disk.file.save();
+        disk.run();
         assert_eq!(disk.both().1, "the cell\n");
         // There was nothing in the cell, so the file stays deleted, also when the page took too long.
         let mut disk = deleted();
@@ -1199,5 +1345,190 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The file as the next window finds it, on the same disk.
+    fn next_window(before: Disk) -> Disk {
+        let left = serde_json::to_string(&before.file.to_keep().expect("something isn't saved")).unwrap();
+        let file = File::left(&Docs, "/work", "a.md", serde_json::from_str(&left).unwrap());
+        Disk { file, ..before }
+    }
+
+    #[test]
+    fn what_a_window_left_is_brought_together_with_what_is_on_disk() {
+        let mut disk = opened();
+        assert_eq!(disk.file.to_keep(), None);
+        disk.typed("one\n\nTWO\n\nthree\n");
+        disk.text = Some("ONE\n\ntwo\n\nthree\n".into());
+        let mut disk = next_window(disk);
+        assert!(disk.file.is_saving());
+        disk.run();
+        let both = "ONE\n\nTWO\n\nthree\n";
+        assert_eq!((disk.both(), disk.file.to_keep(), disk.file.is_saving()), ((both, both), None, false));
+    }
+
+    #[test]
+    fn a_question_that_a_window_left_is_asked_by_the_next_one() {
+        let mut disk = opened();
+        disk.typed("mine\n");
+        disk.others("theirs\n");
+        disk.run();
+        assert!(matches!(disk.file.stands(), Stands::Torn { .. }) && !disk.file.is_saving());
+        for keep in [Keep::Mine, Keep::Theirs] {
+            let mut next = next_window(Disk {
+                file: File::left(&Docs, "/work", "a.md", disk.file.to_keep().unwrap()),
+                text: disk.text.clone(),
+                ..Disk::new(None)
+            });
+            next.run();
+            assert_eq!(next.both(), ("mine\n", "theirs\n"));
+            assert!(matches!(next.file.stands(), Stands::Torn { .. }));
+            next.file.keep(keep);
+            next.run();
+            let kept = if keep == Keep::Mine { "mine\n" } else { "theirs\n" };
+            assert_eq!(next.both(), (kept, kept));
+        }
+    }
+
+    #[test]
+    fn a_write_without_an_answer_is_known_to_the_next_window() {
+        let mut disk = opened();
+        disk.typed("first\n");
+        disk.now += REST;
+        disk.ask().expect("it is written");
+        // It got there, the user went on, and the window closed.
+        disk.text = Some("first\n".into());
+        disk.typed("first and second\n");
+        let mut disk = next_window(disk);
+        disk.run();
+        assert_eq!(disk.both(), ("first and second\n", "first and second\n"));
+    }
+
+    #[test]
+    fn a_deleted_file_is_not_made_again_by_the_next_window_alone() {
+        let mut disk = opened();
+        disk.typed("mine\n");
+        disk.text = None;
+        let mut disk = next_window(disk);
+        disk.run();
+        assert!(matches!(disk.file.stands(), Stands::Unsaved(_)));
+        assert_eq!((disk.file.text(), &disk.text), ("mine\n", &None));
+        disk.file.save();
+        disk.run();
+        assert_eq!(disk.both(), ("mine\n", "mine\n"));
+    }
+
+    #[test]
+    fn only_what_the_user_does_counts_as_typed() {
+        let mut disk = opened();
+        disk.others("other\n");
+        disk.run();
+        assert!(!disk.file.typed());
+        disk.typed("other\nmine\n");
+        assert!(disk.file.typed() && !disk.file.typed());
+        disk.file.set_busy(true);
+        assert!(disk.file.typed());
+        disk.file.set_busy(true);
+        assert!(!disk.file.typed(), "a cell that stays open isn't typing");
+    }
+
+    #[test]
+    fn what_no_view_shows_any_more_is_forgotten() {
+        let mut disk = opened();
+        for round in 0..100 {
+            disk.others(&format!("round {round}\n"));
+            disk.run();
+            disk.file.seen(disk.file.turn());
+        }
+        assert!(disk.file.given.is_empty());
+    }
+
+    #[test]
+    fn a_file_that_was_deleted_is_made_again_only_when_the_user_says_so() {
+        let mut disk = opened();
+        disk.typed("mine\n");
+        // Nobody has heard of it when it is saved.
+        disk.text = None;
+        disk.rest();
+        assert_eq!(disk.file.stands(), &Stands::Unsaved("it was deleted".into()));
+        disk.now += 60.0;
+        disk.run();
+        assert_eq!((disk.file.text(), &disk.text), ("mine\n", &None));
+        assert!(disk.file.close(false, disk.now).is_err());
+        disk.file.save();
+        disk.run();
+        assert_eq!((disk.both(), disk.file.is_saved()), (("mine\n", "mine\n"), true));
+
+        disk.typed("more\n");
+        disk.text = None;
+        disk.rest();
+        disk.file.discard();
+        disk.run();
+        assert!(matches!(disk.file.stands(), Stands::Shut(_)) && disk.text.is_none());
+    }
+
+    #[test]
+    fn typing_on_does_not_make_a_deleted_file_again() {
+        // The deletion is heard of by itself, or only when something is saved.
+        for heard in [true, false] {
+            let mut disk = opened();
+            disk.typed("mine\n");
+            disk.text = None;
+            if heard {
+                disk.others_deleted();
+                disk.run();
+            } else {
+                disk.rest();
+            }
+            for text in ["mine and\n", "mine and more\n"] {
+                disk.typed(text);
+                disk.rest();
+                assert!(matches!(disk.file.stands(), Stands::Unsaved(_)), "heard: {heard}");
+                assert_eq!((disk.file.text(), &disk.text), (text, &None));
+            }
+            assert!(disk.file.to_keep().is_some());
+            disk.file.save();
+            disk.run();
+            assert_eq!(disk.both(), ("mine and more\n", "mine and more\n"));
+            disk.typed("again\n");
+            disk.rest();
+            assert_eq!(disk.both(), ("again\n", "again\n"));
+        }
+    }
+
+    #[test]
+    fn a_file_that_grows_large_is_spoken_of_once() {
+        let mut disk = opened();
+        assert_eq!(disk.file.grows(), None);
+        disk.typed(&"x".repeat(LARGE[0]));
+        let said = disk.file.grows().unwrap();
+        assert!(said.starts_with("a.md is 16 MB now."), "{said}");
+        disk.rest();
+        disk.typed(&"y".repeat(LARGE[0] + 5));
+        assert_eq!(disk.file.grows(), None);
+        disk.typed(&"z".repeat(LARGE[1]));
+        assert!(disk.file.grows().is_some() && disk.file.grows().is_none());
+        // One that was large already is no news.
+        let mut disk = Disk::new(Some(&"x".repeat(LARGE[0])));
+        disk.run();
+        disk.typed("small now\n");
+        assert_eq!(disk.file.grows(), None);
+    }
+
+    #[test]
+    fn a_page_that_finishes_late_does_not_bring_a_deleted_file_back() {
+        let mut disk = opened();
+        disk.file.set_busy(true);
+        disk.file.close(true, disk.now).unwrap();
+        disk.file.unheard();
+        assert!(disk.file.comes_back().is_some());
+        disk.others_deleted();
+        disk.run();
+        disk.file.set_busy(false);
+        disk.rest();
+        assert_eq!((disk.file.stands(), &disk.text), (&Stands::Unsaved("there is no such file".into()), &None));
+        disk.file.save();
+        disk.run();
+        assert_eq!(disk.both(), (TEXT, TEXT));
     }
 }
