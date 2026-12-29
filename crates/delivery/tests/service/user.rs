@@ -834,6 +834,12 @@ fn a_question_that_the_user_never_hears_takes_no_note_away() {
         world.record(old);
         let did = world.done();
         assert!(titles(&did).is_empty() && !did.iter().any(|did| matches!(did, Did::Closed(_))), "{task}: {did:?}");
+        // News that the user is told, but no question.
+        for what in [Happened::Merged, Happened::Finished, Happened::Failed] {
+            lamp.0 += 1;
+            world.record(event(lamp.0, what, Some(task), world.now));
+            assert_eq!(taken_back(&mut world), none, "{task}: {what:?}");
+        }
         // One that is told takes its place.
         let asks = lamp.asks(task, world.now);
         world.record(asks);

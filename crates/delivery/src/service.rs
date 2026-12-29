@@ -1817,8 +1817,10 @@ impl Service {
     fn still_waits(&self, id: &str) -> bool {
         let asks = |id: &str| {
             let record = self.records.get(id)?;
-            let Content::Event(event) = &record.content else { return None };
-            Some((event.task.as_ref()?, record.revision))
+            match &record.content {
+                Content::Event(event) if event.what == Happened::Asked => Some((event.task.as_ref()?, record.revision)),
+                _ => None,
+            }
         };
         let Some((task, since)) = asks(id) else { return false };
         // Only what the user was told can take its place: every agent can write an event about any task.
