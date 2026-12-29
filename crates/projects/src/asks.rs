@@ -54,6 +54,8 @@ pub struct Asks {
     untrue: Vec<String>,
     /// Home lists all tasks, and not only the first.
     pub all: bool,
+    /// The same for the reports.
+    pub all_reports: bool,
     /// The conversations that waiting tasks name and the window didn't know, which the server was asked for.
     looked_up: HashSet<String>,
     /// The conversations in which a Worker waits for the user's answer. The channels ask for each of theirs, so it is looked
@@ -265,6 +267,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     look_up(s);
     let asking = waits::tasks(s).into_iter().filter_map(|waiting| match waiting {
         waits::Waiting::Talk(_, _, session) => Some(session.to_owned()),
+        waits::Waiting::Word(record, task) if goes_on(s, record, task) => task.session.clone(),
         _ => None,
     });
     let asking = asking.collect();
@@ -459,6 +462,8 @@ pub enum Waits {
     Word,
     /// An answer in the conversation of its Worker.
     Talk,
+    /// The same as [`Self::Word`], for a Worker that is held back in the middle of its work. The user can write to it as well.
+    GoOn,
 }
 
 /// The tasks that wait for the user.
@@ -492,6 +497,7 @@ pub fn waiting<H: ProjectsHost>(s: &H) -> Vec<(&Record, &Task, Waits)> {
     let waits = tasks.filter_map(|(record, task)| {
         let waits = match (task.state, &task.session) {
             (TaskState::NeedsUser, None) => Waits::Word,
+            (TaskState::NeedsUser, Some(_)) if goes_on(s, record, task) => Waits::GoOn,
             (TaskState::NeedsUser, Some(_)) => Waits::Talk,
             (TaskState::Failed, _) if again.contains(&*record.id) => Waits::Word,
             _ => return None,
@@ -524,7 +530,7 @@ pub fn users_words<H: ProjectsHost>(s: &H) -> HashMap<&str, (Happened, Time)> {
 
 pub fn can_start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     // One without a session waits for the user's word.
-    let word = task.state == TaskState::NeedsUser && task.session.is_none();
+    let word = task.state == TaskState::NeedsUser && (task.session.is_none() || goes_on(s, record, task));
     let fits = task.state == TaskState::Next || word || left(s, record, task) || ended(s, record, task);
     fits && !starting(s, record) && !stopping(s, record, task)
 }
@@ -597,6 +603,7 @@ fn word<H: ProjectsHost>(s: &mut H, task: &str, of: &Task, what: Happened, text:
         what,
         text: text.into(),
         why: None,
+        asks: None,
         leads_to: of.session.clone().map(LeadsTo::Session),
         at: s.now(),
     });
@@ -677,7 +684,7 @@ fn gives(task: &Task) -> Vec<(&'static str, String)> {
 }
 
 /// All that a task says about what its agent does and may do, by the name of each part.
-fn parts(task: &Task) -> BTreeMap<String, String> {
+pub fn parts(task: &Task) -> BTreeMap<String, String> {
     let gives = gives(task).into_iter().map(|(name, words)| (name.to_owned(), words));
     gives.chain([("Goal".to_owned(), task.goal.clone())]).collect()
 }
@@ -830,13 +837,42 @@ fn newest<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> Option<(&'a Author,
     asked.last()
 }
 
+/// Whether the Worker of the task is held back until the user agrees to what the task gives now.
+pub fn goes_on<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
+    if task.state != TaskState::NeedsUser || task.session.is_none() {
+        return false;
+    }
+    // The newest question counts, until the user agreed to it.
+    let mut held = false;
+    for other in s.store().records.iter() {
+        match &other.content {
+            Content::Event(event) if event.task.as_ref() != Some(&record.id) => {}
+            Content::Event(event) if event.what == Happened::Asked => held = event.asks == Some(tracker::Asks::GoOn),
+            Content::Event(event) if event.what == Happened::Started && other.made.by == Author::User => held = false,
+            _ => {}
+        }
+    }
+    held
+}
+
+/// The card for that, when the Worker in `session` is the one.
+pub fn go_on<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
+    let held = waiting(s)
+        .into_iter()
+        .find(|(_, task, waits)| *waits == Waits::GoOn && task.session.as_deref() == Some(session));
+    held.map(|(record, task, _)| card(s, record, task))
+}
+
 /// What the Worker of the task asked last, and who that is. It stands above the text box in which the user answers.
 pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     let look = s.look();
     let record = waits::answers(s, session)?;
     let Content::Task(task) = &record.content else { unreachable!("only tasks wait") };
+    if goes_on(s, record, task) {
+        return Some(card(s, record, task));
+    }
     let (who, words) = match newest(s, record) {
-        Some((by, event)) => (name_of(s, by), event.why.as_ref().unwrap_or(&event.text).clone()),
+        Some((by, event)) => (name_of(s, by), asked_in(task, event)),
         None => (format!("#{}", s.name(session)), "It waits for you, and didn't say why.".to_owned()),
     };
     let words = rune::text(words).selectable(true).font(text::BODY).color(look.text).wrap_anywhere();
@@ -857,9 +893,16 @@ pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     Some(asked)
 }
 
+/// The question itself. In front of it can stand the goal of the task, which is shown beside it.
+fn asked_in(task: &Task, event: &Event) -> String {
+    let words = event.why.as_ref().unwrap_or(&event.text);
+    words.strip_prefix(&format!("{}: ", bits::flat(&task.goal))).unwrap_or(words).to_owned()
+}
+
 /// What the Worker of the task asked last.
 pub fn question<H: ProjectsHost>(s: &H, record: &Record) -> Option<String> {
-    newest(s, record).map(|(_, event)| event.why.as_ref().unwrap_or(&event.text).clone())
+    let Content::Task(task) = &record.content else { return None };
+    newest(s, record).map(|(_, event)| asked_in(task, event))
 }
 
 /// What an agent wrote last about why the task waits.
@@ -882,7 +925,8 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
         .map(|(name, words)| line(name, words, if free && name == "Permissions" { look.waits } else { look.text }));
     let missed = settled::missed(s, &record.id);
     let missed = missed.map(|words| bits::note(look, words).color(look.waits).wrap_anywhere());
-    let title = rune::text(format!("Start it like that? {}", task.goal)).font(text::NAME).color(look.text);
+    let asks = if goes_on(s, record, task) { "Go on like that?" } else { "Start it like that?" };
+    let title = rune::text(format!("{asks} {}", task.goal)).font(text::NAME).color(look.text);
     col()
         .key(format!("waits-{}", record.id))
         .w_full()
@@ -910,9 +954,13 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
 /// The button that starts the task `record`.
 pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
     let look = s.look();
-    let name = if task.state == TaskState::Failed { "Start again" } else { "Start" };
+    let name = match task.state {
+        TaskState::Failed => "Start again",
+        TaskState::NeedsUser if task.session.is_some() => "Go on like that",
+        _ => "Start",
+    };
     // The plugin for tasks gives it to an agent, and puts the session in. One that ended goes on where it was.
-    let session = task.session.clone().filter(|_| task.state == TaskState::Failed);
+    let session = task.session.clone().filter(|_| matches!(task.state, TaskState::Failed | TaskState::NeedsUser));
     let content = Content::Task(Box::new(Task { state: TaskState::Working, session, ..task.clone() }));
     let (id, revision, this) = (record.id.clone(), record.revision, record.clone());
     let key = format!("start-{id}");

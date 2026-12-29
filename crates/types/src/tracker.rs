@@ -198,10 +198,26 @@ pub struct Event {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// What kind of answer an `asked` one waits for. Nobody goes by the text, which is for people.
+    #[serde(default, deserialize_with = "known", skip_serializing_if = "Option::is_none")]
+    pub asks: Option<Asks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leads_to: Option<LeadsTo>,
     /// When it happened.
     pub at: Time,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Asks {
+    /// A Worker is held back, and goes on once the user agrees to what its task gives now.
+    GoOn,
+}
+
+/// A word that a newer program wrote and this one doesn't know counts as absent.
+fn known<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Asks>, D::Error> {
+    let word = Option::<serde_json::Value>::deserialize(from)?;
+    Ok(word.and_then(|word| serde_json::from_value(word).ok()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -193,7 +193,8 @@ fn keep<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Kept)) {
     s.keep(kept::PART, kept);
 }
 
-/// What other parts draw on the start screen, below what waits. What the tracker knows this part draws itself where a
+/// What other parts draw on the start screen, below what waits. What is going on stands above the projects, and what was
+/// below them. What the tracker knows this part draws itself where a
 /// place is `None`. One that has nothing has no heading either.
 #[derive(Default)]
 pub struct Places {
@@ -216,9 +217,9 @@ impl Places {
     pub fn filled(self) -> Vec<(&'static str, &'static str, El)> {
         let all = [
             ("overview", "Overview", self.overview),
-            ("timeline", "What happened", self.timeline),
             ("tasks", "Tasks", self.tasks),
             ("reports", "Reports", self.reports),
+            ("timeline", "What happened", self.timeline),
             ("reminders", "Reminders", self.reminders),
             ("bookmarks", "Bookmarks", self.bookmarks),
         ];
@@ -319,6 +320,12 @@ pub fn answers<H: ProjectsHost>(s: &H, session: &str) -> bool {
 /// What the Worker of the thread `session` asked. It stands above the text box while [`answers`] says that there is one.
 pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     asks::asked_here(s, session)
+}
+
+/// The card of a Worker in `session` that is held back, for the time while something else has the text box's place. Above the
+/// text box it is in [`asked_here`].
+pub fn go_on<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
+    asks::go_on(s, session)
 }
 
 /// What stands under a thread. Its Coordinator tells it what to do, so there is no text box.

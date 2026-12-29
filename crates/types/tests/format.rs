@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use types::tracker::{
-    Access, Change, Changed, Content, KINDS, List, Problem, Record, Records, SESSION_META, Save, Update,
+    Access, Asks, Change, Changed, Content, KINDS, List, Problem, Record, Records, SESSION_META, Save, Update,
 };
 use types::{Item, Settings, Setups, State, recordings};
 
@@ -71,6 +71,20 @@ fn changes_and_their_answers_are_read() {
     }
     let invalid = example("tracker/invalid.json")["request"]["body"].clone();
     assert!(serde_json::from_value::<Save>(invalid).is_err(), "half an issue is none");
+}
+
+#[test]
+fn a_kind_of_question_that_nobody_knows_counts_as_absent() {
+    let mut record = told("tracker/tool-asks.json");
+    let asks = |record: Record| match record.content {
+        Content::Event(event) => event.asks,
+        _ => panic!("it is an event"),
+    };
+    assert_eq!(asks(same("tool-asks", &record)), Some(Asks::GoOn));
+    for word in ["later", "GO_ON"] {
+        record["fields"]["asks"] = word.into();
+        assert_eq!(asks(serde_json::from_value(record.clone()).unwrap()), None, "{word}");
+    }
 }
 
 #[test]
@@ -140,7 +154,7 @@ fn changes_go_on_where_a_list_ends() {
 
 #[test]
 fn a_tool_call_names_its_agent() {
-    for name in ["tool-list", "tool-save", "tool-remove", "tool-nobody"] {
+    for name in ["tool-list", "tool-save", "tool-asks", "tool-remove", "tool-nobody"] {
         let call = example(&format!("tracker/{name}.json"));
         let agent = call["request"]["body"]["params"]["_meta"][SESSION_META].as_str();
         let refused = call["response"]["body"]["result"]["isError"] == true;
