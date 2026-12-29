@@ -881,6 +881,13 @@ impl App {
             let directory = self.writing().directory.clone();
             self.instead = instead.or(home).or_else(|| Some(self.start_draft(directory)));
         } else {
+            if let Some(new) = instead.filter(|_| keyboard::writes_beside(self, session)) {
+                let new = host::Host::name(self, &new);
+                let goes = if self.writes() { " What you type now goes into this message." } else { "" };
+                let words = "The conversation on the display was deleted. What you wrote there waits in a new one";
+                let words = format!("{words}, \"{new}\".{goes}");
+                host::Host::say(self, words);
+            }
             self.let_go(session);
         }
     }

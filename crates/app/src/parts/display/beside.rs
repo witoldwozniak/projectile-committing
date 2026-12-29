@@ -2180,3 +2180,24 @@ fn an_answer_is_not_lost_with_the_conversation() {
     let said = drawn.state.problem.clone().unwrap_or_default();
     assert!(written.contains("on the roof") || said.contains("on the roof"), "{said}");
 }
+
+/// They hear where their words are when the chat on the display is deleted, and what they type next isn't glued to a word of the
+/// message that gets it.
+#[test]
+fn whoever_loses_their_chat_on_the_display_hears_where_their_words_are() {
+    for card in [false, true] {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "Half a");
+        clicks(&mut drawn, &in_text_box(THERE));
+        types(&mut drawn, "blu");
+        if card {
+            hears(&mut drawn, HERE, "permission.asked", approval(HERE));
+        }
+        hears(&mut drawn, THERE, "session.deleted", json!({}));
+        let said = drawn.state.problem.clone().unwrap_or_default();
+        assert!(said.contains("What you wrote there waits in a new one, \"blu\". What you type now"), "{said}");
+        ["e", " sky"].into_iter().for_each(|words| types(&mut drawn, words));
+        assert_eq!(text(&drawn, HERE), "Half a\ne sky", "card: {card}");
+    }
+}
