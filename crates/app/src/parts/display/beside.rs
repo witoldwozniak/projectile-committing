@@ -484,6 +484,8 @@ fn a_comment_in_a_thread_goes_where_it_can_be_sent() {
     assert!(drawn.find("notes").is_none(), "here it can be sent");
     has_task(&mut drawn, THREAD, TaskState::Working, 3);
 
+    assert!(drawn.find("to-notes").is_none(), "the bar below leads there");
+    event(&mut drawn, THREAD, "permission.asked", approval(THREAD));
     click(&mut drawn, "to-notes");
     assert_eq!(drawn.state.here(), HERE);
     asked.take(&drawn.state.agents);

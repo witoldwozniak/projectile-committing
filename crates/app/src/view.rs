@@ -172,17 +172,20 @@ fn foot(s: &App, session: &str) -> El {
     let request = approvals::request(s, session);
     let write = || if s.writes_in(session) { text_box::view(s, session) } else { projects::thread_foot(s, session) };
     let foot_of = voice::view(s, session).or_else(|| request.is_none().then(write));
+    // The bar under a thread leads to its conversation.
+    let has_bar = request.is_none() && !voice::is_on(s, session);
     let beside = approvals::waits_beside(s, session).map(|words| {
         let words = text(words).font(::look::text::SMALL).color(s.look().waits).truncate().min_w(0.0).shrink();
         row().key("waits-beside").role("status").w_full().shrink_by(0.0).px(24.0).py(4.0).child(words)
     });
     let foot = rune::col().key(foot_key(session)).w_full().min_h(0.0).shrink().children(beside);
-    let foot = foot.children(notes(s, session));
+    let foot = foot.children(notes(s, session, has_bar));
     foot.children(request).children(foot_of)
 }
 
 /// That notes about the thread `session`, such as comments on its changes, wait in the message to another conversation.
-fn notes(s: &App, session: &str) -> Option<El> {
+/// `has_bar`: below it stands a button that opens the conversation which the thread belongs to.
+fn notes(s: &App, session: &str, has_bar: bool) -> Option<El> {
     let look = s.look();
     let to = s.takes_words_for(session).to_owned();
     let notes = if to == session { 0 } else { ::text_box::notes_about(s, &to, session) };
@@ -194,7 +197,8 @@ fn notes(s: &App, session: &str) -> Option<El> {
     let words = format!("{notes} about this thread {wait} in your message to #{}, which isn't sent yet.", s.name(&to));
     let words = text(words).font(::look::text::SMALL).color(look.waits).wrap_anywhere().min_w(0.0).shrink();
     // On the display it may stand beside that message.
-    let goes = (s.here() != to).then(|| {
+    let leads = has_bar && s.store.root(session) == to;
+    let goes = (s.here() != to && !leads).then(|| {
         ::look::button(look, "to-notes", "Go there").on_press(move |s: &mut App, tx: &mut Tx| s.open(&to, tx))
     });
     let line = row().key("notes").role("status").w_full().shrink_by(0.0).items_center();
