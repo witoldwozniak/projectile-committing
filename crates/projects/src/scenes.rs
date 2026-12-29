@@ -90,6 +90,8 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
+        Scene::new("projects/work", "Tasks to start, and reports to ask for", (1300.0, 1300.0), work, draw),
+        Scene::new("projects/asked", "A question with its answers, in a note and on Home", WINDOW, asked, draw),
         Scene::new(
             "projects/night",
             "The timeline after a night with 200 events in three projects",
@@ -248,12 +250,74 @@ fn search(look: Look) -> Window {
     stage
 }
 
+/// The first use of a note with answers.
+pub(crate) fn question() -> Note {
+    let choice = |id: &str, label: &str| Choice { id: id.into(), label: label.into() };
+    Note {
+        key: "talk between ses_harbor ses_garden".into(),
+        title: "Agents write to each other a lot".into(),
+        words: "\"Harbor\" and \"Garden\" started each other 20 times within an hour, without anything from you."
+            .into(),
+        mark: look::Mark::Waits,
+        opens: Place::Session("ses_harbor".into()),
+        choices: vec![choice("go_on", "Let them go on"), choice("stop", "Stop")],
+    }
+}
+
+/// As the plugin for tasks words it.
+const GIVES: &str = "This task gives everything without asking, in a new worktree, and an agent wrote that or may have \
+    changed it. When it was last known to be your own word, it gave edits without asking, in a new worktree. Start it \
+    again if you want it like that.";
+
+/// Home with the tasks that can be started, and projects whose coordinator can be asked for a report.
+pub(crate) fn work(look: Look) -> Window {
+    let mut stage = start(look);
+    let few = sample::night().into_iter().filter(|record| !matches!(record.content, tracker::Content::Event(_)));
+    let few = few.chain([sample::gives("task_next_0", 0, GIVES)]);
+    let few = few.map(|mut record| {
+        if let tracker::Content::Task(task) = &mut record.content
+            && record.id == "task_next_0"
+        {
+            task.session = None;
+            task.permissions = Some(types::agents::PermissionMode::FullAccess);
+            task.model = Some(types::ModelChoice { provider: "family".into(), id: "large".into(), effort: None });
+            task.place = types::agents::Place::NewWorktree { of: sample::folder("Lighthouse"), branch: None };
+        }
+        record
+    });
+    stage.hear_tracker(tracker::Update::All(few.collect()));
+    let command = types::Shortcut {
+        id: format!("command:{UPDATE_NOW}"),
+        name: UPDATE_NOW.into(),
+        description: "Writes a report".into(),
+        kind: types::ShortcutKind::Command,
+        from: types::ShortcutFrom::User,
+    };
+    let catalog = types::Catalog { shortcuts: vec![command], ..Default::default() };
+    for project in ["Lighthouse", "Harbor"] {
+        stage.hear(Update::Catalog { directory: sample::folder(project), catalog: Ok(catalog.clone()) });
+    }
+    record_removed(&mut stage, sample::folder("Museum"));
+    // Harbor has a coordinator and no report. Garden has a report and nobody who could write another.
+    for id in ["ses_harbor", LIGHTHOUSE_COORDINATOR] {
+        let info = stage.store.session(id).unwrap().clone();
+        stage.hear(Update::Session(Box::new(types::Session { agent: Some("coordinator".into()), ..info })));
+    }
+    stage
+}
+
+fn asked(look: Look) -> Window {
+    let mut stage = start(look);
+    show_note(&mut stage, question());
+    stage
+}
+
 fn notes(look: Look) -> Window {
     let mut stage = project(look);
     let tx = &mut Tx::default();
     let note = |key: &str, title: &str, words: &str, mark, opens: &str| {
         let (key, title, words) = (key.to_owned(), title.to_owned(), words.to_owned());
-        Note { key, title, words, mark, opens: Place::Session(opens.into()) }
+        Note { key, title, words, mark, opens: Place::Session(opens.into()), choices: Vec::new() }
     };
     let asks = "#first-room\nAsks to use shell: git push origin lamp";
     show_note(&mut stage, note("request", "Waits for you in Lighthouse", asks, look::Mark::Waits, "ses_first_room"));
@@ -261,6 +325,7 @@ fn notes(look: Look) -> Window {
         &mut stage,
         note("done", "Finished in Lighthouse", "#player-guide", look::Mark::Done, "ses_player_guide"),
     );
+    show_note(&mut stage, question());
     let garden = menu::Of::Project(sample::folder("Garden"));
     menu::open(&mut stage, garden, "project-/work/garden".into(), rune::Side::Right, tx);
     stage

@@ -148,6 +148,8 @@ fn thing<H: DisplayHost>(s: &H, seen: &crate::Seen) -> Option<Thing> {
         Item::Web { address, profile: Profile::Agents } => What::Page { address: Some(address.clone()) },
         Item::Terminal { name } => What::Terminal { name: name.clone() },
         Item::Chat { .. } => What::Chat,
+        // Only a note stands there.
+        Item::Asked { .. } => return None,
     };
     Some(Thing { key, what, file })
 }

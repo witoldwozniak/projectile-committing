@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
@@ -41,6 +42,13 @@ const SHOWN: u32 = 1280;
 const MAY_CHANGE: Duration = Duration::from_secs(10 * 60);
 /// How often one is read at most.
 const READS: u8 = 4;
+
+/// What the window wants of the thread, which ends when this is gone.
+#[derive(Default)]
+pub struct Wanted {
+    /// As many captures wait as may. Then only more words for those that were read already are of use.
+    pub full: AtomicBool,
+}
 
 /// What the thread tells the window.
 #[derive(Debug)]
@@ -77,7 +85,7 @@ fn captures(support: &Path) -> PathBuf {
 }
 
 /// Starts to look for new captures, until nobody holds `wanted` any more.
-pub fn watch(app: &'static str, tell: SyncSender<Told>, wanted: Weak<()>, wake: Waker) {
+pub fn watch(app: &'static str, tell: SyncSender<Told>, wanted: Weak<Wanted>, wake: Waker) {
     match support() {
         Some(support) => watch_in(app, support, crate::windows::file(), tell, wanted, wake),
         None => {
@@ -95,17 +103,17 @@ pub fn watch_in(
     support: PathBuf,
     lock: PathBuf,
     tell: SyncSender<Told>,
-    wanted: Weak<()>,
+    wanted: Weak<Wanted>,
     wake: Waker,
 ) {
     let work = move || {
         let mut folder = Folder::new(app);
         let mut windows = Windows::at(&lock);
         let mut waits = None;
-        while wanted.strong_count() > 0 {
+        while let Some(full) = wanted.upgrade().map(|wanted| wanted.full.load(Ordering::Relaxed)) {
             windows.look();
             if waits.is_none() {
-                waits = folder.look(&captures(&support), &windows);
+                waits = folder.look(&captures(&support), &windows, full);
             }
             if let Some(told) = waits.take() {
                 match tell.try_send(told) {
@@ -146,8 +154,8 @@ impl Folder {
         Folder { app, known: HashMap::new(), at: None, said: false }
     }
 
-    /// What is new in the folder `at`, one at a time. The first time, only what isn't finished yet can become new.
-    pub fn look(&mut self, at: &Path, windows: &Windows) -> Option<Told> {
+    /// What is new in the folder `at`, one at a time. While it is `full`, only what Hex added to one that was read. The first time, only what isn't finished yet can become new.
+    pub fn look(&mut self, at: &Path, windows: &Windows, full: bool) -> Option<Told> {
         let first = self.at.as_deref() != Some(at);
         if first {
             (self.at, self.said) = (Some(at.to_owned()), false);
@@ -184,7 +192,7 @@ impl Folder {
                 }
                 (Some(_), Some(Known::Read(_, READS..))) => Known::Done,
                 // The others have their turn when the window has this one: pictures need much memory.
-                (Some(_), _) if told.is_some() => continue,
+                (Some(_), known) if told.is_some() || (full && !matches!(known, Some(Known::Read(..)))) => continue,
                 (Some(now), known) => {
                     let reads = if let Some(Known::Read(_, reads)) = known { reads + 1 } else { 1 };
                     told = Some(match read(&package, &name, self.app, windows) {

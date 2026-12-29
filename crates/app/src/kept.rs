@@ -204,9 +204,24 @@ fn without_long(value: &Value, files: &mut BTreeMap<String, String>) -> Value {
 
 /// What the parts keep, with their long texts.
 fn read_parts(folder: &Path) -> Result<Map<String, Value>, String> {
-    let mut parts: Map<String, Value> = read(&folder.join(PARTS))?.unwrap_or_default();
-    parts.values_mut().try_for_each(|part| with_long(folder, part))?;
+    let file = folder.join(PARTS);
+    let mut parts: Map<String, Value> = read(&file)?.unwrap_or_default();
+    if parts.values().any(names_long) {
+        // Another window may let go of a text between the two, and take its file away.
+        let _lock = lock(folder).map_err(|problem| format!("{} can't be read: {problem}", file.display()))?;
+        parts = read(&file)?.unwrap_or_default();
+        parts.values_mut().try_for_each(|part| with_long(folder, part))?;
+    }
     Ok(parts)
+}
+
+/// Whether there is a long text in a file of its own somewhere in it.
+fn names_long(value: &Value) -> bool {
+    match value {
+        Value::Array(all) => all.iter().any(names_long),
+        Value::Object(all) => all.contains_key(ASIDE) || all.values().any(names_long),
+        _ => false,
+    }
 }
 
 fn with_long(folder: &Path, value: &mut Value) -> Result<(), String> {
@@ -258,6 +273,14 @@ fn change(folder: &Path, name: &str, before: &Value, after: &Value) -> Result<Va
     })
 }
 
+/// Keeps other windows from the files. The system lets go of it when it is closed: when it is dropped, or with the program.
+fn lock(folder: &Path) -> io::Result<File> {
+    fs::create_dir_all(folder)?;
+    let lock = File::create(folder.join(LOCK))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// Reads the file `name`, writes what `change` makes of it, and returns the other thing that it gives. Other windows wait
 /// that long.
 fn in_one_step<T>(
@@ -266,10 +289,7 @@ fn in_one_step<T>(
     change: impl FnOnce(Value) -> Result<(Value, T), String>,
 ) -> Result<T, String> {
     let file = folder.join(name);
-    let lock = fs::create_dir_all(folder).and_then(|()| File::create(folder.join(LOCK)));
-    // The system lets go of it when it is closed, at the end of this function or with the program.
-    let lock = lock.and_then(|lock| lock.lock().map(|()| lock));
-    let _lock = lock.map_err(|problem| format!("{} can't be written: {problem}", file.display()))?;
+    let _lock = lock(folder).map_err(|problem| format!("{} can't be written: {problem}", file.display()))?;
     let old: Value = read(&file)?.unwrap_or_else(|| Value::Object(Map::new()));
     let (new, given) = change(old.clone())?;
     if new != old {
@@ -742,6 +762,30 @@ pub mod tests {
 
         fs::write(folder.join(PARTS), r#"{"editors-unsaved": {"in the file": "../secret"}}"#).unwrap();
         assert!(Kept::read(folder.clone()).err().unwrap().contains("can't have"));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_window_opens_while_another_lets_go_of_a_long_text() {
+        let folder = nowhere();
+        let text = |with: &str| json!([with.repeat(LONG + 1)]);
+        let mut other = Kept::read(folder.clone()).unwrap();
+        other.keep(editors::UNSAVED, text("a")).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let opens = || {
+                while !done.load(Ordering::Relaxed) {
+                    Kept::read(folder.clone()).map(drop)?;
+                }
+                Ok::<_, String>(())
+            };
+            let windows: Vec<_> = (0..3).map(|_| scope.spawn(opens)).collect();
+            for with in ["b", "a"].into_iter().cycle().take(60) {
+                other.keep(editors::UNSAVED, text(with)).unwrap();
+            }
+            done.store(true, Ordering::Relaxed);
+            windows.into_iter().for_each(|window| assert_eq!(window.join().unwrap(), Ok(())));
+        });
         fs::remove_dir_all(folder).unwrap();
     }
 }
