@@ -121,8 +121,9 @@ fn line<H: ProjectsHost>(
     let look = s.look();
     let project = home.map(|home| s.store().projects.name(home)).unwrap_or("A project");
     let from = name.map_or_else(|| project.to_owned(), |name| format!("{project}  {name}"));
+    let asks = asks.map(|asks| bits::flat(&asks));
     let label = [Some(&words), asks.as_ref(), Some(&from)].into_iter().flatten().cloned().collect::<Vec<_>>().join(" ");
-    let asks = asks.map(|asks| bits::note(look, bits::flat(&asks)).color(look.text).max_lines(3).wrap_anywhere());
+    let asks = asks.map(|asks| bits::note(look, asks).color(look.text).max_lines(3).wrap_anywhere());
     bits::pressable(look, format!("waits-{key}"), label)
         .w_full()
         .gap(space::M)

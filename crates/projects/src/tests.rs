@@ -2988,8 +2988,7 @@ fn a_question_with_many_lines_is_whole_in_its_thread() {
     drawn.update(|s, _| s.place = Place::Home);
     settle(&mut drawn);
     let said = words(&mut drawn);
-    assert!(said.contains("\nHello. Which lamp? - The old one"), "{said}");
-    assert!(said.contains("room: Hello. Which lamp? - The old one"), "in the timeline: {said}");
+    assert!(said.contains("Choose the lamp for the first room Hello. Which lamp? - The old one"), "{said}");
 }
 
 /// A change of its task was missed, so nobody knows whether the user wants it like that. One click is the answer.
