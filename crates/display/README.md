@@ -102,6 +102,9 @@ before each frame with what has the keyboard, and `display::sent` when a message
 agent cover or close that tab until half a minute after the last letter, or until the message is sent. It stays held as long
 as unsent words stand in a chat that has the keyboard.
 
+An empty display has no tab to hold. While the user is in its field for an address, that stays above what an agent shows, as
+if they had opened it with "+".
+
 What an agent shows behind another tab has a dot until it was on screen once (`Canvases::is_unseen`). When the row is too
 short for it, a button beside the row counts those that are out of sight, and leads to the first.
 

@@ -1434,18 +1434,21 @@ fn whoever_wrote_on_a_card_goes_back_to_it() {
 /// An empty display has no tab, so nothing tells the agents that somebody types there.
 #[test]
 fn an_address_is_not_covered_while_somebody_types_it() {
-    let mut drawn = as_it_runs(THERE);
-    let shows = |drawn: &mut Runtime<App>, revision: u64, sides: Value| {
-        let canvas = json!({"revision": revision, "next": 9, "front": 0, "ratio": 0.5, "sides": sides});
-        hears(drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
-    };
-    shows(&mut drawn, 9, json!([]));
-    clicks(&mut drawn, "display-address");
-    types(&mut drawn, "har");
-    let tab = json!({"id": "2", "item": {"kind": "file", "path": "notes.md"}, "by": "agent", "shown": 2});
-    shows(&mut drawn, 10, json!([{"open": "2", "tabs": [tab]}]));
-    types(&mut drawn, "bor");
-    assert_eq!(text(&drawn, HERE), "");
+    // They clicked into it at least.
+    for begins in [None, Some("har")] {
+        let mut drawn = as_it_runs(THERE);
+        let shows = |drawn: &mut Runtime<App>, revision: u64, sides: Value| {
+            let canvas = json!({"revision": revision, "next": 9, "front": 0, "ratio": 0.5, "sides": sides});
+            hears(drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+        };
+        shows(&mut drawn, 9, json!([]));
+        clicks(&mut drawn, "display-address");
+        begins.into_iter().for_each(|words| types(&mut drawn, words));
+        let tab = json!({"id": "2", "item": {"kind": "file", "path": "notes.md"}, "by": "agent", "shown": 2});
+        shows(&mut drawn, 10, json!([{"open": "2", "tabs": [tab]}]));
+        types(&mut drawn, "bor");
+        assert_eq!(text(&drawn, HERE), "");
+    }
 }
 
 /// A thread that is open and has a text box: what was written for its question stays with it, and so do the next words.
@@ -1502,19 +1505,6 @@ fn enter_sends_nothing_right_after_the_keyboard_moved_by_itself() {
     press(&mut drawn, Key::Enter);
     press(&mut drawn, Key::Enter);
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("lo\n\n".into(), "Hel".into()));
-    // They had only clicked into it.
-    let mut drawn = as_it_runs(THERE);
-    hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", {
-        json!({"session": HERE, "canvas": {"revision": 2, "next": 3, "front": 0, "ratio": 0.5, "sides": []}})
-    });
-    clicks(&mut drawn, "display-address");
-    let tab = json!({"id": "3", "item": {"kind": "chat", "session": THERE}, "by": "agent", "shown": 3});
-    let canvas = json!({"revision": 3, "next": 4, "front": 0, "ratio": 0.5, "sides": [{"open": "3", "tabs": [tab]}]});
-    says(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
-    (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
-    letters(&mut drawn);
-    press(&mut drawn, Key::Enter);
-    assert_eq!(text(&drawn, HERE), "lo\n");
     let mut drawn = covered();
     letters(&mut drawn);
     press(&mut drawn, Key::Enter);
@@ -1960,4 +1950,23 @@ fn tab_after_a_button_that_goes_stays_near_it() {
         let keyboard = has_keyboard(&drawn).map(|(path, _)| path).unwrap_or_default();
         assert!(keyboard.contains("/display-column/"), "click: {click}, back: {back}: {keyboard}");
     }
+}
+
+/// They were writing an answer on the display, and then a message over the card of the main chat. That is answered elsewhere right
+/// after a letter was typed.
+#[test]
+fn the_last_letter_on_a_card_that_goes_is_in_the_message() {
+    let mut drawn = as_it_runs(THERE);
+    hears(&mut drawn, THERE, "form.created", question());
+    let mut other = question();
+    other["id"] = "frm_2".into();
+    hears(&mut drawn, THREAD, "form.created", other);
+    clicks(&mut drawn, "own-frm_1-k");
+    types(&mut drawn, "one");
+    clicks(&mut drawn, "send-frm_2");
+    assert!(has_keyboard(&drawn).is_some_and(|(path, _)| path.ends_with("request-frm_2")));
+    types(&mut drawn, "a");
+    drawn.key(KeyEvent { key: Key::Text("b".into()), mods: Mods::NONE });
+    hears(&mut drawn, THREAD, "form.replied", json!({"id": "frm_2", "answer": {}}));
+    assert_eq!(text(&drawn, HERE), "ab");
 }

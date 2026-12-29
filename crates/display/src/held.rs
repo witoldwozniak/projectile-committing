@@ -97,15 +97,15 @@ pub fn poll<H: DisplayHost>(
     s.display_mut().held = Some(held);
 }
 
-/// On an empty display there is no tab to hold. The address that the user writes there stays under what an agent shows, as if
-/// they had opened the sheet with "+".
+/// On an empty display there is no tab to hold. While the user is in the field for an address, it stays above what an agent
+/// shows, as if they had opened the sheet with "+".
 fn keep_sheet<H: DisplayHost>(s: &mut H, path: Option<&str>) {
     let Some(session) = s.here() else { return };
     let state = s.display_mut();
     if state.canvases.get(&session).is_none_or(|canvas| canvas.tabs().next().is_some()) {
         return;
     }
-    let writes = path.is_some_and(|path| path.contains(frame::ADDRESS)) && !state.address.text.is_empty();
+    let writes = path.is_some_and(|path| path.contains(frame::ADDRESS));
     _ = if writes { state.plus.insert(session, 0) } else { state.plus.remove(&session) };
 }
 
