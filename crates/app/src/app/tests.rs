@@ -336,10 +336,11 @@ fn a_comment_that_is_being_written_moves_with_the_words_of_a_deleted_conversatio
         if opened {
             app.open(ROOT, &mut Tx::default());
             app.writing_mut().edit = TextEdit::new(words);
-        } else {
-            app.text_box.state.remove(ROOT);
         }
         app.open("ses_other", &mut Tx::default());
+        if !opened {
+            app.text_box.state.remove(ROOT);
+        }
         ::display::copies::take_over(&mut app, json!({ "comments": comments })).unwrap();
         delete(&mut app, ROOT);
         let drafts = app.drafts_in("/work");
