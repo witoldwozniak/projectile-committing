@@ -86,6 +86,7 @@ beforeEach(async () => {
 	program(
 		"projectile-committing",
 		`if [ "$1" = --problem ]; then printf '%s\\n' "$2" >> "$HOME/problems"; exit; fi
+		if [ "$1" = --setup ]; then echo "$PROJECTILE_COMMITTING_SETUP" >> "$HOME/setups"; [ ! -e "$HOME/set-up" ] || . "$HOME/set-up"; exit 11; fi
 		if [ "$1" = --stop ]; then shift; printf '%s\n' "$@" >> "$HOME/questions"; exit "$(cat "$HOME/answer")"; fi
 		echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"
 		echo $$ >> "$HOME/pids"
@@ -510,6 +511,59 @@ test.each([
 	expect(said.includes('\ngit config --global user.name "Your name"\n')).toBe(missing.includes("name"))
 	expect(said.includes("\ngit config --global user.email you@example.com\n")).toBe(missing.includes("email"))
 	expect(windows()).toEqual([])
+	// The window that sets it up came first, and here it did nothing.
+	expect(written("setups").trim().split("\n").length).toBe(1)
+})
+
+test("what is missing is set up in a window, and then the team goes on by itself", async () => {
+	rmSync(join(home, ".gitconfig"))
+	writeFileSync(join(home, "set-up"), "until [ -e \"$HOME/go\" ]; do sleep 0.05; done")
+	start("--desktop")
+	await until("the window", () => written("setups") !== "")
+	// It knows how to get what it shows.
+	expect(JSON.parse(written("setups"))).toEqual([process.execPath, "--config=/dev/null", "--env-file=/dev/null", join(import.meta.dir, "setup/run.ts")])
+	// Another click on the icon doesn't open the team's window before there is a team.
+	expect(await start("--desktop").exited).toBe(0)
+	writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.com\n")
+	writeFileSync(join(home, "go"), "")
+	await until("the team's window", () => windows().length === 1)
+	await Bun.sleep(300)
+	expect([windows().length, written("problems"), written("setups").trim().split("\n").length]).toEqual([1, "", 1])
+})
+
+test("closing the window that sets up ends everything, and nothing was started", async () => {
+	rmSync(join(home, ".gitconfig"))
+	writeFileSync(join(home, "set-up"), "exit 0")
+	expect(await start("--desktop").exited).toBe(0)
+	expect([written("problems"), windows().length, existsSync(join(home, "deliveries"))]).toEqual(["", 0, false])
+})
+
+test("stopping the team closes the window that sets up", async () => {
+	rmSync(join(home, ".gitconfig"))
+	writeFileSync(join(home, "set-up"), "echo $$ > \"$HOME/setting-up\"; exec sleep 60")
+	const team = start("--desktop")
+	await until("the window", () => written("setups") !== "" && written("setting-up") !== "")
+	expect(await start("--desktop", "stop").exited).toBe(0)
+	await team.exited
+	expect(existsSync(`/proc/${written("setting-up").trim()}`)).toBe(false)
+})
+
+test("agents get nothing that sets up this computer", async () => {
+	start("--desktop")
+	await until("the window", () => windows().length === 1)
+	const [server] = running("opencode", `--port\0${port}\0`)
+	expect(readFileSync(`/proc/${server}/environ`, "utf8")).not.toMatch(/PROJECTILE_COMMITTING_SETUP|setup\/run/)
+	// What the server loads: roles, tools and commands.
+	for (const file of new Bun.Glob("**/*.{ts,json,md}").scanSync({ cwd: join(import.meta.dir, "config") })) {
+		if (/node_modules|\.test\.ts$/.test(file)) continue
+		expect([file, /pkexec|setup\/(run|rows|programs|git)\b/.test(readFileSync(join(import.meta.dir, "config", file), "utf8"))]).toEqual([file, false])
+	}
+})
+
+test("a start in a terminal opens that window too, and says there what is still missing", async () => {
+	rmSync(join(home, ".gitconfig"))
+	expect(await start().exited).toBe(1)
+	expect([written("setups").trim().split("\n").length, written("problems")]).toEqual([1, ""])
 })
 
 test("settings that Git can't read are said in its own words", async () => {

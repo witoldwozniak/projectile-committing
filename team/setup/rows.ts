@@ -1,0 +1,99 @@
+// What setting up needs, as data. The window draws a row for each and knows no command: it says which one to do.
+// ../../format/README.md, "Setting up", has the lines between them.
+
+import type { Computer } from "../needs.ts"
+import { Problem } from "../problem.ts"
+import { git } from "./git.ts"
+import { sound, uses } from "./programs.ts"
+
+/** What a row works on. The tests have one of their own. */
+export interface At {
+	/** The folder with the data of the app. */
+	home: string
+	computer: Computer
+	/** Runs a command and hands on each line that it writes. Returns how it ended. */
+	run(command: string[], say?: (line: string) => void): Promise<{ code: number; out: string; errors: string }>
+	/** A file of the system, or nothing when it isn't there. */
+	read(path: string): string | undefined
+}
+
+export interface Field {
+	id: string
+	label: string
+	/** What stands in it already. Never with `secret`. */
+	value?: string
+	/** It is drawn covered, and the window forgets it once it was sent. */
+	secret?: boolean
+}
+
+export interface State {
+	/** `unknown`: it can't be checked now. That keeps nobody from starting. */
+	state: "there" | "missing" | "unknown"
+	/** What is there, what is missing, or why that isn't known. */
+	says?: string
+	/** The words of the button that does it. Without one, the person does it. */
+	button?: string
+	/** What the button will do, such as the command. It is seen before the click. */
+	shows?: string
+	/** A command that the person runs in a terminal, because no button can. */
+	copy?: string
+	fields?: Field[]
+}
+
+export interface Row {
+	id: string
+	/** Only what is in `start` keeps the team from starting. */
+	group: "start" | "extra"
+	title: string
+	/** Why it is needed, in one sentence. */
+	why: string
+	/** Changes nothing. */
+	check(at: At): Promise<State>
+	/** Throws a {@link Problem} with what to say when it didn't work. No secret may go to `say`. */
+	do?(at: At, given: Record<string, string>, say: (line: string) => void): Promise<void>
+}
+
+/** In the order in which they stand in the window. */
+export const ROWS: Row[] = [uses, git, sound]
+
+/** The click on a button, with what was typed. */
+export interface Do {
+	id: string
+	given: Record<string, string>
+	/** {@link State.shows}, as the user saw it. */
+	shown?: string
+}
+
+export type Shown = Pick<Row, "id" | "group" | "title" | "why"> & State
+
+/** What each row is at now. One that can't be checked doesn't hide the others. */
+export function look(at: At, rows = ROWS): Promise<Shown[]> {
+	return Promise.all(
+		rows.map(async (row) => {
+			const { id, group, title, why } = row
+			const state = await row.check(at).catch((problem: Error): State => ({ state: "unknown", says: problem.message }))
+			return { id, group, title, why, ...state }
+		}),
+	)
+}
+
+/** Whether something is missing without which the team can't start. */
+export async function lacks(at: At, rows = ROWS) {
+	return (await look(at, rows.filter(({ group }) => group === "start"))).some(({ state }) => state === "missing")
+}
+
+/** Does what the button of the row `id` says. `shown` is what stood beside it: nothing else is ever done than what was seen.
+ * Returns why that didn't work. */
+export async function carryOut(at: At, { id, given, shown }: Do, say: (line: string) => void, rows = ROWS): Promise<string | undefined> {
+	const row = rows.find((row) => row.id === id)
+	if (!row?.do) return `Nothing is known about "${id}". Close the app and open it again.`
+	try {
+		const now = await row.check(at)
+		// It came in another way, such as by a terminal.
+		if (now.state === "there" && now.button === undefined) return
+		if (now.shows !== shown) return "Something else is missing by now than what stood here. Look at it again, then click once more."
+		await row.do(at, given, say)
+	} catch (problem) {
+		return problem instanceof Problem ? problem.message : `Something went wrong that this app didn't expect: ${(problem as Error).message}`
+	}
+}

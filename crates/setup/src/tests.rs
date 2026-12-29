@@ -1,0 +1,154 @@
+use host::{click, draw as drawn, words};
+use look::Look;
+use rune::{Key, KeyEvent, Mods, Runtime};
+
+use crate::scenes::{Window, draw, empty, example, first, tell, there};
+use crate::{Ask, Tell, breaks, check, hear};
+
+const SIZE: (f32, f32) = (720.0, 1200.0);
+
+fn open(s: Window) -> Runtime<Window> {
+    drawn(s, SIZE, draw)
+}
+
+fn typed(drawn: &mut Runtime<Window>, field: &str, words: &str) {
+    click(drawn, field);
+    for letter in words.chars() {
+        drawn.key(KeyEvent { key: Key::Text(letter.to_string()), mods: Mods::NONE });
+    }
+    drawn.frame(0.1);
+}
+
+#[test]
+fn the_lines_are_those_of_the_format() {
+    for name in ["rows", "wrote", "ended"] {
+        assert_eq!(serde_json::to_value(tell(name)).unwrap(), example(&format!("tells/{name}")), "{name}");
+    }
+    for name in ["check", "do"] {
+        let ask: Ask = serde_json::from_value(example(&format!("asks/{name}"))).unwrap();
+        assert_eq!(serde_json::to_value(ask).unwrap(), example(&format!("asks/{name}")), "{name}");
+    }
+}
+
+#[test]
+fn the_name_is_typed_and_sent_and_the_step_is_done_once() {
+    let mut drawn = open(first(Look::dark()));
+    typed(&mut drawn, "setup-git-name", "Ada");
+    typed(&mut drawn, "setup-git-email", "ada@example.com");
+    // The rows come again while somebody types, such as when they come back to the window.
+    drawn.update(|s, _| hear(s, tell("rows")));
+    click(&mut drawn, "setup-do-git");
+    click(&mut drawn, "setup-do-git");
+    click(&mut drawn, "setup-do-programs");
+    drawn.update(|s, _| check(s));
+    let wanted: Ask = serde_json::from_value(example("asks/do")).unwrap();
+    assert_eq!(drawn.state.asked, [wanted], "one step at a time");
+    drawn.update(|s, _| {
+        hear(s, there());
+        hear(s, Tell::Ended { id: "git".into(), problem: None });
+    });
+    drawn.frame(0.1);
+    assert!(words(&mut drawn).contains("Ada <ada@example.com>"));
+    assert!(drawn.find("setup-git-name").is_none(), "what is there needs no fields");
+    click(&mut drawn, "setup-change-git");
+    assert!(drawn.find("setup-git-name").is_some());
+}
+
+#[test]
+fn the_team_starts_only_once_nothing_is_missing() {
+    let mut drawn = open(first(Look::dark()));
+    click(&mut drawn, "setup-start");
+    assert_eq!(drawn.state.started, 0);
+    drawn.update(|s, _| hear(s, there()));
+    drawn.frame(0.1);
+    // Something that is only good to have is still missing.
+    assert!(words(&mut drawn).contains("Not there"));
+    click(&mut drawn, "setup-start");
+    assert_eq!(drawn.state.started, 1);
+    // Not while a step goes on.
+    drawn.update(|s, _| crate::act(s, "sound"));
+    drawn.frame(0.1);
+    click(&mut drawn, "setup-start");
+    assert_eq!(drawn.state.started, 1);
+}
+
+#[test]
+fn a_failure_is_said_and_what_was_typed_stays() {
+    let mut drawn = open(first(Look::dark()));
+    typed(&mut drawn, "setup-git-email", "ada@example.com");
+    click(&mut drawn, "setup-do-git");
+    drawn.update(|s, _| {
+        hear(s, tell("rows"));
+        hear(s, tell("ended"));
+    });
+    drawn.frame(0.1);
+    assert!(words(&mut drawn).contains("Write your name"));
+    click(&mut drawn, "setup-do-git");
+    let Some(Ask::Do { given, .. }) = drawn.state.asked.last() else { panic!("nothing was asked") };
+    assert_eq!(given["email"], "ada@example.com");
+    assert!(!words(&mut drawn).contains("Write your name"), "it is tried again");
+}
+
+#[test]
+fn a_problem_goes_once_it_is_solved_in_another_way() {
+    let mut drawn = open(first(Look::dark()));
+    click(&mut drawn, "setup-do-programs");
+    drawn.update(|s, _| {
+        hear(s, Tell::Wrote { id: "programs".into(), line: "No match for argument".into() });
+        hear(s, tell("rows"));
+        hear(s, Tell::Ended { id: "programs".into(), problem: Some("It couldn't install them.".into()) });
+    });
+    drawn.frame(0.1);
+    assert!(words(&mut drawn).contains("couldn't install") && drawn.find("setup-says-programs").is_some());
+    drawn.update(|s, _| hear(s, there()));
+    drawn.frame(0.1);
+    assert!(!words(&mut drawn).contains("couldn't install") && drawn.find("setup-says-programs").is_none());
+}
+
+#[test]
+fn what_was_seen_beside_the_button_is_what_is_asked_for() {
+    let mut drawn = open(first(Look::dark()));
+    click(&mut drawn, "setup-do-programs");
+    let Some(Ask::Do { shown: Some(shown), .. }) = drawn.state.asked.last().cloned() else { panic!("nothing") };
+    assert!(shown.contains("dnf install -y gh") && words(&mut drawn).contains(&shown), "{shown}");
+}
+
+#[test]
+fn a_program_that_is_gone_is_said_and_can_be_asked_again() {
+    let mut drawn = open(first(Look::dark()));
+    click(&mut drawn, "setup-do-programs");
+    drawn.update(|s, _| breaks(s, "It has ended.".into()));
+    drawn.frame(0.1);
+    assert!(words(&mut drawn).contains("It has ended."));
+    click(&mut drawn, "setup-check");
+    assert_eq!(drawn.state.asked.last(), Some(&Ask::Check));
+    drawn.update(|s, _| hear(s, tell("rows")));
+    drawn.frame(0.1);
+    assert!(!words(&mut drawn).contains("It has ended."));
+}
+
+#[test]
+fn a_command_for_the_terminal_can_be_copied() {
+    let mut drawn = open(first(Look::dark()));
+    click(&mut drawn, "setup-copy-sound");
+    assert!(words(&mut drawn).contains("Copied"));
+}
+
+#[test]
+fn nothing_can_be_started_before_the_computer_was_looked_at() {
+    let mut drawn = open(empty(Look::dark()));
+    click(&mut drawn, "setup-start");
+    assert_eq!(drawn.state.started, 0);
+    assert!(words(&mut drawn).contains("Looking at this computer"));
+}
+
+/// In a small window, and with text twice as large, nothing lies outside of it.
+#[test]
+fn it_fits_into_a_narrow_window() {
+    let mut drawn = drawn(first(Look::dark()), (320.0, 500.0), draw);
+    drawn.frame(0.1);
+    for key in ["setup-do-programs", "setup-git-name", "setup-start", "setup-check", "setup-copy-sound"] {
+        let ([x, _, wide, _], _) = drawn.presented(key).unwrap_or_else(|| panic!("{key} is drawn"));
+        assert!(x >= 0.0 && x + wide <= 320.0, "{key}: {x} {wide}");
+    }
+}

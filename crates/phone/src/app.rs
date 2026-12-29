@@ -945,6 +945,7 @@ impl Host for App {
             }
             Place::Request(request) => self.open_request(&request, tx),
             Place::Setup(_) => self.say("What agents have to work with is set up on the computer.".into()),
+            Place::SetUp => self.say("What the app needs is set up on the computer.".into()),
             Place::Accounts(_) => self.say("Providers are connected on the computer, on its page \"Accounts\".".into()),
         }
     }

@@ -13,6 +13,7 @@ of one exchange, and the tests of every side read the same files: `crates/types/
 | Window and tracker | HTTP and an event stream | [The tracker](#the-tracker) |
 | Agents and tracker | MCP over HTTP | [The tools of agents](#the-tools-of-agents) |
 | Window and the program that delivers to agents | A file with the settings | [The settings](#the-settings) |
+| Window and what sets this computer up | Lines of JSON over the input and output of a program | [Setting up](#setting-up) |
 | Window and the program that serves the phone | The same, and the colors of the projects in another | [The settings](#the-settings) |
 
 Which conversation of a project is the one with its Coordinator, the window, the program that delivers and the tasks' plugin
@@ -364,3 +365,18 @@ as they were shown, and refuses when one is another by now. `pass` is the agents
 `problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is refused with its
 reason. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
 answered with `rpc.unavailable` while the plugin starts there.
+
+## Setting up
+
+The window starts `team/setup/run.ts` beside itself while its page "Set up" is open, with the command in
+`PROJECTILE_COMMITTING_SETUP`, a list of words in JSON that `team/start.ts` gives to every window. They talk over its input and
+output, one line of JSON each way: `setup.json`. It listens nowhere, and it ends after the step that it is at when its input
+does.
+
+- `check` asks for `rows`: what the app needs from this computer, and whether it is `there`, `missing` or `unknown`. Only what
+  is `missing` in the group `start` keeps the team from starting. `shows` is what the button will do, and `copy` a command for
+  a terminal, where no button can do it.
+- `do` does what the button of the row with this `id` says, with what was typed in its `fields`. `shown` is what
+  `shows` said beside the button: when that is another by now, nothing is done, and the `problem` says so. `wrote` are the lines that
+  the step writes. At its end come the `rows` anew and then `ended`, with the `problem` when it didn't work.
+- What was typed is never written to a log or into a message, also not when a line can't be read.

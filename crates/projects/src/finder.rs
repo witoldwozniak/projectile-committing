@@ -289,6 +289,7 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
     add("Home", "What waits for you", Act::Go(Place::Home));
     add("Usage", "/usage", Act::Go(Place::Usage));
     add("Settings", "Ctrl+,", Act::Go(Place::Settings));
+    add("Set up", "What the app needs from this computer", Act::Go(Place::SetUp));
     if let Place::Session(here) = s.place() {
         // What stands above under a name of its own isn't there twice.
         let known: Vec<String> = all.iter().map(|found| found.note.clone()).collect();

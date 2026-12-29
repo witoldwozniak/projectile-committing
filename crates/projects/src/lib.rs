@@ -302,7 +302,13 @@ pub fn open<H: ProjectsHost>(s: &H) -> Option<String> {
             doing::home_of(s, &session).map(str::to_owned)
         }
         Place::Project(home) | Place::New(home) => Some(home),
-        Place::Home | Place::Request(_) | Place::Usage | Place::Settings | Place::Setup(_) | Place::Accounts(_) => None,
+        Place::Home
+        | Place::Request(_)
+        | Place::Usage
+        | Place::Settings
+        | Place::Setup(_)
+        | Place::SetUp
+        | Place::Accounts(_) => None,
     }
 }
 

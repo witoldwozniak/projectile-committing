@@ -4,12 +4,15 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { join } from "node:path"
-import { marked, temporary } from "./config/setups/ours.ts"
+import { marked, PLAIN, temporary } from "./config/setups/ours.ts"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, ended, send, works, type Request, type Work } from "./control.ts"
 import { HOME as home, moveOldHome, narrow, OLD_HOME, ownTemporary } from "./home.ts"
 import { Problem } from "./problem.ts"
 import { REPOSITORY } from "./repository.ts"
+import { author as readAuthor } from "./setup/git.ts"
+import { lacks } from "./setup/rows.ts"
+import { here } from "./setup/run.ts"
 import { inTerminals } from "./terminals.ts"
 
 /** Where Proton Pass keeps the GitHub token of the team. The item has the program's old name, because whoever set the
@@ -119,6 +122,9 @@ async function connect() {
 	}
 }
 
+/** What says to a window what setting up needs, and does it (`setup/run.ts`). */
+const setup = JSON.stringify([process.execPath, ...PLAIN, join(import.meta.dir, "setup/run.ts")])
+
 /** Starts the server for the team, or for connecting a provider. `signal` ends what the start is doing, and `before` is done
  * right before the server starts. */
 async function start(signal?: AbortSignal, before?: (password: string) => Promise<void>) {
@@ -151,7 +157,6 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 async function team(first: Request) {
 	need("projectile-committing", "Install it with `cargo install --path . --locked` in the folder above.")
 	need("projectile-committing-delivery", "Install it with `cargo install --path crates/delivery --locked` in the folder above.")
-	if (desktop) need("notify-send", "Install it with `sudo dnf install libnotify`.")
 	const running = new Team()
 	const claimed = await claim(control, first, (request) => running.take(request), () => running.works(), (window) => running.endsWith(window))
 	if (!claimed) {
@@ -186,6 +191,8 @@ class Team {
 	/** That there is no place for the windows' logs was said. */
 	#logless = false
 	#ending = false
+	/** The window that sets up what is missing is open. The one of the team comes after it. */
+	#settingUp = false
 	/** The window that asks whether the team may stop. */
 	#question: Bun.Subprocess | undefined
 	/** Until then, a stop doesn't ask: that didn't work. */
@@ -202,6 +209,7 @@ class Team {
 			if (request.asks) void this.#asksToStop(request.token)
 			else this.stop()
 		}
+		else if (this.#settingUp) return
 		else if (this.#password === undefined) this.#early.push(request)
 		else this.#window(request, this.#password).catch(this.#end.reject)
 	}
@@ -229,7 +237,19 @@ class Team {
 		}
 	}
 
+	/** The user sets up what is missing in a window, before anything starts. Returns whether the team goes on. */
+	async #setUp(signal: AbortSignal) {
+		if (!(await lacks(here))) return true
+		this.#settingUp = true
+		const code = await codeOf(["projectile-committing", "--setup"], signal)
+		this.#settingUp = false
+		// 0: the user closed it. It ends otherwise when they start the team there (`crates/app/src/setting_up.rs`), and also when it
+		// can't open. Then the start says in its own words what is missing.
+		return code !== 0
+	}
+
 	async #start(signal: AbortSignal) {
+		if (!(await this.#setUp(signal))) return this.stop()
 		const { server, password, says, pass } = await start(signal, async (password) => {
 			void this.#keep(["projectile-committing-delivery"], deliveryLog, password, true).catch(this.#end.reject)
 			if (!(await tracked(signal))) console.error(NO_TRACKER)
@@ -343,6 +363,7 @@ class Team {
 					PROJECTILE_COMMITTING_TEAM: String(process.pid),
 					PROJECTILE_COMMITTING_CONTROL: control,
 					PROJECTILE_COMMITTING_SAYS: says,
+					PROJECTILE_COMMITTING_SETUP: setup,
 				},
 				// Not a pipe: that ends with this process, and a window that can't write then would end too, with what was written in it.
 				stdio: ["ignore", output, output],
@@ -568,15 +589,7 @@ async function passToken(signal?: AbortSignal): Promise<{ found?: string; agents
 
 /** The user's name and email address, which the team's commits carry. */
 async function gitAuthor() {
-	const read = async (key: string) => {
-		const child = Bun.spawn(["git", "config", "--global", key], { stdout: "pipe", stderr: "pipe" })
-		const [value, problem] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
-		const code = await child.exited
-		// 1: it isn't set. Anything else is wrong with the settings.
-		if (code !== 0 && code !== 1) throw new Problem(`\`git config --global ${key}\` failed.\n\n${problem.trim()}`)
-		return value.trim()
-	}
-	const author = { name: await read("user.name"), email: await read("user.email") }
+	const author = await readAuthor(here)
 	const missing = [
 		...(author.name ? [] : [{ what: "name", command: 'git config --global user.name "Your name"' }]),
 		...(author.email ? [] : [{ what: "email address", command: "git config --global user.email you@example.com" }]),
@@ -850,9 +863,9 @@ async function notify(title: string, text: string, ...options: string[]) {
 }
 
 /** How a program that shows a message ended, or why it didn't start: a message that can't be shown ends nothing. */
-async function codeOf(command: string[]) {
+async function codeOf(command: string[], signal?: AbortSignal) {
 	try {
-		return await Bun.spawn(command, { stdout: "ignore" }).exited
+		return await Bun.spawn(command, { stdout: "ignore", signal, env: { ...process.env, PROJECTILE_COMMITTING_SETUP: setup } }).exited
 	} catch (problem) {
 		return (problem as Error).message
 	}

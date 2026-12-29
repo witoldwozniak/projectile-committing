@@ -123,7 +123,7 @@ impl ProjectsHost for App {
         commands::run(self, session, &one.what, tx);
     }
     fn more_settings(&self) -> Vec<(&'static str, El)> {
-        vec![("Voice", super::voice::settings(self))]
+        vec![("Voice", super::voice::settings(self)), ("This computer", crate::setting_up::setting(self))]
     }
 }
 
