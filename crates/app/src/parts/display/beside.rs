@@ -2269,6 +2269,11 @@ fn whoever_loses_their_chat_on_the_display_hears_where_their_words_are() {
         drawn.key(KeyEvent { key: Key::Backspace, mods: Mods::NONE });
         frames(&mut drawn);
         assert_eq!(text(&drawn, HERE), "Half a\ne sk", "card: {card}");
+        // Elsewhere that would be wrong, and where their words are still helps.
+        drawn.update(|s, tx| s.open_start(tx));
+        frames(&mut drawn);
+        let line = "The chat on the display was deleted. Your words there are in “blu, and as wide as it w…”.";
+        assert_eq!(drawn.state.problem.as_deref(), Some(line));
     }
 }
 

@@ -70,6 +70,8 @@ struct Gone {
 
 /// So many letters of a conversation's name stand in a line about it.
 const NAMED: usize = 24;
+/// The end of the line about a chat that was deleted while somebody wrote in it.
+const GOES_HERE: &str = " What you type now goes in here.";
 
 pub struct App {
     /// Whatever runs the agents. It is named here and in `launch.rs` only, and by OpenCode's own views in `parts/`.
@@ -902,8 +904,9 @@ impl App {
             }
             format!(" Your words there are in \u{201c}{short}\u{201d}.")
         });
-        let goes = if self.writes() { " What you type now goes in here." } else { "" };
-        host::Host::say(self, format!("The chat on the display was deleted.{}{goes}", kept.unwrap_or_default()));
+        let kept = format!("The chat on the display was deleted.{}", kept.unwrap_or_default());
+        let line = if self.writes() { format!("{kept}{GOES_HERE}") } else { kept };
+        host::Host::say(self, line);
     }
 
     /// The folder for the words of a conversation that nobody knows any more: its own when that is in a project, otherwise
@@ -943,6 +946,10 @@ impl App {
 
     /// Something else is under the pointer now, so a click on its way isn't meant for it.
     fn moved(&mut self, tx: &mut Tx) {
+        // It was true where they were.
+        if let Some(kept) = self.problem.as_ref().and_then(|line| line.strip_suffix(GOES_HERE)) {
+            self.problem = Some(kept.to_owned());
+        }
         if (self.page != Page::Talk || !self.writes()) && !::projects::searches(self) {
             tx.blur();
         }
