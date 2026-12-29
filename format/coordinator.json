@@ -1,0 +1,13 @@
+{
+	"home": "/work/lighthouse",
+	"sessions": [
+		{ "id": "ses_1", "agent": "coordinator", "directory": "/work/lighthouse", "created": 1000, "updated": 9000 },
+		{ "id": "ses_2", "agent": "build", "directory": "/work/lighthouse", "created": 5000, "updated": 8000 },
+		{ "id": "ses_4", "agent": "coordinator", "directory": "/work/lighthouse", "created": 3000, "updated": 4000 },
+		{ "id": "ses_5", "agent": "coordinator", "directory": "/work/lighthouse/docs", "created": 6000, "updated": 6000 },
+		{ "id": "ses_6", "agent": "coordinator", "directory": "/work/lighthouse", "created": 7000, "updated": 7000, "archived": 7500 },
+		{ "id": "ses_7", "agent": "coordinator", "directory": "/work/lighthouse", "created": 6500, "updated": 6500, "parent": "ses_1" },
+		{ "id": "ses_3", "agent": "coordinator", "directory": "/work/lighthouse", "created": 3000, "updated": 3500 }
+	],
+	"coordinators": ["ses_4", "ses_3", "ses_1"]
+}
