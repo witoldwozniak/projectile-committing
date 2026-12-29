@@ -88,7 +88,12 @@ with a notification, whatever the settings are, with "Remove it" and "It's mine"
    was paired. It says it again until it reads `paired` with that id, which comes when the phone is in `delivery.json`.
 2. The user's answer goes there too, and then as one line to `phone.sock` in the data folder: `keep` or `remove`. One line comes
    back, `kept`, `removed` or `problem`. `format/phone.json` has an example of each.
+   Either of them also means that the `paired` with that id was heard.
 3. Without a clear answer it is asked again every ten seconds, also after a restart, and the note says why it didn't work.
+
+The note never says that a phone can do less than it may. That it may be let in is written down before `keep` is sent, and
+`keep` isn't sent when that can't be written. The ids of phones that were dealt with stay for 30 days, so a `paired` that
+comes again is only confirmed.
 
 After ten minutes without an answer the pairing ends, also when nothing ran meanwhile, and the note says that nothing got in.
 The program for phones counts them too and decides: a `keep` that comes too late gets `{"kept":false}`.

@@ -37,6 +37,18 @@ pub struct Pairing {
     pub name: String,
     pub at: Time,
     pub stage: Stage,
+    /// What is known of the program for phones.
+    pub access: Access,
+}
+
+/// Whether a phone can see and do something. The user is never told less than that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    No,
+    /// The program for phones was asked to let it in, and there was no clear answer.
+    Maybe,
+    Yes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,8 +59,10 @@ pub enum Stage {
     /// The user did, and the program for phones hasn't confirmed it.
     Keeps,
     Removes,
-    /// It ended before it was let in.
+    /// It ended without an answer, and nobody was asked to let it in.
     Ended,
+    /// The program for phones says that there is no such pairing any more.
+    Over,
 }
 
 impl Pairing {
@@ -64,6 +78,7 @@ impl Pairing {
             name: if name.is_empty() { "no name".into() } else { name },
             at: at.min(now),
             stage: Stage::Asks,
+            access: Access::No,
         };
         pairing.end(now);
         pairing
@@ -87,30 +102,48 @@ impl Pairing {
     pub fn notice(&self, id: &str, trouble: Option<&str>) -> Notice {
         let choice = |id: &str, label: &str| Choice { id: id.into(), label: label.into() };
         let device = format!("\"{}\", paired {}", self.name, day_and_time(self.at));
-        let (title, text, choices) = match (self.stage, trouble) {
-            (Stage::Ended, _) => (
+        let can = match self.access {
+            Access::No => "It sees and does nothing.",
+            Access::Maybe => "It may be able to see and do everything.",
+            Access::Yes => "It can see and do everything.",
+        };
+        let why = trouble.map_or("Your answer is on its way.".into(), |why| format!("{why} The app keeps trying."));
+        let again = |label| if trouble.is_some() { "Try now" } else { label };
+        let (title, text, choices) = match self.stage {
+            Stage::Asks => (
+                "Is this device yours?",
+                format!(
+                    "{device}. It sees and does nothing until you say that it's yours. If you didn't pair it, remove it."
+                ),
+                vec![choice(REMOVE, "Remove it"), choice(KEEP, "It's mine")],
+            ),
+            Stage::Keeps => (
+                if self.access == Access::No {
+                    "Your device isn't let in yet"
+                } else {
+                    "Your device may not be let in yet"
+                },
+                format!("{device}. {can} {why}"),
+                vec![choice(REMOVE, "Remove it"), choice(KEEP, again("It's mine"))],
+            ),
+            Stage::Removes => (
+                "A device isn't removed yet",
+                format!("{device}. {can} {why}"),
+                vec![choice(REMOVE, again("Remove it"))],
+            ),
+            Stage::Ended => (
                 "A device wasn't let in",
                 format!(
                     "{device}: that ended before you said it's yours, so nothing got in. If it is yours, pair it again."
                 ),
                 vec![choice(SEEN, "OK")],
             ),
-            (Stage::Keeps, Some(why)) => (
-                "Your device isn't let in yet",
-                format!("{device}. {why} The app keeps trying."),
-                vec![choice(REMOVE, "Remove it"), choice(KEEP, "Try now")],
-            ),
-            (Stage::Removes, Some(why)) => (
-                "A device isn't removed yet",
-                format!("{device}. It sees and does nothing. {why} The app keeps trying."),
-                vec![choice(REMOVE, "Try now")],
-            ),
-            _ => (
-                "Is this device yours?",
+            Stage::Over => (
+                "A device isn't let in",
                 format!(
-                    "{device}. It sees and does nothing until you say that it's yours. If you didn't pair it, remove it."
+                    "{device}: that is over, because it ended or was removed. It sees and does nothing. If it is yours, pair it again."
                 ),
-                vec![choice(REMOVE, "Remove it"), choice(KEEP, "It's mine")],
+                vec![choice(SEEN, "OK")],
             ),
         };
         Notice {
@@ -167,7 +200,15 @@ pub enum Answer {
 }
 
 /// What became of an [`Asked`]: whether that phone was there, or why it isn't known.
-pub type Done = Result<bool, String>;
+pub type Done = Result<bool, Failed>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failed {
+    /// In words for the user.
+    pub why: String,
+    /// Nobody was there to hear it. Otherwise it may have been done all the same.
+    pub unheard: bool,
+}
 
 pub trait Phones {
     /// The answer comes later, also when there is none.
@@ -197,20 +238,29 @@ impl Phones for Program {
 }
 
 fn ask(socket: &Path, what: &Asked) -> Done {
-    let answer = say(socket, what).map_err(|problem| match problem.kind() {
-        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => "The program for phones isn't running.".into(),
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => "The program for phones doesn't answer.".into(),
-        _ => format!("The program for phones can't be asked: {problem}."),
-    })?;
+    let failed = |unheard| {
+        move |problem: io::Error| {
+            let why = match problem.kind() {
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+                    "The program for phones isn't running.".into()
+                }
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => "The program for phones doesn't answer.".into(),
+                _ => format!("The program for phones can't be asked: {problem}."),
+            };
+            Failed { why, unheard }
+        }
+    };
+    let stream = UnixStream::connect(socket).map_err(failed(true))?;
+    let answer = say(stream, what).map_err(failed(false))?;
+    let failed = |why| Err(Failed { why, unheard: false });
     match (what, serde_json::from_str(&answer)) {
         (Asked::Keep(_), Ok(Answer::Kept(there))) | (Asked::Remove(_), Ok(Answer::Removed(there))) => Ok(there),
-        (_, Ok(Answer::Problem(why))) => Err(shorten(&line(&why), policy::BODY)),
-        _ => Err("The program for phones gave an answer that this version doesn't know.".into()),
+        (_, Ok(Answer::Problem(why))) => failed(shorten(&line(&why), policy::BODY)),
+        _ => failed("The program for phones gave an answer that this version doesn't know.".into()),
     }
 }
 
-fn say(socket: &Path, what: &Asked) -> io::Result<String> {
-    let mut stream = UnixStream::connect(socket)?;
+fn say(mut stream: UnixStream, what: &Asked) -> io::Result<String> {
     stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(PATIENCE))?;
     stream.write_all((serde_json::to_string(what).expect("it is text") + "\n").as_bytes())?;
@@ -240,7 +290,7 @@ mod tests {
             done
         };
         let (keep, remove) = (Asked::Keep("a".into()), Asked::Remove("a".into()));
-        assert_eq!(done(&keep), Err("The program for phones isn't running.".into()));
+        assert_eq!(done(&keep), Err(Failed { why: "The program for phones isn't running.".into(), unheard: true }));
 
         let listener = UnixListener::bind(folder.join(SOCKET)).unwrap();
         let unknown = "The program for phones gave an answer that this version doesn't know.";
@@ -266,7 +316,7 @@ mod tests {
             })
         });
         for (what, answer, expected) in &cases {
-            assert_eq!(done(what), expected.map_err(str::to_owned), "{answer}");
+            assert_eq!(done(what), expected.map_err(|why| Failed { why: why.to_owned(), unheard: false }), "{answer}");
         }
         let asked = phone.join().unwrap();
         assert_eq!((&*asked[0], &*asked[2]), ("{\"keep\":\"a\"}\n", "{\"remove\":\"a\"}\n"));

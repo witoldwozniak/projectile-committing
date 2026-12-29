@@ -75,6 +75,8 @@ pub const REMEMBER: Time = 7 * DAY;
 
 /// How long the user has to say that a phone is theirs. The program for phones counts the same time, and decides.
 pub const PAIRING: Time = 10 * MINUTE;
+/// How long the id of one that was dealt with is remembered.
+pub const SETTLED: Time = 30 * DAY;
 /// How much of a phone's name is shown, in characters.
 pub const DEVICE: usize = 40;
 /// A click on a notification this soon after it came was meant for what was there before. Windows look after their own notes.

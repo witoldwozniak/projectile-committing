@@ -2,7 +2,7 @@
 
 use delivery::desktop;
 use delivery::notices::Notice;
-use delivery::phones::{Asked, day_and_time};
+use delivery::phones::{Asked, Failed, day_and_time};
 use delivery::policy;
 use delivery::service::Heard;
 use delivery::windows::{self, Said, Told, Who};
@@ -65,6 +65,31 @@ fn remove() -> Asked {
     Asked::Remove("a".into())
 }
 
+/// Nobody heard it.
+fn away() -> Failed {
+    Failed { why: "The program for phones isn't running.".into(), unheard: true }
+}
+
+/// It may have been done.
+fn silent() -> Failed {
+    Failed { why: "The program for phones doesn't answer.".into(), unheard: false }
+}
+
+/// Nothing can be written in its folder until this is called.
+fn full(world: &World) -> impl FnOnce() + use<> {
+    let (folder, away) = (world.folder.clone(), world.folder.with_extension("away"));
+    std::fs::rename(&folder, &away).unwrap();
+    std::fs::write(&folder, "a file").unwrap();
+    move || {
+        std::fs::remove_file(&folder).unwrap();
+        std::fs::rename(&away, &folder).unwrap();
+    }
+}
+
+const NOTHING: &str = "It sees and does nothing.";
+const MAYBE: &str = "It may be able to see and do everything.";
+const ALL: &str = "It can see and do everything.";
+
 const ASKS: (&str, [&str; 2]) = ("Is this device yours?", ["remove", "keep"]);
 
 #[test]
@@ -105,16 +130,12 @@ fn the_same_pairing_is_one_question_and_two_with_one_name_are_two() {
 #[test]
 fn a_pairing_that_is_not_kept_is_not_confirmed() {
     let mut world = World::new(Settings::default());
-    // Nothing can be written there now.
-    let (folder, away) = (world.folder.clone(), world.folder.with_extension("away"));
-    std::fs::rename(&folder, &away).unwrap();
-    std::fs::write(&folder, "a file").unwrap();
+    let room = full(&world);
     paired(&mut world);
     let did = world.done();
     assert_eq!(shown(&did).len(), 1, "the user is told all the same");
     assert!(!did.contains(&Did::Told(PHONES, Told::Paired("a".into()))));
-    std::fs::remove_file(&folder).unwrap();
-    std::fs::rename(&away, &folder).unwrap();
+    room();
     paired(&mut world);
     assert!(world.done().contains(&Did::Told(PHONES, Told::Paired("a".into()))));
 }
@@ -148,7 +169,7 @@ fn an_answer_that_does_not_get_through_is_said_and_tried_again_also_after_a_rest
         paired(&mut world);
         chooses(&mut world, choice);
         world.done();
-        world.hear(Heard::Phones(asks.clone(), Err("The program for phones isn't running.".into())));
+        world.hear(Heard::Phones(asks.clone(), Err(away())));
         let did = world.done();
         assert_eq!(notes(&did, 1)[0].title, title);
         assert!(notes(&did, 1)[0].text.contains("The program for phones isn't running."));
@@ -222,7 +243,139 @@ fn a_yes_that_came_too_late_says_that_nothing_got_in() {
     chooses(&mut world, "keep");
     world.done();
     world.hear(Heard::Phones(keep(), Ok(false)));
-    assert_eq!(notes(&world.done(), 1)[0].title, "A device wasn't let in");
+    let did = world.done();
+    assert!(notes(&did, 1)[0].title == "A device isn't let in" && notes(&did, 1)[0].text.contains(NOTHING));
+    chooses(&mut world, "seen");
+    assert!(is_gone(&world.done()));
+}
+
+/// The last thing that the user was told about the phone.
+fn last_words(did: &[Did]) -> String {
+    notes(did, 1).last().expect("the user was told").text.clone()
+}
+
+#[test]
+fn a_yes_that_cannot_be_written_down_lets_nothing_in() {
+    let mut world = World::new(Settings::default());
+    world.window(1, true, &[]);
+    paired(&mut world);
+    let room = full(&world);
+    chooses(&mut world, "keep");
+    world.pass(policy::MINUTE);
+    let did = world.done();
+    assert!(asked(&did).is_empty());
+    assert!(last_words(&did).contains(NOTHING) && last_words(&did).contains("can't be written down"));
+    room();
+    world.pass(policy::SAVE_AGAIN);
+    assert_eq!(asked(&world.done()), [&keep()]);
+}
+
+#[test]
+fn a_kill_right_after_a_yes_was_sent_does_not_say_that_nothing_got_in() {
+    let mut world = World::new(Settings::default());
+    paired(&mut world);
+    world.window(1, true, &[]);
+    chooses(&mut world, "keep");
+    assert_eq!(asked(&world.done()), [&keep()]);
+    // It is let in, and that can't be written down any more.
+    let room = full(&world);
+    world.hear(Heard::Phones(keep(), Ok(true)));
+    room();
+    world.kill();
+    world.window(1, true, &[]);
+    world.pass(policy::HOUR);
+    let did = world.done();
+    assert!(notes(&did, 1).iter().all(|note| note.text.contains(MAYBE)), "{did:?}");
+    assert_eq!(asked(&did), [&keep()]);
+}
+
+#[test]
+fn a_pairing_that_was_dealt_with_is_only_confirmed_when_it_comes_again() {
+    for (choice, asks) in [("keep", keep()), ("remove", remove())] {
+        let mut world = World::new(Settings::default());
+        world.window(1, true, &[]);
+        paired(&mut world);
+        chooses(&mut world, choice);
+        world.hear(Heard::Phones(asks, Ok(true)));
+        world.kill();
+        world.window(1, true, &[]);
+        world.done();
+        paired(&mut world);
+        world.pass(policy::HOUR);
+        let did = world.done();
+        assert!(did.contains(&Did::Told(PHONES, Told::Paired("a".into()))));
+        assert!(notes(&did, 1).is_empty() && shown(&did).is_empty() && asked(&did).is_empty());
+    }
+}
+
+#[test]
+fn the_note_never_says_less_than_what_the_phone_may_do() {
+    let mut world = World::new(Settings::default());
+    world.window(1, true, &[]);
+    paired(&mut world);
+    // The user says yes and changes their mind while that is on its way. What came of it, then the removal, and what is true.
+    let cases = [(Ok(true), ALL), (Ok(false), NOTHING), (Err(silent()), MAYBE), (Err(away()), NOTHING)];
+    for (at, (answer, truth)) in cases.into_iter().enumerate() {
+        let mut world = World::new(Settings::default());
+        world.window(1, true, &[]);
+        paired(&mut world);
+        chooses(&mut world, "keep");
+        chooses(&mut world, "remove");
+        world.hear(Heard::Phones(keep(), answer));
+        assert_eq!(asked(&world.done()), [&keep(), &remove()]);
+        for failed in [away(), silent()] {
+            world.hear(Heard::Phones(remove(), Err(failed)));
+            let did = world.done();
+            assert!(last_words(&did).contains(truth), "{at}: {}", last_words(&did));
+            world.pass(policy::SAVE_AGAIN);
+            world.done();
+        }
+    }
+    // One yes was lost on its way back. That nobody hears the next one changes nothing about it.
+    chooses(&mut world, "keep");
+    for failed in [silent(), away()] {
+        world.hear(Heard::Phones(keep(), Err(failed)));
+        let did = world.done();
+        assert!(last_words(&did).contains(MAYBE), "{}", last_words(&did));
+        world.pass(policy::SAVE_AGAIN);
+    }
+}
+
+#[test]
+fn the_same_trouble_is_told_once_and_again_after_an_answer() {
+    let mut world = World::new(Settings::default());
+    world.window(1, true, &[]);
+    paired(&mut world);
+    chooses(&mut world, "keep");
+    world.done();
+    let mut told = 0;
+    for _ in 0..360 {
+        world.hear(Heard::Phones(keep(), Err(away())));
+        world.pass(policy::SAVE_AGAIN);
+        let did = world.done();
+        assert_eq!(shown(&did).len(), notes(&did, 1).len());
+        told += shown(&did).len();
+    }
+    assert_eq!(told, 1);
+    // "Try now": the window waits for something new, and the desktop took its notification away.
+    world.hear(Heard::Phones(keep(), Err(away())));
+    chooses(&mut world, "keep");
+    assert_eq!(asked(&world.done()), [&keep()]);
+    world.hear(Heard::Phones(keep(), Err(away())));
+    let did = world.done();
+    assert_eq!((shown(&did).len(), notes(&did, 1).len()), (1, 1));
+}
+
+#[test]
+fn a_clock_that_goes_back_does_not_make_the_time_longer() {
+    let mut world = World::new(Settings::default());
+    paired(&mut world);
+    world.done();
+    world.off = -policy::DAY;
+    // The program looks at the clock at least every 30 seconds.
+    world.pass(0);
+    world.pass(policy::PAIRING);
+    assert_eq!(shown(&world.done()), [("A device wasn't let in", vec!["seen"])]);
 }
 
 #[test]
