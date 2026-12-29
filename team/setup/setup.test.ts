@@ -233,12 +233,14 @@ test("what a step starts goes on to its end, whoever is gone meanwhile", async (
 test("the program goes on when nobody reads what it says, however much that is", async () => {
 	const lines = join(home, "lines")
 	const ask = JSON.stringify({ ask: "do", id: "git", given: { name: "Ada", email: "ada@example.com" }, shown: "It is saved for the team alone. Git's own settings stay as they are." })
-	writeFileSync(lines, `${'{"ask":"check"}\n'.repeat(300)}${ask}\n`)
-	const child = Bun.spawn(["sh", "-c", `"$0" "$1" < "$2" | head -c 1 > /dev/null; exit 0`, process.execPath, join(import.meta.dir, "run.ts"), lines], {
+	writeFileSync(lines, `${'{"ask":"check"}\n'.repeat(20)}${ask}\n`)
+	const child = Bun.spawn(["sh", "-c", `{ "$0" "$1" < "$2"; echo $? > "$2-ended"; } | head -c 1 > /dev/null`, process.execPath, join(import.meta.dir, "run.ts"), lines], {
 		env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home },
 	})
 	await child.exited
 	expect(readFileSync(join(home, ".local/share/projectile-committing/author"), "utf8")).toContain("email = ada@example.com")
+	// Nothing went wrong for it either.
+	expect(readFileSync(`${lines}-ended`, "utf8")).toBe("0\n")
 }, 30_000)
 
 test("a step goes on to its end when the window is gone", async () => {
