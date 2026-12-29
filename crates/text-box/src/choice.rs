@@ -206,9 +206,6 @@ pub(crate) fn nothing<H: TextBoxHost>(s: &H, session: &str, kind: &Kind) -> &'st
     match kind {
         Kind::Model | Kind::Agent if matches!(catalog, Some(Err(_))) => "The models didn't load.",
         Kind::Model | Kind::Agent if catalog.is_none() => "The models are still loading.",
-        Kind::Model if catalog.is_some_and(|catalog| catalog.as_ref().is_ok_and(|all| all.models.is_empty())) => {
-            "No provider is signed in."
-        }
         Kind::Effort => "This model has no levels of effort.",
         _ => "Nothing fits.",
     }

@@ -2511,6 +2511,23 @@ fn a_press_anywhere_in_the_text_box_puts_the_cursor_there() {
 }
 
 #[test]
+fn a_press_beside_the_buttons_leaves_the_cursor_of_whoever_writes() {
+    let mut drawn = draw(with(Look::dark(), SESSION, "abcdefgh"), (420.0, 460.0), crate::scenes::draw);
+    click(&mut drawn, "text-box-ses_lighthouse/prompt");
+    for selected in [(1, 1), (2, 5)] {
+        change(&mut drawn, |draft| draft.edit.set_selection(selected.0, selected.1));
+        drawn.frame(0.1);
+        let ([x, y, _, h], _) = drawn.presented("buttons-ses_lighthouse").unwrap();
+        drawn.pointer_down(x + 4.0, y + h / 2.0);
+        drawn.frame(0.1);
+        drawn.pointer_up(x + 4.0, y + h / 2.0);
+        drawn.frame(0.1);
+        assert!(draft(&drawn).edit.focused);
+        assert_eq!(draft(&drawn).edit.range(), selected);
+    }
+}
+
+#[test]
 fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
     let mut stage = with(Look::dark(), SESSION, "Light the harbor.");
     let known = stage.store.catalog("/work/lighthouse").unwrap().clone().unwrap();
@@ -2533,6 +2550,10 @@ fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
     assert_eq!(drawn.take_copy_request().unwrap().to_string(), "bun /home/me/team/start.ts connect");
     drawn.frame(0.1);
     assert!(words(&mut drawn).contains("Copied"));
+    drawn.state.clock += 3.0;
+    drawn.update(|s, tx| assert!(crate::poll(s, tx)));
+    drawn.frame(0.1);
+    assert!(!words(&mut drawn).contains("Copied"));
 
     // The list has only the row that leads to a provider, and the arrows have nowhere else to go.
     click(&mut drawn, "model-ses_lighthouse");

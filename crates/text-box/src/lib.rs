@@ -83,8 +83,8 @@ pub struct State {
     deaf: Option<(String, String)>,
     /// A copy of a conversation that is ready, while the user looks at another one.
     copy: Option<String>,
-    /// The command that connects a provider was copied.
-    copied: bool,
+    /// When the command that connects a provider was copied, on the window's clock.
+    copied: Option<f64>,
     keeping: keep::Keeping,
 }
 
@@ -115,7 +115,7 @@ impl State {
             listening: None,
             deaf: None,
             copy: None,
-            copied: false,
+            copied: None,
             keeping: keep::Keeping::default(),
         }
     }
@@ -271,15 +271,8 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .on_drop_file_handles(move |s: &mut H, files: &[rune::FileHandle], _: &mut Tx| {
             files::attach(s, &dropped, files.to_vec());
         })
-        // What a button or the text itself doesn't take. Whoever writes already keeps their place.
-        .on_press(move |s: &mut H, tx: &mut Tx| {
-            let Some(draft) = s.text_box_mut().draft_mut(&pressed) else { return };
-            if !draft.edit.focused {
-                let end = draft.edit.text.len();
-                draft.edit.set_caret(end);
-            }
-            focus(&pressed, tx);
-        })
+        // What a button or the text itself doesn't take. The cursor comes back to where it was last.
+        .on_press(move |_: &mut H, tx: &mut Tx| focus(&pressed, tx))
         .children(attached::<H>(s, draft))
         .child(add_button::<H>(look, session))
         .child(area(s, draft))
@@ -822,7 +815,12 @@ fn tick<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
-    files::take_in(s) | dictation::take_in(s) | keep::poll(s, tx) | submit::send_what_waited(s, tx) | tick(s, tx)
+    files::take_in(s)
+        | dictation::take_in(s)
+        | keep::poll(s, tx)
+        | submit::send_what_waited(s, tx)
+        | tick(s, tx)
+        | provider::poll(s)
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

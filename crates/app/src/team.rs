@@ -24,10 +24,20 @@ pub fn says() -> Option<String> {
 pub fn connects() -> Connects {
     let named = |name| std::env::var(name).ok().filter(|value: &String| !value.is_empty());
     if let Some(command) = named("PROJECTILE_COMMITTING_CONNECT") {
-        return Connects { command, reopens: true };
+        return Connects { command, reopens: true, password: false };
     }
-    let server = named("OPENCODE_SERVER_URL").map_or(String::new(), |url| format!(" --server {url}"));
-    Connects { command: format!("opencode auth login{server}"), reopens: false }
+    let command = login(named("OPENCODE_SERVER_URL").as_deref());
+    Connects { command, reopens: false, password: named("OPENCODE_SERVER_PASSWORD").is_some() }
+}
+
+/// OpenCode's command for the server at `url`. A name and a password in the address don't show, and it stays one word for
+/// a shell.
+fn login(url: Option<&str>) -> String {
+    let Some(url) = url else { return "opencode auth login".into() };
+    let url = opencode::shown(url);
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-._~:/[]".contains(c);
+    let url = if url.chars().all(plain) { url } else { format!("'{}'", url.replace('\'', "'\\''")) };
+    format!("opencode auth login --server {url}")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,5 +91,18 @@ impl Team {
     #[cfg(test)]
     pub fn gone(control: PathBuf) -> Team {
         Team { process: 7, control, state: State::Runs, parent: || 1 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::login;
+
+    #[test]
+    fn the_command_is_one_line_for_a_shell_and_shows_no_password() {
+        assert_eq!(login(None), "opencode auth login");
+        assert_eq!(login(Some("http://127.0.0.1:4096")), "opencode auth login --server http://127.0.0.1:4096");
+        assert_eq!(login(Some("http://me:secret@host:1")), "opencode auth login --server http://host:1");
+        assert_eq!(login(Some("http://host/a&b'c")), r"opencode auth login --server 'http://host/a&b'\''c'");
     }
 }
