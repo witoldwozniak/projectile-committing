@@ -2,6 +2,7 @@
 //! What a field holds goes to the program behind the page when they press its button, whole and once. A letter of the token is
 //! nowhere else.
 
+use look::motion::TOO_SOON;
 use setup::{Ask, Tell};
 
 use super::*;
@@ -21,6 +22,10 @@ pub struct SetUp {
     /// The rows that are there already, so they have no field, unless they are changed all the same.
     there: HashSet<&'static str>,
     changes: HashSet<&'static str>,
+    /// When it was said last that a row is there or isn't any more. Its button does something else since then.
+    changed: BTreeMap<&'static str, Instant>,
+    /// The rows were said once.
+    known: bool,
     /// How many lines the window wrote to the program that are looked at.
     read: usize,
 }
@@ -136,13 +141,27 @@ impl Writer {
         if !enter && self.used.drawn.find(&button).is_none() {
             return;
         }
+        let changed = self.set_up.changed.get(row).copied();
+        let reads = self.used.dice.one_in(2);
+        if reads && changed.is_some_and(|changed| changed.elapsed() < 4 * TOO_SOON) {
+            // They read the new words first. The window heard of it by now.
+            std::thread::sleep(TOO_SOON);
+        }
         self.say(format!("sends what is in {row}, with Enter: {enter}"));
-        self.set_up.sends = Some(row);
         if enter {
             self.key(Key::Enter, Mods::NONE);
+            self.frame();
         } else {
             host::click(&mut self.used.drawn, &button);
         }
+        let sends = setup::SetupHost::setup(self.app()).is_busy();
+        let too_soon = changed.is_some_and(|changed| changed.elapsed() < TOO_SOON);
+        self.rule(!sends || !too_soon, || format!("the button of {row} works right after it changed"));
+        if !sends && !reads && changed.is_some_and(|changed| changed.elapsed() < 2 * TOO_SOON) {
+            self.say("that was too soon".into());
+            return self.finds_the_keyboard();
+        }
+        self.set_up.sends = Some(row);
         self.writes = None;
         self.set_up.does = Some(row.to_owned());
         self.settle();
@@ -245,7 +264,12 @@ impl Writer {
     /// Says how each row is now, by how it was.
     fn tells_that(&mut self, is_there: impl Fn(&str, bool) -> bool) {
         let there = ROWS.map(|(row, _)| row).into_iter();
-        self.set_up.there = there.filter(|row| is_there(row, self.set_up.there.contains(row))).collect();
+        let there: HashSet<_> = there.filter(|row| is_there(row, self.set_up.there.contains(row))).collect();
+        if std::mem::replace(&mut self.set_up.known, true) {
+            let changed = there.symmetric_difference(&self.set_up.there);
+            self.set_up.changed.extend(changed.map(|row| (*row, Instant::now())));
+        }
+        self.set_up.there = there;
         let rows = ROWS.map(|(id, fields)| {
             let fields = fields
                 .iter()
