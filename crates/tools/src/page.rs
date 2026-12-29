@@ -30,6 +30,7 @@ const LIMITS: &[&str] = &[
     "The stricter rule always wins. When a thread asks for everything, it also asks for a tool that is free here, and \"Allow always\" on a request doesn't change what is set here.",
     "Secrets are hidden in what a command prints, as they are and as Base64. In any other changed form they aren't. An agent can still read every secret its thread was given, and could write it to a file or send it somewhere.",
     "An automation isn't given secrets, because what it prints can't be kept clean of them. Their variables aren't set there. It is asked for once, when it is made, and goes on also when its tool is limited later. Only one that a Worker made is held back once its task ended.",
+    "Agents use `pass-cli` with their own sign-in, and never with yours: a command that calls it by a path, by a link or with other variables is refused. A script that calls it by its full path isn't seen.",
     "While a secret can't be read, no command of an agent runs in the project. And files that an allowed `.envrc` loads count at once when they change, without being allowed again.",
 ];
 

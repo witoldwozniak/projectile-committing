@@ -16,7 +16,7 @@ const file = (name: string) => join(home, name)
 const day = (from: number) => new Date(Date.now() + from * 86_400_000).toISOString().slice(0, 10)
 /** As after a start of the app, which found this and handed it over. */
 const secrets = (token?: string, listed?: string) => {
-	const one = new Secrets(() => ({ PATH: `${home}:${process.env.PATH}`, STANDINS: home, HOME: home }), join(home, "data/proton-pass"), () => AGENTS_TOKEN, shared)
+	const one = new Secrets(() => ({ PATH: `${home}:${process.env.PATH}`, STANDINS: home, HOME: home }), join(home, ".local/share/projectile-committing/proton-pass"), () => AGENTS_TOKEN, shared)
 	if (token) one.take(token, listed)
 	return one
 }
@@ -34,7 +34,7 @@ const problem = async (of: Promise<unknown>) => of.then(() => expect.unreachable
 
 beforeEach(() => {
 	home = mkdtempSync(join(tmpdir(), "projectile-committing-secrets-"))
-	mkdirSync(file("data"))
+	mkdirSync(file(".local/share/projectile-committing"), { recursive: true })
 	writeFileSync(file("pass-cli"), `#!/bin/bash\necho "$*" >> "$STANDINS/log"\n${PROGRAMS["pass-cli"]}\n`)
 	chmodSync(file("pass-cli"), 0o755)
 	shared = { all: new Set() }
@@ -60,7 +60,7 @@ test("the user's own sign-in is used at their click and never by itself", async 
 			one.endsSoon()
 		}
 		expect([token, asked()]).toEqual([token, []])
-		rmSync(file("data/proton-pass"), { recursive: true, force: true })
+		rmSync(file(".local/share/projectile-committing/proton-pass"), { recursive: true, force: true })
 	}
 	await secrets().check()
 	expect(asked()).toEqual([`item view ${AGENTS_TOKEN}`, "agent list --output human"])
@@ -73,7 +73,7 @@ test("a token that is saved while the app runs counts from the click on, in ever
 	await problem(one.read(LAMP))
 	expect(await one.check()).toMatchObject({ state: "works" })
 	expect(await one.read(LAMP)).toEqual({ LAMP_TOKEN: SECRET })
-	rmSync(file("data/proton-pass/in"))
+	rmSync(file(".local/share/projectile-committing/proton-pass/in"))
 	expect(await other.read(LAMP)).toEqual({ LAMP_TOKEN: SECRET })
 	expect(other.values).toContain(PASS_TOKEN)
 })
@@ -100,7 +100,7 @@ test("a renewed token takes the place of the one before, also while that one's s
 	await one.read(LAMP)
 	saves(RENEWED)
 	writeFileSync(file("pass-good"), `${RENEWED}\n`)
-	writeFileSync(file("data/proton-pass/in"), `${new Bun.CryptoHasher("sha256").update(`${RENEWED}\n`).digest("hex")}  -\n`)
+	writeFileSync(file(".local/share/projectile-committing/proton-pass/in"), `${new Bun.CryptoHasher("sha256").update(`${RENEWED}\n`).digest("hex")}  -\n`)
 	expect(await one.check()).toMatchObject({ state: "works" })
 	expect(calls()).toContain("logout")
 	expect(shared.value).toBe(RENEWED)
@@ -153,7 +153,7 @@ test("a check never costs a sign-in that works, whatever the new token is", asyn
 		expect(await one.signIn()).toEqual({ state: "works", ends: day(90) })
 	}
 	// Nothing is left of the try.
-	expect(readdirSync(file("data")).sort()).toEqual(["proton-pass", "proton-pass-ends"])
+	expect(readdirSync(file(".local/share/projectile-committing")).sort()).toEqual(["proton-pass", "proton-pass-ends"])
 })
 
 test("commands of other threads go on while the user checks a new token", async () => {
@@ -190,7 +190,7 @@ test("on its last day, a token that isn't taken isn't said to have ended", async
 })
 
 test("a server that somebody starts by themselves can have the token in its variables", async () => {
-	const one = new Secrets(() => ({ PATH: `${home}:${process.env.PATH}`, STANDINS: home, HOME: home, [TOKEN]: `PROTON_PASS_PERSONAL_ACCESS_TOKEN=${PASS_TOKEN}` }), join(home, "data/proton-pass"), () => AGENTS_TOKEN, shared)
+	const one = new Secrets(() => ({ PATH: `${home}:${process.env.PATH}`, STANDINS: home, HOME: home, [TOKEN]: `PROTON_PASS_PERSONAL_ACCESS_TOKEN=${PASS_TOKEN}` }), join(home, ".local/share/projectile-committing/proton-pass"), () => AGENTS_TOKEN, shared)
 	expect(await one.read(LAMP)).toEqual({ LAMP_TOKEN: SECRET })
 	expect(one.values).toContain(PASS_TOKEN)
 })

@@ -34,7 +34,10 @@ grep -qxF "$PWD" "$STANDINS/allowed" 2>/dev/null || { echo "direnv: error $PWD/.
 sed -n 's/^export \\([A-Z_]*\\)=\\(.*\\)$/"\\1": "\\2",/p' .envrc | tr -d '\\n' | sed 's/^/{/; s/,$/}/'`,
 	// With the user's own sign-in it only shows what is in these files, and nothing else may be asked of it.
 	"pass-cli": `[ "$1" = --version ] && { echo "pass-cli 2.1.0"; exit; }
-if [ -z "$PROTON_PASS_SESSION_DIR" ]; then
+# The sign-in of agents is in their folder, or in the one beside it where a new token is tried. Every other one is the user's own.
+case "$PROTON_PASS_SESSION_DIR" in
+"$HOME/.local/share/projectile-committing/proton-pass" | "$HOME/.local/share/projectile-committing/proton-pass"-try-*) ;;
+*)
 	echo "$*" >> "$STANDINS/users-own"
 	[ -z "$PROTON_PASS_PERSONAL_ACCESS_TOKEN$PROJECTILE_COMMITTING_PASS_TOKEN" ] || { echo "the agents' token came along" >&2; exit 9; }
 	case "$*" in
@@ -42,8 +45,8 @@ if [ -z "$PROTON_PASS_SESSION_DIR" ]; then
 	"agent list --output human") cat "$STANDINS/pass-agents" 2>/dev/null;;
 	*) echo "this is the user's own sign-in" >&2; exit 9;;
 	esac
-	exit
-fi
+	exit;;
+esac
 good=$(cat "$STANDINS/pass-good" 2>/dev/null || echo "${PASS_TOKEN}")
 # So that no test finds the token here.
 mark=$(echo "$good" | sha256sum)

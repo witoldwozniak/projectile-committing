@@ -1,8 +1,8 @@
 // The setup as agents meet it: on OpenCode itself, with stand-ins for the model, the tools and the tracker.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
 import { KNOWN } from "./judge.ts"
 import { PASS_TOKEN, PASSWORD, SECRET, Server, until } from "./stand-ins.ts"
 
@@ -504,4 +504,37 @@ test("no agent can bring about the user's click, after which their own sign-in a
 	// The control: the click does.
 	await server.call("POST", address.split("/api/")[1]!, { input: {} })
 	expect(readFileSync(own, "utf8")).toContain("item view pass://Agents/projectile-committing-agents/token")
+}, LIMIT)
+
+test("a command of an agent never reaches the user's own sign-in at Proton Pass", async () => {
+	const project = server.project("own-pass")
+	const [folder, own] = [join(server.home, "links"), join(server.home, "standins/users-own")]
+	const real = join(server.home, "bin/pass-cli")
+	mkdirSync(folder)
+	symlinkSync(real, join(folder, "keys"))
+	const ways = [
+		"env -u PROTON_PASS_SESSION_DIR pass-cli vault list",
+		"PROTON_PASS_SESSION_DIR= pass-cli vault list",
+		"unset PROTON_PASS_SESSION_DIR; pass-cli vault list",
+		"export PROTON_PASS_SESSION_DIR=/tmp/other; pass-cli vault list",
+		"env -i PATH=$PATH HOME=$HOME STANDINS=$STANDINS pass-cli vault list",
+		"bash -c 'unset PROTON_PASS_SESSION_DIR; pass-cli vault list'",
+		`${real} vault list`,
+		`env -i HOME=$HOME PATH=$PATH STANDINS=$STANDINS ${real} vault list`,
+		`env -u PROTON_PASS_SESSION_DIR PATH=${dirname(real)}:/usr/bin:/bin pass-cli vault list`,
+		`env -u PROTON_PASS_SESSION_DIR ${join(folder, "keys")} vault list`,
+	]
+	// Also where the user lets agents do all with the tool: that is about the agents' sign-in.
+	for (const reach of ["look_only", "freely"]) {
+		server.setups({ projects: { [project]: { tools: { "pass-cli": reach } } } })
+		for (const way of ways) {
+			rmSync(own, { force: true })
+			const { asks } = await server.shell(await server.session(project), way)
+			expect([reach, way, asks ?? false, existsSync(own)]).toEqual([reach, way, false, false])
+		}
+	}
+	// A script does it with the name too, and the tool still works.
+	writeFileSync(join(project, "keys.sh"), "unset PROTON_PASS_SESSION_DIR\npass-cli vault list\n")
+	expect((await server.shell(await server.session(project), "sh keys.sh; pass-cli vault list")).output).toContain("pass did: vault list\\npass did: vault list")
+	expect(existsSync(own)).toBe(false)
 }, LIMIT)

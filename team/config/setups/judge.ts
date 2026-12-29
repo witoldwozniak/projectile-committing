@@ -50,6 +50,10 @@ export interface Known {
 	always?: (string | { words: string; /** Unless the next word fits this. */ unless: string })[]
 	/** The same in words, for the page. */
 	always_says?: string
+	/** Why it has to be called by its name alone. Then our own program stands in front of it (shims.ts). */
+	by_name?: string
+	/** Variables that a command which uses it may not name. */
+	keeps?: string[]
 	/** Whether `--help` behind a command only explains it. */
 	help?: boolean
 	/** Where the above comes from. */
@@ -138,7 +142,7 @@ class Judge {
 				if (step.kind !== "command") return this.#mention(step.text)
 				const [head, ...rest] = step.words
 				const found = head!.sure ? this.#tool(head!.text, true) : undefined
-				const own = found ? this.#reach(found, rest) : FREE
+				const own = found ? this.#reach(found, rest, head!.text) : FREE
 				return step.speaks ? own : worst([own, this.#within(rest, step.more)])
 			}),
 		)
@@ -158,10 +162,11 @@ class Judge {
 	/** A tool among the words of another program, which may start it: `env gh …`, `xargs gh …`, `cp $(which gh) …`. */
 	#within(words: Word[], more: boolean): Found {
 		const found = words.map((word, index) => {
-			const tool = word.sure ? this.#tool(word.text.replace(/(?<=.)@[^/]*$/, ""), false) : undefined
+			// A path can be a link to one. Following every word would take too long, and one without a path has the name of the tool.
+			const tool = word.sure ? this.#tool(word.text.replace(/(?<=.)@[^/]*$/, ""), word.text.includes("/")) : undefined
 			if (!tool) return FREE
 			this.#budget.spend(words.length)
-			return this.#reach(tool, [...words.slice(index + 1), ...(more ? [{ text: HOLE, fixed: false, sure: false }] : [])])
+			return this.#reach(tool, [...words.slice(index + 1), ...(more ? [{ text: HOLE, fixed: false, sure: false }] : [])], word.text)
 		})
 		return worst(found)
 	}
@@ -183,8 +188,12 @@ class Judge {
 		return real === undefined ? undefined : this.#reaches.get(basename(real).toLowerCase())
 	}
 
-	#reach({ tool, reach }: { tool: string; reach: Reach }, words: Word[]): Found {
+	/** `program` is how it is called. */
+	#reach({ tool, reach }: { tool: string; reach: Reach }, words: Word[], program: string): Found {
 		if (reach === "never") return { rank: DENY, why: says(tool, reach) }
+		const { by_name, keeps = [] } = KNOWN.find((one) => one.name === tool) ?? {}
+		// By its path, by a link to it, or with other variables it would go around the program in front.
+		if (by_name && (program !== tool || keeps.some((name) => this.whole.includes(name)))) return { rank: DENY, why: by_name }
 		if (reach === "freely") return always(tool, words) ? { rank: ASK, why: `This is always asked for, however far agents may go with \`${tool}\`.` } : FREE
 		if (reach === "look_only" && looks(tool, words)) return FREE
 		return { rank: ASK, why: says(tool, reach) }

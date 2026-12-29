@@ -275,3 +275,14 @@ test("no text breaks the reading", () => {
 		if (!read(text).broken && !/<<|\\$|#[^\n]*$/.test(text)) expect([text, judge({ parts: [`${text}\ngh pr merge 7`], tools: reaches({ gh: "never" }) }).effect]).toEqual([text, "deny"])
 	}
 })
+
+test("pass-cli is called by its name alone, because our own program stands in front of it, however free it is", () => {
+	const real = (program: string) => (program === "/home/x/keys" ? "/usr/bin/pass-cli" : undefined)
+	const by = (command: string, reach: Reach) => judge({ parts: [command], whole: command, tools: reaches({ ...none, "pass-cli": reach }), real })
+	const around = ["/usr/bin/pass-cli info", "./pass-cli info", "/home/x/keys info", "env /home/x/keys info", "env -u PROTON_PASS_SESSION_DIR pass-cli info", "PROTON_PASS_SESSION_DIR=/x pass-cli info", "export PROTON_PASS_PERSONAL_ACCESS_TOKEN=x\npass-cli login", "PATH=/usr/bin env -u PROTON_PASS_SESSION_DIR pass-cli info"]
+	for (const command of around) for (const reach of LEVELS) expect([command, reach, by(command, reach).effect]).toEqual([command, reach, "deny"])
+	expect(by(around[0]!, "freely").why).toContain("never with the user's")
+	expect([by("pass-cli info", "look_only").effect, by("echo $PROTON_PASS_SESSION_DIR", "look_only").effect]).toEqual([undefined, undefined])
+	// A link counts for the other tools too, wherever it stands.
+	expect(judge({ parts: ["env /home/x/hub pr merge 7"], tools: reaches({ ...none, gh: "never" }), real: (program) => (program === "/home/x/hub" ? "/usr/bin/gh" : undefined) }).effect).toBe("deny")
+})

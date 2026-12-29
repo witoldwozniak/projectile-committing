@@ -232,6 +232,8 @@
 			"renew": "Agents have a sign-in of their own at Proton Pass, so signing in yourself changes nothing. The steps are below, under \"Secrets\".",
 			"source": "https://protonpass.github.io/pass-cli/commands/agent/"
 		},
+		"by_name": "Agents use `pass-cli` with a sign-in of their own, and never with the user's. Call it as `pass-cli`, not by a path or a link, and leave its variables as they are.",
+		"keeps": ["PROTON_PASS_SESSION_DIR", "PROTON_PASS_PERSONAL_ACCESS_TOKEN"],
 		"looks": ["info", "vault list", "--version"],
 		"help": true,
 		"sources": ["https://protonpass.github.io/pass-cli/commands/item/", "https://protonpass.github.io/pass-cli/commands/agent/"]
