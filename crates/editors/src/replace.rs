@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Names what a file is now. It differs whenever the file does.
 pub fn stamp(path: &Path) -> Result<String, String> {
@@ -15,6 +15,35 @@ pub fn stamp(path: &Path) -> Result<String, String> {
     #[cfg(not(unix))]
     let number = 0;
     Ok(format!("{at}-{}-{number}", about.len()))
+}
+
+/// A file that nobody wrote to for this long is whole.
+const REST: Duration = Duration::from_secs(1);
+/// How long a file that is written on and on is waited for. Less than closing it waits for its page.
+const LONGEST: Duration = Duration::from_secs(5);
+
+/// How long ago somebody wrote to it. `None` when that can't be said.
+fn age(path: &Path) -> Option<Duration> {
+    fs::metadata(path).ok()?.modified().ok()?.elapsed().ok()
+}
+
+/// Looks into the file at `path` with `read`. Another program can be in the middle of writing it, and then it looks broken.
+/// So when that fails right after somebody wrote to it, it is looked at again once it rests, before anybody is told.
+pub fn read_whole<T>(path: &Path, mut read: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let began = Instant::now();
+    loop {
+        let seen = stamp(path);
+        let found = read();
+        let fresh = || age(path).is_some_and(|age| age < REST) || stamp(path) != seen;
+        if found.is_ok() || began.elapsed() >= LONGEST || !fresh() {
+            return found;
+        }
+        while let Some(left) = age(path).and_then(|age| REST.checked_sub(age)).filter(|left| !left.is_zero())
+            && began.elapsed() < LONGEST
+        {
+            std::thread::sleep(left.min(LONGEST.saturating_sub(began.elapsed())));
+        }
+    }
 }
 
 /// The file itself, also when `path` is a link to it or doesn't exist yet.
@@ -145,6 +174,62 @@ mod tests {
         assert_eq!(replace(&file, None, words("one")).unwrap(), stamp(&file).unwrap());
         assert!(replace(&file, None, words("two")).is_err());
         assert_eq!((fs::read_to_string(&file).unwrap().as_str(), folder.names().len()), ("one", 1));
+    }
+
+    #[test]
+    fn a_file_is_looked_at_again_only_when_somebody_just_wrote_to_it() {
+        let folder = Folder::new();
+        let file = folder.0.join("a.json");
+        let read = |count: &mut u32| {
+            *count += 1;
+            let text = fs::read_to_string(&file).map_err(|error| error.to_string())?;
+            if text == "whole" { Ok(text) } else { Err(format!("broken: {text}")) }
+        };
+        let mut count = 0;
+        fs::write(&file, "who").unwrap();
+        let writer = std::thread::spawn({
+            let file = file.clone();
+            move || {
+                std::thread::sleep(REST / 2);
+                fs::write(file, "whole").unwrap();
+            }
+        });
+        assert_eq!(read_whole(&file, || read(&mut count)), Ok("whole".to_owned()));
+        writer.join().unwrap();
+        // One that stays broken is said once it rests.
+        fs::write(&file, "who").unwrap();
+        assert_eq!(read_whole(&file, || read(&mut count)), Err("broken: who".to_owned()));
+        assert!(age(&file).unwrap() >= REST);
+        // Nobody waits for one that has rested, or isn't there.
+        count = 0;
+        let began = Instant::now();
+        assert!(read_whole(&file, || read(&mut count)).is_err());
+        fs::remove_file(&file).unwrap();
+        assert!(read_whole(&file, || read(&mut count)).is_err());
+        assert_eq!(count, 2);
+        assert!(began.elapsed() < REST / 2);
+    }
+
+    #[test]
+    fn a_file_that_is_written_on_and_on_is_not_waited_for_forever() {
+        let folder = Folder::new();
+        let file = folder.0.join("a.json");
+        fs::write(&file, "who").unwrap();
+        let ends = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = std::thread::spawn({
+            let (file, ends) = (file.clone(), ends.clone());
+            move || {
+                while !ends.load(std::sync::atomic::Ordering::Relaxed) {
+                    fs::write(&file, "who").unwrap();
+                    std::thread::sleep(REST / 10);
+                }
+            }
+        });
+        let began = Instant::now();
+        assert!(read_whole::<()>(&file, || Err("broken".to_owned())).is_err());
+        ends.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.join().unwrap();
+        assert!(began.elapsed() >= LONGEST && began.elapsed() < LONGEST + 2 * REST);
     }
 
     #[test]
