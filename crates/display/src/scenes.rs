@@ -218,6 +218,16 @@ fn shows(look: Look, sides: &[&[(Item, bool)]]) -> Window {
     stage
 }
 
+fn no_plugin(look: Look) -> Window {
+    let mut stage = shows(look, &[]);
+    let answer = Err(types::agents::DisplayRefusal::NoPlugin);
+    stage.part.canvases.gap();
+    crate::read(&mut stage);
+    let ticket = Some(Ticket(stage.done.len() as u64));
+    hear(&mut stage, &Update::Display { ticket, session: ROOT.into(), answer }, &mut Tx::default());
+    stage
+}
+
 fn a(path: &str) -> Item {
     Item::File { path: path.into(), lines: None }
 }
@@ -435,6 +445,7 @@ pub fn scenes() -> Vec<Scene> {
         ),
         Scene::new("display/chat", "The place for a thread's chat", ONE, chat, draw),
         Scene::new("display/empty", "Nothing yet, and what can be opened", ONE, |look| shows(look, &[]), draw),
+        Scene::new("display/no-plugin", "A server without the plugin", ONE, no_plugin, draw),
         Scene::new("display/moves", "What moves. The button does what an agent would", TWO, guide, moves),
         Scene::new("display/dialog", "A file that a link led to, over the window", TWO, dialog, draw),
     ]

@@ -94,7 +94,8 @@ impl Folder {
             let names = path.to_lowercase();
             let (above, name) =
                 names.rsplit_once('/').map_or((String::new(), names.clone()), |(a, n)| (a.into(), n.into()));
-            (path.matches('/').count(), above, !folder, name)
+            // Hidden ones come last: hardly anybody looks for `.git`.
+            (path.matches('/').count(), above, name.starts_with('.'), !folder, name)
         });
         let mut tree = TreeModel::new().key(format!("tree-{root}"));
         for (id, folder) in all {
@@ -181,11 +182,11 @@ mod tests {
         let mut folders = Folders::default();
         let listed = HashMap::from([(String::new(), Listed::Asked), ("src".into(), Listed::Asked)]);
         folders.0.insert(id.clone(), Folder { tree: TreeModel::new(), listed, problem: None });
-        folders.listed(&id, &[entry("b.md"), entry("src/"), entry("a.md")]);
+        folders.listed(&id, &[entry(".git/"), entry("b.md"), entry("src/"), entry(".env"), entry("a.md")]);
         folders.listed(&("/work".into(), "src".into()), &[entry("src/lamp.rs")]);
         folders.0.get_mut(&id).unwrap().tree.set_expanded("src", true);
         let paths = |folders: &Folders| folders.0[&id].nodes().into_iter().map(|(path, _)| path).collect::<Vec<_>>();
-        assert_eq!(paths(&folders), ["src", "src/lamp.rs", "a.md", "b.md"]);
+        assert_eq!(paths(&folders), ["src", "src/lamp.rs", "a.md", "b.md", ".git", ".env"]);
 
         folders.0.get_mut(&id).unwrap().listed.insert(String::new(), Listed::Asked);
         folders.listed(&id, &[entry("src/"), entry("c.md")]);
