@@ -18,6 +18,8 @@ mod follow;
 mod joining;
 mod scenes;
 mod settings;
+#[cfg(feature = "live")]
+pub mod testing;
 
 pub use bar::{button, sign, view};
 pub use follow::Followed;

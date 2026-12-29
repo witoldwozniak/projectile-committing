@@ -134,8 +134,14 @@ else of the app knows them.
    first `VoiceHost::ask_voice`, not before. Give everything from `Program::hear` to `voice_view::hear_voice`. When `hear` or
    `ask` fails, tell the user and give `Tell::State { state: Off }` and `Tell::Microphone { open: false }`, because
    nobody listens any more.
-2. **The five calls** of each part: `hear`, `hear_tracker`, `poll`, `key` and the scenes. `poll` has to run for as long as a
-   thread is switched to voice, also while another one is open.
+2. **The five calls** of each part: `hear`, `hear_tracker`, `poll`, `key` and the scenes.
+   - `hear` needs every update of the adapter, once the store has it. What the user says after a pause is sent only when
+     `Update::Sent` came for the message before, and goes into the text box otherwise.
+   - The tickets in `Update::Done` and `Update::Refused` are those that `Host::send` gave.
+   - `poll` runs before each frame, whether a thread is switched to voice or not. When it returns true, something that was
+     said still waits, and the window is drawn again.
+   - `Host::keep` holds what was said and is neither with the agent nor in a text box. The next window puts it into the text
+     boxes at its first `poll`.
 3. **The held key.** `voice_view::key_up` at the root of the window (`El::on_key_up`), and `voice_view::focus(s, false)`
    whenever the window loses the focus. Without that the microphone stays open when F9 is let go elsewhere.
 4. **The bar.** Where the text box of a session is drawn, `voice_view::view(s, session)` comes first. It is `None` when the
@@ -206,6 +212,7 @@ voice has already is copied and not downloaded again.
 
 ```sh
 cargo test -p voice -p voice-wire        # without models, in seconds
+cargo test -p voice-view --features live --test live   # the joining, with a real OpenCode server: bun, and `bun install` in team/
 cargo test -p voice --features models --release --test conversation -- --test-threads 1   # 0.5 GB of models
 cargo test -p voice --features models --release --test models -- --test-threads 1         # 8 GB, every voice
 ```
