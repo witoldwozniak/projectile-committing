@@ -4,7 +4,7 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
-import { busy, claim, send, type Request } from "./control.ts"
+import { busy, claim, ended, send, works, type Request } from "./control.ts"
 import { HOME as home, moveOldHome, OLD_HOME } from "./home.ts"
 import { Problem } from "./problem.ts"
 import { REPOSITORY } from "./repository.ts"
@@ -70,13 +70,28 @@ async function main(args: string[]) {
 
 /** Connects a model provider. */
 async function connect() {
+	const atWork = await works(control)
+	if (atWork !== undefined) {
+		// Its server has another password, which nobody else gets.
+		const loses = atWork ? " Agents are at work, and what they do right now is cut off." : ""
+		if (!confirm(`The team runs, and has to stop for this.${loses} Stop it?`)) return
+		await send(control, { kind: "stop" })
+		await ended(control)
+	}
 	const { server, env, password } = await start()
 	try {
 		await ready(server, password)
 		await run([opencode, "auth", "login", "--server", url], { cwd: project, env: { ...env, OPENCODE_PASSWORD: password } })
 	} finally {
 		await end(server)
+		if (atWork !== undefined) console.log("Now open Projectile Committing again.")
 	}
+}
+
+/** What connects a model provider, as one line for any terminal. */
+function connecting() {
+	const word = (text: string) => (/^[\w@%+=:,./-]+$/.test(text) ? text : `'${text.replaceAll("'", `'\\''`)}'`)
+	return [process.execPath, join(import.meta.dir, "start.ts"), "connect"].map(word).join(" ")
 }
 
 /** Starts the server for the team, or for connecting a provider. `signal` ends what the start is doing, and `before` is done
@@ -108,7 +123,7 @@ async function team(first: Request) {
 	need("projectile-committing-delivery", "Install it with `cargo install --path crates/delivery --locked` in the folder above.")
 	if (desktop) need("notify-send", "Install it with `sudo dnf install libnotify`.")
 	const running = new Team()
-	const claimed = await claim(control, first, (request) => running.take(request))
+	const claimed = await claim(control, first, (request) => running.take(request), () => running.works())
 	if (!claimed) {
 		console.log("The team runs already. Its window opens.")
 		return
@@ -230,7 +245,7 @@ class Team {
 			await tell(`A window can't be opened.\n\n${(problem as Error).message}`)
 		}
 		if (this.#ending || this.#windows.size > 0) return
-		if (desktop) return this.#untilQuiet(password)
+		if (desktop) return this.#untilQuiet()
 		await costs(password).catch((problem) => console.error(`What the conversations cost can't be read: ${problem.message}`))
 		if (this.#inputEnded) return this.stop()
 		console.log("The team keeps working. Enter opens the window again, Ctrl+C stops the team.")
@@ -257,6 +272,7 @@ class Team {
 					PROJECTILE_COMMITTING_TEAM: String(process.pid),
 					PROJECTILE_COMMITTING_CONTROL: control,
 					PROJECTILE_COMMITTING_SAYS: says,
+					PROJECTILE_COMMITTING_CONNECT: connecting(),
 				},
 				// Not a pipe: that ends with this process, and a window that can't write then would end too, with what was written in it.
 				stdio: ["ignore", output, output],
@@ -293,25 +309,30 @@ class Team {
 
 	/** Stops a team without a window when its agents and the commands they left running are done, because nothing on the
 	 * screen shows that it runs. */
-	async #untilQuiet(password: string) {
-		const working = async () => {
-			try {
-				// First the commands: one that ends in between wakes its agent.
-				const commands = await ask<unknown[]>("shell", password, AbortSignal.timeout(ANSWER_MS))
-				const agents = await ask<Record<string, unknown>>("session/active", password, AbortSignal.timeout(ANSWER_MS))
-				return commands.length > 0 || Object.keys(agents).length > 0
-			} catch (problem) {
-				// They may work, so the team stays. When the server is gone, the team ends for that reason.
-				console.error(`Whether the agents work can't be read: ${(problem as Error).message}`)
-				return true
-			}
-		}
-		if (await working()) await notify("The team keeps working", "Open Projectile Committing again to see it.")
+	async #untilQuiet() {
+		if (await this.works()) await notify("The team keeps working", "Open Projectile Committing again to see it.")
 		let since = Date.now()
 		while (this.#windows.size === 0) {
 			if (Date.now() - since >= QUIET_MS) return this.stop()
 			await Bun.sleep(1000)
-			if (await working()) since = Date.now()
+			if (await this.works()) since = Date.now()
+		}
+	}
+
+	/** Whether the agents or the commands that they left running are at work. */
+	async works() {
+		const password = this.#password
+		// The server isn't ready, so nobody can have begun.
+		if (password === undefined) return false
+		try {
+			// First the commands: one that ends in between wakes its agent.
+			const commands = await ask<unknown[]>("shell", password, AbortSignal.timeout(ANSWER_MS))
+			const agents = await ask<Record<string, unknown>>("session/active", password, AbortSignal.timeout(ANSWER_MS))
+			return commands.length > 0 || Object.keys(agents).length > 0
+		} catch (problem) {
+			// They may work, so the team stays. When the server is gone, the team ends for that reason.
+			console.error(`Whether the agents work can't be read: ${(problem as Error).message}`)
+			return true
 		}
 	}
 }
