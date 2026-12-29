@@ -404,6 +404,15 @@ fn a_folder_becomes_a_project_by_its_whole_path() {
     assert_eq!(done, [Done::Went(Place::New(format!("{here}/src")))]);
 }
 
+fn with_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
+    view_page(s, Places::default()).w_full().h_full()
+}
+
+fn without_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
+    let connects = rune::el().key("connects").w_full().h(120.0);
+    view_page(s, Places { provider: Some(connects), ..Places::default() }).w_full().h_full()
+}
+
 #[test]
 fn home_shows_the_first_steps_until_somebody_wrote() {
     let begin = || {
@@ -425,6 +434,25 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     assert!(drawn.find("first-folder").is_none() && words(&mut drawn).contains("Projects"));
     click(&mut drawn, "first-conversation");
     assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New("/work/lamp".into()))));
+
+    // Whatever is heard in the first seconds, that button stays where it is, and nothing slips away between its press and
+    // the release.
+    let place = |provider: bool, offline: bool| {
+        let mut stage = begin();
+        stage.store.arrange(&["/work/lamp".into()]);
+        stage.store.records.offline = offline.then(|| "It isn't running.".into());
+        let mut drawn = host::draw(stage, (1300.0, 900.0), if provider { without_provider } else { with_provider });
+        assert_eq!(drawn.presented("connects").is_some(), provider);
+        let place = drawn.presented("first-conversation").unwrap().0;
+        let card = drawn.presented("open-/work/lamp").is_some();
+        let [x, y, w, h] = place;
+        drawn.pointer_down(x + w / 2.0, y + h / 2.0);
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New("/work/lamp".into()))));
+        (place, card)
+    };
+    let all = [(false, false), (true, false), (false, true), (true, true)].map(|(one, other)| place(one, other));
+    assert!(all.iter().all(|one| *one == all[0]), "{all:?}");
 
     // Without the tracker a task may wait, which nobody knows. That is no reason to keep the steps from a new user.
     let mut stage = begin();

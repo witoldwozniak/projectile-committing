@@ -102,6 +102,7 @@ pub fn submit<H: TextBoxHost>(s: &mut H, session: &str, other: bool, tx: &mut Tx
             }
             if provider::is_missing(s, session) {
                 // What to do stands above the message, which stays. Somebody may have done it just now.
+                provider::say(s, session);
                 let directory = commands::directory(s, session);
                 s.send(Ask::Catalog { directory });
                 return;
