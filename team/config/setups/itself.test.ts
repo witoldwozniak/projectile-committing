@@ -81,6 +81,10 @@ test("it is refused however it is started, and its name elsewhere means nothing"
 		"timeout 5 projectile-committing-phone serve --listen 0.0.0.0:80",
 		"sh -c 'projectile-committing-phone keep iPhone'",
 		"env -u OPENCODE projectile-committing-phone pair",
+		"cargo run -p phone-server -- pair",
+		"cargo r -q --package=phone-server -- pair",
+		"cargo +nightly run --release --bin projectile-committing-phone pair",
+		"cd crates && RUST_LOG=x timeout 60 cargo run -pphone-server serve",
 	])
 		expect([command, judged(command)]).toEqual([command, "deny"])
 	expect(judged("oc api get /", (name) => (name === "oc" ? "/opt/opencode" : undefined))).toBe("deny")
@@ -119,6 +123,9 @@ test("it is refused however it is started, and its name elsewhere means nothing"
 		"env RUST_LOG=opencode cargo test",
 		"projectile-committing-phone --help",
 		"cargo build -p phone-server",
+		"cargo test -p phone-server -- run",
+		"cargo clippy --package=phone-server",
+		"cargo run -p gallery -- phone-server",
 		"ls target/release/projectile-committing-phone",
 		"git log --grep projectile-committing-phone",
 	])

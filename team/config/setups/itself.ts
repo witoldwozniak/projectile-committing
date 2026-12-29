@@ -44,6 +44,13 @@ export function startsItself(step: Step, real: (program: string) => string | und
 	return step.kind === "command" && starts(step.words, step.more, real)
 }
 
+/** Whether `cargo` builds and starts the program that pairs phones. Building or testing it is fine. */
+function runsPhone(words: string[]): boolean {
+	const own = words.includes("--") ? words.slice(0, words.indexOf("--")) : words
+	const command = own.slice(1).find((word) => !/^[-+]/.test(word))
+	return /^(run|r)$/.test(command ?? "") && own.some((word) => /^((-p|--package|--bin)=?|-p)?(phone-server|projectile-committing-phone)(@.*)?$/.test(word))
+}
+
 /** Whether these words start it. They begin with a program. */
 function starts(words: Word[], more: boolean, real: (program: string) => string | undefined): boolean {
 	const head = words[0] && programOf(words[0])
@@ -67,6 +74,7 @@ function starts(words: Word[], more: boolean, real: (program: string) => string 
 		return options.some((text, index) => PACKAGE.test(text.replace(/^--package=/, "")) || (/^(-c|--call)$/.test(options[index - 1] ?? "") && INSIDE.test(text)) || INSIDE.test(/^--call=(.*)$/s.exec(text)?.[1] ?? "")) || program(next)
 	}
 	if (RUNNERS.test(head)) return runs(1)
+	if (head === "cargo") return runsPhone(words.map(({ text }) => text))
 	if (MANAGERS.test(head)) {
 		let at = plain(1)
 		while (/^(workspaces?|foreach)$/.test(words[at]?.text ?? "")) at = plain(words[at]!.text === "workspace" ? at + 2 : at + 1)
