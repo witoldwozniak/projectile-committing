@@ -53,6 +53,12 @@ pub fn is_attempt(session: &str) -> bool {
     session.starts_with(SESSION)
 }
 
+/// Whether the program for tasks says it. Every agent can write an event about any task, also in an attempt's name, but none can sign
+/// it with this (`#tell` in `team/config/tasks/duels.ts`).
+pub fn is_told(record: &Record) -> bool {
+    record.made.by == Author::Agent("tasks".into())
+}
+
 /// Whether the duel runs or waits for the choice. One that an agent made is a suggestion, and nothing of it has begun.
 pub fn is_open(record: &Record, duel: &Duel) -> bool {
     record.made.by == Author::User && duel.choice.is_none()
@@ -154,8 +160,8 @@ pub struct Blind {
     duels: BTreeMap<String, Record>,
     /// All tasks, as the tracker has them.
     tasks: BTreeMap<String, Record>,
-    /// The tasks for which events name the conversation of an attempt. The task itself names another one when the winner's Worker
-    /// was replaced since.
+    /// The tasks for which the program's events ([`is_told`]) name the conversation of an attempt. The task itself names another one
+    /// when the winner's Worker was replaced since.
     named: HashMap<String, HashSet<String>>,
     family: Family,
     /// The sessions of attempts and what they started, as the harness has them.
@@ -624,7 +630,7 @@ impl Blind {
             Content::Duel(_) => &mut self.duels,
             Content::Task(_) => &mut self.tasks,
             Content::Event(Event { task: Some(task), leads_to: Some(LeadsTo::Session(session)), .. })
-                if is_attempt(session) =>
+                if is_attempt(session) && is_told(record) =>
             {
                 self.named.entry(session.clone()).or_default().insert(task.clone());
                 return;

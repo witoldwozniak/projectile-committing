@@ -166,7 +166,7 @@ fn result<H: DuelHost>(s: &H, id: &str) -> Vec<El> {
     // The first one: a winner ends its task once more after the choice.
     let ends = s.store().records.iter().filter_map(|record| match &record.content {
         types::tracker::Content::Event(event)
-            if event.task.as_deref() == Some(id) && ended(event) && crate::is_told(record) =>
+            if event.task.as_deref() == Some(id) && ended(event) && types::blind::is_told(record) =>
         {
             Some(event)
         }

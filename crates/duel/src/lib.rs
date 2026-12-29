@@ -111,16 +111,10 @@ fn task<'a, H: DuelHost>(s: &'a H, id: &str) -> Option<(&'a Record, &'a Task)> {
     }
 }
 
-/// Whether the program for tasks says it. Every agent can write an event about any task, also in an attempt's name, but
-/// none can sign it with this (`#tell` in `team/config/tasks/duels.ts`).
-fn is_told(record: &Record) -> bool {
-    record.made.by == tracker::Author::Agent("tasks".into())
-}
-
 /// The newest event about a task that the program for tasks wrote and that `fits`.
 fn event<'a, H: DuelHost>(s: &'a H, task: &str, fits: impl Fn(&tracker::Event) -> bool) -> Option<&'a tracker::Event> {
     let events = s.store().records.iter().filter_map(|record| match &record.content {
-        Content::Event(event) if event.task.as_deref() == Some(task) && is_told(record) => {
+        Content::Event(event) if event.task.as_deref() == Some(task) && types::blind::is_told(record) => {
             Some((record.revision, event))
         }
         _ => None,
