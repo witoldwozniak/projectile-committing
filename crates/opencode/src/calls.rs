@@ -975,8 +975,9 @@ async fn create(
 ) -> Result<(theirs::SessionInfo, Option<Looked>, Option<Heard>), Stopped> {
     let New { session, place, parent, permissions, mut prompt } = new;
     let id = prompt.id.clone().expect("every message has one");
-    if let Some(agent) = &prompt.agent {
-        // Before anything is made, because a worktree isn't taken back.
+    // Before anything is made, because a worktree isn't taken back. Only one of another branch can have agents of its own.
+    let of_branch = matches!(&place, Place::NewWorktree { branch: Some(_), .. });
+    if let Some(agent) = prompt.agent.as_ref().filter(|_| !of_branch) {
         let (Place::Folder(directory) | Place::NewWorktree { of: directory, .. }) = &place;
         guard::is_there(server, shared, directory, agent, &id).await?;
     }
@@ -991,6 +992,9 @@ async fn create(
             server.create_worktree(&place.project_id, &of, branch.as_deref()).await?
         }
     };
+    if let Some(agent) = prompt.agent.as_ref().filter(|_| of_branch) {
+        guard::is_there(server, shared, &directory, agent, &id).await?;
+    }
     let (mut looked, mut answers) = (None, None);
     let mut body = json!({"id": session, "location": {"directory": directory}});
     if let Some(parent) = &parent {
@@ -1895,6 +1899,41 @@ pub(crate) mod tests {
                 }
             }
             assert_eq!(*bodies.lock().unwrap(), [json!("lead")], "{case}");
+        }
+    }
+
+    /// Picked for a new conversation, picked for one that is there, and the one that it has.
+    #[test]
+    fn a_message_whose_agent_is_missing_goes_nowhere() {
+        let prompt = |agent: Option<&str>| {
+            let agent = agent.map(|agent| agent.into());
+            TheirPrompt { id: Some("m".into()), text: "Go".into(), agent, ..TheirPrompt::default() }
+        };
+        let place = Place::Folder("/work".into());
+        let gone = prompt(Some("gone"));
+        let new = New { session: "s".into(), place, parent: None, permissions: None, prompt: gone.clone() };
+        let send = |prompt: TheirPrompt| {
+            let prompt = Box::new(prompt);
+            What::Send { session: "s".into(), permissions: None, prompt, unnamed: false }
+        };
+        for what in [What::Start(Box::new(new)), send(gone), send(prompt(None))] {
+            let (server, asked) = played(|_, words| match words.split(['?', ' ']).nth(1).unwrap() {
+                "/api/session/s" => {
+                    Some((200, json!({"data": {"id": "s", "agent": "gone", "location": {"directory": "/work"}}})))
+                }
+                _ => careful(words),
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            calls(Call { ticket: None, what });
+            let told = loop {
+                match heard.recv_timeout(Duration::from_secs(20)).unwrap() {
+                    Heard::Loads { .. } => {}
+                    told => break told,
+                }
+            };
+            let Heard::NotSent { why, .. } = told else { panic!("it was sent") };
+            assert!(why.words().contains("\"gone\" isn't there"), "{why:?}");
+            assert!(!asked.lock().unwrap().iter().any(|words| words.starts_with("POST")));
         }
     }
 
