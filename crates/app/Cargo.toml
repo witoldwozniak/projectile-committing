@@ -18,6 +18,7 @@ look.workspace = true
 # For ids that are made from a folder. The tracker uses it too.
 ring = "0.17"
 opencode.workspace = true
+overview.workspace = true
 pdf.workspace = true
 pointing.workspace = true
 projects.workspace = true
