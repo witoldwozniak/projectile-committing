@@ -51,8 +51,11 @@ pub(crate) enum What {
     Terminals {
         session: String,
     },
+    /// `folder` is where a conversation will work that the server doesn't have yet. It takes the terminal by the id that the
+    /// conversation will have.
     StartTerminal {
         session: String,
+        folder: Option<String>,
         name: String,
         command: Option<String>,
     },
@@ -66,7 +69,7 @@ pub(crate) enum What {
 pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Ticket>, what: What) -> Vec<Heard> {
     let result = match what {
         What::Terminals { session } => return terminals(server, shared, ticket, session).await,
-        What::StartTerminal { session, name, command } => {
+        What::StartTerminal { session, folder, name, command } => {
             let terminal = TerminalCreate::new(name);
             let terminal = match command {
                 // The server ends a terminal with its program, so the person's shell follows.
@@ -77,11 +80,15 @@ pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Tick
                 None => terminal,
             };
             // Without a folder the server starts it in the root of the file system.
-            let started = match server.get(&format!("/api/session/{session}")).await {
-                Ok(info) => {
-                    let folder = info["data"]["location"]["directory"].as_str().map(str::to_owned);
-                    server.terminal_create(&session, &terminal.cwd(folder)).await
+            let folder = match folder {
+                Some(folder) => Ok(Some(folder)),
+                None => {
+                    let info = server.get(&format!("/api/session/{session}")).await;
+                    info.map(|info| info["data"]["location"]["directory"].as_str().map(str::to_owned))
                 }
+            };
+            let started = match folder {
+                Ok(folder) => server.terminal_create(&session, &terminal.cwd(folder)).await,
                 Err(error) => Err(error),
             };
             return changed_terminals(server, shared, ticket, started.map(|_| ()), Some(session)).await;

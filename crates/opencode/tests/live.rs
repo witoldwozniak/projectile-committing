@@ -2369,6 +2369,30 @@ fn a_session_has_terminals() {
     live.until("its end", |live| terminals(live).len() == 1);
 }
 
+/// The server has a conversation only after its first message.
+#[test]
+fn a_conversation_has_terminals_before_its_first_message() {
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let session = live.opencode.session_id();
+    live.send(Command::Open { session: session.clone(), directory: live.folder() });
+    let command = Some("pwd > where.txt".to_owned());
+    live.carry_out(Command::StartTerminal { session: session.clone(), name: "Terminal 1".into(), command });
+    let terminals = |live: &Live| live.store.talk(&session).map(|talk| talk.terminals.clone()).unwrap_or_default();
+    live.until("the terminal", |live| terminals(live).len() == 1);
+    let where_it_runs = live.project.join("where.txt");
+    live.until("the command", |_| std::fs::read_to_string(&where_it_runs).is_ok_and(|words| words.ends_with('\n')));
+    assert_eq!(std::fs::read_to_string(&where_it_runs).unwrap().trim_end(), live.folder());
+    let before = terminals(&live);
+
+    let (place, prompt) = (types::agents::Place::Folder(live.folder()), live.prompt("Hello"));
+    let start = types::agents::Start { session: session.clone(), place, parent: None, permissions: None, prompt };
+    live.send(Command::Start(Box::new(start)));
+    live.until_quiet(&session);
+    live.carry_out(Command::StartTerminal { session: session.clone(), name: "Terminal 2".into(), command: None });
+    live.until("both terminals", |live| terminals(live).len() == 2);
+    assert!(before[0].runs && terminals(&live).contains(&before[0]), "it stays with the conversation");
+}
+
 /// The plugin for tools and project setups, asked as its page asks.
 #[test]
 fn what_a_project_has_to_work_with_is_told() {

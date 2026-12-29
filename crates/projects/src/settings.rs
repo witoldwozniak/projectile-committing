@@ -334,7 +334,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
                 s,
                 "go-on",
                 "Go on after a restart",
-                "Of the app, the server or the computer. A command that was running can run twice.",
+                "Of the app, the server or the computer. A command that was running can run twice. When off, a result that \
+                 arrived just then waits until you or another message starts the Coordinator.",
                 |s| &mut s.go_on,
             ),
             turns(s, "updates", "Look for updates", "Nothing is installed by itself.", |s| &mut s.look_for_updates),

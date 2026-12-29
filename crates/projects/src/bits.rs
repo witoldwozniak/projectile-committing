@@ -196,6 +196,11 @@ pub fn badge(look: &Look, count: usize, unsure: bool) -> El {
     row().min_w(18.0).h(18.0).px(space::XS).center().radius(9.0).fill(fill).border(2.0, look.side).child(words)
 }
 
+/// Without line breaks, for a place that shows only the beginning of `words`.
+pub fn flat(words: &str) -> String {
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// How long ago `then` was.
 pub fn ago(now: Time, then: Time) -> String {
     let past = (now - then).max(0);

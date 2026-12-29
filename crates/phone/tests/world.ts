@@ -6,7 +6,7 @@ import { createHmac } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { type Browser, type BrowserContext, type Page, chromium } from "playwright"
+import { type Browser, type BrowserContext, type Locator, type Page, chromium } from "playwright"
 import { type Script, type StandIn, standIn } from "../../../dev/model.ts"
 import { testPort } from "../../../team/test-port.ts"
 
@@ -421,6 +421,8 @@ export class World {
 		const later = page.getByRole("button", { name: "Not now" })
 		if (await later.isVisible()) await later.tap()
 		await page.locator("[data-rune-a11y] [role=tab]").first().waitFor({ state: "attached", timeout: 30_000 })
+		// The line that says so goes then, and all below it moves up.
+		await until("the app to hear from the computer", async () => !/Connecting…/.test(await words(page)))
 	}
 
 	async stop() {
@@ -435,18 +437,22 @@ export class World {
 	}
 }
 
+/** Where `what` is, once it stands still. While the page is drawn anew, nothing in it has a place. */
+export async function placeOf(what: Locator) {
+	let box = await what.boundingBox()
+	return until(`${what} to stand still`, async () => {
+		await Bun.sleep(100)
+		const before = box
+		box = await what.boundingBox()
+		return box && before && box.x === before.x && box.y === before.y ? box : undefined
+	})
+}
+
 /** Touches the middle of what has this name, as a finger does. A person waits until it stands still and is in sight. */
 export async function touch(page: Page, role: Parameters<Page["getByRole"]>[0], name: string | RegExp) {
 	const found = page.locator("[data-rune-a11y]").getByRole(role, { name }).first()
 	await found.waitFor({ state: "attached" })
-	const place = async () => (await found.boundingBox())!
-	let box = await place()
-	await until(`${name} to stand still`, async () => {
-		await Bun.sleep(100)
-		const before = box
-		box = await place()
-		return box.x === before.x && box.y === before.y
-	})
+	const box = await placeOf(found)
 	const { height } = page.viewportSize()!
 	const bar = role === "tab" ? height : height - 56
 	if (box.y + box.height / 2 > bar) throw new Error(`${name} is out of sight, at ${box.y} of ${height}.`)
