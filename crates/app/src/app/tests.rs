@@ -990,7 +990,9 @@ fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_te
     let sizes = [(1300.0, 900.0), (900.0, 600.0), (640.0, 600.0), (640.0, 500.0)];
     let all =
         [true, false].into_iter().flat_map(|waits| sizes.map(|size| [40, 650, 2000].map(|long| (waits, size, long))));
-    for (waits, size, long) in all.flatten() {
+    // Here the card has to give way to the approval.
+    let lowest = [380.0, 420.0, 460.0].map(|height| (true, (640.0, height), 2000));
+    for (waits, size, long) in all.flatten().chain(lowest) {
         let case = format!("{waits} {size:?} {long}");
         let mut app = app();
         let (tracker, told) = Told::new();
@@ -1031,7 +1033,6 @@ fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_te
             let above = place(&format!("above-{THREAD}"));
             assert!(above[1] <= card.0 + 0.5, "the buttons aren't scrolled away: {above:?} {card:?} {case}");
         }
-        println!("{case}: card {card:?} below {below:?}");
     }
 }
 

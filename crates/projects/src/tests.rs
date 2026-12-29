@@ -3246,7 +3246,18 @@ fn only_the_worker_itself_brings_up_the_card_and_only_for_its_own_task() {
     let Content::Task(task) = &mut record.content else { panic!("it is a task") };
     task.state = TaskState::Working;
     hears(&mut stage, record);
+    let working = stage.store.records.get("task_next_0").unwrap();
+    let Content::Task(task) = &working.content else { panic!("it is a task") };
+    assert!(!asks::goes_on(&stage, working, task));
     stage.place = Place::Home;
+    assert!(!look(stage).0);
+
+    // Its Worker said nothing at all.
+    let mut stage = crate::scenes::answer(Look::dark());
+    let own = |record: &&tracker::Record| !matches!(&record.content, Content::Event(event) if event.what == Happened::Asked && record.made.by == agent(THREAD));
+    let mut records: Vec<_> = stage.store.records.iter().filter(own).cloned().collect();
+    records.push(about_held(1, agent(LIGHTHOUSE_COORDINATOR), go_on));
+    stage.hear_tracker(Tracked::All(records));
     assert!(!look(stage).0);
 
     // Nobody can go on in a conversation that was deleted.
