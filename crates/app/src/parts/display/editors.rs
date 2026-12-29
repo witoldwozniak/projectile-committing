@@ -18,6 +18,8 @@ pub struct Part {
     /// Files that couldn't be closed, because something in them isn't saved. They stay open until they are seen again and
     /// closed once more.
     kept_open: BTreeSet<Id>,
+    /// Files that the display shows by itself, and that the user has opened in an editor all the same.
+    asked_for: BTreeSet<Id>,
 }
 
 impl EditorsHost for App {
@@ -71,6 +73,28 @@ pub fn shows_itself(s: &App, update: &Update) -> bool {
     editors::shows_itself(&s.display.editors.state, update)
 }
 
+pub fn edits(s: &App, file: &Id) -> bool {
+    editors::editor(&file.1).is_some() || s.display.editors.asked_for.contains(file)
+}
+
+pub fn go_to(s: &mut App, file: &Id, lines: (u32, u32)) -> bool {
+    editors::go_to(&mut s.display.editors.state, &file.0, &file.1, lines)
+}
+
+/// Between the text of a file and the editor that can open it too, such as a table for a list in JSON.
+pub fn other(s: &App, file: &Id) -> Option<El> {
+    let editor = editors::also(&file.1)?;
+    let words = if edits(s, file) { "Source".to_owned() } else { format!("Open as a {}", editor.name()) };
+    let file = file.clone();
+    let button = look::button(&s.look, &format!("other-{}/{}", file.0, file.1), &words).h(s.look.icon);
+    Some(button.on_press(move |s: &mut App, _: &mut Tx| {
+        let asked_for = &mut s.display.editors.asked_for;
+        if !asked_for.remove(&file) {
+            asked_for.insert(file.clone());
+        }
+    }))
+}
+
 /// `file` is on screen.
 pub fn needs(s: &mut App, file: &Id, tx: &mut Tx) {
     let here = App::here(s).to_owned();
@@ -116,6 +140,10 @@ pub fn buttons(s: &App, session: &str) -> Vec<El> {
     directory.map_or_else(Vec::new, |directory| editors::buttons(s, session, &directory))
 }
 
+pub fn notice(s: &App, session: &str) -> Option<El> {
+    editors::notice(s, session, &display::DisplayHost::directory(s, session)?)
+}
+
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
     editors::hear(s, update, tx);
     if let Update::Connected = update {
@@ -145,7 +173,8 @@ fn close(s: &mut App, tx: &mut Tx) {
     let (mut seen, mut unclear) = (BTreeSet::new(), BTreeSet::new());
     for (session, files) in display::shown(s) {
         match files {
-            Some(files) => seen.extend(files),
+            // One that shows as text again isn't in its editor any more.
+            Some(files) => seen.extend(files.into_iter().filter(|file| edits(s, file))),
             None => unclear.extend(display::DisplayHost::directory(s, &session)),
         }
     }

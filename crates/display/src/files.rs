@@ -533,9 +533,14 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
     let key = key(tab, &id.1);
     let folder = id.1.rsplit_once('/').map_or("", |(folder, _)| folder);
     let folder = rune::text(folder.to_owned()).font(text::SMALL).color(look.muted).truncate().grow(1.0).min_w(0.0);
-    if s.edits(&id.1) {
+    if s.edits(id) {
         let editor = col().w_full().grow(1.0).min_h(0.0).child(s.editor(session, id, tab.is_none()));
-        return col().key(key).w_full().h_full().child(frame::bar(look).child(folder)).child(editor);
+        return col()
+            .key(key)
+            .w_full()
+            .h_full()
+            .child(frame::bar(look).child(folder).children(s.other(id)))
+            .child(editor);
     }
     let Some(known) = files.known.get(id) else { return col() };
     let content = match (&known.problem, &known.content) {
@@ -586,6 +591,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
         .child(folder)
         .children(alone)
         .children(words.and_then(|words| state(s, words)))
+        .children(s.other(id))
         .children(toggle);
     col()
         .key(key)

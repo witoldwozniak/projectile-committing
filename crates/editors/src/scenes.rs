@@ -50,7 +50,84 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("editors/doc-unsaved", "A document that the disk didn't take", size, unsaved, doc),
         Scene::new("editors/shut", "A whiteboard that can't be changed without a loss", (740.0, 300.0), shut, board),
         Scene::new("editors/page", "The place for an editor that runs in a browser", (740.0, 300.0), page, board),
+        Scene::new("editors/doc-lines", "Lines that an agent named, in the middle of a document", size, named, doc),
+        Scene::new("editors/new", "A new document, which goes to the trash unless it is kept", size, fresh, new_doc),
+        Scene::new(
+            "editors/trashed",
+            "New files that went to the trash, and the user doesn't know yet",
+            size,
+            gone,
+            told,
+        ),
+        Scene::new("editors/trash", "What \"+\" offers, with the temporary files open", (740.0, 300.0), thrown, plus),
     ]
+}
+
+const NEW: &str = ".projectile/new/Document.md";
+
+fn fresh(look: Look) -> Window {
+    opened(look, NEW, "# Harbor lights\n\nWhich lamps go where, before the opening.\n")
+}
+
+fn named(look: Look) -> Window {
+    let mut stage = opened(look, DOC, DOC_TEXT);
+    go_to(&mut stage.part, FOLDER, DOC, (7, 9));
+    stage
+}
+
+fn new_doc(s: &Window, _: &mut Cx<Window>) -> El {
+    view(s, LIGHTHOUSE_COORDINATOR, FOLDER, NEW)
+}
+
+fn plus(s: &Window, _: &mut Cx<Window>) -> El {
+    let buttons = rune::row().w_full().flex_wrap().gap(look::space::XS);
+    let buttons = buttons.children(super::buttons(s, LIGHTHOUSE_COORDINATOR, FOLDER));
+    rune::col().w_full().padding(look::space::L).child(buttons)
+}
+
+/// The answer of the display's plugin about a trash with `files`: an id, a name, and how many days are left.
+fn trash_of(files: &[(&str, &str, Option<i64>)], now: types::Time) -> serde_json::Value {
+    let day = 24 * 60 * 60 * 1000;
+    let files = files.iter().map(|(id, name, days)| {
+        let mut file = json!({"id": id, "path": format!(".projectile/new/{name}")});
+        days.iter().for_each(|days| file["until"] = json!(now + days * day));
+        file
+    });
+    json!({"folder": format!("{FOLDER}/.projectile/trash"), "days": 7, "files": files.collect::<Vec<_>>(),
+        "new": [{"path": NEW}, {"path": ".projectile/new/Rooms.md", "linked": "the issue \"Paint the rooms\""}]})
+}
+
+fn gone(look: Look) -> Window {
+    let mut stage = opened(look, DOC, DOC_TEXT);
+    let files = [("a", "Lamps.sheet.json", None), ("b", "Document 2.md", None), ("c", "Old.md", Some(3))];
+    let answer = trash_of(&files, stage.now);
+    answers(&mut stage, Ok(answer));
+    stage
+}
+
+fn told(s: &Window, cx: &mut Cx<Window>) -> El {
+    let doc = rune::col().w_full().h(0.0).grow(1.0).min_h(0.0).child(doc(s, cx));
+    rune::col().w_full().h_full().child(doc).children(notice(s, LIGHTHOUSE_COORDINATOR, FOLDER))
+}
+
+fn thrown(look: Look) -> Window {
+    let stage = opened(look, DOC, DOC_TEXT);
+    let files =
+        [("a", "Lamps.sheet.json", Some(7)), ("b", "Document 2.md", Some(3)), ("c", "Whiteboard.excalidraw", Some(1))];
+    let answer = trash_of(&files, stage.now);
+    let mut drawn = host::draw(stage, (740.0, 300.0), plus);
+    host::click(&mut drawn, "trash");
+    let mut stage = drawn.state;
+    answers(&mut stage, Ok(answer));
+    stage
+}
+
+/// The display's plugin answers what it was asked last.
+fn answers(s: &mut Window, answer: Result<serde_json::Value, types::agents::DisplayRefusal>) {
+    let last = s.done.iter().rposition(|done| matches!(done, host::Done::Sent(Command::Display { .. })));
+    let ticket = Some(types::Ticket(last.expect("the plugin was asked") as u64 + 1));
+    let update = Update::Display { ticket, session: LIGHTHOUSE_COORDINATOR.into(), answer };
+    hear(s, &update, &mut Tx::default());
 }
 
 fn doc(s: &Window, _: &mut Cx<Window>) -> El {
@@ -188,6 +265,18 @@ mod tests {
             host::click(&mut drawn, &on("text"));
             press(&mut drawn, Key::End, true);
             press(&mut drawn, Key::Text("c".into()), false);
+            assert_eq!(text(&drawn), after);
+        }
+    }
+
+    #[test]
+    fn pasted_lines_of_windows_end_as_the_others_in_the_file() {
+        for (before, after) in [("a\r\n", "a\r\nb\r\nc\r\n"), ("a\n", "a\nb\nc\n"), ("", "b\nc\n")] {
+            let mut drawn = host::draw(opened(Look::dark(), DOC, before), SIZE, doc);
+            host::click(&mut drawn, &on("text"));
+            press(&mut drawn, Key::End, true);
+            drawn.paste("b\r\nc\r\n");
+            drawn.frame(1.0 / 60.0);
             assert_eq!(text(&drawn), after);
         }
     }
@@ -578,5 +667,267 @@ mod tests {
             let beside = words.x1 <= f64::from(again[0]) || words.y1 <= f64::from(again[1]);
             assert!(beside, "{words:?} and {again:?} at {width}");
         }
+    }
+
+    /// What the display's plugin was asked, and with what, apart from the looks into the trash that nobody asked for.
+    fn wanted(s: &Window) -> Vec<(&str, &serde_json::Value)> {
+        asked(s).into_iter().filter(|(method, _)| *method != "trash").collect()
+    }
+
+    /// What the display's plugin was asked, and with what.
+    fn asked(s: &Window) -> Vec<(&str, &serde_json::Value)> {
+        let asked = s.done.iter().filter_map(|done| match done {
+            host::Done::Sent(Command::Display { method, input, .. }) => Some((&**method, input)),
+            _ => None,
+        });
+        asked.collect()
+    }
+
+    /// The file of the format, which the plugin's tests read too.
+    fn example(name: &str) -> serde_json::Value {
+        let path = format!("{}/../../format/display/{name}.json", env!("CARGO_MANIFEST_DIR"));
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_new_file_is_kept_once_what_was_typed_is_saved() {
+        let mut drawn = host::draw(fresh(Look::dark()), SIZE, new_doc);
+        assert!(host::words(&mut drawn).contains("goes to the trash"));
+        drawn.state.part.file_mut(FOLDER, NEW).unwrap().change("typed\n".into(), 1, 0.0);
+        host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
+        assert_eq!(last_write(&drawn.state).1, "typed\n");
+        assert_eq!(wanted(&drawn.state), []);
+        assert!(host::words(&mut drawn).contains("Keeping it"));
+        taken(&mut drawn.state, Ok(()));
+        let example = example("keep");
+        let mut input = example["request"]["body"]["input"].clone();
+        input["session"] = json!(LIGHTHOUSE_COORDINATOR);
+        assert_eq!(wanted(&drawn.state), [("keep", &input)]);
+        answers(&mut drawn.state, Ok(example["response"]["body"]["output"].clone()));
+        assert!(!drawn.state.done.iter().any(|done| matches!(done, host::Done::Said(_))));
+    }
+
+    #[test]
+    fn nobody_types_in_a_file_that_is_on_its_way() {
+        let mut drawn = host::draw(fresh(Look::dark()), SIZE, new_doc);
+        let is_typed_in = |drawn: Runtime<Window>| {
+            let mut drawn = host::draw(drawn.state, SIZE, new_doc);
+            let is = drawn.find(&format!("doc-text-{FOLDER}/{NEW}")).is_some();
+            assert_eq!(host::words(&mut drawn).contains("Moving the file into the project"), !is);
+            (is, drawn)
+        };
+        host::click(&mut drawn, &format!("doc-text-{FOLDER}/{NEW}"));
+        host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
+        let (is, mut drawn) = is_typed_in(drawn);
+        assert!(!is, "it was asked for");
+        press(&mut drawn, Key::Text(" TWO".into()), false);
+        assert!(!drawn.state.part.file(FOLDER, NEW).unwrap().text().contains("TWO"));
+        answers(&mut drawn.state, Ok(json!({"path": "Document.md"})));
+        let (is, mut drawn) = is_typed_in(drawn);
+        assert!(!is, "its tab hasn't followed yet");
+        drawn.state.clock += 60.0;
+        poll(&mut drawn.state, &mut Tx::default());
+        assert!(is_typed_in(drawn).0, "a tab that never follows doesn't hide it for good");
+
+        // What can't be saved shows its question at once.
+        let mut stage = fresh(Look::dark());
+        stage.part.file_mut(FOLDER, NEW).unwrap().change("typed\n".into(), 1, 0.0);
+        let mut drawn = host::draw(stage, SIZE, new_doc);
+        host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
+        taken(&mut drawn.state, Err(types::Refusal::Failed("the disk is full".into())));
+        poll(&mut drawn.state, &mut Tx::default());
+        assert!(is_typed_in(drawn).0);
+    }
+
+    #[test]
+    fn a_file_that_can_t_be_saved_or_kept_says_so() {
+        let mut stage = fresh(Look::dark());
+        stage.part.file_mut(FOLDER, NEW).unwrap().change("typed\n".into(), 1, 0.0);
+        let mut drawn = host::draw(stage, SIZE, new_doc);
+        host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
+        taken(&mut drawn.state, Err(types::Refusal::Failed("the disk is full".into())));
+        drawn.state.clock = 60.0;
+        poll(&mut drawn.state, &mut Tx::default());
+        assert_eq!(wanted(&drawn.state), []);
+        let said = "Document.md isn't kept yet, because not all of it is saved. Try again once it is.";
+        assert_eq!(drawn.state.done.last(), Some(&host::Done::Said(said.into())));
+
+        let mut drawn = host::draw(fresh(Look::dark()), SIZE, new_doc);
+        host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
+        answers(&mut drawn.state, Err(types::agents::DisplayRefusal::Refused("The disk is full.".into())));
+        let said = "Document.md isn't kept: The disk is full.";
+        assert_eq!(drawn.state.done.last(), Some(&host::Done::Said(said.into())));
+        let mut drawn = host::draw(drawn.state, SIZE, new_doc);
+        assert!(!host::words(&mut drawn).contains("Keeping it"), "it can be tried again");
+    }
+
+    #[test]
+    fn only_a_new_file_is_temporary() {
+        let mut drawn = host::draw(opened(Look::dark(), DOC, "one\n"), SIZE, doc);
+        assert!(!host::words(&mut drawn).contains("trash"));
+        for (path, is) in [(NEW, true), (".projectile/newer.md", false), ("docs/.projectile/new/a.md", false)] {
+            assert_eq!(temporary::is_new(path), is, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_file_comes_back_out_of_the_trash() {
+        let (trash, back) = (example("trash"), example("back"));
+        let mut stage = thrown(Look::dark());
+        assert_eq!(asked(&stage).last(), Some(&("trash", &trash["request"]["body"]["input"])));
+        stage.part.temporary = Default::default();
+        let mut drawn = host::draw(stage, (740.0, 300.0), plus);
+        host::click(&mut drawn, "trash");
+        answers(&mut drawn.state, Ok(trash["response"]["body"]["output"].clone()));
+        let mut drawn = host::draw(drawn.state, (740.0, 300.0), plus);
+        assert!(host::words(&mut drawn).contains("Lamps.md"));
+        host::click(&mut drawn, "open-.projectile/new/Lamps 2.md");
+        let item = types::Item::File { path: ".projectile/new/Lamps 2.md".into(), lines: None };
+        assert_eq!(drawn.state.done.last(), Some(&host::Done::Showed(item, host::Beside::Tab)));
+        host::click(&mut drawn, "back-2099-12-31-0a1b2c3d4e5f");
+        let mut input = back["request"]["body"]["input"].clone();
+        input["session"] = json!(LIGHTHOUSE_COORDINATOR);
+        assert_eq!(asked(&drawn.state).last(), Some(&("back", &input)));
+        answers(&mut drawn.state, Ok(back["response"]["body"]["output"].clone()));
+        let item = types::Item::File { path: ".projectile/new/Lamps.md".into(), lines: None };
+        assert_eq!(drawn.state.done.last(), Some(&host::Done::Showed(item, host::Beside::Tab)));
+        let mut drawn = host::draw(drawn.state, (740.0, 300.0), plus);
+        assert!(host::words(&mut drawn).contains("The trash is empty"));
+        host::click(&mut drawn, "trash");
+        assert!(!host::words(&mut drawn).contains("The trash is empty"));
+    }
+
+    #[test]
+    fn the_user_is_told_of_the_trash_until_they_know() {
+        let told_of = example("told");
+        let mut stage = opened(Look::dark(), DOC, DOC_TEXT);
+        assert_eq!(asked(&stage).len(), 1, "it looks by itself");
+        answers(&mut stage, Ok(told_of["response"]["body"]["output"].clone()));
+        let mut drawn = host::draw(stage, SIZE, told);
+        let words = host::words(&mut drawn);
+        for part in ["Lamps.md went to the trash", "It stays in /work/lighthouse/.projectile/trash for 7 days"] {
+            assert!(words.contains(part), "{words}");
+        }
+        // It stays however long that takes.
+        drawn.state.clock = 1e6;
+        drawn.frame(1.0);
+        host::click(&mut drawn, "trash-known");
+        assert_eq!(asked(&drawn.state).last(), Some(&("told", &told_of["request"]["body"]["input"])));
+        let answer = trash_of(&[("a", "Lamps.md", Some(7))], drawn.state.now);
+        answers(&mut drawn.state, Ok(answer));
+        let mut drawn = host::draw(drawn.state, SIZE, told);
+        assert!(!host::words(&mut drawn).contains("went to the trash"));
+    }
+
+    #[test]
+    fn the_window_looks_into_the_trash_when_a_conversation_has_ended() {
+        let mut stage = opened(Look::dark(), DOC, DOC_TEXT);
+        let looks = |stage: &mut Window, clock: f64| {
+            stage.clock = clock;
+            poll(stage, &mut Tx::default());
+            asked(stage).len()
+        };
+        assert_eq!(looks(&mut stage, 60.0), 1);
+        hear(&mut stage, &Update::Gone("ses_another".into()), &mut Tx::default());
+        assert_eq!(looks(&mut stage, 61.0), 1, "the plugin has only just heard of it");
+        assert_eq!(looks(&mut stage, 64.0), 2);
+        assert_eq!(looks(&mut stage, 600.0), 2);
+        assert_eq!(looks(&mut stage, 700.0), 3, "it may have ended elsewhere");
+        hear(&mut stage, &Update::Connected, &mut Tx::default());
+        assert_eq!(asked(&stage).len(), 4);
+    }
+
+    #[test]
+    fn what_was_asked_before_a_break_doesn_t_wait_forever() {
+        let mut drawn = host::draw(fresh(Look::dark()), SIZE, new_doc);
+        host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
+        hear(&mut drawn.state, &Update::Connected, &mut Tx::default());
+        let mut drawn = host::draw(drawn.state, SIZE, new_doc);
+        assert!(!host::words(&mut drawn).contains("Keeping it"));
+        let said =
+            |done: &host::Done| matches!(done, host::Done::Said(words) if words.contains("The connection broke"));
+        assert!(drawn.state.done.iter().any(said));
+    }
+
+    #[test]
+    fn a_document_goes_to_the_lines_that_an_agent_named() {
+        // Headings are higher, and long lines wrap, so counting lines isn't enough.
+        let long = "Long words about the lamps in every room of the house. ".repeat(12);
+        let part = |number: usize| format!("# Part {number}\n\n{long}\n\n");
+        let all: String = (1..=30).map(part).collect();
+        let mut stage = opened(Look::dark(), DOC, &all);
+        stage.part.docs.values_mut().for_each(docs::Doc::read);
+        assert!(go_to(&mut stage.part, FOLDER, DOC, (81, 83)));
+        assert!(go_to(&mut stage.part, FOLDER, BOARD, (81, 83)), "nobody waits for the others");
+        assert!(!go_to(&mut stage.part, FOLDER, "docs/other.md", (1, 1)), "it isn't read yet");
+        let mut drawn = host::draw(stage, SIZE, doc);
+        for _ in 0..5 {
+            drawn.frame(1.0 / 60.0);
+        }
+        // Where the text begins now says how far it has scrolled.
+        let elements = drawn.elements();
+        let is_text = |path: &str| path.rsplit('/').next().is_some_and(|last| last.contains("doc-text-"));
+        let field = elements.iter().find(|e| is_text(&e.path)).expect("it is written, not read");
+        // As high as the 20 parts above the line are, of 30 that are all the same.
+        let [_, top, _, height] = field.rect;
+        let part = height / 30.0;
+        let line = top + 20.0 * part;
+        assert!((40.0..240.0).contains(&line), "line 81 is at {line}, and the text begins at {top}");
+        assert!(drawn.state.part.docs.values().all(|doc| doc.edit.text == all), "it only goes there");
+        // The user scrolls on, and stays there.
+        drawn.frame(1.0);
+        let place = (FOLDER.to_owned(), DOC.to_owned());
+        docs::replace(&mut drawn.state.part.docs.get_mut(&place).unwrap().edit, 0..0, "x");
+        docs::wrote(&mut drawn.state, &place, &mut Tx::default());
+        assert!(text(&drawn).starts_with("x# Part 1"));
+        // One line, the last one, and one that isn't there.
+        for lines in [(1, 1), (120, 120), (500, 600), (0, 0)] {
+            let mut stage = opened(Look::dark(), DOC, &all);
+            assert!(go_to(&mut stage.part, FOLDER, DOC, lines));
+            host::draw(stage, SIZE, doc).frame(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn an_editor_comes_back_when_moving_its_file_takes_long() {
+        for moved in [true, false] {
+            let mut drawn = host::draw(fresh(Look::dark()), SIZE, new_doc);
+            let before = text_of_new(&drawn.state);
+            host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
+            let is_there = |stage: &Window| !temporary::is_moving(&stage.part, &(FOLDER.to_owned(), NEW.to_owned()));
+            let mut stage = drawn.state;
+            let after = |stage: &mut Window, seconds: f64| {
+                stage.clock += seconds;
+                poll(stage, &mut Tx::default());
+            };
+            after(&mut stage, 9.0);
+            assert!(!is_there(&stage));
+            after(&mut stage, 2.0);
+            assert!(is_there(&stage), "nobody answered");
+            assert_eq!(text_of_new(&stage), before);
+            let told = |stage: &Window| {
+                let told = |done: &&host::Done| matches!(done, host::Done::Said(words) if words.contains("takes long"));
+                stage.done.iter().filter(told).count()
+            };
+            assert_eq!(told(&stage), 1);
+            // It can still move at any moment, so nothing is written into its old place.
+            stage.part.file_mut(FOLDER, NEW).unwrap().change("typed\n".into(), 1, stage.clock);
+            after(&mut stage, 60.0);
+            assert_eq!((written(&stage).len(), told(&stage)), (0, 1));
+            let refused = types::agents::DisplayRefusal::Failed("No answer.".into());
+            answers(&mut stage, if moved { Ok(json!({"path": "Document.md"})) } else { Err(refused) });
+            after(&mut stage, 1.0);
+            assert_eq!(written(&stage).len(), 1, "the server says what becomes of it");
+            if moved {
+                let why = types::Refusal::NoFile { why: "it was deleted".into(), path: NEW.into() };
+                taken(&mut stage, Err(why));
+                assert_eq!(text_of_new(&stage), "typed\n");
+                assert!(matches!(stage.part.file(FOLDER, NEW).unwrap().stands(), Stands::Unsaved(_)));
+            }
+        }
+    }
+
+    fn text_of_new(stage: &Window) -> String {
+        stage.part.file(FOLDER, NEW).unwrap().text().to_owned()
     }
 }

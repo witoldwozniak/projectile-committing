@@ -16,12 +16,13 @@ use opencode_kit::async_task::{AsyncQueue, async_queue, sleep_async, spawn_async
 use opencode_kit::client::{Incoming, Prepared, Prompt as TheirPrompt, SESSION_INDEX_PATH, Server};
 use opencode_kit::integration::location_query;
 use opencode_kit::model::{self as theirs, Delivery, Message, ModelRef, StepError, parse_messages, parse_session};
+use opencode_kit::plain_error::plain_error;
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
 use rune_core::time::Instant;
 use serde_json::{Value, json};
 use types::agents::{PermissionMode, Place, Refusal, Terminal, Update, Waiting};
-use types::{Answer, Attachment, Author, Context, Ticket, Time, UsageOf, UserMessage};
+use types::{Answer, Attachment, Author, Context, ModelChoice, Ticket, Time, UsageOf, UserMessage};
 
 use crate::approvals::{self, Rest};
 use crate::authors;
@@ -135,6 +136,11 @@ pub(crate) enum What {
     },
     Limits,
     Versions,
+    /// A text by a model that has neither a session nor tools.
+    Compose {
+        prompt: String,
+        model: Option<ModelChoice>,
+    },
 
     // Changing
     /// The person's answer to `request`. `directory` is where a question of no session was asked.
@@ -572,6 +578,10 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             Ok(versions) => Heard::Update(Update::Versions(versions)),
             Err(why) => refused(ticket, Refusal::Failed(why)),
         }],
+        What::Compose { prompt, model } => vec![match compose(server, &prompt, model.as_ref()).await {
+            Ok(text) => Heard::Update(Update::Composed { ticket: asked_by(), text }),
+            Err(why) => refused(ticket, why),
+        }],
 
         What::Answer { session, request, directory, answer, changes } => {
             let decision = translate::decision(&answer);
@@ -718,6 +728,59 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         What::Update { session, change } => done(ticket, server.write("PATCH", &at(&session, ""), Some(change)).await),
         What::Delete { session } => done(ticket, server.delete_session(&session).await),
     }
+}
+
+// Writing without a session
+
+const COMPOSE: &str = "/api/experimental/generate/text";
+/// How long a model may write. OpenCode itself tries a provider again for about a minute and a half.
+const COMPOSES: Duration = Duration::from_secs(150);
+/// How far apart it is asked again while it knows no model.
+const NO_MODEL: Duration = Duration::from_secs(1);
+
+/// OpenCode offers the model no tools here, drops a call of one that it makes anyway, and stores nothing.
+async fn compose(server: &Server, prompt: &str, model: Option<&ModelChoice>) -> Result<String, Refusal> {
+    let mut body = json!({"prompt": prompt});
+    if let Some(model) = model {
+        body["model"] = translate::model_body(&translate::their_model(model));
+    }
+    let started = Instant::now();
+    loop {
+        let answer = server.plugin_request("POST", COMPOSE, Some(body.clone()), None, &[], Some(COMPOSES)).await;
+        let (status, answer, _) = answer.map_err(|why| Refusal::Unsure(plain_error(&why)))?;
+        match composed(status, answer.unwrap_or_default()) {
+            // It knows no model until it has loaded its own settings, which this call has it do. In which folder they are, it
+            // doesn't say, so nobody can ask whether it is done (`guard::is_loading`).
+            Err(NotComposed::NoModel(_)) if started.elapsed() < guard::STARTING => sleep_async(NO_MODEL).await,
+            Err(NotComposed::NoModel(why) | NotComposed::Failed(why)) => return Err(Refusal::Failed(why)),
+            Err(NotComposed::NoSuchCall) => {
+                return Err(Refusal::NotSupported(
+                    "This OpenCode server can't have a model write a text by itself.".into(),
+                ));
+            }
+            Ok(text) => return Ok(text),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum NotComposed {
+    /// The server has no such address: it is another version.
+    NoSuchCall,
+    NoModel(String),
+    Failed(String),
+}
+
+fn composed(status: u16, mut answer: Value) -> Result<String, NotComposed> {
+    if let (200, Value::String(text)) = (status, answer["data"]["text"].take()) {
+        return Ok(text);
+    }
+    let said = answer["message"].as_str().map_or_else(|| format!("The server answered {status}."), str::to_owned);
+    Err(match (status, answer["_tag"].as_str()) {
+        (404, Some("ModelNotFoundError")) | (503, Some("ServiceUnavailableError")) => NotComposed::NoModel(said),
+        (404 | 405, _) => NotComposed::NoSuchCall,
+        _ => NotComposed::Failed(said),
+    })
 }
 
 // Reading
@@ -1360,6 +1423,23 @@ pub(crate) mod tests {
         assert!(certainly_failed(&lost, false) && !certainly_failed(&lost, true));
         let refused = broken(WireKind::Status { status: 400, tag: None, message: None });
         assert!(certainly_failed(&refused, false) && certainly_failed(&refused, true));
+    }
+
+    /// What a server of version 2.6.7 answered, and one that doesn't have the call.
+    #[test]
+    fn a_server_that_can_write_no_text_is_told_from_one_that_failed() {
+        assert_eq!(composed(200, json!({"data": {"text": "It stands."}})), Ok("It stands.".into()));
+        let unknown =
+            json!({"_tag": "ModelNotFoundError", "providerID": "a", "modelID": "b", "message": "Model not found: a/b"});
+        assert_eq!(composed(404, unknown), Err(NotComposed::NoModel("Model not found: a/b".into())));
+        let none = json!({"_tag": "ServiceUnavailableError", "message": "No model specified"});
+        assert_eq!(composed(503, none), Err(NotComposed::NoModel("No model specified".into())));
+        for (status, answer) in [(404, Value::Null), (404, json!({"_tag": "NotFound"})), (405, Value::Null)] {
+            assert_eq!(composed(status, answer), Err(NotComposed::NoSuchCall));
+        }
+        let limit = json!({"_tag": "ProviderRequestError", "reason": "rate_limit", "message": "Usage limit reached", "status": 429});
+        assert_eq!(composed(502, limit), Err(NotComposed::Failed("Usage limit reached".into())));
+        assert_eq!(composed(200, json!({"data": {}})), Err(NotComposed::Failed("The server answered 200.".into())));
     }
 
     fn row(id: &str) -> Value {

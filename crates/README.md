@@ -25,12 +25,11 @@ a change elsewhere asks the coordinator.
 | `crates/pdf/` | PDFs |
 | `crates/editors/` | Editors. With several builders, one module for each editor |
 | `crates/pointing/`, `crates/app/src/parts/pointing.rs`, `crates/display/src/shown.rs` | Pointing at the display |
-| `crates/overview/` | Overview assistant |
+| `crates/overview/`, `crates/app/src/parts/overview.rs`, `team/config/compose.test.ts` | Overview assistant |
 | `crates/opencode-crates.json` | Everybody takes off what they replaced, and nobody adds anything |
 | `format/README.md` | Tracker and Display, each its own section |
 
-`duel` is empty, and the gallery and the browser check know it already.
-`overview` doesn't exist yet. A program that runs beside the window
+`duel` is empty, and the gallery and the browser check know it already. A program that runs beside the window
 also has to be left out of the browser check in `check.yml`. A new folder with a `Cargo.toml` in `crates/` joins the workspace by
 itself. The gallery and the app name the crates they use, so a new one with scenes needs a line in both from the
 coordinator. The same goes for a part that adds a dependency: `Cargo.lock` changes, and the pull request says so.
@@ -142,7 +141,7 @@ has an id, such as `BankedReset::id`. A part that keeps only the keys it knows a
 
 What other parts fill or connect later:
 
-- `projects::Places` holds what stands on the start screen below the projects. The app passes an empty one so far, in
+- `projects::Places` holds what stands on the start screen below the projects. The app fills only the overview, in
   `crates/app/src/view.rs`. The timeline, tasks, reports, bookmarks and reminders then come from the tracker's records.
 - `DisplayHost::chat` draws the chat of a thread on the display. It has a note in its place until "Putting it together"
   draws the messages, the text box and the requests there. Then a file's card in that chat needs a look: it asks whether
@@ -154,10 +153,12 @@ What other parts fill or connect later:
 - `Command::GoOnAfterRestart` is sent once at the start and with each change of `Settings::go_on`. Before the first one the
   adapter leaves the work alone that a restart cut off.
 
-One thing that is known:
+Two things that are known:
 
 - While `settings.json` can't be read, because somebody broke it by hand while the window was open, a setting that is
   changed holds only until the window closes. The window says so each time, and never overwrites the file.
+- On Sway, a project icon that is dropped stays where it was. Sway takes the keyboard away from the window just before the
+  drop, and Rune then cancels the drag. In KWin it works. On Sway the menu of an icon moves it: "Move up" and "Move down".
 
 ## Where to find what the plan asks for
 
