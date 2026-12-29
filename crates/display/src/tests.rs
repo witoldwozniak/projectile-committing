@@ -93,6 +93,29 @@ fn an_editor_does_everything_with_its_file() {
 }
 
 #[test]
+fn an_editor_goes_to_named_lines_once_for_each_time_that_they_are_named() {
+    let named = |lines| Item::File { path: "docs/a.reef".into(), lines };
+    let mut stage = one(Look::dark(), named(Some((7, 9))));
+    let goes = |stage: &mut Window| {
+        poll(stage, &mut Tx::default());
+        let goes = stage.done.iter().filter(|done| matches!(done, Done::Said(words) if words.contains(" goes to ")));
+        goes.count()
+    };
+    // The first time, its editor hasn't read it yet.
+    assert!(stage.done.contains(&Done::Said("docs/a.reef is asked for lines".into())));
+    assert_eq!((goes(&mut stage), goes(&mut stage)), (1, 1));
+    assert!(stage.done.contains(&Done::Said("docs/a.reef goes to 7 to 9".into())));
+    for (revision, (lines, times)) in (2..).zip([(Some((7, 9)), 2), (Some((1, 1)), 3), (None, 3)]) {
+        let tab = json!({"id": "0", "item": named(lines), "by": "agent", "shown": revision});
+        let sides = json!([{"open": "0", "tabs": [tab]}]);
+        let canvas = json!({"revision": revision, "next": 1, "front": 0, "sides": sides, "ratio": 0.5});
+        let shown = Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) };
+        hear(&mut stage, &shown, &mut Tx::default());
+        assert_eq!((goes(&mut stage), goes(&mut stage)), (times, times), "{lines:?}");
+    }
+}
+
+#[test]
 fn a_split_folds_into_tabs_without_room_and_comes_back() {
     let sides = |width: f32| {
         let drawn = drawn(split(Look::dark()), (width, 700.0));

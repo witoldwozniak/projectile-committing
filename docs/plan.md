@@ -11,7 +11,7 @@ Projectile Committing is a desktop app for working with coding agents, without l
 ![The window](window.png)
 
 - **Projects, far left:** a strip of square icons with small corners, one for each project. They can be grouped into folders. A dot marks one with something new.
-- **Home:** the top icon opens the start screen: what waits for the user in all projects, and the assistant that sums them up and can only read.
+- **Home:** the top icon opens the start screen: what waits for the user in all projects, and an overview that sums them up. A model writes it from what the projects' agents reported, without any tools.
 - **Channels, next to it:** the open project's channels. The one at the top is the main thread with the Coordinator. Below it is one for each thread with a Worker.
 - **Chat and display:** the rest of the window. They swap places whenever the user wants, so either can be in the center with the other on the right.
 
@@ -559,9 +559,9 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 **Overview assistant**
 
 - Problem: nobody sums up all projects.
-- Check: from reports in the tracker it writes the overview for the home screen, it asks only for projects that changed, and a test shows that every tool that writes is refused.
-- Scope: reads only.
-- Pointers: "What the tracker holds"; `team/config/roles.test.ts`.
+- Check: from reports in the tracker it writes the overview for the home screen, it asks only for projects that changed, and a test shows that nothing happens when the model calls a tool.
+- Scope: it is no agent with a role, but one question to a model for each project, without a session, history or tools: nothing can widen rights that it doesn't have. A report goes only to the provider of the model that wrote it, and without a click it asks at most twelve times an hour.
+- Pointers: "What the tracker holds"; `crates/overview/README.md`; `team/config/compose.test.ts`.
 - Carries out: how the window is laid out.
 - Order: after Tasks, which writes the reports.
 - Open questions: none.
