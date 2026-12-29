@@ -2,14 +2,10 @@
 //! when it was started from the app menu.
 
 use look::Look;
-use opencode_ui::style::readable;
-use opencode_ui::widgets::BODY;
 use rune::{AppSpec, ColorScheme, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, row, text};
-use session_view::dock::{Variant, button};
 
 use crate::app::NAME;
 use crate::larger;
-use crate::view::colors;
 
 /// The argument that asks for this window. The message follows it.
 pub const FLAG: &str = "--problem";
@@ -30,8 +26,8 @@ pub fn asked(args: &[String]) -> Option<Result<String, String>> {
 
 pub fn show(message: String) {
     let spec = AppSpec {
-        fonts: rune_theme_opencode::FONTS,
-        families: rune_theme_opencode::FAMILIES,
+        fonts: look::FONTS,
+        families: look::FAMILIES,
         on_key: Some(on_key),
         ..AppSpec::new(NAME, (560.0, 320.0), || unreachable!("the state is made below"), view)
     };
@@ -49,15 +45,15 @@ fn on_key(_: &mut Notice, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 fn view(s: &Notice, cx: &mut Cx<Notice>) -> El {
     larger::draw(cx, None, s.larger);
-    let p = &colors(&Look::dark());
-    let message = readable(p, text(s.message.clone()).font(BODY).color(p.text).wrap_anywhere()).key("message");
-    let close =
-        button(p, "close", "Close", Variant::Contrast, None, true).on_press(|_: &mut Notice, tx: &mut Tx| tx.quit());
+    let look = &Look::dark();
+    let message = text(s.message.clone()).key("message").font(look::text::BODY).color(look.text).wrap_anywhere();
+    let message = message.selectable(true);
+    let close = look::button(look, "close", "Close").on_press(|_: &mut Notice, tx: &mut Tx| tx.quit());
     col()
         .key("notice")
         .w_full()
         .h_full()
-        .fill(p.bg_base)
+        .fill(look.chat)
         .child(
             col()
                 .key("words")

@@ -1940,7 +1940,8 @@ fn a_canvas_this_app_does_not_understand_is_said() {
 }
 
 fn follow(app: &mut App, link: &str) {
-    session_view::TimelineHost::open_link(app, link, &mut Tx::default());
+    let session = app.here().to_owned();
+    crate::parts::display::follow(app, &session, link, None, false, &mut Tx::default());
 }
 
 fn files_open_on_the_display(app: &mut App) {
