@@ -140,6 +140,9 @@ pub trait ProjectsHost: Host {
     /// Whether the harness runs on the computer of the window, so that a folder that is picked here is there too.
     fn same_folders(&self) -> bool;
 
+    /// Shows a duel, to choose in it or to help an attempt. The "Duel" part does it.
+    fn open_duel(&mut self, duel: &str, tx: &mut Tx);
+
     /// The conversations of the project in the folder `home` that the harness hasn't heard of and that hold something
     /// the person wrote, the latest first.
     fn written_in(&self, home: &str) -> Vec<&str>;
@@ -227,6 +230,8 @@ pub struct Places {
     pub timeline: Option<El>,
     /// What the projects last reported, the user's bookmarks and reminders.
     pub reports: Option<El>,
+    /// Duels that run or wait for the choice, and which model wins how often.
+    pub duels: Option<El>,
     pub bookmarks: Option<El>,
     pub reminders: Option<El>,
 }
@@ -236,6 +241,7 @@ impl Places {
     pub fn filled(self) -> Vec<(&'static str, &'static str, El)> {
         let all = [
             ("overview", "Overview", self.overview),
+            ("duels", "Duels", self.duels),
             ("tasks", "Tasks", self.tasks),
             ("reports", "Reports", self.reports),
             ("timeline", "What happened", self.timeline),

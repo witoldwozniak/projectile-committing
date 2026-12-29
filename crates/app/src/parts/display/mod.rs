@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 
 use display::{DisplayHost, Drawn, Id, OwnPage, Raw, State, TerminalConfig, TerminalSession};
-use host::Beside;
+use host::{Beside, Host};
 use pdf::{Pdf, PdfHost, Pdfs};
 use rune::{El, Tx, Waker};
 use serde_json::Value;
@@ -24,6 +24,8 @@ pub struct Part {
     pub editors: editors::Part,
     /// The size of the window's content, when the display was in the last frame.
     pub window: Cell<Option<[f32; 2]>>,
+    /// How many points of the desktop one of those is.
+    pub larger: Cell<f32>,
     /// Whether nobody saw it there: it wasn't drawn, or something of the window lay over it.
     pub hidden: Cell<bool>,
     pdfs: Pdfs,
@@ -62,11 +64,17 @@ impl DisplayHost for App {
     fn window(&self) -> Option<[f32; 2]> {
         self.display.window.get()
     }
+    fn larger(&self) -> f32 {
+        self.display.larger.get()
+    }
     fn covered(&self) -> bool {
         self.display.hidden.get()
     }
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String> {
         self.agents.terminal(id, config, App::waker(self))
+    }
+    fn duel(&self, duel: &str) -> El {
+        ::duel::view(self, duel)
     }
     fn edits(&self, file: &Id) -> bool {
         editors::edits(self, file)
@@ -90,7 +98,9 @@ impl DisplayHost for App {
         editors::pages(self)
     }
     fn more(&self, session: &str) -> Vec<El> {
-        editors::buttons(self, session)
+        let button = look::button(Host::look(self), "open-duel", "Duel: one task for several models");
+        let duel = button.on_press(|s: &mut App, tx: &mut Tx| ::duel::open_start(s, tx));
+        editors::buttons(self, session).into_iter().chain([duel]).collect()
     }
     fn notice(&self, session: &str) -> Option<El> {
         editors::notice(self, session)

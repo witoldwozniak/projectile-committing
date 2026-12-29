@@ -13,11 +13,14 @@ use serde_json::Value;
 use session_view::ViewState;
 use text_box::{Draft, Known};
 use types::tracker::Tracker;
-use types::{Agents, Colors, Command, Deleted, Item, Request, Session, Settings, State, Store, Ticket, Time, Update};
+use types::{
+    Agents, Blind, Colors, Command, Deleted, Item, Request, Session, Settings, State, Store, Ticket, Time, Update,
+};
 
 use crate::closing;
 use crate::crash;
 use crate::kept::Kept;
+use crate::keyboard::{self, Keyboard};
 use crate::launch::{Conversation, Launch};
 use crate::parts::{
     approvals, conversation, display, overview, pointing, projects, text_box as text_box_part, tools, voice,
@@ -73,6 +76,8 @@ pub struct App {
     unsaved: Unsaved,
     /// Everything that both said.
     pub store: Store,
+    /// Hides whose the attempts of a duel are, before anything comes into the store.
+    pub blind: Blind,
     pub look: Look,
     /// The settings, and what the parts keep for the next window.
     pub kept: Kept,
@@ -82,11 +87,15 @@ pub struct App {
     pub view: ViewState,
     pub text_box: text_box_part::Part,
     pub approvals: approvals::Part,
+    pub keyboard: Keyboard,
     pub projects: projects::Part,
     pub overview: ::overview::State,
+    /// How much larger everything is drawn than the desktop says otherwise.
+    pub larger: f32,
     pub display: display::Part,
     pub pointing: pointing::Part,
     pub tools: tools::Part,
+    pub duels: ::duel::State,
     /// Copies of what no file has, for when the window crashes.
     pub crash: crash::Copies,
     pub voice: voice::Part,
@@ -154,7 +163,9 @@ impl App {
             Conversation::Open(id) => (id, true),
             Conversation::New(id) => (id, false),
         };
-        agents.send(Command::Open { session: id.clone(), directory: launch.directory.clone() });
+        let open = Command::Open { session: id.clone(), directory: launch.directory.clone() };
+        let mut blind = Blind::default();
+        blind.asked(agents.send(open.clone()), &open);
         if begun {
             agents.send(Command::LookUp { session: id.clone() });
         }
@@ -163,6 +174,7 @@ impl App {
             tracker: launch.tracker,
             unsaved: Unsaved::default(),
             store: Store::default(),
+            blind,
             look: colors(launch.kept.settings()),
             tools: tools::Part::new(launch.kept.folder()),
             kept: launch.kept,
@@ -170,9 +182,12 @@ impl App {
             view: ViewState::default(),
             text_box: text_box_part::Part::default(),
             approvals: approvals::Part::default(),
+            keyboard: Keyboard::default(),
             projects: projects::Part::default(),
             overview: ::overview::State::default(),
+            larger: 1.0,
             display: display::Part::default(),
+            duels: ::duel::State::default(),
             pointing: pointing::Part::default(),
             crash: crash::Copies::default(),
             voice: voice::Part::default(),
@@ -344,18 +359,22 @@ impl App {
         self.leave_deleted(tx);
         projects::side_in_front(self, tx);
         changed |= display::poll(self, tx) | tools::poll(self, tx);
+        ::duel::poll(self, tx);
         changed |= crash::poll(self, tx);
         changed |= pointing::poll(self, tx);
         self.mark_viewed();
         changed |= closing::poll(self, tx);
         // Before the text box, which it gives words to.
         changed |= voice::poll(self, tx);
-        changed | approvals::poll(self, tx) | conversation::poll(self, tx) | text_box_part::poll(self, tx)
+        let (cards, swapped) = approvals::poll(self, tx);
+        changed |= cards | conversation::poll(self, tx) | text_box_part::poll(self, tx);
+        // Last, because each of them can give the keyboard to something.
+        changed | keyboard::poll(self, &swapped, tx)
     }
 
     /// A key that nothing with the focus took, and no menu. What isn't on screen doesn't get it.
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if voice::key(self, ev, tx) {
+        if voice::key(self, ev, tx) || keyboard::key(self, ev) {
             return true;
         }
         let talks = self.page == Page::Talk;
@@ -372,15 +391,19 @@ impl App {
     /// Takes in what the harness and the tracker said, and lets each part act on it. Returns whether there was anything.
     fn listen(&mut self, tx: &mut Tx) -> bool {
         self.take_in();
-        std::mem::take(&mut self.gone).into_iter().for_each(|gone| self.deleted(gone, tx));
+        let mut changed = self.hear_news(tx);
         self.look_up();
-        let news = std::mem::take(&mut self.news);
-        let mut changed = !news.is_empty();
-        news.iter().for_each(|update| self.hear(update, tx));
-        if news.iter().any(|update| matches!(update, Update::Session(_) | Update::Projects(_))) {
-            self.note_known();
+        let heard = self.tracker.poll().into_iter().map(|update| self.blind.hear_tracker(update));
+        let (told, said): (Vec<_>, Vec<_>) = heard.unzip();
+        // The parts hear of it before the next frame.
+        for update in said.into_iter().flatten() {
+            self.know(update);
+            self.waker.iter().for_each(|wake| wake());
         }
-        for update in self.tracker.poll() {
+        for command in self.blind.commands() {
+            self.ask(command);
+        }
+        for update in told.into_iter().flatten() {
             changed = true;
             self.store.records.apply(update.clone());
             self.answered(&update);
@@ -392,6 +415,32 @@ impl App {
             display::hear_tracker(self, &update, tx);
             voice::hear_tracker(self, &update, tx);
             ::tools::hear_tracker(self, &update, tx);
+            ::duel::hear_tracker(self, &update);
+        }
+        changed
+    }
+
+    /// Lets each part act on what the harness said. Returns whether there was anything.
+    fn hear_news(&mut self, tx: &mut Tx) -> bool {
+        let news = std::mem::take(&mut self.news);
+        let changed = !news.is_empty();
+        for update in &news {
+            // Messages that nobody read come back just before this, and move with the rest.
+            if let Update::Gone(session) = update
+                && let Some(at) = self.gone.iter().position(|gone| gone.session == *session)
+            {
+                let gone = self.gone.remove(at);
+                self.deleted(gone, tx);
+            }
+            self.hear(update, tx);
+        }
+        // Closing the window heard the news of these already. That of any other came in just now, and is heard next time.
+        let is_next = |gone: &Gone| self.news.contains(&Update::Gone(gone.session.clone()));
+        let (next, left): (Vec<_>, Vec<_>) = std::mem::take(&mut self.gone).into_iter().partition(is_next);
+        self.gone = next;
+        left.into_iter().for_each(|gone| self.deleted(gone, tx));
+        if news.iter().any(|update| matches!(update, Update::Session(_) | Update::Projects(_))) {
+            self.note_known();
         }
         changed
     }
@@ -437,21 +486,24 @@ impl App {
 
     /// The store knows of everything at once, and the window acts on it when it draws next.
     fn take_in(&mut self) {
-        for update in self.agents.poll() {
-            // A draft of the last window can be for a conversation that isn't on the server's list.
-            if let Update::Gone(session) = &update
-                && (self.store.session(session).is_some() || self.has_words_for(session))
-                && !self.gone.iter().any(|gone| gone.session == *session)
-            {
-                // The store lets go of it.
-                self.gone.push(Gone { session: session.clone(), known: self.known(session) });
-            }
-            if matches!(update, Update::Connected) {
-                self.looked_up.clear();
-            }
-            self.store.apply(update.clone());
-            self.news.push(update);
+        let heard: Vec<Update> = self.agents.poll().into_iter().flat_map(|update| self.blind.hear(update)).collect();
+        heard.into_iter().for_each(|update| self.know(update));
+    }
+
+    fn know(&mut self, update: Update) {
+        // A draft of the last window can be for a conversation that isn't on the server's list.
+        if let Update::Gone(session) = &update
+            && (self.store.session(session).is_some() || self.has_words_for(session))
+            && !self.gone.iter().any(|gone| gone.session == *session)
+        {
+            // The store lets go of it.
+            self.gone.push(Gone { session: session.clone(), known: self.known(session) });
         }
+        if matches!(update, Update::Connected) {
+            self.looked_up.clear();
+        }
+        self.store.apply(update.clone());
+        self.news.push(update);
     }
 
     /// Whether the user wrote something for `session`, which the harness had, and nobody received it.
@@ -512,6 +564,7 @@ impl App {
                 if projects::shows_itself(self, update)
                     || overview::shows_itself(self, update)
                     || conversation::shows_itself(self, update)
+                    || ::duel::shows_itself(self, update)
                     || approvals::shows_itself(self, update)
                     || display::shows_itself(self, update)
                     || voice::shows_itself(self, update)
@@ -538,6 +591,7 @@ impl App {
         overview::hear(self, update, tx);
         display::hear(self, update, tx);
         tools::hear(self, update, tx);
+        ::duel::hear(self, update);
         voice::hear(self, update, tx);
         closing::hear(self, update);
     }
@@ -782,7 +836,7 @@ impl App {
         }
         self.moved(tx);
         let here = self.talks_in().to_owned();
-        if !approvals::focus(self, &here, tx) && writes {
+        if !keyboard::to_card(self, &here, tx) && writes {
             text_box::focus(&self.open, tx);
         }
     }
@@ -1006,7 +1060,10 @@ impl App {
     pub fn ask(&mut self, command: Command) -> Ticket {
         #[cfg(test)]
         let asked = command.clone();
-        let ticket = self.agents.send(command);
+        let ticket = self.agents.send(command.clone());
+        let more = self.blind.asked(ticket, &command);
+        let more: Vec<Ticket> = more.into_iter().map(|command| self.agents.send(command)).collect();
+        self.blind.parts(ticket, more);
         #[cfg(test)]
         self.asked.push((ticket, asked));
         self.take_in();

@@ -114,13 +114,23 @@ fn times(words: &str, text: &str) -> usize {
 
 /// `words` of the file at `place` belong to nobody any more.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn found(state: &mut State, place: &Place, words: Vec<Words>) {
+pub fn found(state: &mut State, place: &Place, words: Vec<Words>) {
     let text = state.files.get(place).map(|file| file.text());
     let all: Vec<_> = words.into_iter().map(|words| Found::new(place, words, text)).collect();
     all.into_iter().for_each(|one| add(state, one));
 }
 
-fn add(state: &mut State, one: Found) {
+/// The file at `from` is at `to` in the same folder now, and what is left of it goes along. That of its page may only come
+/// later, when the page is closed.
+pub fn moved(state: &mut State, from: &Place, to: &str) {
+    state.found.iter_mut().filter(|one| one.is_of(&from.0, &from.1)).for_each(|one| one.path = to.to_owned());
+    state.moved.insert(from.clone(), to.to_owned());
+}
+
+fn add(state: &mut State, mut one: Found) {
+    if let Some(to) = state.moved.get(&(one.directory.clone(), one.path.clone())) {
+        one.path.clone_from(to);
+    }
     let is_known = |known: &Found| known.is_of(&one.directory, &one.path) && known.words == one.words;
     if !state.found.iter().any(is_known) {
         state.found.push(one);

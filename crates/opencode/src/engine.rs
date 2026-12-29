@@ -27,7 +27,7 @@ use crate::computer::Computer;
 use crate::display::{self, Question};
 use crate::files;
 use crate::flights::Flights;
-use crate::guard::{self, Answers, Looked, Stopped};
+use crate::guard::{Answers, Looked, Stopped};
 use crate::permissions;
 use crate::reasons::{self, plain};
 use crate::requests::{GLOBAL, Requests};
@@ -230,8 +230,14 @@ pub struct Opencode {
     unreadable: HashMap<String, Vec<String>>,
     /// Why the last new conversation got no agent, by folder.
     nameless: HashMap<String, Answers>,
+    /// Messages that came back because their conversation was deleted. What else is said about them comes too late.
+    returned: HashSet<String>,
     /// Conversations where the person picked an agent for a message that went out.
     picked: BTreeSet<String>,
+    /// Conversations that were just opened. When one has no agent, the reason may be known in another window only.
+    opened: HashSet<String>,
+    /// Folders where the server is asked for such a reason.
+    looked_into: HashSet<String>,
     /// When the server was asked last whether that is over.
     nameless_asked: HashMap<String, Instant>,
     /// The folders where the server doesn't hold what is forbidden, and those that it was asked about.
@@ -371,7 +377,10 @@ impl Opencode {
             guards: Guards::default(),
             unreadable: HashMap::new(),
             nameless: HashMap::new(),
+            returned: HashSet::new(),
             picked: BTreeSet::new(),
+            opened: HashSet::new(),
+            looked_into: HashSet::new(),
             nameless_asked: HashMap::new(),
             open: HashSet::new(),
             holds_asked: HashSet::new(),
@@ -615,6 +624,7 @@ impl Opencode {
     }
 
     fn open(&mut self, session: String, directory: String) {
+        self.opened.insert(session.clone());
         let exists = self.sessions.get(&session).is_some();
         let connected = self.link.is_some();
         if !self.talks.contains_key(&session) {
@@ -1222,13 +1232,15 @@ impl Opencode {
                     self.loading.remove(&directory);
                 }
             }
-            Heard::TakenBack { session, message: UserMessage { id, text, files, .. } } => {
+            Heard::TakenBack { session, message, why } => {
                 if let Some(talk) = self.talks.get_mut(&session) {
-                    talk.forget(&id);
+                    talk.forget(&message.id);
                     self.touch(&session);
                 }
-                let why = Refusal::Failed(guard::STOPPED.into());
-                self.news.push(Update::NotSent { session, message: id, text, files, why });
+                if !self.returned.contains(&message.id) {
+                    let UserMessage { id, text, files, .. } = message;
+                    self.news.push(Update::NotSent { session, message: id, text, files, why });
+                }
             }
             Heard::Answered { request, taken: Some(true) } => self.answered_from_here(&request, Ended::Here),
             // Somebody else was faster, or the connection broke while it was on its way.
@@ -1245,6 +1257,7 @@ impl Opencode {
                 }
             }
             Heard::Answers { directory, answers: Answers::Agent(_) | Answers::NoFolder } => {
+                self.looked_into.remove(&directory);
                 self.nameless.remove(&directory);
             }
             Heard::Answers { directory, answers } => {
@@ -1253,7 +1266,9 @@ impl Opencode {
             }
             Heard::Picked { session } => _ = self.picked.insert(session),
             Heard::AnswersNow { directory, answers } => {
+                let is_looked_into = self.looked_into.remove(&directory);
                 let is_over = match (self.nameless.get(&directory), &answers) {
+                    (None, Answers::Unreadable(_) | Answers::Unfit | Answers::Nobody(_)) if is_looked_into => false,
                     (None, _) | (_, Answers::NoFolder) => true,
                     // The last conversation still has no agent, and nobody else says so.
                     (Some(Answers::Unknown), _) | (_, Answers::Unknown) => return,
@@ -1306,6 +1321,9 @@ impl Opencode {
                     talk.learn_authors(authors);
                     again = talk.messages(list, older, asked);
                     self.touch(&session);
+                }
+                if self.opened.remove(&session) {
+                    self.look_who_answers(&session);
                 }
                 self.page_landed(&session);
                 if again {
@@ -1463,6 +1481,18 @@ impl Opencode {
     fn list_landed(&mut self, list: List) {
         if self.lists.land(&list) {
             self.read_list(list);
+        }
+    }
+
+    /// Asks who would answer in the folder of `session`, when it is a conversation of the person that has no agent.
+    fn look_who_answers(&mut self, session: &str) {
+        let Some(info) = self.sessions.get(session) else { return };
+        let is_under = self.halts.details.get(session).is_some_and(|details| details.under.is_some());
+        let directory = info.directory.to_string();
+        let is_nameless = info.agent.is_empty() && info.parent.is_none() && !is_under;
+        if is_nameless && !self.nameless.contains_key(&directory) {
+            self.looked_into.insert(directory.clone());
+            self.call(None, What::WhoAnswers { directory });
         }
     }
 
@@ -1644,6 +1674,7 @@ impl Opencode {
     }
 
     fn forget_talk(&mut self, session: &str) {
+        self.opened.remove(session);
         self.talks.remove(session);
         self.told.talks.remove(session);
         self.told.failed.remove(session);
@@ -1661,6 +1692,13 @@ impl Opencode {
         if known {
             if self.requests.iter().any(|r| r.session() == session) {
                 self.read_requests(session.to_owned(), String::new());
+            }
+            // Before the news that it is gone, because nobody has a place for them after that.
+            for message in self.talks.get_mut(session).map(Talk::never_read).unwrap_or_default() {
+                let UserMessage { id, text, files, .. } = message;
+                self.returned.insert(id.clone());
+                let why = Refusal::Failed("The conversation was deleted before the agent read it.".into());
+                self.news.push(Update::NotSent { session: session.to_owned(), message: id, text, files, why });
             }
             self.forget_talk(session);
         }

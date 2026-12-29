@@ -5,11 +5,14 @@ mod app;
 mod closing;
 mod crash;
 mod kept;
+mod keyboard;
+mod larger;
 mod launch;
 mod missing;
 mod notice;
 mod parts;
 mod right_click;
+mod stopping;
 mod team;
 mod unsaved;
 mod view;
@@ -59,6 +62,10 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Some(works) = stopping::asked(args) {
+        stopping::ask(works);
+        return ExitCode::SUCCESS;
+    }
     let launch = match launch::parse(args).and_then(|options| launch::launch(&options)) {
         Ok(launch) => launch,
         Err(problem) => {
@@ -67,6 +74,7 @@ fn main() -> ExitCode {
         }
     };
     let mut app = App::new(launch);
+    app.larger = larger::by_plasma();
     app.opened_by(team::Team::new(), team::says());
     let spec = AppSpec {
         fonts: rune_theme_opencode::FONTS,

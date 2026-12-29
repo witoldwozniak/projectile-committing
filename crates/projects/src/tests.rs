@@ -1057,6 +1057,28 @@ fn the_limits_are_read_at_the_start_and_again_while_the_window_is_in_use() {
 }
 
 #[test]
+fn a_duel_that_runs_stands_above_the_projects_and_the_table_of_old_ones_below() {
+    for (choice, above) in [(None, true), (Some(tracker::Verdict::Tie), false)] {
+        let mut stage = start(Look::dark());
+        let duel = tracker::Duel {
+            project: "project_lighthouse".into(),
+            task: "task_none".into(),
+            attempts: Vec::new(),
+            kind_of_work: "tests".into(),
+            choice,
+        };
+        let duel = tracker::sample("duel_1", tracker::Author::User, 900, tracker::Content::Duel(duel));
+        stage.hear_tracker(tracker::Update::Record(Box::new(duel)));
+        let page = |s: &Window, _: &mut rune::Cx<Window>| {
+            view_page(s, Places { duels: Some(rune::text("All the duels")), ..Places::default() })
+        };
+        let shown = words(&mut host::draw(stage, (900.0, 4000.0), page));
+        let at = |words: &str| shown.find(words).unwrap_or_else(|| panic!("no {words} in {shown}"));
+        assert_eq!(at("All the duels") < at("Projects"), above, "{shown}");
+    }
+}
+
+#[test]
 fn a_card_is_never_wider_than_the_page() {
     for width in [240.0, 390.0, 900.0] {
         // The page alone, as the phone shows it, which large text makes narrower still.
@@ -3044,6 +3066,16 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
         started
     };
     let hears = |s: &mut Window, record: Record| s.hear_tracker(Tracked::Record(Box::new(record)));
+    let duel = |attempts: &[&str]| {
+        let duel = tracker::Duel {
+            project: "project_lighthouse".into(),
+            task: "task_none".into(),
+            attempts: attempts.iter().map(|id| (*id).to_owned()).collect(),
+            kind_of_work: "tests".into(),
+            choice: None,
+        };
+        tracker::sample("duel_1", tracker::Author::User, 900, tracker::Content::Duel(duel))
+    };
     type Change<'a> = Box<dyn Fn(&mut Window) + 'a>;
     let kinds: Vec<(&str, Change, usize, &str)> = vec![
         ("nothing", Box::new(|_| {}), 0, "Nothing."),
@@ -3074,6 +3106,24 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
             }),
             1,
             "Which lamp shall it be?",
+        ),
+        (
+            "a task in a duel, an attempt that asked",
+            Box::new(|s| {
+                task(s, TaskState::NeedsUser, Some("ses_duel_1"));
+                hears(s, duel(&["task_next_0", "task_next_2"]));
+            }),
+            1,
+            "Attempt A needs you",
+        ),
+        (
+            "a task in a duel that waits for the choice",
+            Box::new(|s| {
+                task(s, TaskState::Failed, Some("ses_duel_1"));
+                hears(s, duel(&["task_next_0"]));
+            }),
+            1,
+            "All attempts are through. Choose the best one",
         ),
         (
             "the same with a request, which is one question",
@@ -3738,4 +3788,62 @@ fn a_report_is_asked_for_and_waited_for() {
         assert_eq!(words(&mut drawn).contains("Asked for a report"), waits, "{id}");
     }
     assert!(words(&mut drawn).contains("The ropes, report_new.") && drawn.find(&key).is_some());
+}
+
+/// Any agent can write a duel, and name any task in it.
+#[test]
+fn an_agents_duel_hides_no_task_of_the_user_and_the_users_own_counts_what_waits() {
+    let with = |by: tracker::Author, session: Option<&str>| {
+        let duel = tracker::Duel {
+            project: "project_1".into(),
+            task: "task_none".into(),
+            attempts: vec!["task_next_0".into()],
+            kind_of_work: "tests".into(),
+            choice: None,
+        };
+        let duel = tracker::sample("duel_1", by, 1, tracker::Content::Duel(duel));
+        let change = |task: &mut tracker::Task| {
+            (task.state, task.session) = (tracker::TaskState::NeedsUser, session.map(str::to_owned));
+        };
+        let mut stage = waiting_task(change, vec![duel]);
+        let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+        asked.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+        stage.hear(Update::Waits(types::Waits::Known));
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        (says(&drawn, "Home").concat(), drawn.find("start-task_next_0").is_some())
+    };
+    let one = "Home: 1 waits for you".to_owned();
+    assert_eq!(with(tracker::Author::Agent("ses_any".into()), None), (one.clone(), true), "it is still there to start");
+    // What an attempt needs is said under "Duels", and counts all the same.
+    assert_eq!(with(tracker::Author::User, Some("ses_duel_1")), (one, false));
+}
+
+/// Under "Tasks", a failed one would stand there with its model, and starting or stopping it goes past the duel.
+#[test]
+fn an_attempt_has_no_row_no_stop_and_no_new_start_among_the_tasks() {
+    use tracker::{TaskState, Verdict};
+    let with = |by: tracker::Author, choice: Option<Verdict>, state: TaskState| {
+        let duel = tracker::Duel {
+            project: "project_1".into(),
+            task: "task_none".into(),
+            attempts: vec!["task_next_0".into()],
+            kind_of_work: "tests".into(),
+            choice,
+        };
+        let duel = tracker::sample("duel_1", by, 1, tracker::Content::Duel(duel));
+        let change = |task: &mut tracker::Task| (task.state, task.session) = (state, Some("ses_duel_1".to_owned()));
+        let mut drawn = drawn_in(waiting_task(change, vec![duel]), (1300.0, 3000.0));
+        settle(&mut drawn);
+        ["task", "stop", "start"].map(|what| drawn.find(&format!("{what}-task_next_0")).is_some())
+    };
+    let user = || tracker::Author::User;
+    for state in [TaskState::Working, TaskState::NeedsUser, TaskState::Failed] {
+        let bare = with(tracker::Author::Agent("ses_any".into()), None, state);
+        assert!(bare.contains(&true), "an agent's duel hides nothing of the user's: {state:?} {bare:?}");
+        assert_eq!(with(user(), None, state), [false; 3], "{state:?}");
+        assert_eq!(with(user(), Some(Verdict::Tie), state), [false; 3], "it lost: {state:?}");
+        let winner = Some(Verdict::Winner("task_next_0".into()));
+        assert_eq!(with(user(), winner, state), bare, "the winner is a task like any other: {state:?}");
+    }
 }

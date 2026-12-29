@@ -128,6 +128,12 @@ pub fn sums<H: ProjectsHost>(s: &H, goings: &Goings) -> HashMap<String, Sum> {
             sums.entry(home.to_owned()).or_default().waits += 1;
         }
     }
+    for waiting in waits::duels(s) {
+        let Waiting::Duel(record, ..) = waiting else { continue };
+        if let Some(home) = asks::home_of(s, record) {
+            sums.entry(home.to_owned()).or_default().waits += 1;
+        }
+    }
     for home in store.projects.order() {
         let unheard = s.written_in(home).into_iter().map(|id| (id, None, state(s, id)));
         let known = goings.get(home.as_str()).map(Vec::as_slice).unwrap_or_default().iter();

@@ -225,6 +225,9 @@ pub(crate) struct Saved {
     #[serde(skip_serializing_if = "Option::is_none")]
     known: Option<Known>,
     written: Written,
+    /// Why that wasn't sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unsent: Vec<Unsent>,
     pick: Picked,
@@ -1015,6 +1018,7 @@ impl Draft {
             known: self.known.clone(),
             // An earlier message that is only looked at isn't written.
             written: if self.recalled().is_some() { Written::default() } else { self.own() },
+            problem: self.problem.clone().filter(|_| self.recalled().is_none() && !self.own().is_empty()),
             unsent: self.waiting().cloned().chain(going).chain(later).chain(changed).collect(),
             pick: self.pick.clone(),
             unknown: self.unknown.clone(),
@@ -1047,8 +1051,10 @@ impl Draft {
         let free = self.box_is_empty() && self.ready().is_ok() && !self.edit.is_composing();
         if free && pick == Picked::default() {
             self.fill(saved.written);
+            self.problem = saved.problem;
         } else if !saved.written.is_empty() {
-            self.list_with(saved.written, "You wrote it in another window.".into(), None, pick);
+            let why = saved.problem.unwrap_or_else(|| "You wrote it in another window.".into());
+            self.list_with(saved.written, why, None, pick);
         }
     }
 

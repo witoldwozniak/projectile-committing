@@ -75,6 +75,8 @@ pub struct App {
     agents: Box<dyn Agents>,
     tracker: Box<dyn Tracker>,
     keeper: Box<dyn Keeper>,
+    /// Whose an attempt in a duel is stays hidden here too, until the user has chosen.
+    blind: types::Blind,
     window: Option<Box<dyn Window>>,
     /// When to ask it for the colors, and whether to ask once more when one is missing.
     colors: (Option<f64>, bool),
@@ -119,6 +121,8 @@ pub struct App {
     kept: (f64, bool),
     refused: u64,
     news: Vec<Update>,
+    /// Sessions with words of the user that were deleted, until the words are somewhere else.
+    gone: Vec<String>,
     waker: Option<Waker>,
 }
 
@@ -136,14 +140,22 @@ fn look(settings: &Settings) -> Look {
 }
 
 impl App {
-    pub fn new(agents: Box<dyn Agents>, tracker: Box<dyn Tracker>, settings: Settings, keeper: Box<dyn Keeper>) -> App {
+    /// `page` is the name of this page, and says whether the one with another name is open.
+    pub fn new(
+        agents: Box<dyn Agents>,
+        tracker: Box<dyn Tracker>,
+        settings: Settings,
+        keeper: Box<dyn Keeper>,
+        page: (String, fn(&str) -> bool),
+    ) -> App {
         let known = keeper.read(KNOWN).and_then(|text| Known::read(&text));
         let last = known.as_ref().map(|known| known.at);
         let parts = keeper.read(PARTS).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
-        App {
+        let mut app = App {
             agents,
             tracker,
             keeper,
+            blind: types::Blind::default(),
             window: None,
             colors: (None, false),
             heard: Store::default(),
@@ -155,7 +167,7 @@ impl App {
             settings,
             parts,
             conversation: conversation::State::default(),
-            text_box: text_box::State::default(),
+            text_box: text_box::State::default().in_window(page.0, page.1),
             approvals: approvals::State::default(),
             projects: projects::State::default(),
             display: display::State::default(),
@@ -174,8 +186,12 @@ impl App {
             kept: (0.0, false),
             refused: u64::MAX,
             news: Vec::new(),
+            gone: Vec::new(),
             waker: None,
-        }
+        };
+        // What the last page left behind. First, because in a conversation that is open already it brings no picks along.
+        text_box::restore(&mut app);
+        app
     }
 
     /// How much larger than usual to draw everything.
@@ -197,7 +213,11 @@ impl App {
 
     pub fn see(&mut self, visible: bool) {
         self.visible = visible;
-        if !visible {
+        if visible {
+            text_box::restore(self);
+        } else {
+            // The phone may end the page from now on, without a word.
+            text_box::save(self);
             self.keep_known();
         }
     }
@@ -253,6 +273,13 @@ impl App {
         let news = std::mem::take(&mut self.news);
         let mut changed = !news.is_empty();
         for update in &news {
+            // Messages that nobody read come back just before this, and move with the rest.
+            if let Update::Gone(session) = update
+                && let Some(at) = self.gone.iter().position(|gone| gone == session)
+            {
+                self.gone.remove(at);
+                self.move_words(session);
+            }
             if !projects::shows_itself(self, update) {
                 self.hear(update);
             }
@@ -267,7 +294,17 @@ impl App {
             projects::hear(self, update, tx);
             display::hear(self, update, tx);
         }
-        for update in self.tracker.poll() {
+        let heard = self.tracker.poll().into_iter().map(|update| self.blind.hear_tracker(update));
+        let (told, said): (Vec<_>, Vec<_>) = heard.unzip();
+        // The parts hear of it before the next frame.
+        for update in said.into_iter().flatten() {
+            self.know(update);
+            self.waker.iter().for_each(|wake| wake());
+        }
+        for command in self.blind.commands() {
+            self.ask(command);
+        }
+        for update in told.into_iter().flatten() {
             changed = true;
             if let tracker::Update::Refused { why, .. } = &update
                 && !projects::stops_again(self, &update)
@@ -335,15 +372,71 @@ impl App {
                 self.last = Some(now_ms());
             }
             // One whose first message was refused never was on the server. It stays open, with the words and the reason.
-            if let Update::Gone(session) = &update
-                && self.open.as_ref() == Some(session)
-                && self.heard.session(session).is_none()
-                && !self.heard.is_gone(session)
-            {
-                continue;
+            if let Update::Gone(session) = &update {
+                let was_there = self.was_there(session);
+                if self.open.as_ref() == Some(session) && !was_there && !self.heard.is_gone(session) {
+                    continue;
+                }
+                if was_there && self.text_box.draft(session).is_some() {
+                    self.gone.push(session.clone());
+                }
             }
-            self.heard.apply(update.clone());
-            self.news.push(update);
+            self.blind.hear(update).into_iter().for_each(|update| self.know(update));
+        }
+    }
+
+    fn know(&mut self, update: Update) {
+        self.heard.apply(update.clone());
+        self.news.push(update);
+    }
+
+    fn ask(&mut self, command: Command) -> Ticket {
+        let ticket = self.agents.send(command.clone());
+        let more = self.blind.asked(ticket, &command);
+        let more = more.into_iter().map(|command| self.agents.send(command)).collect::<Vec<_>>();
+        self.blind.parts(ticket, more);
+        ticket
+    }
+
+    /// Whether the harness had `session` once, as far as the phone knows.
+    fn was_there(&self, session: &str) -> bool {
+        let before = self.before.as_ref().is_some_and(|before| before.session(session).is_some());
+        let begun = self.text_box.draft(session).is_some_and(Draft::has_begun);
+        before || begun || self.heard.session(session).is_some()
+    }
+
+    /// Moves what the user wrote in `session`, and nobody received, into a new conversation, because the harness no longer
+    /// has that one. That goes on in its place when it is open.
+    fn move_words(&mut self, session: &str) {
+        let Some(draft) = self.text_box.draft(session) else { return };
+        let mut moved = draft.moved_to(self.agents.session_id(), draft.directory.clone(), None);
+        if !moved.is_empty() {
+            let words = "The conversation was deleted. This is a new one. What you wrote and didn't send is here.";
+            moved.notice = Some(words.into());
+            let (new, directory) = (moved.session.clone(), moved.directory.clone());
+            self.text_box.insert(moved);
+            self.begin(new.clone(), directory);
+            if self.awaits(session) {
+                self.ahead = Some((Place::Session(new), None));
+            } else if self.open.as_deref() == Some(session) {
+                (self.open, self.beside) = (Some(new), false);
+            }
+        }
+        self.text_box.remove(session);
+    }
+
+    /// Prepares the harness for the new conversation `session` in `directory`. It hears of it with the first message.
+    fn begin(&mut self, session: String, directory: String) {
+        self.asked.insert(session.clone());
+        self.ask(Command::Open { session, directory });
+    }
+
+    /// Asks for the open conversation when the harness's list doesn't have it. It can be old, or was deleted while the
+    /// phone was off.
+    fn look_up_open(&mut self) {
+        let Some(open) = self.open.clone().filter(|_| self.listed) else { return };
+        if self.heard.session(&open).is_none() && self.was_there(&open) {
+            self.send(Command::LookUp { session: open });
         }
     }
 
@@ -366,6 +459,7 @@ impl App {
             Update::AllSessions => {
                 self.listed = true;
                 self.heard.arrange(&[]);
+                self.look_up_open();
             }
             Update::Session(_) if self.listed => self.heard.arrange(&[]),
             Update::Gone(session) if self.awaits(session) => {
@@ -538,6 +632,7 @@ impl App {
         self.project = self.store().home(&session).map(str::to_owned).or(self.project.take());
         self.open = Some(session.clone());
         self.ask_for(&session);
+        self.look_up_open();
         self.turn_to(Tab::Chat, tx);
     }
 
@@ -558,8 +653,7 @@ impl App {
         let session = self.text_box.drafts().find(blank).map(|draft| draft.session.clone());
         let session = session.unwrap_or_else(|| {
             let session = self.agents.session_id();
-            self.asked.insert(session.clone());
-            self.agents.send(Command::Open { session: session.clone(), directory: home.clone() });
+            self.begin(session.clone(), home.clone());
             session
         });
         self.project = Some(home.clone());
@@ -737,7 +831,7 @@ impl Host for App {
             let why = "There is no connection to the computer yet. Try again when it is back.";
             self.refuse(command, Refusal::Failed(why.into()))
         } else {
-            self.agents.send(command)
+            self.ask(command)
         };
         self.take_in();
         // The rest is heard before the next frame.
@@ -900,6 +994,9 @@ impl projects::ProjectsHost for App {
     fn same_folders(&self) -> bool {
         // The folders are the computer's, and the phone can't pick one of those.
         false
+    }
+    fn open_duel(&mut self, _: &str, _: &mut Tx) {
+        self.say("A duel is compared and decided on the computer.".into());
     }
     fn written_in(&self, home: &str) -> Vec<&str> {
         let new = |draft: &&Draft| self.store().session(&draft.session).is_none() && draft.summary().words.is_some();

@@ -3,28 +3,15 @@
 use approvals::{ApprovalsHost, OnScreen, Polled, State};
 use host::Host as _;
 use opencode_ui::popup;
-use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx};
+use rune::{El, Key, KeyEvent, Mods, Tx};
 use types::{Ask, Questions, Request, Update, tracker};
 
 use crate::app::App;
+use crate::keyboard::covered;
 
 #[derive(Default)]
 pub struct Part {
     pub state: State,
-    /// Where somebody types, until they do something else than answer what waits.
-    typed: Option<Typed>,
-    /// The chat that gets the cursor when the place that it was just given back to is gone.
-    given_back: Option<(String, String)>,
-    /// Something came or went while a dialog, the search or a menu lay over the window. Once that closed, this many frames
-    /// pass until it is known whether anything has the keyboard again.
-    behind: Option<u8>,
-}
-
-/// The place in the window where somebody types, as Rune's path of what has the keyboard.
-struct Typed {
-    path: String,
-    /// They went to a card since, to answer it.
-    answers: bool,
 }
 
 impl ApprovalsHost for App {
@@ -40,31 +27,46 @@ impl ApprovalsHost for App {
         beside(self, session, request).is_some()
     }
     fn typed(&mut self, session: &str, ev: &KeyEvent) -> bool {
-        let new_line = ev.key == Key::Enter && ev.mods == Mods { shift: true, ..Mods::NONE };
-        if !new_line && !types_words(ev) {
+        // A thread that has no text box has no message either.
+        if !self.writes_in(session) {
             return false;
         }
-        goes_on(self, session, |edit| if new_line { edit.insert_user("\n") } else { drop(edit.key(ev, None)) })
+        let writes = writes_on(self, session, ev);
+        if writes {
+            self.keyboard.writes_in_chat();
+        }
+        writes
     }
 }
 
-/// Lets `write` go on in the message of `session` that a card stands for. A thread that has no text box has none.
-fn goes_on(s: &mut App, session: &str, write: impl FnOnce(&mut TextEdit)) -> bool {
-    let draft = if s.writes_in(session) { s.text_box.state.draft_mut(session) } else { None };
-    draft.map(|draft| write(&mut draft.edit)).is_some()
+/// Lets the key go on in the message of `session`, if it writes something.
+pub fn writes_on(s: &mut App, session: &str, ev: &KeyEvent) -> bool {
+    let new_line = ev.key == Key::Enter && ev.mods == Mods { shift: true, ..Mods::NONE };
+    let Some(draft) = s.text_box.state.draft_mut(session).filter(|_| new_line || types_words(ev)) else { return false };
+    if new_line {
+        draft.edit.insert_user("\n")
+    } else {
+        drop(draft.edit.key(ev, None))
+    }
+    true
 }
 
 /// Something was pasted while no text field had the keyboard.
 pub fn paste(s: &mut App, words: &str, tx: &Tx) {
     let session = s.talks_in().to_owned();
-    let card = approvals::card(s, &session, s.directory_of(&session).unwrap_or_default());
-    if card.is_some() && tx.focused() == card.as_deref() {
-        goes_on(s, &session, |edit| edit.insert_user(&words.replace("\r\n", "\n")));
+    let card = card(s, &session);
+    let on_card = card.is_some() && tx.focused() == card.as_deref();
+    if !on_card || !s.writes_in(&session) {
+        return;
+    }
+    if let Some(draft) = s.text_box.state.draft_mut(&session) {
+        draft.edit.insert_user(&words.replace("\r\n", "\n"));
+        s.keyboard.writes_in_chat();
     }
 }
 
 /// Whether the key writes or takes back words, and does nothing else, such as sending them.
-fn types_words(ev: &KeyEvent) -> bool {
+pub fn types_words(ev: &KeyEvent) -> bool {
     matches!(ev.key, Key::Text(_) | Key::Backspace | Key::Delete)
 }
 
@@ -89,14 +91,9 @@ pub fn waits_beside(s: &App, session: &str) -> Option<String> {
     }
 }
 
-/// Whether a dialog, the palette or a menu lies over the window, so that nobody reads what waits, or means to press it.
-fn covered(s: &App) -> bool {
-    let menu = s.right_click.is_some() || ::conversation::covers(s) || ::projects::is_open(s);
-    menu || s.display.state.has_dialog() || crate::closing::layer(s).is_some()
-}
-
-/// Swaps the text box for what waits, and back.
-pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+/// Swaps the text box for what waits, and back. Returns whether something changed that is drawn, and in which chats it was
+/// swapped.
+pub fn poll(s: &mut App, tx: &mut Tx) -> (bool, Vec<String>) {
     let folder = |session: String| {
         let directory = s.directory_of(&session)?.to_owned();
         Some((session, directory))
@@ -105,116 +102,15 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     // What lies over it hides it, as when the window is behind another.
     let focused = s.focused && !covered(s);
     let Polled { changed, swapped } = ::approvals::poll(s, OnScreen { sessions, focused }, tx);
-    follow(s, tx);
-    if !swapped.is_empty() && covered(s) {
-        s.approvals.behind = Some(2);
-    }
-    let shows = closes(s, tx);
-    if swapped.is_empty() && !shows {
-        return changed;
-    }
     if !swapped.is_empty() {
         popup::dismiss(s, tx);
     }
-    if !stays(s, &swapped, tx) {
-        // Where the person is, unless a narrow window doesn't draw that chat.
-        let (writes, chats) = (s.talks_in().to_owned(), s.chats());
-        let chat = if chats.contains(&writes) { Some(writes) } else { chats.into_iter().next() };
-        // Nothing has the keyboard, and nothing changed where the person would type.
-        let idle = tx.focused_path().is_none() && !shows;
-        if let Some(chat) = chat.filter(|chat| !idle || swapped.contains(chat)) {
-            hand_over(s, chat, tx);
-        }
-    }
-    true
+    (changed || !swapped.is_empty(), swapped)
 }
 
-/// Whether the keyboard stays where it is although something came or went in the chats `swapped`. It is only ever where one
-/// types or on a card, and never on another button, which a space would press: it can come to one by itself, when what had
-/// it goes.
-fn stays(s: &App, swapped: &[String], tx: &Tx) -> bool {
-    let Some(path) = tx.focused_path() else { return covered(s) };
-    let changed = swapped.iter().any(|chat| tx.focus_within(&crate::view::foot_key(chat)));
-    covered(s) || !changed && (types(path, tx) || ::approvals::is_card(path))
-}
-
-/// Whether words go to what has the keyboard, at Rune's path `path`.
-fn types(path: &str, tx: &Tx) -> bool {
-    tx.text_focused() || ::display::takes_words(path)
-}
-
-/// Gives the keyboard to what waits in `chat`, or else to where the person typed before they answered, or else to the text
-/// box.
-fn hand_over(s: &mut App, chat: String, tx: &mut Tx) {
-    if focus(s, &chat, tx) {
-        return;
-    }
-    match s.approvals.typed.take_if(|typed| typed.answers) {
-        Some(Typed { path, .. }) => give_back(s, chat, path, tx),
-        None => to_text_box(s, &chat, tx),
-    }
-}
-
-/// Whether what lay over the window is gone by now, and something had come or gone behind it.
-fn closes(s: &mut App, tx: &mut Tx) -> bool {
-    let Some(left) = s.approvals.behind.filter(|_| !covered(s)) else { return false };
-    s.approvals.behind = left.checked_sub(1);
-    if left > 0 {
-        tx.wake_after(std::time::Duration::from_millis(16));
-    }
-    left == 0
-}
-
-/// The text box takes the keyboard back, and a thread has none.
-fn to_text_box(s: &mut App, session: &str, tx: &mut Tx) {
-    let has_one = s.writes_in(session);
-    if !has_one {
-        tx.blur();
-    }
-    s.text_box.state.draft_mut(session).into_iter().for_each(|draft| draft.edit.focused = has_one);
-}
-
-/// Whoever answered goes on where they typed before, at the same place in the text.
-fn give_back(s: &mut App, session: String, path: String, tx: &mut Tx) {
-    let (within, key) = path.rsplit_once('/').unwrap_or(("", &path));
-    tx.focus_in_path(within, key, false);
-    s.approvals.given_back = Some((session, path));
-}
-
-/// Notes where somebody types, and whether they went from there to a card.
-fn follow(s: &mut App, tx: &mut Tx) {
-    if let Some((session, path)) = s.approvals.given_back.take()
-        && tx.focused_path() != Some(&*path)
-    {
-        to_text_box(s, &session, tx);
-    }
-    let Some(path) = tx.focused_path() else {
-        // A button that was pressed is gone, or they clicked where nothing takes the keyboard.
-        s.approvals.typed.take_if(|typed| !typed.answers);
-        return;
-    };
-    let foot = s.chats().iter().map(|chat| crate::view::foot_key(chat)).find(|foot| tx.focus_within(foot));
-    let types = types(path, tx);
-    let typed = &mut s.approvals.typed;
-    if ::approvals::is_card(path) {
-        // The text box that the card stands for is no other place.
-        typed.take_if(|typed| typed.path.split('/').any(|part| Some(part) == foot.as_deref()));
-        typed.iter_mut().for_each(|typed| typed.answers = true);
-    } else {
-        *typed = types.then(|| Typed { path: path.to_owned(), answers: false });
-    }
-}
-
-/// Gives the keyboard to what waits in the chat of `session`, if something does. It goes to the card and not to a button, so
-/// that a key that was meant for the text box presses nothing.
-pub fn focus(s: &mut App, session: &str, tx: &mut Tx) -> bool {
-    let card = approvals::card(s, session, s.directory_of(session).unwrap_or_default());
-    if let Some(card) = &card {
-        s.text_box.state.draft_mut(session).into_iter().for_each(|draft| draft.edit.focused = false);
-        // The same request can stand in both chats.
-        tx.focus_in(crate::view::foot_key(session), card.clone(), false);
-    }
-    card.is_some()
+/// The key of the card that stands in the chat of `session`.
+pub fn card(s: &App, session: &str) -> Option<String> {
+    approvals::card(s, session, s.directory_of(session).unwrap_or_default())
 }
 
 pub fn hear_tracker(s: &mut App, update: &tracker::Update, tx: &mut Tx) {
@@ -235,7 +131,7 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Whether something stands in the text box's place in `session`.
 pub fn waits(s: &App, session: &str) -> bool {
-    approvals::card(s, session, s.directory_of(session).unwrap_or_default()).is_some()
+    card(s, session).is_some()
 }
 
 /// The request to answer first in `session`.
@@ -253,7 +149,9 @@ pub fn trouble(s: &App, session: &str) -> Option<String> {
     let empty = |request: &&Request| matches!(&request.ask, Ask::Questions(Questions { questions, .. }) if questions.is_empty());
     let waits = approvals::waiting(s, session, s.directory_of(session).unwrap_or_default());
     let words = "An agent asks for something this app can't show, and waits. Answer it in OpenCode's own app.";
-    waits.iter().any(empty).then(|| words.to_owned())
+    // One that a duel holds back comes by itself, and that app would name the model.
+    let held = |request: &&Request| types::blind::held(request).is_some();
+    waits.iter().any(|request| empty(request) && !held(request)).then(|| words.to_owned())
 }
 
 #[cfg(test)]

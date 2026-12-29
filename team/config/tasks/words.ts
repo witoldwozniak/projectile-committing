@@ -57,7 +57,7 @@ export function changed(now: Task, before: Task | undefined): string {
 	return `An agent may have changed this task since the last change of yours that was seen here. ${differs.map(([name, says]) => `The ${name} is now ${says}, and was ${old.get(name)}.`).join(" ")} The rest is as it was then.`
 }
 
-const FROM = "From: the program that runs tasks, not the user"
+export const FROM = "From: the program that runs tasks, not the user"
 const QUIET = 'If there is nothing to do or say, answer with exactly "(quiet)", which nobody is shown.'
 
 export interface Brief {
