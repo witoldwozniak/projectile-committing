@@ -89,11 +89,6 @@ pub fn on_screen<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &Shown> {
     s.projects().notes.all.iter().filter(|shown| !shown.closed)
 }
 
-/// What names the notes that are on screen or on Home.
-pub fn keys<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &str> {
-    s.projects().notes.all.iter().map(|shown| &*shown.note.key)
-}
-
 /// Whether a question with these words waits for an answer, in a note or on Home.
 pub fn asks<H: ProjectsHost>(s: &H, words: &str) -> bool {
     asked(s).any(|note| note.words == words)
@@ -122,12 +117,8 @@ pub fn questions_gone<H: ProjectsHost>(s: &mut H) {
     s.projects_mut().notes.all.retain(|shown| !shown.note.asks());
 }
 
-/// The user picks this answer. The first one counts, unless it came too soon to be meant for this question.
+/// The user picks this answer. The first one counts.
 pub fn choose<H: ProjectsHost>(s: &mut H, key: &str, choice: &str) {
-    if !settled::settled(s, key) {
-        settled::miss(s, key);
-        return;
-    }
     let notes = &mut s.projects_mut().notes;
     let shown = notes.all.iter_mut().find(|shown| shown.note.key == key);
     let Some(shown) = shown.filter(|shown| shown.answer.is_none()) else { return };
@@ -166,15 +157,23 @@ fn choices<H: ProjectsHost>(s: &H, shown: &Shown, place: &str) -> Option<El> {
     let note = &shown.note;
     let buttons = note.choices.iter().map(|choice| {
         let picked = shown.answer.as_ref() == Some(&choice.id);
-        let button = look::button(look, &format!("{place}-{}-{}", choice.id, note.key), &choice.label)
-            .min_h(bits::low(look, 28.0))
-            .fill(if picked { look.accent } else { look.selected });
+        let button_key = format!("{place}-{}-{}", choice.id, note.key);
+        let button = look::button(look, &button_key, &choice.label).min_h(bits::low(look, 28.0)).fill(if picked {
+            look.accent
+        } else {
+            look.selected
+        });
         if shown.answer.is_some() {
             // It keeps the click: a disabled one would let it through to the note, which opens something.
             return button.opacity(if picked { 1.0 } else { 0.5 }).on_press(|_: &mut H, _: &mut Tx| {});
         }
         let (key, id) = (note.key.clone(), choice.id.clone());
-        button.on_press(move |s: &mut H, _: &mut Tx| choose(s, &key, &id))
+        let pressed = button_key.clone();
+        let button = button.on_press(move |s: &mut H, _: &mut Tx| {
+            // The click may have been meant for what stood there before.
+            if settled::settled(s, &pressed) { choose(s, &key, &id) } else { settled::miss(s, &key) }
+        });
+        settled::follow::<H>(button, button_key)
     });
     let missed = settled::missed(s, &note.key).map(|words| bits::note(look, words).color(look.waits));
     note.asks().then(|| row().flex_wrap().items_center().gap(space::S).pt(space::XS).children(buttons).children(missed))

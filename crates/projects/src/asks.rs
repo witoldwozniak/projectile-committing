@@ -34,6 +34,10 @@ pub struct Asks {
     starting: HashMap<Ticket, Starting>,
     /// The tasks that the user stopped, until the tracker has that.
     stopping: Vec<Stopping>,
+    /// When each session that works began to, as far as the window saw it.
+    began: HashMap<String, Time>,
+    /// All conversations were heard, so whatever begins to work from now on does it now.
+    listed: bool,
     /// The user's words about tasks that came to nothing, by the ids of their events. They are taken back.
     untrue: Vec<String>,
     /// Home lists all tasks, and not only the first.
@@ -95,7 +99,23 @@ pub fn ours<H: ProjectsHost>(s: &H, update: &Update) -> bool {
 
 pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update) {
     let (message, why) = match update {
-        Update::Offline(_) => return s.projects_mut().asks.read_again = Some(HashSet::new()),
+        Update::Offline(_) => {
+            let asks = &mut s.projects_mut().asks;
+            asks.read_again = Some(HashSet::new());
+            asks.began.clear();
+            return asks.listed = false;
+        }
+        Update::AllSessions => return s.projects_mut().asks.listed = true,
+        Update::Works { session, works } => {
+            let now = s.now();
+            let asks = &mut s.projects_mut().asks;
+            if !works {
+                asks.began.remove(session);
+            } else if asks.listed {
+                asks.began.entry(session.clone()).or_insert(now);
+            }
+            return;
+        }
         Update::Catalog { directory, .. } => {
             let read = s.projects_mut().asks.read_again.as_mut();
             return read.into_iter().for_each(|read| _ = read.insert(directory.clone()));
@@ -408,7 +428,7 @@ pub fn runs(task: &Task) -> bool {
 pub enum Stops {
     /// The plugin for tasks has to see it first.
     Soon,
-    /// It should have ended long ago.
+    /// It works a minute later. It may have never ended, or it is talked to again, which the window hasn't seen.
     Not,
 }
 
@@ -419,15 +439,17 @@ pub fn stops<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<Sto
     }
     let session = task.session.as_ref().filter(|id| task.state == TaskState::Failed && s.store().works(id))?;
     let (_, at) = *users_words(s).get(&*record.id).filter(|(what, _)| *what == Happened::Failed)?;
-    // When a run has ended since, somebody talks to it again, and that isn't the task.
-    if s.store().session(session).and_then(|info| info.idle).is_some_and(|idle| idle >= at) {
+    // A run that began after the stop isn't the task's: somebody talks to it again.
+    let ended = s.store().session(session).and_then(|info| info.idle);
+    let began = s.projects().asks.began.get(session).copied();
+    if ended.max(began).is_some_and(|since| since >= at) {
         return None;
     }
     Some(if s.now() - at < TAKES { Stops::Soon } else { Stops::Not })
 }
 
 pub fn stopping<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
-    stops(s, record, task).is_some()
+    stops(s, record, task) == Some(Stops::Soon)
 }
 
 /// Where the task worked, and that nothing there is taken away when it ends.
@@ -487,14 +509,15 @@ pub fn can_stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
 /// The button that stops the task `record`.
 pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
     let (record, task) = (record.clone(), task.clone());
-    let button =
-        small(s.look(), &format!("stop-{}", record.id), "Stop").label(format!("Stop this task: {}", task.goal));
-    button.help("Stop this task").on_press(move |s: &mut H, _: &mut Tx| {
+    let key = format!("stop-{}", record.id);
+    let button = small(s.look(), &key, "Stop").label(format!("Stop this task: {}", task.goal));
+    let pressed = key.clone();
+    let button = button.help("Stop this task").on_press(move |s: &mut H, _: &mut Tx| {
         // The second of two clicks can come before the button is gone.
         if stopping(s, &record, &task) {
             return;
         }
-        if !settled::settled(s, &record.id) {
+        if !settled::settled(s, &pressed) {
             return settled::miss(s, &record.id);
         }
         // Its agent would go on, and the task stand there as stopped.
@@ -510,7 +533,8 @@ pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
         }
         let word = word(s, &record.id, &task, Happened::Failed, "Stopped it.");
         save_stopped(s, &record, &task, word);
-    })
+    });
+    settled::follow::<H>(button, key)
 }
 
 /// What the task gives its agent, as its record says it, each with its name. Any agent can write an event about a task, so
@@ -607,13 +631,15 @@ pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
     let session = task.session.clone().filter(|_| task.state == TaskState::Failed);
     let content = Content::Task(Box::new(Task { state: TaskState::Working, session, ..task.clone() }));
     let (id, revision, this) = (record.id.clone(), record.revision, record.clone());
-    let button = small(look, &format!("start-{id}"), name).label(format!("{name}: {}", task.goal));
-    button.help("Gives this task to an agent").on_press(move |s: &mut H, _: &mut Tx| {
+    let key = format!("start-{id}");
+    let pressed = key.clone();
+    let button = small(look, &key, name).label(format!("{name}: {}", task.goal));
+    let button = button.help("Gives this task to an agent").on_press(move |s: &mut H, _: &mut Tx| {
         // The second of two clicks can come before the button is gone.
         if starting(s, &this) {
             return;
         }
-        if !settled::read(s, &id) {
+        if !settled::settled(s, &pressed) || !settled::read(s, &id) {
             return settled::miss(s, &id);
         }
         // Without anybody to start it, it would stand there as one that is worked on.
@@ -624,5 +650,6 @@ pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
         let word = word(s, &id, task, Happened::Started, "Started it.");
         let ticket = s.save(Change::Save { id: id.clone(), content: content.clone(), revision });
         s.projects_mut().asks.starting.insert(ticket, Starting { task: id.clone(), word });
-    })
+    });
+    settled::follow::<H>(button, key)
 }

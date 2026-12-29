@@ -181,21 +181,21 @@ pub fn project_of<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> &'a str {
 }
 
 /// A task as Home lists it.
-pub struct Listed<'a> {
-    pub record: &'a Record,
+struct Listed<'a> {
+    record: &'a Record,
     task: &'a Task,
     words: &'static str,
     color: Color,
     /// Its group, from top to bottom, and its place in there.
-    pub order: u8,
+    order: u8,
     place: f64,
     /// Whether it has a button to stop it, and one to start it.
-    pub stops: bool,
-    pub starts: bool,
+    stops: bool,
+    starts: bool,
 }
 
 /// The tasks that need the user, those that run, what comes next, and what ended not long ago.
-pub fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
+fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
     let look = s.look();
     let users = asks::users_words(s);
     let mut all: Vec<Listed> = Vec::new();
@@ -209,7 +209,7 @@ pub fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
         let (order, words, color, place) = match (asks::stops(s, record, task), task.state) {
             // One that was stopped just now stays where it was.
             (Some(Stops::Soon), _) => (1, "is being stopped", look.muted, place),
-            (Some(Stops::Not), _) => (1, "was stopped, but its agent goes on", look.waits, place),
+            (Some(Stops::Not), _) => (1, "stopped, and its agent works", look.waits, place),
             (None, TaskState::NeedsUser) if !starting => (0, "waits for you", look.waits, place),
             (None, TaskState::Working) if asks::left(s, record, task) && !starting => {
                 (1, "nobody started it", look.link, place)

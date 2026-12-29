@@ -1734,6 +1734,45 @@ fn a_click_that_did_not_count_says_so_for_a_moment() {
     assert!(drawn.state.done.is_empty() && chosen_in_notes(&mut drawn.state).is_empty());
 }
 
+/// Nothing ran when the task was stopped, so no run ends after that. The window saw when the next one began.
+#[test]
+fn a_stopped_task_whose_worker_only_waited_is_stopped() {
+    let word = sample::stopped("task_next_0");
+    let with = |after: types::Time| {
+        let mut stage = worked_on(tracker::TaskState::Failed, vec![word.clone()]);
+        stage.hear(Update::Works { session: "ses_first_room".into(), works: false });
+        stage.now = word.made.at + after;
+        let works = Update::Works { session: "ses_first_room".into(), works: true };
+        for update in [Update::AllSessions, works] {
+            stage.hear(update.clone());
+            hear(&mut stage, &update, &mut Tx::default());
+        }
+        stage.now = word.made.at + 37_000;
+        // It is told again while the same run goes on.
+        hear(&mut stage, &Update::Works { session: "ses_first_room".into(), works: true }, &mut Tx::default());
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        (words(&mut drawn).contains("is being stopped"), drawn.find("start-task_next_0").is_some())
+    };
+    assert_eq!(with(10_000), (false, true), "it was written to again");
+    assert_eq!(with(-10_000), (true, false), "it began before the stop");
+}
+
+/// Its run began at a time that this window doesn't know, so it may be the task's.
+#[test]
+fn a_new_window_does_not_take_an_old_run_for_a_new_one() {
+    let word = sample::stopped("task_next_0");
+    let mut stage = worked_on(tracker::TaskState::Failed, vec![word.clone()]);
+    stage.now = word.made.at + 10_000;
+    for update in [Update::Works { session: "ses_first_room".into(), works: true }, Update::AllSessions] {
+        stage.hear(update.clone());
+        hear(&mut stage, &update, &mut Tx::default());
+    }
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("is being stopped"));
+}
+
 /// The Worker works when the user writes to it again, and also when nobody stopped it.
 #[test]
 fn a_stopped_task_says_whether_its_worker_goes_on() {
@@ -1749,18 +1788,61 @@ fn a_stopped_task_says_whether_its_worker_goes_on() {
         let mut drawn = drawn_in(stage, (1300.0, 3000.0));
         settle(&mut drawn);
         let said = words(&mut drawn);
-        let says = ["is being stopped", "but its agent goes on", ", stopped"].map(|one| said.contains(one));
+        let says = ["is being stopped", "stopped, and its agent works", ", stopped\n"].map(|one| said.contains(one));
         (says, drawn.find("start-task_next_0").is_some())
     };
     for before in [None, Some(at - 1)] {
         assert_eq!(with(before, at + bits::MINUTE - 1), ([true, false, false], false));
-        assert_eq!(with(before, at + bits::MINUTE), ([false, true, false], false));
+        assert_eq!(with(before, at + bits::MINUTE), ([false, true, false], true), "nobody knows whose run that is");
     }
     assert_eq!(
         with(Some(at + 1), at + bits::HOUR),
         ([false, false, true], true),
         "it ended, and works on something else"
     );
+}
+
+/// The first click adds a line to the timeline, which moves the tasks down: the button of another one comes under the
+/// pointer.
+#[test]
+fn a_double_click_never_stops_another_task() {
+    let mut stage = crate::scenes::work(Look::dark());
+    let few = stage.store.records.iter().filter(|record| match &record.content {
+        tracker::Content::Event(_) => false,
+        tracker::Content::Task(_) => record.id.starts_with("task_next"),
+        _ => true,
+    });
+    let mut few: Vec<tracker::Record> = few.cloned().collect();
+    for record in &mut few {
+        if let tracker::Content::Task(task) = &mut record.content {
+            (task.state, task.session) = (tracker::TaskState::Working, Some("ses_first_room".into()));
+        }
+    }
+    stage.hear_tracker(tracker::Update::All(few));
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let place = |drawn: &Runtime<Window>, task: u8| drawn.find(&format!("stop-task_next_{task}")).unwrap();
+    let (x, y) = place(&drawn, 3);
+    let above = place(&drawn, 2).1;
+    let press = |drawn: &mut Runtime<Window>, y: f32| {
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(1.0 / 60.0);
+    };
+    press(&mut drawn, y);
+    assert_eq!(drawn.state.done.len(), 2);
+    drawn.update(|s, _| saves_events(s));
+    drawn.frame(1.0 / 60.0);
+    let moved = place(&drawn, 2).1;
+    assert!(moved > above, "the timeline grew, from {above} to {moved}");
+    // As if the button of the other task had come exactly there.
+    press(&mut drawn, moved);
+    assert_eq!(drawn.state.done.len(), 2, "that click was meant for what stood there before");
+    assert!(words(&mut drawn).contains("it had just changed, click again"));
+    settle(&mut drawn);
+    let there = place(&drawn, 2).1;
+    press(&mut drawn, there);
+    assert_eq!(drawn.state.done.len(), 4, "now it is meant");
 }
 
 /// Agents change the records of their tasks all the time. That moves no button.
@@ -2113,7 +2195,10 @@ fn questions_go_with_whoever_asked_them() {
     show_note(&mut stage, note.clone());
     show_note(&mut stage, Note { key: "news".into(), choices: Vec::new(), ..note });
     questions_gone(&mut stage);
-    assert_eq!((notes::questions(&stage), notes::keys(&stage).collect::<Vec<_>>()), (0, vec!["news"]));
+    assert_eq!(
+        (notes::questions(&stage), notes::on_screen(&stage).map(|shown| &*shown.note.key).collect::<Vec<_>>()),
+        (0, vec!["news"])
+    );
 }
 
 /// Nobody could keep a report of a project that the tracker doesn't know.
