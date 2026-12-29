@@ -1,7 +1,7 @@
 // The agents' sign-in at Proton Pass, from the first secret to the end of its token. `pass-cli` is a stand-in.
 
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { AGENTS, type Token, TOKEN, Secrets } from "./secrets.ts"
@@ -82,8 +82,8 @@ test("a check says that it works and until when, or what is wrong, and never sho
 	expect(wrong).toContain("doesn't hold a token")
 	expect(wrong).not.toContain("hunter2")
 	saves("pst_wrong::KEY")
-	expect(await one.check()).toEqual({ state: "refused", why: expect.stringContaining("It may have ended") })
-	expect((await one.check()).why).not.toContain("pst_wrong")
+	const refused = await problem(one.check())
+	expect(refused).toBe(`Proton Pass doesn't take the token at ${AGENTS_TOKEN}. It says: invalid token`)
 	saves(PASS_TOKEN)
 	agents(["other", day(3)], ["lamps", day(90)])
 	expect(await one.check()).toEqual({ state: "works", ends: day(90) })
@@ -132,4 +132,55 @@ test("a day that can't be told stays unknown", async () => {
 	// Of two with one name, the first that ends.
 	shared = { all: new Set() }
 	expect((await secrets(PASS_TOKEN, agents(["lamps", day(50)], ["lamps", day(20)])).signIn()).ends).toBe(day(20))
+})
+
+test("a check never costs a sign-in that works, whatever the new token is", async () => {
+	const [one, other] = [secrets(PASS_TOKEN, agents(["lamps", day(90)])), secrets(PASS_TOKEN)]
+	await one.read(LAMP)
+	for (const saved of ["pst_mistyped::KEY", "hunter2", undefined]) {
+		if (saved) saves(saved)
+		else rmSync(file("pass-saved"))
+		const said = await problem(one.check())
+		if (saved?.startsWith("pst_")) expect(said).toContain("The one before is still used.")
+		for (const each of [one, other]) {
+			each.forget()
+			expect(await each.read(LAMP)).toEqual({ LAMP_TOKEN: SECRET })
+		}
+		expect(await one.signIn()).toEqual({ state: "works", ends: day(90) })
+	}
+	// Nothing is left of the try.
+	expect(readdirSync(file("data")).sort()).toEqual(["proton-pass", "proton-pass-ends"])
+})
+
+test("commands of other threads go on while the user checks a new token", async () => {
+	// Each call takes a moment, as at Proton Pass. The new token and the old one both count.
+	writeFileSync(file("pass-cli"), readFileSync(file("pass-cli"), "utf8").replace("#!/bin/bash\n", "#!/bin/bash\nsleep 0.0$((RANDOM % 9))\n").replace('good=$(cat "$STANDINS/pass-good" 2>/dev/null || echo "', 'good=$([ "$PROTON_PASS_PERSONAL_ACCESS_TOKEN" = "pst_renewed::KEY" ] && echo "pst_renewed::KEY" || echo "').replaceAll('= "$mark" ]', '!= "" ]'))
+	const one = secrets(PASS_TOKEN)
+	const others = Array.from({ length: 4 }, () => secrets(PASS_TOKEN))
+	await one.read(LAMP)
+	let [over, reads] = [false, 0]
+	const reading = others.map(async (each) => {
+		while (!over) {
+			each.forget()
+			expect(await each.read(LAMP)).toEqual({ LAMP_TOKEN: SECRET })
+			reads++
+		}
+	})
+	try {
+		for (let click = 0; click < 6; click++) {
+			saves(click % 2 ? PASS_TOKEN : RENEWED)
+			await one.check()
+		}
+	} finally {
+		over = true
+	}
+	await Promise.all(reading)
+	expect(reads).toBeGreaterThan(20)
+}, 30_000)
+
+test("on its last day, a token that isn't taken isn't said to have ended", async () => {
+	await secrets(PASS_TOKEN, agents(["lamps", day(0)])).signIn()
+	writeFileSync(file("pass-good"), `${RENEWED}\n`)
+	const { state, why } = await secrets(PASS_TOKEN).signIn()
+	expect([state, why]).toEqual(["refused", "Proton Pass doesn't take the agents' token. Today is its last day, so it may have ended. It says: invalid token"])
 })

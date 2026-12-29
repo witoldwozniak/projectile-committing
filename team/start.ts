@@ -50,6 +50,8 @@ const SILENT_MS = Number(process.env.PROJECTILE_COMMITTING_SILENT_MS ?? 60_000)
 const LEAVES_MS = 15_000
 /** How long Proton Pass may take from the app menu, where nobody sees it wait. It may ask to unlock the wallet. */
 const PASS_MS = 120_000
+/** How long the start waits for the day on which the agents' token ends. Only the page needs it. */
+const DAY_MS = 5000
 /** How long the server may take for an answer while it starts. */
 const ANSWER_MS = 10_000
 /** How long a program may take to end when it is asked to. The program that delivers gives the tracker five seconds. */
@@ -487,7 +489,7 @@ async function passToken(signal?: AbortSignal): Promise<{ found?: string; agents
 		// The page for all projects says where it is.
 		const found = (await run(["pass-cli", "item", "view", place], { capture: true, limit: desktop ? PASS_MS : undefined, signal })).trim()
 		if (/^(PROTON_PASS_PERSONAL_ACCESS_TOKEN=)?pst_\S+$/.test(found)) {
-			const agents = await run(["pass-cli", "agent", "list", "--output", "human"], { capture: true, limit: PASS_MS, signal }).catch((problem) => {
+			const agents = await run(["pass-cli", "agent", "list", "--output", "human"], { capture: true, limit: DAY_MS, signal }).catch((problem) => {
 				if (signal?.aborted) throw problem
 				// Only the page needs it, and says when the day isn't known.
 				return undefined

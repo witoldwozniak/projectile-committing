@@ -7,7 +7,7 @@
 // the agents' token at the place where the user saved it, and the days on which the tokens of agents end.
 
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { type Env, hidden, run } from "./run.ts"
@@ -40,6 +40,9 @@ export interface Token {
 	agents?: string
 	/** Whether the day was looked up in that. */
 	learned?: boolean
+	/** The sign-in is changed to another token just now, and how often it was. */
+	changing?: Promise<void>
+	changes?: number
 }
 const SHARED: Token = { all: new Set() }
 
@@ -108,12 +111,44 @@ export class Secrets {
 		this.#program()
 		const { token, why } = await this.#saved()
 		if (!token) throw new Problem(why!)
-		if (token !== this.#current()) await this.#pass(["logout"])
-		this.token.value = token
+		// The one before may still work, and commands of other threads use it.
+		const works = (await this.signIn()).state === "works"
+		if (token !== this.#current() || !works) {
+			const refused = await this.#tried(token)
+			if (refused !== undefined) throw new Problem(`Proton Pass doesn't take the token at ${this.kept()}.${refused}${works ? " The one before is still used." : ""}`)
+			await this.#change(token)
+		}
 		this.token.agents = (await this.#asUser(["agent", "list", "--output", "human"])).out
 		this.token.learned = false
 		this.forget()
 		return this.signIn()
+	}
+
+	/** Why Proton Pass doesn't take a token. It is tried in a folder of its own, which is gone afterwards. */
+	async #tried(token: string): Promise<string | undefined> {
+		const folder = mkdtempSync(`${this.folder}-try-`)
+		try {
+			const refused = await this.#login(token, folder)
+			if (refused === undefined) await this.#pass(["logout"], {}, folder)
+			return refused
+		} finally {
+			rmSync(folder, { recursive: true, force: true })
+		}
+	}
+
+	/** Signs in with a token that is good. Whoever reads a secret meanwhile waits for it. */
+	async #change(token: string) {
+		await this.token.changing
+		const change = async () => {
+			this.token.value = token
+			await this.#pass(["logout"])
+			await this.#login(token)
+		}
+		this.token.changing = change().finally(() => {
+			this.token.changing = undefined
+			this.token.changes = (this.token.changes ?? 0) + 1
+		})
+		await this.token.changing
 	}
 
 	/** The day on which the token ends, when that is soon. */
@@ -142,7 +177,13 @@ export class Secrets {
 		await this.#signedIn().catch((problem) => {
 			throw problem instanceof Problem ? new Problem(`${stops(name)} ${problem.message} ${PAGE}`) : problem
 		})
-		const read = await this.#pass(["item", "view", reference])
+		const changes = this.token.changes
+		let read = await this.#pass(["item", "view", reference])
+		if (read.exit !== 0 && (this.token.changing || changes !== this.token.changes)) {
+			// It fell into the moment between two sign-ins.
+			await this.#signedIn()
+			read = await this.#pass(["item", "view", reference])
+		}
 		if (read.exit !== 0) throw new Problem(`${stops(name)} Look whether ${reference} is there, and whether the agents' token opens that vault. ${PAGE}${this.#said(read)}`)
 		const value = read.out.replace(/\r?\n$/, "")
 		if (value === "") throw new Problem(`${stops(name)} ${reference} is empty.`)
@@ -150,7 +191,8 @@ export class Secrets {
 		return value
 	}
 
-	#signedIn() {
+	async #signedIn() {
+		await this.token.changing
 		const signedIn = (this.#signingIn ??= this.#signIn())
 		return signedIn.finally(() => (this.#signingIn = undefined))
 	}
@@ -164,22 +206,25 @@ export class Secrets {
 		return this.token.value ?? bare(this.env()[TOKEN])
 	}
 
-	async #signIn() {
+	async #signIn(): Promise<void> {
 		this.#program()
 		if ((await this.#pass(["info"])).exit === 0) return this.#learn()
 		const token = this.#current()
 		const refused = token === undefined ? undefined : await this.#login(token)
 		if (token !== undefined && refused === undefined) return this.#learn()
+		// The user has just checked another one.
+		if (token !== this.#current()) return this.#signIn()
 		if (refused === undefined) throw new NoSignIn("missing", `Agents aren't signed in to Proton Pass. The app found no token for them at ${this.kept()} when it started, or when you last pressed "Check".`)
 		const ends = this.#ends()
-		if (ends !== undefined && ends <= today()) throw new NoSignIn("ended", `The agents' token for Proton Pass ended on ${ends}.`)
-		throw new NoSignIn("refused", `Proton Pass doesn't take the agents' token.${ends === undefined ? " It may have ended: each counts only for the time that it was made for." : ""}${refused}`)
+		if (ends !== undefined && ends < today()) throw new NoSignIn("ended", `The agents' token for Proton Pass ended on ${ends}.`)
+		const perhaps = ends === undefined ? " It may have ended: each counts only for the time that it was made for." : ends === today() ? " Today is its last day, so it may have ended." : ""
+		throw new NoSignIn("refused", `Proton Pass doesn't take the agents' token.${perhaps}${refused}`)
 	}
 
 	/** Why it isn't taken. */
-	async #login(token: string): Promise<string | undefined> {
+	async #login(token: string, folder = this.folder): Promise<string | undefined> {
 		this.token.all.add(token)
-		const login = await this.#pass(["login"], { PROTON_PASS_PERSONAL_ACCESS_TOKEN: token })
+		const login = await this.#pass(["login"], { PROTON_PASS_PERSONAL_ACCESS_TOKEN: token }, folder)
 		return login.exit === 0 ? undefined : this.#said(login)
 	}
 
@@ -238,9 +283,9 @@ export class Secrets {
 		return run(["pass-cli", ...words], { cwd: homedir(), env: { ...env, PROTON_PASS_SESSION_DIR: undefined, PROTON_PASS_PERSONAL_ACCESS_TOKEN: undefined }, limit: LIMIT })
 	}
 
-	#pass(words: string[], more: Env = {}) {
+	#pass(words: string[], more: Env = {}, folder = this.folder) {
 		const { [TOKEN]: _, [AGENTS]: __, ...env } = this.env()
-		return run(["pass-cli", ...words], { cwd: this.folder, env: { ...env, ...own(this.folder), PROTON_PASS_AGENT_REASON: REASON, ...more }, limit: LIMIT })
+		return run(["pass-cli", ...words], { cwd: folder, env: { ...env, ...own(folder), PROTON_PASS_AGENT_REASON: REASON, ...more }, limit: LIMIT })
 	}
 
 	/** What the program said about it. */

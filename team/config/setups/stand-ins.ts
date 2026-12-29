@@ -36,6 +36,7 @@ sed -n 's/^export \\([A-Z_]*\\)=\\(.*\\)$/"\\1": "\\2",/p' .envrc | tr -d '\\n' 
 	"pass-cli": `[ "$1" = --version ] && { echo "pass-cli 2.1.0"; exit; }
 if [ -z "$PROTON_PASS_SESSION_DIR" ]; then
 	echo "$*" >> "$STANDINS/users-own"
+	[ -z "$PROTON_PASS_PERSONAL_ACCESS_TOKEN$PROJECTILE_COMMITTING_PASS_TOKEN" ] || { echo "the agents' token came along" >&2; exit 9; }
 	case "$*" in
 	"item view pass://Agents/projectile-committing-agents/token") cat "$STANDINS/pass-saved" 2>/dev/null || { echo "no such item" >&2; exit 1; };;
 	"agent list --output human") cat "$STANDINS/pass-agents" 2>/dev/null;;
@@ -50,7 +51,7 @@ case "$1 $2" in
 "info ") [ "$(cat "$PROTON_PASS_SESSION_DIR/in" 2>/dev/null)" = "$mark" ] && echo "- Personal Access Token: lamps";;
 "login ") [ "$PROTON_PASS_PERSONAL_ACCESS_TOKEN" = "$good" ] || { echo "invalid token" >&2; exit 1; }; echo "$mark" > "$PROTON_PASS_SESSION_DIR/in";;
 "logout ") rm -f "$PROTON_PASS_SESSION_DIR/in";;
-"item view") [ -n "$PROTON_PASS_AGENT_REASON" ] || exit 2; [ "$3" = "pass://work/lamp/token" ] || { echo "no such item" >&2; exit 1; }; echo "${SECRET}";;
+"item view") [ "$(cat "$PROTON_PASS_SESSION_DIR/in" 2>/dev/null)" = "$mark" ] || { echo "not signed in" >&2; exit 1; }; [ -n "$PROTON_PASS_AGENT_REASON" ] || exit 2; [ "$3" = "pass://work/lamp/token" ] || { echo "no such item" >&2; exit 1; }; echo "${SECRET}";;
 *) echo "pass did: $*";;
 esac`,
 }

@@ -81,7 +81,8 @@ pass-cli agent create projectile-committing --expiration 3m --vault Agents
 It prints a token once. Save it in Proton Pass, in the vault `Agents`, as an item `projectile-committing-agents` with a field
 `token`, or elsewhere, and name the place on the page for all projects.
 
-Then press "Check" on the page, and it counts at once. Without that it counts from the next start of the app.
+Then press "Check" on the page, and it counts at once. Without that it counts from the next start of the app. The new token is
+tried apart first, so one that is wrong never takes the place of one that works.
 
 **Your own sign-in is used at two moments only: when the app starts, and when you press "Check".** At both, two commands run with
 it, and both only look:
