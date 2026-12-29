@@ -162,7 +162,8 @@ What to know about the rest:
 - **When a conversation is deleted, what nobody read comes back** (`NotSent`) in the window that wrote it, just before
   the news that the conversation is gone, with the text it was changed to last. Only a window that is still open knows
   what it wrote. When the first message of a new conversation is refused, the window hears why before the adapter takes
-  the empty conversation away.
+  the empty conversation away. OpenCode gives a shortcut an id of its own. So one comes back too, as `Unsure`, unless
+  a list from after it was sent has no message that could be it.
 - **A new worktree** that no conversation came to is removed again, unless one works in it, it has new or changed files,
   or it may have a commit that is on no branch. For the last two the person hears that it is still there. Files that Git ignores don't count, and go with it. The
   agents of a new worktree of a named branch, and what its settings forbid, are only looked at once it is made.
