@@ -27,7 +27,7 @@ use crate::computer::Computer;
 use crate::display::{self, Question};
 use crate::files;
 use crate::flights::Flights;
-use crate::guard::{self, Answers, Looked, Stopped};
+use crate::guard::{Answers, Looked, Stopped};
 use crate::permissions;
 use crate::reasons::{self, plain};
 use crate::requests::{GLOBAL, Requests};
@@ -230,6 +230,8 @@ pub struct Opencode {
     unreadable: HashMap<String, Vec<String>>,
     /// Why the last new conversation got no agent, by folder.
     nameless: HashMap<String, Answers>,
+    /// Messages that came back because their conversation was deleted. What else is said about them comes too late.
+    returned: HashSet<String>,
     /// Conversations where the person picked an agent for a message that went out.
     picked: BTreeSet<String>,
     /// Conversations that were just opened. When one has no agent, the reason may be known in another window only.
@@ -375,6 +377,7 @@ impl Opencode {
             guards: Guards::default(),
             unreadable: HashMap::new(),
             nameless: HashMap::new(),
+            returned: HashSet::new(),
             picked: BTreeSet::new(),
             opened: HashSet::new(),
             looked_into: HashSet::new(),
@@ -1229,13 +1232,15 @@ impl Opencode {
                     self.loading.remove(&directory);
                 }
             }
-            Heard::TakenBack { session, message: UserMessage { id, text, files, .. } } => {
+            Heard::TakenBack { session, message, why } => {
                 if let Some(talk) = self.talks.get_mut(&session) {
-                    talk.forget(&id);
+                    talk.forget(&message.id);
                     self.touch(&session);
                 }
-                let why = Refusal::Failed(guard::STOPPED.into());
-                self.news.push(Update::NotSent { session, message: id, text, files, why });
+                if !self.returned.contains(&message.id) {
+                    let UserMessage { id, text, files, .. } = message;
+                    self.news.push(Update::NotSent { session, message: id, text, files, why });
+                }
             }
             Heard::Answered { request, taken: Some(true) } => self.answered_from_here(&request, Ended::Here),
             // Somebody else was faster, or the connection broke while it was on its way.
@@ -1687,6 +1692,13 @@ impl Opencode {
         if known {
             if self.requests.iter().any(|r| r.session() == session) {
                 self.read_requests(session.to_owned(), String::new());
+            }
+            // Before the news that it is gone, because nobody has a place for them after that.
+            for message in self.talks.get_mut(session).map(Talk::never_read).unwrap_or_default() {
+                let UserMessage { id, text, files, .. } = message;
+                self.returned.insert(id.clone());
+                let why = Refusal::Failed("The conversation was deleted before the agent read it.".into());
+                self.news.push(Update::NotSent { session: session.to_owned(), message: id, text, files, why });
             }
             self.forget_talk(session);
         }

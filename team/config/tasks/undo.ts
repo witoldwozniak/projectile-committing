@@ -1,6 +1,7 @@
 // Takes back the commits of a task in a worktree of its own: exactly those, as one commit that names them. What doesn't go
 // by itself is left to the Worker.
 
+import { forCommands } from "../setups/ours.ts"
 import { PLENTY } from "../setups/run.ts"
 import { alone, patient } from "../setups/turns.ts"
 import { Refused } from "./tracker.ts"
@@ -8,7 +9,7 @@ import { Refused } from "./tracker.ts"
 const LIMIT = 120_000
 
 async function git(cwd: string, ...words: string[]) {
-	const options = { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, limit: LIMIT, most: PLENTY }
+	const options = { cwd, env: { ...process.env, ...forCommands(), GIT_TERMINAL_PROMPT: "0" }, limit: LIMIT, most: PLENTY }
 	const ran = await (words[0] === "switch" ? alone(words, options) : patient(["git", ...words], options))
 	// A list without its beginning would give the wrong order.
 	if (ran.cut) throw new Refused(`\`git ${words.slice(0, 2).join(" ")}\` says more than can be read here, because the history is too long. It has to be done by hand.`)

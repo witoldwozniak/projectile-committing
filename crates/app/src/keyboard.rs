@@ -86,7 +86,8 @@ pub fn in_chat_beside(s: &mut App, session: &str, within: bool, tx: &Tx) {
 /// Whether a dialog, the palette or a menu lies over the window, so that nobody reads what waits, or means to press it.
 pub fn covered(s: &App) -> bool {
     let menu = s.right_click.is_some() || ::conversation::covers(s) || ::projects::is_open(s);
-    menu || s.display.state.has_dialog() || crate::closing::layer(s).is_some()
+    let dialog = s.display.state.has_dialog() || ::duel::layer(s).is_some() || crate::closing::layer(s).is_some();
+    menu || dialog
 }
 
 /// Runs before each frame. In the chats `swapped` something came or went that stands in the text box's place.

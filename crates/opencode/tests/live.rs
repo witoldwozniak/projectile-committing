@@ -2668,3 +2668,72 @@ fn the_model_of_each_reply_is_known_also_after_a_change() {
     // Nobody could be asked, which isn't the same as no reply.
     assert!(matches!(ran("ses_nobody", began[1]), Update::Refused { .. }));
 }
+
+/// Only the window that wrote them knows them, and any other can delete the conversation.
+#[test]
+fn what_nobody_read_comes_back_when_another_window_deletes_the_conversation() {
+    let mut live = start(&answers(&[("Work", slow(20))]));
+    let mut other = live.another_window();
+    let session = live.say_first("Work");
+    until_text(&mut live, &session);
+    let waits = live.say(&session, "Also this", When::Queued);
+    live.until("it waits", |live| {
+        live.store.talk(&session).is_some_and(|talk| talk.waiting.iter().any(|waiting| waiting.message.id == waits))
+            && live.told.iter().any(|told| matches!(&told.update, Update::Sent { message, .. } if *message == waits))
+    });
+    let mut there = types::Store::default();
+    live.until("the conversation in the other window", |_| {
+        other.poll().into_iter().for_each(|update| there.apply(update));
+        there.session(&session).is_some()
+    });
+    other.send(Command::Delete { session: session.clone() });
+    live.until("its end", |live| live.told.iter().any(|told| told.update == Update::Gone(session.clone())));
+    let place = |is: &dyn Fn(&Update) -> bool| live.told.iter().position(|told| is(&told.update));
+    let back: Vec<_> = live
+        .told
+        .iter()
+        .filter_map(|told| match &told.update {
+            Update::NotSent { text, why, .. } => Some((text.as_str(), why.words())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(back, [("Also this", "The conversation was deleted before the agent read it.")]);
+    let gone = place(&|update| *update == Update::Gone(session.clone()));
+    assert!(place(&|update| matches!(update, Update::NotSent { .. })) < gone);
+}
+
+/// Whether the agent is there can only be asked in the worktree.
+#[test]
+fn a_new_worktree_has_the_agents_of_its_branch_and_goes_when_its_agent_is_missing() {
+    use types::agents::{PermissionMode, Place};
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let git = |live: &Live, args: &[&str]| {
+        let name = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
+        let done = std::process::Command::new("git").args(name).args(args).current_dir(&live.project).output().unwrap();
+        assert!(done.status.success(), "{args:?} {done:?}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    git(&live, &["checkout", "-q", "-b", "lamps"]);
+    std::fs::create_dir_all(live.project.join(".opencode/agents")).unwrap();
+    std::fs::write(live.project.join(".opencode/agents/lamp.md"), "---\nmode: primary\n---\nWork.\n").unwrap();
+    git(&live, &["add", "."]);
+    git(&live, &["commit", "-q", "-m", "Lamps"]);
+    git(&live, &["checkout", "-q", "-"]);
+    let trees = |live: &Live| git(live, &["worktree", "list"]).lines().count();
+    let begin = |live: &mut Live, agent: &str| {
+        let place = Place::NewWorktree { of: live.folder(), branch: Some("lamps".into()) };
+        let prompt = Prompt { agent: Some(agent.into()), ..live.prompt("Hello") };
+        live.begin(place, None, Some(PermissionMode::AcceptEdits), prompt)
+    };
+    begin(&mut live, "nobody");
+    live.until("the reason", |live| {
+        live.told.iter().any(|told| {
+            matches!(&told.update, Update::NotSent { why, .. } if why.words().contains("\"nobody\" isn't there"))
+        })
+    });
+    live.until("the end of the worktree", |live| trees(live) == 1);
+    let session = begin(&mut live, "lamp");
+    until_said(&mut live, &session, "Yes.");
+    assert_eq!(live.store.session(&session).unwrap().agent.as_deref(), Some("lamp"));
+    assert_eq!(trees(&live), 2);
+}
