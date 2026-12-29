@@ -190,6 +190,8 @@ pub struct State {
     copies: copies::Copies,
     /// What was open in pages that are gone, until the user lets go of it.
     found: Vec<words::Found>,
+    /// Some of it wasn't compared with the files yet.
+    unsettled: bool,
     /// Some of it may still stand in what the window keeps, though it is saved.
     left: bool,
     /// Something changed that wasn't drawn yet.
@@ -545,13 +547,18 @@ pub fn to_keep(state: &State) -> Option<Value> {
 
 /// Takes in what an earlier window left, and saves it. Does that once, so call it as soon as there is a connection.
 pub fn restore<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
+    restore_kept(s, tx);
+    words::settle(s);
+}
+
+fn restore_kept<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
     if s.editors().restored.is_some() {
         return;
     }
     s.editors_mut().restored = Some(false);
     let open = s.kept(words::OPEN).filter(|kept| !kept.is_null()).cloned();
     match open.map_or(Ok(Vec::new()), serde_json::from_value) {
-        Ok(all) => words::take_in(s, all),
+        Ok(all) => words::take_in(s.editors_mut(), all),
         Err(odd) => {
             return s.say(format!(
                 "What you were in the middle of writing can't be read, so it stays in window.json under \"{}\", and this \
@@ -658,14 +665,12 @@ pub mod copies {
             changed.push((format!("words {}\0{}", place.0, place.1), None));
         }
         for (place, all) in typed.iter().filter(|(place, all)| copies.words.get(*place) != Some(all)) {
-            let (directory, path) = place.clone();
-            let all = all.iter().map(|words| words::Found {
-                directory: directory.clone(),
-                path: path.clone(),
-                words: words.clone(),
-            });
-            let all: Vec<_> = all.collect();
-            changed.push((format!("words {directory}\0{path}"), Some(Box::new(move || json!({ WORDS: all })))));
+            let text = files.get(place).map(|file| file.text());
+            let all: Vec<_> = all.iter().map(|words| words::Found::new(place, words.clone(), text)).collect();
+            let (directory, path) = place;
+            // Whoever writes the copy reads the file for it, too.
+            let make = move || json!({ WORDS: all.into_iter().map(words::Found::with_disk).collect::<Vec<_>>() });
+            changed.push((format!("words {directory}\0{path}"), Some(Box::new(make))));
         }
         copies.words = typed;
         if *found != copies.found {
@@ -704,7 +709,7 @@ pub mod copies {
     pub fn take_over<H: EditorsHost>(s: &mut H, mut copy: Value) -> Result<(), String> {
         if copy.get(WORDS).is_some() {
             let all = serde_json::from_value(copy[WORDS].take()).map_err(|why| why.to_string())?;
-            words::take_in(s, all);
+            words::take_in(s.editors_mut(), all);
             return Ok(());
         }
         let read = if copy["left"].is_string() {

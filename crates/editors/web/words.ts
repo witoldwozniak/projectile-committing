@@ -31,7 +31,9 @@ const text = (field: Field) => field.value ?? (field.isContentEditable ? field.i
 
 function where(field: Field) {
   // A slide or a design is somebody's file, and could say anything there. Only fields of ours have a name.
-  if (field.ownerDocument !== document) return "a text"
+  if (field.ownerDocument !== document) {
+    return (field.ownerDocument.defaultView?.frameElement as HTMLElement | null)?.dataset.where ?? "a text"
+  }
   const name = field.dataset.where ?? field.getAttribute("aria-label") ?? field.closest("label")?.firstChild?.textContent
   return field.dataset.where ?? (name ? `the field "${name.trim()}"` : "a text")
 }

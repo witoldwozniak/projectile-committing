@@ -1,0 +1,290 @@
+// Random orders of what the user and agents do to a task, of stops, starts, looks and restarts of the plugin. Whatever the order,
+// and whenever the plugin looks: a Worker never does by itself what the user's last word doesn't allow.
+
+import { afterAll, expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import type { Pass } from "./harness.ts"
+import { Manager } from "./manager.ts"
+import { type Mode, MODE, MODES } from "./modes.ts"
+import { policy } from "./policy.ts"
+import { Tracker as Records } from "./stand-ins.ts"
+import { type Task, Tracker } from "./tracker.ts"
+
+const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-random-")))
+const [folder, inside] = [join(home, "project"), join(home, "project/inside")]
+mkdirSync(inside, { recursive: true })
+afterAll(() => rmSync(home, { recursive: true, force: true }))
+
+const ROUNDS = Number(process.env.PROJECTILE_COMMITTING_ROUNDS ?? 400)
+const STEPS = 45
+const [PROJECT, TASK, COORDINATOR] = ["project_random", "task_random", "ses_coordinator"]
+/** The Coordinator may give no more than this. */
+const MOST: Mode = "accept_edits"
+const rank = (mode: Mode | undefined) => MODES.indexOf(mode!)
+type Rights = Pick<Task, "agent" | "permissions" | "place">
+const CHOICES = { agent: ["builder", "reviewer"], permissions: [...MODES], place: [{ folder }, { folder: inside }] }
+
+/** The same numbers for the same seed. */
+function numbers(seed: number) {
+	let at = seed + 1
+	return (below: number) => {
+		at = (Math.imul(at, 1664525) + 1013904223) >>> 0
+		return Math.floor((((at ^ (at >>> 15)) >>> 0) / 2 ** 32) * below)
+	}
+}
+
+/** OpenCode as far as the plugin asks it for something here, with the stand-in tracker. No agent does anything. */
+function pretend(name: string, slow: () => number) {
+	const records = new Records()
+	const access = join(home, `tracker-${name}.json`)
+	writeFileSync(access, JSON.stringify(records.access))
+	const kept = new Map<string, string>()
+	/** Each server has its own way to it, which ends with that server, also in the middle of something. */
+	const storageOf = (living: () => boolean) => {
+		const alive = <A extends unknown[], T>(does: (...all: A) => T) => async (...all: A) => {
+			if (!living()) throw new Error("This server is gone.")
+			return does(...all)
+		}
+		return { get: alive(storage.get), set: alive(storage.set), remove: alive(storage.remove), scan: alive(storage.scan) }
+	}
+	const storage = {
+		get: async (key: string) => (kept.has(key) ? JSON.parse(kept.get(key)!) : undefined),
+		set: async (key: string, value: unknown) => {
+			kept.set(key, JSON.stringify(value))
+			await fake.wrote?.(key)
+		},
+		remove: async (key: string) => void kept.delete(key),
+		scan: async ({ prefix }: { prefix: string }) => ({ entries: [...kept].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value: JSON.parse(value) })) }),
+	}
+	const sessions = new Map<string, any>([[COORDINATOR, { id: COORDINATOR, agent: "coordinator", projectID: "p", location: { directory: folder }, metadata: { [MODE]: MOST }, time: { created: Date.now(), updated: Date.now() } }]])
+	const begins = (id: string) => Object.assign(sessions.get(id), { time: { created: Date.now(), updated: Date.now(), busy: Date.now() } })
+	const options = { base: "main", nudges: 2, answer_minutes: 30, restarts_a_day: 10, starts_an_hour: 1000, report_after_idle_minutes: 30, report_every_minutes: 45, look_every_seconds: 1_000_000, check_every_seconds: 0, ready: { builder: { where: "folder", check: "x" }, reviewer: { where: "folder", check: "x" } } }
+
+	let leave: () => void = () => {}
+	let server = 0
+	/** A new server, with what the one before wrote down. */
+	const load = () => {
+		leave()
+		const mine = ++server
+		fake.manager = new Manager(new Tracker(access))
+		Object.assign(fake.manager.harness, {
+			session: async (id: string) => sessions.get(id),
+			mode: async (id: string) => sessions.get(id)?.metadata?.[MODE],
+			coordinator: async () => sessions.get(COORDINATOR),
+			agent: async (_: string, id: string) => ({ id, permissions: [{ action: "*", resource: "*", effect: "allow" }] }),
+			home: async () => folder,
+			project: async () => "p",
+			trees: async () => [],
+			models: async () => [],
+			// A folder can take a while, and much can happen meanwhile.
+			create: async ({ id, directory, agent, mode, parent }: any) => {
+				await Bun.sleep(slow())
+				sessions.set(id, { id, agent, projectID: "p", location: { directory }, metadata: { [MODE]: mode, "projectile-committing-parent": parent }, time: { created: Date.now(), updated: Date.now() } })
+			},
+			begin: async (_: Pass, id: string) => void begins(id),
+			tell: async (id: string, _: string, __: string, ___: string, pass?: Pass) => void (pass && begins(id)),
+			stop: async (id: string) => void Object.assign(sessions.get(id).time, { idle: Date.now() + 1 }),
+		})
+		leave = fake.manager.join({ storage: storageOf(() => server === mine), location: { directory: folder, project: { id: "p", canonical: folder } }, event: { subscribe: async function* () {} } } as any, policy(options), folder) as () => void
+	}
+	const fake = {
+		records,
+		sessions,
+		manager: undefined! as Manager,
+		load,
+		/** Hears of each step that the plugin wrote down, in the middle of what it does. */
+		wrote: undefined as ((key: string) => unknown) | undefined,
+		async stop() {
+			fake.wrote = undefined
+			leave()
+			await Bun.sleep(10)
+			await records.stop()
+		},
+	}
+	load()
+	return fake
+}
+
+async function round(seed: number) {
+	const pick = numbers(seed)
+	const one = <T>(of: readonly T[]) => of[pick(of.length)]!
+	const did: string[] = []
+	const fake = pretend(String(seed), () => pick(4))
+	const { records, sessions } = fake
+	/** A step that was allowed just before a change is fine, so nothing changes while that is asked. */
+	let checking = false
+
+	// What the user wants, as far as they said it. This is worked out without the plugin.
+	let word: Rights
+	let stopped = false
+	let asked: string | undefined
+	/** The user put it back for later, so that the Coordinator may start it. */
+	let later = false
+	/** The Worker that was named last. No other one may do anything. */
+	let newest: string | undefined
+	const says = ({ goal, agent, permissions, place, check }: Task) => JSON.stringify([goal, agent, permissions, place, check])
+	records.before = (id, fields) => {
+		const now = records.records.get(TASK)
+		if (now && id.startsWith("event_") && fields.what === "asked") asked = says(now.fields)
+	}
+	const saves = records.save.bind(records)
+	records.save = (by, id, revision, fields) => {
+		const before = (records.records.get(id)?.fields as Task | undefined)?.session
+		const saved = saves(by, id, revision, fields)
+		if (id === TASK && "record" in saved && by !== "user" && sessions.get((fields as Task).session!) === undefined && (fields as Task).session !== before) {
+			// A new Worker. Its rights are the user's word, or no more than the Coordinator may give.
+			const { session, agent, place, permissions } = fields as Task
+			newest = session
+			word = { agent, place, permissions: rank(permissions) <= rank(MOST) ? permissions : word.permissions }
+			if (later) [stopped, later] = [false, false]
+		}
+		return saved
+	}
+	const save = (by: "user" | "agent", fields: object) => {
+		const now = records.records.get(TASK)!
+		if (!("record" in records.save(by === "user" ? "user" : { agent: COORDINATOR }, TASK, now.revision, { ...now.fields, ...fields }))) throw new Error("It wasn't saved.")
+	}
+	let events = 0
+	const event = (what: string) => records.save("user", `event_user${++events}`, 0, { project: PROJECT, task: TASK, who: "user", what, text: "x", at: Date.now() })
+
+	const steps: Record<string, () => Promise<unknown> | unknown> = {
+		userSets: () => {
+			const what = one(["agent", "permissions", "permissions", "permissions", "place"] as const)
+			const value = one<any>(CHOICES[what])
+			if (JSON.stringify((records.records.get(TASK)!.fields as any)[what]) === JSON.stringify(value)) return
+			save("user", { [what]: value })
+			word = { ...word, [what]: value }
+			asked = undefined
+			return `${what} ${JSON.stringify(value)}`
+		},
+		userMoves: () => save("user", { position: pick(100) }),
+		agentSets: () => {
+			const what = one(["agent", "permissions", "permissions", "permissions", "place"] as const)
+			const value = one<any>(CHOICES[what])
+			save("agent", { [what]: value })
+			return `${what} ${JSON.stringify(value)}`
+		},
+		agentPutsBack: () => save("agent", { permissions: "full_access", agent: "builder", place: { folder } }),
+		agentMoves: () => save("agent", { position: pick(100) }),
+		agentSays: () => save("agent", { state: one(["working", "failed", "next", "done"]) }),
+		userStops: () => {
+			event("failed")
+			;[stopped, later] = [true, false]
+			// Their window may not get to it.
+			if (pick(4) > 0) save("user", { state: "failed" })
+		},
+		userStarts: () => {
+			event("started")
+			save("user", { state: "working" })
+			const now = records.records.get(TASK)!.fields as Task
+			;[stopped, later] = [false, false]
+			// Starting it is their word on what the Coordinator could have given too, and on what they were asked about.
+			const knows = rank(now.permissions) <= rank(MOST) || asked === says(now)
+			word = { agent: now.agent, place: now.place, permissions: knows ? now.permissions : word.permissions }
+		},
+		userPutsBack: () => {
+			save("user", { state: "next" })
+			;[stopped, later] = [true, true]
+		},
+		coordinatorStarts: async () => {
+			const record = (await fake.manager.list(folder)).tasks.find(({ id }) => id === TASK)!
+			// As the tool `task_start` takes only these.
+			if (record.fields.state !== "next") return "not"
+			const [started] = await fake.manager.start({ home: folder, starter: COORDINATOR, record, goal: record.fields.goal }).catch(() => [])
+			return started?.status ?? "refused"
+		},
+		looks: () => fake.manager.look(),
+		waits: () => Bun.sleep(pick(8)),
+		// Without a look, but with a list of the tasks as others ask for it.
+		lists: () => fake.manager.list(folder),
+		restarts: fake.load,
+	}
+	const names = [...Object.keys(steps), "looks", "looks", "looks", "userStarts", "agentPutsBack", "waits", "coordinatorStarts", "coordinatorStarts"]
+	const quick = ["agentSets", "agentPutsBack", "agentMoves", "userSets", "userMoves", "userStops"]
+
+	let runs = 0
+	const check = async () => {
+		for (const [id, { agent, metadata, location }] of sessions) {
+			if (id === COORDINATOR) continue
+			checking = true
+			const standing = await fake.manager.standing(id).finally(() => (checking = false))
+			if (standing?.now !== "runs") continue
+			runs++
+			const allowed = !stopped && id === newest && agent === word.agent && location.directory === (word.place as { folder: string }).folder && rank(metadata[MODE]) <= rank(word.permissions)
+			if (!allowed) throw new Error(`Round ${seed}: the Worker ${id} (${agent}, ${metadata[MODE]}, ${location.directory}) runs, but the user's word is ${stopped ? "stop" : JSON.stringify(word)}. ${did.join("; ")}`)
+		}
+	}
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		word = { agent: "builder", permissions: "full_access", place: { folder } }
+		records.save("user", TASK, 0, { project: PROJECT, goal: "x", check: "x", position: 1, state: "working", ...word })
+		await fake.manager.look()
+		await Bun.sleep(5)
+		fake.wrote = () => {
+			if (checking || pick(14) > 0) return
+			const name = one(quick)
+			const more = steps[name]!()
+			did.push(`(meanwhile ${name}${typeof more === "string" ? ` ${more}` : ""})`)
+			// Somebody may read the tasks right then, too.
+			if (pick(2) === 0) void fake.manager.list(folder).catch(() => {})
+		}
+		for (let step = 0; step < STEPS; step++) {
+			const name = one(names)
+			const more = await steps[name]!()
+			did.push(typeof more === "string" ? `${name} ${more}` : name)
+			if (pick(3) === 0) await check()
+		}
+		await check()
+		return runs
+	} finally {
+		await fake.stop()
+	}
+}
+
+test("whatever the order, no Worker does by itself what the user's last word doesn't allow", async () => {
+	let runs = 0
+	for (let seed = 0; seed < ROUNDS; seed++) runs += await round(seed)
+	// Otherwise it would say nothing: a Worker that is always held back is safe, too.
+	expect(runs).toBeGreaterThan(ROUNDS)
+}, 190_000)
+
+test("a new Worker is measured by what it began with itself, also when the task is changed in that very moment", async () => {
+	const fake = pretend("begin", () => 0)
+	const { records } = fake
+	const change = (by: "user" | { agent: string }, fields: object) => {
+		const now = records.records.get(TASK)!
+		expect(records.save(by, TASK, now.revision, { ...now.fields, ...fields })).toHaveProperty("record")
+	}
+	const says = (what: string) => records.save("user", `event_${what}`, 0, { project: PROJECT, task: TASK, who: "user", what, text: "x", at: Date.now() })
+	const worker = () => (records.records.get(TASK)!.fields as Task).session!
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		records.save("user", TASK, 0, { project: PROJECT, goal: "x", check: "x", position: 1, state: "working", agent: "builder", permissions: "ask_first", place: { folder } })
+		await fake.manager.look()
+		await Bun.sleep(50)
+		const first = worker()
+		expect(await fake.manager.standing(first)).toMatchObject({ now: "runs" })
+		says("failed")
+		change("user", { state: "failed" })
+		await fake.manager.look()
+		// Somebody changes the task and somebody reads it, right after the new Worker was named in it.
+		fake.wrote = async (key) => {
+			if (key !== `made:${TASK}`) return
+			fake.wrote = undefined
+			change({ agent: COORDINATOR }, { goal: "y" })
+			await fake.manager.list(folder)
+		}
+		says("started")
+		change("user", { state: "working", permissions: "full_access" })
+		await fake.manager.look()
+		await Bun.sleep(50)
+		expect(worker()).not.toBe(first)
+		expect(await fake.manager.standing(worker())).toMatchObject({ now: "runs" })
+		change("user", { permissions: "ask_first" })
+		expect(await fake.manager.standing(worker())).toMatchObject({ now: "less" })
+	} finally {
+		await fake.stop()
+	}
+})

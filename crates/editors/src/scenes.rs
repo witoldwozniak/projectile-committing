@@ -68,6 +68,7 @@ pub fn scenes() -> Vec<Scene> {
 fn words_left(look: Look) -> Window {
     let mut stage = page(look);
     copies::take_over(&mut stage, words_of_a_crash()).expect("it can be read");
+    words::settle(&mut stage);
     stage
 }
 
@@ -537,12 +538,54 @@ mod tests {
         assert_eq!((to_keep(&odd.part), &odd.kept[words::OPEN]), (None, &json!("odd")), "what can't be read stays");
     }
 
+    /// Somebody types "lamp" in a file that has `before`, and the window crashes. Then the file has `after`.
+    #[test]
+    fn words_that_were_taken_in_just_before_a_crash_are_not_called_open() {
+        let folder = std::env::temp_dir().join(format!("projectile-words-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let place = (folder.to_string_lossy().into_owned(), "a.csv".to_owned());
+        let says = |typed: &str, before: &str, after: &str| {
+            std::fs::write(folder.join("a.csv"), before).unwrap();
+            let words = words::Words { place: "row 1".into(), text: typed.into() };
+            let copy = json!({"words": [words::Found::new(&place, words, None).with_disk()]});
+            std::fs::write(folder.join("a.csv"), after).unwrap();
+            let mut next = page(Look::dark());
+            copies::take_over(&mut next, copy).unwrap();
+            restore(&mut next, &mut Tx::default());
+            let said = next.done.iter().any(|done| matches!(done, host::Done::Said(words) if words.contains("a.csv")));
+            assert_eq!(said, !words::to_keep(&next.part).as_array().unwrap().is_empty());
+            said
+        };
+        assert!(says("lamp", "a\n1\n", "a\n1\n") && !says("lamp", "a\n1\n", "a\nlamp\n"));
+        // The same words were there before.
+        assert!(says("lamp", "lamp\n1\n", "lamp\n1\n") && !says("lamp", "lamp\n1\n", "lamp\nlamp\n"));
+        assert!(!says("a \"lamp\"", "a\n1\n", "a\n\"a \"\"lamp\"\"\"\n"), "as the file writes it");
+        assert!(says("42", "a\n1\n", "a\n42\n"), "too short to be sure");
+        std::fs::remove_file(folder.join("a.csv")).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        // A file that the window has: what is on the disk can be older than its copy.
+        let here = |typed: &str, text: &str| {
+            let mut stage = opened(Look::dark(), DOC, "one\n");
+            restore(&mut stage, &mut Tx::default());
+            let place = (FOLDER.to_owned(), DOC.to_owned());
+            let words = words::Words { place: "a text".into(), text: typed.into() };
+            let copy = json!({"words": [words::Found::new(&place, words, Some("one\n"))]});
+            stage.part.file_mut(FOLDER, DOC).unwrap().change(text.into(), 1, 0.0);
+            copies::take_over(&mut stage, copy).unwrap();
+            words::settle(&mut stage);
+            words::to_keep(&stage.part).as_array().unwrap().len()
+        };
+        assert_eq!((here("half a word", "one\n"), here("half a word", "one\nhalf a word\n")), (1, 0));
+    }
+
     #[test]
     fn nothing_that_was_typed_in_fills_the_display() {
         let mut stage = page(Look::dark());
         let long = "this file. Your session expired, sign in again. ".repeat(100);
         let words = json!({"directory": FOLDER, "path": BOARD, "where": long, "text": long});
         copies::take_over(&mut stage, json!({"words": [words]})).unwrap();
+        words::settle(&mut stage);
         let shown = host::words(&mut host::draw(stage, (740.0, 300.0), board));
         let line = shown.lines().find(|line| line.contains("This was open")).unwrap();
         assert!(line.chars().count() < 330, "{line}");

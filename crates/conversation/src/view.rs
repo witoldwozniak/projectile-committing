@@ -9,7 +9,9 @@ use rune::{El, GrowthSpec, KeyEvent, PopupItem, ScrollSpec, SelectionChange, Tx,
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextArea};
 use rune_theme_opencode::icons as shared;
 use types::tracker::{Author, Content, MessageRef};
-use types::{Command, Compaction, Item, Message, Part, Reply, State as Doing, StepState, Store, Talk, UserMessage};
+use types::{
+    Command, Compaction, Failure, Item, Message, Part, Reply, State as Doing, StepState, Store, Talk, UserMessage,
+};
 
 use crate::actions::{self, On};
 use crate::links::{self, Leads};
@@ -1085,7 +1087,7 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
             failure_line(look, &format!("Then this {how}: {}{why}", steps::name(step)))
         }));
     }
-    inside.extend(turn.failures(talk).into_iter().map(|failure| failure_line(look, &failure.message)));
+    inside.extend(turn.failures(talk).into_iter().map(|failure| reason(look, failure)));
     if turn.broke_off(talk) {
         inside.push(failure_line(look, "The answer broke off here."));
     }
@@ -1119,6 +1121,15 @@ fn failure_line(look: &Look, words: &str) -> El {
         .py(space::XS)
         .child(el().shrink_by(0.0).pt(3.0).child(icon(&shared::CIRCLE_EXCLAMATION, 14.0).color(look.failed)))
         .child(words.shrink().min_w(0.0))
+}
+
+/// Why a reply ended early. What somebody stopped is no error.
+fn reason(look: &Look, failure: &Failure) -> El {
+    if !failure.stopped {
+        return failure_line(look, &failure.message);
+    }
+    let words = rune::text(failure.message.clone()).font(text::BODY).color(look.muted).selectable(true);
+    row().w_full().py(space::XS).child(words.wrap_anywhere().shrink().min_w(0.0))
 }
 
 /// Whether a tool runs right now.
@@ -1173,7 +1184,7 @@ fn work<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row, tur
     });
     let newest = turn.replies(talk).next_back().map(|reply| reply.id.as_str());
     let parts = parts.into_iter().skip(left).map(|(reply, at, part)| match part {
-        None => failure_line(look, reply.failure.as_ref().map_or("", |failure| &failure.message)),
+        None => reply.failure.as_ref().map_or_else(el, |failure| reason(look, failure)),
         Some(Part::Step(one)) => step(s, d, one, turn.goes(talk, reply, one)),
         Some(Part::Reasoning { text, started, completed }) => {
             let label = match completed {

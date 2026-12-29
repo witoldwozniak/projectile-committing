@@ -31,7 +31,7 @@ const sheet = {
 
 /** Each: the file, how to begin to type in it, where that is, and the key that takes it in. */
 const editors = [
-  { name: "a.slides.html", file: `<section>${named}</section>`, begin: (page: Page) => heading(page).dblclick(), where: "a text", takes: "Enter" },
+  { name: "a.slides.html", file: `<section>${named}</section>`, begin: (page: Page) => heading(page).dblclick(), where: "a text on slide 1", takes: "Enter" },
   { name: "a.slides.html", file: "<section><h1>Hi</h1></section>", begin: comments, where: 'the field "Comment"', takes: "Enter" },
   { name: "a.design.html", file: named, begin: (page: Page) => heading(page).dblclick(), where: "a text", takes: "Enter" },
   { name: "a.csv", file: "a,b\n1,2\n", begin: (page: Page) => cell(page).dblclick(), where: 'row 1, "a"', takes: "Enter" },

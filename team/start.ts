@@ -28,6 +28,8 @@ bun start connect   connects a model provider, such as OpenCode Console or Claud
 const project = join(home, "project")
 const log = join(home, "server.log")
 const deliveryLog = join(home, "delivery.log")
+/** After so many starts that ended soon, one of the programs beside the window is said to be broken. */
+const SOON_ENDS = 3
 /** What the user set up for the phone (`crates/phone-server`). Without it that program isn't started. */
 const PHONE = join(home, "phone-serve.json")
 /** The window says more. */
@@ -226,8 +228,11 @@ class Team {
 	 * tells agents what is done with their messages, and tells the user what waits for them. `crates/phone-server` lets the
 	 * user's phone in. Without a program that is `needed` the team ends. Another one is tried again. */
 	async #keep(command: string[], log: string, password: string, needed: boolean) {
+		const name = command.find((word) => word.startsWith("projectile"))
 		let output: number | undefined
 		let said = false
+		/** How often in a row it ended soon after its start. */
+		let ended = 0
 		let wait = 1000
 		while (!this.#ending) {
 			const started = Date.now()
@@ -249,7 +254,7 @@ class Team {
 				})
 			} catch (problem) {
 				if (needed) throw problem
-				if (!said) this.#say(`\`${command.find((word) => word.startsWith("projectile"))}\` can't be started: ${(problem as Error).message}`)
+				if (!said) this.#say(`\`${name}\` can't be started: ${(problem as Error).message}`)
 				said = true
 				await Bun.sleep(wait)
 				wait = Math.min(wait * 2, 30_000)
@@ -258,7 +263,12 @@ class Team {
 			this.#beside.set(log, program)
 			await program.exited
 			// One that ends at once each time would fill the log. After a good while it was a single crash.
-			if (Date.now() - started >= 60_000) wait = 1000
+			if (Date.now() - started >= 60_000) [wait, ended] = [1000, 0]
+			// The window notices by itself when the one that delivers is missing.
+			if (++ended === SOON_ENDS && !needed && !said && !this.#ending) {
+				this.#say(`\`${name}\` ends right after its start. The reason is in ${log}.`)
+				said = true
+			}
 			if (!this.#ending) await Bun.sleep(wait)
 			wait = Math.min(wait * 2, 30_000)
 		}

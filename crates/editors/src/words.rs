@@ -4,6 +4,9 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+
 use look::{space, text};
 use rune::{El, Tx, col, row};
 use serde::{Deserialize, Serialize};
@@ -19,6 +22,11 @@ pub const OPEN: &str = "editors-open";
 /// So many letters are shown of the words, and of what they were typed in. All of the words are copied.
 const SHOWN: usize = 160;
 const PLACE: usize = 60;
+/// Fewer letters are in a file by chance, so it isn't searched for them.
+const FEWEST: usize = 4;
+/// A larger file isn't searched either. The user reads for themselves then.
+#[cfg(not(target_arch = "wasm32"))]
+const LARGEST: u64 = 16 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Words {
@@ -35,9 +43,43 @@ pub struct Found {
     pub path: String,
     #[serde(flatten)]
     pub words: Words,
+    /// How often they were in the file already while they were typed.
+    #[serde(default)]
+    was: usize,
 }
 
 impl Found {
+    /// `text` is the file as the window has it, if it does. What is on the disk can be older, so [`Self::with_disk`] looks
+    /// there as well.
+    pub(crate) fn new(place: &Place, words: Words, text: Option<&str>) -> Found {
+        let was = text.map_or(0, |text| times(&words.text, text));
+        Found { directory: place.0.clone(), path: place.1.clone(), words, was }
+    }
+
+    /// Reads the file, so not while drawing.
+    pub(crate) fn with_disk(mut self) -> Found {
+        self.was = self.was.max(self.on_disk());
+        self
+    }
+
+    fn on_disk(&self) -> usize {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let file = Path::new(&self.directory).join(&self.path);
+            let is_small = std::fs::metadata(&file).is_ok_and(|about| about.is_file() && about.len() <= LARGEST);
+            if is_small && !crate::leads_out(&self.directory, &self.path) {
+                return std::fs::read_to_string(&file).map_or(0, |text| times(&self.words.text, &text));
+            }
+        }
+        0
+    }
+
+    /// Whether they were taken in just before the end: they are in the file once more than while they were typed.
+    fn is_in(&self, state: &State) -> bool {
+        let here = state.file(&self.directory, &self.path).map_or(0, |file| times(&self.words.text, file.text()));
+        here.max(self.on_disk()) > self.was
+    }
+
     fn is_of(&self, directory: &str, path: &str) -> bool {
         self.directory == directory && self.path == path
     }
@@ -58,34 +100,61 @@ pub(crate) fn typed(state: &State) -> BTreeMap<Place, Vec<Words>> {
     }
 }
 
+/// How often `words` are in the text of a file, however it writes them.
+fn times(words: &str, text: &str) -> usize {
+    let words = words.trim();
+    if words.chars().count() < FEWEST {
+        return 0;
+    }
+    let json = json!(words).to_string();
+    let html = words.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let ways = [words, json.trim_matches('"'), &html, &words.replace('"', "\"\"")];
+    ways.into_iter().map(|way| text.matches(way).count()).max().unwrap_or(0)
+}
+
 /// `words` of the file at `place` belong to nobody any more.
 pub(crate) fn found(state: &mut State, place: &Place, words: Vec<Words>) {
-    for words in words {
-        let one = Found { directory: place.0.clone(), path: place.1.clone(), words };
-        if !state.found.contains(&one) {
-            state.found.push(one);
-        }
+    let text = state.files.get(place).map(|file| file.text());
+    let all: Vec<_> = words.into_iter().map(|words| Found::new(place, words, text)).collect();
+    all.into_iter().for_each(|one| add(state, one));
+}
+
+fn add(state: &mut State, one: Found) {
+    let is_known = |known: &Found| known.is_of(&one.directory, &one.path) && known.words == one.words;
+    if !state.found.iter().any(is_known) {
+        state.found.push(one);
     }
 }
 
 /// All of it, for the next window. A page that finished in time has nothing open any more.
 pub fn to_keep(state: &State) -> Value {
-    let typed = typed(state).into_iter().flat_map(|((directory, path), all)| {
-        all.into_iter().map(move |words| Found { directory: directory.clone(), path: path.clone(), words })
+    let typed = typed(state).into_iter().flat_map(|(place, all)| {
+        let text = state.files.get(&place).map(|file| file.text());
+        all.into_iter().map(move |words| Found::new(&place, words, text).with_disk())
     });
     json!(state.found.iter().cloned().chain(typed).collect::<Vec<_>>())
 }
 
-/// Takes in what an earlier window left.
-pub(crate) fn take_in<H: EditorsHost>(s: &mut H, all: Vec<Found>) {
-    let known = s.editors().found.len();
-    for Found { directory, path, words } in all {
-        found(s.editors_mut(), &(directory, path), vec![words]);
+/// Takes in what an earlier window left. [`settle`] says what there is, once the files are here too.
+pub(crate) fn take_in(state: &mut State, all: Vec<Found>) {
+    let known = state.found.len();
+    all.into_iter().for_each(|one| add(state, one));
+    state.unsettled |= state.found.len() > known;
+}
+
+/// Compares what was taken in with the files. A crash can come right after the user finished: then nothing is lost, and
+/// nothing is said.
+pub(crate) fn settle<H: EditorsHost>(s: &mut H) {
+    if !std::mem::take(&mut s.editors_mut().unsettled) {
+        return;
     }
-    let mut names: Vec<&str> = s.editors().found[known..].iter().map(|one| &*one.path).collect();
+    let found = std::mem::take(&mut s.editors_mut().found);
+    let left: Vec<Found> = found.into_iter().filter(|one| !one.is_in(s.editors())).collect();
+    let mut names: Vec<&str> = left.iter().map(|one| &*one.path).collect();
     names.dedup();
+    let names = names.join(", ");
+    s.editors_mut().found = left;
     if !names.is_empty() {
-        let names = names.join(", ");
         s.say(format!(
             "You were in the middle of writing something. It stands above the file when you open it, also under \"+\" on the \
              display: {names}"
@@ -118,7 +187,7 @@ pub(crate) fn bar<H: EditorsHost>(s: &H, directory: &str, path: &str) -> Option<
     let look = s.look();
     let one = s.editors().found.iter().find(|one| one.is_of(directory, path))?.clone();
     let name = path.rsplit('/').next().unwrap_or(path);
-    let (begins, place) = (begin(&one.words.text, SHOWN), begin(&one.words.place, PLACE));
+    let (begins, place, name) = (begin(&one.words.text, SHOWN), begin(&one.words.place, PLACE), begin(name, PLACE));
     let says = format!(
         "This was open in {} of {name} and may not be in the file: {}",
         look::unseen::spelled(&place),
