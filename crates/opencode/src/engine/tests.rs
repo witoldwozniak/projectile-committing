@@ -432,10 +432,13 @@ fn an_answer_without_a_session_is_none_and_the_question_stays_open() {
     let again = asked.take(&code);
     assert!(again.contains(&"lookup ses_root".to_owned()) && !again.contains(&"lookup ".to_owned()), "{again:?}");
     // Nor when everything is read again after a lost connection.
-    code.hear(Incoming::Reconnected);
-    code.hear_lists(Vec::new());
-    let again = asked.take(&code);
-    assert!(!again.iter().any(|asked| asked.ends_with(' ')), "{again:?}");
+    for _ in 0..2 {
+        code.hear(Incoming::Reconnected);
+        code.hear_lists(vec![theirs::parse_session(&Value::Null)]);
+        let again = asked.take(&code);
+        assert!(!again.iter().any(|asked| asked.ends_with(' ')), "{again:?}");
+    }
+    assert!(window.hear(&mut code).session("").is_none());
 }
 
 #[test]
