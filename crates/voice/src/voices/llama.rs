@@ -4,7 +4,7 @@
 use std::io::{BufRead, BufReader, Read};
 use std::net::TcpListener;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,23 +12,53 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::{Model, Out, exists};
+use crate::patience::{Ended, receive};
 use crate::store::Invented;
 
 /// The biggest one takes half a minute to load from a slow disk.
 const LOADS: Duration = Duration::from_secs(120);
 
+/// Reverb stops after 20 seconds of speech, which is about 320 letters, and says that it's done. Kokoro and Reverb also
+/// send nothing before all of it is ready, so short pieces are heard sooner.
+const LONGEST: usize = 160;
+
+/// Nothing comes of a text for so long only when the program hangs. Kokoro takes 8 seconds for 185 letters on 4 processor
+/// cores, and this leaves a slower computer eight times as long.
+fn hangs(text: &str) -> Duration {
+    Duration::from_secs_f32(15.0 + 0.3 * text.chars().count() as f32)
+}
+
 pub struct Llama {
-    server: Child,
-    agent: ureq::Agent,
-    address: String,
-    key: String,
+    how: How,
+    server: Server,
     voice: Option<String>,
     language: String,
     /// The voice that speaks, as a recording that the model made itself.
     like: Option<String>,
     rate: usize,
-    /// The last lines that the server wrote, to say why it stopped.
+}
+
+/// What it takes to start the program, also again.
+struct How {
+    program: PathBuf,
+    model: PathBuf,
+    sound: PathBuf,
+}
+
+/// The program while it runs.
+struct Server {
+    process: Child,
+    agent: ureq::Agent,
+    address: String,
+    key: String,
+    /// The last lines that it wrote, to say why it stopped.
     log: Arc<Mutex<Vec<String>>>,
+}
+
+/// What comes back for a sentence.
+enum Piece {
+    Rate(usize),
+    Sound(Vec<u8>),
 }
 
 impl Llama {
@@ -42,18 +72,129 @@ impl Llama {
     ) -> Result<Llama, String> {
         exists(model)?;
         exists(sound)?;
+        let how = How { program: program.into(), model: model.into(), sound: sound.into() };
+        let mut started = Llama { server: Server::start(&how)?, how, voice, language, like: None, rate: 0 };
+        if let Some(invented) = invented {
+            started.invent(invented)?;
+        }
+        Ok(started)
+    }
+
+    /// This model makes up a new voice for each sentence, unless it gets a recording. So it describes one first, and
+    /// speaks like that from then on. Nobody's voice is copied.
+    fn invent(&mut self, invented: &Invented) -> Result<(), String> {
+        let mut sound = Vec::new();
+        let text = format!("({}){}", invented.voice, invented.says);
+        self.say(&text, &mut |piece| {
+            sound.extend_from_slice(piece);
+            true
+        })?;
+        self.like = Some(base64(&crate::sound::wav(&sound, self.rate)));
+        Ok(())
+    }
+
+    /// Says it, and starts the program again if it has died or hangs. The sentence then goes on where it was.
+    fn say(&mut self, text: &str, out: Out) -> Result<(), String> {
+        let mut said = 0;
+        if self.ask(text, &mut said, out).is_ok() {
+            return Ok(());
+        }
+        self.server = Server::start(&self.how)?;
+        self.ask(text, &mut said, out)
+    }
+
+    /// `said` counts the samples that were given to `out`. So many are left out at the beginning.
+    fn ask(&mut self, text: &str, said: &mut usize, out: Out) -> Result<(), String> {
+        let mut ask = json!({
+            "input": text,
+            "lang": self.language,
+            "response_format": "pcm16",
+            "stream": true,
+            "seed": 1,
+        });
+        if let Some(voice) = &self.voice {
+            ask["voice"] = json!(voice);
+        }
+        if let Some(like) = &self.like {
+            ask["speaker_ref_b64"] = json!(like);
+        }
+        let request = self
+            .server
+            .agent
+            .post(format!("{}/tts", self.server.address))
+            .header("Authorization", format!("Bearer {}", self.server.key))
+            .header("Content-Type", "application/json");
+        let source = move |send: &dyn Fn(Piece) -> bool| speak(request, &ask.to_string(), send);
+        let (mut waiting, mut known) = (Vec::new(), *said);
+        let rate = &mut self.rate;
+        let patience = hangs(text);
+        let ended = receive(patience, source, &mut |piece| {
+            match piece {
+                // Whoever stops reading makes the server stop too.
+                None => return Ok(out(&[])),
+                Some(Piece::Rate(new)) => *rate = new,
+                Some(Piece::Sound(bytes)) => waiting.extend(bytes),
+            }
+            let samples: Vec<f32> =
+                waiting.as_chunks::<2>().0.iter().map(|two| f32::from(i16::from_le_bytes(*two)) / 32768.0).collect();
+            // Half a sample can be left.
+            waiting.drain(..samples.len() * 2);
+            let new = &samples[known.min(samples.len())..];
+            known -= samples.len() - new.len();
+            *said += new.len();
+            Ok(new.is_empty() || out(new))
+        });
+        match ended {
+            Ok(Ended::Complete | Ended::Unwanted) => Ok(()),
+            Ok(Ended::Silent) => {
+                Err(self.server.failed(&format!("nothing came of it for {} seconds", patience.as_secs())))
+            }
+            Err(why) => Err(self.server.failed(&why)),
+        }
+    }
+}
+
+/// Asks the server for a sentence, and sends on what comes.
+fn speak(
+    request: ureq::RequestBuilder<ureq::typestate::WithBody>,
+    ask: &str,
+    send: &dyn Fn(Piece) -> bool,
+) -> Result<(), String> {
+    let mut answer = request.send(ask).map_err(|why| why.to_string())?;
+    if !answer.status().is_success() {
+        let why = answer.body_mut().read_to_string().unwrap_or_default();
+        return Err(format!("it answered {}: {why}", answer.status()));
+    }
+    let kind = answer.headers().get("content-type").and_then(|kind| kind.to_str().ok()).unwrap_or_default();
+    let rate = kind.split(';').find_map(|part| part.trim().strip_prefix("rate="));
+    let rate = rate.and_then(|rate| rate.parse().ok()).ok_or("it doesn't say its rate")?;
+    let mut wanted = send(Piece::Rate(rate));
+    let mut from = answer.body_mut().as_reader();
+    let mut buffer = vec![0; 1 << 14];
+    while wanted {
+        let count = from.read(&mut buffer).map_err(|why| why.to_string())?;
+        if count == 0 {
+            break;
+        }
+        wanted = send(Piece::Sound(buffer[..count].to_vec()));
+    }
+    Ok(())
+}
+
+impl Server {
+    fn start(how: &How) -> Result<Server, String> {
         // Free a moment ago. If another program is quicker, the server says so and stops.
         let port = TcpListener::bind("127.0.0.1:0")
             .and_then(|listener| listener.local_addr())
             .map_err(|why| format!("There is no free port for the voice: {why}"))?
             .port();
         let key = format!("{:032x}", rand::random::<u128>());
-        let mut command = Command::new(program);
+        let mut command = Command::new(&how.program);
         command
             .arg("--model")
-            .arg(model)
+            .arg(&how.model)
             .arg("--mmproj")
-            .arg(sound)
+            .arg(&how.sound)
             .args(arguments(port))
             .env("LLAMA_API_KEY", &key)
             .stdin(Stdio::null())
@@ -70,9 +211,9 @@ impl Llama {
                 }
             });
         }
-        let mut server = command.spawn().map_err(|why| format!("{} can't start: {why}", program.display()))?;
+        let mut process = command.spawn().map_err(|why| format!("{} can't start: {why}", how.program.display()))?;
         let log = Arc::new(Mutex::new(Vec::new()));
-        let (written, lines) = (log.clone(), BufReader::new(server.stderr.take().expect("it is a pipe")));
+        let (written, lines) = (log.clone(), BufReader::new(process.stderr.take().expect("it is a pipe")));
         std::thread::spawn(move || {
             for line in lines.lines().map_while(Result::ok) {
                 let mut log = written.lock().expect("nobody panics with it");
@@ -82,28 +223,16 @@ impl Llama {
             }
         });
         let config = ureq::Agent::config_builder().http_status_as_error(false).proxy(None).build();
-        let mut started = Llama {
-            server,
-            agent: config.into(),
-            address: format!("http://127.0.0.1:{port}"),
-            key,
-            voice,
-            language,
-            like: None,
-            rate: 0,
-            log,
-        };
+        let address = format!("http://127.0.0.1:{port}");
+        let mut started = Server { process, agent: config.into(), address, key, log };
         started.wait()?;
-        if let Some(invented) = invented {
-            started.invent(invented)?;
-        }
         Ok(started)
     }
 
     fn wait(&mut self) -> Result<(), String> {
         let begin = Instant::now();
         loop {
-            if let Ok(Some(status)) = self.server.try_wait() {
+            if let Ok(Some(status)) = self.process.try_wait() {
                 return Err(self.failed(&format!("it stopped ({status})")));
             }
             let health = format!("{}/health", self.address);
@@ -122,72 +251,6 @@ impl Llama {
         let last = log.iter().rev().find(|line| line.contains(" E ")).or(log.last());
         format!("The voice's program llama-server failed: {why}. {}", last.map_or("", |line| line.trim()))
     }
-
-    /// This model makes up a new voice for each sentence, unless it gets a recording. So it describes one first, and
-    /// speaks like that from then on. Nobody's voice is copied.
-    fn invent(&mut self, invented: &Invented) -> Result<(), String> {
-        let mut sound = Vec::new();
-        let text = format!("({}){}", invented.voice, invented.says);
-        self.ask(&text, &mut |piece| {
-            sound.extend_from_slice(piece);
-            true
-        })?;
-        self.like = Some(base64(&crate::sound::wav(&sound, self.rate)));
-        Ok(())
-    }
-
-    fn ask(&mut self, text: &str, out: Out) -> Result<(), String> {
-        let mut ask = json!({
-            "input": text,
-            "lang": self.language,
-            "response_format": "pcm16",
-            "stream": true,
-            "seed": 1,
-        });
-        if let Some(voice) = &self.voice {
-            ask["voice"] = json!(voice);
-        }
-        if let Some(like) = &self.like {
-            ask["speaker_ref_b64"] = json!(like);
-        }
-        let mut answer = self
-            .agent
-            .post(format!("{}/tts", self.address))
-            .header("Authorization", format!("Bearer {}", self.key))
-            .header("Content-Type", "application/json")
-            .send(ask.to_string())
-            .map_err(|why| self.failed(&why.to_string()))?;
-        if !answer.status().is_success() {
-            let why = answer.body_mut().read_to_string().unwrap_or_default();
-            return Err(self.failed(&format!("it answered {}: {why}", answer.status())));
-        }
-        let kind = answer.headers().get("content-type").and_then(|kind| kind.to_str().ok()).unwrap_or_default();
-        let rate = kind.split(';').find_map(|part| part.trim().strip_prefix("rate="));
-        self.rate = rate.and_then(|rate| rate.parse().ok()).ok_or_else(|| self.failed("it doesn't say its rate"))?;
-        let mut from = answer.body_mut().as_reader();
-        let (mut buffer, mut filled) = (vec![0; 1 << 14], 0);
-        loop {
-            let count = from.read(&mut buffer[filled..]).map_err(|why| self.failed(&why.to_string()))?;
-            if count == 0 {
-                return Ok(());
-            }
-            filled += count;
-            let samples: Vec<f32> = buffer[..filled]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|two| f32::from(i16::from_le_bytes(*two)) / 32768.0)
-                .collect();
-            // Half a sample can be left.
-            let used = samples.len() * 2;
-            buffer.copy_within(used..filled, 0);
-            filled -= used;
-            // Whoever stops reading makes the server stop too.
-            if !samples.is_empty() && !out(&samples) {
-                return Ok(());
-            }
-        }
-    }
 }
 
 /// Only programs on this computer reach it, and only with the key. It asks nothing of the network.
@@ -202,19 +265,23 @@ impl Model for Llama {
         self.rate
     }
 
+    fn longest(&self) -> usize {
+        LONGEST
+    }
+
     fn speak(&mut self, text: &str, out: Out) -> Result<(), String> {
         if self.like.is_some() {
             // This model takes a remark in parentheses for a description of the voice, and doesn't say it.
-            return self.ask(&without_parentheses(text), out);
+            return self.say(&without_parentheses(text), out);
         }
-        self.ask(text, out)
+        self.say(text, out)
     }
 }
 
-impl Drop for Llama {
+impl Drop for Server {
     fn drop(&mut self) {
-        self.server.kill().ok();
-        self.server.wait().ok();
+        self.process.kill().ok();
+        self.process.wait().ok();
     }
 }
 

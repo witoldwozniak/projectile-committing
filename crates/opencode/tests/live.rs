@@ -1690,6 +1690,36 @@ fn files_are_found_read_written_and_watched() {
     assert!(changes[0].patch.as_ref().unwrap().contains("-Old\n+Newer"));
 }
 
+#[test]
+fn a_large_file_can_always_be_read_and_changed_again() {
+    let mut live = Live::start(&json!({"rules": []}), "project", &[("notes.md", "# Notes\n")]);
+    let (directory, path) = (live.folder(), "large.txt".to_owned());
+    let write = |live: &mut Live, size: usize, from: Option<String>| {
+        let (directory, path, text) = (directory.clone(), path.clone(), "x".repeat(size));
+        let ticket = live.send(Command::Write { directory, path, text, from });
+        live.answer(ticket)
+    };
+    // OpenCode's client stops at 16 MB when nobody says otherwise.
+    let mut from = None;
+    for size in [17 << 20, 18 << 20] {
+        let Update::Written { version, .. } = write(&mut live, size, from) else {
+            panic!("{size} bytes weren't written")
+        };
+        from = Some(version);
+    }
+    let Update::Refused { why: Refusal::Failed(why), .. } = write(&mut live, (64 << 20) + 1, from.clone()) else {
+        panic!("it couldn't have been read again")
+    };
+    assert!(why.contains("65 MB") && !why.contains("/api/"), "{why}");
+    let ticket = live.send(Command::Read { directory: live.folder(), path: path.clone() });
+    assert!(matches!(live.answer(ticket), Update::File { version, .. } if Some(&version) == from.as_ref()));
+
+    std::fs::write(live.project.join(&path), "x".repeat((64 << 20) + 1)).unwrap();
+    let ticket = live.send(Command::Read { directory: live.folder(), path });
+    let Update::Refused { why, .. } = live.answer(ticket) else { panic!("it is too large") };
+    assert_eq!(why.words(), "large.txt is larger than 64 MB.");
+}
+
 #[cfg(unix)]
 #[test]
 fn nothing_is_written_through_a_link() {
