@@ -30,7 +30,7 @@ use crate::computer::Computer;
 use crate::engine::{PAGE, now, plain};
 use crate::files;
 use crate::going_back::{self, Lost};
-use crate::guard::{self, Loading, Looked, Shared, Stopped, guard};
+use crate::guard::{self, Answers, Loading, Looked, Shared, Stopped, guard};
 use crate::halts::{Details, Note};
 use crate::outdated;
 use crate::permissions;
@@ -156,6 +156,10 @@ pub(crate) enum What {
         answer: Answer,
         /// Whether it would allow a change of files, which may have been changed since.
         changes: bool,
+    },
+    /// Whether it is known by now who answers in `directory`.
+    WhoAnswers {
+        directory: String,
     },
     /// The person read `session` until then.
     Viewed {
@@ -291,6 +295,20 @@ pub(crate) enum Why {
 /// What came back.
 pub(crate) enum Heard {
     Update(Update),
+    /// A message went out in `session` with an agent that the person picked.
+    Picked {
+        session: String,
+    },
+    /// Who would answer in `directory` now.
+    AnswersNow {
+        directory: String,
+        answers: Answers,
+    },
+    /// Who answers in a new conversation of the person in `directory`.
+    Answers {
+        directory: String,
+        answers: Answers,
+    },
     /// The message `id` wasn't sent.
     NotSent {
         session: String,
@@ -640,8 +658,9 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             let id = prompt.id.clone().expect("every message has one");
             match send(server, shared, &session, permissions, &prompt, unnamed).await {
                 Ok(looked) => {
+                    let picked = prompt.agent.is_some().then(|| Heard::Picked { session: session.clone() });
                     let accepted = Heard::Incoming(Incoming::PromptAccepted { session, id });
-                    std::iter::once(accepted).chain(looked.map(Heard::Settings)).collect()
+                    std::iter::once(accepted).chain(looked.map(Heard::Settings)).chain(picked).collect()
                 }
                 Err(Stopped::Wire(error)) => vec![Heard::Incoming(Incoming::SendFailed { session, id, error })],
                 Err(stopped) => vec![Heard::NotSent { session, id, why: stopped.why() }],
@@ -662,6 +681,10 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
                 return vec![refused(ticket, why)];
             }
             done(ticket, server.cancel_inbox(&session, &message).await)
+        }
+        What::WhoAnswers { directory } => {
+            let answers = guard::who_answers_now(server, &directory).await;
+            vec![Heard::AnswersNow { directory, answers }]
         }
         What::Requeue { session, change, runs } => {
             let done = Heard::Requeued { session: session.clone() };
@@ -918,16 +941,22 @@ async fn read_already(server: &Server, session: &str, message: &str) -> Option<R
 async fn start(server: &Server, shared: &Shared, new: New) -> Vec<Heard> {
     let (session, id) = (new.session.clone(), new.prompt.id.clone().expect("every message has one"));
     match create(server, shared, new).await {
-        Ok((info, looked)) => {
+        Ok((info, looked, answers)) => {
             let told = [Incoming::Created(info, None), Incoming::PromptAccepted { session, id }];
-            told.map(Heard::Incoming).into_iter().chain(looked.map(Heard::Settings)).collect()
+            let told = told.map(Heard::Incoming).into_iter().chain(looked.map(Heard::Settings));
+            told.chain(answers).collect()
         }
         Err(Stopped::Wire(error)) => vec![Heard::Incoming(Incoming::SendFailed { session, id, error })],
         Err(stopped) => vec![Heard::NotSent { session, id, why: stopped.why() }],
     }
 }
 
-async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::SessionInfo, Option<Looked>), Stopped> {
+/// The new session, and what else the window hears of it.
+async fn create(
+    server: &Server,
+    shared: &Shared,
+    new: New,
+) -> Result<(theirs::SessionInfo, Option<Looked>, Option<Heard>), Stopped> {
     let New { session, place, parent, permissions, mut prompt } = new;
     let id = prompt.id.clone().expect("every message has one");
     let directory = match place {
@@ -941,7 +970,7 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
             server.create_worktree(&place.project_id, &of, branch.as_deref()).await?
         }
     };
-    let mut looked = None;
+    let (mut looked, mut answers) = (None, None);
     let mut body = json!({"id": session, "location": {"directory": directory}});
     if let Some(parent) = &parent {
         body["parentID"] = parent.as_str().into();
@@ -954,8 +983,15 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
     }
     // OpenCode takes its default agent for a session without one, and never says which that is. The window has to know it. A
     // thread isn't the person's to talk in, so that agent isn't meant for it.
-    if prompt.agent.is_none() && parent.is_none() {
-        prompt.agent = guard::agent_for_new(server, shared, &directory, &id).await?;
+    if parent.is_none() {
+        let told = match &prompt.agent {
+            Some(picked) => Answers::Agent(picked.to_string()),
+            None => guard::agent_for_new(server, shared, &directory, &id).await?,
+        };
+        if let Answers::Agent(agent) = &told {
+            prompt.agent = Some(agent.as_str().into());
+        }
+        answers = Some(Heard::Answers { directory: directory.clone(), answers: told });
     }
     if let Some(agent) = prompt.agent.take() {
         body["agent"] = agent.into();
@@ -981,7 +1017,7 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
         Ok(server.get(&at(&session, "")).await?)
     };
     match first.await {
-        Ok(info) => Ok((parse_session(&info["data"]), looked)),
+        Ok(info) => Ok((parse_session(&info["data"]), looked, answers)),
         Err(stopped) => {
             // Nothing was said in it. When the answer got lost, the message may be there, so it stays.
             if !matches!(&stopped, Stopped::Wire(error) if !never_arrived(error)) {
