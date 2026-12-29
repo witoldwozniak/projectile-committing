@@ -107,7 +107,7 @@ pub fn colors(look: &Look) -> Pal {
 fn chat(s: &App, p: &Pal, alone: bool) -> El {
     // What waits stands above the bar of a thread that is switched to voice, because the microphone stays open.
     let request = approvals::request(s, p);
-    let write = || if s.writes() { text_box::view(s) } else { projects::thread_foot(s, p) };
+    let write = || if s.writes() { text_box::view(s) } else { projects::thread_foot(s) };
     let foot = voice::view(s).or_else(|| request.is_none().then(write));
     rune::col()
         .key("chat")

@@ -2109,22 +2109,105 @@ fn home_can_list_every_task() {
 }
 
 /// The tracker keeps only the last change of a task, so the window remembers what the user agreed to.
+/// Somebody changes the first task that waits. When the user starts it, their word comes first, as the window saves it.
+fn tells(s: &mut Window, by: tracker::Author, change: &dyn Fn(&mut tracker::Task)) {
+    use tracker::{Author, Content, Happened, TaskState, Update as Tracked};
+    let mut record = s.store.records.get("task_next_0").unwrap().clone();
+    let Content::Task(task) = &mut record.content else { panic!("it is a task") };
+    let ran = task.state == TaskState::Working;
+    change(task);
+    let starts = by == Author::User && task.state == TaskState::Working && !ran;
+    (record.revision, record.changed) = (record.revision + 1, tracker::Mark { by, at: s.now });
+    let mut updates = vec![record.clone()];
+    if starts {
+        let mut word = sample::gives("task_next_0", 0, "");
+        let Content::Event(event) = &mut word.content else { panic!("it is an event") };
+        (event.what, event.who, event.at) = (Happened::Started, Author::User, s.now);
+        (word.id, word.made) =
+            (format!("event_starts_{}", record.revision), tracker::Mark { by: Author::User, at: s.now });
+        updates.insert(0, word);
+    }
+    for record in updates {
+        let update = Tracked::Record(Box::new(record));
+        s.hear_tracker(update.clone());
+        hear_tracker(s, &update, &mut Tx::default());
+    }
+}
+
+/// Whoever drags a task hasn't read what somebody made of it.
+#[test]
+fn moving_a_task_is_no_agreement_to_what_an_agent_changed() {
+    use tracker::{Author, TaskState};
+    use types::agents::PermissionMode;
+    let agent = || Author::Agent("ses_land".into());
+    let mut stage = waiting_task(|_| {}, vec![]);
+    tells(&mut stage, Author::User, &|task| {
+        (task.state, task.session, task.permissions) = (TaskState::Next, None, Some(PermissionMode::AskFirst));
+    });
+    stage.now += bits::MINUTE;
+    tells(&mut stage, agent(), &|task| {
+        (task.permissions, task.check) = (Some(PermissionMode::FullAccess), "Push it.".into());
+    });
+    tells(&mut stage, Author::User, &|task| task.position += 5.0);
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    let mut said = |change: &dyn Fn(&mut Window)| {
+        drawn.update(|s, _| change(s));
+        settle(&mut drawn);
+        let said = words(&mut drawn);
+        let line = said.lines().find(|line| line.contains(" (before: ")).unwrap_or_default();
+        (line.contains("Permissions: Full access"), line.contains("Check: "))
+    };
+    assert_eq!(said(&|_| {}), (true, true));
+    // What the user changes themselves they have read.
+    assert_eq!(said(&|s| tells(s, Author::User, &|task| task.check = "It rings.".into())), (true, false));
+    // Another window that opens now knows the same.
+    assert_eq!(
+        said(&|s| {
+            let update = tracker::Update::All(s.store.records.iter().cloned().collect());
+            hear_tracker(s, &update, &mut Tx::default());
+        }),
+        (true, false)
+    );
+    // The start is the word about all of it. Moving it while it works isn't.
+    assert_eq!(said(&|s| tells(s, Author::User, &|task| task.state = TaskState::Working)), (false, false));
+    let raised = said(&|s| {
+        tells(s, agent(), &|task| (task.session, task.check) = (Some("ses_stairs".into()), "Push it.".into()));
+        s.now += bits::MINUTE;
+        tells(s, Author::User, &|task| task.position += 5.0);
+    });
+    assert_eq!(raised, (false, true));
+
+    // One that is moved between the start and the plugin is still the one that the user started.
+    let mut stage = waiting_task(|_| {}, vec![]);
+    tells(&mut stage, Author::User, &|task| {
+        (task.state, task.session, task.agent) = (TaskState::Working, None, None);
+    });
+    stage.now += bits::MINUTE;
+    tells(&mut stage, Author::User, &|task| task.position += 5.0);
+    tells(&mut stage, agent(), &|task| {
+        (task.state, task.session, task.agent) = (TaskState::Failed, Some("ses_stairs".into()), Some("builder".into()));
+    });
+    assert_eq!(stage.part.kept.agreed["task_next_0"].get("Role").map(String::as_str), Some("builder"));
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(!said.contains(" this at") && said.contains("Role: builder"), "{said}");
+
+    // Nobody agreed to a task that an agent made, whoever moved it.
+    let mut stage = waiting_task(|_| {}, vec![]);
+    let mut theirs = stage.store.records.get("task_next_0").unwrap().clone();
+    (theirs.made.by, theirs.revision) = (agent(), theirs.revision + 1);
+    stage.hear_tracker(tracker::Update::Record(Box::new(theirs)));
+    tells(&mut stage, Author::User, &|task| task.position += 5.0);
+    assert!(!stage.part.kept.agreed.contains_key("task_next_0"));
+}
+
 #[test]
 fn home_says_who_changed_what_the_user_agreed_to() {
     use tracker::{Author, Record, TaskState, Update as Tracked};
     use types::agents::PermissionMode;
     let coordinator = || Author::Agent(LIGHTHOUSE_COORDINATOR.into());
     let mut stage = worked_on(TaskState::Failed, vec![]);
-    let tells = |s: &mut Window, by: Author, change: &dyn Fn(&mut tracker::Task)| {
-        let mut record = s.store.records.get("task_next_0").unwrap().clone();
-        let tracker::Content::Task(task) = &mut record.content else { panic!("it is a task") };
-        change(task);
-        record.changed.by = by;
-        record.changed.at = s.now;
-        let update = Tracked::Record(Box::new(Record { revision: record.revision + 1, ..record }));
-        s.hear_tracker(update.clone());
-        hear_tracker(s, &update, &mut Tx::default());
-    };
     let shown = |stage: Window| {
         let mut drawn = drawn_in(stage, (1300.0, 3000.0));
         settle(&mut drawn);
@@ -2180,6 +2263,10 @@ fn home_says_who_changed_what_the_user_agreed_to() {
             (task.state, task.permissions) = (TaskState::Working, Some(PermissionMode::AcceptEdits))
         });
     });
+    // It is said while it works too, beside "Stop".
+    settle(&mut drawn);
+    let works = words(&mut drawn);
+    assert!(drawn.find("stop-task_next_0").is_some() && works.contains("#land changed this at"), "{works}");
     drawn.update(|s, _| tells(s, Author::User, &|task| task.state = TaskState::Failed));
     settle(&mut drawn);
     let said = words(&mut drawn);
@@ -2250,15 +2337,6 @@ fn what_the_user_left_open_is_not_filled_in_unseen() {
             &["tasks added this at 15:04. Check: Push it"],
         ),
     ];
-    let tells = |s: &mut Window, by: Author, change: &dyn Fn(&mut Task)| {
-        let mut record = s.store.records.get("task_next_0").unwrap().clone();
-        let tracker::Content::Task(task) = &mut record.content else { panic!("it is a task") };
-        change(task);
-        (record.revision, record.changed) = (record.revision + 1, tracker::Mark { by, at: s.now });
-        let update = Tracked::Record(Box::new(record));
-        s.hear_tracker(update.clone());
-        hear_tracker(s, &update, &mut Tx::default());
-    };
     for (what, changes, wanted) in cases {
         let mut stage = waiting_task(|_| {}, vec![]);
         tells(&mut stage, Author::User, &|task| {
@@ -2289,6 +2367,34 @@ fn what_the_user_left_open_is_not_filled_in_unseen() {
         let said = words(&mut drawn);
         let unknown = said.contains("This was added since you agreed to it.");
         assert_eq!((unknown, said.contains(" added this at")), (!wanted.is_empty(), false), "{what}: {said}");
+    }
+    // The window closes right after the start, and the next one hears only what became of it.
+    for (fills, wanted) in [(false, false), (true, true)] {
+        let mut stage = waiting_task(|_| {}, vec![]);
+        tells(&mut stage, Author::User, &|task| {
+            (task.state, task.agent, task.session) = (TaskState::Working, None, None);
+            task.check = String::new();
+        });
+        let mut again = waiting_task(|_| {}, vec![]);
+        again.kept.clone_from(&stage.kept);
+        again.part.kept = stage.part.kept.clone();
+        tells(&mut stage, program(), &takes);
+        tells(&mut stage, agent(), &|task| {
+            task.state = TaskState::Failed;
+            if fills {
+                task.check = "Push it.".into();
+            }
+        });
+        let update = Tracked::All(stage.store.records.iter().cloned().collect());
+        again.hear_tracker(update.clone());
+        hear_tracker(&mut again, &update, &mut Tx::default());
+        assert!(again.part.kept.untaken.is_empty());
+        let mut drawn = drawn_in(again, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let said = words(&mut drawn);
+        assert_eq!(said.contains("since you agreed to it"), wanted, "{said}");
+        assert_eq!(said.contains("This was added since you agreed to it. Check: Push it"), wanted, "{said}");
+        assert!(!said.contains("Role: builder. "), "{said}");
     }
     // The user's own check isn't left open, so the usual one doesn't take its place unseen.
     let mut stage = waiting_task(|_| {}, vec![]);
