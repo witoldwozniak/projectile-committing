@@ -14,8 +14,9 @@ import { changes, isKept, names, PERHAPS, WHY } from "./guard.ts"
 import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
 import { loses } from "./made.ts"
+import { forCommands, hold, serverOnly, values } from "./ours.ts"
 import { type Env, hidden, run } from "./run.ts"
-import { own as ownPass, Secrets, TOKEN } from "./secrets.ts"
+import { own as ownPass, Secrets } from "./secrets.ts"
 import { Problem, SetupFile } from "./setup.ts"
 import { Settings } from "./settings.ts"
 import { shells as sharedShells } from "./shells.ts"
@@ -25,13 +26,14 @@ import { refused, type Thread } from "./threads.ts"
 import { Tracker } from "./tracker.ts"
 import { worktrees } from "./worktree.ts"
 
+// Here and not in `setup`: OpenCode starts MCP servers and other programs as soon as the plugins are loaded.
+hold()
+
 const ID = "projectile-committing.setups"
 
 /** The version of what the window can ask and rely on. It grows when that changes. */
 const VERSION = 1
 
-/** What the server knows and no command of an agent gets. */
-const SERVER_ONLY = ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD", TOKEN]
 /** One that is shorter than this is no real sign-in, and hiding it would tear holes into every text. */
 const SHORTEST = 8
 /** How long a call waits for the plugin to start. */
@@ -107,7 +109,7 @@ const plugin: Plugin.Plugin = {
 		})
 		let prepare: Parameters<typeof ctx.shell.hook<"create.before">>[1] | undefined
 		await ctx.shell.hook("create.before", (event) => {
-			for (const name of SERVER_ONLY) delete event.env[name]
+			for (const name of serverOnly()) delete event.env[name]
 			return prepare?.(event)
 		})
 		// Also before the rest, so that no automation runs that isn't asked about.
@@ -128,9 +130,13 @@ const plugin: Plugin.Plugin = {
 				await automations.look()
 				return {}
 			},
-			take_sign_in: async (input) => {
+			take_sign_in: async (input, { error }) => {
 				const { token, agents } = input as unknown as { token: string; agents?: string }
-				secrets.take(token, agents)
+				try {
+					secrets.take(token, agents)
+				} catch (problem) {
+					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
+				}
 				return {}
 			},
 			check_sign_in: async (_, { error }) => {
@@ -153,7 +159,7 @@ const plugin: Plugin.Plugin = {
 			},
 		})
 		/** Everything that no output may show: the project's secrets, and the sign-ins of the server and the tracker. */
-		const hiding = () => [...secrets.values, ...[...SERVER_ONLY, "GH_TOKEN"].map((name) => (process.env[name] ?? "").replace(/^PROTON_PASS_PERSONAL_ACCESS_TOKEN=/, "")), ...tracker.tokens()].filter((value) => value.length >= SHORTEST || secrets.values.includes(value))
+		const hiding = () => [...secrets.values, ...values().map((value) => value.replace(/^PROTON_PASS_PERSONAL_ACCESS_TOKEN=/, "")), ...tracker.tokens()].filter((value) => value.length >= SHORTEST || secrets.values.includes(value))
 
 		const start = async (keep: (registration: Registration) => void) => {
 			await settings.remember()
@@ -175,8 +181,8 @@ const plugin: Plugin.Plugin = {
 			/** What a command in `cwd` gets, on top of `base`, and which of it are secrets. */
 			const environment = async (cwd: string, base: Env, withhold = false): Promise<{ env: Env; secret: string[]; envrc: Envrc }> => {
 				const { all, own, general } = file.of(home)
-				const env: Env = { ...base }
-				for (const name of SERVER_ONLY) delete env[name]
+				const env: Env = { ...base, ...forCommands() }
+				for (const name of serverOnly()) delete env[name]
 				const reading = withhold ? Object.fromEntries(Object.keys(all.secrets).map((name) => [name, undefined])) : secrets.read(all.secrets)
 				const [envrc, values] = await Promise.all([direnv.read(cwd, env), reading])
 				const loaded = envrc.state === "loaded" ? envrc.variables : {}
@@ -551,8 +557,8 @@ const plugin: Plugin.Plugin = {
 				// Before the tools: `pass-cli` is one of them, and shows this sign-in.
 				const pass = await secrets.signIn()
 				// The tools are shown also when a secret can't be read: maybe that is why.
-				const env = { ...process.env, ...ownPass(), ...all.variables }
-				for (const name of SERVER_ONLY) delete (env as Env)[name]
+				const env: Env = { ...process.env, ...forCommands(), ...ownPass(), ...all.variables }
+				for (const name of serverOnly()) delete env[name]
 				const tools = envrc ? await lookAtTools() : await Promise.all([...reaches(all.tools).keys()].map((name) => look(name, directory, env, hiding())))
 				// One that is off isn't in OpenCode's list any more, so its name is its id.
 				const skills = new Map(Object.keys(all.skills).map((id) => [id, id]))
