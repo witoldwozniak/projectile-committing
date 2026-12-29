@@ -104,6 +104,9 @@ pub fn of_server(message: &str) -> String {
     if let Some(branch) = message.strip_prefix("fatal: invalid reference: ") {
         return format!("There is no branch \"{branch}\" here");
     }
+    if message.contains("contains modified or untracked files") {
+        return "There are new or changed files in it".to_owned();
+    }
     // Git says so before each of its own.
     let message = message.strip_prefix("fatal: ").unwrap_or(message);
     match message.rsplit_once(": ") {
@@ -186,6 +189,10 @@ pub mod tests {
             ("PTY session not found: pty_x", "This terminal isn't there any more"),
             ("fatal: invalid reference: lamps", "There is no branch \"lamps\" here"),
             ("fatal: 'lamps' is already used by worktree at '/work'", "'lamps' is already used by worktree at '/work'"),
+            (
+                "fatal: '/lamps' contains modified or untracked files, use --force to delete it",
+                "There are new or changed files in it",
+            ),
             ("The file is too large.", "The file is too large."),
         ] {
             assert_eq!(of_server(theirs), ours);
