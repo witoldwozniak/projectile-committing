@@ -31,6 +31,13 @@ export interface Session {
 	time: { created: number; updated: number; busy?: number; idle?: number }
 }
 
+/** The error of a model, or of what is around it. */
+export interface Failure {
+	type?: string
+	message?: string
+	response?: { body?: string }
+}
+
 export interface Agent {
 	id: string
 	mode?: string
@@ -213,8 +220,15 @@ export class Harness {
 		}
 	}
 
-	async stop(sessionID: string) {
-		await within("the end of a run", this.ctx().session.interrupt({ sessionID } as any))
+	/** Why the last run of a conversation failed. */
+	async failure(sessionID: string): Promise<Failure | undefined> {
+		const messages = (await within("a conversation", this.ctx().session.context({ sessionID } as any))) as unknown as { type: string; error?: Failure }[]
+		return messages.findLast(({ type }) => type === "assistant")?.error
+	}
+
+	/** `goes_on`: with what was written to it meanwhile, which is lost otherwise. */
+	async stop(sessionID: string, goes_on = false) {
+		await within("the end of a run", this.ctx().session.interrupt({ sessionID, ...(goes_on && { resume: true }) } as any))
 	}
 
 	async trees(projectID: string): Promise<string[]> {
