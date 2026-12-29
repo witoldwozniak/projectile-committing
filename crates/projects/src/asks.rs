@@ -680,6 +680,10 @@ fn parts(task: &Task) -> BTreeMap<String, String> {
 /// What whoever starts a task fills in or puts elsewhere, such as in a worktree of its own.
 const FILLED_IN: [&str; 3] = ["Role", "Model", "Place"];
 
+/// The check that the plugin gives a task that has none, from `team/config/opencode.json`. Any other one is an order that
+/// somebody wrote, and is said. So is that of a user who changed it there.
+pub const USUAL_CHECK: &str = "The project's own checks pass, and a pull request is open";
+
 /// Remembers what the user agreed to: a task that they made or started. The tracker keeps only the last change, and that is
 /// often the plugin's, which notes the session.
 fn agrees<H: ProjectsHost>(s: &mut H, records: &[Record]) {
@@ -708,6 +712,9 @@ fn agrees<H: ProjectsHost>(s: &mut H, records: &[Record]) {
                     Some(words) => _ = kept.insert(name.to_owned(), words.clone()),
                     None => _ = kept.remove(name),
                 }
+            }
+            if !kept.contains_key("Check") && now.get("Check").is_some_and(|check| check == USUAL_CHECK) {
+                kept.insert("Check".into(), USUAL_CHECK.into());
             }
         }
         // Only what is different with this change is its author's. Between two lists of all records there can be many.

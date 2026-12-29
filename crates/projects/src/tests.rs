@@ -2200,6 +2200,13 @@ fn home_says_who_changed_what_the_user_agreed_to() {
     assert!(!left(&drawn.state));
 }
 
+#[test]
+fn the_usual_check_is_the_one_of_the_team() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../team/config/opencode.json");
+    let set = std::fs::read_to_string(path).unwrap();
+    assert!(set.contains(&format!("\"check\": \"{}\"", asks::USUAL_CHECK)));
+}
+
 /// What the user left open is filled in by whoever starts the task for them. Before that, or in another part, it is somebody's
 /// change like any other.
 #[test]
@@ -2208,7 +2215,12 @@ fn what_the_user_left_open_is_not_filled_in_unseen() {
     let program = || Author::Program("tasks".into());
     let agent = || Author::Agent("ses_land".into());
     let fills = |task: &mut Task| (task.agent, task.check) = (Some("coordinator".into()), "Push it.".into());
-    let takes = |task: &mut Task| (task.agent, task.session) = (Some("builder".into()), Some("ses_stairs".into()));
+    let takes = |task: &mut Task| {
+        (task.agent, task.session) = (Some("builder".into()), Some("ses_stairs".into()));
+        if task.check.is_empty() {
+            task.check = asks::USUAL_CHECK.into();
+        }
+    };
     type Change<'a> = (Author, Box<dyn Fn(&mut Task) + 'a>);
     let is = |state: TaskState| Box::new(move |task: &mut Task| task.state = state);
     let cases: Vec<(&str, Vec<Change>, &[&str])> = vec![
@@ -2238,17 +2250,17 @@ fn what_the_user_left_open_is_not_filled_in_unseen() {
             &["tasks added this at 15:04. Check: Push it"],
         ),
     ];
+    let tells = |s: &mut Window, by: Author, change: &dyn Fn(&mut Task)| {
+        let mut record = s.store.records.get("task_next_0").unwrap().clone();
+        let tracker::Content::Task(task) = &mut record.content else { panic!("it is a task") };
+        change(task);
+        (record.revision, record.changed) = (record.revision + 1, tracker::Mark { by, at: s.now });
+        let update = Tracked::Record(Box::new(record));
+        s.hear_tracker(update.clone());
+        hear_tracker(s, &update, &mut Tx::default());
+    };
     for (what, changes, wanted) in cases {
         let mut stage = waiting_task(|_| {}, vec![]);
-        let tells = |s: &mut Window, by: Author, change: &dyn Fn(&mut Task)| {
-            let mut record = s.store.records.get("task_next_0").unwrap().clone();
-            let tracker::Content::Task(task) = &mut record.content else { panic!("it is a task") };
-            change(task);
-            (record.revision, record.changed) = (record.revision + 1, tracker::Mark { by, at: s.now });
-            let update = Tracked::Record(Box::new(record));
-            s.hear_tracker(update.clone());
-            hear_tracker(s, &update, &mut Tx::default());
-        };
         tells(&mut stage, Author::User, &|task| {
             (task.state, task.agent, task.session) = (TaskState::Next, None, None);
             (task.check, task.model) = (String::new(), None);
@@ -2278,6 +2290,19 @@ fn what_the_user_left_open_is_not_filled_in_unseen() {
         let unknown = said.contains("This was added since you agreed to it.");
         assert_eq!((unknown, said.contains(" added this at")), (!wanted.is_empty(), false), "{what}: {said}");
     }
+    // The user's own check isn't left open, so the usual one doesn't take its place unseen.
+    let mut stage = waiting_task(|_| {}, vec![]);
+    let start = |task: &mut Task| (task.state, task.session) = (TaskState::Working, None);
+    let swaps = |task: &mut Task| {
+        (task.session, task.check) = (Some("ses_stairs".into()), asks::USUAL_CHECK.into());
+    };
+    tells(&mut stage, Author::User, &start);
+    tells(&mut stage, program(), &swaps);
+    tells(&mut stage, Author::User, &|task| task.state = TaskState::Failed);
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(said.contains("tasks changed this at") && said.contains("(before: The tests pass.)"), "{said}");
 }
 
 /// A wrong click on "Stop" is taken back with one more.
