@@ -429,7 +429,12 @@ test("a text that is opened while a new page loads is opened there", async () =>
   await page.keyboard.type("Three");
   await page.keyboard.press("Enter");
   expect(await saved()).toEqual([next.replace("Two", "Three")]);
-  // One that isn't there any more isn't opened, and nothing waits for it.
+  expect(await calls("say")).toEqual([]);
+  await shut();
+});
+
+test("a text that isn't on the new page isn't opened, and nothing waits for it", async () => {
+  const { page, inside, calls, shut } = await open("slides", "<section><h1>One</h1><p>Two</p></section>");
   await page.evaluate(async () => {
     const shown = editor.show("<section><h1>One</h1></section>");
     const text = document.querySelector(".stage iframe").contentDocument.querySelector("p");
