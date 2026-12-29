@@ -76,8 +76,9 @@ pub(crate) fn pick<H: TextBoxHost>(s: &mut H, session: &str, change: impl FnOnce
 }
 
 pub(crate) fn pick_effort<H: TextBoxHost>(s: &mut H, session: &str, effort: Option<String>) {
-    let model = now(s, session).model.expect("only a model has efforts");
-    pick(s, session, |pick| pick.model = Some(ModelChoice { effort, ..model }));
+    if let Some(model) = now(s, session).model {
+        pick(s, session, |pick| pick.model = Some(ModelChoice { effort, ..model }));
+    }
 }
 
 fn is(model: &Model, choice: &ModelChoice) -> bool {
