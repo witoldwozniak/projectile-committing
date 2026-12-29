@@ -228,7 +228,7 @@ const plugin: Plugin.Plugin = {
 				"Says how the project stands, for the home screen. It takes the place of the report before. Write for the user, who may have been away: plain sentences, no ids.",
 				{
 					now: text("What happens now, and what came out since the last report"),
-					waits: { type: "string", description: "What waits for the user. Empty when nothing does" },
+					waits: { type: "string", description: 'What waits for the user. An empty text when nothing does, and not "Nothing" or the like' },
 					next: text("What is next"),
 				},
 				["now", "waits", "next"],

@@ -2217,9 +2217,8 @@ fn the_overview_is_written_while_the_user_looks_at_home() {
     let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Failed("Usage limit reached".into()) };
     let waits = |app: &App| (0..1000).map(Ticket).find(|ticket| overview::shows_itself(app, &refused(*ticket)));
     let model = ModelChoice { provider: "standin".into(), id: "standin".into(), effort: None };
-    let spent = vec![types::Spent { model, ..types::Spent::default() }];
     let ticket = waits(&app).expect("the window asked with which model the report was written");
-    app.hear(&Update::Usage { ticket, spent }, &mut Tx::default());
+    app.hear(&Update::RanWith { ticket, model: Some(model) }, &mut Tx::default());
     app.poll(6.0, &mut Tx::default());
     let ticket = waits(&app);
     app.hear(&refused(ticket.expect("a model was asked")), &mut Tx::default());
