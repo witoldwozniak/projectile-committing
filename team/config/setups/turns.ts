@@ -31,7 +31,8 @@ export async function patient(command: string[], options: Options): Promise<Ran>
 
 /** `git …` for what changes worktrees or branches: one after the other for each repository, also from several programs. `flock` alone
  * holds the lock until Git ends, also when this server is killed. Git doesn't get it: it would hand it on to whatever a hook leaves
- * running, and nobody else would ever have their turn. */
+ * running, and nobody else would ever have their turn. When somebody kills only `flock`, its Git goes on without the lock, and another
+ * one may begin beside it. That does no harm: it is tried again when it meets what the first has half made. */
 export async function alone(words: string[], options: Options, seconds = WAITS_SECONDS): Promise<Ran> {
 	// Going on without the lock would only fail now and then, and nobody would know why.
 	if (!Bun.which("flock", { PATH: options.env.PATH ?? "" })) return { out: "", errors: "The program `flock` isn't there. It comes with util-linux, and without it two worktrees could be made at the same moment, which Git can't do.", late: false, cut: false }

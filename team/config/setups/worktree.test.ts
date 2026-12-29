@@ -1,7 +1,7 @@
 // Several worktrees of one repository at the same moment, also by several programs.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { alone, LOCK } from "./turns.ts"
@@ -132,5 +132,23 @@ test("whoever waits too long says for what", async () => {
 		expect(existsSync(join(home, "late"))).toBe(false)
 	} finally {
 		process.kill(-other.pid, "SIGKILL")
+	}
+}, 20_000)
+
+test("when only the lock's own program is killed, others still get theirs", async () => {
+	const hook = join(repository, ".git/hooks/post-checkout")
+	writeFileSync(hook, "#!/bin/sh\nsleep 1\n")
+	chmodSync(hook, 0o755)
+	try {
+		const first = alone(["worktree", "add", "--detach", join(home, "orphan")], { cwd: repository, env: process.env })
+		const holds = () => readdirSync("/proc").find((pid) => /^\d+$/.test(pid) && existsSync(`/proc/${pid}/cmdline`) && readFileSync(`/proc/${pid}/cmdline`, "utf8").startsWith("flock\0") && readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(join(home, "orphan")))
+		for (let tries = 0; !existsSync(join(home, "orphan/.git")) && tries < 100; tries++) await Bun.sleep(20)
+		process.kill(Number(holds()), "SIGKILL")
+		await make("beside the orphan")
+		// Nobody knows how that one ended, so it doesn't count as made.
+		expect((await first).exit).not.toBe(0)
+		expect(git(repository, "worktree", "list")).toContain("beside the orphan")
+	} finally {
+		rmSync(hook)
 	}
 }, 20_000)
