@@ -1,7 +1,8 @@
-// What runs in the terminals on the team's displays. The server only names it by conversation and without what a program was
-// given, and doesn't list all conversations, so this reads it from the system.
+// What runs in the terminals on the team's displays. The server only names it by conversation, and doesn't list all of them, so
+// this reads it from the system.
 
 import { readFileSync, readdirSync } from "node:fs"
+import { basename } from "node:path"
 
 interface Process {
 	pid: number
@@ -11,26 +12,39 @@ interface Process {
 	session: number
 	/** The group that has the keyboard of the terminal. */
 	front: number
-	line: string
+	/** The program and what it was given. */
+	words: string[]
 }
 
-/** A shell that somebody opened in another one waits for a command, too. */
-const SHELL = /^-?(\S*\/)?(ba|z|fi|da|k|a|mk|c|tc)?sh$/
+const SHELL = /^(ba|z|fi|da|k|a|mk|c|tc)?sh$/
 
-/** The commands in front in the terminals of the server that keeps its data in `home`, one for each terminal where something
- * runs. A shell that waits, and what it runs in the background, don't count. */
+/** The programs in front in the terminals of the server that keeps its data in `home`, one for each terminal where something
+ * runs. Only their names, because what a program was given can hold a password. A shell that waits, and what it runs in the
+ * background, don't count. */
 export function inTerminals(home: string) {
 	const all = processes()
 	// OpenCode's program for terminals. Each terminal is a child of it, with a session of its own.
-	const service = all.find((one) => one.line.includes("opencode-pty") && one.line.includes(`--runtime-dir ${home}/`))
+	const service = all.find((one) => one.words[0]?.includes("opencode-pty") && one.words.some((word) => word.startsWith(`${home}/`)))
 	if (!service) return []
 	return all
 		.filter((one) => one.parent === service.pid && one.session === one.pid)
 		.flatMap((terminal) => {
-			const front = all.filter((one) => one.session === terminal.pid && one.pid !== terminal.pid && one.group === one.front)
-			const first = front.sort((one, other) => one.pid - other.pid).find((one) => !SHELL.test(one.line))
-			return first ? [first.line] : []
+			const front = all.filter((one) => one.session === terminal.pid && one.group === one.front && !waits(one))
+			// The terminal's own program comes last: a shell runs others, but it can have become one itself with `exec`.
+			const [first] = front.sort((one, other) => Number(one === terminal) - Number(other === terminal) || one.pid - other.pid)
+			return first ? [nameOf(first)] : []
 		})
+}
+
+/** A shell without a script or a command waits for one, also when somebody opened it in another one. */
+function waits(one: Process) {
+	return SHELL.test(nameOf(one)) && one.words.slice(1).every((word) => word.startsWith("-"))
+}
+
+/** A program can write anything in the place of its name, so that ends with the first space. A shell that signs somebody in
+ * has a line before it. */
+function nameOf({ words: [program = ""] }: Process) {
+	return basename(program.split(" ")[0]!).replace(/^-/, "") || "A program"
 }
 
 function processes(): Process[] {
@@ -40,8 +54,8 @@ function processes(): Process[] {
 			// The name comes first, in brackets, and may hold any letter: https://man7.org/linux/man-pages/man5/proc_pid_stat.5.html
 			const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
 			const [, parent, group, session, , front] = stat.slice(stat.lastIndexOf(")") + 2).split(" ").map(Number)
-			const line = readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim()
-			return [{ pid: Number(pid), parent: parent!, group: group!, session: session!, front: front!, line }]
+			const words = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").slice(0, -1)
+			return [{ pid: Number(pid), parent: parent!, group: group!, session: session!, front: front!, words }]
 		} catch (problem) {
 			// It ended meanwhile.
 			if (["ENOENT", "ESRCH"].includes((problem as NodeJS.ErrnoException).code ?? "")) return []

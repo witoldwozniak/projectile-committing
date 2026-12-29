@@ -775,14 +775,29 @@ test("the menu asks before it cuts something off, and does what the user says", 
 	await Bun.sleep(300)
 	await stopFromMenu(0)
 	await until("the question", () => questions().length === 2)
-	expect(questions()[0]).toEndWith("which an agent left running")
-	expect(questions()[1]).toBe("sleep 61, in a terminal")
+	expect(questions()[0]).toMatch(/^A command that an agent left running, in #./)
+	expect(questions()[1]).toBe("sleep, in a terminal")
 	await Bun.sleep(1000)
 	expect(team.exitCode).toBeNull()
 	await stopFromMenu(10)
 	expect(await team.exited).toBe(0)
 	expect(questions()).toHaveLength(4)
 	expect(await serverRuns()).toBe(false)
+})
+
+test("the question names each program in a terminal, and nothing that it was given", async () => {
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	const secret = "--password hunter2"
+	// In front of a shell, in the shell's place, from the start, and a script of a shell.
+	await terminal(`bun -e "await Bun.sleep(60000)" ${secret}`)
+	await terminal(`exec bun -e "await Bun.sleep(60000)" ${secret}`)
+	await ask("experimental/session/ses_d3f000000ffe265J40Jfe9sSnG/terminal", { title: "T", cwd: project(), command: "sleep", args: ["63"], env: {} })
+	await terminal(`exec bash -c "read secret; true"`)
+	await Bun.sleep(700)
+	await stopFromMenu(10)
+	expect(await team.exited).toBe(0)
+	expect(questions().sort()).toEqual(["bash, in a terminal", "bun, in a terminal", "bun, in a terminal", "sleep, in a terminal"])
 })
 
 test("a team whose question can't be asked stops the second time", async () => {

@@ -635,18 +635,19 @@ function serve(env: Env) {
 	})
 }
 
-/** What a stop would cut off, in words for the user: the conversations where agents work, the commands that they left running,
- * and what the user runs in terminals. */
+/** What a stop would cut off, in words for the user: where agents work, where they left commands running, and what the user
+ * runs in terminals. No command stands there whole, because it can hold a password. */
 async function atWork(password: string) {
 	const patience = AbortSignal.timeout(TELLS_MS)
-	const commands = await ask<{ command: string }[]>("shell", password, patience)
+	const commands = await ask<{ metadata: { sessionID?: string } }[]>("shell", password, patience)
 	const active = Object.keys(await ask<Record<string, unknown>>("session/active", password, patience))
-	const names = await Promise.all(active.map((session) => nameOf(session, password, patience)))
-	return [
-		...new Set(names.map((name) => `An agent, in #${name}`)),
-		...commands.map(({ command }) => `${command}, which an agent left running`),
-		...inTerminals(home).map((command) => `${command}, in a terminal`),
-	]
+	const of = async (words: string, session?: string) => (session === undefined ? words : `${words}, in #${await nameOf(session, password, patience)}`)
+	const lines = await Promise.all([
+		...active.map((session) => of("An agent", session)),
+		...commands.map(({ metadata }) => of("A command that an agent left running", metadata.sessionID)),
+	])
+	// The threads of a conversation have its name.
+	return [...new Set(lines), ...inTerminals(home).map((program) => `${program}, in a terminal`)]
 }
 
 /** The name of the conversation that `session` belongs to: a thread has it from the one that started it. */
@@ -654,7 +655,8 @@ async function nameOf(session: string, password: string, signal: AbortSignal) {
 	let info: { title: string; parentID?: string }
 	do info = await ask(`session/${session}`, password, signal)
 	while (info.parentID !== undefined && (session = info.parentID))
-	return info.title.trim() || "New conversation"
+	// More than this no window shows, and a program takes only so much.
+	return info.title.trim().slice(0, 200) || "New conversation"
 }
 
 async function ask<T>(path: string, password: string, signal?: AbortSignal): Promise<T> {
