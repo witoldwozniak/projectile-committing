@@ -20,7 +20,8 @@ shows what an agent changed as soon as the file is written.
 
 `crates/app/src/parts/display/editors.rs` opens a file here when it is on screen, and closes it when no display has it any
 more. A display that isn't loaded may still have it, so until it is, nothing of its folder is closed. A file that is a link
-to one outside of the project isn't opened.
+to one outside of the project isn't opened. Lines that an agent names are marked in a document until the user writes. A
+`.json` file is text first, and a button above it opens a list of objects as a table.
 
 **A new file** comes from a button behind "+". It goes to `.projectile/new/` in the folder of the conversation, because the
 server and the display hand out nothing from outside of it. A `.gitignore` in there holds `*`, so Git sees neither the

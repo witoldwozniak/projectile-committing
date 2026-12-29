@@ -50,6 +50,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("editors/doc-unsaved", "A document that the disk didn't take", size, unsaved, doc),
         Scene::new("editors/shut", "A whiteboard that can't be changed without a loss", (740.0, 300.0), shut, board),
         Scene::new("editors/page", "The place for an editor that runs in a browser", (740.0, 300.0), page, board),
+        Scene::new("editors/doc-lines", "Lines that an agent named, in the middle of a document", size, named, doc),
         Scene::new("editors/new", "A new document, which goes to the trash unless it is kept", size, fresh, new_doc),
         Scene::new(
             "editors/trashed",
@@ -66,6 +67,12 @@ const NEW: &str = ".projectile/new/Document.md";
 
 fn fresh(look: Look) -> Window {
     opened(look, NEW, "# Harbor lights\n\nWhich lamps go where, before the opening.\n")
+}
+
+fn named(look: Look) -> Window {
+    let mut stage = opened(look, DOC, DOC_TEXT);
+    go_to(&mut stage.part, FOLDER, DOC, (7, 9));
+    stage
 }
 
 fn new_doc(s: &Window, _: &mut Cx<Window>) -> El {
@@ -808,5 +815,44 @@ mod tests {
         let said =
             |done: &host::Done| matches!(done, host::Done::Said(words) if words.contains("The connection broke"));
         assert!(drawn.state.done.iter().any(said));
+    }
+
+    #[test]
+    fn a_document_goes_to_the_lines_that_an_agent_named() {
+        // Headings are higher, and long lines wrap, so counting lines isn't enough.
+        let long = "Long words about the lamps in every room of the house. ".repeat(12);
+        let part = |number: usize| format!("# Part {number}\n\n{long}\n\n");
+        let all: String = (1..=30).map(part).collect();
+        let mut stage = opened(Look::dark(), DOC, &all);
+        stage.part.docs.values_mut().for_each(docs::Doc::read);
+        assert!(go_to(&mut stage.part, FOLDER, DOC, (81, 83)));
+        assert!(go_to(&mut stage.part, FOLDER, BOARD, (81, 83)), "nobody waits for the others");
+        assert!(!go_to(&mut stage.part, FOLDER, "docs/other.md", (1, 1)), "it isn't read yet");
+        let mut drawn = host::draw(stage, SIZE, doc);
+        for _ in 0..5 {
+            drawn.frame(1.0 / 60.0);
+        }
+        // Where the text begins now says how far it has scrolled.
+        let elements = drawn.elements();
+        let is_text = |path: &str| path.rsplit('/').next().is_some_and(|last| last.contains("doc-text-"));
+        let field = elements.iter().find(|e| is_text(&e.path)).expect("it is written, not read");
+        // As high as the 20 parts above the line are, of 30 that are all the same.
+        let [_, top, _, height] = field.rect;
+        let part = height / 30.0;
+        let line = top + 20.0 * part;
+        assert!((40.0..240.0).contains(&line), "line 81 is at {line}, and the text begins at {top}");
+        assert!(drawn.state.part.docs.values().all(|doc| doc.edit.text == all), "it only goes there");
+        // The user scrolls on, and stays there.
+        drawn.frame(1.0);
+        let place = (FOLDER.to_owned(), DOC.to_owned());
+        docs::replace(&mut drawn.state.part.docs.get_mut(&place).unwrap().edit, 0..0, "x");
+        docs::wrote(&mut drawn.state, &place, &mut Tx::default());
+        assert!(text(&drawn).starts_with("x# Part 1"));
+        // One line, the last one, and one that isn't there.
+        for lines in [(1, 1), (120, 120), (500, 600), (0, 0)] {
+            let mut stage = opened(Look::dark(), DOC, &all);
+            assert!(go_to(&mut stage.part, FOLDER, DOC, lines));
+            host::draw(stage, SIZE, doc).frame(1.0 / 60.0);
+        }
     }
 }

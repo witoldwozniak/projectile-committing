@@ -1914,6 +1914,28 @@ fn a_page_lives_as_long_as_its_file_and_is_shown_by_the_display() {
     assert!(::display::DisplayHost::own_pages(&app).is_empty());
 }
 
+#[test]
+fn a_list_in_json_opens_as_a_table_and_as_text_again() {
+    let (app, _) = shows("a.json");
+    let file = ("/work".to_owned(), "a.json".to_owned());
+    let edits = |app: &App| ::display::DisplayHost::edits(app, &file);
+    assert!(!edits(&app) && !is_open(&app, "a.json"), "JSON is text first");
+    let mut drawn = host::draw(app, (1400.0, 800.0), draw);
+    host::click(&mut drawn, "other-/work/a.json");
+    assert!(edits(&drawn.state));
+    ::display::DisplayHost::edit(&mut drawn.state, &file, &mut Tx::default());
+    assert!(is_open(&drawn.state, "a.json"));
+    drawn.frame(1.0 / 60.0);
+    assert!(host::words(&mut drawn).contains("Source"));
+    host::click(&mut drawn, "other-/work/a.json");
+    assert!(!edits(&drawn.state));
+    // Two would save it otherwise, and the page of the table would stand over the text.
+    drawn.state.poll(1.0, &mut Tx::default());
+    assert!(!is_open(&drawn.state, "a.json"));
+    let other = ("/work".to_owned(), "a.rs".to_owned());
+    assert!(::display::DisplayHost::other(&drawn.state, &other).is_none());
+}
+
 // Pointing at the display
 
 /// A capture with a picture and no marks, made in the open conversation.

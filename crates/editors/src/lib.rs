@@ -348,6 +348,17 @@ pub fn open<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx)
     go(s, tx);
 }
 
+/// Goes to the lines that somebody named, counted from 1. Only a document has lines that mean something to the user.
+pub fn go_to(state: &mut State, directory: &str, path: &str, lines: (u32, u32)) -> bool {
+    let place = (directory.to_owned(), path.to_owned());
+    // Its text isn't there before the file was read.
+    let is_open = state.files.get(&place).is_some_and(|file| file.is_open());
+    if editor(path).is_none_or(|editor| editor.name() != docs::Docs.name()) {
+        return true;
+    }
+    state.docs.get_mut(&place).filter(|_| is_open).map(|doc| doc.go_to(lines)).is_some()
+}
+
 /// Whether the file is a link to one outside of its folder, or is behind such a link. An agent can make one, and what the
 /// user types would end up there. `false` when it isn't on this computer: then the server has to look.
 #[cfg(not(target_arch = "wasm32"))]

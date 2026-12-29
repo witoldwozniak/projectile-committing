@@ -2,14 +2,15 @@
 //! lost, and what the marks mean shows while writing. Reading shows it without the marks.
 
 use look::{Look, size, space, text};
-use rune::{El, Icon, Key, KeyEvent, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, row};
+use rune::{El, Icon, Key, KeyEvent, LineFill, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, row};
 use rune_kit::{Markdown, TextArea, TextAreaMetrics};
 
 use crate::{Editor, EditorsHost, File, merge};
 
 /// How wide the text gets at most, so that lines stay easy to read.
 const WIDTH: f32 = 760.0;
-const WRITING: TextStyle = TextStyle::new(15.0, 400.0).lh(24.0);
+const WRITING: TextStyle = TextStyle::new(15.0, 400.0).lh(WRITING_LINE);
+const WRITING_LINE: f32 = 24.0;
 /// The sizes of the first three levels of headings. The others are as big as the text.
 const HEADINGS: [f32; 3] = [24.0, 20.0, 17.0];
 
@@ -45,6 +46,10 @@ pub(crate) struct Doc {
     /// Every line of the file ends as on Windows. The text area gets plain ends, and the file keeps its own.
     windows: bool,
     reads: bool,
+    /// The lines that an agent named, counted from 1. They are marked until the user writes.
+    named: Option<(u32, u32)>,
+    /// The text scrolls there with the next frame.
+    goes: bool,
 }
 
 impl Doc {
@@ -66,6 +71,25 @@ impl Doc {
         // Undoing takes back their change by itself, and what the user did before it after that.
         self.edit.replace_text_recorded(text);
         self.edit.set_selection(anchor, focus);
+    }
+
+    /// Goes to these lines. A formatted text has none, so it is shown as it is written.
+    pub fn go_to(&mut self, lines: (u32, u32)) {
+        (self.named, self.goes, self.reads) = (Some(lines), true, false);
+    }
+
+    /// Where the named lines are in the text.
+    fn marked(&self) -> Option<std::ops::Range<usize>> {
+        let (first, last) = self.named?;
+        let mut starts = self.edit.text.split_inclusive('\n').scan(0, |at, line| {
+            let start = *at;
+            *at += line.len();
+            Some(start..start + line.trim_end_matches('\n').len())
+        });
+        let first = (first as usize).max(1);
+        let start = starts.nth(first - 1)?;
+        let end = starts.take((last as usize).saturating_sub(first)).last().unwrap_or_else(|| start.clone());
+        Some(start.start..end.end)
     }
 
     /// Shows it as it reads.
@@ -278,6 +302,7 @@ pub(crate) fn wrote<H: EditorsHost>(s: &mut H, place: &(String, String), tx: &mu
     let state = s.editors_mut();
     let (Some(file), Some(doc)) = (state.files.get_mut(place), state.docs.get(place)) else { return };
     file.change(doc.file(), doc.turn.expect("it was drawn"), now);
+    state.docs.get_mut(place).into_iter().for_each(|doc| doc.named = None);
     crate::poll(s, tx);
 }
 
@@ -350,6 +375,8 @@ fn writing<H: EditorsHost>(s: &H, doc: &Doc, place: &(String, String)) -> El {
     let mut kit = (*look.kit()).clone();
     kit.metrics.text_area = Some(TextAreaMetrics { style: WRITING, padding: 0.0 });
     let (edits, wrote_in, keys) = (place.clone(), place.clone(), place.clone());
+    let marked = doc.marked();
+    let fills = marked.iter().map(|at| LineFill::new(at.start, at.end).bg(look.selected));
     let area = TextArea::new(&doc.edit)
         .plain()
         .label(format!("Text of {}", place.1))
@@ -359,11 +386,29 @@ fn writing<H: EditorsHost>(s: &H, doc: &Doc, place: &(String, String)) -> El {
         .return_inserts_newline(true)
         .line_home_end(true)
         .spans(spans(&doc.edit.text, look))
+        .line_fills(fills)
         .on_edit_opt(move |s: &mut H| s.editors_mut().docs.get_mut(&edits).map(|doc| &mut doc.edit))
         .on_change(move |s: &mut H, tx: &mut Tx| wrote(s, &wrote_in, tx))
         .on_key_preview(move |s: &mut H, pressed: &KeyEvent, tx: &mut Tx| shortcut(s, &keys, pressed, tx))
         .build(&kit);
-    col().key(key("text", &place.0, &place.1)).w_full().child(area)
+    let aim = marked.filter(|_| doc.goes).map(|at| aim::<H>(look, doc, at.start, place));
+    col().key(key("text", &place.0, &place.1)).w_full().children(aim).child(col().key("area").w_full().child(area))
+}
+
+/// Lines wrap, and headings are higher, so only a layout knows where a line is. This lays out what is above `at` once more,
+/// where nobody sees it, and scrolls by its height.
+fn aim<H: EditorsHost>(look: &Look, doc: &Doc, at: usize, place: &(String, String)) -> El {
+    let above = &doc.edit.text[..at.saturating_sub(1)];
+    let place = place.clone();
+    let copy = rune::rich(above.to_owned(), spans(above, look)).font(WRITING).wrap_anywhere().w_full();
+    let copy = col().key(key("aim", &place.0, &place.1)).w_full().shrink_by(0.0).child(copy);
+    let copy = copy.on_layout_tx(move |s: &mut H, [_, _, _, height], tx| {
+        // What is above it shows where it stands.
+        let y = if at == 0 { 0.0 } else { (height + space::XL - 4.0 * WRITING_LINE).max(0.0) };
+        tx.scroll_to_instant(key("writing", &place.0, &place.1), 0.0, y);
+        s.editors_mut().docs.get_mut(&place).into_iter().for_each(|doc| doc.goes = false);
+    });
+    col().w_full().h(0.0).opacity(0.0).child(copy)
 }
 
 fn shortcut<H: EditorsHost>(s: &mut H, place: &(String, String), pressed: &KeyEvent, tx: &mut Tx) -> bool {
