@@ -39,6 +39,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("voice/interrupted", "The user talks over the answer", bar, interrupted, draw),
         Scene::new("voice/check", "The beginning of what the user said may be missing", (760.0, 130.0), check, draw),
         Scene::new("voice/sign", "The microphone is on, seen from elsewhere", (400.0, 60.0), on, |s, _| row_of_sign(s)),
+        Scene::new("voice/waits", "What goes on with a message that hasn't arrived yet", bar, waits_for_it, draw),
         Scene::new("voice/hold", "A key is held to talk", bar, holding, draw),
         Scene::new("voice/paused", "The user talked for as long as one message can be", bar, paused, draw),
         Scene::new("voice/first", "Voice is switched on for the first time", (760.0, 540.0), first, draw),
@@ -154,6 +155,18 @@ fn check(look: Look) -> Window {
         &mut s,
         Tell::Turn { to, text: "Only show me what is in it.".into(), heard: None, check: true, follows: false },
     );
+    s
+}
+
+/// The connection is slow.
+fn waits_for_it(look: Look) -> Window {
+    let mut s = on(look);
+    let to = s.part.state.listening.clone().expect("it listens");
+    for (text, follows) in [("Do not delete the branch.", false), ("Only the old recordings in it.", true)] {
+        tell(&mut s, Tell::Turn { to: to.clone(), text: text.into(), heard: None, check: false, follows });
+    }
+    tell(&mut s, Tell::State { state: Now::Thinking });
+    s.clock += 2.0;
     s
 }
 
@@ -969,6 +982,23 @@ mod tests {
             says(&mut s, "Thanks.", true);
             assert_eq!(changes(&s)[1..], ["Do not delete the branch. Thanks."], "{list_first}");
         }
+    }
+
+    #[test]
+    fn who_waits_for_a_slow_connection_sees_it() {
+        let mut s = waits_for_it(Look::dark());
+        assert!(crate::poll(&mut s, &mut Tx::default()), "it is drawn again");
+        let shown = words(&mut drawn(s));
+        assert!(shown.contains("Not sent yet") && shown.contains(HALF), "{shown}");
+        // Mostly it takes no time at all, and nothing flickers.
+        let mut s = waits_for_it(Look::dark());
+        s.clock -= 1.5;
+        assert!(!words(&mut drawn(s)).contains("Not sent yet"));
+        let mut s = waits_for_it(Look::dark());
+        let (here, id) = (session(&s), s.part.state.messages[&session(&s)].message().to_owned());
+        reads(&mut s, &here, &id);
+        assert!(!crate::poll(&mut s, &mut Tx::default()));
+        assert!(!words(&mut drawn(s)).contains("Not sent yet"));
     }
 
     #[test]

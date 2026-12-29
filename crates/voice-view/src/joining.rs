@@ -16,6 +16,8 @@ use crate::{VoiceHost, keep, save, send_message, tell_agent};
 const SETTLES: f64 = 5.0;
 /// An answer to a change that takes longer never comes.
 const ANSWERS: f64 = 60.0;
+/// It is mostly known sooner than this. After that the user sees that their words wait.
+const SHOWS: f64 = 1.0;
 
 /// The last message by voice of each thread.
 pub type Messages = BTreeMap<String, Sent>;
@@ -58,8 +60,18 @@ impl Sent {
     }
 
     #[cfg(test)]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    #[cfg(test)]
     pub fn ticket(&self) -> Option<Ticket> {
         self.asked.as_ref().map(|asked| asked.ticket)
+    }
+
+    /// The words that have waited for so long that the user has to see it.
+    pub fn waits(&self, now: f64) -> Option<String> {
+        self.words().filter(|_| now - self.since > SHOWS)
     }
 
     /// All of that.
@@ -82,10 +94,11 @@ pub fn go_on<H: VoiceHost>(s: &mut H, session: &str, text: String, tx: &mut Tx) 
     settle(s, session, tx);
 }
 
-/// Before each frame, because what became of a message shows only later.
-pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) {
+/// Before each frame, because what became of a message shows only later. Returns whether something waits, which is drawn.
+pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) -> bool {
     let open: Vec<String> =
         s.voice().messages.iter().filter(|(_, sent)| sent.is_open()).map(|(session, _)| session.clone()).collect();
+    let any = !open.is_empty();
     for session in open {
         let asked = s.voice().messages.get(&session).and_then(|sent| sent.asked.as_ref());
         if asked.is_some_and(|asked| s.clock() - asked.at > ANSWERS) {
@@ -94,6 +107,7 @@ pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) {
             settle(s, &session, tx);
         }
     }
+    any
 }
 
 /// Sends on what they said since, if it is known by now where it belongs.

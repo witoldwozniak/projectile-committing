@@ -434,8 +434,8 @@ fn restore<H: VoiceHost>(s: &mut H, tx: &mut Tx) {
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) -> bool {
     restore(s, tx);
-    joining::poll(s, tx);
-    let Some(session) = s.voice().session.clone() else { return false };
+    let waits = joining::poll(s, tx);
+    let Some(session) = s.voice().session.clone() else { return waits };
     if s.store().is_gone(&session) {
         s.voice_mut().agent_knows = false;
         stop(s, &session, tx);
@@ -447,7 +447,7 @@ pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) -> bool {
     for ask in asks {
         s.ask_voice(ask);
     }
-    false
+    waits
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

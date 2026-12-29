@@ -85,9 +85,10 @@ speaks like that recording of its own. No voice is copied from a person.
    **`unfinished.json`**, such as "i" or "because". In doubt it is finished, so that nobody waits who has said everything.
 3. Who goes on within 5 seconds after their words were sent, before anything was said, goes on with that message
    (`voice-view/src/joining.rs`). As long as the agent hasn't read it, it becomes one message. Once the agent has read it,
-   both the agent and the chat are told that the next message belongs to it. If the message came back, or it isn't known
-   what became of it, what follows goes into the text box: "Do not delete the branch." and "Only the old recordings in
-   it." must not arrive apart. Whoever holds a key decides themselves where a message ends.
+   both the agent and the chat are told that the next message belongs to it. "Do not delete the branch." and "Only the old
+   recordings in it." must not arrive apart, so the second waits until it is known what became of the first, and the bar
+   says so. If the first came back, or nothing was heard of it for 5 seconds, the second goes into the text box. Whoever
+   holds a key decides themselves where a message ends.
 
 Measured with sentences of two synthetic voices and Hex, with a pause of 1.5 seconds at many places, also inside words:
 
