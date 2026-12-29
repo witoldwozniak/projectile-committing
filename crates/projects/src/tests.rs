@@ -2203,6 +2203,27 @@ fn tells(s: &mut Window, by: tracker::Author, change: &dyn Fn(&mut tracker::Task
     }
 }
 
+/// Two windows keep the same file, and each has heard of its own tasks only.
+#[test]
+fn what_another_window_kept_about_a_start_stays() {
+    use tracker::{Author, TaskState, Update as Tracked};
+    let mut stage = waiting_task(|_| {}, vec![]);
+    let starts = |task: &mut tracker::Task| (task.state, task.session) = (TaskState::Working, None);
+    keep(&mut stage, |kept| _ = kept.untaken.insert("task_next_1".into()));
+    stage.part.kept.untaken.clear();
+    tells(&mut stage, Author::User, &starts);
+    assert_eq!(stage.part.kept.untaken.iter().collect::<Vec<_>>(), ["task_next_0", "task_next_1"]);
+    // Taken up, it goes, and the other one stays.
+    stage.part.kept.untaken.remove("task_next_1");
+    tells(&mut stage, Author::Agent("ses_land".into()), &|task| task.session = Some("ses_stairs".into()));
+    assert_eq!(stage.part.kept.untaken.iter().collect::<Vec<_>>(), ["task_next_1"]);
+    // It goes with its task too.
+    let others = stage.store.records.iter().filter(|record| record.id != "task_next_1").cloned();
+    let update = Tracked::All(others.collect());
+    hear_tracker(&mut stage, &update, &mut Tx::default());
+    assert!(stage.part.kept.untaken.is_empty());
+}
+
 /// Whoever drags a task hasn't read what somebody made of it.
 #[test]
 fn moving_a_task_is_no_agreement_to_what_an_agent_changed() {
@@ -2245,6 +2266,23 @@ fn moving_a_task_is_no_agreement_to_what_an_agent_changed() {
         tells(s, Author::User, &|task| task.position += 5.0);
     });
     assert_eq!(raised, (false, true));
+
+    // After a while without the tracker, an agent's change and the user's move can come as one. Nobody knows whose is what.
+    let mut stage = waiting_task(|_| {}, vec![]);
+    tells(&mut stage, Author::User, &|task| {
+        (task.state, task.session, task.permissions) = (TaskState::Next, None, Some(PermissionMode::AskFirst));
+    });
+    let mut both = stage.store.records.get("task_next_0").unwrap().clone();
+    let tracker::Content::Task(task) = &mut both.content else { panic!("it is a task") };
+    (task.permissions, task.position) = (Some(PermissionMode::FullAccess), 9.0);
+    both.revision += 2;
+    stage.hear_tracker(tracker::Update::Record(Box::new(both)));
+    let update = tracker::Update::All(stage.store.records.iter().cloned().collect());
+    hear_tracker(&mut stage, &update, &mut Tx::default());
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(said.contains("This was changed since you agreed to it. Permissions: Full access"), "{said}");
 
     // One that is moved between the start and the plugin is still the one that the user started.
     let mut stage = waiting_task(|_| {}, vec![]);
