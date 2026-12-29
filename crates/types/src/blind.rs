@@ -19,7 +19,9 @@ use std::sync::LazyLock;
 use serde_json::Value;
 
 use crate::agents::Place;
-use crate::tracker::{self, Author, Content, Duel, Event, LeadsTo, Record, Records, Task, TaskState, Verdict};
+use crate::tracker::{
+    self, Author, Content, Duel, Event, Happened, LeadsTo, Record, Records, Task, TaskState, Verdict,
+};
 use crate::{
     Answer, Ask, Command, Family, Halt, Message, ModelChoice, Notice, Questions, Refusal, Request, Runs, Session,
     Spent, Store, Ticket, Update, UsageOf,
@@ -102,6 +104,35 @@ fn role_in(duel: &Record, record: &Record) -> Option<Role> {
         () if known.attempts.contains(&record.id) => Some(Role::Attempt),
         () => None,
     }
+}
+
+/// The user's duel in which the task `record` is an attempt, and its place there. The winner stays one after the choice.
+pub fn duel_of<'a>(records: &'a Records, record: &Record) -> Option<(&'a Duel, usize)> {
+    records.iter().find_map(|duel| {
+        let Content::Duel(known) = &duel.content else { return None };
+        let at = known.attempts.iter().position(|attempt| *attempt == record.id)?;
+        (duel.made.by == Author::User && is_part(duel, record)).then_some((known, at))
+    })
+}
+
+/// Whether the program for tasks says after the user's choice that the attempt `record` ran on the model that its task names. It
+/// had taken that out of the task for as long as the duel was open, and puts it back then.
+pub fn is_model_told(records: &Records, record: &Record) -> bool {
+    let Content::Task(task) = &record.content else { return false };
+    let Some(model) = &task.model else { return false };
+    let Some((_, at)) = duel_of(records, record).filter(|(duel, _)| duel.choice.is_some()) else { return false };
+    let model: Vec<&str> = [&*model.provider, &*model.id].into_iter().chain(model.effort.as_deref()).collect();
+    let said = format!("Attempt {} was {}", letter(at), model.join("/"));
+    records.iter().filter(|other| is_told(other)).any(|other| {
+        matches!(&other.content, Content::Event(event)
+            if event.what == Happened::Decided && event.task.as_ref() == Some(&record.id) && event.text == said)
+    })
+}
+
+/// The name under which a phone is told that a duel waits for the choice, or an attempt for the user. It goes with that name too.
+pub fn note_name(duel: &Record, attempt: Option<usize>) -> String {
+    let attempt = attempt.map(|at| format!("/{}", letter(at))).unwrap_or_default();
+    format!("duel/{}{attempt}", duel.id)
 }
 
 /// What waits for the user in their duels, apart from the requests, which stand for themselves: the choice (`None`), or an

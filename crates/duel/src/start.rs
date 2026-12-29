@@ -348,7 +348,11 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
     ];
     let wrong = form.problem.clone().or_else(|| missing(form).map(str::to_owned));
     let begins = s.duels().begins.is_some();
-    let words = if begins { "Starting…".to_owned() } else { format!("Start {} attempts", form.models.len()) };
+    let words = match form.models.len() {
+        _ if begins => "Starting…".to_owned(),
+        0 | 1 => "Start".to_owned(),
+        n => format!("Start {n} attempts"),
+    };
     let start = look::button(look, "duel-begin", &words);
     let start = match missing(form) {
         None if !begins => start.fill(look.accent).on_press(begin::<H>),

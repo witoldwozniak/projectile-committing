@@ -100,9 +100,10 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec
             Content::Project(project) => Some(project.directory.as_str()),
             _ => None,
         });
-        let (about, text) = match attempt.map(types::blind::letter) {
-            Some(letter) => (format!("duel/{}/{letter}", record.id), format!("Attempt {letter} in a duel needs you.")),
-            None => (format!("duel/{}", record.id), "All attempts in a duel are through, and you choose.".to_owned()),
+        let about = types::blind::note_name(record, attempt);
+        let text = match attempt.map(types::blind::letter) {
+            Some(letter) => format!("Attempt {letter} in a duel needs you."),
+            None => "All attempts in a duel are through, and you choose.".to_owned(),
         };
         loud(&home).then(|| note(about, home, "waits for you".into(), text, "home".into()))
     });
