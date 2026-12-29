@@ -54,10 +54,11 @@ test("only the user opens a change that was asked for", async () => {
 	expect((await rpc("show", { session: "ses_asked", item: { kind: "asked", path: "a.md" }, beside: false })).body.message).toContain("needs its request")
 })
 
-test("only the user opens a picture out of a message", async () => {
-	const item = { kind: "picture", session: "ses_first_room", message: "msg_1", step: "call_1", at: 0 }
-	const show = (item: object) => rpc("show", { session: "ses_picture", item, beside: false })
+test("only the user opens a file out of a message", async () => {
+	const item = { kind: "attached", session: "ses_first_room", message: "msg_1", step: "call_1", at: 0 }
+	const show = (item: object) => rpc("show", { session: "ses_attached", item, beside: false })
 	expect((await show({ ...item, more: 1 })).body.output.sides[0].tabs[0].item).toEqual(item)
+	expect((await show({ ...item, kind: "picture" })).body.output.sides[0].tabs).toHaveLength(1)
 	const { step, ...attached } = item
 	expect((await show(attached)).body.output.sides[0].tabs[1].item).toEqual(attached)
 	for (const wrong of [{ at: -1 }, { at: 0.5 }, { message: "" }, { session: undefined }, { step: 7 }])

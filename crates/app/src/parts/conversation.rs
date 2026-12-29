@@ -527,7 +527,7 @@ mod tests {
                 s.store.apply(Update::Message { session: HERE.into(), message: Box::new(Message::User(plan)) });
             });
             run(drawn, 60);
-            host::click(drawn, "picture-msg_901--0");
+            host::click(drawn, "attached-msg_901--0");
             run(drawn, 60);
             assert!(drawn.find("picture").is_some(), "its content came with the message");
         }),

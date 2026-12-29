@@ -191,7 +191,22 @@ fn details<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &Step, ke
     col().w_full().pt(space::XS).pb(space::S).gap(space::XS).children(parts)
 }
 
-/// The files that came with the message, or out of its step. A picture opens larger.
+/// The address of the file called `name` when it is in `directory`, the folder of the project.
+fn in_project(name: &str, directory: &str) -> Option<String> {
+    let rest = name.strip_prefix(directory.trim_end_matches('/'))?.strip_prefix('/')?;
+    // A link can't lead there.
+    if !name.starts_with('/')
+        || rest.is_empty()
+        || rest.contains([':', '\\'])
+        || rest.split('/').any(|part| part == "..")
+    {
+        return None;
+    }
+    Some(name.replace('%', "%25").replace('#', "%23"))
+}
+
+/// The files that came with the message, or out of its step. One opens with a click when something can show it, and
+/// otherwise says why not.
 pub(crate) fn files<H: ConversationHost>(
     s: &H,
     d: &Drawing,
@@ -203,10 +218,13 @@ pub(crate) fn files<H: ConversationHost>(
         FileLinks::Dialog => Beside::Over,
         FileLinks::Display => Beside::Tab,
     };
+    let directory = s.store().session(&d.session).map_or("", |session| &session.directory);
     let file = |(at, file): (usize, &Attachment)| {
         // A tool names it by its whole path.
         let name = file.name.trim().rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(&file.mime);
         let picture = file.is_picture();
+        // A tool's file as it is now, like a link to it. A picture stays the one of the message, with the others there.
+        let there = in_project(file.name.trim(), directory).filter(|_| !picture || file.data.is_none());
         let glyph = if picture { &shared::PHOTO } else { &shared::FILE_DOCUMENT };
         let words = rune::text(name.to_owned()).font(text::SMALL).color(look.text).truncate();
         let chip = row()
@@ -219,23 +237,29 @@ pub(crate) fn files<H: ConversationHost>(
             .fill(look.raised)
             .child(icon(glyph, 14.0).color(look.muted))
             .child(words.shrink().min_w(0.0));
-        if !picture {
-            return chip;
+        let chip = chip.key(format!("attached-{message}-{}-{at}", step.unwrap_or_default()));
+        if let (None, Err(why)) = (&there, file.shows()) {
+            return chip.help(why.to_owned());
         }
-        let item = Item::Picture {
+        let item = Item::Attached {
             session: d.session.to_string(),
             message: message.to_owned(),
             step: step.map(str::to_owned),
             at,
         };
-        chip.key(format!("picture-{message}-{}-{at}", step.unwrap_or_default()))
-            .role("button")
+        chip.role("button")
             .label(format!("Show {name}"))
             .focusable(true)
             .hover(look.selected)
             .press_scale(motion::PRESSED)
             .focus_ring(2.0, 0.0, look.accent)
-            .on_press(move |s: &mut H, tx: &mut Tx| s.show(item.clone(), how, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| {
+                let Item::Attached { session, .. } = &item else { unreachable!("it was made above") };
+                match &there {
+                    Some(link) => s.follow(session, link, None, false, tx),
+                    None => s.show(item.clone(), how, tx),
+                }
+            })
     };
     row().w_full().flex_wrap().gap(space::XS).children(files.iter().enumerate().map(file))
 }

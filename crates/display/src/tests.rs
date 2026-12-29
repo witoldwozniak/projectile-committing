@@ -726,7 +726,7 @@ fn several_pictures_of_a_message_can_be_gone_through() {
     assert!(drawn(attached(Look::dark(), Some(map())), LONE).find("picture-next").is_none(), "there is only one");
     let mut page = drawn(several(Look::dark()), (1240.0, 760.0));
     let at = |page: &Runtime<Window>| match &page.state.part.over {
-        Some((_, Item::Picture { at, .. })) => *at,
+        Some((_, Item::Attached { at, .. })) => *at,
         over => panic!("{over:?}"),
     };
     let press = |page: &mut Runtime<Window>, key| {
@@ -747,6 +747,42 @@ fn several_pictures_of_a_message_can_be_gone_through() {
     assert_eq!(at(&page), 2);
 }
 
+/// It is in the message, so nothing is saved and nobody is asked for it.
+#[test]
+fn text_of_a_message_is_read_and_not_changed_and_a_pdf_goes_to_its_view() {
+    let of = |name: &str, mime: &str, data: &[u8]| {
+        let mut stage = attached(Look::dark(), Some(map()));
+        let files = vec![Attachment { name: name.into(), mime: mime.into(), data: Some(kind::base64(data)) }];
+        let message = types::UserMessage { id: "msg_plan".into(), files, ..Default::default() };
+        let message = Box::new(types::Message::User(message));
+        stage.part.over = None;
+        poll(&mut stage, &mut Tx::default());
+        stage.store.apply(Update::Message { session: ROOT.into(), message });
+        let item = Item::Attached { session: ROOT.into(), message: "msg_plan".into(), step: None, at: 0 };
+        show(&mut stage, ROOT, item, Beside::Over, &mut Tx::default());
+        poll(&mut stage, &mut Tx::default());
+        let mut page = drawn(stage, (1240.0, 760.0));
+        page.frame(1.0 / 60.0);
+        page
+    };
+    let mut page = of("costs.json", "application/json", b"{\"lamps\": 3}");
+    let shown = words(&mut page);
+    assert!(shown.contains("costs.json") && shown.contains("lamps"), "{shown}");
+    let done = page.state.done.len();
+    let edit = |page: &Runtime<Window>| page.state.part.attached.edit().expect("it is text").clone();
+    let key = page.elements().iter().filter_map(|one| one.key.clone()).find(|key| key.starts_with("item-{"));
+    click(&mut page, &format!("{}/scroll", key.expect("the text is drawn").trim_end_matches("/scroll")));
+    page.frame(1.0 / 60.0);
+    assert!(edit(&page).focused, "it can be selected and copied");
+    page.key(KeyEvent { key: rune::Key::Text("no".into()), mods: rune::Mods::NONE });
+    page.frame(1.0 / 60.0);
+    assert_eq!((edit(&page).text.as_str(), page.state.done.len()), ("{\"lamps\": 3}", done));
+    let shown = words(&mut of("costs.json", "application/json", &[0xff, 0xfe, 0]));
+    assert!(shown.contains("It says that it is text, and isn't."), "{shown}");
+    // Scenes don't have that view, the window does.
+    assert!(words(&mut of("plan", "application/pdf", b"%PDF-1.7")).contains("can't show PDFs"));
+}
+
 #[test]
 fn a_picture_that_cannot_be_shown_says_why() {
     let says = |stage: Window| words(&mut drawn(stage, (1240.0, 760.0)));
@@ -760,7 +796,7 @@ fn a_picture_that_cannot_be_shown_says_why() {
     stage.part.over = None;
     poll(&mut stage, &mut Tx::default());
     stage.store.apply(Update::Messages { session: ROOT.into(), messages: Vec::new(), older: true });
-    let item = Item::Picture { session: ROOT.into(), message: "msg_plan".into(), step: None, at: 0 };
+    let item = Item::Attached { session: ROOT.into(), message: "msg_plan".into(), step: None, at: 0 };
     show(&mut stage, ROOT, item, Beside::Over, &mut Tx::default());
     poll(&mut stage, &mut Tx::default());
     let mut page = drawn(stage, (1240.0, 760.0));

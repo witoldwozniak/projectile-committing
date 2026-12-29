@@ -179,8 +179,11 @@ fn the_sign_in_and_the_items_are_read() {
         items.iter().map(|item| serde_json::to_value(item).unwrap()["kind"].as_str().unwrap().to_owned()).collect();
     assert_eq!(
         kinds.into_iter().collect::<Vec<_>>(),
-        ["asked", "changes", "chat", "duel", "file", "folder", "picture", "terminal", "web"]
+        ["asked", "attached", "changes", "chat", "duel", "file", "folder", "terminal", "web"]
     );
+    let before = serde_json::json!({"kind": "picture", "session": "ses_a", "message": "msg_a", "at": 0});
+    let item = Item::Attached { session: "ses_a".into(), message: "msg_a".into(), step: None, at: 0 };
+    assert_eq!(serde_json::from_value::<Item>(before).unwrap(), item, "a canvas from before still opens");
 }
 
 #[test]

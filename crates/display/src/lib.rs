@@ -781,8 +781,11 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
             Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
             Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
             Item::Changes { since } => changes::need(s, &changes::Id::Since(seen.directory.clone(), *since)),
-            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } | Item::Duel { .. } | Item::Picture { .. } => {
-            }
+            Item::Web { .. }
+            | Item::Terminal { .. }
+            | Item::Chat { .. }
+            | Item::Duel { .. }
+            | Item::Attached { .. } => {}
             Item::Asked { request, path } => changes::need(s, &changes::Id::Asked(request.clone(), path.clone())),
         }
     }
@@ -797,7 +800,7 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         items.iter().any(is)
     });
     let pictures: Vec<&Item> =
-        seen.iter().map(|seen| &seen.item).filter(|item| matches!(item, Item::Picture { .. })).collect();
+        seen.iter().map(|seen| &seen.item).filter(|item| matches!(item, Item::Attached { .. })).collect();
     unmarked |= attached::need(s, &pictures);
     reveal(s, &seen, tx);
     let saves = files::save(s, tx);

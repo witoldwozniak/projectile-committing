@@ -33,8 +33,10 @@ pub enum Item {
     Duel { duel: String },
     /// The change that this request would make to a file.
     Asked { request: String, path: String },
-    /// A picture that came with a message, or out of a step of it. Only the user opens it.
-    Picture {
+    /// A file that came with a message, or out of a step of it, such as a picture. Only the user opens it.
+    // The first windows that had it called it a picture, and a canvas can still hold one of theirs.
+    #[serde(alias = "picture")]
+    Attached {
         session: String,
         message: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
