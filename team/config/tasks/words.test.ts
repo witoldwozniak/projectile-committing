@@ -1,7 +1,15 @@
 import { expect, test } from "bun:test"
 import type { Kept, Task } from "./tracker.ts"
 import { brief as briefForAttempt } from "./duels.ts"
+import { MISSED } from "./manager.ts"
 import { added, brief, happened, line, question, settled } from "./words.ts"
+
+test("the window tells the approvals of a missed change by how they begin", async () => {
+	const { begins, held, others } = await Bun.file(new URL("../../../format/held.json", import.meta.url)).json()
+	expect(begins).toBe(MISSED)
+	for (const text of held) expect(text).toStartWith(MISSED)
+	for (const text of others) expect(text).not.toStartWith(MISSED)
+})
 
 const ENDS = ["\n", "\r", "\r\n", "\u000b", "\u000c", "\u0085", "\u2028", "\u2029", "\u0000", "\u202e"]
 

@@ -1,0 +1,12 @@
+{
+  "about": "How the approval of a step begins that a Worker is held back with because a change of its task was missed. While the card with “Go on like that” stands for that task, the window needn't list these beside it. All others stay in the list, also those of a Worker that is held back for another reason.",
+  "begins": "A change of this task was missed, so it isn't known whether you took something away from it.",
+  "held": [
+    "A change of this task was missed, so it isn't known whether you took something away from it. So you are asked before each step. To end that, use “Go on like that” where it is offered, or stop the task and start it again.",
+    "A change of this task was missed, so it isn't known whether you took something away from it. So you are asked before each step. To end that, use “Go on like that” where it is offered, or stop the task and start it again.\nIt wants to use canvas_keep with {}"
+  ],
+  "others": [
+    "Its permission mode, its role or its place was changed after its Worker began, and a Worker keeps those. So you are asked before each step. To end that, stop the task and start it again.",
+    "The agent \"builder\" in ses_1 wants to write this to ses_2, which may do more:\nA change of this task was missed, so it isn't known whether you took something away from it."
+  ]
+}
