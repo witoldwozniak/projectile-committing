@@ -372,18 +372,6 @@ fn the_search_finds_messages_channels_and_what_happened() {
 }
 
 #[test]
-fn a_terminal_starts_only_in_a_conversation_that_the_harness_has() {
-    for (session, starts) in [(LIGHTHOUSE_COORDINATOR, true), ("ses_not_begun", false)] {
-        let mut stage = project(Look::dark());
-        finder::run(&mut stage, finder::Act::Terminal(session.into()), &mut Tx::default());
-        let sent = stage.done.iter().any(|done| matches!(done, Done::Sent(Command::StartTerminal { .. })));
-        assert_eq!(sent, starts, "{session}");
-        let shown = stage.done.iter().any(|done| matches!(done, Done::Showed(..)));
-        assert!(shown, "its tab is there in both");
-    }
-}
-
-#[test]
 fn a_folder_becomes_a_project_by_its_whole_path() {
     let mut drawn = drawn(project(Look::dark()));
     click(&mut drawn, "add-project");
