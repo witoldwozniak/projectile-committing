@@ -206,14 +206,14 @@ async function run() {
 	coordinator(task)
 	await step("The task starts from Home", async () => {
 		await window.click({ key: "to-home" })
-		await window.click({ key: `start-${task}` })
+		await window.answer({ key: `start-${task}` })
 		await window.see({ text: "works", within: `task-${task}` })
 	})
 	await step("An approval", async () => {
 		await window.see({ text: "gh pr create" })
 		await window.click({ key: `task-${task}` })
 		await window.see({ label: "Allow once" })
-		await window.click({ label: "Allow once" })
+		await window.answer({ label: "Allow once" })
 		await until("the pull request", async () => github.pulls.has(1))
 	})
 	await step("A comment on a changed line", async () => {
@@ -234,13 +234,13 @@ async function run() {
 	await step("A question, answered in the user's own words", async () => {
 		await window.click({ label: "Or your own answer" })
 		await window.type(ANSWER)
-		await window.click({ label: "Send answer" })
+		await window.answer({ label: "Send answer" })
 		await until("the answer at the Coordinator", async () => model.calls.some(({ messages }) => messages.some(({ role, text }) => role === "tool" && text.includes(ANSWER))))
 		await until("the second commit", async () => git(server, "log", "--format=%s", branch).includes("Brighter still"))
 		if ((await window.all({ text: "The question is gone" })).length > 0) throw new Error("the window says that the question is gone, but it was answered")
 	})
 	await step("The same approval again, because it was allowed once", async () => {
-		await window.click({ label: "Allow once" })
+		await window.answer({ label: "Allow once" })
 		// The text box is back, and the answer isn't in it to be sent again.
 		await window.see({ key: "prompt" })
 		if ((await window.all({ text: ANSWER, within: "prompt" })).length > 0) throw new Error("the answer to the question is in the text box")
@@ -283,8 +283,8 @@ async function run() {
 				if ((await window.all({ text: name, within: `duel-attempt-${letter}` })).length > 0) throw new Error(`attempt ${letter} is shown as ${name}`)
 			}
 		}
-		await window.click({ label: "A is the best" })
-		await window.click({ key: "duel-sure" })
+		await window.answer({ label: "A is the best" })
+		await window.answer({ key: "duel-sure" })
 	})
 	await step("The names after the choice", async () => {
 		const [duel] = await records("duel")

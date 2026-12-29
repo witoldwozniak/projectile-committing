@@ -334,7 +334,7 @@ jobs:
           bun-version: 1.3.14
       - run: bun install --frozen-lockfile
         working-directory: team
-      # It takes about a minute. Shorter than the job, so that a run that hangs still keeps its pictures and logs.
+      # It takes about half a minute. Shorter than the job, so that a run that hangs still keeps its pictures and logs.
       # `exec`, so that it hears itself that it is stopped.
       - run: exec bun dev/whole.ts programs pictures
         timeout-minutes: 5
