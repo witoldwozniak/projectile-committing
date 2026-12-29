@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use types::agents::PermissionMode;
 use types::{Attachment, ModelChoice, Prompt, Refusal, Session};
 
-use crate::written::{Attached, Written};
+use crate::written::{Attached, Chip, Written};
 
 /// What the person is writing in one conversation. It stays with the conversation while they look at another.
 ///
@@ -343,6 +343,11 @@ impl Draft {
         all.push(self.own());
         all.retain(|written| !written.is_empty());
         all
+    }
+
+    /// How often `chip` stands in what nobody received yet.
+    pub(crate) fn names(&self, chip: &Chip) -> usize {
+        self.unarrived().iter().flat_map(|written| &written.chips).filter(|(.., one)| one == chip).count()
     }
 
     pub fn unarrived_text(&self) -> String {

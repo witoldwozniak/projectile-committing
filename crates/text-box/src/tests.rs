@@ -223,6 +223,31 @@ fn what_another_part_inserts_goes_behind_what_was_written() {
     assert_eq!(prompt.files, [picture()]);
 }
 
+/// A thread that has no text box: the agent that reads it has to know which thread is meant, and in which folder.
+#[test]
+fn what_is_about_a_thread_begins_with_its_name() {
+    let comment = || Insert::Comment { path: "guide.md".into(), lines: (3, 4), text: "Which one?".into() };
+    let file = || Insert::File("docs/guide.md".into());
+    let picture = || Insert::Attachment(picture());
+    for (inserts, expected, notes) in [
+        (vec![comment(), comment()], "Yes.\n@ guide.md:3-4: Which one?\n@ guide.md:3-4: Which one?", 2),
+        (vec![Insert::Text("Look here.".into()), picture(), picture()], "Yes.\n@ Look here.", 1),
+        (vec![picture()], "Yes.\n@ harbor.png", 1),
+        (vec![file()], "Yes.\n@ docs/guide.md", 1),
+    ] {
+        let mut stage = with(Look::dark(), SESSION, "Yes.");
+        for insert in inserts {
+            crate::insert_about(&mut stage, SESSION, THREAD, insert, &mut Tx::default());
+        }
+        let name = format!("#{}", host::Host::name(&stage, THREAD));
+        let written = stage.part.draft_mut(SESSION).unwrap().written();
+        assert_eq!(written.text, expected.replace("@ ", &format!("{name} ")));
+        assert!(written.chips.iter().all(|(.., chip)| *chip == Chip::Thread(THREAD.into())));
+        assert_eq!(crate::notes_about(&stage, SESSION, THREAD), notes);
+        assert_eq!(crate::notes_about(&stage, SESSION, "ses_other"), 0);
+    }
+}
+
 /// Another window sent it, or this one before it was closed.
 #[test]
 fn a_message_that_was_sent_elsewhere_comes_back_with_its_files() {

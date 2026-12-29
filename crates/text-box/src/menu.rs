@@ -574,7 +574,7 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         Does::Menu(kind) => open(s, session, kind, tx),
         Does::PickFiles => submit::pick_files::<H>(session, tx),
         Does::PutAside => aside::put(s, session),
-        Does::Write(text) => commands::insert(s, session, Insert::Text(text)),
+        Does::Write(text) => commands::insert(s, session, Insert::Text(text), None),
         Does::BringBack(name) => aside::bring_back(s, session, &name),
         Does::Rewind(to, files, overwrite) => {
             let session = session.to_owned();

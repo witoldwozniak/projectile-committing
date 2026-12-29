@@ -43,6 +43,8 @@ What it does today:
 - **Two chats at once.** A thread's card, and "+" on the canvas, open its chat there, beside the conversation that you are in.
   Both work at the same time: keys go where you clicked, and a request of the thread stands in its own chat, so you can go on
   writing in the other. A file from a thread that works in a folder of its own opens over the window, from that folder.
+  A comment on a thread's changes goes into your message to the conversation that started it, with the thread's name, and a
+  line under the thread says so.
 - **Editors.** Documents, sheets, whiteboards, slides, tables of data, designs and 3D builds open on the canvas and can be
   changed there, by you and by an agent at the same time. Each is an ordinary file, and `+` on the canvas makes a new one.
 - **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists

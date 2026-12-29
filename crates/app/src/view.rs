@@ -177,7 +177,28 @@ fn foot(s: &App, session: &str) -> El {
         row().key("waits-beside").role("status").w_full().shrink_by(0.0).px(24.0).py(4.0).child(words)
     });
     let foot = rune::col().key(foot_key(session)).w_full().min_h(0.0).shrink().children(beside);
+    let foot = foot.children(notes(s, session));
     foot.children(request).children(foot_of)
+}
+
+/// That notes about the thread `session`, such as comments on its changes, wait in the message to another conversation.
+fn notes(s: &App, session: &str) -> Option<El> {
+    let look = s.look();
+    let to = s.takes_words_for(session).to_owned();
+    let notes = if to == session { 0 } else { ::text_box::notes_about(s, &to, session) };
+    let (notes, wait) = match notes {
+        0 => return None,
+        1 => ("1 note".to_owned(), "waits"),
+        many => (format!("{many} notes"), "wait"),
+    };
+    let words = format!("{notes} about this thread {wait} in your message to #{}, which isn't sent yet.", s.name(&to));
+    let words = text(words).font(::look::text::SMALL).color(look.waits).wrap_anywhere().min_w(0.0).shrink();
+    // On the display it may stand beside that message.
+    let goes = (s.here() != to).then(|| {
+        ::look::button(look, "to-notes", "Go there").on_press(move |s: &mut App, tx: &mut Tx| s.open(&to, tx))
+    });
+    let line = row().key("notes").role("status").w_full().shrink_by(0.0).items_center();
+    Some(line.gap(::look::space::S).px(24.0).py(4.0).child(words).children(goes))
 }
 
 /// What went wrong, one line each. Only what doesn't mend by itself can be closed.

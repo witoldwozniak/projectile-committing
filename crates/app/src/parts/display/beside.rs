@@ -3,6 +3,7 @@
 use opencode::testing::{Asked, Incoming, approval, session};
 use rune::{AppSpec, Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::json;
+use types::tracker::TaskState;
 
 use super::*;
 use crate::kept::Kept;
@@ -389,26 +390,29 @@ fn its_messages_are_read_when_it_comes_to_the_front_and_it_says_when_it_is_gone(
     assert!(drawn.state.chats().is_empty());
 }
 
+/// The Worker in the thread `session` has a task, which is in this state now. The first `revision` is 1.
+fn has_task(drawn: &mut Runtime<App>, session: &str, state: TaskState, revision: u64) {
+    use types::tracker::{Author, Content, Project, ProjectState, Record, Task, Update, sample};
+    let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
+        "place": {"folder": "/work"}, "check": "", "state": state, "session": session, "position": 1.0}))
+    .unwrap();
+    let task = Record { revision, ..sample("task_lamp", Author::User, 1, Content::Task(Box::new(task))) };
+    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let project = sample("project_work", Author::User, 1, Content::Project(is));
+    let update = if revision == 1 { Update::All(vec![project, task]) } else { Update::Record(Box::new(task)) };
+    drawn.state.store.records.apply(update);
+    frame(drawn);
+}
+
 /// A thread has a text box while its task waits for the user, also here.
 #[test]
 fn a_thread_that_asks_is_answered_in_its_chat_on_the_display() {
-    use types::tracker::{Author, Content, Project, ProjectState, Task, TaskState, Update, sample};
-    let task = |state: TaskState, revision: u64| {
-        let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
-            "place": {"folder": "/work"}, "check": "", "state": state, "session": THREAD, "position": 1.0}))
-        .unwrap();
-        let record = sample("task_lamp", Author::User, 1, Content::Task(Box::new(task)));
-        types::tracker::Record { revision, ..record }
-    };
     let (mut drawn, asked) = window(THREAD, "/work");
-    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
-    let project = sample("project_work", Author::User, 1, Content::Project(is));
-    drawn.state.store.records.apply(Update::All(vec![project, task(TaskState::Working, 1)]));
+    has_task(&mut drawn, THREAD, TaskState::Working, 1);
     write(&mut drawn, "for the");
     assert!(drawn.find(&in_text_box(THREAD)).is_none());
 
-    drawn.state.store.records.apply(Update::Record(Box::new(task(TaskState::NeedsUser, 2))));
-    frame(&mut drawn);
+    has_task(&mut drawn, THREAD, TaskState::NeedsUser, 2);
     assert!(drawn.find(&in_text_box(THREAD)).is_some() && drawn.find("asked-here").is_some());
     write(&mut drawn, " Coordinator");
     click(&mut drawn, &in_text_box(THREAD));
@@ -421,19 +425,69 @@ fn a_thread_that_asks_is_answered_in_its_chat_on_the_display() {
         write(drawn, "!");
         assert_eq!(text(drawn, HERE), "for the Coordinator");
     };
-    drawn.state.store.records.apply(Update::Record(Box::new(task(TaskState::Working, 3))));
-    frame(&mut drawn);
+    has_task(&mut drawn, THREAD, TaskState::Working, 3);
     gone(&mut drawn);
     assert_eq!(text(&drawn, THREAD), "Red.");
     assert!(host::words(&mut drawn).contains("It is back in the text box when this thread asks"));
 
     // It asks again, and gets that. With the answer it works, so the text box goes.
-    drawn.state.store.records.apply(Update::Record(Box::new(task(TaskState::NeedsUser, 4))));
-    frame(&mut drawn);
+    has_task(&mut drawn, THREAD, TaskState::NeedsUser, 4);
     click(&mut drawn, &in_text_box(THREAD));
     press(&mut drawn, Key::Enter);
     let sent: Vec<String> =
         asked.take(&drawn.state.agents).into_iter().filter(|asked| asked.starts_with("send")).collect();
     assert_eq!(sent, [format!("send {THREAD}")]);
     gone(&mut drawn);
+}
+
+/// Such as a comment on a line that a Worker changed. In the thread itself nobody could send it.
+#[test]
+fn a_comment_in_a_thread_goes_where_it_can_be_sent() {
+    const DEEP: &str = "ses_deep";
+    let comment = |drawn: &mut Runtime<App>, session: &str, text: &str| {
+        let comment = host::Insert::Comment { path: "lamp.txt".into(), lines: (3, 3), text: text.into() };
+        drawn.update(|s, tx| host::Host::insert(s, session, comment, tx));
+        frame(drawn);
+    };
+    let (mut drawn, asked) = window(THREAD, "/work");
+    drawn.state.agents.hear_info(session(DEEP, Some(THREAD), "/work", 4));
+    frame(&mut drawn);
+    let name = host::Host::name(&drawn.state, THREAD);
+    drawn.update(|s, tx| s.open(THREAD, tx));
+    frame(&mut drawn);
+    comment(&mut drawn, THREAD, "Brighter.");
+    comment(&mut drawn, THREAD, "Much brighter.");
+    let both = format!("#{name} lamp.txt:3-3: Brighter.\n#{name} lamp.txt:3-3: Much brighter.");
+    assert_eq!((text(&drawn, HERE), text(&drawn, THREAD)), (both.clone(), String::new()));
+    // The window stays, and says where they are.
+    assert_eq!(drawn.state.here(), THREAD);
+    let said = host::words(&mut drawn);
+    assert!(said.contains("2 notes about this thread wait in your message to #"), "{said}");
+
+    // A thread of the thread: up to the conversation, past what has no text box.
+    drawn.update(|s, tx| s.open(DEEP, tx));
+    frame(&mut drawn);
+    assert!(drawn.find("notes").is_none());
+    comment(&mut drawn, DEEP, "Dim it.");
+    assert!(text(&drawn, HERE).starts_with(&both) && text(&drawn, HERE).ends_with("lamp.txt:3-3: Dim it."));
+    assert!(host::words(&mut drawn).contains("1 note about this thread waits"));
+
+    // Its Worker asks, and is answered right there. What is above stays where it is.
+    has_task(&mut drawn, THREAD, TaskState::Working, 1);
+    has_task(&mut drawn, THREAD, TaskState::NeedsUser, 2);
+    comment(&mut drawn, DEEP, "Dim that too.");
+    assert!(text(&drawn, THREAD).ends_with("lamp.txt:3-3: Dim that too."), "the nearest that can be written in");
+    drawn.update(|s, tx| s.open(THREAD, tx));
+    frame(&mut drawn);
+    comment(&mut drawn, THREAD, "Red.");
+    assert!(text(&drawn, THREAD).ends_with("\nlamp.txt:3-3: Red."));
+    assert!(drawn.find("notes").is_none(), "here it can be sent");
+    has_task(&mut drawn, THREAD, TaskState::Working, 3);
+
+    click(&mut drawn, "to-notes");
+    assert_eq!(drawn.state.here(), HERE);
+    asked.take(&drawn.state.agents);
+    press(&mut drawn, Key::Enter);
+    let sent = asked.take(&drawn.state.agents);
+    assert!(sent.contains(&format!("send {HERE}")), "{sent:?}");
 }
