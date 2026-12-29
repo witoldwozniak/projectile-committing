@@ -1791,17 +1791,28 @@ fn a_message_behind_an_open_question_or_approval_stays_there() {
         for session in &sessions {
             assert_eq!((unread(&live, session), asks(&live, session)), (1, true), "a new window");
         }
+        let ids = |live: &Live| -> Vec<String> { live.store.requests().iter().map(|asked| asked.id.clone()).collect() };
+        let before = ids(&live);
         live.stop_server();
         live.until("the loss", |live| live.store.offline.is_some());
         live.start_server();
-        live.until("the connection", |live| live.store.offline.is_none());
-        listen_on(&mut live);
         // What it asked went with the server. An agent that goes on asks again, and otherwise the person is waited for.
-        let halted = (!go_on).then_some(types::Halt::Restart);
+        // How long that takes depends on the computer.
+        let halted = |live: &Live, session: &String| live.store.session(session).unwrap().halted.clone().map(|h| h.why);
+        if go_on {
+            live.until("new questions", |live| {
+                let asked = ids(live);
+                asked.len() == 2 && asked.iter().all(|id| !before.contains(id))
+            });
+        } else {
+            live.until("the wait for the person", |live| {
+                sessions.iter().all(|session| halted(live, session) == Some(types::Halt::Restart))
+            });
+        }
+        listen_on(&mut live);
         for session in &sessions {
             assert_eq!((unread(&live, session), asks(&live, session)), (1, go_on), "a restart, goes on: {go_on}");
-            let now = live.store.session(session).unwrap().halted.clone().map(|halted| halted.why);
-            assert_eq!((now, live.store.works(session)), (halted.clone(), go_on));
+            assert_eq!((halted(&live, session).is_none(), live.store.works(session)), (go_on, go_on));
         }
     }
 }
