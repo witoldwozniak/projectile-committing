@@ -191,6 +191,10 @@ fn no_agent_is_written_down_while_the_settings_can_not_be_read() {
     let (file, project) = (live.project.join("opencode.json"), live.folder());
     let words = format!("{} can't be read, so it isn't known who answers in {project}.", file.display());
     live.until("the reason", |live| live.store.trouble.iter().any(|trouble| trouble.starts_with(&words)));
+    let picked = Prompt { agent: Some("build".into()), ..live.prompt("Hello, build") };
+    let picked = live.begin(types::agents::Place::Folder(project.clone()), None, None, picked);
+    live.until("the reply", |live| replies(live, &picked).iter().any(|reply| reply.text() == "Yes."));
+    live.until("the end of it", |live| live.store.trouble.is_empty());
     // The server notices a changed file by itself, a moment later.
     std::fs::write(&file, json!({"default_agent": "lead"}).to_string()).unwrap();
     for n in 2.. {

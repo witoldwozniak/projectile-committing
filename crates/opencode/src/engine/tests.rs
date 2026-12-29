@@ -976,6 +976,7 @@ fn a_file_with_settings_that_keeps_the_agent_out_is_named_until_it_is_mended() {
         format!("{what} Mend it and begin a new conversation.")
     };
     let kept = "What was forbidden before stays forbidden, and nothing gets full access.";
+    let begins = |code: &mut Opencode| code.hear(Incoming::Opened);
     let unknown = |why: &str| format!("It isn't known who answers in /work: {why}");
     for (heard, words) in [
         (nameless("/work", home()), vec![who("/work")]),
@@ -987,8 +988,8 @@ fn a_file_with_settings_that_keeps_the_agent_out_is_named_until_it_is_mended() {
         (nameless("/work", home()), vec![format!("{} {kept}", who("/work"))]),
         (settings(Vec::new()), Vec::new()),
         (told("/work", Answers::Unknown), vec![unknown("OpenCode didn't say in time")]),
-        (told("/work", Answers::Unfit), vec![unknown("the settings name an agent that isn't there")]),
-        (settings(Vec::new()), vec![unknown("the settings name an agent that isn't there")]),
+        (told("/work", Answers::Unfit), vec![unknown("the agent in the settings isn't there")]),
+        (settings(Vec::new()), vec![unknown("the agent in the settings isn't there")]),
         (named("/work"), Vec::new()),
     ] {
         code.hear_call(heard);
@@ -997,6 +998,11 @@ fn a_file_with_settings_that_keeps_the_agent_out_is_named_until_it_is_mended() {
         let fits = trouble.iter().zip(&words).all(|(said, words)| said.starts_with(words.as_str()));
         assert!(trouble.len() == words.len() && fits, "{trouble:?} {words:?}");
     }
+    // Another server may run now, or the same with other settings.
+    code.hear_call(told("/work", Answers::Unknown));
+    assert_eq!(window.hear(&mut code).trouble.len(), 1);
+    begins(&mut code);
+    assert!(window.hear(&mut code).trouble.is_empty());
 }
 
 /// Several messages in a row, each with a model of its own.

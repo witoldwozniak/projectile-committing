@@ -1030,6 +1030,8 @@ impl Opencode {
                 self.offline = false;
                 self.offline_said = None;
                 self.holds_asked.clear();
+                // It may be another server by now, or the same with other settings. The next conversation tells.
+                self.nameless.clear();
                 self.news.push(Update::Connected);
                 self.catch_up();
             }
@@ -1837,8 +1839,8 @@ impl Opencode {
                     named.iter().for_each(|file| _ = files.entry(file).or_default().1.insert(directory));
                 }
                 Answers::Unfit => others.push(format!(
-                    "It isn't known who answers in {directory}: the settings name an agent that isn't there or only helps \
-                     others. Mend them and begin a new conversation."
+                    "It isn't known who answers in {directory}: the agent in the settings isn't there, is switched off or \
+                     only helps others. Pick an agent, or mend the settings and begin a new conversation."
                 )),
                 Answers::Unknown => others.push(format!(
                     "It isn't known who answers in {directory}: OpenCode didn't say in time. Begin a new conversation, or \

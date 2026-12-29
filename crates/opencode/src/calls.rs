@@ -291,7 +291,7 @@ pub(crate) enum Why {
 /// What came back.
 pub(crate) enum Heard {
     Update(Update),
-    /// Who answers in a new conversation in `directory` where the person picked nobody.
+    /// Who answers in a new conversation of the person in `directory`.
     Answers {
         directory: String,
         answers: Answers,
@@ -958,10 +958,13 @@ async fn create(
     }
     // OpenCode takes its default agent for a session without one, and never says which that is. The window has to know it. A
     // thread isn't the person's to talk in, so that agent isn't meant for it.
-    if prompt.agent.is_none() && parent.is_none() {
-        let told = guard::agent_for_new(server, shared, &directory, &id).await?;
+    if parent.is_none() {
+        let told = match &prompt.agent {
+            Some(picked) => Answers::Agent(picked.to_string()),
+            None => guard::agent_for_new(server, shared, &directory, &id).await?,
+        };
         if let Answers::Agent(agent) = &told {
-            prompt.agent = Some(agent.clone());
+            prompt.agent = Some(agent.as_str().into());
         }
         answers = Some(Heard::Answers { directory: directory.clone(), answers: told });
     }
