@@ -232,6 +232,10 @@ pub struct Opencode {
     nameless: HashMap<String, Answers>,
     /// Conversations where the person picked an agent for a message that went out.
     picked: BTreeSet<String>,
+    /// Conversations that were just opened. When one has no agent, the reason may be known in another window only.
+    opened: HashSet<String>,
+    /// Folders where the server is asked for such a reason.
+    looked_into: HashSet<String>,
     /// When the server was asked last whether that is over.
     nameless_asked: HashMap<String, Instant>,
     /// The folders where the server doesn't hold what is forbidden, and those that it was asked about.
@@ -372,6 +376,8 @@ impl Opencode {
             unreadable: HashMap::new(),
             nameless: HashMap::new(),
             picked: BTreeSet::new(),
+            opened: HashSet::new(),
+            looked_into: HashSet::new(),
             nameless_asked: HashMap::new(),
             open: HashSet::new(),
             holds_asked: HashSet::new(),
@@ -615,6 +621,7 @@ impl Opencode {
     }
 
     fn open(&mut self, session: String, directory: String) {
+        self.opened.insert(session.clone());
         let exists = self.sessions.get(&session).is_some();
         let connected = self.link.is_some();
         if !self.talks.contains_key(&session) {
@@ -1245,6 +1252,7 @@ impl Opencode {
                 }
             }
             Heard::Answers { directory, answers: Answers::Agent(_) | Answers::NoFolder } => {
+                self.looked_into.remove(&directory);
                 self.nameless.remove(&directory);
             }
             Heard::Answers { directory, answers } => {
@@ -1253,7 +1261,9 @@ impl Opencode {
             }
             Heard::Picked { session } => _ = self.picked.insert(session),
             Heard::AnswersNow { directory, answers } => {
+                let is_looked_into = self.looked_into.remove(&directory);
                 let is_over = match (self.nameless.get(&directory), &answers) {
+                    (None, Answers::Unreadable(_) | Answers::Unfit | Answers::Nobody(_)) if is_looked_into => false,
                     (None, _) | (_, Answers::NoFolder) => true,
                     // The last conversation still has no agent, and nobody else says so.
                     (Some(Answers::Unknown), _) | (_, Answers::Unknown) => return,
@@ -1306,6 +1316,9 @@ impl Opencode {
                     talk.learn_authors(authors);
                     again = talk.messages(list, older, asked);
                     self.touch(&session);
+                }
+                if self.opened.remove(&session) {
+                    self.look_who_answers(&session);
                 }
                 self.page_landed(&session);
                 if again {
@@ -1463,6 +1476,18 @@ impl Opencode {
     fn list_landed(&mut self, list: List) {
         if self.lists.land(&list) {
             self.read_list(list);
+        }
+    }
+
+    /// Asks who would answer in the folder of `session`, when it is a conversation of the person that has no agent.
+    fn look_who_answers(&mut self, session: &str) {
+        let Some(info) = self.sessions.get(session) else { return };
+        let is_under = self.halts.details.get(session).is_some_and(|details| details.under.is_some());
+        let directory = info.directory.to_string();
+        let is_nameless = info.agent.is_empty() && info.parent.is_none() && !is_under;
+        if is_nameless && !self.nameless.contains_key(&directory) {
+            self.looked_into.insert(directory.clone());
+            self.call(None, What::WhoAnswers { directory });
         }
     }
 
@@ -1644,6 +1669,7 @@ impl Opencode {
     }
 
     fn forget_talk(&mut self, session: &str) {
+        self.opened.remove(session);
         self.talks.remove(session);
         self.told.talks.remove(session);
         self.told.failed.remove(session);

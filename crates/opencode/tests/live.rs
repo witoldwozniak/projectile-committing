@@ -219,6 +219,25 @@ fn no_agent_is_written_down_while_the_settings_can_not_be_read() {
     assert_eq!(begin(&mut live, "Hello, lead", None)["agent"], "lead");
 }
 
+/// Each device has an adapter of its own, and the person opens the conversation there later.
+#[test]
+fn another_window_says_too_why_nobody_is_known_to_answer() {
+    let rules = json!({"rules": [{"said": "Hello", "turns": [{"text": "Yes."}], "again": true}]});
+    let mut live = Live::start(&rules, "project", &[("opencode.json", "{\"default_agent\": ")]);
+    let project = live.folder();
+    let nameless = live.say_first("Hello");
+    live.until("the reply", |live| replies(live, &nameless).iter().any(|reply| reply.text() == "Yes."));
+    let is_told = |live: &Live, session: &str| !live.store.unanswered_in(session, &project, false).is_empty();
+    live.until("the reason", |live| is_told(live, &nameless));
+    live.new_window();
+    live.until("the conversation", |live| live.store.session(&nameless).is_some());
+    assert!(!is_told(&live, &nameless));
+    live.send(Command::Open { session: nameless.clone(), directory: project.clone() });
+    live.until("the reason there", |live| is_told(live, &nameless));
+    std::fs::write(live.project.join("opencode.json"), "{}").unwrap();
+    live.until("its end", |live| !is_told(live, &nameless));
+}
+
 /// The message waits then, and nobody else would say why.
 #[test]
 fn it_is_said_when_every_agent_is_switched_off() {
@@ -2393,7 +2412,7 @@ fn files_are_found_read_written_and_watched() {
     let Update::Refused { why: Refusal::Failed(why), .. } = write(&mut live, "notes.md/no.md", "No\n", None) else {
         panic!("it can't have been written")
     };
-    assert_eq!(why, "notes.md/no.md wasn't written: Something went wrong in OpenCode. Try again in a moment");
+    assert_eq!(why, "notes.md/no.md wasn't written: OpenCode couldn't write it there");
 
     let ticket = live.send(Command::Changes { directory, since: Since::LastCommit });
     let Update::Changes { mut changes, .. } = live.answer(ticket) else { panic!("no changes") };

@@ -284,6 +284,57 @@ fn whoever_answers_goes_on_where_they_typed() {
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("here".into(), String::new()));
 }
 
+/// In a folder, so that its name has a slash.
+const FILE: &str = "docs/guide.pdf";
+
+/// Puts a PDF of nine pages in front on the display, and returns the key of its pages.
+fn show_pdf(drawn: &mut Runtime<App>, revision: u64) -> String {
+    let tab = json!({"id": "9", "item": {"kind": "file", "path": FILE}, "by": "user", "shown": revision});
+    canvas(drawn, revision, json!([{"open": "9", "tabs": [tab]}]));
+    let file = types::Attachment { data: Some("JVBERi0xLjc=".into()), ..Default::default() };
+    drawn.update(|s, tx| {
+        // Whoever didn't ask leaves it alone.
+        for ticket in (1..2000).map(types::Ticket) {
+            hear(s, &types::Update::File { ticket, file: file.clone(), version: "1".into() }, tx);
+        }
+    });
+    frame(drawn);
+    let key = pdf::key_of(&format!("file-9-{FILE}-view-/work"), HERE, "/work", FILE);
+    // A narrow window may not draw it.
+    drawn.state.display.pdfs.get_mut(&key).into_iter().for_each(|pdf| pdf.stand_in(9));
+    frame(drawn);
+    format!("pdf-pages-{key}")
+}
+
+/// A space pages on only in what has the keyboard, so it says where that is. A button would be pressed by it.
+#[test]
+fn whoever_reads_a_pdf_goes_on_there() {
+    let (mut drawn, _) = window(THERE, "/work");
+    let pages = show_pdf(&mut drawn, 2);
+    click(&mut drawn, &pages);
+    let goes_on = |drawn: &mut Runtime<App>, when: &str| {
+        let page = |drawn: &mut Runtime<App>| {
+            let words = host::words(drawn);
+            let (page, _) = words.split_once(" of 9").expect("it says which page it is");
+            page.rsplit(' ').next().unwrap().parse::<u32>().unwrap()
+        };
+        let before = page(drawn);
+        (0..2).for_each(|_| write(drawn, " "));
+        assert!(page(drawn) > before, "{when}, on page {before}");
+    };
+    goes_on(&mut drawn, "before");
+    let asks = json!({"id": "per_one", "action": "shell", "resources": ["ls"]});
+    event(&mut drawn, HERE, "permission.asked", asks);
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    goes_on(&mut drawn, "while the request stands");
+    press(&mut drawn, Key::PageDown);
+    assert!(!drawn.state.store.answering("per_one"), "the keys were for the PDF");
+    click(&mut drawn, "once-per_one");
+    taken(&mut drawn, "per_one");
+    goes_on(&mut drawn, "after the answer");
+    assert_eq!(text(&drawn, HERE), "");
+}
+
 /// The card that stands in each chat on screen.
 fn cards(drawn: &Runtime<App>) -> Vec<Option<String>> {
     let s = &drawn.state;
@@ -300,10 +351,10 @@ fn a_request_never_leaves_the_keyboard_on_a_button() {
             state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
             (state >> 33) % sides
         };
-        let (mut asked, mut revision, mut did) = (0, 2, Vec::new());
+        let (mut asked, mut revision, mut did, mut pages) = (0, 2, Vec::new(), String::new());
         for _ in 0..40 {
             let waits: Vec<String> = drawn.state.store.requests().iter().map(|request| request.id.clone()).collect();
-            let step = dice(9);
+            let step = dice(11);
             did.push(step);
             let before = cards(&drawn);
             let decides = match step {
@@ -351,6 +402,15 @@ fn a_request_never_leaves_the_keyboard_on_a_button() {
                     taken(&mut drawn, id);
                     true
                 }
+                8 => {
+                    revision += 1;
+                    pages = show_pdf(&mut drawn, revision);
+                    false
+                }
+                9 if drawn.find(&pages).is_some() => {
+                    click(&mut drawn, &pages);
+                    false
+                }
                 _ => {
                     asked += 1;
                     let session = if dice(2) == 0 { HERE } else { THERE };
@@ -364,8 +424,8 @@ fn a_request_never_leaves_the_keyboard_on_a_button() {
                 let mut at = None;
                 drawn.update(|_, tx| {
                     let path = tx.focused_path().map(str::to_owned);
-                    let types = tx.text_focused() || path.as_ref().is_some_and(|path| ::approvals::is_card(path));
-                    at = path.filter(|_| !types);
+                    let there = |path: &String| ::approvals::is_card(path) || path.contains("#!pdf-pages-");
+                    at = path.filter(|path| !tx.text_focused() && !there(path));
                 });
                 assert_eq!(at, None, "seed {seed}, {did:?}");
             }

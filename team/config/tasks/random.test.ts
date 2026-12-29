@@ -66,6 +66,7 @@ function pretend(name: string, slow: () => number) {
 
 	let leave: () => void = () => {}
 	let server = 0
+	const said: { type: string; data: any }[] = []
 	/** A new server, with what the one before wrote down. */
 	const load = () => {
 		leave()
@@ -89,11 +90,15 @@ function pretend(name: string, slow: () => number) {
 			tell: async (id: string, _: string, __: string, ___: string, pass?: Pass) => void (pass && begins(id)),
 			stop: async (id: string) => void Object.assign(sessions.get(id).time, { idle: Date.now() + 1 }),
 		})
-		leave = fake.manager.join({ storage: storageOf(() => server === mine), location: { directory: folder, project: { id: "p", canonical: folder } }, event: { subscribe: async function* () {} } } as any, policy(options), folder) as () => void
+		leave = fake.manager.join({ storage: storageOf(() => server === mine), location: { directory: folder, project: { id: "p", canonical: folder } }, event: { subscribe: async function* () {
+			for (let at = said.length; server === mine; await Bun.sleep(1)) while (at < said.length) yield said[at++]
+		} } } as any, policy(options), folder) as () => void
 	}
 	const fake = {
 		records,
 		sessions,
+		/** Something happens in OpenCode. */
+		says: (type: string, data: object) => void said.push({ type, data }),
 		manager: undefined! as Manager,
 		load,
 		/** Hears of each step that the plugin wrote down, in the middle of what it does. */
@@ -101,6 +106,7 @@ function pretend(name: string, slow: () => number) {
 		async stop() {
 			fake.wrote = undefined
 			leave()
+			server++
 			await Bun.sleep(10)
 			await records.stop()
 		},
@@ -553,3 +559,68 @@ test("a stop that comes just after the end isn't taken for one before it, also w
 		await fake.stop()
 	}
 })
+
+test("the user's stop leaves nothing to ask, at whatever moment of a question it comes", async () => {
+	/** Asks about a step of the Worker, with the stop as the `at`th thing that is read meanwhile. `held`: another one waits already. */
+	const round = async (at: number, held: boolean) => {
+		const fake = pretend(`asked-${at}-${held}`, () => 0)
+		const { records } = fake
+		const change = (by: "user" | { agent: string }, fields: object) => {
+			const now = records.records.get(TASK)!
+			expect(records.save(by, TASK, now.revision, { ...now.fields, ...fields })).toHaveProperty("record")
+		}
+		try {
+			records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+			records.save("user", TASK, 0, { project: PROJECT, goal: "x", check: "x", position: 1, state: "working", agent: "builder", permissions: "full_access", place: { folder } })
+			await fake.manager.look()
+			await Bun.sleep(20)
+			const { session } = records.records.get(TASK)!.fields as Task
+			const step = async (id: string) => {
+				const holds = await fake.manager.holds(session!)
+				if (holds?.effect === "ask") fake.says("permission.asked", { sessionID: session, id, action: "shell", resources: ["x"], message: holds.why })
+				await Bun.sleep(20)
+				return holds
+			}
+			if (held) {
+				change({ agent: COORDINATOR }, { position: 2 })
+				change({ agent: COORDINATOR }, { position: 3 })
+				expect((await step("per_1"))?.effect).toBe("ask")
+				expect([...records.records.values()].at(-1)!.fields).toMatchObject({ what: "asked", asks: "go_on" })
+			}
+			const { tracker } = fake.manager
+			const all = tracker.all.bind(tracker)
+			let reads = 0
+			let stop: number | undefined
+			tracker.all = async (kind: string) => {
+				if (reads++ === at) {
+					records.save("user", "event_stop", 0, { project: PROJECT, task: TASK, who: "user", what: "failed", text: "x", at: Date.now() })
+					stop = records.revision
+					change("user", { state: "failed" })
+					change({ agent: COORDINATOR }, { state: "working" })
+				}
+				return all(kind) as any
+			}
+			await step("per_2")
+			// Looked after too, as every some seconds.
+			for (let looks = 0; looks < 4; looks++) {
+				await fake.manager.look()
+				await Bun.sleep(10)
+			}
+			if (stop === undefined) return false
+			// It may have come in the last of these.
+			for (let looks = 0; looks < 2; looks++) await fake.manager.look()
+			expect([...records.records.values()].filter(({ fields, revision }: any) => fields.what === "asked" && revision > stop!).map(({ fields }) => fields)).toEqual([])
+			expect((records.records.get(TASK)!.fields as Task).state).toBe("failed")
+			expect(fake.sessions.get(session!).time.idle).toBeGreaterThan(0)
+			return true
+		} finally {
+			await fake.stop()
+		}
+	}
+	for (const held of [false, true]) {
+		let moments = 0
+		while (await round(moments, held)) moments++
+		console.log(`${moments} moments`)
+		expect(moments).toBeGreaterThan(3)
+	}
+}, 60_000)
