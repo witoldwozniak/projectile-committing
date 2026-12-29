@@ -5,11 +5,13 @@
 import { existsSync, realpathSync, statSync } from "node:fs"
 import { join, resolve } from "node:path"
 import type { Plugin } from "@opencode/plugin"
+import type { Automation } from "./automations.ts"
 import { brief, rules } from "./brief.ts"
 import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
 import { denied, deniedInside, type Rule } from "./denied.ts"
 import { Direnv, type Envrc } from "./direnv.ts"
 import { changes, isKept, names, PERHAPS, WHY } from "./guard.ts"
+import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
 import { loses } from "./made.ts"
 import { type Env, hidden, run } from "./run.ts"
@@ -49,9 +51,15 @@ const SHOWN = 16_000
 type Registration = Awaited<ReturnType<Plugin.Context["tool"]["transform"]>>
 
 const answer = { type: "object" } as const
+const text = { type: "string" } as const
+const maybe = { anyOf: [text, { type: "null" }] } as const
+/** Only the window can call these: they need the server's password. */
 const RPC = {
 	id: ID,
-	methods: { look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
+	methods: {
+		let_go: { input: { type: "object", properties: { id: text, runs: text, to: maybe, when: text, why: text, mark: maybe }, required: ["id", "runs", "to", "when", "why", "mark"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		delete_automation: { input: { type: "object", properties: { id: text }, required: ["id"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		 look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
 	events: {},
 } as const
 
@@ -100,8 +108,24 @@ const plugin: Plugin.Plugin = {
 			for (const name of SERVER_ONLY) delete event.env[name]
 			return prepare?.(event)
 		})
+		// Also before the rest, so that no automation runs that isn't asked about.
+		const { all: automations, stop: letAll } = await holding(ctx, home, tracker)
 		let answers: { look(): Promise<object> } | undefined
 		await ctx.rpc.register(RPC, {
+			let_go: async (input, { error }) => {
+				const { id, runs, to, when, why: held, mark } = input as unknown as { id: string; runs: string; to: string | null; when: string; why: string; mark: string | null }
+				const why = await automations.letGo(id, { runs, to: to ?? undefined, when, why: held, mark: mark ?? undefined })
+				if (why) throw error("refused", why, {})
+				return {}
+			},
+			delete_automation: async (input, { error }) => {
+				const { id } = input as unknown as { id: string }
+				// Only one that is held back: the others aren't this page's.
+				if (!(await automations.held(home)).some((held) => held.id === id)) throw error("refused", "This automation isn't there any more, or it goes on already.", {})
+				await ctx.experimental.automation.delete({ automationID: id } as any)
+				await automations.look()
+				return {}
+			},
 			version: async () => ({ version: VERSION }) as any,
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})
@@ -204,10 +228,18 @@ const plugin: Plugin.Plugin = {
 				const command = written.get(callOf(event))
 				if (command !== undefined) over(callOf(event), command, event.status === "completed")
 				written.delete(callOf(event))
+				if (event.tool === "opencode_session_create" && event.status === "completed") {
+					const { sessionID } = ((event.result as { output?: unknown }).output ?? {}) as { sessionID?: unknown }
+					if (typeof sessionID === "string") await automations.started(sessionID, event.sessionID)
+				}
 				if (event.tool === "automation_create" && event.status === "completed") {
 					const { id } = ((event.result as { output?: unknown }).output ?? {}) as { id?: unknown }
-					if (typeof id === "string") await ctx.storage.set(`automation:${id}`, event.sessionID)
+					if (typeof id === "string") {
+						await ctx.storage.set(`automation:${id}`, event.sessionID)
+						await automations.made(id, event.sessionID)
+					}
 				}
+				shells.takeBack(event.status === "completed" ? JSON.stringify(event.result) : event.error.message)
 				// A command may have written a secret to a file, which another tool then reads.
 				if (event.status === "completed") event.result = without(event.result, hiding())
 			}))
@@ -488,6 +520,8 @@ const plugin: Plugin.Plugin = {
 					if (!(problem instanceof Problem)) throw problem
 					problems.push(problem.message)
 				}
+				// The user decides by why each is held back, so that is what holds right now.
+				await automations.look().catch((problem) => problems.push(`Automations of ended tasks can't be looked for: ${problem instanceof Error ? problem.message : problem}`))
 				const { all } = file.of(home)
 				// The tools are shown also when a secret can't be read: maybe that is why.
 				const env = { ...process.env, ...ownPass(), ...all.variables }
@@ -503,6 +537,7 @@ const plugin: Plugin.Plugin = {
 					commands: commands.map(({ name, about, run, from }) => ({ name, about, run: run.replace(/ "\$@"$/, ""), from })),
 					servers: [...servers].map(([name, on]) => ({ name, on: all.servers[name] ?? on })),
 					skills: [...skills].map(([id, name]) => ({ id, name, on: all.skills[id] ?? true })),
+					held: (await automations.held(home)).map(({ id, name, kind, runs, to, when, why, mark, goal }) => ({ id, name, kind, runs, to: to ?? null, when, why, mark: mark ?? null, goal: goal ?? null })),
 					problems,
 				}
 			}
@@ -554,7 +589,10 @@ const plugin: Plugin.Plugin = {
 			return starting
 		}
 		await attempt()
-		return () => stop?.()
+		return async () => {
+			stop?.()
+			await letAll()
+		}
 	},
 }
 

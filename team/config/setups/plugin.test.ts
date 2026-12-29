@@ -41,17 +41,25 @@ async function started(broken?: string) {
 		order.push(part)
 		if (part === breaks.part) throw new Error(`${part} is broken`)
 	}
+	/** All that are there run, one after the other. */
+	const add = (name: string, run: (event: any) => unknown) => {
+		const before = hooks.get(name)
+		hooks.set(name, before ? async (event) => (await before(event), run(event)) : run)
+	}
 	const domain = (name: string) => ({
-		hook: async (event: string, run: (event: any) => unknown) => (fails(`${name}.${event}`), hooks.set(`${name}.${event}`, run), registered(`${name}.${event}`)),
+		hook: async (event: string, run: (event: any) => unknown) => (fails(`${name}.${event}`), add(`${name}.${event}`, run), registered(`${name}.${event}`)),
 		transform: async () => (fails(`${name}.transform`), registered(`${name}.transform`)),
 		reload: async () => {},
 		list: async () => ({ data: [{ id: "build", permissions: [{ action: "*", resource: "*", effect: "allow" }] }] }),
 	})
 	const context = {
-		location: { directory: home, project: { canonical: home } },
-		storage: { get: async (key: string) => (fails("storage"), kept.get(key)), set: async (key: string, value: unknown) => (fails("storage"), void kept.set(key, value)), remove: async () => {} },
+		location: { directory: home, project: { id: "one", canonical: home } },
+		storage: { scan: async () => ({ entries: [] }), get: async (key: string) => (fails("storage"), kept.get(key)), set: async (key: string, value: unknown) => (fails("storage"), void kept.set(key, value)), remove: async () => {} },
 		...Object.fromEntries(["tool", "permission", "shell", "command", "worktree", "mcp", "skill", "agent"].map((name) => [name, domain(name)])),
 		session: { ...domain("session"), get: async () => ({ agent: "build" }) },
+		experimental: { automation: { list: async () => (fails("automation.list"), []) } },
+		event: { subscribe: async function* () {} },
+		plugin: { list: async () => ({ data: [] }) },
 		rpc: { register: async (_: unknown, given: typeof methods) => (fails("rpc"), Object.assign(methods, given)) },
 	}
 	const stop = (await plugin.setup(context as any)) as () => void
@@ -162,7 +170,7 @@ test("what a file of the settings said isn't forgotten while it can't be read", 
 })
 
 test("two agents that start the same command each get their own shell, whichever OpenCode prepares first", async () => {
-	const { stop, hooks } = await started()
+	const { stop, hooks, breaks } = await started()
 	const command = 'echo "here $OPENCODE_SESSION_ID"'
 	const call = (id: string, sessionID: string) => ({ id, sessionID, tool: "shell", input: { command } })
 	const [one, two] = [call("call_0", "ses_one"), call("call_0", "ses_two")]
@@ -180,19 +188,29 @@ test("two agents that start the same command each get their own shell, whichever
 	const [first, second] = [await prepared(), await prepared()]
 	expect(await run(first, "ses_two")).toBe("here ses_two\n")
 	// The end of one, also a refused one, takes nothing from the other.
-	await hooks.get("tool.execute.after")!({ ...two, status: "error" })
+	await hooks.get("tool.execute.after")!({ ...two, status: "error", error: { message: "No." } })
 	expect(await run(second, "ses_one")).toBe("here ses_one\n")
-	await hooks.get("tool.execute.after")!({ ...one, status: "error" })
+	await hooks.get("tool.execute.after")!({ ...one, status: "error", error: { message: "No." } })
+	// A shell that couldn't be started is named in the error, and is worth nothing from then on. The other one still is.
+	for (const each of [one, two]) await hooks.get("tool.execute.before")!(each)
+	const [named, waits] = [await prepared(), await prepared()]
+	await hooks.get("tool.execute.after")!({ ...one, status: "error", error: { message: `failed to spawn ${named.shell}` } })
+	expect(await run(named, "ses_one")).toContain("only OpenCode can start this shell")
+	expect(await run(waits, "ses_two")).toBe("here ses_two\n")
+	await hooks.get("tool.execute.after")!({ ...two, status: "error", error: { message: "No." } })
 	// One that ended well may still start its command in the background, also when the last one was refused.
 	for (const each of [one, two]) await hooks.get("tool.execute.before")!(each)
 	const background = await prepared()
 	await hooks.get("tool.execute.after")!({ ...one, status: "completed", result: {} })
-	await hooks.get("tool.execute.after")!({ ...two, status: "error" })
+	await hooks.get("tool.execute.after")!({ ...two, status: "error", error: { message: "No." } })
 	expect(await run(background, "ses_one")).toBe("here ses_one\n")
 	// Once all of them ended, nothing of them can start any more.
 	for (const each of [one, two]) await hooks.get("tool.execute.before")!(each)
 	const late = await prepared()
-	for (const each of [one, two]) await hooks.get("tool.execute.after")!({ ...each, status: "error" })
+	for (const each of [one, two]) await hooks.get("tool.execute.after")!({ ...each, status: "error", error: { message: "No." } })
 	expect(await run(late, "ses_one")).toContain("only OpenCode can start this shell")
+	// When nobody knows whether an automation asks, nothing starts.
+	breaks.part = "automation.list"
+	await expect(prepared()).rejects.toThrow("It can't be told whether this is an automation")
 	stop()
 }, 15_000)

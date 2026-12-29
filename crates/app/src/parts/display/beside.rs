@@ -516,6 +516,26 @@ fn a_window_that_gets_wider_leaves_the_keyboard_where_the_user_is() {
     assert!(host::words(&mut drawn).contains("lamps.org"));
 }
 
+/// Narrower, wider and narrower again, while the user types on the display and the chat has unsent words.
+#[test]
+fn a_window_that_changes_its_width_leaves_the_keyboard_on_the_display() {
+    let (mut drawn, _) = window(THERE, "/work");
+    click(&mut drawn, &in_text_box(HERE));
+    write(&mut drawn, "half a word");
+    let canvas = json!({"revision": 9, "next": 2, "sides": [], "front": 0, "ratio": 0.5});
+    event(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    click(&mut drawn, "display-address");
+    write(&mut drawn, "lamps");
+    for (width, words) in [(700.0, ".org"), (1400.0, "/red"), (700.0, "/lamp")] {
+        drawn.set_viewport((width, 900.0), 1.0);
+        frame(&mut drawn);
+        frame(&mut drawn);
+        write(&mut drawn, words);
+    }
+    assert!(host::words(&mut drawn).contains("lamps.org/red/lamp"));
+    assert_eq!(text(&drawn, HERE), "half a word");
+}
+
 /// Whatever comes when: a request stands in one chat, no click counts too soon, and keys go only to the chat that the user
 /// is in. `RUNS` says how often, and `FROM` with which seed it begins.
 #[test]

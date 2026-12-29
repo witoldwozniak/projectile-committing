@@ -38,7 +38,7 @@ pub use asks::{
     wanted as wanted_reports, without_record,
 };
 pub use channels::view as channels;
-pub use columns::{BOTH, alone, heading, swap, typing_in_display, view as columns};
+pub use columns::{BOTH, alone, heading, one, swap, typing_in_display, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, Offered, open as open_finder};
 pub use icons::{found as found_icon, icon};
@@ -191,6 +191,11 @@ fn keep<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Kept)) {
         kept::with_unknown(file, &value(&before), &mut kept);
     }
     s.keep(kept::PART, kept);
+}
+
+/// Takes in what was kept elsewhere since, such as the colors that the computer gave.
+pub fn refresh<H: ProjectsHost>(s: &mut H) {
+    keep(s, |_| {});
 }
 
 /// What other parts draw on the start screen, below what waits. What the tracker knows this part draws itself where a
