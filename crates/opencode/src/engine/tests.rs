@@ -364,6 +364,45 @@ fn what_the_server_did_not_answer_is_asked_again() {
     assert!(window.hear(&mut code).trouble.is_empty() && !code.outstanding());
 }
 
+/// Whatever fails and wherever the person reads of it.
+#[test]
+fn no_reason_shows_the_method_the_address_or_the_status_of_a_call() {
+    use crate::reasons::tests::{all, assert_plain};
+    for error in all() {
+        let failed = |method, path: &str| Incoming::Failed(WireError::new(method, path, error.kind.clone()));
+        let (mut code, _asked) = asking();
+        exists(&mut code);
+        let id = say(&mut code, "Go");
+        for heard in [
+            failed("GET", "/api/project"),
+            failed("GET", SESSION_INDEX_PATH),
+            failed("GET", "/api/session/ses_root/message?limit=80&order=desc"),
+            failed("POST", "/api/session/ses_root/view?location%5Bdirectory%5D=%2Fwork"),
+            Incoming::ActiveFailed(error.clone()),
+            Incoming::SendFailed { session: ROOT.into(), id, error: error.clone() },
+            Incoming::StreamDown(error.clone()),
+        ] {
+            code.hear(heard);
+        }
+        let stopped = calls::refusal(&error);
+        code.hear_call(calls::refused(Some(Ticket(7)), stopped.clone()));
+        code.hear_call(calls::refused(None, stopped));
+        let mut reasons = Vec::new();
+        for update in code.poll() {
+            match update {
+                Update::Problem(why) | Update::MessagesFailed { why, .. } => reasons.push(why),
+                Update::Refused { why, .. } | Update::NotSent { why, .. } => reasons.push(why.words().to_owned()),
+                // The address of the server says which one it is.
+                Update::Offline(why) => reasons.push(why.replace("http://127.0.0.1:9", "")),
+                Update::Trouble(trouble) => reasons.extend(trouble),
+                _ => {}
+            }
+        }
+        assert!(reasons.len() >= 7, "{reasons:?}");
+        reasons.iter().for_each(|reason| assert_plain(reason));
+    }
+}
+
 #[test]
 fn a_slow_server_is_not_asked_twice_at_once() {
     let (mut code, asked) = asking();

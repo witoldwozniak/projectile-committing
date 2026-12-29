@@ -18,10 +18,10 @@ use types::agents::{PermissionMode, Refusal};
 use crate::authors;
 use crate::calls::{Heard, refusal};
 use crate::display;
-use crate::engine::plain;
 use crate::going_back::Lost;
 use crate::outdated;
 use crate::permissions;
+use crate::reasons::plain;
 use crate::server::encode;
 
 /// The part of OpenCode that puts the settings into its agents. Before it stands on the list of plugins, the server
@@ -74,7 +74,8 @@ impl Stopped {
         match self {
             Stopped::Wire(error) => refusal(error),
             Stopped::Rules(why) => Refusal::Failed(format!(
-                "Nothing was started, because what the settings forbid the agent isn't known for sure: {why}."
+                "Nothing was started, because what the settings forbid the agent isn't known for sure: {}.",
+                why.trim_end_matches('.')
             )),
             Stopped::Unreadable(files) => Refusal::Failed(format!(
                 "Full access has to wait: {} can't be read, so what it forbids isn't known.",
@@ -91,7 +92,9 @@ impl Stopped {
     /// The same for the session `title`, which wasn't told anything: only its rules couldn't be brought up to date.
     pub fn why_not_new(&self, title: &str, works: bool) -> String {
         let why = match self {
-            Stopped::Rules(why) => format!("what the settings forbid now isn't known for sure: {why}."),
+            Stopped::Rules(why) => {
+                format!("what the settings forbid now isn't known for sure: {}.", why.trim_end_matches('.'))
+            }
             other => other.why().words().to_owned(),
         };
         if works {

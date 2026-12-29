@@ -16,7 +16,6 @@ use opencode_kit::async_task::{AsyncQueue, async_queue, sleep_async, spawn_async
 use opencode_kit::client::{Incoming, Prepared, Prompt as TheirPrompt, SESSION_INDEX_PATH, Server};
 use opencode_kit::integration::location_query;
 use opencode_kit::model::{self as theirs, Delivery, Message, ModelRef, StepError, parse_messages, parse_session};
-use opencode_kit::plain_error::plain_error;
 use opencode_kit::wire_error::{WireError, WireKind};
 use rune::Waker;
 use rune_core::time::Instant;
@@ -27,13 +26,14 @@ use types::{Answer, Attachment, Author, Context, ModelChoice, Ticket, Time, Usag
 use crate::approvals::{self, Rest};
 use crate::authors;
 use crate::computer::Computer;
-use crate::engine::{PAGE, now, plain};
+use crate::engine::{PAGE, now};
 use crate::files;
 use crate::going_back::{self, Lost};
 use crate::guard::{self, Answers, Loading, Looked, Shared, Stopped, guard};
 use crate::halts::{Details, Note};
 use crate::outdated;
 use crate::permissions;
+use crate::reasons::{plain, plain_text};
 use crate::server::encode;
 use crate::translate;
 use crate::usage;
@@ -788,7 +788,7 @@ async fn compose(server: &Server, prompt: &str, model: Option<&ModelChoice>) -> 
     let started = Instant::now();
     loop {
         let answer = server.plugin_request("POST", COMPOSE, Some(body.clone()), None, &[], Some(COMPOSES)).await;
-        let (status, answer, _) = answer.map_err(|why| Refusal::Unsure(plain_error(&why)))?;
+        let (status, answer, _) = answer.map_err(|why| Refusal::Unsure(plain_text(&why)))?;
         match composed(status, answer.unwrap_or_default()) {
             // It knows no model until it has loaded its own settings, which this call has it do. In which folder they are, it
             // doesn't say, so nobody can ask whether it is done (`guard::is_loading`).
@@ -816,7 +816,16 @@ fn composed(status: u16, mut answer: Value) -> Result<String, NotComposed> {
     if let (200, Value::String(text)) = (status, answer["data"]["text"].take()) {
         return Ok(text);
     }
-    let said = answer["message"].as_str().map_or_else(|| format!("The server answered {status}."), str::to_owned);
+    let said = answer["message"].as_str().map_or_else(
+        || {
+            let kind = match status {
+                200..300 => WireKind::Shape("no text".into()),
+                _ => WireKind::Status { status, tag: None, message: None },
+            };
+            format!("{}.", plain(&WireError::new("POST", COMPOSE, kind)))
+        },
+        str::to_owned,
+    );
     Err(match (status, answer["_tag"].as_str()) {
         (404, Some("ModelNotFoundError")) | (503, Some("ServiceUnavailableError")) => NotComposed::NoModel(said),
         (404 | 405, _) => NotComposed::NoSuchCall,
@@ -1529,7 +1538,12 @@ pub(crate) mod tests {
         }
         let limit = json!({"_tag": "ProviderRequestError", "reason": "rate_limit", "message": "Usage limit reached", "status": 429});
         assert_eq!(composed(502, limit), Err(NotComposed::Failed("Usage limit reached".into())));
-        assert_eq!(composed(200, json!({"data": {}})), Err(NotComposed::Failed("The server answered 200.".into())));
+        assert_eq!(
+            composed(200, json!({"data": {}})),
+            Err(NotComposed::Failed(
+                "OpenCode's answer isn't what this app expects. Another version of OpenCode may be needed.".into()
+            ))
+        );
     }
 
     fn row(id: &str) -> Value {
@@ -1658,7 +1672,7 @@ pub(crate) mod tests {
                 let Heard::Update(Update::Refused { why: said, .. }) = next() else { panic!("it was refused") };
                 match why {
                     Some(why) => assert_eq!(said.words(), why),
-                    None => assert!(said.words().contains("500"), "{}", said.words()),
+                    None => assert_eq!(said.words(), "Permission request not found", "the server's own sentence"),
                 }
             }
             assert_eq!(asked.lock().unwrap().len(), 3);

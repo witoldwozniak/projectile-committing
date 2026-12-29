@@ -9,6 +9,8 @@ use std::time::Duration;
 use opencode_kit::client::Server;
 use opencode_kit::local_service::discover_local_server;
 
+use crate::reasons::of_system;
+
 /// Where a server listens when nothing says otherwise.
 const DEFAULT_SERVER: &str = "http://127.0.0.1:4096";
 
@@ -122,7 +124,7 @@ pub fn directory(server: &Server, asked: Option<&str>) -> Result<String, String>
         };
     }
     let path = Path::new(asked.unwrap_or("."));
-    let full = path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))?;
+    let full = path.canonicalize().map_err(|e| format!("{} can't be opened: {}.", path.display(), of_system(&e)))?;
     if !full.is_dir() {
         return Err(format!("{} is not a directory.", full.display()));
     }

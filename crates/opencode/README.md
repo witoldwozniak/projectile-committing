@@ -25,6 +25,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `display.rs` | Calls to the display's plugin |
 | `terminal.rs` | Attaches the display to a terminal. It belongs to that part |
 | `server.rs` | Finds the server and the folder on it, and keeps its password away from programs that are started |
+| `reasons.rs` | Why something failed, in words for a person |
 | `raw.rs` | What OpenCode's message view needs until it is replaced. Nothing new may use it |
 | `testing.rs`, `testing/live.rs` | For tests: a server that the test plays, and a real one with the stand-in model |
 
@@ -142,6 +143,8 @@ What to know about the rest:
   one, and one that an agent or a program began never get one. A conversation from before this version that the
   Coordinator has answered already stays under "Other conversations". Begin a new one. (OpenCode drops a switch to the
   agent that gave the last whole reply. When the person picks that one, the window only knows that they did.)
+- **A reason** says what happened and what to do, without the method, the address or the status of a call (`reasons.rs`).
+  Those go to the terminal. When the server gives a sentence of its own, that sentence is the reason.
 - **Permission modes:** "ask first" asks for everything, also for reading, and only the agent's own questions pass.
   "Accept edits" lets it read, search and edit inside the folder. Files with secrets (`.env`) still ask. Rules that are
   none of the three show as `None`.

@@ -2331,7 +2331,7 @@ fn files_are_found_read_written_and_watched() {
     let Update::Refused { why: Refusal::Failed(why), .. } = write(&mut live, "notes.md/no.md", "No\n", None) else {
         panic!("it can't have been written")
     };
-    assert!(why.contains("500"), "{why}");
+    assert_eq!(why, "notes.md/no.md wasn't written: Something went wrong in OpenCode. Try again in a moment");
 
     let ticket = live.send(Command::Changes { directory, since: Since::LastCommit });
     let Update::Changes { mut changes, .. } = live.answer(ticket) else { panic!("no changes") };
