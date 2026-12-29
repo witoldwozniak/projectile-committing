@@ -53,6 +53,11 @@ pub fn toggle<H: TextBoxHost>(s: &mut H, session: &str) {
         }
         return;
     }
+    if let Some(why) = s.no_dictation() {
+        s.text_box_mut().deaf = Some((session.to_owned(), why));
+        return;
+    }
+    let state = s.text_box_mut();
     let draft = state.draft_mut(session).expect("an open session has a text box");
     draft.listens = true;
     let at = draft.edit.range().1;
@@ -68,6 +73,18 @@ pub fn discard<H: TextBoxHost>(s: &mut H) {
     write(state, "");
     end(state);
     state.ears.discard();
+}
+
+/// Stops listening at once, because something else needs the microphone. The words that came so far stay.
+pub fn leave<H: TextBoxHost>(s: &mut H) {
+    let state = s.text_box_mut();
+    end(state);
+    state.ears.discard();
+}
+
+/// Whether the user dictates, into whichever text box.
+pub fn goes_on<H: TextBoxHost>(s: &H) -> bool {
+    s.text_box().listening.is_some()
 }
 
 /// Writes down what was heard. Returns whether there was anything.

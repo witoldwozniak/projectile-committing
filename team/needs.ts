@@ -92,7 +92,9 @@ export function plan(computer: Computer, built: string, phone = false) {
 	const least = Math.min(computer.free(built), computer.free(computer.home))
 	const gigabytes = (bytes: number) => `${(bytes / GIGABYTE).toFixed(1).replace(".0", "")} GB`
 	const more = phone ? ` The phone's part takes ${phoneAgain ? "up to" : "about"} 10 minutes more.` : ""
-	const said = `This takes ${time}.${more} It needs up to ${gigabytes(space)} of space. Ctrl+C stops it at any time, and the next start goes on from there.`
+	const voice =
+		'To talk with agents, voice also needs `pw-cat` of PipeWire (`pipewire-utils` on Fedora, `pipewire-bin` on Debian and Ubuntu) and Hex (https://anoma.ly/hex/). You can add both later: everything else works without them.'
+	const said = `This takes ${time}.${more} It needs up to ${gigabytes(space)} of space. Ctrl+C stops it at any time, and the next start goes on from there.\n${voice}`
 	return { said, tooLittle: least < space ? `Only ${gigabytes(least)} are free.` : undefined }
 }
 
