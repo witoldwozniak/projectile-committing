@@ -100,6 +100,5 @@ export const serverOnly = () => opening().filter((name) => name !== GITHUB)
 /** The values, to hide them. */
 export const values = () => [...former, ...opening().map((name) => process.env[name])].filter((value) => value !== undefined)
 
-/** For each start of Bun in a folder that isn't the app's own. Without them it runs what a `bunfig.toml` there names and takes in
- * the variables of its `.env`, and in a project anybody can have written those. */
+/** For each start of Bun by the app, so that it takes no settings from anywhere. It also has to start outside of a project. */
 export const PLAIN = ["--config=/dev/null", "--env-file=/dev/null"]

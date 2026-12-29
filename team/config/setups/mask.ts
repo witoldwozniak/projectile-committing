@@ -12,13 +12,16 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PLAIN } from "./ours.ts"
 import { HIDDEN, shapes } from "./run.ts"
-import { type Handed, PIPE } from "./shells.ts"
+import { BUNS, FOLDER, type Handed, KEPT, PIPE } from "./shells.ts"
 
 const FILTER = "--filter"
 
-const { PROJECTILE_COMMITTING_SOCKET: socket, PROJECTILE_COMMITTING_END: end, PROJECTILE_COMMITTING_CALLED: _, ...rest } = process.env
-const env: Record<string, string | undefined> = rest
-delete env.BUN_BE_BUN
+const { PROJECTILE_COMMITTING_SOCKET: socket, PROJECTILE_COMMITTING_END: end, [FOLDER]: folder } = process.env
+/** What the command gets: nothing of ours, and Bun's own variables under their names again. */
+const env: Record<string, string | undefined> = Object.fromEntries([
+	...Object.entries(process.env).filter(([name]) => !["BUN_BE_BUN", "PROJECTILE_COMMITTING_SOCKET", "PROJECTILE_COMMITTING_END", "PROJECTILE_COMMITTING_CALLED", FOLDER, ...BUNS.map((name) => KEPT + name)].includes(name)),
+	...BUNS.map((name) => [name, process.env[KEPT + name]] as const).filter(([, value]) => value),
+])
 const instead = Buffer.from(HIDDEN)
 
 if (process.argv[2] === FILTER && end) await filter(Buffer.from(end), (await Bun.stdin.json()) as string[])
@@ -34,12 +37,16 @@ async function fetched(): Promise<Handed> {
 }
 
 async function main() {
+	if (!folder) throw new Error("mask: the folder of the command isn't known")
+	// Not before everything is loaded (`shells.ts`). The plugin gives the secrets only to a process in the command's folder.
+	process.chdir(folder)
 	const { shell, secrets, hide } = await fetched()
 	const [out, errors] = [pipe(), pipe()]
 	const quiet = Promise.withResolvers<void>()
 	/** Written behind the last word of the shell, so that the filter knows that all before it was passed on. */
 	const end = `projectile-committing-end-${crypto.randomUUID()}`
 	const filter = Bun.spawn([process.execPath, ...PLAIN, import.meta.path, FILTER], {
+		cwd: "/",
 		env: { ...process.env, PROJECTILE_COMMITTING_END: end },
 		stdio: [Buffer.from(JSON.stringify([...Object.values(secrets), ...hide])), "inherit", "inherit", out.read, errors.read],
 		ipc: () => quiet.resolve(),
