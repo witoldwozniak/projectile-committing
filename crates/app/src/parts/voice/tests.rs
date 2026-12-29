@@ -129,9 +129,7 @@ fn without_the_program_the_window_says_what_is_missing_and_works_as_before() {
 
 #[test]
 fn what_is_said_goes_out_with_what_was_picked_and_the_text_box_comes_back_with_its_words() {
-    // It hears something as soon as it listens.
-    let turn = r#"*'"idle"'*) ;;"#;
-    let program = program(turn);
+    let program = program("");
     let (mut drawn, commands) = window(program.clone());
     press(&mut drawn, Key::Text("Half a word".into()));
     assert_eq!(asked(&program), "", "it isn't started before it is needed");
@@ -150,8 +148,9 @@ fn what_is_said_goes_out_with_what_was_picked_and_the_text_box_comes_back_with_i
     drawn.update(move |s, tx| voice_view::hear_voice(s, tell.clone(), tx));
     let prompt = drawn.state.message(HERE, "And again.".into());
     assert_eq!((prompt.model, prompt.permissions), (Some(model), Some(mode)));
+    frame(&mut drawn);
     let sent = commands.take(&drawn.state.agents);
-    assert!(sent.iter().any(|one| one.contains("Run the tests.") && one.contains("other")), "{sent:?}");
+    assert!(sent.contains(&format!("send {HERE}")), "{sent:?}, {:?}", drawn.state.problem);
     click(&mut drawn, &format!("voice-off-{HERE}"));
     until(&mut drawn, "it is off", |drawn| !drawn.state.voice.state.microphone_is_on());
     press(&mut drawn, Key::Text(".".into()));

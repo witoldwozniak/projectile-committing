@@ -810,6 +810,18 @@ mod tests {
     }
 
     #[test]
+    fn the_first_click_asks_once_and_says_that_somebody_is_there() {
+        // The program starts with that click, and only then tells what there is.
+        let mut s = window(Look::dark());
+        let here = session(&s);
+        switch(&mut s, &here, &mut Tx::default());
+        tell(&mut s, setup(true));
+        let to = listening(&s);
+        let asked: Vec<&Ask> = s.part.asked.iter().filter(|ask| matches!(ask, Ask::Listen { .. })).collect();
+        assert_eq!(asked, [&Ask::Listen { to, pressed: true }]);
+    }
+
+    #[test]
     fn what_goes_on_after_the_agent_has_read_says_so() {
         for quicker in [false, true] {
             let mut s = on(Look::dark());
