@@ -55,7 +55,10 @@ fn window_of(beside: &str, folder: &str, size: (f32, f32)) -> (Runtime<App>, Ask
 fn show_chat(drawn: &mut Runtime<App>, session: &str) {
     let revision = drawn.state.display.state.canvases.get(HERE).map_or(1, |_| 2);
     let tab = json!({"id": "1", "item": {"kind": "chat", "session": session}, "by": "user", "shown": revision});
-    let sides = json!([{"open": "1", "tabs": [tab]}]);
+    canvas(drawn, revision, json!([{"open": "1", "tabs": [tab]}]));
+}
+
+fn canvas(drawn: &mut Runtime<App>, revision: u64, sides: Value) {
     let canvas = json!({"revision": revision, "next": 2, "sides": sides, "front": 0, "ratio": 0.5});
     let data = json!({"session": HERE, "canvas": canvas});
     event(drawn, HERE, "rpc.command-center.canvas.changed", data);
@@ -149,12 +152,40 @@ fn a_question_where_somebody_types_loses_no_word_and_answers_nothing() {
     write(&mut drawn, "Hel");
     event(&mut drawn, THERE, "permission.asked", approval(THERE));
     drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
-    [Key::Text("l".into()), Key::Text(" ".into()), Key::Enter].into_iter().for_each(|key| press(&mut drawn, key));
-    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hel".into()));
+    let typed = [Key::Text("p".into()), Key::Backspace, Key::Text("lo".into()), Key::Text(" ".into()), Key::Enter];
+    typed.into_iter().for_each(|key| press(&mut drawn, key));
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello ".into()));
     assert!(!drawn.state.store.answering("per_ses_there"));
     event(&mut drawn, THERE, "permission.replied", json!({"requestID": "per_ses_there"}));
-    write(&mut drawn, "lo");
-    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello".into()));
+    write(&mut drawn, "you");
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello you".into()));
+}
+
+/// Whoever types on the display, in whatever stands there, isn't in the main chat, although no other chat has the keyboard.
+#[test]
+fn a_request_leaves_the_keyboard_to_whoever_types_on_the_display() {
+    // Also one that comes on screen because the window gets wider.
+    for narrow in [false, true] {
+        let (mut drawn, _) = window(THERE, "/work");
+        canvas(&mut drawn, 2, json!([]));
+        click(&mut drawn, "display-address");
+        write(&mut drawn, "let a");
+        if narrow {
+            drawn.set_viewport((700.0, 900.0), 1.0);
+            frame(&mut drawn);
+        }
+        event(&mut drawn, HERE, "permission.asked", approval(HERE));
+        drawn.set_viewport((1400.0, 900.0), 1.0);
+        frame(&mut drawn);
+        assert!(drawn.find(&format!("request-per_{HERE}")).is_some());
+        write(&mut drawn, " = 1;");
+        event(&mut drawn, HERE, "permission.replied", json!({"requestID": format!("per_{HERE}")}));
+        write(&mut drawn, " //");
+        let tree = drawn.accessibility_tree();
+        let values: Vec<&str> = tree.nodes.iter().filter_map(|(_, node)| node.value()).collect();
+        assert!(values.contains(&"let a = 1; //"), "narrow: {narrow}, {values:?}");
+        assert_eq!(text(&drawn, HERE), "");
+    }
 }
 
 /// An agent can show it again at any moment, such as while somebody writes a comment.
