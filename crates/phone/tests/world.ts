@@ -97,7 +97,8 @@ class StandInTracker {
 		const problem = (status: number, error: string, message: string, more = {}) => Response.json({ error, message, ...more }, { status })
 		if (request.headers.has("origin")) return problem(403, "not_allowed", "This is a web page.")
 		const signed = request.headers.get("authorization")
-		if (signed !== `Bearer ${TOKENS.window}` && signed !== `Bearer ${TOKENS.delivery}`) return problem(401, "signed_out", "No token.")
+		const agent = signed === `Bearer ${TOKENS.agents}` ? request.headers.get("x-agent") : null
+		if (!agent && signed !== `Bearer ${TOKENS.window}` && signed !== `Bearer ${TOKENS.delivery}`) return problem(401, "signed_out", "No token.")
 		if (pathname === "/v1/changes") {
 			let end = () => {}
 			let told = Number(searchParams.get("after"))
@@ -129,7 +130,7 @@ class StandInTracker {
 		if (request.method === "PUT") {
 			const { kind, fields, revision } = (await request.json()) as { kind: string; fields: unknown; revision: number }
 			if ((known?.revision ?? this.removed.get(id) ?? 0) !== revision) return changed()
-			const mark = { by: signed.endsWith(TOKENS.window) ? "user" : { program: "delivery" }, at: Date.now() }
+			const mark = { by: agent ? { agent } : signed!.endsWith(TOKENS.window) ? "user" : { program: "delivery" }, at: Date.now() }
 			const record = { id, kind, fields, revision: ++this.revision, changed_from: revision, made: known?.made ?? mark, changed: mark }
 			this.records.set(id, record)
 			this.removed.delete(id)
@@ -377,8 +378,8 @@ export class World {
 		await until("the tracker", () => fetch(`${this.trackerUrl}/v1/health`).then((health) => health.ok, () => false))
 		await this.record("project_lighthouse", "project", { name: "lighthouse", directory: this.project, state: "active" })
 	}
-	private async ask(path: string, init?: RequestInit) {
-		const answer = await fetch(`${this.trackerUrl}/v1/records${path}`, { ...init, headers: { authorization: `Bearer ${TOKENS.delivery}` } })
+	private async ask(path: string, init?: RequestInit, signs: Record<string, string> = { authorization: `Bearer ${TOKENS.delivery}` }) {
+		const answer = await fetch(`${this.trackerUrl}/v1/records${path}`, { ...init, headers: signs })
 		if (!answer.ok) throw new Error(`The tracker said ${answer.status}: ${await answer.text()}`)
 		return (await answer.json()) as any
 	}
@@ -386,6 +387,8 @@ export class World {
 	records = async (kind: string): Promise<any[]> => (await this.ask("")).records.filter((record: any) => record.kind === kind)
 	/** Makes or changes a record, as the program that delivers to agents does. */
 	record = (id: string, kind: string, fields: unknown, revision = 0) => this.ask(`/${id}`, { method: "PUT", body: JSON.stringify({ kind, fields, revision }) })
+	/** Makes a record as the agent in `session` does. The real tracker takes that from its tools only. */
+	agentRecord = (session: string, id: string, kind: string, fields: unknown) => this.ask(`/${id}`, { method: "PUT", body: JSON.stringify({ kind, fields, revision: 0 }) }, { authorization: `Bearer ${TOKENS.agents}`, "x-agent": session })
 
 	/** Starts a conversation on the computer. Returns its id. */
 	async say(text: string, agent?: string) {
