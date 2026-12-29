@@ -24,6 +24,10 @@ enum Known {
     CardIsNoPlace,
     /// `whoever_types_on_when_their_chat_is_deleted_loses_nothing`: the keyboard goes nowhere then.
     ChatOnTheDisplayIsDeleted,
+    /// `the_last_letter_of_an_answer_goes_where_its_words_go`
+    LastLetterOfAnAnswer,
+    /// `whoever_types_on_the_display_of_a_narrow_window_loses_nothing_when_its_conversation_is_deleted`
+    ChatIsNotDrawn,
     /// `enter_sends_nothing_right_after_the_keyboard_moved_by_itself`
     EnterAfterTheKeyboardMoved,
 }
@@ -34,6 +38,8 @@ const KNOWN: &[Known] = &[
     Known::AddressIsCovered,
     Known::CardIsNoPlace,
     Known::ChatOnTheDisplayIsDeleted,
+    Known::LastLetterOfAnAnswer,
+    Known::ChatIsNotDrawn,
     Known::EnterAfterTheKeyboardMoved,
 ];
 
@@ -208,6 +214,15 @@ impl Writer {
             .filter(|(_, letters)| !letters.is_empty())
             .map(|(draft, letters)| (draft.clone(), letters))
             .collect();
+        // The same question can stand on the display of the conversation that is open now, and they go on in their answer.
+        if let Some(At::Field(key)) = self.keyboard()
+            && key.starts_with("own-")
+            && self.value(&key).is_some_and(|value| only(&value) == adrift)
+            && found.is_empty()
+        {
+            let to = At::Field(key);
+            return self.letters.values_mut().filter(|at| **at == At::Adrift).for_each(|at| *at = to.clone());
+        }
         // A thread can have no text box, and then there is no message that they could go to.
         let nowhere = found.is_empty() && !self.app().writes_in(self.app().talks_in());
         self.rule(nowhere || matches!(&found[..], [(_, letters)] if *letters == adrift), || {
@@ -483,6 +498,16 @@ impl Writer {
         Some(at)
     }
 
+    /// What stands in the field `key`, when that has the keyboard.
+    fn value(&self, key: &str) -> Option<String> {
+        if self.keyboard() != Some(At::Field(key.to_owned())) {
+            return None;
+        }
+        let tree = self.used.drawn.accessibility_tree();
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == tree.focus)?;
+        node.value().map(str::to_owned)
+    }
+
     // What comes from outside
 
     fn news(&mut self) {
@@ -542,6 +567,9 @@ impl Writer {
     /// The request is over. What was written as an answer to it is taken with it when it was sent, and goes back to the
     /// conversation otherwise.
     fn is_answered(&mut self, nth: usize, here: bool) {
+        if waits(Known::LastLetterOfAnAnswer) {
+            self.frame();
+        }
         let Waits { id, session, asks } = self.requests.remove(nth);
         if here {
             self.used.hear(Update::Answered(id.clone()));
@@ -573,6 +601,10 @@ impl Writer {
         let ends_here = open == session || self.app().store.root(open) == session;
         let searches = ::projects::is_open(self.app());
         if waits(Known::SearchEndsWithTheConversation) && ends_here && searches {
+            return;
+        }
+        let alone = self.app().display.alone.get();
+        if waits(Known::ChatIsNotDrawn) && ends_here && alone && self.writes_on_the_display() {
             return;
         }
         let theirs = self.writes == Some(At::Draft(session.clone()));
@@ -794,12 +826,7 @@ impl Writer {
         });
         let drafts: Vec<(&str, String)> =
             self.app().text_box.state.drafts().map(|draft| (&*draft.session, draft.unarrived_text())).collect();
-        let tree = self.used.drawn.accessibility_tree();
-        let value = |key: &str| {
-            let here = self.keyboard() == Some(At::Field(key.to_owned()));
-            let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus).filter(|_| here);
-            node.and_then(|(_, node)| node.value()).map(str::to_owned)
-        };
+        let value = |key: &str| self.value(key);
         for (letter, at) in &self.letters {
             let holds = |text: &str| text.chars().filter(|found| found == letter).count();
             let found: Vec<(&str, usize)> =
