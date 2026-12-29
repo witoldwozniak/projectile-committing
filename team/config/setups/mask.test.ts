@@ -10,7 +10,7 @@ afterAll(() => shells.clear())
 
 /** As OpenCode does it: announced, and then started by this process, which stands in for the server. */
 const started = (command: string, secrets: Record<string, string>, hide: string[] = []) => {
-	const { path, key } = shells.announce("/bin/bash", { command, cwd: process.cwd() }, { secrets, hide })
+	const { path, key } = shells.announce("/bin/bash", { command, cwd: process.cwd(), waits: true }, { secrets, hide })
 	return { words: [path, "-c", command], env: { PATH: process.env.PATH, [KEY]: key } }
 }
 
