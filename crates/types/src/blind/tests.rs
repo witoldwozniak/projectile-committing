@@ -401,7 +401,7 @@ fn news() -> Vec<Option<Update>> {
         removed: 0,
         patch: Some("+heron 2".into()),
     }];
-    let step = Some(Box::new(crate::Step { changes, ..crate::Step::default() }));
+    let step = Some(Box::new(crate::Step { tool: "pond_search".into(), changes, ..crate::Step::default() }));
     let approval = Approval { action: "shell".into(), resources: vec![said.into()], step, ..Approval::default() };
     let asked = |id: &str, session: &str| {
         let ask = Ask::Approval(approval.clone());
@@ -422,7 +422,6 @@ fn news() -> Vec<Option<Update>> {
         Some(Update::Session(Box::new(child))),
         Some(asked("per_a", &session(0))),
         Some(asked("per_child", "ses_child")),
-        Some(Update::Trouble(vec!["Blue Quarry is slow".into()])),
         Some(Update::Catalog { directory: "/rooms".into(), catalog: Ok(catalog) }),
     ]
 }
@@ -477,13 +476,7 @@ fn whatever_comes_first_no_request_says_a_name_and_in_the_end_all_is_shown() {
             _ => None,
         })
         .collect();
-    let mut count = 0;
     orders(&mut news(), 0, &mut |order| {
-        // Every order would take a minute. 37 shares no factor with their number, so each has every place.
-        count += 1;
-        if count % 37 != 0 {
-            return;
-        }
         let mut window = Window::default();
         for news in order {
             window.news(news.clone());
@@ -495,7 +488,6 @@ fn whatever_comes_first_no_request_says_a_name_and_in_the_end_all_is_shown() {
             assert!(words.starts_with("Asks to use shell: git commit") && words.contains(HIDDEN), "{words}");
         }
         assert_eq!(window.store.requests().len(), 2);
-        assert_eq!(window.store.trouble, [format!("{HIDDEN} is slow")]);
         window.pair(Some(Verdict::Tie));
         for update in &whole {
             let Update::Asked(request) = update else { unreachable!() };
@@ -510,9 +502,16 @@ fn a_request_of_nobody_knows_who_can_be_seen_and_not_allowed() {
     let ask = Ask::Approval(Approval { action: "shell".into(), resources: vec!["rm x".into()], ..Approval::default() });
     let request = Request { id: "r".into(), session: Some("ses_new".into()), directory: None, ask };
     window.hear(Update::Asked(request.clone()));
-    let held = window.store.request("r").unwrap();
-    assert_eq!(held.words(), format!("Asks: {HELD}"));
-    assert_eq!(held.ask, Ask::Questions(Questions { title: HELD.into(), questions: Vec::new() }));
+    let shown = window.store.request("r").unwrap();
+    assert_eq!(shown.words(), format!("Asks: {HELD}"));
+    assert_eq!(shown.ask, Ask::Questions(Questions { title: HELD.into(), questions: Vec::new() }));
+    // It can be refused, each in its way.
+    assert_eq!(held(shown), Some(Answer::Reject));
+    let question = Request { ask: Ask::Questions(Questions::default()), id: "q".into(), ..request.clone() };
+    assert_eq!(held(&question), None, "one that this app can't show is something else");
+    window.hear(Update::Asked(question));
+    assert_eq!(held(window.store.request("q").unwrap()), Some(Answer::Dismiss));
+    window.hear(Update::Answered("q".into()));
     let change = |patch: &str| Update::AskedChange { request: "r".into(), path: "a".into(), patch: patch.into() };
     assert_eq!(window.blind.hear(change("+heron")), []);
     // It is an ordinary conversation, so nothing of it is hidden.
@@ -521,7 +520,6 @@ fn a_request_of_nobody_knows_who_can_be_seen_and_not_allowed() {
     assert_eq!(told, [session, Update::Asked(request.clone()), change("+heron")]);
     // Without a duel, nobody waits for that.
     window.duel(Some(Verdict::Tie));
-    window.blind.hear_tracker(tracker::Update::All(Vec::new()));
     let other = Request { id: "s".into(), session: Some("ses_newer".into()), ..request };
     assert_eq!(window.blind.hear(Update::Asked(other.clone())), [Update::Asked(other)]);
 }
@@ -569,26 +567,37 @@ fn what_went_wrong_with_an_attempt_is_told_without_the_reason_until_the_choice()
     let told = window.blind.hear(Update::Problem(why.into()));
     let hidden = "Attempt B: Light it: something went wrong. The reason is hidden until you have chosen in the duel.";
     assert_eq!(told, [Update::Problem(hidden.into())]);
-    // Of anything else, only the names are hidden.
-    let told = window.blind.hear(Update::Problem("The Pond can't be reached".into()));
-    assert_eq!(told, [Update::Problem(format!("{HIDDEN} can't be reached"))]);
-    window.hear(Update::Trouble(vec!["The Pond is slow".into()]));
+    // What is about no conversation is told, only not with the name.
+    let told = window.blind.hear(Update::Problem("heron-2 can't be reached: disk full".into()));
+    assert_eq!(told, [Update::Problem(format!("{SOMEONE} can't be reached: disk full"))]);
+    window.hear(Update::Trouble(vec!["Wagtail 3 isn't on the list".into()]));
+    assert_eq!(window.store.trouble, [format!("{SOMEONE} isn't on the list")]);
+    window.ask(5, Command::Limits);
+    let limits = |why: &str| Update::Refused { ticket: Ticket(5), why: Refusal::Failed(why.into()) };
+    assert_eq!(window.blind.hear(limits("no answer from reed-4")), [limits(&format!("no answer from {SOMEONE}"))]);
+    no_name(&window.told);
+    window.told.clear();
     let terminals = vec![crate::agents::Terminal { id: "t".into(), name: "heron 2".into(), runs: true }];
     window.hear(Update::Terminals { session: session(1), terminals });
     window.hear(Update::MessagesFailed { session: session(1), why: "The Pond is slow".into() });
     let failed = |text: &str| Refusal::Failed(text.into());
-    for (ticket, command) in [
-        (1, Command::Stop { session: session(1) }),
-        (2, Command::Stop { session: "ses_other".into() }),
-        (3, Command::RanWith { session: session(1), at: 1 }),
-    ] {
+    for (ticket, command) in
+        [(1, Command::Stop { session: session(1) }), (3, Command::RanWith { session: session(1), at: 1 })]
+    {
         window.ask(ticket, command);
     }
     let refused = |ticket| Update::Refused { ticket: Ticket(ticket), why: failed("Weekly limit of The Pond") };
     let words = "It didn't work. The reason is hidden until you have chosen in the duel.";
     assert_eq!(window.blind.hear(refused(1)), [Update::Refused { ticket: Ticket(1), why: failed(words) }]);
-    let words = format!("Weekly limit of {HIDDEN}");
-    assert_eq!(window.blind.hear(refused(2)), [Update::Refused { ticket: Ticket(2), why: failed(&words) }]);
+    let other = Session { id: "ses_other".into(), title: "Paint the door".into(), ..Session::default() };
+    window.hear(Update::Session(Box::new(other)));
+    window.ask(2, Command::Stop { session: "ses_other".into() });
+    assert_eq!(window.blind.hear(refused(2)), [refused(2)]);
+    // The reason of a conversation that is no attempt is told whole, whatever it names.
+    let other = Update::Problem("Paint the door couldn't go on: The Pond can't be reached".into());
+    assert_eq!(window.blind.hear(other.clone()), [other]);
+    window.ask(4, Command::Read { directory: "/trees/1".into(), path: "a".into() });
+    assert_ne!(window.blind.hear(refused(4)), [refused(4)]);
     window.hear(Update::RanWith { ticket: Ticket(3), model: Some(model("wagtail-3")) });
     no_name(&window.told);
 
@@ -599,6 +608,7 @@ fn what_went_wrong_with_an_attempt_is_told_without_the_reason_until_the_choice()
         window.blind.hear_tracker(tracker::Update::Record(Box::new(Record { revision: 99, content, ..record })))
     };
     assert!(said.contains(&Update::Problem(why.into())), "{said:?}");
+    assert!(said.contains(&Update::Trouble(vec!["Wagtail 3 isn't on the list".into()])), "{said:?}");
 }
 
 #[test]
@@ -616,24 +626,98 @@ fn what_an_attempt_did_before_the_choice_is_no_news_after_it() {
     assert!(!is_compared(&window.store.records, &other));
 }
 
-#[test]
-fn before_the_duels_are_known_nothing_is_said_that_could_name_a_model() {
-    let mut window = Window::default();
-    let why = Refusal::Failed("The Pond".into());
-    let refused = window.blind.hear(Update::Refused { ticket: Ticket(1), why });
-    let why = Refusal::Failed(format!("It didn't work. {SOON}"));
-    assert_eq!(refused, [Update::Refused { ticket: Ticket(1), why }]);
-    let problem = Update::Problem("The Pond".into());
-    let told = window.blind.hear(problem.clone());
-    assert_eq!(told, [Update::Problem(format!("Something went wrong. {SOON}"))]);
-    // There is none, so the reason is told right then.
-    assert_eq!(window.blind.hear_tracker(tracker::Update::All(Vec::new())).1, [problem]);
+/// What a real server said, and errors of every kind.
+fn ordinary() -> Vec<Update> {
+    let failed = |text: &str| Refusal::Failed(text.into());
+    let mut all: Vec<Update> = crate::recordings::lighthouse().into_iter().map(|told| told.update).collect();
+    all.extend([
+        Update::Problem("OpenCode didn't answer: wrong password.".into()),
+        Update::Trouble(vec!["The list of conversations didn't load: disk full.".into()]),
+        Update::Refused { ticket: Ticket(900), why: failed("disk full") },
+        Update::Trouble(Vec::new()),
+        Update::Offline("The server is gone.".into()),
+    ]);
+    all
+}
 
+#[test]
+fn whoever_has_no_duel_never_notices_the_filter() {
+    let mut blind = Blind::default();
+    let offline = tracker::Update::Offline("There is no tracker.".into());
+    assert_eq!(blind.hear_tracker(offline.clone()), (vec![offline], Vec::new()));
+    // A request also when nobody has said whose it is.
+    let ask = Ask::Approval(Approval { action: "shell".into(), ..Approval::default() });
+    let request = Update::Asked(Request { id: "r".into(), session: Some("ses_new".into()), directory: None, ask });
+    for update in std::iter::once(request).chain(ordinary()) {
+        assert_eq!(blind.hear(update.clone()), [update]);
+    }
+    assert_eq!(blind.commands(), []);
+}
+
+#[test]
+fn errors_are_told_at_once_before_anybody_has_said_anything() {
+    let mut blind = Blind::default();
+    for update in ordinary() {
+        if matches!(update, Update::Problem(_) | Update::Trouble(_) | Update::Refused { .. } | Update::Offline(_)) {
+            assert_eq!(blind.hear(update.clone()), [update]);
+        }
+    }
+}
+
+#[test]
+fn ordinary_conversations_stay_as_they_are_beside_a_duel() {
+    // One where all is known, and one where nobody knows yet what the models are called.
+    let mut unsure = Window::default();
+    unsure.pair(None);
+    (0..2).for_each(|at| unsure.task(at, TaskState::Working, true));
+    assert!(!unsure.blind.is_sure());
+    for mut window in [running(), unsure] {
+        let mut asked = 0;
+        for update in ordinary() {
+            let mut told = window.blind.hear(update.clone());
+            // A thread's request can come before the thread, and is told as soon as that is known.
+            asked += usize::from(matches!(update, Update::Asked(_)));
+            told.retain(|one| !matches!(one, Update::Asked(_)));
+            if !matches!(update, Update::Asked(_)) {
+                assert_eq!(told, [update]);
+            }
+        }
+        assert!(asked > 0);
+        assert!(window.blind.requests.iter().all(|(whole, told)| whole == told));
+    }
+}
+
+#[test]
+fn a_request_waits_only_as_long_as_somebody_may_still_say_whose_it_is() {
+    let ask = Ask::Approval(Approval { action: "heron-2".into(), ..Approval::default() });
+    let from = |session: &str| {
+        let session = Some(session.to_owned());
+        Update::Asked(Request { id: "r".into(), session, directory: None, ask: ask.clone() })
+    };
+    // Without a tracker, the list of all conversations says that there is no attempt.
+    let mut window = Window::default();
+    window.hear(from("ses_new"));
+    assert!(held(window.store.request("r").unwrap()).is_some());
+    window.hear(Update::AllSessions);
+    assert_eq!(Update::Asked(window.store.request("r").unwrap().clone()), from("ses_new"));
+    // The harness looked for the conversation, and there is none.
+    let mut window = running();
+    window.hear(from("ses_new"));
+    assert!(held(window.store.request("r").unwrap()).is_some());
+    window.hear(Update::Gone("ses_new".into()));
+    assert!(!held(window.store.request("r").unwrap()).is_some());
     // After a break, an attempt may be there that nobody has told of yet.
     let mut window = Window::default();
     window.hear(Update::AllSessions);
     window.hear(Update::Connected);
-    let ask = Ask::Approval(Approval { action: "heron-2".into(), ..Approval::default() });
-    window.hear(Update::Asked(Request { id: "r".into(), session: Some(session(0)), directory: None, ask }));
+    window.hear(from(&session(0)));
+    no_name(&window.told);
+    // A subagent of an attempt that is gone still belongs to it.
+    let mut window = running();
+    window.told.clear();
+    let child = Session { id: "ses_child".into(), parent: Some(session(0)), ..Session::default() };
+    window.hear(Update::Session(Box::new(child)));
+    window.hear(Update::Gone("ses_child".into()));
+    window.hear(from("ses_child"));
     no_name(&window.told);
 }

@@ -119,6 +119,7 @@ fn a_click_right_after_switching_to_a_waiting_thread_is_ignored() {
 #[test]
 fn a_question_nobody_can_answer_here_is_said() {
     let mut app = app();
+    knows(&mut app, session(ROOT, None, "/work", 1));
     assert!(app.chat_trouble().is_empty());
     event(&mut app, "form.created", json!({"id": "frm_1", "sessionID": ROOT, "fields": []}));
     assert_eq!(app.chat_trouble().len(), 1);

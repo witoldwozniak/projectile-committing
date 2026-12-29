@@ -6,8 +6,10 @@
 //! choice is in the tracker. Every program that has a store uses it: the window, the one that delivers to agents, the phone and
 //! its server.
 //!
-//! What isn't known to be harmless is held back: a request whose session nobody has told of yet, and one of an attempt as
-//! long as it isn't known what people call the models ([`Blind::is_sure`]).
+//! Whoever has no duel open never notices the filter, and errors reach the person. Only what is about an attempt is held back,
+//! or about a conversation that nobody has told of yet while a duel may be open. It is told whole as soon as it is known to be
+//! harmless ([`Blind::is_sure`]), and with the choice at the latest. In a text about nothing in particular, the name of a model
+//! that takes part is replaced ([`SOMEONE`]).
 //!
 //! The session of an attempt begins with [`SESSION`]. So it is also hidden while the tracker can't be heard.
 
@@ -19,8 +21,8 @@ use serde_json::Value;
 use crate::agents::Place;
 use crate::tracker::{self, Author, Content, Duel, Record, Records, Task, TaskState, Verdict};
 use crate::{
-    Ask, Command, Family, Halt, Message, ModelChoice, Notice, Questions, Refusal, Request, Runs, Session, Spent, Store,
-    Ticket, Update, UsageOf,
+    Answer, Ask, Command, Family, Halt, Message, ModelChoice, Notice, Questions, Refusal, Request, Runs, Session,
+    Spent, Store, Ticket, Update, UsageOf,
 };
 
 /// How the id of an attempt's session begins (`team/config/tasks/duels.ts`).
@@ -29,12 +31,15 @@ pub const SESSION: &str = "ses_duel";
 pub const HIDDEN: &str = "[hidden]";
 /// What the use of all attempts is called in a sum, in place of a model.
 pub const RUNS: &str = "A duel that runs";
-/// What stands in place of a request that isn't known to be harmless. It has no questions, so nobody can allow it unseen.
+/// The same in a text that is about no conversation in particular.
+const SOMEONE: &str = "the model of an attempt";
+/// What stands in place of a tool's use that isn't known to be harmless.
 pub const HELD: &str = "something that can't be shown yet, because it could tell whose an attempt in a duel is";
+/// And in place of a question.
+pub const HELD_QUESTION: &str =
+    "a question that can't be shown yet, because it could tell whose an attempt in a duel is";
 /// The end of a sentence about an attempt whose reason could tell the model.
 const LATER: &str = "The reason is hidden until you have chosen in the duel.";
-/// The same before the tracker has said which duels there are.
-const SOON: &str = "The reason is shown once it is known whether a duel is open.";
 /// A shorter part of a name stands in too many other words.
 const SHORTEST: usize = 3;
 
@@ -116,6 +121,19 @@ pub fn waiting(store: &Store) -> Vec<(&Record, Option<usize>)> {
     all
 }
 
+/// Whether the request only says that something waits, because it isn't known yet whether it could tell whose an attempt is.
+/// Then this is how it can be refused. It has no questions, so nobody can allow or answer it unseen.
+pub fn held(request: &Request) -> Option<Answer> {
+    match &request.ask {
+        Ask::Questions(Questions { title, questions }) if questions.is_empty() => match &**title {
+            HELD => Some(Answer::Reject),
+            HELD_QUESTION => Some(Answer::Dismiss),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether what the session did last is no news: it was an attempt then, and the user has compared it and chosen since.
 pub fn is_compared(records: &Records, session: &Session) -> bool {
     let theirs = |id: &String| match records.get(id).map(|record| &record.content) {
@@ -149,8 +167,14 @@ pub struct Blind {
     /// The harness has listed every conversation, and the tracker every record.
     listed: bool,
     recorded: bool,
+    /// The tracker can't be reached. Without it there is no duel but those that are known.
+    alone: bool,
+    /// What may be out of date or missing, whole and as it was told.
+    trouble: (Vec<String>, Vec<String>),
     /// The attempts that nothing is hidden of any more.
     shown: HashSet<String>,
+    /// What the conversations are called that are no attempts.
+    titles: HashMap<String, String>,
     /// What each model and its provider are called.
     names: HashMap<(String, String), [String; 2]>,
     /// The models that the harness has no name for.
@@ -159,10 +183,8 @@ pub struct Blind {
     catalogs: HashSet<String>,
     /// What can only be told once it is sure what has to be hidden in it.
     held: Vec<Update>,
-    /// What went wrong, whole, each with the attempt that it is about when that is known.
-    problems: Vec<(Option<String>, String)>,
-    /// What may be out of date or missing, whole and as it was told.
-    trouble: (Vec<String>, Vec<String>),
+    /// What went wrong with an attempt, whole, each with its session.
+    problems: Vec<(String, String)>,
     /// The sessions whose messages arrive.
     open: HashSet<String>,
     asked: HashMap<Ticket, Asked>,
@@ -199,6 +221,8 @@ enum Asked {
     Changes,
     /// Anything else that was asked of an attempt.
     Attempt,
+    /// Something that was asked of another conversation.
+    Known,
     /// The use of all, or of a project with a duel in it.
     Sum { left: usize, all: Option<Vec<Spent>>, theirs: Vec<Spent>, refused: Option<Refusal> },
 }
@@ -222,7 +246,12 @@ impl Blind {
         match update {
             Update::Session(session) => self.session(*session),
             Update::Gone(session) => {
+                // It may never have been told of. Then nobody will say who started it, and what it asked for can't wait for that.
+                if self.family.unknown(&session) == Some(&*session) {
+                    self.family.learn(&session, None);
+                }
                 self.sessions.remove(&session);
+                self.titles.remove(&session);
                 self.works.remove(&session);
                 self.said.remove(&session);
                 vec![Update::Gone(session)]
@@ -292,7 +321,7 @@ impl Blind {
             }
             Update::Problem(text) => vec![Update::Problem(self.problem(text))],
             Update::Trouble(all) => {
-                let told = self.trouble(&all);
+                let told: Vec<String> = all.iter().map(|text| self.unnamed_text(text)).collect();
                 self.trouble = (all, told.clone());
                 vec![Update::Trouble(told)]
             }
@@ -301,7 +330,7 @@ impl Blind {
                 vec![Update::MessagesFailed { session, why }]
             }
             Update::NotSent { session, message, text, files, why } if self.hides(&session) => {
-                vec![Update::NotSent { session, message, text, files, why: self.neutral(why, true) }]
+                vec![Update::NotSent { session, message, text, files, why: self.neutral(why) }]
             }
             Update::Terminals { ref session, .. } if self.hides(session) => Vec::new(),
             Update::RanWith { ticket, model } => {
@@ -329,7 +358,11 @@ impl Blind {
             Update::Usage { ticket, spent } => self.usage(ticket, Ok(spent)),
             Update::Refused { ticket, why } => {
                 let theirs = matches!(self.asked.get(&ticket), Some(Asked::Attempt | Asked::Changes));
-                let why = self.neutral(why, theirs);
+                let why = match self.asked.get(&ticket) {
+                    _ if theirs => self.neutral(why),
+                    Some(Asked::Known) => why,
+                    _ => reworded(why, |text| self.unnamed_text(&text)),
+                };
                 self.usage(ticket, Err(why))
             }
             Update::Changes { ticket, mut changes } => {
@@ -351,7 +384,10 @@ impl Blind {
 
     fn session(&mut self, session: Session) -> Vec<Update> {
         self.family.learn(&session.id, session.parent.as_deref().or(session.forked_from.as_deref()));
-        let Some(attempt) = self.attempt(&session.id) else { return vec![Update::Session(Box::new(session))] };
+        let Some(attempt) = self.attempt(&session.id) else {
+            self.titles.insert(session.id.clone(), session.title.clone());
+            return vec![Update::Session(Box::new(session))];
+        };
         let hidden = self.hides(&session.id);
         if let Some(model) = &session.model {
             self.models.insert(session.id.clone(), model.clone());
@@ -391,8 +427,9 @@ impl Blind {
             Some(session) if self.attempt(session).is_some() => self.hides(session),
             // Nobody has told yet whether an attempt started it.
             Some(session) if self.family.root(session).is_none() => {
-                let open = self.duels().any(|(record, duel)| is_open(record, duel));
-                return if open || !self.recorded { Sight::Held } else { Sight::Whole };
+                // At the start, each of these says whether there is an attempt at all.
+                let nobody = !self.hides_any() && (self.recorded || self.listed || self.alone);
+                return if nobody { Sight::Whole } else { Sight::Held };
             }
             Some(_) => false,
             None => request.directory.as_ref().is_some_and(|directory| {
@@ -417,11 +454,13 @@ impl Blind {
         let hide = |text: &mut String| *text = hide(text, &names);
         request.session = request.session.map(|session| self.attempt(&session).unwrap_or(session));
         if sight == Sight::Held {
-            request.ask = Ask::Questions(Questions { title: HELD.into(), questions: Vec::new() });
+            let title = if matches!(request.ask, Ask::Questions(_)) { HELD_QUESTION } else { HELD };
+            request.ask = Ask::Questions(Questions { title: title.into(), questions: Vec::new() });
             return request;
         }
         match &mut request.ask {
             Ask::Approval(approval) => {
+                hide(&mut approval.action);
                 hide(&mut approval.message);
                 let paths = approval.cut.iter_mut().chain(&mut approval.uncompared).chain(&mut approval.replaces);
                 paths
@@ -439,6 +478,7 @@ impl Blind {
                     }
                 }
                 if let Some(step) = &mut approval.step {
+                    hide(&mut step.tool);
                     hide(&mut step.title);
                     hide(&mut step.output);
                     hide_in(&mut step.input, &names);
@@ -476,13 +516,13 @@ impl Blind {
         for update in std::mem::take(&mut self.held) {
             said.extend(self.told(update));
         }
-        let trouble = self.trouble(&self.trouble.0);
+        let trouble: Vec<String> = self.trouble.0.iter().map(|text| self.unnamed_text(text)).collect();
         if trouble != self.trouble.1 {
             self.trouble.1 = trouble.clone();
             said.push(Update::Trouble(trouble));
         }
         for (attempt, text) in std::mem::take(&mut self.problems) {
-            if attempt.as_ref().map_or(self.hides_any() || !self.is_sure(), |attempt| self.hides(attempt)) {
+            if self.hides(&attempt) {
                 self.problems.push((attempt, text));
             } else {
                 said.push(Update::Problem(text));
@@ -491,52 +531,34 @@ impl Blind {
         said
     }
 
-    /// What may be said of something that went wrong. The rest is said after the choice.
+    /// What may be said of something that went wrong. With an attempt, the reason comes after the choice.
     fn problem(&mut self, text: String) -> String {
         let about = |session: &&Session| !session.title.is_empty() && text.contains(&session.title);
         let attempt = self.sessions.values().filter(about).find_map(|session| self.attempt(&session.id));
-        if let Some(attempt) = attempt.filter(|attempt| self.hides(attempt)) {
-            let title = self.sessions.get(&attempt).map_or("An attempt", |session| &session.title);
-            let said = format!("{}: something went wrong. {LATER}", hide(title, &self.all_names()));
-            self.problems.push((Some(attempt), text));
-            return said;
-        }
-        if !self.is_sure() {
-            self.problems.push((None, text));
-            return format!("Something went wrong. {}", self.later());
-        }
-        hide(&text, &self.all_names())
+        let Some(attempt) = attempt.filter(|attempt| self.hides(attempt)) else {
+            // The adapter begins with the title when it is about a conversation.
+            let known = self.titles.values().any(|title| !title.is_empty() && text.starts_with(&**title));
+            return if known { text } else { self.unnamed_text(&text) };
+        };
+        let title = self.sessions.get(&attempt).map_or("An attempt", |session| &session.title);
+        let said = format!("{}: something went wrong. {LATER}", hide(title, &self.all_names()));
+        self.problems.push((attempt, text));
+        said
     }
 
-    /// What may be said of what is missing.
-    fn trouble(&self, all: &[String]) -> Vec<String> {
-        if !all.is_empty() && !self.is_sure() {
-            return vec![format!("Something may be out of date or missing. {}", self.later())];
-        }
+    /// A text about no conversation in particular, without the names of the models that take part in a duel.
+    fn unnamed_text(&self, text: &str) -> String {
+        hide(text, &self.all_names()).replace(HIDDEN, SOMEONE)
+    }
+
+    /// A refusal that is about an attempt, without what could tell its model.
+    fn neutral(&self, why: Refusal) -> Refusal {
         let names = self.all_names();
-        all.iter().map(|text| hide(text, &names)).collect()
-    }
-
-    fn later(&self) -> &'static str {
-        if self.hides_any() { LATER } else { SOON }
-    }
-
-    /// A refusal without what could tell a model. `theirs`: it is about an attempt, so the provider may speak in it.
-    fn neutral(&self, why: Refusal, theirs: bool) -> Refusal {
-        let names = self.all_names();
-        let theirs = theirs || !self.is_sure();
-        let hide = |text: String| hide(&text, &names);
-        let whole = |text: String| if theirs { format!("It didn't work. {}", self.later()) } else { hide(text) };
         match why {
-            Refusal::Failed(text) => Refusal::Failed(whole(text)),
-            Refusal::Unsure(text) => Refusal::Unsure(whole(text)),
-            Refusal::NotSupported(text) => Refusal::NotSupported(hide(text)),
-            Refusal::Changed(text) => Refusal::Changed(hide(text)),
-            Refusal::NoFile { why, path } => Refusal::NoFile { why: hide(why), path },
-            Refusal::Overwrites { why, files, unclear } => Refusal::Overwrites { why: hide(why), files, unclear },
-            Refusal::Outdated { why, files } => {
-                Refusal::Outdated { why: hide(why), files: files.into_iter().map(hide).collect() }
-            }
+            // The provider may speak in these.
+            Refusal::Failed(_) => Refusal::Failed(format!("It didn't work. {LATER}")),
+            Refusal::Unsure(_) => Refusal::Unsure(format!("It didn't work. {LATER}")),
+            why => reworded(why, |text| hide(&text, &names)),
         }
     }
 
@@ -573,7 +595,10 @@ impl Blind {
                 self.tasks.remove(&id);
                 vec![Told::Removed { id, revision }]
             }
-            other => vec![other],
+            other => {
+                self.alone |= matches!(other, Told::Offline(_));
+                vec![other]
+            }
         };
         let mut said = self.reveal();
         said.extend(self.turn());
@@ -854,14 +879,20 @@ impl Blind {
                 self.asked.insert(ticket, Asked::Changes);
             }
             Command::Answer { request, .. } | Command::AskedChange { request, .. } => {
-                let theirs = self.requests.iter().find(|(known, _)| known.id == *request);
-                if theirs.is_some_and(|(known, _)| self.sight(known) != Sight::Whole) {
-                    self.asked.insert(ticket, Asked::Attempt);
+                let known = self.requests.iter().find(|(known, _)| known.id == *request);
+                if let Some((known, _)) = known.filter(|_| self.hides_any()) {
+                    let whole = self.sight(known) == Sight::Whole;
+                    self.asked.insert(ticket, if whole { Asked::Known } else { Asked::Attempt });
                 }
             }
             other => {
-                if about(other).is_some_and(|session| self.hides(session)) {
+                let there = |folder: &String| {
+                    self.sessions.values().any(|session| session.directory == *folder && self.hides(&session.id))
+                };
+                if about(other).is_some_and(|session| self.hides(session)) || folder(other).is_some_and(there) {
                     self.asked.insert(ticket, Asked::Attempt);
+                } else if self.hides_any() && about(other).is_some_and(|session| self.titles.contains_key(session)) {
+                    self.asked.insert(ticket, Asked::Known);
                 }
             }
         }
@@ -894,7 +925,7 @@ impl Blind {
                 let why = "It is hidden until you have chosen in the duel, and counts in the sum above.";
                 plain(whole, Err(Refusal::NotSupported(why.into())))
             }
-            Some(Asked::Changes | Asked::Attempt) => {
+            Some(Asked::Changes | Asked::Attempt | Asked::Known) => {
                 self.asked.remove(&whole);
                 plain(whole, answer)
             }
@@ -915,6 +946,21 @@ impl Blind {
             // The answer to a part of a sum that was refused already.
             None if part => Vec::new(),
             None => plain(ticket, answer),
+        }
+    }
+}
+
+/// `why` with other words. The paths of files stay, unless they are those of a request, which are hidden in it too.
+fn reworded(why: Refusal, words: impl Fn(String) -> String) -> Refusal {
+    match why {
+        Refusal::NotSupported(text) => Refusal::NotSupported(words(text)),
+        Refusal::Failed(text) => Refusal::Failed(words(text)),
+        Refusal::Unsure(text) => Refusal::Unsure(words(text)),
+        Refusal::Changed(text) => Refusal::Changed(words(text)),
+        Refusal::NoFile { why, path } => Refusal::NoFile { why: words(why), path },
+        Refusal::Overwrites { why, files, unclear } => Refusal::Overwrites { why: words(why), files, unclear },
+        Refusal::Outdated { why, files } => {
+            Refusal::Outdated { why: words(why), files: files.into_iter().map(words).collect() }
         }
     }
 }
@@ -944,6 +990,18 @@ fn about(command: &Command) -> Option<&String> {
         | Command::Archive { session, .. }
         | Command::Delete { session }
         | Command::Viewed { session, .. } => Some(session),
+        _ => None,
+    }
+}
+
+/// The folder that a command is about.
+fn folder(command: &Command) -> Option<&String> {
+    match command {
+        Command::Find { directory, .. }
+        | Command::List { directory, .. }
+        | Command::Read { directory, .. }
+        | Command::Write { directory, .. }
+        | Command::Watch { directory, .. } => Some(directory),
         _ => None,
     }
 }

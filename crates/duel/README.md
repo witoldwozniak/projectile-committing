@@ -46,21 +46,28 @@ duel counts, and of a suggestion only what its maker wrote for it (`is_part` in 
 ## What is hidden, and what isn't
 
 `Blind` stands before the store, so no view has to know about duels. Until the choice it takes out of an attempt: model, provider,
-cost, tokens, all times, which one is through, what its conversation says, which limit stopped it, and in every other text the
+cost, tokens, all times, which one is through, what its conversation says, which limit stopped it, and in every other text about it the
 names of the models that take part. The usage page has the use of all attempts in one line, "A duel that runs".
 
-What isn't known to be harmless is held back. A request says only that something waits until it is known who asks, what each
-attempt runs on and what people call that, and it can't be allowed before. The filter asks for those names by itself
-(`Command::Catalog` from `Blind::commands`), so a program with a store has to send what it wants. What went wrong with an attempt
-is told without the reason, which often names the provider, and whole after the choice. A test goes through the orders in which all
-of this can arrive.
+Whoever has no duel open never notices the filter, and errors reach the person:
+
+| What is told | What the filter does until the choice |
+| --- | --- |
+| About no conversation in particular: the connection, the server, settings, files | Tells it at once. The name of a model that takes part becomes "the model of an attempt" |
+| About a conversation that is no attempt | Tells it at once and whole |
+| What went wrong with an attempt | Says that something did, without the reason, which often names the provider. The reason comes with the choice |
+| What an attempt asks for, or a conversation that nobody has told of yet | Says only that something waits, until it is known who asks, what each attempt runs on and what people call that. Then it is told again by itself. When that takes ten seconds, it can be refused. It can't be allowed unseen |
+
+The filter asks for the names by itself (`Command::Catalog` from `Blind::commands`), so a program with a store has to send what it
+wants. A test goes through all orders in which this can arrive.
 
 **The limits of blindness:**
 
 - An agent can still say who it is, in words that name no model: "my maker", a turn of phrase, a habit in its code. Only known names
   are hidden: the model's and its provider's, whole or a word of them that is no ordinary one
   ([plain-words.json](../../team/config/tasks/plain-words.json)).
-- A file of an attempt that is opened on the display is shown as it is, because it could be saved from there. The changes are not.
+- What an attempt puts on the display, and a file of it that is opened there, are shown as they are, because a file could be saved
+  from there. So a picture or a file can give away who made it. The changes can't.
 - The limits on the usage page are the real ones. Whoever watches them while a duel runs can guess which provider refused.
 - The names stand in OpenCode's database, and another program that shows OpenCode's conversations shows them.
 - In the two seconds before the plugin takes a new duel up, the models stand in the tracker, where an agent can read them.
