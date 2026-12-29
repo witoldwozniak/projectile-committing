@@ -33,6 +33,15 @@ pub enum Item {
     Duel { duel: String },
     /// The change that this request would make to a file.
     Asked { request: String, path: String },
+    /// A picture that came with a message, or out of a step of it. Only the user opens it.
+    Picture {
+        session: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<String>,
+        /// Which of its files, from 0.
+        at: usize,
+    },
 }
 
 /// Whose sign-ins a web page gets.
