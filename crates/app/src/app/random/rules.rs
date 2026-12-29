@@ -18,14 +18,6 @@ enum Known {
     SearchEndsWithTheConversation,
     /// `an_answer_is_not_lost_with_the_conversation`
     AnswerGoesWithTheConversation,
-    /// `an_address_is_not_covered_while_somebody_types_it`: an empty display has no tab that agents could leave alone.
-    AddressIsCovered,
-    /// `whoever_wrote_on_a_card_goes_back_to_it`: they answer in the other chat then, and stay there.
-    CardIsNoPlace,
-    /// `whoever_types_on_when_their_chat_is_deleted_loses_nothing`: the keyboard goes nowhere then.
-    ChatOnTheDisplayIsDeleted,
-    /// `enter_sends_nothing_right_after_the_keyboard_moved_by_itself`
-    EnterAfterTheKeyboardMoved,
 }
 
 const KNOWN: &[Known] = &[Known::SearchEndsWithTheConversation, Known::AnswerGoesWithTheConversation];
@@ -239,10 +231,7 @@ impl Writer {
                 }
                 self.types_a_letter();
                 // An Enter for what they were writing sends nothing where the letters went.
-                if !waits(Known::EnterAfterTheKeyboardMoved)
-                    && self.writes == Some(At::Adrift)
-                    && self.used.dice.one_in(3)
-                {
+                if self.writes == Some(At::Adrift) && self.used.dice.one_in(3) {
                     self.say("presses Enter".into());
                     self.key(Key::Enter, Mods::NONE);
                 }
@@ -408,8 +397,6 @@ impl Writer {
         } else {
             self.did.too_soon += 1
         }
-        let on_a_card =
-            self.focus().is_some_and(|path| path.contains("/request-") && !path.contains(&format!("/request-{id}")));
         let before = self.writes.take();
         host::click(&mut self.used.drawn, &key);
         self.settle();
@@ -421,13 +408,8 @@ impl Writer {
             // Whoever answered goes on where they were, unless that was the answer, or the next card is there.
             let gone =
                 matches!(&before, Some(At::Field(key)) if key.contains(&id)) || matches!(before, Some(At::Adrift));
-            let no_place = waits(Known::CardIsNoPlace) && on_a_card;
             let next = self.focus().is_some_and(|path| path.contains("/request-"));
-            self.writes = if gone || next || no_place {
-                self.sees_the_cursor()
-            } else {
-                before.or_else(|| self.sees_the_cursor())
-            };
+            self.writes = if gone || next { self.sees_the_cursor() } else { before.or_else(|| self.sees_the_cursor()) };
         }
         self.say(format!("goes on in {:?}, {:?}", self.writes, self.focus()));
     }
@@ -564,10 +546,6 @@ impl Writer {
         if waits(Known::SearchEndsWithTheConversation) && ends_here && searches {
             return;
         }
-        let theirs = self.writes == Some(At::Draft(session.clone()));
-        if waits(Known::ChatOnTheDisplayIsDeleted) && theirs && self.writes_on_the_display() {
-            return;
-        }
         if session == "ses_a" && self.app().store.session("ses_c").is_some() {
             self.is_deleted("ses_c".into());
         }
@@ -669,9 +647,6 @@ impl Writer {
     /// An agent shows something on the display of the conversation that is open. What stood there may be what somebody
     /// types in.
     fn shows(&mut self) {
-        if waits(Known::AddressIsCovered) && self.writes == Some(At::Field("display-address".into())) {
-            return;
-        }
         // The server knows by now where they type. What an agent shows in the very moment of the first letter can cover it.
         self.frame();
         self.look_at_what_was_asked();
@@ -690,9 +665,9 @@ impl Writer {
         let answer = Ok(display.told());
         let (here, main) = (At::Draft(session.clone()), self.app().talks_in() == session);
         self.used.hear(Update::Display { ticket: None, session, answer });
-        // The search lies over everything, and the main chat isn't on the display.
+        // The search lies over everything, the main chat isn't on the display, and an address that somebody types stays there.
         let stays = !covers
-            || matches!(&self.writes, Some(At::Field(key)) if key == "finder-field" || main && key != "display-address");
+            || matches!(&self.writes, Some(At::Field(key)) if main || ["finder-field", "display-address"].contains(&&**key));
         self.writes = match self.writes.take() {
             Some(at) if at == here || stays => Some(at),
             Some(_) => Some(At::Adrift),
