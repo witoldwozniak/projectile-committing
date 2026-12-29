@@ -29,7 +29,7 @@ export interface Query {
 const READS_MS = 1200
 
 /** When to give up on something, so that the end says what was missing. Nothing takes nearly as long. */
-const PATIENCE_MS = 120_000
+export const PATIENCE_MS = 120_000
 
 export class Window {
 	#next = 0
