@@ -80,8 +80,14 @@ export const gitHub = () => process.env[GITHUB] || undefined
 /** What agents and the window are told while there is none. */
 export const WITHOUT_GITHUB = "There is no token for GitHub yet, so nobody can push, open, review or merge a pull request."
 
+/** One for the whole server. OpenCode loads the plugin once for each folder, and each has its own copy of what a file holds. */
+export function shared<T>(name: string, make: () => T): T {
+	const all = globalThis as Record<symbol, unknown>
+	return (all[Symbol.for(`projectile-committing.${name}`)] ??= make()) as T
+}
+
 /** Those that counted before. A program that still runs can print one. */
-const former = new Set<string>()
+const former = shared("former", () => new Set<string>())
 
 /** Takes one that the user saved after the start. It is held back like the one from the start. */
 export function takeGitHub(token: string) {
