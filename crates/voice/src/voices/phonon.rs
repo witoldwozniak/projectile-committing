@@ -28,6 +28,10 @@ impl Model for Phonon {
         self.synth.sample_rate() as usize
     }
 
+    fn longest(&self) -> usize {
+        300
+    }
+
     fn speak(&mut self, text: &str, out: Out) -> Result<(), String> {
         let failed = |why| format!("Phonon couldn't speak: {why}");
         let options = SpeechOptions::default().voice(VOICE);

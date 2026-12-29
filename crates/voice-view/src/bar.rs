@@ -1,20 +1,23 @@
 //! What stands in the place of the text box while a thread is switched to voice.
 
+use host::Place;
 use look::{Look, corner, motion, size, space, text};
 use rune::{El, ScrollSpec, Tx, col, el, row};
 use rune_theme_opencode::icons;
 use voice_wire::{Ask, State as Now};
 
-use crate::{VoiceHost, hold, listen_again, settings, switch};
+use crate::{VoiceHost, change_checked, hold, listen_again, send_checked, settings, switch};
 
 /// How tall the settings above the bar get before they scroll.
 const PANEL: f32 = 420.0;
+/// The same for words that have to be checked.
+const WORDS: f32 = 160.0;
 
 /// Switches `session` to voice. The text box has it beside its other buttons.
 pub fn button<H: VoiceHost>(s: &H, session: &str) -> El {
     let to = session.to_owned();
     look::icon_button(s.look(), &format!("talk-{session}"), "Talk with the agent", &icons::OUTLINE_WAVE_AUDIO)
-        .on_press(move |s: &mut H, _: &mut Tx| switch(s, &to))
+        .on_press(move |s: &mut H, tx: &mut Tx| switch(s, &to, tx))
 }
 
 /// The bar of `session`. `None`: it isn't switched to voice, so the text box is drawn.
@@ -55,22 +58,27 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
     }));
     let to = session.to_owned();
     let write = look::icon_button(look, &format!("voice-off-{session}"), "Write instead", &icons::PENCIL_LINE);
-    buttons.push(write.on_press(move |s: &mut H, _: &mut Tx| switch(s, &to)));
+    buttons.push(write.on_press(move |s: &mut H, tx: &mut Tx| switch(s, &to, tx)));
 
     let bar = row()
-        .key(format!("voice-{session}"))
         .w_full()
         .min_h(56.0)
         .items_center()
         .gap(space::M)
+        .child(face(look, voice.now, holds, session))
+        .child(words)
+        .children(buttons);
+    let bar = col()
+        .key(format!("voice-{session}"))
+        .w_full()
+        .gap(space::S)
         .px(space::M)
         .py(space::S)
         .radius(corner::ROW)
         .border(size::LINE, if voice.now == Now::Hearing { look.done } else { look.line })
         .fill(look.raised)
-        .child(face(look, voice.now, holds, session))
-        .child(words)
-        .children(buttons);
+        .child(bar)
+        .children(voice.check.as_ref().map(|(_, text)| check::<H>(look, session, text)));
     let panel = voice.open.then(|| {
         // The bar below it stays in sight.
         let panel = col().key(format!("voice-panel-{session}")).w_full().max_h(PANEL).padding(space::L);
@@ -80,15 +88,64 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
     Some(col().w_full().padding(space::S).gap(space::S).fill(look.chat).children(panel).child(bar))
 }
 
+/// All of the words that would be sent, and what to do with them.
+fn check<H: VoiceHost>(look: &Look, session: &str, text: &str) -> El {
+    let words = rune::text(text.to_owned()).font(text::BODY).color(look.text);
+    let words = col().key(format!("voice-check-{session}")).grow(1.0).min_w(0.0).max_h(WORDS).child(words);
+    let send = look::button(look, &format!("voice-send-{session}"), "Send").fill(look.accent);
+    let change = look::button(look, &format!("voice-change-{session}"), "Change").fill(look.selected);
+    row()
+        .w_full()
+        .items_end()
+        .gap(space::S)
+        .child(words.scroll(ScrollSpec::default()))
+        .child(change.on_press(|s: &mut H, tx: &mut Tx| change_checked(s, tx)))
+        .child(send.on_press(|s: &mut H, _: &mut Tx| {
+            send_checked(s);
+            s.ask_voice(Ask::Settled);
+        }))
+}
+
+/// Says that the microphone is on, for every place that isn't the bar: the window's frame, and each thread but the one that
+/// is talked with. It leads there, and the button beside it closes the microphone. None: the microphone is closed.
+pub fn sign<H: VoiceHost>(s: &H) -> Option<El> {
+    let voice = s.voice();
+    if !voice.microphone_is_on() {
+        return None;
+    }
+    // None while it is being closed.
+    let session = voice.session.clone();
+    let look = s.look();
+    let dot = el().shrink_by(0.0).size(8.0, 8.0).radius(4.0).fill(look.done);
+    let says = match &session {
+        Some(session) => format!("The microphone is on: {}", s.name(session)),
+        None => "The microphone is on".to_owned(),
+    };
+    let words = rune::text(says.clone()).font(text::SMALL).color(look.text).max_lines(1);
+    let there = session.clone();
+    let go = row().key("voice-sign").role("button").focusable(true).label(says).min_w(0.0).h(look.row).items_center();
+    let go = go.gap(space::S).px(space::S).child(dot).child(words);
+    let go = go.on_press(move |s: &mut H, tx: &mut Tx| {
+        if let Some(there) = there.clone() {
+            s.go(Place::Session(there), tx);
+        }
+    });
+    let off = look::icon_button(look, "voice-sign-off", "Close the microphone", &icons::STOP);
+    let off = off.on_press(move |s: &mut H, tx: &mut Tx| match s.voice().session.clone() {
+        Some(session) => switch(s, &session, tx),
+        None => s.ask_voice(Ask::Stop),
+    });
+    Some(row().min_w(0.0).items_center().radius(corner::ROW).fill(look.raised).child(go).child(off))
+}
+
 /// What goes on, and below it what helps at this moment.
 fn words<H: VoiceHost>(s: &H) -> (String, String) {
     let voice = s.voice();
     let holds = voice.setup.as_ref().is_some_and(|setup| setup.choices.hold);
     let said = || if voice.said.is_empty() { String::new() } else { format!("You said: “{}”", voice.said) };
     let (says, more) = match voice.now {
-        Now::Listening | Now::Thinking | Now::Speaking | Now::OnlySpeaking if voice.check => {
-            let more = format!("I was still speaking, so check this before you send it: “{}”", voice.said);
-            ("Your words are in the text box", more)
+        now if now != Now::Hearing && voice.check.is_some() => {
+            ("Is this what you said?", "I was still speaking, so a word may be missing.".into())
         }
         Now::Off if voice.setup.as_ref().is_some_and(|setup| !setup.is_ready()) => {
             ("Not ready yet", "Voice needs what listens and one voice. Download them above.".into())

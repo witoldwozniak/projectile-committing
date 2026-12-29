@@ -2,6 +2,7 @@
 //! themselves. Two windows can be open at once: each writes only what it changed into what the other wrote, so for each
 //! setting the last change counts.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,12 @@ use types::Settings;
 const SETTINGS: &str = "settings.json";
 /// What each part keeps, by the part's name.
 const PARTS: &str = "window.json";
+/// A text that is longer has a file of its own beside [`PARTS`], and [`ASIDE`] names it there. What is typed in a file with
+/// pictures can be 50 MB, and [`PARTS`] is read and written whole.
+const LONG: usize = 1 << 20;
+const ASIDE: &str = "in the file";
+/// The parts that can have such texts. The text box can't: [`Kept::take`] doesn't know of them.
+const WITH_LONG: [&str; 1] = [editors::UNSAVED];
 /// Whoever holds it may read a file and write it again. It is empty.
 const LOCK: &str = ".lock";
 
@@ -55,7 +62,7 @@ impl Kept {
             }
         }
         let (settings, unknown) = settings_of(read(&folder.join(SETTINGS))?.unwrap_or_default());
-        let parts = read(&folder.join(PARTS))?.unwrap_or_default();
+        let parts = read_parts(&folder)?;
         if !unknown.is_empty() {
             problems.push(format!(
                 "{} has values that this version doesn't know, and uses its own for them: {}.",
@@ -108,12 +115,38 @@ impl Kept {
         let only = |value: Option<&Value>| {
             Value::Object(value.map(|value| (part.to_owned(), value.clone())).into_iter().collect())
         };
-        change(&self.folder, PARTS, &only(before.as_ref()), &only(Some(after))).map(|_| ())
+        let (before, after) = (only(before.as_ref()), only(Some(after)));
+        if !WITH_LONG.contains(&part) {
+            return change(&self.folder, PARTS, &before, &after).map(|_| ());
+        }
+        let (before, after) = (aside(&before), aside(&after));
+        in_one_step(&self.folder, PARTS, |theirs| {
+            // While no other window can let go of the same text.
+            after.files.iter().try_for_each(|(name, text)| write_text(&self.folder, name, text))?;
+            Ok((merge(&before.rest, &after.rest, theirs), ()))
+        })?;
+        // Nobody else knows of those that this window has let go of: a name is made of the content, so another window that
+        // keeps the same text names the same file.
+        let old: Vec<&String> = before.files.keys().filter(|name| !after.files.contains_key(*name)).collect();
+        if !old.is_empty() {
+            in_one_step(&self.folder, PARTS, |parts| {
+                let still = parts.to_string();
+                for name in old.into_iter().filter(|name| !still.contains(name.as_str())) {
+                    if let Err(problem) = fs::remove_file(self.folder.join(name))
+                        && problem.kind() != ErrorKind::NotFound
+                    {
+                        return Err(format!("{name} can't be removed: {problem}"));
+                    }
+                }
+                Ok((parts, ()))
+            })?;
+        }
+        Ok(())
     }
 
     /// Reads again what `part` keeps, with what another window kept since. The next [`Self::keep`] starts from that.
     pub fn again(&mut self, part: &str) -> Result<Option<Value>, String> {
-        let mut parts: Map<String, Value> = read(&self.folder.join(PARTS))?.unwrap_or_default();
+        let mut parts = read_parts(&self.folder)?;
         let found = parts.remove(part);
         if let Some(found) = &found {
             self.parts.insert(part.to_owned(), found.clone());
@@ -139,6 +172,74 @@ impl Kept {
         let own = self.parts.remove(part).unwrap_or_else(|| Value::Object(Map::new()));
         self.parts.insert(part.to_owned(), merge(&before, &after, own));
         Ok(taken)
+    }
+}
+
+/// What goes into [`PARTS`], and the long texts by the names of their files.
+struct Aside {
+    rest: Value,
+    files: BTreeMap<String, String>,
+}
+
+fn aside(value: &Value) -> Aside {
+    let mut files = BTreeMap::new();
+    let rest = without_long(value, &mut files);
+    Aside { rest, files }
+}
+
+fn without_long(value: &Value, files: &mut BTreeMap<String, String>) -> Value {
+    match value {
+        Value::String(text) if text.len() > LONG => {
+            let name = format!("text-{}.txt", rune_core::blake3::hash(text.as_bytes()).to_hex());
+            files.insert(name.clone(), text.clone());
+            serde_json::json!({ ASIDE: name })
+        }
+        Value::Array(all) => all.iter().map(|one| without_long(one, files)).collect(),
+        Value::Object(all) => {
+            Value::Object(all.iter().map(|(key, one)| (key.clone(), without_long(one, files))).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// What the parts keep, with their long texts.
+fn read_parts(folder: &Path) -> Result<Map<String, Value>, String> {
+    let file = folder.join(PARTS);
+    let mut parts: Map<String, Value> = read(&file)?.unwrap_or_default();
+    if parts.values().any(names_long) {
+        // Another window may let go of a text between the two, and take its file away.
+        let _lock = lock(folder).map_err(|problem| format!("{} can't be read: {problem}", file.display()))?;
+        parts = read(&file)?.unwrap_or_default();
+        parts.values_mut().try_for_each(|part| with_long(folder, part))?;
+    }
+    Ok(parts)
+}
+
+/// Whether there is a long text in a file of its own somewhere in it.
+fn names_long(value: &Value) -> bool {
+    match value {
+        Value::Array(all) => all.iter().any(names_long),
+        Value::Object(all) => all.contains_key(ASIDE) || all.values().any(names_long),
+        _ => false,
+    }
+}
+
+fn with_long(folder: &Path, value: &mut Value) -> Result<(), String> {
+    if let Some(name) = value.get(ASIDE).and_then(Value::as_str) {
+        // Only a name of ours, so that nothing else is read by it.
+        if !name.starts_with("text-") || name.contains(['/', '\\']) {
+            return Err(format!("{PARTS} names a file that it can't have: {name}"));
+        }
+        let file = folder.join(name);
+        let text =
+            fs::read_to_string(&file).map_err(|problem| format!("{} can't be read: {problem}", file.display()))?;
+        *value = Value::String(text);
+        return Ok(());
+    }
+    match value {
+        Value::Array(all) => all.iter_mut().try_for_each(|one| with_long(folder, one)),
+        Value::Object(all) => all.values_mut().try_for_each(|one| with_long(folder, one)),
+        _ => Ok(()),
     }
 }
 
@@ -172,6 +273,14 @@ fn change(folder: &Path, name: &str, before: &Value, after: &Value) -> Result<Va
     })
 }
 
+/// Keeps other windows from the files. The system lets go of it when it is closed: when it is dropped, or with the program.
+fn lock(folder: &Path) -> io::Result<File> {
+    fs::create_dir_all(folder)?;
+    let lock = File::create(folder.join(LOCK))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// Reads the file `name`, writes what `change` makes of it, and returns the other thing that it gives. Other windows wait
 /// that long.
 fn in_one_step<T>(
@@ -180,10 +289,7 @@ fn in_one_step<T>(
     change: impl FnOnce(Value) -> Result<(Value, T), String>,
 ) -> Result<T, String> {
     let file = folder.join(name);
-    let lock = fs::create_dir_all(folder).and_then(|()| File::create(folder.join(LOCK)));
-    // The system lets go of it when it is closed, at the end of this function or with the program.
-    let lock = lock.and_then(|lock| lock.lock().map(|()| lock));
-    let _lock = lock.map_err(|problem| format!("{} can't be written: {problem}", file.display()))?;
+    let _lock = lock(folder).map_err(|problem| format!("{} can't be written: {problem}", file.display()))?;
     let old: Value = read(&file)?.unwrap_or_else(|| Value::Object(Map::new()));
     let (new, given) = change(old.clone())?;
     if new != old {
@@ -280,10 +386,13 @@ fn create(file: &Path) -> io::Result<File> {
     options.open(file)
 }
 
-/// Writes beside the old file first, so that a crash leaves either the old one or the new one.
 fn write(folder: &Path, name: &str, what: &impl Serialize) -> Result<(), String> {
+    write_text(folder, name, &(serde_json::to_string_pretty(what).expect("all keys are text") + "\n"))
+}
+
+/// Writes beside the old file first, so that a crash leaves either the old one or the new one.
+fn write_text(folder: &Path, name: &str, text: &str) -> Result<(), String> {
     let (file, new) = (folder.join(name), folder.join(format!("{name}.{}.new", std::process::id())));
-    let text = serde_json::to_string_pretty(what).expect("all keys are text") + "\n";
     let written = fs::create_dir_all(folder)
         .and_then(|()| create(&new))
         .and_then(|mut to| to.write_all(text.as_bytes()).and_then(|()| to.sync_all()))
@@ -618,6 +727,65 @@ pub mod tests {
         let problem = Kept::read(folder.clone()).err().expect("it can't be read");
         assert!(problem.contains(SETTINGS), "{problem}");
         assert_eq!(fs::read_to_string(folder.join(SETTINGS)).unwrap(), "{ \"sounds\": fal");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_long_text_has_a_file_of_its_own() {
+        let folder = nowhere();
+        let window = || Kept::read(folder.clone()).unwrap();
+        let asides = || {
+            let files = fs::read_dir(&folder).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap());
+            files.filter(|name| name.starts_with("text-")).count()
+        };
+        let (long, other) = ("ż".repeat(LONG), "z".repeat(LONG + 1));
+        let left =
+            |texts: &[&str]| json!(texts.iter().map(|text| json!({"path": "a", "left": text})).collect::<Vec<_>>());
+        window().keep(editors::UNSAVED, left(&[&long, "short"])).unwrap();
+        assert!(fs::metadata(folder.join(PARTS)).unwrap().len() < 1000);
+        #[cfg(unix)]
+        for file in fs::read_dir(&folder).unwrap().map(Result::unwrap) {
+            use std::os::unix::fs::PermissionsExt as _;
+            let name = file.file_name();
+            assert!(name == LOCK || file.metadata().unwrap().permissions().mode() & 0o777 == 0o600, "{name:?}");
+        }
+
+        // Two windows have it. The first one saves it, and the second one keeps it and another.
+        let (mut first, mut second) = (window(), window());
+        assert_eq!(first.part(editors::UNSAVED), Some(&left(&[&long, "short"])));
+        second.keep(editors::UNSAVED, left(&[&long, "short", &other])).unwrap();
+        assert_eq!(asides(), 2);
+        first.keep(editors::UNSAVED, left(&["short"])).unwrap();
+        assert_eq!((window().part(editors::UNSAVED), asides()), (Some(&left(&["short", &other])), 1));
+        window().keep(editors::UNSAVED, json!([])).unwrap();
+        assert_eq!(asides(), 0);
+
+        fs::write(folder.join(PARTS), r#"{"editors-unsaved": {"in the file": "../secret"}}"#).unwrap();
+        assert!(Kept::read(folder.clone()).err().unwrap().contains("can't have"));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_window_opens_while_another_lets_go_of_a_long_text() {
+        let folder = nowhere();
+        let text = |with: &str| json!([with.repeat(LONG + 1)]);
+        let mut other = Kept::read(folder.clone()).unwrap();
+        other.keep(editors::UNSAVED, text("a")).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let opens = || {
+                while !done.load(Ordering::Relaxed) {
+                    Kept::read(folder.clone()).map(drop)?;
+                }
+                Ok::<_, String>(())
+            };
+            let windows: Vec<_> = (0..3).map(|_| scope.spawn(opens)).collect();
+            for with in ["b", "a"].into_iter().cycle().take(60) {
+                other.keep(editors::UNSAVED, text(with)).unwrap();
+            }
+            done.store(true, Ordering::Relaxed);
+            windows.into_iter().for_each(|window| assert_eq!(window.join().unwrap(), Ok(())));
+        });
         fs::remove_dir_all(folder).unwrap();
     }
 }

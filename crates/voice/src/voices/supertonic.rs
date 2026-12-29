@@ -150,14 +150,13 @@ impl Model for Supertonic {
         self.settings.ae.sample_rate
     }
 
+    fn longest(&self) -> usize {
+        LONGEST
+    }
+
     fn speak(&mut self, text: &str, out: Out) -> Result<(), String> {
-        for piece in pieces(text, LONGEST) {
-            let text = prepare(piece, &self.language);
-            let sound = self.make(&text).map_err(|why| format!("Supertonic couldn't speak: {why}"))?;
-            if !out(&sound) {
-                break;
-            }
-        }
+        let text = prepare(text, &self.language);
+        out(&self.make(&text).map_err(|why| format!("Supertonic couldn't speak: {why}"))?);
         Ok(())
     }
 }
@@ -181,24 +180,6 @@ fn prepare(text: &str, language: &str) -> String {
     format!("<{language}>{plain}</{language}>")
 }
 
-/// Parts that aren't longer than that, cut where one would take a breath, or else between words.
-fn pieces(text: &str, longest: usize) -> Vec<&str> {
-    let mut all = Vec::new();
-    let mut rest = text.trim();
-    while let Some((limit, _)) = rest.char_indices().nth(longest) {
-        let begin = &rest[..limit];
-        let breath = begin.rfind([',', ';', ':', '–']).filter(|at| *at > limit / 3);
-        let at = breath.map(|at| at + begin[at..].chars().next().map_or(1, char::len_utf8));
-        let at = at.or(begin.rfind(' ')).filter(|at| *at > 0).unwrap_or(limit);
-        all.push(rest[..at].trim());
-        rest = rest[at..].trim();
-    }
-    if !rest.is_empty() {
-        all.push(rest);
-    }
-    all
-}
-
 fn normal(count: usize) -> Vec<f32> {
     // Always the same noise, so that a sentence sounds the same each time.
     let mut random = StdRng::seed_from_u64(1);
@@ -213,20 +194,4 @@ fn normal(count: usize) -> Vec<f32> {
 fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     let text = fs::read_to_string(path).map_err(|why| format!("{} can't be read: {why}", path.display()))?;
     serde_json::from_str(&text).map_err(|why| format!("{} can't be read: {why}", path.display()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_long_sentence_is_cut_and_loses_nothing() {
-        let sentence = "Najpierw sprawdziłem testy, potem dokumentację; ".repeat(25);
-        for text in [&*sentence, &"słowo ".repeat(300), &"ż".repeat(1040), "krótko", ""] {
-            let all = pieces(text, 300);
-            assert!(all.iter().all(|piece| (1..=300).contains(&piece.chars().count())));
-            let letters = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-            assert_eq!(letters(&all.concat()), letters(text));
-        }
-    }
 }

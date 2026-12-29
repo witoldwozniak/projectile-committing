@@ -5,11 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use voice_wire::{Files, LISTENING, License};
+
+use crate::patience::{Ended, receive};
+
+/// A download that brings nothing for so long is given up.
+const STALLS: Duration = Duration::from_secs(60);
 
 /// The file that a program holds while it downloads.
 const BUSY: &str = "downloading.lock";
@@ -240,8 +246,14 @@ impl Store {
     }
 
     /// Gets what is missing: from another voice that has the same file, or from the network. `progress` gets the bytes so
-    /// far and all of them.
-    pub fn install(&self, catalog: &Catalog, pack: &Pack, progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
+    /// far and all of them. It ends soon after `cancelled` was set.
+    pub fn install(
+        &self,
+        catalog: &Catalog,
+        pack: &Pack,
+        cancelled: &AtomicBool,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<(), String> {
         let missing: Vec<&Source> = pack.files.iter().filter(|file| !self.has(file)).collect();
         if missing.iter().any(|file| file.unpack) && !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             return Err("This runs on Linux with an x86-64 processor only so far".into());
@@ -259,7 +271,7 @@ impl Store {
                         progress(done, total);
                     })
                     .map_err(|why| why.to_string()),
-                None => download(file, &part, &mut |more| {
+                None => download(file, &part, cancelled, &mut |more| {
                     done += more;
                     progress(done, total);
                 }),
@@ -373,22 +385,36 @@ fn tidy(folder: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn download(file: &Source, part: &Path, more: &mut dyn FnMut(u64)) -> Result<(), String> {
-    let mut answer = agent()?.get(&file.from).call().map_err(|why| why.to_string())?;
-    let mut from = answer.body_mut().as_reader();
+fn download(file: &Source, part: &Path, cancelled: &AtomicBool, more: &mut dyn FnMut(u64)) -> Result<(), String> {
     let mut out = File::create_new(part).map_err(|why| why.to_string())?;
-    let (mut bytes, mut buffer) = (0, vec![0; 1 << 18]);
-    loop {
-        let count = from.read(&mut buffer).map_err(|why| why.to_string())?;
-        if count == 0 {
-            return out.sync_all().map_err(|why| why.to_string());
+    let from = file.from.clone();
+    let source = move |send: &dyn Fn(Vec<u8>) -> bool| {
+        let mut answer = agent()?.get(&from).call().map_err(|why| why.to_string())?;
+        let mut from = answer.body_mut().as_reader();
+        let mut buffer = vec![0; 1 << 18];
+        loop {
+            let count = from.read(&mut buffer).map_err(|why| why.to_string())?;
+            if count == 0 || !send(buffer[..count].to_vec()) {
+                return Ok(());
+            }
         }
-        bytes += count as u64;
-        if bytes > file.bytes {
-            return Err("it is bigger than it should be".into());
+    };
+    let mut bytes = 0;
+    let ended = receive(STALLS, source, &mut |piece| {
+        if let Some(piece) = piece {
+            bytes += piece.len() as u64;
+            if bytes > file.bytes {
+                return Err("it is bigger than it should be".into());
+            }
+            out.write_all(&piece).map_err(|why| why.to_string())?;
+            more(piece.len() as u64);
         }
-        out.write_all(&buffer[..count]).map_err(|why| why.to_string())?;
-        more(count as u64);
+        Ok(!cancelled.load(Ordering::SeqCst))
+    })?;
+    match ended {
+        Ended::Complete => out.sync_all().map_err(|why| why.to_string()),
+        Ended::Unwanted => Err("it was cancelled".into()),
+        Ended::Silent => Err(format!("nothing came for {} seconds. Try again", STALLS.as_secs())),
     }
 }
 
@@ -564,7 +590,7 @@ mod tests {
         catalog.add(added).unwrap();
         let files = catalog.voice("kokoro-m").unwrap().files.clone();
         let pack = Pack { files: files.clone(), ..Pack::default() };
-        store.install(&catalog, &pack, &mut |_, _| {}).unwrap();
+        store.install(&catalog, &pack, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
         assert_eq!(fs::read(store.path(&files[1].to)).unwrap(), b"two");
         store.remove(&catalog, "kokoro-m").unwrap();
         assert!(files.iter().all(|file| !store.has(file)));

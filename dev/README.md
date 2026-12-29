@@ -74,3 +74,4 @@ On a computer without a screen, such as a cloud session, let the window draw its
 To use the real one there, start `Xvfb :7 -screen 0 1400x900x24` and run it with `DISPLAY=:7 WAYLAND_DISPLAY=`, and with
 `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` when it has no graphics card. `xdotool` clicks and types, and
 `import -window root window.png` takes a picture.
+Ubuntu needs the packages `xvfb`, `xdotool`, `libxkbcommon-x11-0` and `mesa-vulkan-drivers` for it.
