@@ -696,7 +696,8 @@ impl App {
             self.ask(Command::LookUp { session: self.open.clone() });
         }
         self.moved(tx);
-        if !approvals::focus(self, tx) && writes {
+        let here = self.talks_in().to_owned();
+        if !approvals::focus(self, &here, tx) && writes {
             text_box::focus(&self.open, tx);
         }
     }

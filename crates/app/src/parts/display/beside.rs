@@ -262,6 +262,17 @@ fn whoever_answers_goes_on_where_they_typed() {
     write(&mut drawn, "here");
     assert_eq!(text(&drawn, HERE), "here");
 
+    // A button isn't a place for words. The keyboard comes to one by itself when a tab is closed, and a space presses it.
+    let (mut drawn, _) = window(THERE, "/work");
+    canvas(&mut drawn, 2, json!([]));
+    click(&mut drawn, "display-address");
+    event(&mut drawn, HERE, "permission.asked", asks("per_one"));
+    drawn.update(|_, tx| tx.focus("open-changes", false));
+    frame(&mut drawn);
+    answers(&mut drawn, "per_one");
+    write(&mut drawn, " here");
+    assert_eq!(text(&drawn, HERE), " here");
+
     // Whoever went on elsewhere before they answered stays with the chat.
     let (mut drawn, _) = window(THERE, "/work");
     click(&mut drawn, &in_text_box(THERE));
@@ -270,6 +281,95 @@ fn whoever_answers_goes_on_where_they_typed() {
     answers(&mut drawn, "per_one");
     write(&mut drawn, "here");
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("here".into(), String::new()));
+}
+
+/// The card that stands in each chat on screen.
+fn cards(drawn: &Runtime<App>) -> Vec<Option<String>> {
+    let s = &drawn.state;
+    s.chats().iter().map(|chat| ::approvals::card(s, chat, s.directory_of(chat).unwrap_or_default())).collect()
+}
+
+/// Whatever the person does between, after a request came, was answered or went, a space presses nothing.
+#[test]
+fn a_request_never_leaves_the_keyboard_on_a_button() {
+    for seed in 0..12_u64 {
+        let (mut drawn, _) = window(THERE, "/work");
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut dice = |sides: u64| {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % sides
+        };
+        let (mut asked, mut revision, mut did) = (0, 2, Vec::new());
+        for _ in 0..40 {
+            let waits: Vec<String> = drawn.state.store.requests().iter().map(|request| request.id.clone()).collect();
+            let step = dice(9);
+            did.push(step);
+            let before = cards(&drawn);
+            let decides = match step {
+                0 | 1 => {
+                    let key = in_text_box(if step == 0 { HERE } else { THERE });
+                    if drawn.find(&key).is_some() {
+                        click(&mut drawn, &key);
+                    }
+                    false
+                }
+                2 => {
+                    // As when the element that had the keyboard is gone.
+                    let button = ["swap", "search", "open-changes", "show-display", "show-chat"][dice(5) as usize];
+                    drawn.update(|_, tx| tx.focus(button, true));
+                    frame(&mut drawn);
+                    false
+                }
+                3 => {
+                    revision += 1;
+                    let item = json!({"id": "1", "item": {"kind": "chat", "session": THERE}, "by": "user", "shown": 1});
+                    let chat = json!([{"open": "1", "tabs": [item]}]);
+                    canvas(&mut drawn, revision, if dice(2) == 0 { chat } else { json!([]) });
+                    false
+                }
+                4 => {
+                    drawn.set_viewport(([700.0, 1000.0, 1400.0][dice(3) as usize], 900.0), 1.0);
+                    frame(&mut drawn);
+                    false
+                }
+                5 if drawn.find("display-address").is_some() => {
+                    click(&mut drawn, "display-address");
+                    false
+                }
+                6 if !waits.is_empty() => {
+                    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+                    let shown = waits.iter().find(|id| drawn.find(&format!("once-{id}")).is_some());
+                    if let Some(id) = shown {
+                        click(&mut drawn, &format!("once-{id}"));
+                        taken(&mut drawn, id);
+                    }
+                    shown.is_some()
+                }
+                7 if !waits.is_empty() => {
+                    let id = &waits[dice(waits.len() as u64) as usize];
+                    taken(&mut drawn, id);
+                    true
+                }
+                _ => {
+                    asked += 1;
+                    let session = if dice(2) == 0 { HERE } else { THERE };
+                    let data = json!({"id": format!("per_{asked}"), "action": "shell", "resources": ["ls"]});
+                    event(&mut drawn, session, "permission.asked", data);
+                    true
+                }
+            };
+            // One in a chat that nobody sees, or behind another one, changes nothing on the screen.
+            if decides && cards(&drawn) != before {
+                let mut at = None;
+                drawn.update(|_, tx| {
+                    let path = tx.focused_path().map(str::to_owned);
+                    let types = tx.text_focused() || path.as_ref().is_some_and(|path| ::approvals::is_card(path));
+                    at = path.filter(|_| !types);
+                });
+                assert_eq!(at, None, "seed {seed}, {did:?}");
+            }
+        }
+    }
 }
 
 #[test]

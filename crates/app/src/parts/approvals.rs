@@ -106,8 +106,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let focused = s.focused && !covered(s);
     let Polled { changed, swapped } = ::approvals::poll(s, OnScreen { sessions, focused }, tx);
     follow(s, tx);
-    let writes = s.talks_in().to_owned();
-    if swapped.contains(&writes) && covered(s) {
+    if !swapped.is_empty() && covered(s) {
         s.approvals.behind = Some(2);
     }
     let shows = closes(s, tx);
@@ -117,15 +116,43 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if !swapped.is_empty() {
         popup::dismiss(s, tx);
     }
-    // What waits never takes the keyboard from somebody who may be in the middle of a word elsewhere: in another chat, or
-    // in whatever stands on the display.
-    if (shows || swapped.contains(&writes)) && !types_elsewhere(s, &writes, tx) && !focus(s, tx) {
-        match s.approvals.typed.take_if(|typed| typed.answers) {
-            Some(Typed { path, .. }) => give_back(s, writes, path, tx),
-            None => to_text_box(s, &writes),
+    if !stays(s, &swapped, tx) {
+        // Where the person is, unless a narrow window doesn't draw that chat.
+        let (writes, chats) = (s.talks_in().to_owned(), s.chats());
+        let chat = if chats.contains(&writes) { Some(writes) } else { chats.into_iter().next() };
+        // Nothing has the keyboard, and nothing changed where the person would type.
+        let idle = tx.focused_path().is_none() && !shows;
+        if let Some(chat) = chat.filter(|chat| !idle || swapped.contains(chat)) {
+            hand_over(s, chat, tx);
         }
     }
     true
+}
+
+/// Whether the keyboard stays where it is although something came or went in the chats `swapped`. It is only ever where one
+/// types or on a card, and never on another button, which a space would press: it can come to one by itself, when what had
+/// it goes.
+fn stays(s: &App, swapped: &[String], tx: &Tx) -> bool {
+    let Some(path) = tx.focused_path() else { return covered(s) };
+    let changed = swapped.iter().any(|chat| tx.focus_within(&crate::view::foot_key(chat)));
+    covered(s) || !changed && (types(path, tx) || ::approvals::is_card(path))
+}
+
+/// Whether words go to what has the keyboard, at Rune's path `path`.
+fn types(path: &str, tx: &Tx) -> bool {
+    tx.text_focused() || ::display::takes_words(path)
+}
+
+/// Gives the keyboard to what waits in `chat`, or else to where the person typed before they answered, or else to the text
+/// box.
+fn hand_over(s: &mut App, chat: String, tx: &mut Tx) {
+    if focus(s, &chat, tx) {
+        return;
+    }
+    match s.approvals.typed.take_if(|typed| typed.answers) {
+        Some(Typed { path, .. }) => give_back(s, chat, path, tx),
+        None => to_text_box(s, &chat, tx),
+    }
 }
 
 /// Whether what lay over the window is gone by now, and something had come or gone behind it.
@@ -139,8 +166,11 @@ fn closes(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 /// The text box takes the keyboard back, and a thread has none.
-fn to_text_box(s: &mut App, session: &str) {
+fn to_text_box(s: &mut App, session: &str, tx: &mut Tx) {
     let has_one = s.writes_in(session);
+    if !has_one {
+        tx.blur();
+    }
     s.text_box.state.draft_mut(session).into_iter().for_each(|draft| draft.edit.focused = has_one);
 }
 
@@ -152,11 +182,11 @@ fn give_back(s: &mut App, session: String, path: String, tx: &mut Tx) {
 }
 
 /// Notes where somebody types, and whether they went from there to a card.
-fn follow(s: &mut App, tx: &Tx) {
+fn follow(s: &mut App, tx: &mut Tx) {
     if let Some((session, path)) = s.approvals.given_back.take()
         && tx.focused_path() != Some(&*path)
     {
-        to_text_box(s, &session);
+        to_text_box(s, &session, tx);
     }
     let Some(path) = tx.focused_path() else {
         // A button that was pressed is gone, or they clicked where nothing takes the keyboard.
@@ -164,7 +194,7 @@ fn follow(s: &mut App, tx: &Tx) {
         return;
     };
     let foot = s.chats().iter().map(|chat| crate::view::foot_key(chat)).find(|foot| tx.focus_within(foot));
-    let types = tx.text_focused() || ::projects::typing_in_display(tx) == Some(true);
+    let types = types(path, tx);
     let typed = &mut s.approvals.typed;
     if ::approvals::is_card(path) {
         // The text box that the card stands for is no other place.
@@ -175,22 +205,14 @@ fn follow(s: &mut App, tx: &Tx) {
     }
 }
 
-/// Whether the keyboard is where one types, and not under the messages of `session`. A button elsewhere doesn't count: the
-/// keyboard can come to one by itself, when what had it goes.
-fn types_elsewhere(s: &App, session: &str, tx: &Tx) -> bool {
-    let on_display = ::projects::typing_in_display(tx) == Some(true);
-    !tx.focus_within(&crate::view::foot_key(session)) && (tx.text_focused() || on_display || covered(s))
-}
-
-/// Gives the keyboard to what waits in the chat that has it, if something does. It goes to the card and not to a button, so
+/// Gives the keyboard to what waits in the chat of `session`, if something does. It goes to the card and not to a button, so
 /// that a key that was meant for the text box presses nothing.
-pub fn focus(s: &mut App, tx: &mut Tx) -> bool {
-    let session = s.talks_in().to_owned();
-    let card = approvals::card(s, &session, s.directory_of(&session).unwrap_or_default());
+pub fn focus(s: &mut App, session: &str, tx: &mut Tx) -> bool {
+    let card = approvals::card(s, session, s.directory_of(session).unwrap_or_default());
     if let Some(card) = &card {
-        s.text_box.state.draft_mut(&session).into_iter().for_each(|draft| draft.edit.focused = false);
+        s.text_box.state.draft_mut(session).into_iter().for_each(|draft| draft.edit.focused = false);
         // The same request can stand in both chats.
-        tx.focus_in(crate::view::foot_key(&session), card.clone(), false);
+        tx.focus_in(crate::view::foot_key(session), card.clone(), false);
     }
     card.is_some()
 }

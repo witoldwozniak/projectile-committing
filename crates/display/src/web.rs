@@ -959,7 +959,7 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
     }
     let scale = s.display().scale.max(1.0);
     let surface = host.surface_el_with_read(
-        format!("page-{id}"),
+        format!("{SURFACE}{id}"),
         id,
         id,
         scale,
@@ -971,6 +971,15 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
         },
     );
     surface.w_full().h_full()
+}
+
+/// The key of what the browser draws, before the number of its tab.
+const SURFACE: &str = "page-";
+
+/// Whether Rune's path of an element leads to a page of the browser, which has a keyboard of its own.
+pub fn leads_here(path: &str) -> bool {
+    let number = |tab: &str| !tab.is_empty() && tab.bytes().all(|byte| byte.is_ascii_digit());
+    path.split('/').any(|part| part.strip_prefix(SURFACE).is_some_and(number))
 }
 
 /// Letters that are put together before they arrive, such as accents and Chinese, go to the page that has the keyboard.
