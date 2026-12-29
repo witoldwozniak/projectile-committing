@@ -20,6 +20,11 @@ each find out by themselves, and `coordinator.json` has the rule for all: the on
 folder that was started last, without threads and archived ones. `coordinators` are the answers, each after the one before
 was deleted.
 
+While the tasks' plugin holds a Worker back because it missed a change, OpenCode asks the user before each step, and the words
+of these approvals begin as in `held.json`. The window shows one card for all of them, and lists every other approval.
+That beginning is a mark: whoever rewords it changes the file and both sides. OpenCode lets a plugin put no other mark on an
+approval, and nothing that an agent writes can stand there.
+
 Times are milliseconds since the start of 1970. Names are in `snake_case`. A field that isn't there and one that is
 `null` mean the same, except in an edit, where `null` as the text means that the message was deleted. A reader skips
 fields it doesn't know.

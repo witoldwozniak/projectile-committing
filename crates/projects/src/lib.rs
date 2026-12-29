@@ -44,8 +44,8 @@ pub use finder::{Mode, Offered, open as open_finder};
 pub use icons::{found as found_icon, icon};
 pub use kept::PART;
 pub use notes::{
-    Choice, Chosen, Note, asks as asks_in_a_note, choose, chosen as chosen_in_notes, not_passed_on, questions,
-    questions_gone, show as show_note, take_back as take_back_note,
+    Choice, Chosen, Note, ask_on_home, asks as asks_in_a_note, choose, chosen as chosen_in_notes, not_passed_on,
+    questions, questions_gone, show as show_note, take_back as take_back_note,
 };
 pub use scenes::scenes;
 pub use settings::{delivered as delivered_versions, delivers, rest};
@@ -175,6 +175,22 @@ pub trait ProjectsHost: Host {
 /// How much waits for the user: as many as Home lists.
 pub fn waiting<H: ProjectsHost>(s: &H) -> usize {
     waits::all(s).len()
+}
+
+/// Whether more may wait that nobody told of, so that the number is a least.
+pub fn waiting_unsure<H: ProjectsHost>(s: &H) -> bool {
+    waits::unsure(s)
+}
+
+/// Both in words, such as "2 or more wait for you". `None`: nothing waits, and that is sure.
+pub fn waiting_words<H: ProjectsHost>(s: &H) -> Option<String> {
+    match (waiting(s), waiting_unsure(s)) {
+        (0, false) => None,
+        (0, true) => Some("something may wait for you".to_owned()),
+        (1, false) => Some("1 waits for you".to_owned()),
+        (n, false) => Some(format!("{n} wait for you")),
+        (n, true) => Some(format!("{n} or more wait for you")),
+    }
 }
 
 /// The conversation that stands on top of the channels of the project in the folder `home`, and the others below it.

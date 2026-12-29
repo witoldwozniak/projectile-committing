@@ -779,6 +779,10 @@ fn text_of_a_message_is_read_and_not_changed_and_a_pdf_goes_to_its_view() {
     assert_eq!((edit(&page).text.as_str(), page.state.done.len()), ("{\"lamps\": 3}", done));
     let shown = words(&mut of("costs.json", "application/json", &[0xff, 0xfe, 0]));
     assert!(shown.contains("It says that it is text, and isn't."), "{shown}");
+    assert!(!shown.contains("can't see"), "{shown}");
+    let turned = "lamp\nlook \u{202e}evil\u{202c}\n";
+    let shown = words(&mut of("notes.txt", "text/plain", turned.as_bytes()));
+    assert!(shown.contains("Characters that you can't see are on line 2."), "{shown}");
     let mut stage = attached(Look::dark(), Some("no base64!".into()));
     assert!(!poll(&mut stage, &mut Tx::default()), "it won't get better");
     assert!(words(&mut drawn(stage, (1240.0, 760.0))).contains("didn't come along whole"));
