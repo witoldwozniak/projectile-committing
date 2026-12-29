@@ -11,7 +11,7 @@
 //! editor instead. README.md says why.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use host::Host;
@@ -19,7 +19,7 @@ use rune::{El, KeyEvent, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use types::agents::Waker;
-use types::{Update, tracker};
+use types::{Ticket, Update, tracker};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod builds;
@@ -192,6 +192,9 @@ pub struct State {
     found: Vec<words::Found>,
     /// Where new files are that were kept, until another one is opened under the old name.
     moved: BTreeMap<(String, String), String>,
+    /// What files were still asked for when they were closed. Nobody needs to hear that it failed: when a new file is kept, the
+    /// old one is often still being read again after the last save.
+    let_go: BTreeSet<Ticket>,
     /// Some of it wasn't compared with the files yet.
     unsettled: bool,
     /// Some of it may still stand in what the window keeps, though it is saved.
@@ -477,7 +480,9 @@ pub fn shows_itself(state: &State, update: &Update) -> bool {
     if state.parts.values().any(|part| part.asked_for(*ticket)) {
         return true;
     }
-    state.files.values().any(|file| file.asked_for(*ticket)) || state.new.iter().any(|new| new.asked_for(*ticket))
+    state.let_go.contains(ticket)
+        || state.files.values().any(|file| file.asked_for(*ticket))
+        || state.new.iter().any(|new| new.asked_for(*ticket))
 }
 
 /// The files that the user changed since this was last asked. Agents leave them alone for a while.
@@ -746,6 +751,14 @@ pub mod copies {
 pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     new::hear(s, update, tx);
     temporary::hear(s, update, tx);
+    match update {
+        // Then no answer comes any more.
+        Update::Connected => s.editors_mut().let_go.clear(),
+        Update::File { ticket, .. } | Update::Done(ticket) | Update::Refused { ticket, .. } => {
+            s.editors_mut().let_go.remove(ticket);
+        }
+        _ => {}
+    }
     s.editors_mut().files.values_mut().for_each(|file| file.hear(update));
     #[cfg(not(target_arch = "wasm32"))]
     s.editors_mut().parts.iter_mut().for_each(|(place, part)| part.hear(place, update));
@@ -764,7 +777,7 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
         changed |= parts::poll(s, tx);
         clipboard(s, tx);
     }
-    temporary::poll(s, tx);
+    changed |= temporary::poll(s, tx);
     let (mut commands, mut back) = (Vec::new(), Vec::new());
     for (place, file) in &mut s.editors_mut().files {
         while let Some(command) = file.next(now) {
@@ -788,7 +801,8 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
         s.say(format!("{path} was closed and couldn't be saved: {why}"));
         s.show_file(None, &directory, &path, tx);
     }
-    s.editors_mut().files.retain(|_, file| !file.is_closed());
+    let State { files, let_go, .. } = s.editors_mut();
+    files.extract_if(.., |_, file| file.is_closed()).for_each(|(_, file)| let_go.extend(file.waits()));
     if s.editors().left && !s.editors().files.values().any(File::is_saving) {
         s.editors_mut().left = false;
         to_keep(s.editors()).into_iter().for_each(|kept| s.keep(UNSAVED, kept));

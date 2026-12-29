@@ -72,6 +72,10 @@ fn another_part_draws_and_saves_its_files_and_agents_wait() {
         assert!(typing(&both.state).last().unwrap() >= &(both.state.now - 1_000 + QUIET));
     }
     assert_eq!(typing(&both.state).len(), 3, "not with every letter, since {start}");
+    // A server that started again has forgotten it, so the next letter says it again.
+    both.update(|s, tx| hear(s, &Update::Connected, tx));
+    click(&mut both, "higher");
+    assert_eq!(typing(&both.state).len(), 4);
     assert!(!both.state.done.iter().any(|done| matches!(done, Done::Sent(Command::Write { .. }))));
 
     let mut stage = one(Look::dark(), a("a.tide"));
@@ -1114,7 +1118,7 @@ fn a_display_that_is_not_loaded_says_nothing_about_its_files() {
     assert_eq!(shown(&stage)[0].1.as_ref().unwrap().last(), Some(&id("docs/map.svg")), "the dialog counts too");
     hear(&mut stage, &Update::Connected, &mut Tx::default());
     assert_eq!(shown(&stage), [(ROOT.to_owned(), None)], "nobody knows what changed meanwhile");
-    forget(&mut stage, ROOT);
+    assert_eq!(forget(&mut stage, ROOT), []);
     assert_eq!(shown(&stage), []);
 }
 
@@ -1336,7 +1340,7 @@ fn a_terminal_of_a_new_conversation_opens_at_once_and_stays() {
     let terminals = stage.store.talk(ROOT).unwrap().terminals.clone();
     let (session, directory) = (ROOT.to_owned(), talk.directory.clone());
     stage.hear(Update::Gone(ROOT.into()));
-    stage.drafts.push(types::Draft { session, directory, words: None, unsent: false });
+    stage.drafts.push(types::Draft { session, directory, words: None, unsent: false, was_in: None, replaces: false });
     stage.hear(Update::Terminals { session: ROOT.into(), terminals });
     poll(&mut stage, &mut Tx::default());
     assert!(term::is_open(&stage, "pty_1"), "nobody ended it");
@@ -2307,6 +2311,23 @@ fn a_page_that_this_computer_refuses_says_why_and_can_be_tried_again() {
 /// What the window writes down now, by its names.
 fn copied(s: &mut Window) -> Vec<(String, Option<serde_json::Value>)> {
     copies::changed(s).into_iter().map(|(name, make)| (name, make.map(|make| make()))).collect()
+}
+
+/// Nothing else happens then: no mouse, no answer.
+#[test]
+fn that_agents_wait_goes_away_by_itself() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    files::typed(&mut stage, &id("src/lamp.rs"), "my words");
+    stage.now += 1_000;
+    poll(&mut stage, &mut Tx::default());
+    stage.part.files.written(&id("src/lamp.rs"), "2");
+    poll(&mut stage, &mut Tx::default());
+    stage.now += QUIET - 1_001;
+    poll(&mut stage, &mut Tx::default());
+    assert!(!poll(&mut stage, &mut Tx::default()), "nothing changes");
+    stage.now += 1;
+    assert!(poll(&mut stage, &mut Tx::default()), "it is drawn again");
+    assert!(!words(&mut drawn(stage, LONE)).contains("Agents wait"));
 }
 
 #[test]

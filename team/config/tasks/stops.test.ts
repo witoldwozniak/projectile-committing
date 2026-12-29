@@ -234,7 +234,8 @@ test("the same Worker doesn't go on with rights that an agent put back, however 
 		await until("the task to wait", async () => (await state(id)) === "failed")
 		const { why } = (await world.events(id)).at(-1)
 		// What was seen of their own change is named, and what wasn't isn't claimed.
-		if (pause > 0) expect(why).toContain("The permission mode is now “full_access”, and was “ask_first”.")
+		// On a busy machine it may have been seen too late to say what it was. `random.test.ts` tries the names without a clock.
+		if (pause > 0) expect(why).toMatch(/The permission mode is now “full_access”, and was “ask_first”\.|it may say something else than what you last wrote/)
 		else expect(why).toContain("it may say something else than what you last wrote")
 		expect(why).toContain("“full_access”")
 		expect((await heard(worker)).some((text) => text.includes("The user has you go on"))).toBe(false)

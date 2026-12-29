@@ -1149,6 +1149,36 @@ fn a_request_counts_in_the_sum_of_its_project_once() {
     assert_eq!(sums.values().map(|sum| sum.waits).sum::<usize>(), 2);
 }
 
+/// The user was elsewhere when it was deleted, and would look for what they wrote.
+#[test]
+fn words_of_a_deleted_conversation_wait_on_home_and_lead_to_where_they_are() {
+    const SAYS: &str = "These words were in #rose-bed, which was deleted.";
+    let mut drawn = drawn_in(crate::scenes::moved(Look::dark()), (1300.0, 3000.0));
+    settle(&mut drawn);
+    let without = waits::all(&start(Look::dark())).len();
+    assert_eq!(waits::all(&drawn.state).len(), without + 1);
+    let sums = doing::sums(&drawn.state, &doing::goings(&drawn.state));
+    assert_eq!(sums[&folder("Garden")].waits, 1);
+    assert_eq!(sums.values().map(|sum| sum.waits).sum::<usize>(), without + 1, "each once");
+    let said = words(&mut drawn);
+    assert!(said.contains(SAYS) && said.contains("Plant the roses beside the gate"), "{said}");
+    click(&mut drawn, "waits-ses_instead");
+    assert_eq!(drawn.state.place, Place::Session("ses_instead".into()));
+
+    // In the list of conversations it is marked as well.
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("Plant the roses beside the gate, and not, not sent"), "{}", words(&mut drawn));
+
+    // One that somebody read, and one that a message was sent from, only have their words.
+    drawn.state.drafts.last_mut().unwrap().was_in = None;
+    assert_eq!(waits::all(&drawn.state).len(), without);
+    let mut stage = crate::scenes::moved(Look::dark());
+    let begun = types::Session { id: "ses_instead".into(), directory: folder("Garden"), ..Default::default() };
+    stage.hear(Update::Session(Box::new(begun)));
+    assert_eq!(waits::all(&stage).len(), without);
+    assert_ne!(doing::state(&stage, "ses_instead"), types::State::Waits);
+}
+
 #[test]
 fn a_conversation_that_was_put_away_leaves_no_dot() {
     let mut stage = project(Look::dark());
@@ -1187,6 +1217,25 @@ fn a_mark_at_the_edge_leads_to_what_waits_out_of_sight() {
         assert!(drawn.find(mark).is_none(), "{row} is in sight");
         let (_, y) = drawn.find(row).unwrap();
         assert!((0.0..290.0).contains(&y), "{row} at {y}");
+    }
+}
+
+/// In a narrow window, or with everything twice as large. Nobody has to widen it to get a smaller size again.
+#[test]
+fn the_words_of_a_setting_keep_their_room_in_a_narrow_window() {
+    for width in [460.0, 700.0, 1300.0] {
+        let mut drawn = drawn_in(crate::scenes::settings(Look::dark()), (width, 4000.0));
+        settle(&mut drawn);
+        let place = |key: &str| drawn.presented(key).expect("it is drawn").0;
+        let options: Vec<[f32; 4]> = (0..8).map(|at| place(&format!("size-{at}"))).collect();
+        assert!(options.iter().all(|[left, _, wide, _]| left + wide <= width), "{width}: {options:?}");
+        let texts = drawn.elements();
+        let note =
+            texts.iter().find(|one| one.text.as_deref().is_some_and(|text| text.starts_with("Of everything in")));
+        let [left, top, wide, high] = note.expect("the note is there").rect;
+        assert!(high < 45.0, "{width}: two lines at most, and not {high}");
+        let over = |[x, y, w, h]: &[f32; 4]| *x < left + wide && left < x + w && *y < top + high && top < y + h;
+        assert!(!options.iter().any(over), "{width}: {options:?}");
     }
 }
 

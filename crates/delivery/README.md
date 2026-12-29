@@ -140,7 +140,8 @@ the server's variables, because every command of an agent would inherit those.
 - The rules that are on stand in `rules.json` in the data folder. The plugin adds those for all projects and for the
   agent's own to its instructions with each request, so a change holds from the next one on, also in a conversation that
   was made shorter.
-- A post to a project goes to its latest conversation with the agent `coordinator`, and waits until there is one.
+- A post to a project goes to its Coordinator's conversation (`format/README.md` says which one that is), and waits until
+  there is one.
 
 ## Talking to it
 

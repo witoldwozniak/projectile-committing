@@ -2,11 +2,7 @@
 
 use host::Host as _;
 use look::{Look, corner};
-use opencode_ui::focus::FocusExt as _;
-use opencode_ui::palette::{Pal, pal};
-use opencode_ui::popup;
-use opencode_ui::style::UI;
-use rune::{Cx, El, HelpLook, Icon, Tx, el, icon, row, text};
+use rune::{Cx, El, HelpLook, Tx, el, row, text};
 use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
@@ -28,10 +24,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.press_on_return();
     projects::less_motion(s, cx.is_reduced_motion());
     let (larger, [width, height]) = larger::draw(cx, s.settings().size, s.larger);
-    opencode_ui::scroller::set_device_scale(cx.env().scale);
     s.display.larger.set(larger);
     let look = s.look();
-    let p = &colors(look);
     // The words beside a button that the pointer rests on.
     let help = HelpLook::system(true).fill(look.raised).ink(look.text);
     cx.help_look(help.radius(corner::ROW).font(::look::text::SMALL));
@@ -58,25 +52,19 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::Start => {
             let places =
                 ::projects::Places { overview: overview::view(s), duels: ::duel::list(s), ..Default::default() };
-            projects::home(s, p, places)
+            projects::home(s, places)
         }
         Page::Setup => {
-            let said = troubles(s, p, s.trouble());
+            let said = troubles(s, s.trouble());
             rune::col().key("setup").child(tools::view(s).grow(1.0).min_h(0.0)).children(said)
         }
-        Page::Talk => projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s)),
+        Page::Talk => projects::columns(s, room, |alone| chat(s, alone), || display::view(s)),
     };
     let page = page.w_full().grow(1.0).min_h(0.0);
     let bar = s.chats().iter().any(|session| voice::is_on(s, session));
     let line = voice::line(s, bar);
-    let (overlays, popup, closing) = (session_view::overlays(s, p, cx), popup::view(s, p), closing::layer(s));
-    let duel = ::duel::layer(s);
-    let covered = !overlays.is_empty()
-        || duel.is_some()
-        || !popup.is_empty()
-        || closing.is_some()
-        || s.right_click.is_some()
-        || ::projects::covers(s);
+    let (duel, closing) = (::duel::layer(s), closing::layer(s));
+    let covered = duel.is_some() || closing.is_some() || s.right_click.is_some() || ::projects::covers(s);
     s.display.window.set(Some([width, height]));
     s.display.hidden.set(s.display.hidden.get() || covered);
     let dialog = display::layer(s);
@@ -87,13 +75,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .on_paste(|s: &mut App, words, tx: &mut Tx| approvals::paste(s, words, tx))
         .w_full()
         .h_full()
-        .fill(p.bg_deep)
-        .child(projects::taskbar(s, p))
-        .child(rune::col().grow(1.0).min_w(0.0).h_full().fill(p.bg_base).children(line).child(page))
-        .children(overlays)
+        .fill(look.side)
+        .child(projects::taskbar(s))
+        .child(rune::col().grow(1.0).min_w(0.0).h_full().fill(look.chat).children(line).child(page))
         .children(dialog)
         .children(duel)
-        .children(popup)
         .children(closing)
         .child(
             el().key(::projects::LAYER)
@@ -105,27 +91,13 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(sign)
 }
 
-/// What is still drawn with OpenCode's pieces, in the colors of the app. The desktop may prefer light ones, and the app
-/// has none, so nothing here asks for that.
-pub fn colors(look: &Look) -> Pal {
-    Pal {
-        bg_base: look.chat,
-        bg_deep: look.side,
-        text: look.text,
-        muted: look.muted,
-        icon_muted: look.muted,
-        hover: look.hover,
-        ..*pal(true)
-    }
-}
-
 /// The open conversation or thread, with the text box under it, or the request that waits in its place. `alone`: there is
 /// no room for the canvas beside it.
-fn chat(s: &App, p: &Pal, alone: bool) -> El {
+fn chat(s: &App, alone: bool) -> El {
     let session = s.here();
     measured(rune::col().key("chat"), display::MAIN)
-        .child(conversation::view(s, p, session, Some(projects::heading(s, p, alone))))
-        .children(troubles(s, p, s.chat_trouble()))
+        .child(conversation::view(s, session, Some(projects::heading(s, alone))))
+        .children(troubles(s, s.chat_trouble()))
         .children(pointing::view(s))
         .child(foot(s, session))
 }
@@ -143,10 +115,10 @@ fn measured(chat: El, session: &str) -> El {
 
 /// The chat of another conversation or thread, on the display beside that. Its tab has its name.
 pub fn chat_beside(s: &App, session: &str) -> El {
-    let p = &colors(s.look());
+    let look = s.look();
     let chat = rune::col().key(format!("beside-{session}")).w_full().h_full().min_h(0.0);
     let note = |words: &str| {
-        let words = text(words.to_owned()).font(UI).color(p.muted).wrap();
+        let words = text(words.to_owned()).font(::look::text::BODY).color(look.muted).wrap();
         rune::col().w_full().padding(24.0).items_center().child(words)
     };
     if session == s.here() {
@@ -161,8 +133,8 @@ pub fn chat_beside(s: &App, session: &str) -> El {
     let there = session.to_owned();
     measured(chat, session)
         .on_focus_within_change(move |s: &mut App, within, tx: &mut Tx| keyboard::in_chat_beside(s, &there, within, tx))
-        .child(conversation::view(s, p, session, None))
-        .children(said(p, s.trouble_in(session)))
+        .child(conversation::view(s, session, None))
+        .children(said(look, s.trouble_in(session)))
         .child(foot(s, session))
 }
 
@@ -214,45 +186,28 @@ fn notes(s: &App, session: &str, has_bar: bool) -> Option<El> {
 }
 
 /// What went wrong, one line each. Only what doesn't mend by itself can be closed.
-pub fn troubles(s: &App, p: &Pal, words: Vec<String>) -> Vec<El> {
+pub fn troubles(s: &App, words: Vec<String>) -> Vec<El> {
+    let look = s.look();
     // When the team ended, everything else that is wrong comes from that.
     let missing = missing::view(s).filter(|_| !s.team_ended());
-    let mut lines: Vec<El> = missing.into_iter().chain(said(p, words)).collect();
+    let mut lines: Vec<El> = missing.into_iter().chain(said(look, words)).collect();
     if let Some(problem) = &s.problem {
-        let close = icon_button(p, "close-problem", "Close this message", &icons::CLOSE_SMALL)
+        let close = ::look::icon_button(look, "close-problem", "Close this message", &icons::CLOSE_SMALL)
             .on_press(|s: &mut App, _: &mut Tx| s.problem = None);
-        lines.extend(said(p, vec![problem.clone()]).into_iter().map(|line| line.child(close.clone())));
+        // It stays the same line when another one comes above it, and whoever is on its button stays there.
+        let line = |line: El| line.key("problem").child(close.clone());
+        lines.extend(said(look, vec![problem.clone()]).into_iter().map(line));
     }
     lines
 }
 
-fn said(p: &Pal, words: Vec<String>) -> Vec<El> {
+fn said(look: &Look, words: Vec<String>) -> Vec<El> {
     let line = |words: String| {
-        row()
-            .px(24.0)
-            .py(4.0)
-            .gap(8.0)
-            .w_full()
-            .center()
-            .role("alert")
-            .child(text(words).selectable(true).font(UI).color(p.muted).wrap_anywhere().shrink().min_w(0.0))
+        row().px(24.0).py(4.0).gap(8.0).w_full().center().role("alert").child(
+            text(words).selectable(true).font(::look::text::BODY).color(look.muted).wrap_anywhere().shrink().min_w(0.0),
+        )
     };
     words.into_iter().map(line).collect()
-}
-
-pub fn icon_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon) -> El {
-    el().key(key.to_owned())
-        .role("button")
-        .label(label.to_owned())
-        .help(label.to_owned())
-        .focusable(true)
-        .size(28.0, 28.0)
-        .radius(6.0)
-        .center()
-        .hover(p.hover)
-        .press(p.pressed)
-        .focus_inset(p)
-        .child(icon(glyph, 16.0).color(p.icon_muted))
 }
 
 #[cfg(test)]
@@ -323,6 +278,8 @@ mod tests {
         settle(&mut wide);
         assert!(both(&wide) && wide.find("show-channels").is_none());
         assert_eq!(wide.state.display.window.get(), Some([1200.0, 700.0]));
+        // What the user marks in a recording is found by it.
+        assert_eq!(::display::DisplayHost::larger(&wide.state), 1.25);
         // The font of Plasma does the same.
         plain.set_system_text_scale(1.0);
         plain.update(|s, _| s.larger = 1.6);

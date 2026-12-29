@@ -134,6 +134,15 @@ fn keep<H: EditorsHost>(s: &mut H, session: &str, place: &At, tx: &mut Tx) {
     crate::go(s, tx);
 }
 
+/// Its page may have opened only after "Keep" was pressed, and has to finish as well.
+#[cfg_attr(target_arch = "wasm32", expect(unused_variables))]
+fn finish_too(state: &State, place: &At) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if state.page(place).is_some_and(|page| page.is_seen() && !page.is_to_finish()) {
+        finish(state, place, true);
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", expect(unused_variables))]
 fn finish(state: &State, place: &At, finish: bool) {
     #[cfg(not(target_arch = "wasm32"))]
@@ -233,8 +242,13 @@ fn let_go(state: &mut State, place: &At) {
     }
 }
 
-/// Keeps what is saved by now.
-pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
+/// Keeps what is saved by now. Returns whether the editor of a file comes or goes with that.
+pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let moving = |state: &State| {
+        let Temporary { waits, moved, lost, .. } = &state.temporary;
+        (waits.len(), moved.len(), lost.len())
+    };
+    let before = moving(s.editors());
     look(s, tx);
     find(s, tx);
     let now = s.clock();
@@ -245,6 +259,7 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
     state.temporary.moved = moved;
     for (place, (session, until)) in s.editors().temporary.waits.clone() {
         let (directory, path) = &place;
+        finish_too(s.editors(), &place);
         if !s.editors().is_open(directory, path) {
             s.editors_mut().temporary.waits.remove(&place);
         } else if is_done(s.editors(), &place) {
@@ -263,6 +278,7 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
             tx.wake_after(Duration::from_secs_f64(until - now));
         }
     }
+    moving(s.editors()) != before
 }
 
 /// Takes in what the plugin answered.

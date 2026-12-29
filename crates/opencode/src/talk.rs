@@ -24,10 +24,8 @@ struct Posted {
 /// A message that this window sent and that the agent doesn't have yet, as far as is known.
 struct Unread {
     message: UserMessage,
-    /// What the person wrote first.
-    text: String,
-    /// The server's words for that. A shortcut waits with those that it stands for, which are known from the first list.
-    theirs: Option<String>,
+    /// The server has a shortcut under another id, so it is only known which of its messages can't be this one.
+    is_shortcut: bool,
     /// The number of the last thing that was asked for when the server took it.
     taken: Option<u64>,
     /// The server has it no more: it was taken back, or read while nobody listened. When another window changes it, it
@@ -93,6 +91,9 @@ pub struct Talk {
     pub load_problem: Option<String>,
     /// A message was sent at this moment of [`Runs`], so a run is expected to start after it.
     expected: Option<u64>,
+    /// Those sent whose arrival at the server no event has told yet. The events come in their order but can be late, so
+    /// whatever they tell before that happened before the message.
+    unheard: HashSet<String>,
     /// Messages on their way to the server, by id, to give back when one doesn't get there.
     outbox: HashMap<String, UserMessage>,
     /// Those of this window that nobody has read, in the order they were sent. They go back to the person when the
@@ -134,6 +135,7 @@ impl Talk {
             authors: HashMap::new(),
             load_problem: None,
             expected: None,
+            unheard: HashSet::new(),
             outbox: HashMap::new(),
             unread: Vec::new(),
             gapped: HashSet::new(),
@@ -150,7 +152,7 @@ impl Talk {
 
     /// Whether a run is expected and nothing was heard of it.
     fn awaits(&self, runs: &Runs) -> bool {
-        self.expected.is_some_and(|since| !runs.changed_since(&self.id, since))
+        self.expected.is_some_and(|since| !self.unheard.is_empty() || !runs.changed_since(&self.id, since))
     }
 
     /// Whether the server took every message and still has to say whether a run starts. A message that was stopped in
@@ -168,6 +170,7 @@ impl Talk {
 
     /// The connection dropped or is back: what's being written now may miss a piece.
     pub fn gap(&mut self) {
+        self.unheard.clear();
         self.gapped.extend(self.talk.open_steps());
         self.texts.clear();
         self.thoughts.clear();
@@ -176,6 +179,7 @@ impl Talk {
     /// The server's events come in from now on. `exists` says whether it has the session, which is then read again.
     pub fn listen(&mut self, exists: bool) {
         // A reply that's being written now started before anything of it could be heard.
+        self.unheard.clear();
         self.gapped = if exists { self.talk.open_steps() } else { HashSet::new() };
         self.texts.clear();
         self.thoughts.clear();
@@ -238,7 +242,8 @@ impl Talk {
                 follow.push((reply.id.clone(), part, pieces));
             }
         }
-        let page: HashSet<String> = messages.iter().map(|message| message.id().to_owned()).collect();
+        let page: HashMap<String, usize> =
+            messages.iter().enumerate().map(|(at, message)| (message.id().to_owned(), at)).collect();
         self.talk.merge_caught(messages, &mut self.gapped);
         self.sort(&page);
         for (reply, part, pieces) in follow {
@@ -299,10 +304,19 @@ impl Talk {
         }
     }
 
-    /// A `page` has all that the server had when it was asked. A reply that isn't in it began after that, and a message of
-    /// the person that isn't came after that, so they stand behind everything in the page. Merging puts what has no time of its own behind such a reply.
-    fn sort(&mut self, page: &HashSet<String>) {
-        let in_page = |message: &Message| page.contains(message.id());
+    /// The messages of a `page` stand in its order, given as their places in it. It has all that the server had when it
+    /// was asked. A reply that isn't in it began after that, and a message of the person that isn't came after that, so
+    /// they stand behind everything in the page. Merging puts what has no time of its own behind such a reply.
+    fn sort(&mut self, page: &HashMap<String, usize>) {
+        let in_page = |message: &Message| page.contains_key(message.id());
+        let place = |message: &Message| page.get(message.id()).copied();
+        if !self.talk.messages.iter().filter_map(place).is_sorted() {
+            let mut messages = self.talk.messages.clone();
+            let mut known: Vec<Message> = messages.iter().filter(|message| in_page(message)).cloned().collect();
+            known.sort_by_key(place);
+            messages.iter_mut().filter(|message| in_page(message)).zip(known).for_each(|(at, message)| *at = message);
+            self.talk = Transcript::new(self.id.clone(), messages);
+        }
         let all = &self.talk.messages;
         let Some(first) = all.iter().position(in_page) else { return };
         let is_late = |message: &Message| matches!(message, Message::Assistant(_)) || self.mine.contains(message.id());
@@ -412,15 +426,19 @@ impl Talk {
             let gone: Vec<String> = self.unnamed.1.iter().filter(|id| is_gone(id)).cloned().collect();
             gone.iter().for_each(|id| self.taken_back(id));
         }
+        // Of a shortcut that is out, a later message that could be it says nothing.
+        self.unread.retain(|unread| !(unread.is_shortcut && unread.out));
         for unread in &mut self.unread {
-            let listed = waiting.iter().find(|known| known.message.id == unread.message.id);
+            let may_be = |known: &&Waiting| match unread.is_shortcut {
+                true => known.message.by.is_unknown(),
+                false => known.message.id == unread.message.id,
+            };
+            let listed = waiting.iter().find(may_be);
             let is_known = self.changing.is_none() && unread.taken.is_some_and(|taken| taken < asked);
             unread.out = listed.is_none() && (unread.out || is_known);
-            if let Some(listed) = listed.filter(|_| self.changing.is_none()) {
+            if let Some(listed) = listed.filter(|_| self.changing.is_none() && !unread.is_shortcut) {
                 // Somebody may have changed it since.
-                let now = &listed.message.text;
-                let is_first = unread.theirs.get_or_insert_with(|| now.clone()) == now;
-                unread.message.text.clone_from(if is_first { &unread.text } else { now });
+                unread.message.text.clone_from(&listed.message.text);
             }
         }
         self.waiting = waiting;
@@ -545,10 +563,12 @@ impl Talk {
             // every message that the agent doesn't have yet.
             let is_before = matches!(ty, "session.model.selected" | "session.agent.selected" | "session.moved");
             // Anything else comes before a message that was written while the agent worked and that it doesn't have yet. One
-            // that a resting agent got is what it works on.
+            // that a resting agent got is what it works on, as soon as it arrived.
             let is_behind = |message: &Message| {
                 let id = message.id();
-                self.mine.contains(id) && !self.delivered.contains(id) && (is_before || !self.direct.contains(id))
+                self.mine.contains(id)
+                    && !self.delivered.contains(id)
+                    && (is_before || !self.direct.contains(id) || self.unheard.contains(id))
             };
             if let Some(at) = messages[..count].iter().position(is_behind) {
                 let mut messages = messages.clone();
@@ -587,10 +607,12 @@ impl Talk {
     /// The person's message `id` goes to the server. Returns whether it waits behind other messages.
     pub fn post(&mut self, message: UserMessage, when: When, runs: &mut Runs) -> bool {
         let waits = !self.outbox.is_empty();
+        let is_busy = self.busy(runs);
         let (id, text) = (message.id.clone(), message.text.clone());
-        self.goes_out(message.clone(), Some(text.clone()));
+        self.goes_out(message.clone(), false);
+        self.unheard.insert(id.clone());
         self.authors.insert(id.clone(), message.by.clone());
-        if self.busy(runs) {
+        if is_busy {
             self.posted.push(Posted { waiting: Waiting { message, when }, taken: None });
         } else {
             self.direct.insert(id.clone());
@@ -603,22 +625,29 @@ impl Talk {
         waits
     }
 
-    /// A shortcut goes to the server. What it says to the agent is only known when the agent reads it.
+    /// A shortcut goes to the server, which gives it an id of its own. So no event about it can be told from others.
+    /// What it says to the agent is only known when the agent reads it.
     pub fn post_shortcut(&mut self, message: UserMessage, runs: &mut Runs) -> bool {
         let waits = !self.outbox.is_empty();
-        self.goes_out(message, None);
+        self.goes_out(message, true);
         self.expect(runs);
         waits
     }
 
-    fn goes_out(&mut self, message: UserMessage, theirs: Option<String>) {
-        let text = message.text.clone();
-        self.unread.push(Unread { message: message.clone(), text, theirs, taken: None, out: false });
+    fn goes_out(&mut self, message: UserMessage, is_shortcut: bool) {
+        self.unread.push(Unread { message: message.clone(), is_shortcut, taken: None, out: false });
         self.outbox.insert(message.id.clone(), message);
     }
 
     fn expect(&mut self, runs: &mut Runs) {
         self.expected = Some(runs.mark());
+    }
+
+    /// An event told that message `id` arrived at the server. Only a run that begins or ends after that can be its own.
+    pub fn arrived(&mut self, id: &str, runs: &mut Runs) {
+        if self.unheard.remove(id) && self.expected.is_some() {
+            self.expect(runs);
+        }
     }
 
     /// A run ended. What waits now waits for the person.
@@ -647,10 +676,11 @@ impl Talk {
         self.outbox.values().cloned().collect()
     }
 
-    /// What this window sent and nobody read, now that the conversation is gone, with the text that it had last.
-    pub fn never_read(&mut self) -> Vec<UserMessage> {
+    /// What this window sent and nobody read, now that the conversation is gone, with the text that it had last, and whether
+    /// that is sure. A shortcut comes back when it may be one of those that wait: it does less harm than one that is lost.
+    pub fn never_read(&mut self) -> Vec<(UserMessage, bool)> {
         let unread = std::mem::take(&mut self.unread).into_iter().filter(|unread| !unread.out);
-        unread.map(|unread| unread.message).collect()
+        unread.map(|unread| (unread.message, !unread.is_shortcut)).collect()
     }
 
     /// Message `id` was taken back, whether or not the server had said that it has it.
@@ -674,6 +704,7 @@ impl Talk {
             changing.waiting.retain(|waiting| waiting.message.id != id);
         }
         self.direct.remove(id);
+        self.unheard.remove(id);
         self.mine.remove(id);
         self.talk.messages.retain(|message| message.id() != id);
     }
@@ -746,6 +777,7 @@ mod tests {
         let mut both = talk();
         let id = say(&mut both, "hello");
         let (mut talk, mut runs) = both;
+        talk.arrived(&id, &mut runs);
         runs.changed("ses_root", true);
         runs.changed("ses_root", false);
         talk.sent(&id, &mut runs);

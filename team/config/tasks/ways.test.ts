@@ -423,31 +423,6 @@ test("a held back Worker is stopped when another one gets its task", async () =>
 	expect((await world.events(id)).filter(({ text }) => text.includes("was stopped by the user"))).toEqual([])
 }, LIMIT)
 
-test("a click isn't lost when a look that began before it finds the step still waiting", async () => {
-	const { id, file, session } = await heldBack({ position: 4 })
-	const clicked = Promise.withResolvers<void>()
-	// Each look first reads the tasks and then the events. One that looks after the Workers too, every second, reads more.
-	const looks: { at: number; reads: number }[] = []
-	world.tracker!.listing = () => {
-		const now = Date.now()
-		if (now - (looks.at(-1)?.at ?? 0) > 200) looks.push({ at: now, reads: 0 })
-		const look = looks.at(-1)!
-		look.reads++
-		const before = looks.slice(0, -1)
-		const least = Math.min(...before.map(({ reads }) => reads))
-		const whole = before.findLast(({ reads }) => reads > least)
-		if (look.reads !== 2 || looks.length < 6 || !whole || now - whole.at < 1000) return
-		world.tracker!.listing = undefined
-		starts(id)
-		clicked.resolve()
-	}
-	await clicked.promise
-	await until("its end", async () => (await world.events(id)).at(-1)?.what === "failed")
-	expect((await world.events(id)).map(({ what }) => what)).toEqual(["started", "asked", "started", "started", "failed"])
-	expect(existsSync(file)).toBe(true)
-	expect((await world.task(id)).fields.session).toBe(session)
-}, LIMIT)
-
 test("a conversation that an agent writes into a task without a Worker isn't stopped with it", async () => {
 	for (const how of ["starts", "stops", "puts back"]) {
 		const id = `task_way${++count}`

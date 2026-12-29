@@ -132,6 +132,25 @@ pub(crate) fn empty(look: Look) -> Window {
     window
 }
 
+/// More than fit into the dialog at once, each three from a provider of their own.
+#[cfg(test)]
+pub(crate) fn more_models(window: &mut Window) {
+    let mut catalog = window.store.catalog(HOME).expect("it is known").clone().expect("it loaded");
+    for at in 0..9 {
+        let provider = format!("brook-{}", at / 3);
+        let model = Model {
+            provider_name: format!("Brook {}", at / 3),
+            id: format!("minnow-{at}"),
+            name: format!("Minnow {at}"),
+            efforts: vec!["low".into()],
+            holds: None,
+            provider,
+        };
+        catalog.models.push(model);
+    }
+    hear(window, Update::Catalog { directory: HOME.into(), catalog: Ok(catalog) });
+}
+
 fn given(goal: &str, state: TaskState) -> Task {
     Task {
         project: PROJECT.into(),

@@ -72,8 +72,8 @@ Without a script, the words of a message decide, such as `run`, `ask`, `subagent
 
 ## The whole app once
 
-`whole.ts` goes from a new task to a merged change in the real window, with an approval, a comment on a changed line and a
-report on Home. It uses the real start script, OpenCode's server with the team's roles and plugins, the tracker and the
+`whole.ts` goes from a new task to a merged change in the real window, with an approval, a comment on a changed line, a
+question and a report on Home. Then two models work against each other in a duel, up to the choice. It uses the real start script, OpenCode's server with the team's roles and plugins, the tracker and the
 program that delivers. Only the model, GitHub and Proton Pass are stand-ins. The window is on a virtual screen, and `xdotool`
 moves its pointer and presses its keys. Where a button is, the window says itself, on the inspect socket that Rune has in a
 debug build (`window.ts`). It takes about half a minute, and GitHub does it for each pull request (the job `whole`).
@@ -118,8 +118,8 @@ rules hold:
 - When that field goes away under whoever types, what they type next stands in the message of the chat that got the
   keyboard, whole and in order. No key of the same run of typing sends it.
 - No button gets the keyboard while somebody writes.
-- A message goes to the conversation that it was written in, once, and only when somebody pressed Enter there. What the
-  server has never comes back as a draft.
+- A message goes to the conversation that it was written in, once, and only when somebody pressed Enter there. What an
+  agent has read never comes back as a draft. What nobody read moves with the rest when its conversation is deleted.
 - A request is answered only by a click on its button, and not within half a second of when it came into sight.
 
 It says how often each thing happened, and fails when one never did. What it knows to be broken is in the list `Known`, each

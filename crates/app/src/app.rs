@@ -1,7 +1,7 @@
 //! The window as a whole: which page and which session is open, and what goes between the harness and the parts. What a
 //! part draws and does is in `parts/`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 
@@ -10,10 +10,11 @@ use look::Look;
 use opencode::Opencode;
 use rune::{KeyEvent, Tx, Waker};
 use serde_json::Value;
-use session_view::ViewState;
-use text_box::Draft;
+use text_box::{Draft, Known};
 use types::tracker::Tracker;
-use types::{Agents, Blind, Colors, Command, Item, Request, Session, Settings, State, Store, Ticket, Time, Update};
+use types::{
+    Agents, Blind, Colors, Command, Deleted, Item, Request, Session, Settings, State, Store, Ticket, Time, Update,
+};
 
 use crate::closing;
 use crate::crash;
@@ -60,6 +61,13 @@ enum Tracked {
     Missed,
 }
 
+/// A session that was deleted, with what the store knew of it.
+struct Gone {
+    session: String,
+    /// `None`: nobody told what it was.
+    known: Option<Known>,
+}
+
 pub struct App {
     /// Whatever runs the agents. It is named here and in `launch.rs` only, and by OpenCode's own views in `parts/`.
     pub agents: Opencode,
@@ -74,8 +82,6 @@ pub struct App {
     pub kept: Kept,
     /// What each part keeps.
     pub conversation: conversation::Part,
-    /// Belongs to [`Self::conversation`], but OpenCode's macro looks for it here.
-    pub view: ViewState,
     pub text_box: text_box_part::Part,
     pub approvals: approvals::Part,
     pub keyboard: Keyboard,
@@ -109,14 +115,18 @@ pub struct App {
     opened: Vec<String>,
     /// The last thing that went wrong outside a conversation.
     pub problem: Option<String>,
+    /// Something was said that may not be drawn yet.
+    said: bool,
     pub missing: crate::missing::Part,
     /// The person can see the window. The system says so when it changes.
     pub focused: bool,
     /// Whether all projects and all conversations were listed once.
     pub lists: (bool, bool),
     /// Sessions that were deleted, and what was said, that the window has yet to act on. The store knows of both.
-    gone: Vec<String>,
+    gone: Vec<Gone>,
     news: Vec<Update>,
+    /// The sessions with words of the user that the server's list left out, and that it was asked for since the connection.
+    looked_up: HashSet<String>,
     /// What to show in place of the open conversation, which was deleted.
     instead: Option<String>,
     pub waker: Option<Waker>,
@@ -168,7 +178,6 @@ impl App {
             tools: tools::Part::new(launch.kept.folder()),
             kept: launch.kept,
             conversation: conversation::Part::default(),
-            view: ViewState::default(),
             text_box: text_box_part::Part::default(),
             approvals: approvals::Part::default(),
             keyboard: Keyboard::default(),
@@ -192,9 +201,11 @@ impl App {
             by_chance: launch.by_chance,
             opened: Vec::new(),
             problem,
+            said: false,
             focused: false,
             lists: (false, false),
             gone: Vec::new(),
+            looked_up: HashSet::new(),
             news: Vec::new(),
             instead: None,
             waker: None,
@@ -330,7 +341,6 @@ impl App {
     }
 
     pub fn attach(&mut self, waker: Waker) {
-        self.view.setup(waker.clone(), false);
         self.projects.attach(&waker);
         self.waker = Some(waker);
     }
@@ -357,12 +367,14 @@ impl App {
         let (cards, swapped) = approvals::poll(self, tx);
         changed |= cards | conversation::poll(self, tx) | text_box_part::poll(self, tx);
         // Last, because each of them can give the keyboard to something.
-        changed | keyboard::poll(self, &swapped, tx)
+        changed |= keyboard::poll(self, &swapped, tx);
+        // No part has to remember that it said something.
+        changed | std::mem::take(&mut self.said)
     }
 
     /// A key that nothing with the focus took, and no menu. What isn't on screen doesn't get it.
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if voice::key(self, ev, tx) || keyboard::key(self, ev) {
+        if voice::key(self, ev, tx) || keyboard::key(self, ev, tx) {
             return true;
         }
         let talks = self.page == Page::Talk;
@@ -380,6 +392,7 @@ impl App {
     fn listen(&mut self, tx: &mut Tx) -> bool {
         self.take_in();
         let mut changed = self.hear_news(tx);
+        self.look_up();
         let heard = self.tracker.poll().into_iter().map(|update| self.blind.hear_tracker(update));
         let (told, said): (Vec<_>, Vec<_>) = heard.unzip();
         // The parts hear of it before the next frame.
@@ -414,18 +427,21 @@ impl App {
         for update in &news {
             // Messages that nobody read come back just before this, and move with the rest.
             if let Update::Gone(session) = update
-                && self.gone.contains(session)
+                && let Some(at) = self.gone.iter().position(|gone| gone.session == *session)
             {
-                self.gone.retain(|gone| gone != session);
-                self.deleted(session);
+                let gone = self.gone.remove(at);
+                self.deleted(gone, tx);
             }
             self.hear(update, tx);
         }
         // Closing the window heard the news of these already. That of any other came in just now, and is heard next time.
-        let is_next = |session: &str| self.news.iter().any(|news| *news == Update::Gone(session.to_owned()));
-        let left: Vec<String> = self.gone.iter().filter(|session| !is_next(session)).cloned().collect();
-        self.gone.retain(|session| !left.contains(session));
-        left.iter().for_each(|session| self.deleted(session));
+        let is_next = |gone: &Gone| self.news.contains(&Update::Gone(gone.session.clone()));
+        let (next, left): (Vec<_>, Vec<_>) = std::mem::take(&mut self.gone).into_iter().partition(is_next);
+        self.gone = next;
+        left.into_iter().for_each(|gone| self.deleted(gone, tx));
+        if news.iter().any(|update| matches!(update, Update::Session(_) | Update::Projects(_))) {
+            self.note_known();
+        }
         changed
     }
 
@@ -476,15 +492,68 @@ impl App {
 
     fn know(&mut self, update: Update) {
         // A draft of the last window can be for a conversation that isn't on the server's list.
-        let begun = |session: &str| self.text_box.state.draft(session).is_some_and(Draft::has_begun);
         if let Update::Gone(session) = &update
-            && (self.store.session(session).is_some() || begun(session))
-            && !self.gone.contains(session)
+            && (self.store.session(session).is_some() || self.has_words_for(session))
+            && !self.gone.iter().any(|gone| gone.session == *session)
         {
-            self.gone.push(session.clone());
+            // The store lets go of it.
+            self.gone.push(Gone { session: session.clone(), known: self.known(session) });
+        }
+        if matches!(update, Update::Connected) {
+            self.looked_up.clear();
         }
         self.store.apply(update.clone());
         self.news.push(update);
+    }
+
+    /// Whether the user wrote something for `session`, which the harness had, and nobody received it.
+    fn has_words_for(&self, session: &str) -> bool {
+        self.text_box.state.draft(session).is_some_and(Draft::has_begun)
+            || ::display::commented(self).iter().any(|(commented, _)| commented == session)
+    }
+
+    /// What has to be known of `session` for the time when it is gone.
+    fn known(&self, session: &str) -> Option<Known> {
+        let Some(info) = self.store.session(session) else {
+            return self.text_box.state.draft(session).and_then(Draft::known).cloned();
+        };
+        let title = Some(info.title.trim().to_owned()).filter(|title| !title.is_empty());
+        let home = self.store.home(session).unwrap_or(&info.directory);
+        // A conversation can work in a folder of its project. A thread's worktree goes with its task.
+        let stays = info.parent.is_none() && self.store.projects.around(&info.directory) == home;
+        let folder = if stays { info.directory.clone() } else { home.to_owned() };
+        Some(Known { name: title, folder })
+    }
+
+    /// Has the drafts keep that, because a conversation can be deleted while no window is open.
+    fn note_known(&mut self) {
+        // Until the projects are known, a worktree looks like one.
+        if !self.lists.0 {
+            return;
+        }
+        let begun = self.text_box.state.drafts().filter(|draft| draft.has_begun());
+        let sessions: Vec<String> = begun.map(|draft| draft.session.clone()).collect();
+        for session in sessions.iter().filter(|session| self.store.session(session).is_some()) {
+            let known = self.known(session).expect("the store has it");
+            self.text_box.state.draft_mut(session).expect("it was just there").know(known);
+        }
+    }
+
+    /// Asks the server for each conversation with words of the user that it didn't list: it may have been deleted while no
+    /// window was open. Until it answers, nothing moves.
+    fn look_up(&mut self) {
+        if !self.lists.1 || self.store.offline.is_some() {
+            return;
+        }
+        let begun = self.text_box.state.drafts().filter(|draft| draft.has_begun() && !draft.is_empty());
+        let commented = ::display::commented(self).into_iter().map(|(session, _)| session);
+        let unknown = |id: &String| self.store.session(id).is_none() && !self.store.is_gone(id);
+        let asks = begun.map(|draft| draft.session.clone()).chain(commented).filter(unknown);
+        let asks: BTreeSet<String> = asks.filter(|session| !self.looked_up.contains(session)).collect();
+        for session in asks {
+            self.looked_up.insert(session.clone());
+            self.ask(Command::LookUp { session });
+        }
     }
 
     fn hear(&mut self, update: &Update, tx: &mut Tx) {
@@ -561,7 +630,10 @@ impl App {
     fn home_of<'a>(&'a self, draft: &'a Draft) -> &'a str {
         match self.store.session(&draft.session) {
             Some(session) => self.store.projects.home(session),
-            None => self.store.projects.around(&draft.directory),
+            None => draft.known().map_or_else(
+                || self.store.projects.around(&draft.directory),
+                |known| self.store.projects.around(&known.folder),
+            ),
         }
     }
 
@@ -624,6 +696,7 @@ impl App {
         let mut draft = Draft::new(session.to_owned(), info.directory.clone());
         draft.begin();
         self.text_box.state.insert(draft);
+        self.note_known();
         true
     }
 
@@ -770,18 +843,34 @@ impl App {
 
     /// Lets go of the session `session`, which the harness no longer has. What the person wrote in it and nobody
     /// received moves into a new conversation.
-    fn deleted(&mut self, session: &str) {
-        display::forget(self, session);
+    fn deleted(&mut self, Gone { session, known }: Gone, tx: &mut Tx) {
+        let session = &*session;
+        let folder = known.as_ref().map(|known| known.folder.clone()).unwrap_or_else(|| self.folder_for(session));
+        let comments = display::forget(self, session);
+        // Comments that another window left are here before their conversation is opened.
+        if !comments.is_empty() && self.text_box.state.draft(session).is_none() {
+            self.text_box.state.insert(Draft::new(session.to_owned(), folder.clone()));
+        }
+        if !comments.is_empty() {
+            self.problem = self.problem.take().and_then(|problem| ::display::still_unfinished(self, problem));
+        }
+        for comment in comments {
+            text_box::insert(self, session, comment, tx);
+        }
         pointing::forget(self, session);
         self.last.retain(|_, last| last != session);
+        let was = Deleted { name: known.and_then(|known| known.name) };
         let Some(draft) = self.text_box.state.draft(session) else { return };
-        let (mut moved, open) = (draft.moved_to(self.agents.session_id()), self.open == session);
+        // One whose first message was refused never began for the user. Why it was refused is told, and nothing else.
+        let began = !draft.never_began();
+        let was = began.then_some(was);
+        let (mut moved, open) = (draft.moved_to(self.agents.session_id(), folder, was), self.open == session);
         let empty = moved.is_empty();
         // In a thread the person may have written an answer.
         let writes = self.store.family.parent(session).is_none();
         let instead = (!empty || writes && open).then(|| {
-            let kept = if empty { "" } else { " What you wrote and didn't send is here." };
-            moved.notice = Some(format!("The conversation was deleted. This is a new one.{kept}"));
+            // Otherwise the text box says where the words come from.
+            moved.notice = (empty && began).then(|| "The conversation was deleted. This is a new one.".into());
             self.start(moved)
         });
         if open {
@@ -793,6 +882,15 @@ impl App {
         } else {
             self.let_go(session);
         }
+    }
+
+    /// The folder for the words of a conversation that nobody knows any more: its own when that is in a project, otherwise
+    /// the one that the window was started in. It may have been the worktree of a task.
+    fn folder_for(&self, session: &str) -> String {
+        let commented = || ::display::commented(self).into_iter().find(|(one, _)| one == session)?.1;
+        let own = self.directory_of(session).map(str::to_owned).or_else(commented);
+        let projects = &self.store.projects;
+        own.filter(|own| projects.at(projects.around(own)).is_some()).unwrap_or_else(|| self.directory.clone())
     }
 
     fn let_go(&mut self, session: &str) {
@@ -822,7 +920,6 @@ impl App {
 
     /// Something else is under the pointer now, so a click on its way isn't meant for it.
     fn moved(&mut self, tx: &mut Tx) {
-        opencode_ui::popup::dismiss(self, tx);
         if self.page != Page::Talk || !self.writes() {
             tx.blur();
         }
@@ -1066,6 +1163,7 @@ impl Host for App {
     }
     fn say(&mut self, problem: String) {
         self.problem = Some(problem);
+        self.said = true;
     }
 }
 
