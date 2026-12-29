@@ -451,8 +451,9 @@ impl Opencode {
                 if runs && (mark || !on_way.is_empty()) {
                     // What takes back a message waits for it. What runs ends now.
                     let (session, on_way, going) = (session.clone(), Vec::new(), Vec::new());
-                    self.call(None, What::Stop { session, on_way, going, mark: false });
+                    self.call(None, What::Stop { session, on_way, going, mark: None });
                 }
+                let mark = mark.then(|| self.halts.mark(&session));
                 self.call(Some(ticket), What::Stop { session, on_way, going, mark });
             }
             Command::GoOn { session, model, at } => self.go_on(ticket, session, model, at),
