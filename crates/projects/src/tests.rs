@@ -111,6 +111,64 @@ fn a_folder_opens_closes_and_still_says_that_something_is_new() {
     assert!(drawn.find("project-/work/garden").is_some());
 }
 
+/// Types a letter. Before the next frame takes it in, `change` happens.
+fn letter_then(drawn: &mut Runtime<Window>, change: impl FnOnce(&mut Window)) {
+    drawn.key(KeyEvent { key: Key::Text("q".into()), mods: Mods::NONE });
+    // `Runtime::update` would draw before the letter is taken in.
+    change(&mut drawn.state);
+    drawn.frame(1.0 / 60.0);
+}
+
+/// It was typed before the field was gone from the screen, and comes after.
+#[test]
+fn a_letter_that_comes_too_late_goes_nowhere() {
+    let mut finds = drawn(project(Look::dark()));
+    finds.update(|s, tx| finder::open(s, Mode::Search, tx));
+    settle(&mut finds);
+    letter_then(&mut finds, |_| ());
+    assert_eq!(finds.state.part.finder.as_ref().unwrap().query.text, "q", "the field has the keyboard");
+    letter_then(&mut finds, |s| s.part.finder = None);
+    // Both keys are pressed within one frame.
+    finds.update(|s, tx| finder::open(s, Mode::Search, tx));
+    settle(&mut finds);
+    finds.key(KeyEvent { key: Key::Escape, mods: Mods::NONE });
+    letter_then(&mut finds, |_| ());
+    assert!(finds.state.part.finder.is_none());
+
+    let mut stage = project(Look::dark());
+    stage.place = Place::Session("ses_garden".into());
+    let mut names = drawn(stage);
+    for key in ["project-menu", "menu-folder", "folder-name"] {
+        click(&mut names, key);
+        settle(&mut names);
+    }
+    let name = |names: &Runtime<Window>| names.state.part.menu.as_ref().unwrap().name.text.clone();
+    let before = name(&names);
+    letter_then(&mut names, |_| ());
+    let after = name(&names);
+    assert_ne!(after, before, "the field has the keyboard");
+    letter_then(&mut names, |s| s.part.menu.as_mut().unwrap().of = menu::Of::Project("/work/garden".into()));
+    assert_eq!(name(&names), after, "another menu is open");
+
+    let mut stage = project(Look::dark());
+    stage.place = Place::Session("ses_garden".into());
+    let mut names = drawn(stage);
+    for key in ["project-menu", "menu-folder", "folder-name"] {
+        click(&mut names, key);
+        settle(&mut names);
+    }
+    letter_then(&mut names, |s| s.part.menu = None);
+
+    let mut resets = drawn(usage(Look::dark()));
+    for key in ["add-reset-claude", "reset-date"] {
+        click(&mut resets, key);
+        settle(&mut resets);
+    }
+    letter_then(&mut resets, |_| ());
+    assert!(resets.state.part.usage.date() == Some("q"), "the field has the keyboard");
+    letter_then(&mut resets, |s| s.part.usage = usage::State::default());
+}
+
 #[test]
 fn a_folder_is_named_and_taken_apart_without_the_other_mouse_button() {
     let mut stage = project(Look::dark());

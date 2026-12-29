@@ -85,7 +85,8 @@ test("the PDF is printed from the prepared slides", async () => {
       frame.addEventListener("load", () => (frame.contentWindow!.print = print), { capture: true, once: true })
     }
   })
-  await it.page.click("[data-do=pdf]")
+  await it.page.click("[data-do=export]")
+  await it.page.click("[data-do=print]")
   await it.page.waitForFunction(() => "printed" in window)
   expect(await it.page.evaluate(() => (window as any).printed)).toEqual([2, "allow-same-origin allow-modals"])
   expect(it.problems).toEqual([])

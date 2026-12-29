@@ -15,7 +15,15 @@ pub struct Part {
     asked: Vec<Ask>,
 }
 
-type Window = Stage<Part>;
+pub type Window = Stage<Part>;
+
+impl Part {
+    /// What the program was asked to listen for.
+    #[cfg(any(test, feature = "live"))]
+    pub fn listening(&self) -> Option<String> {
+        self.state.listening.clone()
+    }
+}
 
 impl VoiceHost for Window {
     fn voice(&self) -> &State {
@@ -73,7 +81,7 @@ fn license(name: &str, of: &str) -> License {
     License { name: name.into(), of: of.into(), url: "https://example.com/license".into() }
 }
 
-fn setup(listening: bool) -> Tell {
+pub fn setup(listening: bool) -> Tell {
     let voice = |id: &str, name: &str, language: &str, missing: u64, measured: Option<(f32, f32)>| Voice {
         id: id.into(),
         name: name.into(),
@@ -261,7 +269,7 @@ mod tests {
 
     /// What the program gives back for the thread that is listened for now.
     fn listening(s: &Window) -> String {
-        s.part.state.listening.clone().unwrap()
+        s.part.listening().unwrap()
     }
 
     fn listens(count: u64, pressed: bool) -> Ask {

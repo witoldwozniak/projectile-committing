@@ -19,6 +19,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if s.settings().less_motion {
         cx.reduced_motion(true);
     }
+    // Enter presses the button that has the keyboard, as Space does.
+    cx.press_on_return();
     let scale = cx.env().scale;
     opencode_ui::scroller::set_device_scale(scale);
     projects::less_motion(s, cx.is_reduced_motion());
@@ -29,6 +31,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.help_look(help.radius(corner::ROW).font(::look::text::SMALL));
     // Until it is drawn: a narrow window shows only the chat.
     s.display.hidden.set(true);
+    // Nothing else is to be seen then, so nobody can point at the display either.
+    if let Some(page) = display::presented(s) {
+        return row().key("window").w_full().h_full().child(page).children(closing::layer(s));
+    }
     let page = match s.page {
         Page::Start => {
             let places =

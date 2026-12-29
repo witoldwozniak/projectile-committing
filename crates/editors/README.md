@@ -8,7 +8,7 @@ editor implements, `src/frame.rs` what all have in common, and `web/` the pages 
 | Docs | `.md`, `.markdown` | Writes | Rune |
 | Whiteboard | `.excalidraw`, `.excalidraw.json` | Draws | Excalidraw |
 | Sheets | `.sheet.json`, `.univer.json` | Fills cells, writes formulas | Univer |
-| Slides | `.slides.html`, HTML in which each `<section>` is a slide of 1280 by 720 | Changes texts, adds and removes slides, comments, presents, exports a PDF | `web/slides/` |
+| Slides | `.slides.html`, HTML in which each `<section>` is a slide of 1280 by 720 | Changes texts, adds and removes slides, comments, presents on the whole screen, exports a PDF | `web/slides/` |
 | Design | `.design.html`, one HTML page | Changes texts, comments, looks at it at three widths | `web/design/` |
 | 3D Builds | `.blend` | Turns it, renames, moves, turns, resizes and removes objects, comments | `web/builds/`, with pictures from Baku |
 | Data | `.csv`, `.tsv`, `.jsonl`, `.ndjson`, and `.sqlite`, `.sqlite3`, `.db` to look at. Also `.json`, when the user asks for it | Changes cells, rows and columns, draws charts, comments | `web/data/` |
@@ -41,8 +41,8 @@ conversation has a display before its first message, and OpenCode doesn't know o
 has changed it for a week.
 
 "Keep" above the editor moves the file into the project's folder, once its page has finished and all is saved. Its editor
-is out of sight from the click until the file is there, because what is typed meanwhile would miss it. After
-ten seconds without an answer it comes back and says so, and nothing is saved before the answer. And
+is out of sight from the click until the file is there, because what is typed meanwhile would miss it. When the
+server doesn't answer in time, the window looks among the new files until it knows whether it was moved. And
 `canvas_keep` does it for an agent. The file opens anew in its new place, so what was done before can't be undone there any
 more. "Temporary files" under "+" lists the new files of the folder, which no search finds, and what
 is in the trash. A click opens one, or takes it back. The display's plugin does all of this
@@ -106,6 +106,17 @@ window, and `src/parts.rs` lets only the web, mail and files of the project thro
 only. **Whoever carries out `Host::follow` has to check that the file is in the project**, because a file there can be a
 link to one elsewhere. A PDF keeps only links to the web and mail, so that it doesn't say where the page was.
 `web/slides/misbehaving.js` has a file that tries everything.
+
+## Slides on paper and on the screen
+
+"Export" has two ways, because the browser's own way to a PDF with exact pages (`Page.printToPDF`) is closed by a rule
+of OpenCode's browser pane. "PDF, exact pages" draws each slide as a picture of three times its size and writes the PDF
+itself (`web/slides/pdf.js`). The words lie over the picture, unseen, so they can be searched and copied. "Print…" opens
+the system's window for printing: real text, on the paper that is chosen there.
+
+"Present" asks the window for the whole screen (`EditorsHost::present`), which then draws nothing but this page and
+hands it every key. Escape ends it, and a second one also when the page doesn't answer. In a browser of the user's own
+the page does it itself.
 
 ## Baku
 

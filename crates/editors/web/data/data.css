@@ -1,7 +1,8 @@
 .data { height: 100%; display: flex; flex-direction: column; min-width: 0; position: relative; }
 .data [hidden] { display: none !important; }
-.data header, .data .chart form { display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 8px; flex: none; }
-.data header { border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.data header, .data .chart form { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-height: 40px; padding: 5px 8px;
+  box-sizing: border-box; flex: none; }
+.data header { border-bottom: 1px solid var(--line); }
 .data .where { color: var(--muted); padding: 0 8px; white-space: nowrap; }
 .data .gap { flex: 1; }
 .data select { max-width: 180px; }
@@ -28,7 +29,7 @@
   background: var(--raised); border: 0; border-radius: 0; outline: 2px solid var(--done); outline-offset: -2px; line-height: 20px;
   box-sizing: border-box; }
 .data .chart { flex: none; height: min(46%, 380px); display: flex; flex-direction: column; border-bottom: 1px solid var(--line); }
-.data .chart form { gap: 6px; overflow-x: auto; }
+.data .chart form { gap: 6px; }
 .data .by { color: var(--muted); }
 .data .drawn { flex: 1; min-height: 0; position: relative; margin: 0 12px 8px; overflow: hidden; }
 .data .drawn[aria-busy] { opacity: 0.5; }

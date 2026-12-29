@@ -1557,18 +1557,26 @@ fn a_click_that_was_meant_for_something_else_answers_nothing() {
 }
 
 #[test]
-fn escape_belongs_to_the_question_only_when_the_keyboard_is_there() {
-    let mut drawn = asked(&["src/map.rs"], &[]);
+fn escape_leaves_the_files_once_the_question_could_be_read() {
     let there = |drawn: &Runtime<Window>| drawn.state.part.room(ROOM).asks.is_some();
-    drawn.key(key(Key::Escape, Mods::NONE));
-    drawn.frame(FRAME);
-    assert!(there(&drawn));
-    drawn.update(|_, tx| tx.focus(format!("overwrite-{ROOM}"), true));
-    drawn.frame(FRAME);
-    drawn.key(key(Key::Escape, Mods::NONE));
-    drawn.frame(FRAME);
-    assert!(!there(&drawn));
-    assert_eq!(drawn.state.done, [back(true, false)]);
+    let escape = |drawn: &mut Runtime<Window>| {
+        drawn.key(key(Key::Escape, Mods::NONE));
+        drawn.frame(FRAME);
+    };
+    let mut drawn = just_asked(&["src/map.rs"], &[]);
+    escape(&mut drawn);
+    assert!(there(&drawn), "it was meant for something else");
+    // Wherever the keyboard is.
+    for on_a_button in [false, true] {
+        let mut drawn = asked(&["src/map.rs"], &[]);
+        if on_a_button {
+            drawn.update(|_, tx| tx.focus(format!("overwrite-{ROOM}"), true));
+            drawn.frame(FRAME);
+        }
+        escape(&mut drawn);
+        assert!(!there(&drawn), "{on_a_button}");
+        assert_eq!(drawn.state.done, [back(true, false)]);
+    }
 }
 
 #[test]
@@ -2100,4 +2108,44 @@ fn a_flight_is_over_after_a_moment() {
         assert!(poll(s, tx), "it is drawn again");
     });
     assert!(!flies(&drawn));
+}
+
+/// A message takes Enter for its menu, but only when it has the keyboard itself.
+#[test]
+fn enter_presses_the_button_inside_a_message() {
+    let on = |key: &'static str| {
+        let mut drawn = scene("conversation/chat");
+        drawn.update(move |s, tx| {
+            // The window comes here, which closes every menu.
+            poll(s, tx);
+            tx.focus(key, true);
+        });
+        drawn.frame(FRAME);
+        assert_eq!(drawn.presented_focus_key(), Some(key));
+        enter(&mut drawn, Mods::NONE);
+        drawn.update(|s, tx| {
+            poll(s, tx);
+        });
+        drawn
+    };
+    let menu = |drawn: &Runtime<Window>| drawn.state.part.menu.is_some();
+    let drawn = on("reaction-👍-m01");
+    assert!(!menu(&drawn) && matches!(drawn.state.done[..], [Done::Saved(_)]), "{:?}", drawn.state.done);
+    let drawn = on("answers-m08");
+    let to = drawn.state.part.room(ROOM).flash.clone().map(|(message, _)| message);
+    assert_eq!((menu(&drawn), to.as_deref()), (false, Some("m08")));
+    assert!(menu(&on("message-m01")));
+}
+
+#[test]
+fn a_click_beside_the_chat_closes_the_menu() {
+    let makes = made();
+    let (_, make) = makes.iter().find(|(name, _)| *name == "conversation/menu").unwrap();
+    let mut drawn = drawn_as(make(Look::dark()), (1060.0, 900.0), beside_the_display);
+    run(&mut drawn, 60);
+    let ([x, y, w, _], _) = drawn.presented("display").unwrap();
+    drawn.pointer_down(x + w / 2.0, y + 300.0);
+    drawn.pointer_up(x + w / 2.0, y + 300.0);
+    drawn.frame(FRAME);
+    assert!(drawn.state.part.menu.is_none());
 }
