@@ -19,6 +19,8 @@ export interface Kept<Fields = any> {
 	made: { by: Author; at: number }
 	changed: { by: Author; at: number }
 	fields: Fields
+	/** The tracker's row of changes that `revision` counts in, of a record out of a list. After a backup it is another one. */
+	history?: string
 }
 
 export type State = "next" | "working" | "needs_user" | "done" | "failed"
@@ -149,8 +151,8 @@ export class Tracker {
 	async #read(kind: string, from = 0): Promise<Kept[]> {
 		const all: Kept[] = []
 		for (let skip = from; ; ) {
-			const { records, next } = await this.#call<{ records: Kept[]; next?: { skip: number } }>("tasks", "list", { kind, skip })
-			all.push(...records)
+			const { records, next, history } = await this.#call<{ history: string; records: Kept[]; next?: { skip: number } }>("tasks", "list", { kind, skip })
+			all.push(...records.map((record) => ({ ...record, history })))
 			if (!next) return all
 			if (!(next.skip > skip)) throw new Unreachable("The tracker sends the same part of a list again.")
 			skip = next.skip

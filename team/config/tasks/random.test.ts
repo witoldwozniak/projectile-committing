@@ -12,7 +12,7 @@ import type { Pass } from "./harness.ts"
 import { Manager } from "./manager.ts"
 import { type Mode, MODE, MODES } from "./modes.ts"
 import { policy } from "./policy.ts"
-import { Tracker as Records } from "./stand-ins.ts"
+import { Tracker as Records, until } from "./stand-ins.ts"
 import { type Task, Tracker } from "./tracker.ts"
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-random-")))
@@ -444,6 +444,31 @@ test("a Worker whose old turn ends just as it is told to go on isn't reminded", 
 	}
 })
 
+test.each([
+	[{ type: "provider.quota", message: "Usage limit reached" }, "needs_user", "asked", "Usage limit reached"],
+	[{ type: "provider.rate-limit", message: "Usage limit reached, resets in 3 hours" }, "needs_user", "asked", "Usage limit reached"],
+	[{ type: "provider.invalid-request", message: "No such thing" }, "failed", "failed", "No such thing"],
+	[undefined, "failed", "failed", "The conversation of the Worker says why."],
+])("a run that failed counts by its error when nobody heard of it: %j", async (error, state, what, why) => {
+	const fake = pretend(`failed-${error?.type}`, () => 0)
+	const { records, sessions } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		records.save("user", TASK, 0, { project: PROJECT, goal: "x", check: "x", position: 1, state: "working", permissions: "accept_edits", place: { folder } })
+		await fake.begun()
+		const worker = records.records.get(TASK)!.fields.session as string
+		const { time } = sessions.get(worker)
+		Object.assign(sessions.get(worker), { outcome: "failed", time: { ...time, idle: time.busy + 1 } })
+		Object.assign(fake.manager.harness, { failure: async (id: string) => (id === worker ? error : undefined) })
+		await fake.manager.look()
+		await until("the end of its run to be told", () => records.records.get(TASK)!.fields.state !== "working" && [...records.records.values()].some(({ fields }) => (fields as any).what === what))
+		expect(records.records.get(TASK)!.fields.state).toBe(state)
+		expect([...records.records.values()].map(({ fields }) => fields as any).findLast(({ what: is }) => is === what).why).toContain(why)
+	} finally {
+		await fake.stop()
+	}
+})
+
 test("each turn of a task has a mark of its own, whoever looks when, and nothing else changes it", async () => {
 	const fake = pretend("marks", () => 0)
 	const { records } = fake
@@ -858,6 +883,42 @@ test("a look that began before a task was added forgets nothing about it", async
 		records.save({ agent: COORDINATOR }, TASK, revision, { ...records.records.get(TASK)!.fields, permissions: "full_access" })
 		await fake.manager.look()
 		expect([...records.records.values()].filter(({ kind }) => kind === "event").map(({ fields }: any) => fields.text)).toEqual(["Gives more than you said: x"])
+	} finally {
+		await fake.stop()
+	}
+})
+
+test("a backup that is put back in the middle of a look doesn't outweigh what the user says afterwards", async () => {
+	const fake = pretend("backup", () => 0)
+	const { records } = fake
+	const change = (fields: object) => {
+		const now = records.records.get(TASK)!
+		expect(records.save("user", TASK, now.revision, { ...now.fields, ...fields })).toHaveProperty("record")
+		return records.records.get(TASK)!.revision
+	}
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const backup = { records: new Map(records.records), revision: records.revision }
+		const made = { project: PROJECT, goal: "x", check: "x", position: 1, state: "next", permissions: "accept_edits", place: { folder } }
+		// Many changes later the user adds a task.
+		records.revision = 500
+		records.save("user", TASK, 0, made)
+		const { tracker } = fake.manager
+		const tasks = tracker.tasks.bind(tracker)
+		tracker.tasks = async () => {
+			tracker.tasks = tasks
+			const older = await tasks()
+			// The backup comes back after the tasks were read, in it the same task with a smaller number, and the plugin hears of that.
+			Object.assign(records, { history: "history_2", records: backup.records, revision: backup.revision })
+			records.save("user", TASK, 0, made)
+			await tracker.at()
+			return older
+		}
+		await fake.manager.look()
+		await fake.manager.look()
+		const revision = change({ permissions: "ask_first" })
+		await fake.manager.look()
+		expect(await fake.get(`theirs:${TASK}`)).toMatchObject({ revision, history: "history_2", says: expect.stringContaining("ask_first") })
 	} finally {
 		await fake.stop()
 	}
