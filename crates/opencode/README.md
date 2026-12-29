@@ -114,7 +114,8 @@ What to know about the rest:
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and
   add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes
-  back as `NotSent` with its files. When that stops halfway, the command is refused with `Unsure`; any other refusal
+  back as `NotSent` with its files. Until the last change is done and a new list has arrived, the queue is told as the person
+  left it: a list without a message doesn't say then that the agent read it. When that stops halfway, the command is refused with `Unsure`; any other refusal
   means that nothing was changed. A message that was taken back, here or in another window, goes from the conversation
   when the server says so.
 - **`Stop`** ends the run and nothing else starts. A message that the server didn't confirm yet is taken back and comes

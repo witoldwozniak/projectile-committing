@@ -580,6 +580,10 @@ impl Opencode {
     }
 
     fn requeue(&mut self, ticket: Ticket, session: String, change: Requeue) {
+        if let Some(talk) = self.talks.get_mut(&session) {
+            talk.change(&change, &self.runs);
+            self.touch(&session);
+        }
         let runs = self.runs.on(&session);
         self.call(Some(ticket), What::Requeue { session, change, runs });
     }
@@ -1298,6 +1302,12 @@ impl Opencode {
                 Ok(messages) => self.take_older(session, messages),
                 Err(error) => self.refuse(ticket, calls::refusal(&error)),
             },
+            Heard::Requeued { session } => {
+                if let Some(talk) = self.talks.get_mut(&session) {
+                    talk.changed();
+                    self.read_queue(&session);
+                }
+            }
             Heard::Queue { session, asked, waiting } => match (self.talks.get_mut(&session), waiting) {
                 (Some(talk), Ok(waiting)) => talk.waits(waiting, asked),
                 // One that is gone or closed has none, and a lost connection asks again.
