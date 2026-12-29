@@ -19,7 +19,7 @@ import { configFolder } from "../setups/setup.ts"
 import { refused } from "../setups/threads.ts"
 import { type Author, Conflict, idOf, isUser, type Kept, Later, newId, type Project, Refused, type State, type Task, Tracker, Unreachable } from "./tracker.ts"
 import { look as lookAtUndo, type Look, madeIn, undo } from "./undo.ts"
-import { abroad, added, brief, changed, crossed, goesOn, happened, held, interrupted, line, nudge, prepared, removed, report, result, settled, unanswered, undoing } from "./words.ts"
+import { abroad, added, brief, changed, crossed, goesOn, happened, held, interrupted, line, noticed, nudge, prepared, question, removed, report, result, settled, unanswered, undoing } from "./words.ts"
 
 /** How long GitHub may take for an answer. */
 const GITHUB_MS = 30_000
@@ -30,6 +30,8 @@ const DAY = 24 * HOUR
 const BETWEEN_MS = 10_000
 const MINUTE = 60_000
 const BACK = "Its task was put back for later."
+/** So long the message that has a Worker go on may be on its way. */
+const ARRIVES_MS = 30_000
 const REMOVED = "Its task was removed."
 /** So long a tool call waits for a tracker that doesn't answer, such as while it is started again. */
 const TRACKER_MS = 5000
@@ -428,7 +430,7 @@ export class Manager {
 		const on = (seen: Seen | undefined) => now(seen) && record.changed_from !== undefined && record.changed_from === seen.revision
 		// What they were shown is theirs only when they start it then. They may also move it or put it back, which says nothing about it.
 		const word = await this.#word(record.id)
-		const started = shown !== undefined && word !== undefined && !word.stopped && word.revision > shown.revision && word.revision < record.revision
+		const started = record.fields.state === "working" && shown !== undefined && word !== undefined && !word.stopped && word.revision > shown.revision && word.revision < record.revision
 		return (now(known) && known.revision === record.revision) || on(known) || (started && on(shown) && shown.says === saying(record.fields))
 	}
 
@@ -1058,6 +1060,7 @@ export class Manager {
 	async end(session: string, state: "done" | "failed" | "needs_user", summary: string, check: string | undefined, pulls: string[]): Promise<string> {
 		const record = await this.taskOf(session)
 		if (!record) throw new Refused("This conversation has no task, so there is none to end.")
+		if (question(summary) === "") throw new Refused(state === "needs_user" ? "The question is empty, so the user couldn't answer it. Say in `summary` what you want to know, with everything that is needed to answer it." : "Nothing was written down, because `summary` is empty. Say what came out.")
 		const parent = await this.#parentOf(record)
 		for (const pull of pulls) await this.#storage.set(`opened:${session}:${pull}`, true)
 		const ended = "This task was ended in the tracker already, and that stays. Stop working on it."
@@ -1073,7 +1076,7 @@ export class Manager {
 					...(await this.#waitsNoMore(session)),
 					{ change: { as: session, task: now.id, session, set } },
 					{ keep: { key: `question:${now.id}`, value: state === "needs_user" ? "open" : "" } },
-					event(session, { project: now.fields.project, task: now.id, who: session, what, text: `${goal}: ${line(summary, 300)}`, why: check && line(check, 500), leads_to: pulls[0] ? { pull_request: pulls[0] } : { session } }, id),
+					event(session, { project: now.fields.project, task: now.id, who: session, what, text: `${goal}: ${state === "needs_user" ? question(summary) : line(summary, 300)}`, why: state === "needs_user" ? undefined : check && line(check, 500), leads_to: pulls[0] ? { pull_request: pulls[0] } : { session } }, id),
 					...(parent ? [{ save: { as: session, id, fields: { to: { session: parent }, text: result({ ...now, fields: { ...now.fields, ...set } }, state, summary, check) } } }] : []),
 				],
 				answer: `Written down: ${state}.${parent ? " The Coordinator gets what you said." : ""} End your turn now, with one short sentence.`,
@@ -1109,6 +1112,7 @@ export class Manager {
 			const post = newId("post")
 			return {
 				steps: [
+					{ keep: { key: `sent:${id}`, value: String(Date.now()) } },
 					{ keep: { key: `nudged:${id}`, value: "0" } },
 					{ keep: { key: `question:${id}`, value: "" } },
 					...(await this.#waitsNoMore(worker)),
@@ -1131,6 +1135,9 @@ export class Manager {
 		const record = await this.taskOf(session)
 		if (!record || record.fields.state !== "working" || busy || this.#waits.get(session)?.size) return
 		if (await this.#storage.get(`start:${record.id}`)) return
+		// The turn before may end just then. When the message came into that turn, `#check` looks after the Worker later.
+		const sent = Number((await this.#storage.get(`sent:${record.id}`)) ?? 0)
+		if (Date.now() - sent < ARRIVES_MS && ((await this.harness.session(session))?.time.busy ?? 0) <= sent) return
 		const awaits = await this.#awaits(session)
 		if (awaits.length > 0) {
 			const over: Waiting[] = []
@@ -1416,6 +1423,27 @@ export class Manager {
 		if (task && (await this.#task(task))?.fields.project !== project.id) throw new Refused(`This project has no task ${task}.`)
 		const id = newId("post")
 		await this.#do(id, [event(session, { project: project.id, ...(own && { task: own }), who: session, what: "decided", text: line(text, 500), why: line(why, 1000), leads_to: pull ? { pull_request: pull } : { session } }, id)])
+	}
+
+	/** Another part of the program did something about a task by itself, such as pausing what its Worker had set up. It stands in the
+	 * timeline, and the Coordinator reads it in its next run. The same `id` counts once. */
+	async notice(home: string, id: string, { task, session, text, label }: { task?: string; session: string; text: string; label: string }) {
+		const about = `notice:${id}`
+		await this.#one(about, async () => {
+			// One that a kill interrupted.
+			for (const job of await this.#jobs()) if (job.about === about) await this.#goOn(job)
+			if (await this.#storage.get(`noticed:${id}`)) return
+			const project = await this.tracker.project(home)
+			const parent = (await this.harness.session(session))?.metadata?.["projectile-committing-parent"]
+			const coordinator = typeof parent === "string" ? parent : (await this.harness.coordinator(home))?.id
+			// The tracker refuses an event of a task that isn't there any more.
+			const there = task !== undefined && (await this.#task(task)) !== undefined
+			await this.#do(about, [
+				event(session, { project: project.id, ...(there && { task }), who: session, what: "decided", text: line(text, 500), leads_to: { session } }, about),
+				...(coordinator ? [{ tell: { session: coordinator, id: message(Date.now(), about), text: noticed(text), label, wake: false } }] : []),
+				{ keep: { key: `noticed:${id}`, value: "told" } },
+			])
+		})
 	}
 
 	async reported(home: string, session: string, now: string, waits: string, next: string) {
