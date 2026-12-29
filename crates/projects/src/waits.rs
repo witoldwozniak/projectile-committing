@@ -43,6 +43,11 @@ pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     all
 }
 
+/// Whether something may wait that nobody told the window of.
+pub fn unsure<H: ProjectsHost>(s: &H) -> bool {
+    s.store().waits != types::Waits::Known || asks::unsure(s).is_some()
+}
+
 /// The tasks among it. One whose conversation stands there already isn't said again.
 pub fn tasks<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     let store = s.store();

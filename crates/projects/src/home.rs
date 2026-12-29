@@ -50,12 +50,13 @@ fn card(look: &look::Look) -> El {
 fn waits<H: ProjectsHost>(s: &H) -> Vec<El> {
     let look = s.look();
     let mut rows: Vec<El> = waits::all(s).iter().map(|waiting| waits::row(s, waiting)).collect();
+    let unsure = asks::unsure(s);
     let note = match s.store().waits {
         Waits::Unsure => Some("Something else may wait, but the server didn't say."),
         Waits::Unknown => Some("Looking for what waits for you."),
-        Waits::Known => rows.is_empty().then_some("Nothing."),
+        Waits::Known => (rows.is_empty() && unsure.is_none()).then_some("Nothing."),
     };
-    rows.extend(note.map(|words| bits::note(look, words)));
+    rows.extend(note.map(str::to_owned).into_iter().chain(unsure).map(|words| bits::note(look, words)));
     vec![col().w_full().gap(space::XS).motion(motion::ASIDE).children(rows)]
 }
 
@@ -148,7 +149,11 @@ struct Listed<'a> {
 fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
     let look = s.look();
     let users = asks::users_words(s);
-    let waiting: HashSet<&str> = asks::waiting(s).into_iter().map(|(record, ..)| &*record.id).collect();
+    let waiting = asks::waiting(s).into_iter();
+    // One whose Worker works was answered, and the tracker may hear of that later.
+    let works = |task: &Task| task.session.as_ref().is_some_and(|session| s.store().works(session));
+    let waiting = waiting.filter(|(_, task, waits)| *waits != asks::Waits::Talk || !works(task));
+    let waiting: HashSet<&str> = waiting.map(|(record, ..)| &*record.id).collect();
     let mut all: Vec<Listed> = Vec::new();
     work::did("records");
     for record in s.store().records.iter() {
@@ -165,6 +170,7 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
             (None, TaskState::Working) if asks::left(s, record, task) && !starting => {
                 (1, "nobody started it", look.link, place)
             }
+            (None, TaskState::NeedsUser) if works(task) => (1, "works", look.link, place),
             (None, TaskState::Working) if task.session.is_some() && !starting => (1, "works", look.link, place),
             (None, TaskState::Next) if !starting => (2, "next", look.muted, place),
             (None, _) if starting || task.state == TaskState::Working => (1, "is being started", look.link, place),

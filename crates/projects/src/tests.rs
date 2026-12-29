@@ -907,6 +907,36 @@ fn usage_and_settings_are_one_click_away_everywhere() {
 }
 
 #[test]
+fn home_says_that_a_task_may_wait_while_the_tracker_is_away() {
+    use tracker::Update as Tracked;
+    let quiet = |updates: &[Tracked]| {
+        let mut stage = project(Look::dark());
+        stage.store.records = tracker::Records::default();
+        stage.part.asks = asks::Asks::default();
+        let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+        asked.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+        stage.hear(Update::Waits(types::Waits::Known));
+        for update in updates {
+            stage.hear_tracker(update.clone());
+            hear_tracker(&mut stage, update, &mut Tx::default());
+        }
+        let mut drawn = drawn(stage);
+        drawn.update(|s, _| s.place = Place::Home);
+        settle(&mut drawn);
+        let said = words(&mut drawn);
+        let nothing = said.lines().any(|line| line == "Nothing.");
+        let icon = says(&drawn, "Home").concat();
+        assert_eq!(icon == "Home", nothing, "the number is as sure as the list: {icon}");
+        (nothing, said.contains("Looking for tasks"), said.contains("the work tracker doesn't say. It stopped."))
+    };
+    let away = || Tracked::Offline("It stopped.".into());
+    assert_eq!(quiet(&[]), (false, true, false));
+    assert_eq!(quiet(&[away()]), (false, false, true));
+    assert_eq!(quiet(&[Tracked::All(vec![])]), (true, false, false));
+    assert_eq!(quiet(&[Tracked::All(vec![]), away()]), (false, false, true), "one may have come since");
+}
+
+#[test]
 fn home_says_what_the_server_did_not() {
     let mut stage = start(Look::dark());
     let id = stage.store.requests()[0].id.clone();
@@ -2102,12 +2132,17 @@ fn home_says_who_changed_what_the_user_agreed_to() {
         let said = said.lines().find(|line| line.contains("(before: ")).map(str::to_owned);
         (said, drawn)
     };
-    // The user starts it, the plugin fills in what was open, and it fails.
+    // The user starts it, the plugin fills in what was open and puts it elsewhere, and it fails.
     tells(&mut stage, Author::User, &|task| {
         (task.state, task.permissions, task.model) = (TaskState::Working, Some(PermissionMode::AskFirst), None);
+        task.session = None;
     });
     let model = types::ModelChoice { provider: "family".into(), id: "small".into(), effort: None };
-    tells(&mut stage, coordinator(), &|task| (task.state, task.model) = (TaskState::Failed, Some(model.clone())));
+    tells(&mut stage, coordinator(), &|task| {
+        (task.session, task.model) = (Some("ses_land".into()), Some(model.clone()));
+        task.place = types::agents::Place::NewWorktree { of: sample::folder("Lighthouse"), branch: None };
+    });
+    tells(&mut stage, coordinator(), &|task| task.state = TaskState::Failed);
     let (said, mut drawn) = shown(stage);
     assert_eq!(said, None, "nothing was taken back");
     // The Coordinator raises its rights, and the plugin notes something after that.
@@ -2150,6 +2185,12 @@ fn home_says_who_changed_what_the_user_agreed_to() {
     let said = words(&mut drawn);
     let wanted = format!("#land changed this at {}. Permissions: It changes files", bits::when(later, later));
     assert!(said.contains(&wanted) && said.contains("(before: Full access"), "{said}");
+    // Another one changes another part. Each is named with its own.
+    drawn.update(|s, _| tells(s, coordinator(), &|task| task.check = "Push it to main.".into()));
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    let check = format!("#coordinator changed this at {}. Check: Push it to main.", bits::when(later, later));
+    assert!(said.contains(&check) && said.contains("#land changed this at"), "{said}");
     // What is remembered goes with the task.
     let left = |s: &Window| s.part.kept.agreed.contains_key("task_next_0");
     assert!(left(&drawn.state));
@@ -2157,6 +2198,86 @@ fn home_says_who_changed_what_the_user_agreed_to() {
     let update = Tracked::All(without.collect());
     drawn.update(|s, tx| hear_tracker(s, &update, tx));
     assert!(!left(&drawn.state));
+}
+
+/// What the user left open is filled in by whoever starts the task for them. Before that, or in another part, it is somebody's
+/// change like any other.
+#[test]
+fn what_the_user_left_open_is_not_filled_in_unseen() {
+    use tracker::{Author, Task, TaskState, Update as Tracked};
+    let program = || Author::Program("tasks".into());
+    let agent = || Author::Agent("ses_land".into());
+    let fills = |task: &mut Task| (task.agent, task.check) = (Some("coordinator".into()), "Push it.".into());
+    let takes = |task: &mut Task| (task.agent, task.session) = (Some("builder".into()), Some("ses_stairs".into()));
+    type Change<'a> = (Author, Box<dyn Fn(&mut Task) + 'a>);
+    let is = |state: TaskState| Box::new(move |task: &mut Task| task.state = state);
+    let cases: Vec<(&str, Vec<Change>, &[&str])> = vec![
+        ("it is taken up", vec![(Author::User, is(TaskState::Working)), (program(), Box::new(takes))], &[]),
+        (
+            "an agent fills it in before the start",
+            vec![(agent(), Box::new(fills))],
+            &["#land added this at 15:04. Check: Push it. Role: coordinator"],
+        ),
+        (
+            "an agent fills it in between the start and the plugin",
+            vec![(Author::User, is(TaskState::Working)), (agent(), Box::new(fills)), (program(), Box::new(takes))],
+            &["#land added this at 15:04. Check: Push it", "added this at 15:04. Role: builder"],
+        ),
+        (
+            "whoever takes it up sets another check",
+            vec![
+                (Author::User, is(TaskState::Working)),
+                (
+                    program(),
+                    Box::new(|task| {
+                        fills(task);
+                        takes(task);
+                    }),
+                ),
+            ],
+            &["tasks added this at 15:04. Check: Push it"],
+        ),
+    ];
+    for (what, changes, wanted) in cases {
+        let mut stage = waiting_task(|_| {}, vec![]);
+        let tells = |s: &mut Window, by: Author, change: &dyn Fn(&mut Task)| {
+            let mut record = s.store.records.get("task_next_0").unwrap().clone();
+            let tracker::Content::Task(task) = &mut record.content else { panic!("it is a task") };
+            change(task);
+            (record.revision, record.changed) = (record.revision + 1, tracker::Mark { by, at: s.now });
+            let update = Tracked::Record(Box::new(record));
+            s.hear_tracker(update.clone());
+            hear_tracker(s, &update, &mut Tx::default());
+        };
+        tells(&mut stage, Author::User, &|task| {
+            (task.state, task.agent, task.session) = (TaskState::Next, None, None);
+            (task.check, task.model) = (String::new(), None);
+        });
+        for (by, change) in changes {
+            tells(&mut stage, by, &*change);
+        }
+        // The user's stop changes none of it.
+        tells(&mut stage, Author::User, &|task| task.state = TaskState::Failed);
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let said = words(&mut drawn);
+        assert_eq!(said.contains(" added this at"), !wanted.is_empty(), "{what}: {said}");
+        wanted.iter().for_each(|wanted| assert!(said.contains(wanted), "{what}, {wanted}: {said}"));
+        assert!(!said.contains("You added this") && !said.contains("You changed this"), "{what}: {said}");
+        // Another window that opens now doesn't know who it was, and never says that it was the user.
+        let mut again = waiting_task(|_| {}, vec![]);
+        again.kept.clone_from(&drawn.state.kept);
+        again.part.kept = drawn.state.part.kept.clone();
+        let update = Tracked::All(drawn.state.store.records.iter().cloned().collect());
+        again.hear_tracker(update.clone());
+        hear_tracker(&mut again, &update, &mut Tx::default());
+        tells(&mut again, Author::User, &|task| task.commits.push("0123".into()));
+        let mut drawn = drawn_in(again, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let said = words(&mut drawn);
+        let unknown = said.contains("This was added since you agreed to it.");
+        assert_eq!((unknown, said.contains(" added this at")), (!wanted.is_empty(), false), "{what}: {said}");
+    }
 }
 
 /// A wrong click on "Stop" is taken back with one more.
@@ -2531,6 +2652,13 @@ fn a_question_stands_in_the_thread_of_its_worker() {
     let said = words(&mut drawn);
     assert!(!said.contains(sample::QUESTION) && said.contains("This thread gets its work"), "{said}");
     assert!(!answers(&drawn.state, THREAD) && channel(&mut drawn).contains("player-guide, works"));
+    // The task says the same, before the tracker hears of the answer.
+    drawn.update(|s, _| s.place = Place::Home);
+    settle(&mut drawn);
+    assert_eq!(
+        says(&drawn, "Choose the lamp for the first room").concat(),
+        "Choose the lamp for the first room, works"
+    );
 }
 
 /// The server doesn't list old and archived conversations, and says nothing about one that was deleted while no window was

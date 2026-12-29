@@ -37,8 +37,14 @@ pub struct Asks {
     starting: HashMap<Ticket, Starting>,
     /// The tasks that the user stopped, until the tracker has that.
     stopping: Vec<Stopping>,
-    /// Who changed what a task gives after the user had agreed to it, and when, as far as the window saw it.
-    changed: HashMap<String, (Author, Time)>,
+    /// Who changed each part of what a task gives after the user had agreed to it, and when, as far as the window saw it.
+    changed: HashMap<String, BTreeMap<String, (Author, Time)>>,
+    /// What each task gave when it was last heard of.
+    seen: HashMap<String, BTreeMap<String, String>>,
+    /// The tasks that the user started and nobody took up since.
+    untaken: HashSet<String>,
+    /// The tracker told of all its records at least once.
+    heard: bool,
     /// When each session that works began to, as far as the window saw it.
     began: HashMap<String, Time>,
     /// All conversations were heard, so whatever begins to work from now on does it now.
@@ -161,6 +167,7 @@ pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &Tracked) {
         }
         // After the tracker was away, one that came meanwhile is among all.
         Tracked::All(records) => {
+            asks.heard = true;
             records.iter().for_each(|record| came(s, record));
             agrees(s, records);
             // Nobody asks about a task that is gone.
@@ -275,6 +282,16 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     }
     let before = std::mem::replace(&mut s.projects_mut().asks.next, next);
     came || before.is_some_and(|before| before <= now)
+}
+
+/// Why Home can't be sure that no task waits.
+pub fn unsure<H: ProjectsHost>(s: &H) -> Option<String> {
+    let records = &s.store().records;
+    if let Some(why) = &records.offline {
+        return Some(format!("A task may wait for you too, but the work tracker doesn't say. {why}"));
+    }
+    let heard = s.projects().asks.heard || records.iter().next().is_some();
+    (!heard).then(|| "Looking for tasks that wait for you.".to_owned())
 }
 
 /// The conversations in which a Worker waits for the user's answer.
@@ -554,7 +571,7 @@ pub fn gives_line<H: ProjectsHost>(s: &H, task: &Task) -> El {
     let look = s.look();
     let free = task.permissions == Some(PermissionMode::FullAccess);
     let mut parts =
-        gives(task).into_iter().filter(|(name, _)| ["Permissions", "Role", "Model", "Place"].contains(name));
+        gives(task).into_iter().filter(|(name, _)| ["Permissions", "Role", "Model", "Place", "Check"].contains(name));
     let (_, mode) = parts.next().expect("the permissions come first");
     let others: Vec<String> = parts.map(|(name, words)| format!("{name}: {words}")).collect();
     row()
@@ -660,19 +677,51 @@ fn parts(task: &Task) -> BTreeMap<String, String> {
     gives.chain([("Goal".to_owned(), task.goal.clone())]).collect()
 }
 
+/// What whoever starts a task fills in or puts elsewhere, such as in a worktree of its own.
+const FILLED_IN: [&str; 3] = ["Role", "Model", "Place"];
+
 /// Remembers what the user agreed to: a task that they made or started. The tracker keeps only the last change, and that is
 /// often the plugin's, which notes the session.
 fn agrees<H: ProjectsHost>(s: &mut H, records: &[Record]) {
     let mut agreed: Vec<(String, BTreeMap<String, String>)> = Vec::new();
     for record in records {
         let Content::Task(task) = &record.content else { continue };
+        let now = parts(task);
+        let kept = s.projects().kept().agreed.get(&record.id).cloned();
+        let asks = &mut s.projects_mut().asks;
+        let seen = asks.seen.insert(record.id.clone(), now.clone());
+        let started = asks.untaken.remove(&record.id);
         if record.changed.by == Author::User && matches!(task.state, TaskState::Next | TaskState::Working) {
-            s.projects_mut().asks.changed.remove(&record.id);
-            agreed.push((record.id.clone(), parts(task)));
-        } else if records.len() == 1 && !differs(s, record, task).is_empty() {
-            let by = (record.changed.by.clone(), record.changed.at);
-            // The first one that is different did it.
-            s.projects_mut().asks.changed.entry(record.id.clone()).or_insert(by);
+            asks.changed.remove(&record.id);
+            if task.state == TaskState::Working && task.session.is_none() {
+                asks.untaken.insert(record.id.clone());
+            }
+            agreed.push((record.id.clone(), now));
+            continue;
+        }
+        let Some(mut kept) = kept else { continue };
+        // Whoever takes the task up right after the user started it does what they asked for.
+        let taken = started && task.session.is_some();
+        if taken {
+            for name in FILLED_IN {
+                match now.get(name) {
+                    Some(words) => _ = kept.insert(name.to_owned(), words.clone()),
+                    None => _ = kept.remove(name),
+                }
+            }
+        }
+        // Only what is different with this change is its author's. Between two lists of all records there can be many.
+        let by = (records.len() == 1).then(|| (record.changed.by.clone(), record.changed.at));
+        let who = asks.changed.entry(record.id.clone()).or_default();
+        let before = seen.unwrap_or_else(|| kept.clone());
+        for name in differing(&before, &now) {
+            match &by {
+                Some(by) => _ = who.insert(name.clone(), by.clone()),
+                None => _ = who.remove(name),
+            }
+        }
+        if taken {
+            agreed.push((record.id.clone(), kept));
         }
     }
     agreed.retain(|(id, parts)| s.projects().kept().agreed.get(id) != Some(parts));
@@ -681,30 +730,43 @@ fn agrees<H: ProjectsHost>(s: &mut H, records: &[Record]) {
     }
 }
 
-/// What the task gives now and gave before, for each part that isn't as the user agreed to it.
-fn differs<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Vec<String> {
-    let Some(before) = s.projects().kept().agreed.get(&record.id) else { return Vec::new() };
-    let now = parts(task);
-    // What the user left open is filled in by whoever starts the task. The permissions always say something.
-    let other = before.iter().filter(|(name, words)| now.get(*name) != Some(words));
-    let said = other.map(|(name, words)| {
-        let now = now.get(name).map_or("nothing", String::as_str);
-        format!("{name}: {now} (before: {words})")
-    });
-    said.collect()
+/// The names of the parts that aren't the same.
+fn differing<'a>(before: &'a BTreeMap<String, String>, now: &'a BTreeMap<String, String>) -> Vec<&'a String> {
+    let names: BTreeSet<&String> = before.keys().chain(now.keys()).collect();
+    names.into_iter().filter(|name| before.get(*name) != now.get(*name)).collect()
 }
 
-/// Says that somebody else changed what the task gives since the user agreed to it.
+/// Says what somebody else changed about what the task gives since the user agreed to it, and who.
 pub fn changed_since<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Option<String> {
-    let differs = differs(s, record, task);
-    if differs.is_empty() {
-        return None;
+    let before = s.projects().kept().agreed.get(&record.id)?;
+    let now = parts(task);
+    let who = s.projects().asks.changed.get(&record.id);
+    // Each one with all that they changed, and apart from that with what the user had left open.
+    type By<'a> = (&'static str, Option<&'a (Author, Time)>);
+    let mut said: Vec<(By, Vec<String>)> = Vec::new();
+    for name in differing(before, &now) {
+        let words = |parts: &'_ BTreeMap<String, String>| parts.get(name).cloned();
+        let now = words(&now).unwrap_or_else(|| "nothing".into());
+        let (did, part) = match words(before) {
+            Some(was) => ("changed", format!("{name}: {now} (before: {was})")),
+            None => ("added", format!("{name}: {now}")),
+        };
+        let by = (did, who.and_then(|who| who.get(name)));
+        match said.iter_mut().find(|(other, _)| *other == by) {
+            Some((_, parts)) => parts.push(part),
+            None => said.push((by, vec![part])),
+        }
     }
-    let who = match s.projects().asks.changed.get(&record.id) {
-        Some((by, at)) => format!("{} changed this at {}.", name_of(s, by), bits::when(s.now(), *at)),
-        None => "This was changed since you agreed to it.".into(),
-    };
-    Some(format!("{who} {}", differs.join(". ")))
+    let said = said.into_iter().map(|((did, by), parts)| {
+        let who = match by {
+            Some((by, at)) => format!("{} {did} this at {}.", name_of(s, by), bits::when(s.now(), *at)),
+            None => format!("This was {did} since you agreed to it."),
+        };
+        let parts: Vec<&str> = parts.iter().map(|part| part.trim_end_matches('.')).collect();
+        format!("{who} {}", parts.join(". "))
+    });
+    let said: Vec<String> = said.collect();
+    (!said.is_empty()).then(|| said.join(". "))
 }
 
 fn name_of<H: ProjectsHost>(s: &H, author: &Author) -> String {

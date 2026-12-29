@@ -126,6 +126,8 @@ pub(crate) fn project(look: Look) -> Window {
     let kept = Kept { since: stage.now - bits::HOUR, timeline, ..Kept::default() };
     stage.kept.insert(kept::PART.into(), serde_json::to_value(&kept).unwrap());
     stage.part.attach(std::sync::Arc::new(|| {}));
+    // The tracker answered, and has nothing yet.
+    hear_tracker(&mut stage, &tracker::Update::All(Vec::new()), &mut Tx::default());
     poll(&mut stage, &mut Tx::default());
     // What it says to the harness at its start.
     stage.done.clear();

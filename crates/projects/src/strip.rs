@@ -82,13 +82,16 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         .fill(if at_home { look.accent } else { look.raised })
         .child(bits::glyph(look, &bits::HOME, 18.0).color(look.text));
     let all = waits::all(s).len();
-    let says = match all {
-        0 => "Home".to_owned(),
-        1 => "Home: 1 waits for you".to_owned(),
-        n => format!("Home: {n} wait for you"),
+    let unsure = waits::unsure(s);
+    let says = match (all, unsure) {
+        (0, false) => "Home".to_owned(),
+        (0, true) => "Home: something may wait for you".to_owned(),
+        (1, false) => "Home: 1 waits for you".to_owned(),
+        (n, false) => format!("Home: {n} wait for you"),
+        (n, true) => format!("Home: {n} or more wait for you"),
     };
     let start = strip
-        .slot("to-home", &says, at_home, Mark { waits: all, news: false }, start)
+        .slot("to-home", &says, at_home, Mark { waits: all, unsure, news: false }, start)
         .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Home, tx));
     let line = || el().w(28.0).h(size::LINE).my(space::XS).shrink_by(0.0).fill(look.line);
     // What is dropped up here comes first.
@@ -140,6 +143,8 @@ fn page<H: ProjectsHost>(s: &H, key: &str, says: &str, glyph: &'static rune::Ico
 struct Mark {
     /// So many things wait for the user. The number stands on the icon, whatever else it shows.
     waits: usize,
+    /// There may be more of them.
+    unsure: bool,
     news: bool,
 }
 
@@ -166,7 +171,9 @@ impl<H: ProjectsHost> Strip<'_, H> {
         let look = self.look;
         let corner = |mark: El| el().pin(None, None, Some(6.0), Some(0.0)).child(mark);
         let badge = match says_too {
-            Mark { waits: 1.., .. } => Some(corner(bits::badge(look, says_too.waits).key(format!("{key}-waits")))),
+            Mark { waits, unsure, .. } if waits > 0 || unsure => {
+                Some(corner(bits::badge(look, waits, unsure).key(format!("{key}-waits"))))
+            }
             // The bar on the left says already that it is open.
             Mark { news: true, .. } if here => {
                 let dot =
@@ -229,7 +236,8 @@ impl<H: ProjectsHost> Strip<'_, H> {
         let (key, folder) = (format!("project-{home}"), home.to_owned());
         // What is new in the open project stands in its channels, beside it.
         let here = self.here == Some(home);
-        let slot = self.slot(&key, &says, here, Mark { waits: sum.waits, news: news && !here }, icon);
+        let slot =
+            self.slot(&key, &says, here, Mark { waits: sum.waits, news: news && !here, ..Mark::default() }, icon);
         let slot = self.dragging(slot, dragged);
         menu::opens::<H>(slot, Of::Project(home.to_owned()), key, Side::Right)
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Project(folder.clone()), tx))
@@ -256,7 +264,8 @@ impl<H: ProjectsHost> Strip<'_, H> {
         let id = folder.id;
         // The open project's own news stand in its channels.
         let others = folder.projects.iter().filter(|home| self.here != Some(home)).any(|home| self.sum(home).news());
-        let mark = if folder.open { Mark::default() } else { Mark { waits: sum.waits, news: others } };
+        let mark =
+            if folder.open { Mark::default() } else { Mark { waits: sum.waits, news: others, ..Mark::default() } };
         let head = self.slot(&key, &says, here, mark, icon).expanded(folder.open);
         let head = self.dragging(head, Dragged::Folder(id));
         let head = menu::opens::<H>(head, Of::Folder(id), key, Side::Right).on_press(move |s: &mut H, _: &mut Tx| {
