@@ -262,6 +262,11 @@ fn named(by: &UsedUpBy) -> String {
     [&*used_up::id(by.used_up)].into_iter().chain(sessions).collect::<Vec<_>>().join(" ")
 }
 
+/// Whether Rune's path of an element leads to a card, or to something on one.
+pub fn is_card(path: &str) -> bool {
+    card::leads_here(path)
+}
+
 /// The key of the card that stands there, to give it the keyboard.
 pub fn card<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<String> {
     let first = waiting(s, session, directory).first().map(|request| request.id.clone());

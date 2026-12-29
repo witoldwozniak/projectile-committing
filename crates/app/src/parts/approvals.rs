@@ -11,6 +11,17 @@ use crate::app::App;
 #[derive(Default)]
 pub struct Part {
     pub state: State,
+    /// Where somebody types, until they do something else than answer what waits.
+    typed: Option<Typed>,
+    /// The chat that gets the cursor when the place that it was just given back to is gone.
+    given_back: Option<(String, String)>,
+}
+
+/// The place in the window where somebody types, as Rune's path of what has the keyboard.
+struct Typed {
+    path: String,
+    /// They went to a card since, to answer it.
+    answers: bool,
 }
 
 impl ApprovalsHost for App {
@@ -78,6 +89,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     // What lies over it hides it, as when the window is behind another.
     let focused = s.focused && !covered(s);
     let Polled { changed, swapped } = ::approvals::poll(s, OnScreen { sessions, focused }, tx);
+    follow(s, tx);
     if swapped.is_empty() {
         return changed;
     }
@@ -86,11 +98,49 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     // in whatever stands on the display.
     let writes = s.talks_in().to_owned();
     if swapped.contains(&writes) && !types_elsewhere(s, &writes, tx) && !focus(s, tx) {
-        // The text box takes the keyboard back, and a thread has none.
-        let has_one = s.writes_in(&writes);
-        s.text_box.state.draft_mut(&writes).into_iter().for_each(|draft| draft.edit.focused = has_one);
+        match s.approvals.typed.take_if(|typed| typed.answers) {
+            Some(Typed { path, .. }) => give_back(s, writes, path, tx),
+            None => to_text_box(s, &writes),
+        }
     }
     true
+}
+
+/// The text box takes the keyboard back, and a thread has none.
+fn to_text_box(s: &mut App, session: &str) {
+    let has_one = s.writes_in(session);
+    s.text_box.state.draft_mut(session).into_iter().for_each(|draft| draft.edit.focused = has_one);
+}
+
+/// Whoever answered goes on where they typed before, at the same place in the text.
+fn give_back(s: &mut App, session: String, path: String, tx: &mut Tx) {
+    let (within, key) = path.rsplit_once('/').unwrap_or(("", &path));
+    tx.focus_in_path(within, key, false);
+    s.approvals.given_back = Some((session, path));
+}
+
+/// Notes where somebody types, and whether they went from there to a card.
+fn follow(s: &mut App, tx: &Tx) {
+    if let Some((session, path)) = s.approvals.given_back.take()
+        && tx.focused_path() != Some(&*path)
+    {
+        to_text_box(s, &session);
+    }
+    let Some(path) = tx.focused_path() else {
+        // A button that was pressed is gone, or they clicked where nothing takes the keyboard.
+        s.approvals.typed.take_if(|typed| !typed.answers);
+        return;
+    };
+    let foot = s.chats().iter().map(|chat| crate::view::foot_key(chat)).find(|foot| tx.focus_within(foot));
+    let types = tx.text_focused() || ::projects::typing_in_display(tx) == Some(true);
+    let typed = &mut s.approvals.typed;
+    if ::approvals::is_card(path) {
+        // The text box that the card stands for is no other place.
+        typed.take_if(|typed| typed.path.split('/').any(|part| Some(part) == foot.as_deref()));
+        typed.iter_mut().for_each(|typed| typed.answers = true);
+    } else {
+        *typed = types.then(|| Typed { path: path.to_owned(), answers: false });
+    }
 }
 
 /// Whether the keyboard is where one types, and not under the messages of `session`. A button elsewhere doesn't count: the

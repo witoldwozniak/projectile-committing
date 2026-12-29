@@ -188,6 +188,66 @@ fn a_request_leaves_the_keyboard_to_whoever_types_on_the_display() {
     }
 }
 
+/// The server took the answer that was given here.
+fn taken(drawn: &mut Runtime<App>, request: &str) {
+    drawn.update(|s, _| s.store.apply(types::Update::Answered(request.to_owned())));
+    frame(drawn);
+}
+
+/// The click on a button of the card takes the cursor away from where somebody types, and the answer gives it back.
+#[test]
+fn whoever_answers_goes_on_where_they_typed() {
+    let answers = |drawn: &mut Runtime<App>, id: &str| {
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        click(drawn, &format!("once-{id}"));
+        taken(drawn, id);
+    };
+    let asks = |id: &str| json!({"id": id, "action": "shell", "resources": ["ls"]});
+    let has = |drawn: &mut Runtime<App>, words: &str| {
+        drawn.accessibility_tree().nodes.iter().any(|(_, node)| node.value() == Some(words))
+    };
+
+    // On the display, in the middle of a word, with two requests one after the other.
+    let (mut drawn, _) = window(THERE, "/work");
+    canvas(&mut drawn, 2, json!([]));
+    click(&mut drawn, "display-address");
+    write(&mut drawn, "hbor");
+    (0..3).for_each(|_| press(&mut drawn, Key::Left));
+    ["per_one", "per_two"].into_iter().for_each(|id| event(&mut drawn, HERE, "permission.asked", asks(id)));
+    ["per_one", "per_two"].into_iter().for_each(|id| answers(&mut drawn, id));
+    write(&mut drawn, "ar");
+    assert!(has(&mut drawn, "harbor"));
+
+    // In the other chat.
+    let (mut drawn, _) = window(THERE, "/work");
+    click(&mut drawn, &in_text_box(THERE));
+    write(&mut drawn, "half a ");
+    event(&mut drawn, HERE, "permission.asked", asks("per_one"));
+    answers(&mut drawn, "per_one");
+    write(&mut drawn, "word");
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "half a word".into()));
+
+    // What they typed in is gone by then, so it is the text box.
+    let (mut drawn, _) = window(THERE, "/work");
+    click(&mut drawn, &in_text_box(THERE));
+    event(&mut drawn, HERE, "permission.asked", asks("per_one"));
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    click(&mut drawn, "once-per_one");
+    canvas(&mut drawn, 2, json!([]));
+    taken(&mut drawn, "per_one");
+    write(&mut drawn, "here");
+    assert_eq!(text(&drawn, HERE), "here");
+
+    // Whoever went on elsewhere before they answered stays with the chat.
+    let (mut drawn, _) = window(THERE, "/work");
+    click(&mut drawn, &in_text_box(THERE));
+    click(&mut drawn, "swap");
+    event(&mut drawn, HERE, "permission.asked", asks("per_one"));
+    answers(&mut drawn, "per_one");
+    write(&mut drawn, "here");
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("here".into(), String::new()));
+}
+
 #[test]
 fn a_request_leaves_the_keyboard_to_whoever_searches() {
     let (mut drawn, _) = window(THERE, "/work");
