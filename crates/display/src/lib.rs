@@ -42,8 +42,8 @@ mod web;
 
 pub use canvas::{Ask, By, Canvas, Canvases, Missing, Question, Side, Tab};
 pub use files::{Drawn, Id, Raw, typing};
-pub use frame::{layer, name_of, view};
-pub use held::poll as hold;
+pub use frame::{layer, name_of, parts, view};
+pub use held::{poll as hold, sent};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use scenes::scenes;
@@ -641,6 +641,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             state.folders.gap();
             state.changes.gap();
             state.web.gap();
+            state.held.iter_mut().for_each(held::Held::gap);
             #[cfg(not(target_arch = "wasm32"))]
             state.terminals.gap();
             restore(s);
