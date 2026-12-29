@@ -122,7 +122,7 @@ fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool
         inside.push(stands::<H>(row().w_full().child(stop), name));
     }
     let shown = through || !open;
-    let changes = shown.then(|| changes(s, id));
+    let changes = shown.then(|| changes(s, id, open));
     let choose = (open && through && state == Some(TaskState::Done)).then(|| {
         let (duel, id) = (duel.to_owned(), id.to_owned());
         let name = format!("results-{duel}");
@@ -245,7 +245,7 @@ fn wants<H: DuelHost>(s: &H, id: &str, task: &Task, letter: char) -> Vec<El> {
     vec![bits::said(look, words), field, row().w_full().child(send)]
 }
 
-fn changes<H: DuelHost>(s: &H, id: &str) -> El {
+fn changes<H: DuelHost>(s: &H, id: &str, open: bool) -> El {
     let look = s.look();
     let middle = |words: &str| col().w_full().h_full().center().padding(space::M).child(bits::note(look, words).wrap());
     match s.duels().changes.get(id) {
@@ -278,7 +278,9 @@ fn changes<H: DuelHost>(s: &H, id: &str) -> El {
                     }
                 },
             );
-            let diff = diff.key(format!("duel-diff-{id}")).build(s, &look.kit()).w_full().h_full();
+            // After the choice they are read again with all names. Under the same key the old ones would stay on screen.
+            let read = if open { "hidden" } else { "whole" };
+            let diff = diff.key(format!("duel-diff-{read}-{id}")).build(s, &look.kit()).w_full().h_full();
             col().w_full().h_full().child(bar).child(col().w_full().grow(1.0).min_h(0.0).child(diff))
         }
         Some(Changes::Failed(why)) => middle(&format!("What it changed didn't load. {why}")),

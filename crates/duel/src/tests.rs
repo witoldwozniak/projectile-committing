@@ -96,6 +96,9 @@ fn after_the_choice_the_changes_are_read_again_with_all_names() {
         panic!("not here")
     };
     assert!(format!("{:?}", state.files()).contains("Written by Heron 2"));
+    look(&mut drawn);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Written by Heron 2") && !shown.contains("Written by [hidden]"), "{shown}");
 }
 
 #[test]
