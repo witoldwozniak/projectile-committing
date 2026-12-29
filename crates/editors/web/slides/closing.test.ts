@@ -1,10 +1,10 @@
 // What somebody is in the middle of when a file is closed, or when its page is left, for Slides, Design, Data and 3D
 // Builds. The window asks a page to finish first. A page that is left has no time for that.
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs"
+import { existsSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Page, expect, test } from "@playwright/test"
-import { open, stop, turned, until } from "../test"
+import { open, sleep, stop, turned, until } from "../test"
 
 const folder = mkdtempSync(join(tmpdir(), "editors-baku-"))
 symlinkSync(join(import.meta.dirname, "../../src/builds/stand-in.py"), join(folder, "ba"))
@@ -95,6 +95,36 @@ for (const editor of editors) {
     await until(() => it.heard.length > 0, "it is there")
     expect(it.heard.map((one) => one.comment.text)).toEqual([editor.about])
     await until(() => !it.address(), "the page is over")
+    await it.close()
+  })
+}
+
+// These two ask for parts of their file, and a picture is large.
+for (const [name, text, part] of [["a.csv", "a,b\n1,2\n", "rows"], ["a.blend", undefined, "picture"]] as const) {
+  test(`${name}: an answer that is cut off in the middle by loading the page again isn't spoken of`, async () => {
+    const it = await open(name, text)
+    await turned(it.page, 1)
+    // As the browser does it: the beginning of the answer is here, and the rest never comes.
+    await it.page.evaluate((part) => {
+      const real = window.fetch
+      const cutting = async (...all: Parameters<typeof fetch>) => {
+        const answer = await real(...all)
+        if (!String(all[1]?.body).includes(`"ask":"${part}"`)) return answer
+        const cut = (body: ReadableStreamDefaultController) =>
+          addEventListener("beforeunload", () => body.error(new TypeError("Failed to fetch")), true)
+        document.documentElement.dataset.cut = "true"
+        return new Response(new ReadableStream({ start: cut }), { status: answer.status })
+      }
+      window.fetch = cutting as typeof fetch
+    }, part)
+    // Somebody else saves it, so the page asks anew.
+    await until(() => existsSync(it.path), "it is made")
+    it.write(it.text().replace("Cube", "Block").replace("1,2", "3,4"))
+    await it.page.locator("[data-cut]").waitFor({ state: "attached" })
+    await it.page.reload()
+    await turned(it.page, 1)
+    await sleep(300)
+    expect(it.heard).toEqual([])
     await it.close()
   })
 }

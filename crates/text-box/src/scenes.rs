@@ -51,7 +51,14 @@ const FOLDER: &str = "/work/lighthouse";
 const WIDE: (f32, f32) = (760.0, 460.0);
 
 pub fn scenes() -> Vec<Scene> {
-    let scene = |name, about, size, make| Scene::new(name, about, size, make, draw);
+    all().into_iter().map(|(name, about, size, make)| Scene::new(name, about, size, make, draw)).collect()
+}
+
+/// The name of a scene, what it is about, how large it is, and what makes its window.
+type Made = (&'static str, &'static str, (f32, f32), fn(Look) -> Window);
+
+pub(crate) fn all() -> Vec<Made> {
+    let scene = |name, about, size, make| -> Made { (name, about, size, make) };
     vec![
         scene("text-box/empty", "Before anything is written", (760.0, 80.0), empty),
         scene(

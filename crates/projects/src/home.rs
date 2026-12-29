@@ -197,7 +197,7 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
     let rows = listed.into_iter().take(shown).map(|Listed { record, task, words, color, stops, starts, .. }| {
         let changed = starts.then(|| asks::changed_since(s, record, task)).flatten();
         let leaves = asks::leaves(s, task).filter(|_| words == "stopped");
-        let (words, color) = settled::missed(s, &record.id).map_or((words, color), |words| (words, look.waits));
+        let missed = settled::missed(s, &record.id);
         let row = bits::pressable(look, format!("task-{}", record.id), format!("{}, {words}", task.goal))
             .w_full()
             .h(look.row)
@@ -218,6 +218,8 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
             .key(format!("of-{}", record.id))
             .w_full()
             .child(row)
+            // Beside the buttons it would push the title and them out of a narrow row.
+            .children(missed.map(|words| below(bits::note(look, words).color(look.waits).wrap_anywhere())))
             .children(starts.then(|| below(asks::gives_line(s, task))))
             .children(changed.map(|words| below(bits::note(look, words).color(look.waits).wrap_anywhere())))
             .children(leaves.map(|words| below(bits::note(look, words).wrap_anywhere())))

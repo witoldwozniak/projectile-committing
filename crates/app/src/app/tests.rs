@@ -2137,6 +2137,41 @@ fn a_page_lives_as_long_as_its_file_and_is_shown_by_the_display() {
     assert!(::display::DisplayHost::own_pages(&app).is_empty());
 }
 
+/// While a page presents, it is all that is there: whatever else takes keys must not be under them.
+#[test]
+fn a_page_that_presents_has_the_window_until_it_ends_or_is_closed() {
+    use ::editors::EditorsHost;
+    let file = ("/work".to_owned(), "a.excalidraw".to_owned());
+    for ends in ["the page", "two times Escape", "its tab"] {
+        let (mut app, _) = shows("a.excalidraw");
+        // {"type":"excalidraw","elements":[]}
+        arrives(&mut app, "eyJ0eXBlIjoiZXhjYWxpZHJhdyIsImVsZW1lbnRzIjpbXX0=");
+        let mut tx = Tx::default();
+        let other = rune::KeyEvent { key: rune::Key::Right, mods: Default::default() };
+        let escape = rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() };
+        assert!(!display::presenting(&mut app, &other, &mut tx), "nothing presents yet");
+        assert!(app.present(&file, true, &mut tx));
+        let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+        let all: Vec<_> = drawn.elements().into_iter().map(|one| one.path).collect();
+        assert!(all.iter().any(|path| path.contains("presents")), "{all:?}");
+        assert!(!all.iter().any(|path| path.contains("chat") || path.contains("columns")), "{all:?}");
+        let app = &mut drawn.state;
+        assert!(display::presenting(app, &other, &mut tx), "it gets every key");
+        match ends {
+            "the page" => drop(app.present(&file, false, &mut tx)),
+            // There is no browser here, so the page never answers.
+            "two times Escape" => drop([(); 2].map(|()| display::presenting(app, &escape, &mut tx))),
+            _ => {
+                canvas_event(app, 2, "b.rs");
+                display::forget(app, ROOT);
+                app.poll(0.1, &mut tx);
+            }
+        }
+        assert!(display::presented(app).is_none(), "{ends}");
+        assert!(!display::presenting(app, &other, &mut tx), "{ends}");
+    }
+}
+
 #[test]
 fn a_list_in_json_opens_as_a_table_and_as_text_again() {
     let (app, _) = shows("a.json");
@@ -2184,6 +2219,15 @@ fn draw(s: &App, cx: &mut rune::Cx<App>) -> rune::El {
     crate::view::view(s, cx)
 }
 
+/// Nothing is drawn while nothing changes, and a click after that isn't one right after the last change.
+#[test]
+fn the_clock_goes_on_while_nothing_is_drawn() {
+    let mut app = app();
+    app.poll(7.0, &mut Tx::default());
+    std::thread::sleep(Duration::from_millis(60));
+    assert!((7.06..8.0).contains(&app.clock()), "{}", app.clock());
+}
+
 #[test]
 fn a_capture_becomes_a_draft_only_when_the_user_adds_it() {
     let (mut app, asked) = asking();
@@ -2192,7 +2236,7 @@ fn a_capture_becomes_a_draft_only_when_the_user_adds_it() {
     asked.take(&app.agents);
     ::pointing::take_in(&mut app, capture());
     app.poll(1.0, &mut Tx::default());
-    app.clock = 2.0;
+    app.frame = (2.0, Instant::now());
     assert!(app.writing().is_empty());
     let mut drawn = host::draw(app, (1200.0, 800.0), draw);
     host::click(&mut drawn, "capture-add");
@@ -2286,9 +2330,8 @@ fn the_overview_is_written_while_the_user_looks_at_home() {
     let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Failed("Usage limit reached".into()) };
     let waits = |app: &App| (0..1000).map(Ticket).find(|ticket| overview::shows_itself(app, &refused(*ticket)));
     let model = ModelChoice { provider: "standin".into(), id: "standin".into(), effort: None };
-    let spent = vec![types::Spent { model, ..types::Spent::default() }];
     let ticket = waits(&app).expect("the window asked with which model the report was written");
-    app.hear(&Update::Usage { ticket, spent }, &mut Tx::default());
+    app.hear(&Update::RanWith { ticket, model: Some(model) }, &mut Tx::default());
     app.poll(6.0, &mut Tx::default());
     let ticket = waits(&app);
     app.hear(&refused(ticket.expect("a model was asked")), &mut Tx::default());

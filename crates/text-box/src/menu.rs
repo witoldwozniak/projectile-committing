@@ -13,7 +13,7 @@ use crate::commands::{self, Own, What};
 use crate::draft::Rows;
 use crate::keep::Broken;
 use crate::written::{Chip, Written};
-use crate::{Asked, ONLY_ANSWERS, TextBoxHost, aside, choice, focus, least, ready, submit};
+use crate::{Asked, ONLY_ANSWERS, TextBoxHost, aside, choice, focus, is_there, least, ready, submit};
 
 /// A list that a button opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -368,15 +368,22 @@ pub(crate) fn pick_shown<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) 
     true
 }
 
+/// Whether there is a row `at`, and it is one that can be picked: others only say something.
+fn picks(rows: &[Row], at: usize) -> bool {
+    rows.get(at).is_some_and(|row| row.does.is_some())
+}
+
 fn chosen(rows: Vec<Row>, at: usize) -> Option<(Vec<Row>, usize)> {
     let at = at.min(rows.len().saturating_sub(1));
-    // A row that only says something can't be picked.
-    let next = (at..rows.len()).chain(0..at).find(|at| rows[*at].does.is_some());
+    let next = (at..rows.len()).chain(0..at).find(|at| picks(&rows, *at));
     Some((rows, next.unwrap_or(at)))
 }
 
 /// Opens `kind`, or closes it when it is open.
 pub fn open<H: TextBoxHost>(s: &mut H, session: &str, kind: Kind, tx: &mut Tx) {
+    if !is_there(s, session) {
+        return;
+    }
     if matches!(kind, Kind::Agent | Kind::Model | Kind::Effort | Kind::Permissions) && s.only_answers(session) {
         return s.say(ONLY_ANSWERS.into());
     }
@@ -471,13 +478,16 @@ pub(crate) fn close<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) {
 
 /// The keys of a list that shows: the arrows, Enter, Tab and Escape.
 pub(crate) fn key<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !is_there(s, session) {
+        return false;
+    }
     let held = ev.mods.cmd || ev.mods.alt || ev.mods.shift || ev.mods.ctrl;
     if held || !matches!(ev.key, Key::Up | Key::Down | Key::Enter | Key::Tab | Key::Escape) {
         return false;
     }
     let Some((mut rows, at)) = shown(s, session) else { return false };
-    let step = |to: usize| (to + 1..rows.len()).chain(0..=to).find(|at| rows[*at].does.is_some());
-    let back = |to: usize| (0..to).rev().chain((to..rows.len()).rev()).find(|at| rows[*at].does.is_some());
+    let step = |to: usize| (to + 1..rows.len()).chain(0..=to).find(|at| picks(&rows, *at));
+    let back = |to: usize| (0..to).rev().chain((to..rows.len()).rev()).find(|at| picks(&rows, *at));
     let to = match ev.key {
         Key::Down => step(at),
         Key::Up => back(at),
@@ -510,6 +520,9 @@ pub(crate) fn key<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, tx: &
 }
 
 pub(crate) fn pick<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut Tx) {
+    if !is_there(s, session) {
+        return;
+    }
     // The list of another text box may be open.
     let opened = s.text_box().menu.as_ref().filter(|open| open.session == session).map(|open| open.kind.clone());
     match (opened, typed(s, session)) {
@@ -519,7 +532,8 @@ pub(crate) fn pick<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mu
         }
         (Some(_), _) | (None, None) => {}
         (None, Some(Typed::Mention(at, _))) => {
-            let Does::Chip(chip, label) = does else { unreachable!("only chips are offered for an @") };
+            // It was offered for what stood there before.
+            let Does::Chip(chip, label) = does else { return };
             let draft = s.text_box_mut().draft_mut(session).expect("its list shows");
             draft.edit.undo_group(|edit| {
                 edit.replace_with_pill(at, chip.id(), &label);
@@ -547,7 +561,8 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         Does::Task(goal) => commands::task(s, session, &goal),
         Does::Remind(after, note) => commands::remind(s, session, after, &note),
         Does::Show(item) => commands::show(s, item, tx),
-        Does::Chip(..) => unreachable!("only what is typed offers one"),
+        // The @ that it was offered for is gone.
+        Does::Chip(..) => {}
         Does::Agent(agent) => choice::pick(s, session, |pick| pick.agent = Some(agent)),
         Does::Model(model) => choice::pick(s, session, |pick| pick.model = Some(model)),
         Does::Effort(effort) => choice::pick_effort(s, session, effort),

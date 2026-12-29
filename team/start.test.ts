@@ -1,7 +1,7 @@
 // The start script with a real OpenCode server, and stand-ins for the window, the model, Proton Pass and the desktop.
 
 import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync, statSync } from "node:fs"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, statSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { send } from "./control.ts"
@@ -529,7 +529,8 @@ test("a window that can't be opened is said, and the other stays", async () => {
 	expect(await serverRuns()).toBe(true)
 })
 
-test("a team without a window stays while its server can't say whether agents work", async () => {
+/** An OpenCode that is ready, and says nothing about its conversations and commands until the file `knows` is there. */
+const silentServer = () =>
 	standIn(`
 		const agents = ["coordinator", "builder", "reviewer"].map((id) => ({ id }))
 		const plugins = ["command-center.pull-requests", "command-center.canvas", "projectile-committing.setups", "projectile-committing.tasks", "projectile-committing.messages"]
@@ -540,14 +541,66 @@ test("a team without a window stays while its server can't say whether agents wo
 			const found = answer(new URL(url).pathname)
 			return found ? Response.json({ data: found }) : new Response("busy", { status: 503 })
 		} })`)
-	const team = start("--desktop")
+
+test("a team without a window stays while its server can't say whether agents work, and tells the user after a while", async () => {
+	silentServer()
+	const team = start("--desktop", { PROJECTILE_COMMITTING_SILENT_MS: "3000" })
 	await until("the window", () => windows().length === 1)
 	writeFileSync(join(home, "close"), "")
-	await Bun.sleep(3000)
+	await Bun.sleep(2000)
 	expect(team.exitCode).toBeNull()
+	expect(written("notices")).toBe("")
+	await until("the notice", () => written("notices") !== "")
+	await Bun.sleep(4000)
+	expect(team.exitCode).toBeNull()
+	expect(written("notices").match(/doesn't answer/g)).toHaveLength(1)
+	expect(written("notices")).not.toContain("keeps working")
 	writeFileSync(join(home, "knows"), "")
 	expect(await team.exited).toBe(0)
 	expect(written("problems")).toBe("")
+})
+
+test("in a terminal, the team stays when it can't be read what its conversations cost", async () => {
+	silentServer()
+	const team = start()
+	const input = team.stdin as Bun.FileSink
+	await until("the window", () => windows().length === 1)
+	writeFileSync(join(home, "close"), "")
+	await Bun.sleep(1500)
+	expect(team.exitCode).toBeNull()
+	input.write("\n")
+	input.flush()
+	await until("the window again", () => windows().length === 2)
+	input.end()
+	expect(await team.exited).toBe(0)
+})
+
+test("a message that nothing can show ends neither the windows nor the team", async () => {
+	window(MANY)
+	const team = await open(1)
+	rmSync(join(home, "bin/projectile-committing"))
+	rmSync(join(home, "bin/notify-send"))
+	expect(await send(join(home, ".local/share/projectile-committing/control.sock"), { kind: "open", fresh: true })).toBe(true)
+	await Bun.sleep(1500)
+	expect(team.exitCode).toBeNull()
+	expect(commandOf(pidOf(0))).not.toBe("")
+	expect(await serverRuns()).toBe(true)
+})
+
+test("the logs of open windows stay also when the home folder is reached through a link", async () => {
+	window(MANY)
+	const link = `${home}-link`
+	symlinkSync(home, link)
+	try {
+		await open(1, { HOME: link })
+		for (let at = 2; at <= 6; at++) {
+			await start("--desktop", { HOME: link }).exited
+			await until(`window ${at}`, () => windows().length === at)
+		}
+		expect(readdirSync(join(home, ".local/share/projectile-committing/logs"))).toHaveLength(6)
+	} finally {
+		rmSync(link)
+	}
 })
 
 test("a server that doesn't end when it is asked to is made to", async () => {

@@ -777,6 +777,8 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
     let gives = gives(task)
         .into_iter()
         .map(|(name, words)| line(name, words, if free && name == "Permissions" { look.waits } else { look.text }));
+    let missed = settled::missed(s, &record.id);
+    let missed = missed.map(|words| bits::note(look, words).color(look.waits).wrap_anywhere());
     let title = rune::text(format!("Start it like that? {}", task.goal)).font(text::NAME).color(look.text);
     col()
         .key(format!("waits-{}", record.id))
@@ -793,10 +795,10 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
                 .child(title.wrap_anywhere().shrink().min_w(0.0))
                 .child(look::badge(look, home::project_of(s, record)))
                 .child(spacer())
-                .children(settled::missed(s, &record.id).map(|words| bits::note(look, words).color(look.waits)))
                 .children(can_stop(s, record, task).then(|| stop(s, record, task)))
                 .child(start(s, record, task)),
         )
+        .children(missed)
         .children(gives)
         .children(changed_since(s, record, task).map(|words| line("Changed", words, look.waits)))
         .children(asked(s, record).map(|words| line("An agent says", words, look.muted)))

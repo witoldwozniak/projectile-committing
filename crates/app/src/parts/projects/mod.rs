@@ -270,7 +270,7 @@ impl PopupHost for App {
         &self.conversation.knobs
     }
     fn clock(&self) -> f64 {
-        self.clock
+        host::Host::clock(self)
     }
     fn project_badge(&self, _: &Pal, home: &str) -> Option<El> {
         Some(::projects::icon(self, home, 16.0))

@@ -8,7 +8,7 @@ use types::tracker::{Author, Content, Record, Report};
 use types::{ModelChoice, Ticket, Time};
 
 use crate::kept::{Kept, Said};
-use crate::policy::{AT_MOST_EVERY, NEARLY, NOTHING_WAITS, PART, REPORTS, STATEMENT};
+use crate::policy::{AT_MOST_EVERY, NEARLY, NOTHING, NOTHING_WAITS, PART, REPORTS, STATEMENT};
 
 /// A project that has a report.
 pub struct Source<'a> {
@@ -42,10 +42,16 @@ pub enum Need {
 /// With which model a report was written.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ran {
-    /// The harness was asked, with this ticket.
-    Asked(Ticket),
+    /// The harness was asked, with this ticket, at this time on the window's clock.
+    Asked(Ticket, f64),
     With(ModelChoice),
     Unknown,
+}
+
+impl Ran {
+    pub fn is_asked(&self, ticket: Ticket) -> bool {
+        matches!(self, Ran::Asked(asked, _) if *asked == ticket)
+    }
 }
 
 /// By the id and the revision of a report.
@@ -125,7 +131,11 @@ impl<'a> Source<'a> {
 
     /// Whether the newest report names something that waits for the user. That is what its agent says.
     pub fn names_waits(&self) -> bool {
-        self.newest().is_some_and(|newest| !plain(&report(newest).waits, PART).is_empty())
+        self.newest().is_some_and(|newest| {
+            let waits = plain(&report(newest).waits, PART).to_lowercase();
+            let waits = waits.trim_matches(|sign: char| !sign.is_alphanumeric());
+            !waits.is_empty() && !NOTHING.contains(&waits)
+        })
     }
 
     /// Whether the newest report says something else than the one that `said` was made from.
@@ -246,8 +256,19 @@ pub fn plain(words: &str, most: usize) -> String {
     let spelled = look::unseen::spelled(&line);
     let mut rest = &*spelled;
     while let Some(at) = rest.find("⟨U+") {
-        seen.push_str(&rest[..at]);
-        rest = rest[at..].find('⟩').map_or("", |end| &rest[at + end + '⟩'.len_utf8()..]);
+        let (before, after) = rest.split_at(at);
+        seen.push_str(before);
+        let digits = after["⟨U+".len()..].split_once('⟩').filter(|(digits, _)| {
+            (4..=6).contains(&digits.len()) && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+        });
+        // Somebody can also write this sign without anything unseen.
+        rest = digits.map_or_else(
+            || {
+                seen.push('⟨');
+                &after['⟨'.len_utf8()..]
+            },
+            |(_, rest)| rest,
+        );
     }
     seen.push_str(rest);
 
@@ -263,13 +284,18 @@ pub fn plain(words: &str, most: usize) -> String {
     line.chars().take(most - 1).collect::<String>().trim_end().to_owned() + "…"
 }
 
-/// How many marks can stand on a letter. No writing that the app is likely to meet needs more.
-const MARKS: usize = 2;
+/// How many marks can stand on a letter. In Hindi and its relatives a letter really has up to four.
+const MARKS: usize = 4;
 
-/// Marks that are drawn over the letter before them, whatever that is.
+/// Marks that are drawn over or under the letter before them. They are those of the scripts that people write to agents in,
+/// and those that go with any letter. Rust's own library doesn't know them.
 fn is_mark(sign: char) -> bool {
-    matches!(sign, '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{1ab0}'..='\u{1aff}' | '\u{1dc0}'..='\u{1dff}'
-        | '\u{20d0}'..='\u{20ff}' | '\u{fe20}'..='\u{fe2f}')
+    matches!(sign, '\u{300}'..='\u{36f}' | '\u{483}'..='\u{489}' | '\u{591}'..='\u{5c7}' | '\u{610}'..='\u{61a}'
+        | '\u{64b}'..='\u{65f}' | '\u{670}' | '\u{6d6}'..='\u{6ed}' | '\u{900}'..='\u{903}' | '\u{93a}'..='\u{93c}'
+        | '\u{93e}'..='\u{94f}' | '\u{951}'..='\u{957}' | '\u{e31}' | '\u{e34}'..='\u{e3a}' | '\u{e47}'..='\u{e4e}'
+        | '\u{eb1}' | '\u{eb4}'..='\u{ebc}' | '\u{ec8}'..='\u{ece}' | '\u{f71}'..='\u{f84}' | '\u{1ab0}'..='\u{1aff}'
+        | '\u{1cd0}'..='\u{1ce8}' | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20ff}' | '\u{302a}'..='\u{302f}'
+        | '\u{3099}'..='\u{309a}' | '\u{a8e0}'..='\u{a8f1}' | '\u{fe20}'..='\u{fe2f}')
 }
 
 /// Whether `text` says that nothing waits for the user, as far as [`NOTHING_WAITS`] knows how that is said.
