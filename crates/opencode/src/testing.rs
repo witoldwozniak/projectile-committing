@@ -100,7 +100,7 @@ fn call_words(what: &What) -> String {
         What::Send { session, .. } => format!("send {session}"),
         What::Stop { session, going, mark, .. } => {
             let going = if going.is_empty() { "" } else { " going on" };
-            format!("stop {session}{going}{}", if *mark { " everywhere" } else { "" })
+            format!("stop {session}{going}{}", if mark.is_some() { " everywhere" } else { "" })
         }
         What::Forget { session, .. } => format!("forget {session}"),
         What::GoOn(go_on) => {

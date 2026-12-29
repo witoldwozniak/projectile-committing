@@ -182,6 +182,7 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .child(strip)
         .child(look::line_across(look))
         .child(col().w_full().h(0.0).grow(1.0).min_h(0.0).child(content))
+        .children((at == 0).then(|| s.notice(session)).flatten())
         .children(sheet)
 }
 
@@ -375,6 +376,7 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
 pub fn layer<H: DisplayHost>(s: &H) -> Option<El> {
     let look: &Look = s.look();
     let (session, item) = s.display().over.as_ref()?;
+    let has_tabs = s.display().canvases.missing(session) != Some(&Missing::NoPlugin);
     let move_there = {
         let (session, item) = (session.clone(), item.clone());
         look::button(look, "over-move", "Show on the display").on_press(move |s: &mut H, tx: &mut Tx| {
@@ -392,7 +394,7 @@ pub fn layer<H: DisplayHost>(s: &H) -> Option<El> {
         .pr(space::S)
         .fill(look.side)
         .child(rune::text(title(s, session, item)).font(text::HEADING).color(look.text).truncate().grow(1.0).min_w(0.0))
-        .child(move_there)
+        .children(has_tabs.then_some(move_there))
         .child(close.on_press(|s: &mut H, _: &mut Tx| crate::close_dialog(s)));
     let dialog = col()
         .key("over")

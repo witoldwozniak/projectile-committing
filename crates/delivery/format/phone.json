@@ -1,0 +1,10 @@
+{
+  "asked": [{ "keep": "pairing_1" }, { "remove": "pairing_1" }],
+  "answers": [
+    { "kept": true },
+    { "kept": false },
+    { "removed": true },
+    { "removed": false },
+    { "problem": "The list of devices can't be saved: the disk is full." }
+  ]
+}

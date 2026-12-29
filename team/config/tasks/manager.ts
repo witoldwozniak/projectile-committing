@@ -757,7 +757,10 @@ export class Manager {
 	async #ended(record: Kept<Task>): Promise<boolean> {
 		const { id, fields, changed } = record
 		if (await this.#storage.get(`stop:${id}`)) return true
-		if ((await this.#word(id))?.stopped) {
+		const word = await this.#word(id)
+		if (word?.stopped) {
+			// It holds as long as the event is there. The window takes it back when it hears that there was nothing to stop.
+			if (await this.#cameLate(record, word)) return true
 			await this.#storage.set(`stop:${id}`, "new")
 			return true
 		}
@@ -1381,6 +1384,8 @@ export class Manager {
 		if (meddled && (!isUser(raw.changed.by) || (await this.#storage.get(`state:${raw.id}`)) === state || (await this.#storage.get(`stop:${raw.id}`)) === "told")) return this.#nameWorker(raw, made)
 		// Nothing starts until they say so themselves, whoever changed it since.
 		if (word?.stopped) return this.#putRight(record, word)
+		// A stop that only the record said, or whose event was taken back, was seen all the same.
+		if ((state === "working" || state === "needs_user") && !isUser(record.changed.by) && (await this.#storage.get(`stop:${record.id}`)) === "told" && !(await this.#storage.get(`start:${record.id}`))) return this.#putRight(record, { revision: 0, at: 0, stopped: "failed" })
 		if (!isUser(record.changed.by) || (await this.duels.waits(record.id))) return
 		if (await this.#isTheirs(record)) {
 			const seen = this.#seenAs(record)
@@ -1424,7 +1429,11 @@ export class Manager {
 		const { id, revision, fields } = record
 		const look = `${revision} ${word?.revision}`
 		if (this.#seen.get(id) === look || this.#locks.has(`task:${id}`)) return
-		if ((await this.#ended(record)) && (await this.#storage.get(`stop:${id}`)) === "new") {
+		if (word?.stopped && (await this.#cameLate(record, word))) {
+			// Its last words may still run.
+			const worker = await this.harness.session(fields.session!)
+			if (worker && works(worker)) await this.harness.stop(worker.id)
+		} else if ((await this.#ended(record)) && (await this.#storage.get(`stop:${id}`)) === "new") {
 			const session = fields.session!
 			const worker = await this.harness.session(session)
 			if (worker && works(worker)) await this.harness.stop(session)
@@ -1493,11 +1502,22 @@ export class Manager {
 		}
 	}
 
+	/** Whether the user stopped a task that was done already. It stays done, whatever is changed in it later, but nobody goes on with
+	 * it as long as their word is there. */
+	async #cameLate({ id, revision, fields }: Kept<Task>, word: Word): Promise<boolean> {
+		if (word.stopped !== "failed" || fields.state !== "done") return false
+		const key = `late:${id}`
+		const mark = `${this.tracker.history} ${word.revision}`
+		if (revision < word.revision && (await this.#storage.get(key)) !== mark) await this.#storage.set(key, mark)
+		return (await this.#storage.get(key)) === mark
+	}
+
 	/** The user stopped a task, and its record doesn't say so: it was changed since, or their window didn't get to it. */
 	async #putRight(record: Kept<Task>, word: Word) {
 		const { id, revision, fields, changed } = record
 		const wanted = word.stopped!
 		const open = fields.state === "working" || fields.state === "needs_user"
+		if (await this.#cameLate(record, word)) return
 		// The user may put it back for later. It still waits for them.
 		if (fields.state === wanted || (isUser(changed.by) && !open) || this.#locks.has(`task:${id}`)) return
 		if (revision < word.revision && Date.now() - word.at < BETWEEN_MS) return
@@ -1505,9 +1525,10 @@ export class Manager {
 		const as = (home && (await this.harness.coordinator(home))?.id) ?? fields.session ?? "tasks"
 		await this.#one(`task:${id}`, async () => {
 			const now = await this.#task(id)
-			if (now?.revision !== revision || (await this.#word(id))?.revision !== word.revision) return
+			if (now?.revision !== revision || (word.revision > 0 && (await this.#word(id))?.revision !== word.revision) || (await this.#storage.get(`stop:${id}`)) === "") return
 			if (revision > word.revision) {
-				const why = `The user ended it, and afterwards ${who(changed.by)} set it to "${fields.state}". Nobody works on it until the user starts it again.`
+				const how = word.revision > 0 ? `The user ended it, and afterwards ${who(changed.by)} set it to "${fields.state}".` : `Its Worker was stopped, but its record says "${fields.state}". The last change of it was by ${who(changed.by)}.`
+				const why = `${how} Nobody works on it until the user starts it again.`
 				await this.#do(id, [event(as, { project: fields.project, task: id, who: as, what: "decided", text: `Stays ended: ${line(fields.goal)}`, why }, id, revision, "put right")])
 			}
 			try {

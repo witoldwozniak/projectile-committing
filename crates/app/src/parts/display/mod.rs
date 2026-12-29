@@ -56,8 +56,14 @@ impl DisplayHost for App {
     fn duel(&self, duel: &str) -> El {
         ::duel::view(self, duel)
     }
-    fn edits(&self, path: &str) -> bool {
-        ::editors::editor(path).is_some()
+    fn edits(&self, file: &Id) -> bool {
+        editors::edits(self, file)
+    }
+    fn go_to(&mut self, file: &Id, lines: (u32, u32)) -> bool {
+        editors::go_to(self, file, lines)
+    }
+    fn other(&self, file: &Id) -> Option<El> {
+        editors::other(self, file)
     }
     fn edit(&mut self, file: &Id, tx: &mut Tx) {
         editors::needs(self, file, tx);
@@ -75,6 +81,9 @@ impl DisplayHost for App {
         let button = look::button(Host::look(self), "open-duel", "Duel: one task for several models");
         let duel = button.on_press(|s: &mut App, tx: &mut Tx| ::duel::open_start(s, tx));
         editors::buttons(self, session).into_iter().chain([duel]).collect()
+    }
+    fn notice(&self, session: &str) -> Option<El> {
+        editors::notice(self, session)
     }
     fn draws(&self, path: &str) -> bool {
         pdf::is(path)

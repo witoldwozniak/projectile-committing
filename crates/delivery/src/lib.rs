@@ -10,6 +10,7 @@ pub mod keeper;
 pub mod letters;
 pub mod memory;
 pub mod notices;
+pub mod phones;
 pub mod policy;
 pub mod service;
 pub mod sounds;

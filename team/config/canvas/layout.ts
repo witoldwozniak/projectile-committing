@@ -122,6 +122,13 @@ export function resize(canvas: Canvas, ratio: number): Canvas {
 	return { ...canvas, revision: canvas.revision + 1, ratio }
 }
 
+/** The file `from` has another name now. Its tab stays where it is. */
+export function renamed(canvas: Canvas, from: string, to: string): Canvas {
+	const revision = canvas.revision + 1
+	const rename = (tab: Tab): Tab => (tab.item.kind === "file" && tab.item.path === from ? { ...tab, item: { ...tab.item, path: to } } : tab)
+	return { ...canvas, revision, sides: canvas.sides.map((side) => ({ ...side, tabs: side.tabs.map(rename) })) }
+}
+
 /** What is on the display, for the agent. */
 export function describe(canvas: Canvas): string {
 	const words = (side: Side) =>
