@@ -7,6 +7,7 @@ import { Problem } from "../problem.ts"
 import { claude, models, protonPass, token, tools } from "./accounts.ts"
 import { agents } from "./agents.ts"
 import { git } from "./git.ts"
+import { passCli } from "./pass.ts"
 import { sound, uses } from "./programs.ts"
 
 /** What a row works on. The tests have one of their own. */
@@ -100,7 +101,7 @@ export interface Row {
 }
 
 /** In the order in which they stand in the window. */
-export const ROWS: Row[] = [uses, git, models, protonPass, token, agents, claude, tools, sound]
+export const ROWS: Row[] = [uses, git, models, passCli(), protonPass, token, agents, claude, tools, sound]
 
 /** The click on a button, with what was typed. */
 export interface Do {

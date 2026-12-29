@@ -25,6 +25,22 @@ test("the program starts the installed team with the installed window, and passe
 	expect(JSON.parse(await new Response(started.stdout).text())).toEqual([join(app, "bin/projectile-committing"), "--desktop", "--new"])
 })
 
+test("a program that is only in the user's own folder is found, but takes the place of none", async () => {
+	const home = join(app, "home")
+	for (const folder of ["other", "home/.local/bin"]) mkdirSync(join(app, folder), { recursive: true })
+	for (const file of ["home/.local/bin/mine", "home/.local/bin/both", "other/both"]) {
+		writeFileSync(join(app, file), "#!/bin/sh\n")
+		chmodSync(join(app, file), 0o755)
+	}
+	mkdirSync(join(app, "team"), { recursive: true })
+	writeFileSync(join(app, "team/start.ts"), `console.log(JSON.stringify(["mine", "both"].map((name) => Bun.which(name))))`)
+	const program = join(app, "projectile-committing")
+	writeFileSync(program, launcher(app, process.execPath))
+	chmodSync(program, 0o755)
+	const started = Bun.spawn([program], { stdout: "pipe", env: { HOME: home, PATH: `${join(app, "other")}:${process.env.PATH}` } })
+	expect(JSON.parse(await new Response(started.stdout).text())).toEqual([join(home, ".local/bin/mine"), join(app, "other/both")])
+})
+
 test("a missing Bun is said in a window", async () => {
 	writeFileSync(join(app, "bin/projectile-committing"), `#!/bin/sh\necho "$1: $2"\n`)
 	const program = join(app, "projectile-committing")

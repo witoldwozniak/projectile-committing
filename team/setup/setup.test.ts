@@ -1,11 +1,12 @@
 // The rows of the page "Set up", on computers that don't exist, and the program that the window talks with on this one.
 
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { computer } from "../needs.ts"
 import { author } from "./git.ts"
+import { passCli } from "./pass.ts"
 import { DNF, PKEXEC } from "./programs.ts"
 import { carryOut, lacks, look, ROWS, type At, type Row } from "./rows.ts"
 import { here } from "./run.ts"
@@ -169,6 +170,54 @@ test("a row that can't be checked says why, hides no other and blocks nothing", 
 
 test("each row has a name of its own", () => {
 	expect(new Set(ROWS.map(({ id }) => id)).size).toBe(ROWS.length)
+})
+
+// Proton Pass
+
+test("Proton Pass' program is downloaded, and only the right one is put in place", async () => {
+	const program = "#!/bin/sh\necho pass\n"
+	const given = { body: program, status: 200 }
+	const server = Bun.serve({ port: 0, fetch: () => new Response(given.body, { status: given.status }) })
+	try {
+		// Without the stand-in that the other tests have in `bin`.
+		const own = join(home, "own")
+		const folder = join(own, ".local/bin")
+		const at: At = { ...having([]).at, fetch, computer: { ...computer, home: own, exists: (path) => path.startsWith(own) && existsSync(path), which: (name) => Bun.which(name, { PATH: folder }) } }
+		const row = passCli({ version: "1", url: `http://127.0.0.1:${server.port}/pass-cli`, sha256: new Bun.CryptoHasher("sha256").update(program).digest("hex") })
+		const does = () => click(at, "pass-cli", {}, nothing, [row])
+		expect((await look(at, [row]))[0]!.state).toBe("missing")
+		// The team starts without it.
+		expect(await lacks(at, [row])).toBe(false)
+		given.status = 503
+		expect(await does()).toContain("failed: it answered 503. Nothing was installed")
+		given.status = 200
+		given.body = "something else"
+		expect(await does()).toContain("isn't the program that this app knows")
+		expect(existsSync(folder)).toBe(false)
+		given.body = program
+		expect(await does()).toBeUndefined()
+		expect(readdirSync(folder)).toEqual(["pass-cli"])
+		expect(Bun.spawnSync([join(folder, "pass-cli")]).stdout.toString()).toBe("pass\n")
+		expect((await look(at, [row]))[0]!.state).toBe("there")
+		// One that is there already is never replaced, also not when it isn't found where programs are looked for.
+		writeFileSync(join(folder, "pass-cli"), "the user's own")
+		const unseen: At = { ...at, computer: { ...at.computer, which: () => null } }
+		expect((await look(unseen, [row]))[0]).toMatchObject({ state: "missing", says: expect.stringContaining(join(folder, "pass-cli")) })
+		expect((await look(unseen, [row]))[0]!.button).toBeUndefined()
+		expect(await click(unseen, "pass-cli", {}, nothing, [row])).toContain("is there already")
+		// It came during the download, or is a link that leads nowhere at the moment.
+		const blind: At = { ...unseen, computer: { ...unseen.computer, exists: () => false } }
+		expect(await click(blind, "pass-cli", {}, nothing, [row])).toContain("is there already")
+		expect([readFileSync(join(folder, "pass-cli"), "utf8"), readdirSync(folder)]).toEqual(["the user's own", ["pass-cli"]])
+		const elsewhere: At = { ...unseen, computer: { ...unseen.computer, exists: (path) => path === "/usr/local/bin/pass-cli" } }
+		expect(await click(elsewhere, "pass-cli", {}, nothing, [row])).toContain("/usr/local/bin/pass-cli is there already")
+		// It is there, so nothing is fetched again.
+		given.status = 500
+		expect(await does()).toBeUndefined()
+	} finally {
+		server.stop(true)
+	}
+	expect(await click({ ...having([]).at, computer: { ...computer, home: join(home, "other"), exists: () => false, which: () => null } }, "pass-cli", {}, nothing, [passCli({ version: "1", url: `http://127.0.0.1:${server.port}/pass-cli`, sha256: "" })])).toContain("Nothing was installed")
 })
 
 // The program
