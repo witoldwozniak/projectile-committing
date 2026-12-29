@@ -153,7 +153,7 @@ fn write_in_a_window(seed: u64) -> Did {
         did: Did::default(),
     };
     // The order of news, keys and what is drawn has to be the one of the window: `frame` does all three.
-    writer.used.drawn.poll = Some(crate::poll);
+    writer.used.drawn.poll = Some(App::poll);
     writer.settle();
     writer.writes = writer.keyboard();
     for _ in 0..LONG {

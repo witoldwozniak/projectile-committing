@@ -477,7 +477,8 @@ fn typed<H: ApprovalsHost>(s: &H, request: &str) -> Option<Typed> {
     Some(Typed { session: given.session.clone(), words: given.typed()? })
 }
 
-/// Puts what was typed for a question that is gone into the text box, and says so.
+/// Puts what was typed for a question that is gone into the text box, and says so. `dev/whole.ts` looks for these words, to
+/// see that nobody reads them after an answer that was taken.
 fn give_back<H: ApprovalsHost>(s: &mut H, typed: Typed, tx: &mut Tx) {
     let Typed { session, words } = typed;
     let here = match s.place() {
