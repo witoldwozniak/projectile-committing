@@ -347,6 +347,8 @@ export function data(root, port) {
     field = make("textarea");
     field.value = typed ?? (at.cell === undefined ? "" : wordsOf(at.cell));
     field.setAttribute("aria-label", "Cell");
+    const column = open.columns[picked.column].name;
+    field.dataset.where = picked.row < 0 ? `the name of the column "${column}"` : `row ${picked.row + 1}, "${column}"`;
     spot.append(field);
     spot.classList.add("typed");
     field.focus();

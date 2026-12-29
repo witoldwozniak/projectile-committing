@@ -77,8 +77,12 @@ files that are read whole.
 
 **When it crashes or is killed**, the next window has the same from copies, which are at most about a second old
 (`copies` in `src/lib.rs`, `crates/app/src/crash.rs`). When two windows left something in one file, the second one waits for
-the window after the next. What is still open in a page, such as a cell or a text that somebody types, is known only to the
-page, and a crash takes it. Data and 3D Builds write each finished change into the file at once.
+the window after the next. Data and 3D Builds write each finished change into the file at once.
+
+What is still open in a page, such as a cell, a text or a comment that somebody types, is in no change yet. The page sends it
+to the window half a second after it changed (`web/words.ts`), which has a copy of it too. When the page or the window is
+gone before it was taken in, it stands above the file with "Copy" (`src/words.rs`). Nobody puts it back by itself. A
+whiteboard has a text in the file while it is typed, and a document every letter.
 
 ## Two ways to a file
 

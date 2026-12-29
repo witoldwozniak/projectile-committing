@@ -20,6 +20,8 @@
 //! - `POST copy?viewer=2` takes `{"text": "…", "html": "…", "image": "…"}` to the clipboard, and `POST paste?viewer=2` gives
 //!   the same from there. The image is PNG in Base64, and all but the text can be missing. Only when the answer to `open` had `"clipboard": true`: the
 //!   window has the clipboard then, because the display's browser can't use it for a page like these.
+//! - `POST words?viewer=2` takes all that somebody types and that is in no change yet: `[{"where": "cell B4", "text": "…"}]`.
+//!   An empty list says that nothing is open any more. When the page is gone, that is left of it ([`crate::words`]).
 //! - `POST busy?viewer=2&now=1` says that the user is in the middle of something that isn't in any change yet, such as an
 //!   open cell, and `now=0` that they aren't any more.
 //! - `GET finish?viewer=2` is answered with 200 once the file is about to be closed, and with 204 when it wasn't for a
@@ -37,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use types::agents::Waker;
 
+use crate::words::Words;
 use crate::{Answers, Asset};
 
 /// How long a question for the next turn stays open.
@@ -84,6 +87,10 @@ struct Desk {
     /// The file was closed.
     gone: bool,
     busy: bool,
+    /// What the user types there and that is in no change yet.
+    words: Vec<Words>,
+    /// The same of a page that is gone, when nobody has taken it yet.
+    left: Vec<Words>,
     /// The connections on which the page waits for an answer. One that it has closed says that the page is gone.
     waiting: Vec<(u64, TcpStream)>,
     /// The page is asked to finish, and has done so.
@@ -260,6 +267,21 @@ impl Page {
         (desk.busy, desk.finished)
     }
 
+    /// What the user types there and that is in no change yet.
+    pub fn words(&self) -> Vec<Words> {
+        self.open.desk().words.clone()
+    }
+
+    /// The same, of a page that is gone: it belongs to whoever takes it. `now`: the one that is there is gone too.
+    pub fn left(&self, now: bool) -> Vec<Words> {
+        let mut desk = self.open.desk();
+        let mut left = std::mem::take(&mut desk.left);
+        if now {
+            left.append(&mut desk.words);
+        }
+        left
+    }
+
     /// Whether the page is known to be gone. One that hangs isn't, and neither is one that was between two questions.
     pub fn is_gone(&self) -> bool {
         let desk = self.open.desk();
@@ -382,7 +404,7 @@ fn read(stream: &TcpStream, at: SocketAddr) -> Option<Asked> {
     let first = next(&mut head)?;
     let (method, target) = first.strip_suffix(" HTTP/1.1")?.split_once(' ')?;
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let most = if path.ends_with("/ask") || path.ends_with("/tell") { MOST_WORDS } else { MOST_BODY };
+    let most = if ["/ask", "/tell", "/words"].iter().any(|end| path.ends_with(end)) { MOST_WORDS } else { MOST_BODY };
     let mut length = 0;
     let mut host = false;
     loop {
@@ -433,6 +455,8 @@ fn reply(asked: &Asked, line: &TcpStream, pages: &Pages) -> Reply {
             desk.given.clear();
             // What another page was in the middle of is lost with it.
             desk.busy = false;
+            let words = std::mem::take(&mut desk.words);
+            desk.left.extend(words);
             open.turned.notify_all();
             Reply::Json(json!({"viewer": desk.viewer, "clipboard": open.clipboard}))
         }
@@ -474,6 +498,7 @@ fn reply(asked: &Asked, line: &TcpStream, pages: &Pages) -> Reply {
             desk.sent.push((sent, from));
             if number("last") == Some(1) {
                 desk.busy = false;
+                desk.words.clear();
             }
             drop(desk);
             (open.waker)();
@@ -514,6 +539,17 @@ fn reply(asked: &Asked, line: &TcpStream, pages: &Pages) -> Reply {
             }
             let Some(answers) = answers.as_mut() else { return UNKNOWN };
             Reply::Json(answers.answer(ask).map_or_else(|why| json!({"error": why}), |ok| json!({"ok": ok})))
+        }
+        (true, "words") => {
+            let Ok(words) = serde_json::from_slice::<Vec<Words>>(&asked.body) else { return ODD };
+            let mut desk = open.desk();
+            if desk.gone || number("viewer") != Some(desk.viewer) {
+                return GONE;
+            }
+            desk.words = words;
+            drop(desk);
+            (open.waker)();
+            NOTHING
         }
         (true, "copy") if open.clipboard => {
             let Ok(mut clip) = serde_json::from_slice::<Clip>(&asked.body) else { return ODD };
@@ -669,6 +705,35 @@ mod tests {
         assert!(page.is_busy().0);
         assert_eq!(to("POST", "change?viewer=1&last=1", &change(1)), 204);
         assert!(!page.is_busy().0);
+    }
+
+    #[test]
+    fn what_is_open_in_a_page_is_left_of_it() {
+        let (server, page, _) = page("one");
+        let at = format!("/{}/", page.token);
+        let to = |method: &str, path: &str, body: &str| ask(&server, method, &format!("{at}{path}"), "", body).0;
+        let words = |text: &str| json!([{"where": "cell B4", "text": text}]).to_string();
+        let texts = |all: Vec<Words>| all.into_iter().map(|words| words.text).collect::<Vec<_>>();
+        to("POST", "open", "");
+        to("GET", "next?viewer=1", "");
+        assert_eq!(to("POST", "words?viewer=1", &words("ha")), 204);
+        assert_eq!(to("POST", "words?viewer=1", &words("half")), 204);
+        assert_eq!((texts(page.words()), texts(page.left(false))), (vec!["half".to_owned()], vec![]));
+        // The page is gone without a word, and is there again.
+        to("POST", "open", "");
+        assert_eq!((page.words().len(), texts(page.left(false))), (0, vec!["half".to_owned()]));
+        assert!(page.left(false).is_empty(), "only once");
+        assert_eq!(to("POST", "words?viewer=1", &words("late")), 410);
+        // This one took it in before it was left.
+        to("GET", "next?viewer=2", "");
+        to("POST", "words?viewer=2", &words("done"));
+        assert_eq!(to("POST", "change?viewer=2&last=1", &change(1)), 204);
+        to("POST", "open", "");
+        assert!(page.left(false).is_empty());
+        assert_eq!(to("POST", "words?viewer=3", "odd"), 400);
+        // The file is closed while the page hangs.
+        to("POST", "words?viewer=3", &words("way"));
+        assert_eq!(texts(page.left(true)), ["way"]);
     }
 
     #[test]

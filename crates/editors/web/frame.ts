@@ -1,6 +1,7 @@
 // What every editor in a browser has in common: how it gets its file and hands back what the user changed. The other side
 // is ../src/server.rs, which says what is asked and answered.
 import { useWindowsClipboard } from "./clipboard"
+import { type Words, fields } from "./words"
 
 export interface Editor {
   /** Shows the text of the file, in place of what is shown. `first` is the first time. Whatever the editor makes of the
@@ -16,6 +17,8 @@ export interface Editor {
   /** The file is about to be closed: take in what is still open, such as a cell that somebody types in. What `text` says
    * after that is sent. */
   finish?(): void | Promise<void>
+  /** What somebody types and `text` doesn't have yet, for an editor whose fields of the page don't have it. */
+  open?(): Words[]
 }
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms))
@@ -127,6 +130,8 @@ export function connect(editor: Editor): () => void {
   // The window has asked this page to finish, so it waits by itself and may end it.
   let finishing = false
   let closing = false
+  // What is open, as the window last heard it.
+  let heard = "[]"
 
   /** Sends what the user changed since the last time, until there is nothing more. */
   async function send() {
@@ -167,6 +172,18 @@ export function connect(editor: Editor): () => void {
       // Told anew with the next change.
       told = !busy
     })
+  }
+
+  /** Tells the window what is open, so that the words outlive this page. */
+  async function tellOpen() {
+    if (!viewer || over) return
+    const open = JSON.stringify(editor.open?.() ?? fields())
+    if (open === heard) return
+    const before = heard
+    heard = open
+    const answer = await post(`words?viewer=${viewer}`, open).catch(() => {})
+    // It is told again the next time.
+    if (answer?.status !== 204 && heard === open) heard = before
   }
 
   function changed() {
@@ -234,6 +251,7 @@ export function connect(editor: Editor): () => void {
       await editor.finish?.()
       changed()
       while ((touched || sending) && !over) await wait(10)
+      await tellOpen()
       finishing = false
       await post(`finished?viewer=${viewer}`, "").catch(() => undefined)
     }
@@ -244,6 +262,7 @@ export function connect(editor: Editor): () => void {
   function left() {
     if (over || turn < 0) return
     editor.finish?.()
+    tellOpen()
     const after = editor.text()
     if (after === sent) return
     // What the editor still holds on to isn't in this, and the window has to know.
@@ -277,6 +296,8 @@ export function connect(editor: Editor): () => void {
   }
   run()
   last()
+  // A test of this file alone has no page.
+  if (globalThis.document) setInterval(tellOpen, 500)
   return changed
 }
 

@@ -2482,6 +2482,40 @@ fn a_copy_that_nobody_can_read_stays() {
     assert_eq!(copies(&folder).len(), 2);
 }
 
+#[test]
+fn what_was_open_in_a_page_is_there_after_a_crash_and_after_closing() {
+    use std::io::{Read as _, Write as _};
+    let (mut app, _) = shows("a.sheet.json");
+    let sheet = ::editors::editor("a.sheet.json").unwrap().blank();
+    let base64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, sheet);
+    arrives(&mut app, &base64);
+    app.poll(0.0, &mut Tx::default());
+    // As the page does.
+    let address = app.display.editors.state.address("/work", "a.sheet.json").expect("it has a page").to_owned();
+    let (host, path) = address.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let post = |to: &str, body: &str| {
+        let mut stream = std::net::TcpStream::connect(host).unwrap();
+        let length = body.len();
+        write!(stream, "POST /{path}{to} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {length}\r\n\r\n{body}").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 20"), "{answer}");
+    };
+    post("open", "");
+    post("words?viewer=1", r#"[{"where": "cell B4", "text": "half a number"}]"#);
+    let folder = app.kept.folder().to_owned();
+    within(&mut app, 0.0, |_| copied(&folder, "half a number"));
+    crash(app);
+    let mut next = next_window(&folder);
+    assert!(next.problem.take().is_some_and(|said| said.contains("a.sheet.json")));
+    within(&mut next, 1.0, |_| copied(&folder, "half a number"));
+    next.quit();
+    assert!(copies(&folder).is_empty());
+    let last = next_window(&folder);
+    let left = ::editors::words::to_keep(&last.display.editors.state);
+    assert_eq!((&left[0]["where"], &left[0]["text"]), (&json!("cell B4"), &json!("half a number")));
+}
+
 /// The process of [`what_was_typed_is_there_after_a_kill`].
 #[test]
 #[ignore = "another test runs it, and kills it"]

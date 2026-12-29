@@ -50,6 +50,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("editors/doc-unsaved", "A document that the disk didn't take", size, unsaved, doc),
         Scene::new("editors/shut", "A whiteboard that can't be changed without a loss", (740.0, 300.0), shut, board),
         Scene::new("editors/page", "The place for an editor that runs in a browser", (740.0, 300.0), page, board),
+        Scene::new("editors/words", "What was open in a page when the app crashed", (740.0, 300.0), words_left, board),
         Scene::new("editors/doc-lines", "Lines that an agent named, in the middle of a document", size, named, doc),
         Scene::new("editors/new", "A new document, which goes to the trash unless it is kept", size, fresh, new_doc),
         Scene::new(
@@ -61,6 +62,20 @@ pub fn scenes() -> Vec<Scene> {
         ),
         Scene::new("editors/trash", "What \"+\" offers, with the temporary files open", (740.0, 300.0), thrown, plus),
     ]
+}
+
+/// The window after a crash. Somebody was typing in a cell, and in another file.
+fn words_left(look: Look) -> Window {
+    let mut stage = page(look);
+    copies::take_over(&mut stage, words_of_a_crash()).expect("it can be read");
+    stage
+}
+
+fn words_of_a_crash() -> serde_json::Value {
+    json!({"words": [
+        {"directory": FOLDER, "path": BOARD, "where": "cell B4", "text": "Two lamps for the harbor side, and one spare"},
+        {"directory": FOLDER, "path": "other.sheet.json", "where": "cell A1", "text": "Doors"},
+    ]})
 }
 
 const NEW: &str = ".projectile/new/Document.md";
@@ -479,6 +494,45 @@ mod tests {
         assert_eq!(written(&next).last(), Some(&("zero\none\ntwo\n", Some("9"))));
         taken(&mut next, Ok(()));
         assert_eq!(next.kept[UNSAVED], json!([]));
+    }
+
+    #[test]
+    fn what_was_open_in_a_page_stands_above_its_file_until_the_user_forgets_it() {
+        let names = |stage: &mut Window| {
+            copies::changed(&mut stage.part).into_iter().map(|(name, make)| (name, make.is_some())).collect::<Vec<_>>()
+        };
+        let mut stage = words_left(Look::dark());
+        let says = |done: &host::Done| matches!(done, host::Done::Said(words) if words.contains("other.sheet.json"));
+        assert!(stage.done.iter().any(says), "{:?}", stage.done);
+        copies::take_over(&mut stage, words_of_a_crash()).unwrap();
+        assert_eq!(names(&mut stage), [("found".to_owned(), true)], "a crash of this window loses nothing either");
+        assert_eq!(words::to_keep(&stage.part).as_array().unwrap().len(), 2, "each is there once");
+        let mut drawn = host::draw(stage, (740.0, 300.0), board);
+        let shown = host::words(&mut drawn);
+        assert!(
+            shown.contains("This was open in cell B4") && shown.contains("Two lamps for the harbor side"),
+            "{shown}"
+        );
+        assert!(!shown.contains("Doors"), "that is of another file");
+        host::click(&mut drawn, &format!("words-forget-{BOARD}"));
+        assert!(!host::words(&mut drawn).contains("This was open"));
+        let kept = words::to_keep(&drawn.state.part);
+        assert_eq!(kept.as_array().unwrap().len(), 1);
+
+        // The next window gets it from one that closed, too.
+        let place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+        let next = |kept| {
+            let mut next = Stage::new(State::default(), Look::dark(), &recordings::lighthouse(), place.clone());
+            next.kept.insert(words::OPEN.into(), kept);
+            restore(&mut next, &mut Tx::default());
+            next
+        };
+        let mut second = next(kept.clone());
+        assert_eq!(words::to_keep(&second.part), kept);
+        copies::written(&mut second);
+        assert_eq!(second.kept[words::OPEN], json!([]), "this window has a copy");
+        let odd = next(json!("odd"));
+        assert_eq!((to_keep(&odd.part), &odd.kept[words::OPEN]), (None, &json!("odd")), "what can't be read stays");
     }
 
     #[test]
