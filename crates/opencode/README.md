@@ -117,8 +117,8 @@ What to know about the rest:
   add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes
   back as `NotSent` with its files. Until the last change is done and a new list has arrived, the queue is told as the
   person left it: a list without a message doesn't say then that the agent read it. When nothing was taken out for a
-  change that failed, the queue is as before at once. After a Stop what goes back doesn't wake the agent. When that
-  stops halfway, the command is refused with `Unsure`; any other refusal means that nothing was changed. A message that
+  change that failed, the queue is as before at once. When a change stops halfway, the command is refused with `Unsure`;
+  any other refusal means that nothing was changed. After a Stop what goes back doesn't wake the agent. A message that
   was taken back, here or in another window, goes from the conversation when the server says so.
 - **`Stop`** ends the run and nothing else starts. A message that the server didn't confirm yet is taken back and comes
   back as `NotSent`, unless the agent has read it: then it stands in the conversation, and the run it began is stopped.
