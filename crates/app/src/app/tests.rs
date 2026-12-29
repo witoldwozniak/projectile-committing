@@ -1490,6 +1490,37 @@ fn a_key_never_lands_in_a_message_or_a_file() {
     }
 }
 
+/// They wrote their name for Git, left, and come back with the token ready. It must not stand in the field for the name, where
+/// everybody can read it.
+#[test]
+fn the_page_set_up_gives_nobody_the_keyboard_when_it_opens() {
+    let (mut app, _, _folder) = on_setup();
+    exists(&mut app);
+    let example: serde_json::Value = serde_json::from_str(include_str!("../../../../format/setup.json")).unwrap();
+    let rows = || serde_json::from_value::<setup::Tell>(example["tells"]["rows"].clone()).unwrap();
+    app.setting_up.instead = Some(json!(["/bin/cat"]).to_string());
+    let mut drawn = in_window(app, (1200.0, 2000.0));
+    drawn.on_key = Some(crate::on_key);
+    let frames = |drawn: &mut rune::Runtime<App>| (0..9).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let press = |drawn: &mut rune::Runtime<App>, key: rune::Key| {
+        drawn.key(rune::KeyEvent { key, mods: rune::Mods::NONE });
+        frames(drawn);
+    };
+    drawn.update(|s, tx| s.go(Place::SetUp, tx));
+    drawn.update(|s, _| setup::hear(s, rows()));
+    frames(&mut drawn);
+    host::click(&mut drawn, "setup-git-name");
+    "Ada".chars().for_each(|letter| press(&mut drawn, rune::Key::Text(letter.to_string())));
+    drawn.update(|s, tx| s.go(Place::Session(ROOT.into()), tx));
+    frames(&mut drawn);
+    drawn.update(|s, tx| s.go(Place::SetUp, tx));
+    drawn.update(|s, _| setup::hear(s, rows()));
+    frames(&mut drawn);
+    "lamp-oil".chars().for_each(|letter| press(&mut drawn, rune::Key::Text(letter.to_string())));
+    let words = host::words(&mut drawn);
+    assert!(words.contains("Ada") && !words.contains("lamp-oil"), "{words}");
+}
+
 /// Whoever has the key ready pastes or types it right after the click, and doesn't look first whether the field has the keyboard.
 #[test]
 fn a_key_that_is_typed_right_after_the_click_is_in_its_field() {

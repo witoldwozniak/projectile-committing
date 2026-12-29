@@ -169,14 +169,30 @@ pub struct State {
 }
 
 impl State {
-    /// Forgets whatever secret was typed and not sent, such as when the page is left. Returns whether there was any.
-    pub fn forget(&mut self) -> bool {
+    /// Forgets whatever secret was typed and not sent. Returns whether there was any.
+    fn forget(&mut self) -> bool {
         let mut any = false;
         for edit in self.edits.values_mut().filter(|edit| edit.is_secure() && !edit.text.is_empty()) {
             *edit = TextEdit::new("").secure();
             any = true;
         }
         any
+    }
+
+    /// The page is left. A field that had the keyboard doesn't take it by itself when the page is opened again: a token that
+    /// is typed then could stand there for everybody to read.
+    pub fn leave(&mut self) -> bool {
+        self.edits.values_mut().for_each(|edit| edit.focused = false);
+        self.forget()
+    }
+
+    /// The same for fields that went with their row's state, and may come back while something else is typed.
+    fn unfocus_hidden(&mut self) {
+        let shows = |id: &String| {
+            let row = self.rows.iter().flatten().find(|row| row.id == *id);
+            row.is_some_and(|row| row.state != Is::There || self.changes.contains(id))
+        };
+        self.edits.iter_mut().filter(|((row, _), _)| !shows(row)).for_each(|(_, edit)| edit.focused = false);
     }
 
     pub fn is_busy(&self) -> bool {
@@ -266,6 +282,7 @@ pub fn hear<H: SetupHost>(s: &mut H, tell: Tell) {
             state.does = None;
         }
     }
+    state.unfocus_hidden();
 }
 
 /// The program has ended or can't be started, and `why`.
