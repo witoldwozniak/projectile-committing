@@ -105,6 +105,7 @@ pub(crate) fn all() -> Vec<Made> {
             unsent_asks,
         ),
         scene("text-box/copy", "A copy of a conversation is ready", (760.0, 110.0), copied),
+        scene("text-box/was-in", "Words of a conversation that was deleted", (760.0, 110.0), was_in),
         scene("text-box/aside", "Drafts that were put aside", WIDE, put_aside),
         scene("text-box/later", "Messages with another model wait here until the turn is over", WIDE, later),
         scene("text-box/later-touch", "The same for fingers", (390.0, 560.0), |look| later(look.for_touch())),
@@ -202,6 +203,17 @@ pub(crate) fn with(look: Look, session: &str, text: &str) -> Window {
     let edit = &mut stage.part.draft_mut(session).expect("just made").edit;
     *edit = TextEdit::new(text);
     edit.focused = true;
+    stage
+}
+
+/// Its conversation was deleted, and the words stand in a new one.
+pub(crate) fn was_in(look: Look) -> Window {
+    let stage = with(look, SESSION, "Plant the roses beside the gate, and not");
+    let moved = stage.part.draft(SESSION).expect("just made");
+    let mut moved = moved.moved_to("ses_new".into(), types::Deleted { name: Some("rose-bed".into()) });
+    moved.edit.focused = true;
+    let mut stage = Window { place: Place::Session("ses_new".into()), ..stage };
+    stage.part.insert(moved);
     stage
 }
 

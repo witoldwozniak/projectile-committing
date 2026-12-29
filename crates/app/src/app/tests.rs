@@ -330,7 +330,8 @@ fn text_written_in_a_conversation_that_was_deleted_moves_to_a_new_one() {
     assert_ne!(app.here(), ROOT);
     assert_eq!(app.writing().unarrived_text(), "on its way\n\nhalf a thought");
     assert_eq!(app.writing().edit.text, "half a thought", "the other one stays a message of its own");
-    assert_eq!(app.chat_trouble().len(), 1);
+    let was_in = |app: &App| app.writing().summary().was_in.map(|was| was.says());
+    assert_eq!(was_in(&app).unwrap(), format!("These words were in #{ROOT}, which was deleted."));
     hear(&mut app, Incoming::SendFailed { session: ROOT.into(), id, error: refused() });
     assert!(app.info().is_none(), "the next message starts it");
 
@@ -341,6 +342,71 @@ fn text_written_in_a_conversation_that_was_deleted_moves_to_a_new_one() {
     delete(&mut app, ROOT);
     let drafts: Vec<String> = app.drafts_in("/work").into_iter().map(|draft| draft.unarrived_text()).collect();
     assert_eq!(drafts, ["another thought", "on its way\n\nhalf a thought"]);
+}
+
+/// Words of the user are never thrown away, also those that aren't in the text box yet.
+#[test]
+fn a_comment_that_is_being_written_moves_with_the_words_of_a_deleted_conversation() {
+    let comment =
+        |session: &str, text: &str| json!({"session": session, "path": "src/lamp.rs", "lines": [16, 18], "text": text});
+    let comments =
+        [comment(ROOT, "Brighter "), comment(ROOT, " "), comment(ROOT, "And round"), comment("ses_other", "Stays")];
+    for (opened, words) in [(true, "half a thought"), (true, ""), (false, "")] {
+        let mut app = app();
+        arrive(&mut app, vec![session("ses_other", None, "/work", 2), session(ROOT, None, "/work", 1)]);
+        if opened {
+            app.open(ROOT, &mut Tx::default());
+            app.writing_mut().edit = TextEdit::new(words);
+        }
+        app.open("ses_other", &mut Tx::default());
+        if !opened {
+            app.text_box.state.remove(ROOT);
+        }
+        ::display::copies::take_over(&mut app, json!({ "comments": comments })).unwrap();
+        delete(&mut app, ROOT);
+        let drafts = app.drafts_in("/work");
+        assert_eq!(drafts.len(), 1, "{opened} {words}");
+        let moved = "src/lamp.rs:16-18: Brighter\nsrc/lamp.rs:16-18: And round";
+        let wanted = if words.is_empty() { moved.to_owned() } else { format!("{words}\n{moved}") };
+        assert_eq!(drafts[0].unarrived_text(), wanted);
+        assert_eq!(drafts[0].summary().was_in, Some(types::Deleted { name: Some(ROOT.into()) }));
+        let left = [ROOT, "ses_other"].map(|session| display::forget(&mut app, session).len());
+        assert_eq!(left, [0, 1], "those of others stay");
+    }
+}
+
+/// Nobody sees where the words go while they are on another page.
+#[test]
+fn words_of_a_conversation_that_was_deleted_elsewhere_are_found_on_home() {
+    let says = format!("These words were in #{ROOT}, which was deleted.");
+    let mut app = app();
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1), session("ses_other", None, "/work", 2)]);
+    app.open(ROOT, &mut Tx::default());
+    app.writing_mut().edit = TextEdit::new("half a thought");
+    app.open("ses_other", &mut Tx::default());
+    delete(&mut app, ROOT);
+    app.open_start(&mut Tx::default());
+    let instead = app.drafts_in("/work")[0].session.clone();
+    let mut drawn = in_window(app, (1300.0, 900.0));
+    let settle = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    settle(&mut drawn);
+    let said = host::words(&mut drawn);
+    assert!(said.contains(&says) && said.contains("half a thought"), "{said}");
+    host::click(&mut drawn, &format!("waits-{instead}"));
+    settle(&mut drawn);
+    assert_eq!((drawn.state.here(), &*drawn.state.writing().edit.text), (&*instead, "half a thought"));
+    assert!(drawn.presented(&format!("was-in-{instead}")).is_some());
+
+    // The user looks elsewhere once more, and it still says so.
+    drawn.update(|s, tx| s.open("ses_other", tx));
+    drawn.update(|s, tx| s.open(&instead, tx));
+    settle(&mut drawn);
+    assert!(host::words(&mut drawn).contains(&says));
+    host::click(&mut drawn, &format!("was-in-close-{instead}"));
+    drawn.update(|s, tx| s.open_start(tx));
+    settle(&mut drawn);
+    assert!(!host::words(&mut drawn).contains(&says));
+    assert_eq!(drawn.state.drafts_in("/work")[0].unarrived_text(), "half a thought");
 }
 
 #[test]
@@ -563,7 +629,8 @@ fn a_draft_moves_to_a_new_conversation_when_the_server_says_that_its_own_is_gone
         let drafts: Vec<&Draft> = app.drafts_in("/work");
         assert_eq!(drafts.iter().map(|draft| draft.unarrived_text()).collect::<Vec<_>>(), ["half a thought"]);
         assert!(drafts[0].session != "ses_a" && !drafts[0].has_begun());
-        assert!(drafts[0].notice.as_ref().unwrap().contains("deleted"));
+        // The server didn't list it, so nobody knows its name.
+        assert_eq!(drafts[0].summary().was_in, Some(types::Deleted { name: None }));
     }
 }
 
@@ -2454,7 +2521,7 @@ fn a_page_lives_as_long_as_its_file_and_is_shown_by_the_display() {
     assert_eq!(pages[0].file, ("/work".to_owned(), "a.excalidraw".to_owned()));
     canvas_event(&mut app, 2, "b.rs");
     // Its file is closed first, because `poll` of the display would start a browser.
-    display::forget(&mut app, ROOT);
+    _ = display::forget(&mut app, ROOT);
     app.poll(0.1, &mut Tx::default());
     assert!(::display::DisplayHost::own_pages(&app).is_empty());
 }
@@ -2485,7 +2552,7 @@ fn a_page_that_presents_has_the_window_until_it_ends_or_is_closed() {
             "two times Escape" => drop([(); 2].map(|()| display::presenting(app, &escape, &mut tx))),
             _ => {
                 canvas_event(app, 2, "b.rs");
-                display::forget(app, ROOT);
+                _ = display::forget(app, ROOT);
                 app.poll(0.1, &mut tx);
             }
         }

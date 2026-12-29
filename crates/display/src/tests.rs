@@ -1114,7 +1114,7 @@ fn a_display_that_is_not_loaded_says_nothing_about_its_files() {
     assert_eq!(shown(&stage)[0].1.as_ref().unwrap().last(), Some(&id("docs/map.svg")), "the dialog counts too");
     hear(&mut stage, &Update::Connected, &mut Tx::default());
     assert_eq!(shown(&stage), [(ROOT.to_owned(), None)], "nobody knows what changed meanwhile");
-    forget(&mut stage, ROOT);
+    assert_eq!(forget(&mut stage, ROOT), []);
     assert_eq!(shown(&stage), []);
 }
 
@@ -1336,7 +1336,7 @@ fn a_terminal_of_a_new_conversation_opens_at_once_and_stays() {
     let terminals = stage.store.talk(ROOT).unwrap().terminals.clone();
     let (session, directory) = (ROOT.to_owned(), talk.directory.clone());
     stage.hear(Update::Gone(ROOT.into()));
-    stage.drafts.push(types::Draft { session, directory, words: None, unsent: false });
+    stage.drafts.push(types::Draft { session, directory, words: None, unsent: false, was_in: None });
     stage.hear(Update::Terminals { session: ROOT.into(), terminals });
     poll(&mut stage, &mut Tx::default());
     assert!(term::is_open(&stage, "pty_1"), "nobody ended it");

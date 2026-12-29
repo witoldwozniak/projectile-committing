@@ -571,8 +571,9 @@ pub fn read<H: DisplayHost>(s: &mut H) {
     }
 }
 
-/// `session` was deleted.
-pub fn forget<H: DisplayHost>(s: &mut H, session: &str) {
+/// `session` was deleted. Returns the comments that the user was still writing there.
+#[must_use = "they are words of the user"]
+pub fn forget<H: DisplayHost>(s: &mut H, session: &str) -> Vec<host::Insert> {
     let state = s.display_mut();
     state.canvases.forget(session);
     state.mine.0.retain(|_, page| page.session != session);
@@ -580,7 +581,7 @@ pub fn forget<H: DisplayHost>(s: &mut H, session: &str) {
     state.plus.remove(session);
     state.went.retain(|(of, _), _| of != session);
     state.over.take_if(|(over, _)| over == session);
-    state.comments.forget(session);
+    state.comments.forget(session)
 }
 
 /// What to say above the text box: why the display that is on screen may be out of date.

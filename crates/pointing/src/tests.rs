@@ -560,7 +560,13 @@ fn a_folder_that_cannot_be_read_is_said_once() {
 
 fn window(place: At) -> Window {
     let mut stage = Stage::new(crate::scenes::here::Part::default(), Look::dark(), &recordings::lighthouse(), place);
-    let draft = |session: &str| Draft { session: session.into(), directory: HOME.into(), words: None, unsent: false };
+    let draft = |session: &str| Draft {
+        session: session.into(),
+        directory: HOME.into(),
+        words: None,
+        unsent: false,
+        was_in: None,
+    };
     stage.drafts = vec![draft(ROOT), draft("ses_other")];
     stage.now = START;
     stage.part.record = record([shown(START - 1000)]);

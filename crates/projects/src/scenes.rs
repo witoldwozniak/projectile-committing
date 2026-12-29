@@ -112,6 +112,7 @@ pub fn scenes() -> Vec<Scene> {
             held_long,
             draw,
         ),
+        Scene::new("projects/moved", "Words of a conversation that was deleted", (1300.0, 700.0), moved, draw),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
         Scene::new("projects/away", "Home while the work tracker is away", (1300.0, 700.0), away, draw),
         Scene::new("projects/asked", "A question with its answers, in a note and on Home", WINDOW, asked, draw),
@@ -199,6 +200,19 @@ pub(crate) fn start(look: Look) -> Window {
     stage.hear_tracker(tracker::Update::All(sample::night()));
     stage.place = Place::Home;
     poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// The user wrote something in a conversation of the project Garden, which was deleted while they were elsewhere.
+pub(crate) fn moved(look: Look) -> Window {
+    let mut stage = start(look);
+    stage.drafts.push(types::Draft {
+        session: "ses_instead".into(),
+        directory: sample::folder("Garden"),
+        words: Some("Plant the roses beside the gate, and not".into()),
+        unsent: false,
+        was_in: Some(types::Deleted { name: Some("rose-bed".into()) }),
+    });
     stage
 }
 
