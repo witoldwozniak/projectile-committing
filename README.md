@@ -1,177 +1,158 @@
 # Projectile Committing
 
-A desktop app for working with coding agents, without lock-in to one AI vendor. A swarm of agents is building it from
-[one plan](docs/plan.md).
+A desktop app for working with coding agents: programs that read, write and run code for you, driven by an AI model. You
+talk to them in channels, watch what they do, and see the files, pages and changes beside the chat. You choose the model
+and the company behind it, and can change both in the middle of a conversation.
 
-What is here today is a desktop window for working with agents on an [OpenCode](https://github.com/anomalyco/opencode) server, drawn with
-[Rune](https://github.com/anomalyco/rune). Experimental: expect it to break. This project is not made by
-the OpenCode team and is not affiliated with it, nor with Discord or T3 Code, whose interfaces it learns from.
+![The window: projects and channels on the left, a conversation with a question to allow a command in the middle, and a
+document on the right](docs/app.png)
 
-What it does today:
+*A real window with a made-up project, and a stand-in for the model. The Coordinator has given the work to a Worker, which asks
+before it opens a pull request.*
 
-- **Home.** It opens on what waits for you in any project (approvals and questions), then has a card for each project
-  with what goes on in each: what's working, what stopped with an error, new replies, and what you wrote and didn't
-  send. The overview below them says in a few sentences how each project stands. A model writes it from what the project's
-  agents reported, with the model that those agents use, while you look at Home and there is something new, or only when you
-  ask. It has no tools, so it can do nothing but write.
-  While the [work tracker](format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
-  "Update now" asks a project's coordinator for a report. Both need the team's plugin for tasks, and the window says so
-  when the server doesn't have it. A task that gives an agent more than the coordinator may give has to be started twice:
-  the second time stands under "Waits for you" beside what it gives. "Stop" ends the work on a task at once and removes
-  nothing. For a day after a task was stopped or failed, "Start again" gives it back to the same agent.
-- **Projects.** The strip on the left has home and an icon for each project. Drag an icon to move it, and onto another to
-  put both into a folder. A dot marks a project with something new. A project is a folder the OpenCode server has a
-  conversation in, or the one the window was started in, and `+` asks for another one. Its icon is the picture that it
-  has in OpenCode, or an icon file in its folder, such as `icon.png` or `public/favicon.svg`, or its first letters.
-- **Duels.** One task goes to several models at once, each in a worktree of its own. You compare what they did without knowing
-  whose it is, and choose one, whose work goes on to review ([more](crates/duel/README.md)).
-- **Channels.** Beside the strip are the project's conversations: the one with its coordinator on top, below it the
-  threads that it started (OpenCode's subagents), each with what it is up to, then the other conversations. Finished
-  threads go out of sight after a day or by a click, and come back when something happens in them. A thread takes its
-  work from the conversation that started it. You can answer its requests there, and it has a text box only while its task
-  waits for an answer from you.
-- **Chat.** Messages stream in, and a message can be sent while the agent works. A button stops the agent, and so does
-  Escape while the text box is empty. What you typed stays with its conversation while you look at another, and moves to a
-  new one if the conversation is deleted. Finished work folds into one line, and older messages load while you scroll up.
-- **With a message** you can react, reply in a thread, pass it on, bookmark it, correct or delete your own, and get
-  reminded of it: in the bar under the pointer, or with a right click. "Rewind to here" goes back to it, with or without
-  the files, and asks first when that would overwrite files that may hold changes of yours.
-- **Canvas.** The column beside the chat belongs to the agent: it shows files there while you talk, side by side, and each
-  conversation and thread has a canvas of its own. Markdown, web pages, tables, drawings and pictures show formatted,
-  code shows at the lines the agent names, and a file that changes on disk changes on screen. You can close a pane, drag
-  the dividers (a double-click centers one), switch to a file's source, and follow a link to another file of the project.
-  Chat and canvas swap places with a button or `Ctrl+\`. In a narrow window the list of conversations folds
-  behind a button, and a narrower one shows the chat or the canvas, with a button to switch.
-- **Two chats at once.** A thread's card, and "+" on the canvas, open its chat there, beside the conversation that you are in.
-  Both work at the same time: keys go where you clicked, and a request of the thread stands in its own chat, so you can go on
-  writing in the other. A file from a thread that works in a folder of its own opens over the window, from that folder.
-  A comment on a thread's changes goes into your message to the conversation that started it, with the thread's name, and a
-  line under the thread says so.
-- **Size.** Everything in the window is as large as the text on your desktop: by the text size of GNOME, and on KDE Plasma by the
-  size of the general font, which counts from the next start of the window. You can also pick a size in the settings.
-- **Editors.** Documents, sheets, whiteboards, slides, tables of data, designs and 3D builds open on the canvas and can be
-  changed there, by you and by an agent at the same time. Each is an ordinary file, and `+` on the canvas makes a new one.
-- **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists
-  the app's commands with what each does. Ctrl+S puts a draft aside for later, and the up arrow brings back earlier
-  messages. What you wrote and didn't send is still there after the window was closed or crashed, and so is what you
-  typed in a file that isn't saved. The microphone dictates through [Hex](https://anoma.ly/hex/), when that runs on this
-  computer.
-- **Voice.** Beside the microphone is a button that switches a conversation to voice: you talk, and the agent's answers are
-  read out. A bar takes the text box's place, and while the microphone is on, a line over every other page says so. All of
-  it runs on your computer. It needs [Hex](https://anoma.ly/hex/), PipeWire, and a voice, which the settings download when you
-  ask for it, with its size and license shown before ([more](crates/voice/README.md)). Approvals are read out and never
-  given by voice.
-- **Pointing.** Record the screen with Hex's Annotate while you speak and draw on it. A card above the text box then shows
-  the words, the marked pictures, and the file and line of each mark where that is known. You decide whether it goes into
-  the message, and nothing is sent before you send that.
-- **Search and commands.** Ctrl+K opens the command palette, which has the text box's commands too. Ctrl+F searches
-  channels and the messages of the conversations that you opened since the window started. F6 moves the keyboard between
-  the areas of the window, and Alt+Up and Alt+Down go from channel to channel.
-- **Settings and usage** have pages of their own, behind the buttons at the bottom of the strip of projects and in the
-  palette. The usage page shows the limits of your subscriptions, and the tokens and cost by model, project and thread.
-  What nobody tells is "unknown". The settings page also shows new versions of OpenCode, Claude Code and Codex, and new
-  models. The app looks for them once a day, unless you switch that off, and installs nothing.
-- **Notes.** While the program that [delivers to agents](crates/delivery/README.md) runs, small notes in the window say
-  what happened elsewhere, instead of the system's notifications. One that asks something has the answers as buttons, and
-  waits on Home too until it is answered. When nothing is heard of that program for ten seconds, the window says that
-  reactions, replies and the like reach no agent.
-- **Agent, model and effort** are picked in the text box, also in the middle of a conversation, and the list keeps your
-  favorite models. A new choice goes to the server with the next message.
-- **Approvals and questions** take the text box's place until they're answered. The requests of threads also show up in
-  the conversation that started them.
-- **When something fails,** the window says so. If the server goes away, it reconnects by itself, and a message that
-  wasn't sent comes back into the text box, or into a list above it while you write something else.
+**It is an experiment.** Expect it to break. It runs on Linux. A swarm of agents is building it from [one plan](docs/plan.md), and
+it has been tried far more by programs than by people ([what nobody has tried yet](#what-nobody-has-tried-yet)).
 
-A team of agents to use it with, a coordinator, a builder and a reviewer, is in [team/](team/README.md). It can be
-installed with an icon in the app menu, which starts the team and opens the window.
+[OpenCode](https://github.com/anomalyco/opencode) runs the agents, and [Rune](https://github.com/anomalyco/rune) draws the window.
+The project isn't made by the OpenCode team and isn't affiliated with it, nor with Discord or T3 Code, whose interfaces it learns
+from.
 
-What it should become is in [docs/plan.md](docs/plan.md).
+## How it goes
 
-## Run it
+1. **You write what you want** to the Coordinator, an agent that leads the work of a project. Each project has one.
+2. **It hands the work out.** A Worker is an agent with one task. It works in a copy of the project of its own (a Git
+   worktree), so several can work at once. Each has a channel, which says what it is up to.
+3. **They ask when they have to.** Depending on how you set it, an agent asks before it runs a command or changes a file. The
+   request stands where you write, and on Home.
+4. **You look at the result** beside the chat. Click a changed line and write a comment, and it goes to the agents.
+5. **Another agent reviews it,** and the Coordinator merges it once that one agrees and the tests have passed.
+6. **You were away?** Home says what waits for you, how each project stands and what happened, in one list for all projects.
 
-You need [rustup](https://rustup.rs), which picks the Rust version from `rust-toolchain.toml`, a C compiler, and a
-running OpenCode server.
+You can also leave the team out and only talk with one agent.
+
+## What it does
+
+**Talking with agents**
+
+- Write while an agent works: the message goes into its work, or waits until it is done. Escape stops the agent.
+- React to a message, reply to it, pass it on to another channel, correct it, or be reminded of it. The agents are told.
+- "Rewind to here" goes back to an earlier message, with or without the files.
+- `/` lists the commands, and `@` names a thread, a file or a model.
+- Two chats stand side by side, such as the Coordinator's and a Worker's.
+- What you typed isn't lost when the window closes or crashes. A message that didn't arrive comes back to you.
+- [Talk instead of typing](crates/voice/README.md): dictate a message, or switch a conversation to voice and hear the answers. Listening and
+  speaking happen on your computer. Approvals are read out and never given by voice.
+- [Draw on the screen while you speak](crates/pointing/README.md), and the agent gets the pictures and the words.
+
+**The display, beside the chat**
+
+- You and the agents open things there: files, changes in the code, web pages, PDFs, terminals.
+- [Editors](crates/editors/README.md) for documents, sheets, whiteboards, slides, designs, tables of data and 3D models. You and an agent can
+  change a file at the same time. Each is an ordinary file in an open format.
+
+**Keeping the overview**
+
+- Tasks: start and stop them on Home, or add your own with `/task`.
+- [Duels](crates/duel/README.md): several models do the same task. You choose the best without knowing whose it is.
+- [The overview](crates/overview/README.md): a model writes a few sentences about how each project stands. It has no tools, so it can only write.
+- Limits, tokens and cost, by model, project and thread. What a provider doesn't tell is "unknown".
+- [What agents may use](team/config/setups/README.md): for each project, the command-line tools and how far agents may go with each, variables, and
+  secrets by reference.
+- [On an iPhone](crates/phone-server/README.md): the same conversations and requests, in the phone's browser, while the app runs on your computer.
+
+**The window**
+
+- It follows the size of your desktop's text, or a size that you pick. It is always dark. A setting makes the motion less.
+- Ctrl+K finds commands, and Ctrl+F channels and messages. F6 goes from one area of the window to the next.
+
+[docs/window.md](docs/window.md) goes through every area of the window.
+
+## Before you trust it
+
+- **What an agent runs, runs as you.** A command that you allow can read what you can read, also the password of the app's own
+  server while it runs, and with that do what you can do in the app. The rules and questions keep an agent from the ordinary ways
+  to do that. They don't stop a program that hides what it does. Only a computer, a user account or a container of its own
+  does.
+- **"Always allow" allows more than the command you see,** for every agent in the project, and can't be taken back in the app. The card shows
+  the rule. It doesn't offer it when it isn't known what the rule covers or what will run.
+- **What you write goes to the provider of the model** that you picked, as in any other program for agents. Who that is stands in the list
+  of models.
+- **A page from the web** in the built-in browser can send requests to programs on this computer. Those of this app give away nothing
+  of yours without a password or a key. A program of yours that asks for none, such as a development server, may answer.
+  Whether the browser asks you first, nobody has tried.
+
+## Install it
+
+You need Linux with an x64 processor, about 6 GB of space, and an account with a provider of models: a subscription or a key.
+The way it is meant to be used is with the team: the Coordinator, the Workers and their tools.
+**[team/README.md](team/README.md) has all the steps.** In short, once the programs that it names are installed:
 
 ```sh
-cargo run -- ~/some/project         # home, with this project in the strip
-cargo run -- --new ~/some/project   # a new conversation in this project
-cargo install --path crates/app --locked   # installs the `projectile-committing` command
+git clone https://github.com/witoldwozniak/projectile-committing
+cd projectile-committing/team
+bun install
+bun start connect      # once for each provider of models
+bun run install-app    # 15 to 25 minutes. It says what is missing, and asks before it installs anything else
 ```
 
-The first build compiles OpenCode's shared code and Rune, which takes several minutes. After that, a change to this
-app builds in seconds.
+Then open **Projectile Committing** from the app menu.
 
-The server is the OpenCode service registered on this computer, otherwise `http://127.0.0.1:4096`. To name another:
+### Without the team
 
-| Variable | Value |
-|---|---|
-| `OPENCODE_SERVER_URL` | Its address, such as `http://127.0.0.1:4096` |
-| `OPENCODE_SERVER_PASSWORD` | The password it was started with, if it has one |
+The window alone works with any OpenCode server. You need [rustup](https://rustup.rs), which picks the Rust version from
+`rust-toolchain.toml`, a C compiler, and [OpenCode](https://github.com/anomalyco/opencode), where providers and models are set up. Start
+the server in one terminal, and it says its address and a password:
 
-Providers and models are set up in OpenCode, not here. A server on another computer needs the directory's full path
+```sh
+opencode serve
+```
+
+In another one, in the folder of this repository:
+
+```sh
+export OPENCODE_SERVER_PASSWORD=...        # the one that the server said
+cargo run -- ~/some/project                # Home, with this project in the strip
+cargo run -- --new ~/some/project          # a new conversation in this project
+cargo install --path crates/app --locked   # installs the command `projectile-committing`
+```
+
+The first build takes between 5 and 15 minutes. The window looks for the OpenCode service registered on this computer, then at
+`http://127.0.0.1:4096`. `OPENCODE_SERVER_URL` names another address. A server on another computer needs the directory's full path
 there.
 
-### The canvas on any OpenCode server
-
-The [team](team/README.md) comes with the canvas. Any other OpenCode server needs its plugin (tried with OpenCode 2.6.7), which
-gives the agents the tools `canvas_show`, `canvas_close` and `canvas_look`. Run `bun install` in `team/`, then name the
-plugin's folder in the server's `opencode.json`:
+Such a server has no tasks, reports, reactions, reminders or duels. They need the [tracker](tracker/README.md) and the team's plugins.
+For agents to use the display, it needs the display's plugin. Run `bun install` in `team/`, then name the plugin's folder in the server's
+`opencode.json`:
 
 ```json
 { "plugins": [{ "package": "/path/to/projectile-committing/team/config/canvas", "options": { "panes": 6 } }] }
 ```
 
-`panes` is the most tabs that agents may open on a canvas. Without the plugin everything else works, and the canvas says what is missing.
+`panes` is the most tabs that agents may open. Without the plugin, the display says what is missing.
 
-`projectile-committing --problem TEXT` only shows a message. The team uses it for what goes wrong when no terminal is open.
+## What nobody has tried yet
+
+The app is tested with a real OpenCode server, a real window and a [stand-in for the model](dev/README.md). As far as anybody has written down,
+none of this was tried for real:
+
+- a real model that finishes a task with the team, and real subscriptions;
+- a desktop with KDE Plasma on Wayland, or with an AMD graphics card;
+- a microphone, and Hex, the program that turns speech into text;
+- an iPhone over Tailscale;
+- real accounts of GitHub, Proton Pass and Cloudflare.
 
 ## Known limits
 
-- On Linux, what you mark in a recording of Hex comes without the file and line, because Hex doesn't say which window it
-  recorded or where in it the marks are. The agent gets the marked picture and the words
-  ([what Hex would have to say](crates/pointing/README.md)).
 - Only the newest 500 conversations are listed, and only projects that have one of them.
-- A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
-  before the window opened, in a project where no agent runs. Opening the project shows it.
+- The search looks through the conversations that you opened since the window started.
 - A new conversation starts with OpenCode's default model, unless the settings name another.
+- A PDF can be read, searched and copied from, and not changed.
 - Pictures inside a Markdown file show only their description.
-- A PDF can be read, searched and copied from, and not changed. One that needs a password isn't opened, and the text
-  of a scan isn't recognized.
-- Each PDF is read in a process of its own. Only on Linux is that process limited in its memory and shut in, without
-  files, network or other programs. Linux needs Landlock for that (kernel 6.2 or newer), and without it no PDF is read
-  here, and the display offers to open it in another program. The process finds fonts in the folders of the system and in
-  the usual ones of the user, also through links there, but not in others that a file of fontconfig names. Such a file
-  is ignored when a link leads to it.
-- The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
-  is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
-- A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
-  button over it changes that. With scripts one small way out is still open to it (names that WebRTC looks up), so don't
-  type a secret into such a page.
-- A page from the web that you or an agent opens in the built-in browser can send requests to programs on this computer. Those of
-  this app give away nothing of yours without a password or a key. A program of yours that asks for none, such as a development server,
-  may answer. Whether the browser asks you first, nobody has tried.
-- A pane of code starts at its first line again after you looked at another conversation.
-- `/task` and `/remind`, and all that is kept with a message, such as reactions, reply threads and corrections, need the
-  [tracker](tracker/README.md). The team's start brings it. A window that is started without the team has none.
-- "Always allow" on an approval saves a wider rule than the command it shows, for the whole project. The card shows the
-  rule, and doesn't offer it when it isn't known what the rule covers or what will run.
-- When the connection breaks while an editor saves, and somebody else changes the same file before it is back, a line can
-  end up with an older text if the lines next to it say the same. It is rare, and nothing says so.
-- Two windows that are open on the same question of a Worker can both send an answer when Enter is pressed in both within a
-  moment. The second one then goes into the work that the first began.
-- An agent that takes a task up itself right after your start can choose or replace its role, model and place without a
-  warning, such as the project's own folder in place of a worktree. The same goes for a task that was taken up while no
-  window was open. Its rights, its goal and its check are always said beside the buttons to start and to stop it.
-- An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a
-  command, such as a `cd`, or a formatter changes the file after it was written, the card doesn't say so.
-- What an agent runs, runs as you. A command that you allow can read what you can read, also the password of the app's own
-  server while it runs, and with it do what you can do in the app. The rules and questions keep an agent from the
-  ordinary ways to do that, and not a program that hides what it does. Only a computer, a user account or a container of
-  its own stops that.
-- A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to
-  exist here too.
-- An OpenCode server much newer or older than the pinned code may answer in a way this app doesn't understand. Tried
-  with 2.1.2 and 2.6.7.
+- On Linux, what you draw on a recording comes without the file and line, because Hex doesn't say where the marks are.
+- An OpenCode server much newer or older than the pinned code may answer in a way this app doesn't understand. Tried with
+  2.1.2 and 2.6.7.
+
+[docs/limits.md](docs/limits.md) has the rarer ones.
 
 ## Work on it
 
@@ -191,7 +172,7 @@ cd team && bun run check
 |---|---|
 | `crates/` | The app, with a crate for each part. [crates/README.md](crates/README.md) says how they fit together and whose they are |
 | `format/` | How the window, the tools of agents and the tracker talk to each other, with [examples](format/README.md) that all sides test against |
-| `team/` | The [team](team/README.md) of agents, the start script and the canvas's plugin |
+| `team/` | The [team](team/README.md) of agents, the start script and the display's plugin |
 | `dev/` | A [stand-in for a model](dev/README.md), which does what a script says |
 | `docs/` | The plan and the decisions |
 

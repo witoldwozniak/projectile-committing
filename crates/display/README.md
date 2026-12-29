@@ -13,6 +13,7 @@ it, asks for the content through `host::Host`, and says when the user types.
 | `kind.rs`, `files.rs` | Which view shows a file, and those views |
 | `shared.rs`, `merge.rs` | The user and an agent change the same file |
 | `folder.rs`, `changes.rs`, `comment.rs` | The tree of files, changes in the code, and comments on lines |
+| `attached.rs` | Pictures, PDFs and text that came with a message |
 | `links.rs` | Where a link leads |
 | `web.rs`, `term.rs` | The browser and the terminal. Not in a browser build, where `elsewhere/` says so |
 | `gate.rs` | What a web page of the project gets, and that nothing leaves it |
@@ -94,6 +95,19 @@ several windows left of one file comes in one after the other, each against the 
 
 The same survives a crash. While the window is open, it has copies written of whatever isn't in its file, and of comments that
 aren't in a message, within about a second (`copies.rs` says what changed, and `crates/app/src/crash.rs` writes it).
+
+## A tab that the user types in
+
+What shows no file, such as a chat, a terminal or a web page, is held as a tab (`held.rs`). The app calls `display::hold`
+before each frame with what has the keyboard, and `display::sent` when a message leaves a text box. The plugin then lets no
+agent cover or close that tab until half a minute after the last letter, or until the message is sent. It stays held as long
+as unsent words stand in a chat that has the keyboard.
+
+An empty display has no tab to hold. While the user is in its field for an address, that stays above what an agent shows, as
+if they had opened it with "+".
+
+What an agent shows behind another tab has a dot until it was on screen once (`Canvases::is_unseen`). When the row is too
+short for it, a button beside the row counts those that are out of sight, and leads to the first.
 
 ## A change that waits for an answer
 

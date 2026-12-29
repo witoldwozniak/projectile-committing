@@ -255,6 +255,13 @@ const plugin: Plugin.Plugin = {
 					if (typeof request !== "string" || typeof path !== "string" || !request || !path) throw new Refusal("A change that was asked for needs its request and its path.")
 					return { kind: "asked", request, path }
 				}
+				case "picture":
+				case "attached": {
+					const { session, message, step, at } = item
+					const named = [session, message, ...(step === undefined ? [] : [step])].every((name) => typeof name === "string" && name)
+					if (!named || !Number.isSafeInteger(at) || at < 0) throw new Refusal("An attached file needs its session, its message and its number.")
+					return { kind: "attached", session, message, ...(step !== undefined && { step }), at }
+				}
 				case "changes":
 				case "terminal":
 					return item

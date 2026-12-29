@@ -237,6 +237,10 @@ pub trait ApprovalsHost: Host {
     fn stands_elsewhere(&self, _session: &str, _request: &Request) -> bool {
         false
     }
+    /// Whether `session` has a text box. A thread has one only while it asks the user something.
+    fn has_text_box(&self, session: &str) -> bool {
+        self.store().family.parent(session).is_none()
+    }
     /// The user typed while a card had the keyboard in the place of the text box of `session`. They were in the middle of a
     /// message, so that goes on. Returns whether the key did something there.
     fn typed(&mut self, _session: &str, _ev: &KeyEvent) -> bool {
@@ -244,11 +248,17 @@ pub trait ApprovalsHost: Host {
     }
 }
 
-/// The requests to answer in `session`, which works in `directory`, in the order they came.
+/// The requests to answer in `session`, which works in `directory`, in the order they came. The one that stands there already
+/// stays first: an older one can come back from another chat, and takes no card away from whoever reads or answers it.
 pub fn waiting<'a, H: ApprovalsHost>(s: &'a H, session: &str, directory: &str) -> Vec<&'a Request> {
     let store = s.store();
     let here = |request: &&Request| store.shows(session, directory, request) && !s.stands_elsewhere(session, request);
-    store.requests().iter().filter(here).collect()
+    let mut waiting: Vec<&Request> = store.requests().iter().filter(here).collect();
+    let stands = s.approvals().places.get(session).and_then(|stands| stands.request.as_ref());
+    if let Some(at) = stands.and_then(|stands| waiting.iter().position(|request| request.id == stands.id)) {
+        waiting[..=at].rotate_right(1);
+    }
+    waiting
 }
 
 /// The limits that stopped `session` or a thread that it started.
@@ -281,6 +291,14 @@ pub fn is_card(path: &str) -> bool {
 /// chat the question stands.
 pub fn answer_field(path: &str) -> Option<String> {
     question::field_at(path)
+}
+
+/// No field for an answer takes the keyboard when it is drawn again, but the one that Rune's path `path` leads into.
+pub fn unfocus_answers<H: ApprovalsHost>(s: &mut H, path: &str) {
+    let field = answer_field(path);
+    for (request, given) in &mut s.approvals_mut().given {
+        given.unfocus(|question| field.as_ref() != Some(&question::field_key(request, question)));
+    }
 }
 
 /// Lets a key that writes words go on in the answer that Rune's path `path` led to, while its field moves to another chat and
@@ -473,8 +491,12 @@ fn give_back<H: ApprovalsHost>(s: &mut H, typed: Typed, tx: &mut Tx) {
         Place::Session(here) => Some(here),
         _ => None,
     };
-    // A thread has no text box, and its conversation has one only when it was opened.
-    let root = session.or_else(|| here.clone()).map(|session| s.store().root(&session).to_owned());
+    // A thread seldom has a text box, and its conversation has one only when it was opened.
+    let of = |session: String| {
+        let own = s.has_text_box(&session) && s.draft(&session).is_some();
+        if own { session } else { s.store().root(&session).to_owned() }
+    };
+    let root = session.or_else(|| here.clone()).map(of);
     match root.filter(|root| here.as_ref() == Some(root) || s.draft(root).is_some()) {
         Some(root) => {
             s.insert(&root, Insert::Text(words), tx);

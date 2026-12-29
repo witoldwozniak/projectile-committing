@@ -51,10 +51,15 @@ struct Thing {
     file: Option<(files::Id, String)>,
 }
 
+/// The key of the element whose place is kept under `key`.
+pub fn place_key(key: &str) -> String {
+    format!("place-{key}")
+}
+
 /// Has the place of `el` in the window kept under `key`.
 pub fn placed<H: DisplayHost>(el: El, key: String) -> El {
     // Without a key of its own it would take over from another tab, and then nobody says where it is.
-    watched::<H>(rune::col().key(format!("place-{key}")).w_full().h_full().child(el), key)
+    watched::<H>(rune::col().key(place_key(&key)).w_full().h_full().child(el), key)
 }
 
 /// The same for an element that nobody else measures.
@@ -152,6 +157,8 @@ fn thing<H: DisplayHost>(s: &H, seen: &crate::Seen) -> Option<Thing> {
         Item::Chat { .. } => What::Chat,
         // It is neither the file as it is nor what changed already, and `What` has no name for it.
         Item::Asked { .. } => return None,
+        // It is no file of the project, and `What` has no name for it.
+        Item::Attached { .. } => return None,
         // No agent hears of a duel that the user judges.
         Item::Duel { .. } => return None,
     };

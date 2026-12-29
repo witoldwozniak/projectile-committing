@@ -348,6 +348,65 @@ fn long(look: Look) -> Window {
     stage
 }
 
+/// A picture out of a message, over the window. `None`: only its name came.
+pub(crate) fn attached(look: Look, data: Option<String>) -> Window {
+    let mut stage = guide(look);
+    let files = vec![Attachment { name: "Plan of the harbor.svg".into(), mime: "image/svg+xml".into(), data }];
+    let message = types::UserMessage { id: "msg_plan".into(), files, ..Default::default() };
+    let message = Box::new(types::Message::User(message));
+    stage.store.apply(Update::Message { session: ROOT.into(), message });
+    let item = Item::Attached { session: ROOT.into(), message: "msg_plan".into(), step: None, at: 0 };
+    crate::show(&mut stage, ROOT, item, host::Beside::Over, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    stage.part.attached.wait();
+    stage
+}
+
+/// One of three, beside another file.
+pub(crate) fn several(look: Look) -> Window {
+    let mut stage = attached(look, Some(map()));
+    let file = |name: &str, mime: &str| Attachment { name: name.into(), mime: mime.into(), data: Some(map()) };
+    let svg = "image/svg+xml";
+    let files = vec![
+        file("Plan of the harbor.svg", svg),
+        file("Costs.pdf", "application/pdf"),
+        file("The pier.svg", svg),
+        file("/work/lighthouse/The lamp.svg", svg),
+    ];
+    let message =
+        Box::new(types::Message::User(types::UserMessage { id: "msg_plan".into(), files, ..Default::default() }));
+    stage.store.apply(Update::Message { session: ROOT.into(), message });
+    stage
+}
+
+fn lost(look: Look) -> Window {
+    let mut stage = guide(look);
+    let away = types::Session { id: "ses_away".into(), directory: "/work/lighthouse".into(), ..Default::default() };
+    stage.store.apply(Update::Session(Box::new(away)));
+    stage.store.apply(Update::MessagesFailed { session: "ses_away".into(), why: "The server didn't answer.".into() });
+    let item = Item::Attached { session: "ses_away".into(), message: "msg_plan".into(), step: None, at: 0 };
+    crate::show(&mut stage, ROOT, item, host::Beside::Over, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// Nobody can write in it.
+fn notes(look: Look) -> Window {
+    let text = "# How bright each lamp is, in candelas\n[lamps]\nfirst = 1200\npier = 300\n\n[turns]\nseconds = 7.5\n";
+    let mut stage = attached(look, None);
+    let file =
+        Attachment { name: "lamps.toml".into(), mime: "text/plain".into(), data: Some(kind::base64(text.as_bytes())) };
+    let message = types::UserMessage { id: "msg_plan".into(), files: vec![file], ..Default::default() };
+    let message = Box::new(types::Message::User(message));
+    stage.store.apply(Update::Message { session: ROOT.into(), message });
+    poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+pub(crate) fn map() -> String {
+    kind::base64(include_bytes!("scenes/map.svg"))
+}
+
 fn picture(look: Look) -> Window {
     let stage = one(look, a("docs/map.svg"));
     stage.part.files.wait();
@@ -448,6 +507,9 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/deleted", "A file that was deleted while the user typed in it", TWO, deleted_over, draw),
         Scene::new("display/table", "A table", ONE, |look| one(look, a("docs/rooms.csv")), draw),
         Scene::new("display/picture", "A picture", ONE, picture, draw),
+        Scene::new("display/attached", "One of the pictures that came with a message", TWO, several, draw),
+        Scene::new("display/attached-lost", "The messages that it is in didn't load", TWO, lost, draw),
+        Scene::new("display/attached-text", "Text that came with a message", TWO, notes, draw),
         Scene::new("display/folder", "The files of the project", ONE, folder, draw),
         Scene::new(
             "display/changes",

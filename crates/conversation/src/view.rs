@@ -45,7 +45,7 @@ pub(crate) struct Drawing {
     agent: String,
 }
 
-pub(crate) fn view_key(session: &str) -> String {
+pub fn view_key(session: &str) -> String {
     format!("conversation-{session}")
 }
 
@@ -671,7 +671,8 @@ fn user_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, message: &
         Some(Author::Program(_)) | None => Who { name: NOBODY_KNOWS.into(), label: None },
         Some(by) => Who { name: author(s, &by), label: None },
     };
-    let files = (!message.files.is_empty()).then(|| el().w_full().pt(space::XS).child(files(look, &message.files)));
+    let files = (!message.files.is_empty())
+        .then(|| el().w_full().pt(space::XS).child(files(s, d, (&message.id, None), &message.files)));
     let time = message.created.map_or_else(|| "sending".to_owned(), |at| crate::when::clock(at, d.offset));
     let said = col().key(sent_key(&message.id)).w_full().children(words(
         s,
@@ -1193,7 +1194,7 @@ fn work<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row, tur
     let newest = turn.replies(talk).next_back().map(|reply| reply.id.as_str());
     let parts = parts.into_iter().skip(left).map(|(reply, at, part)| match part {
         None => reply.failure.as_ref().map_or_else(el, |failure| reason(look, failure)),
-        Some(Part::Step(one)) => step(s, d, one, turn.goes(talk, reply, one)),
+        Some(Part::Step(one)) => step(s, d, &reply.id, one, turn.goes(talk, reply, one)),
         Some(Part::Reasoning { text, started, completed }) => {
             let label = match completed {
                 Some(end) => format!("Thought for {}", crate::when::took(end - started)),

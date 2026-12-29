@@ -168,6 +168,48 @@ mod tests {
         assert!(drawn.state.writing().edit.focused, "the cursor is back in the text box");
     }
 
+    /// Whoever only looked at it goes on writing. By the keyboard they come back to where they were, on the file.
+    #[test]
+    fn after_a_file_was_looked_at_the_letters_go_where_they_went_before() {
+        let look = |by_key: bool, close: fn(&mut Runtime<App>)| {
+            let (mut drawn, _asked) = window(2, false);
+            drawn.window_focus(true);
+            drawn.update(|s, _| {
+                let data = Some("bGFtcA==".into());
+                let files = vec![types::Attachment { name: "lamp.txt".into(), mime: "text/plain".into(), data }];
+                let says = UserMessage { id: "msg_901".into(), created: Some(2), files, ..Default::default() };
+                s.store.apply(Update::Message { session: HERE.into(), message: Box::new(Message::User(says)) });
+            });
+            run(&mut drawn, 60);
+            host::click(&mut drawn, &format!("text-box-{HERE}/prompt"));
+            run(&mut drawn, 5);
+            assert!(drawn.state.writing().edit.focused, "they write");
+            let chip = "attached-msg_901--0";
+            if by_key {
+                drawn.update(move |_, tx| tx.focus(chip, true));
+                run(&mut drawn, 5);
+                drawn.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE });
+                drawn.key_up(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE });
+            } else {
+                host::click(&mut drawn, chip);
+            }
+            run(&mut drawn, 60);
+            assert!(drawn.state.display.state.has_dialog(), "it is open");
+            close(&mut drawn);
+            run(&mut drawn, 60);
+            assert!(!drawn.state.display.state.has_dialog(), "it is closed");
+            drawn.key(rune::KeyEvent { key: rune::Key::Text("x".into()), mods: rune::Mods::NONE });
+            run(&mut drawn, 5);
+            drawn.state.writing().edit.text.contains('x')
+        };
+        let escape = |drawn: &mut Runtime<App>| {
+            drawn.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+        };
+        assert!(look(false, escape), "after Escape");
+        assert!(look(false, |drawn| host::click(drawn, "over-close")), "after the cross");
+        assert!(!look(true, escape), "the file has the keyboard again");
+    }
+
     /// What Rune warns about can be a defect that nobody sees, such as a view that stays as it was.
     #[test]
     fn the_pointer_on_its_way_through_the_window_makes_no_warnings() {
@@ -433,6 +475,47 @@ mod tests {
         assert!(drawn.find(&format!("to-the-end-{HERE}")).is_none(), "the newest messages show");
     }
 
+    /// Whoever picks something in a menu with the keys, or is done with a field, may press Enter once more by mistake. The text box has the keyboard
+    /// again by then, with a message that isn't ready.
+    #[test]
+    fn an_enter_after_a_menu_sends_no_message() {
+        type Picks = fn(&mut Runtime<App>);
+        let ways: [Picks; 6] = [
+            |drawn| {
+                message_menu(drawn);
+                drawn.update(|_, tx| tx.focus("do-copy-msg_001", true));
+            },
+            |drawn| {
+                message_menu(drawn);
+                drawn.update(|_, tx| tx.focus("do-bookmark-msg_001", true));
+            },
+            |drawn| drawn.update(|_, tx| tx.focus(format!("add-{HERE}"), true)),
+            |drawn| host::click(drawn, &format!("add-{HERE}")),
+            // A field that goes with the first Enter.
+            |drawn| {
+                message_menu(drawn);
+                host::click(drawn, "do-edit-msg_001");
+                run(drawn, 30);
+                assert!(drawn.find("edit-msg_001").is_some(), "it can be corrected");
+            },
+            |drawn| ctrl(drawn, 'k', false),
+        ];
+        // When nothing else moves, there is only the frame in which the menu goes.
+        for (way, frames) in (0..ways.len()).flat_map(|way| [(way, 1), (way, 3)]) {
+            let (mut drawn, asked) = working();
+            write(&mut drawn, "Half a");
+            ways[way](&mut drawn);
+            run(&mut drawn, 3);
+            asked.take(&drawn.state.agents);
+            for _ in 0..6 {
+                drawn.key(KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE });
+                run(&mut drawn, frames);
+            }
+            let sent = asked.take(&drawn.state.agents);
+            assert!(!sent.iter().any(|asked| asked.starts_with("send")), "way {way}, {frames} frames: {sent:?}");
+        }
+    }
+
     /// Something that can be open over the conversation: its key, and how it opens.
     type Opens = (&'static str, fn(&mut Runtime<App>));
 
@@ -456,7 +539,7 @@ mod tests {
     }
 
     const MENU: &str = "menu-ses_harbor";
-    const OPENS: [Opens; 14] = [
+    const OPENS: [Opens; 15] = [
         (MENU, message_menu),
         (MENU, |drawn| {
             message_menu(drawn);
@@ -515,6 +598,21 @@ mod tests {
                 drawn.core_mut().answer_after_presented(id, rune::PresentedOutcome::Presented(None));
             }
             run(drawn, 60);
+        }),
+        ("over", |drawn| {
+            drawn.update(|s, _| {
+                let data = Some(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+                        .into(),
+                );
+                let files = vec![types::Attachment { name: "plan.png".into(), mime: "image/png".into(), data }];
+                let plan = UserMessage { id: "msg_901".into(), created: Some(2), files, ..Default::default() };
+                s.store.apply(Update::Message { session: HERE.into(), message: Box::new(Message::User(plan)) });
+            });
+            run(drawn, 60);
+            host::click(drawn, "attached-msg_901--0");
+            run(drawn, 60);
+            assert!(drawn.find("picture").is_some(), "its content came with the message");
         }),
         ("leads-to-ses_harbor", |drawn| {
             drawn.update(|s, _| {

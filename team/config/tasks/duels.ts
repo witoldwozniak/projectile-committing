@@ -344,7 +344,8 @@ export class Duels {
 				await this.#tell(idOf("event", known.id, nth, "limit", task.revision), { project: fields.project, task: task.id, who: { agent: task.fields.session ?? as }, what: "asked", text: "A limit is used up, so it can't go on now. Try again later, or stop it and compare the others.", leads_to: { session: task.fields.session }, at: Date.now() })
 				this.#limits.add(limit)
 			}
-			// A question has to be read before the others are through.
+			// A question has to be read before the others are through. The task says already that it needs the user: Delivery takes a
+			// note back for an attempt that doesn't (`still_waits` in crates/delivery/src/service.rs).
 			if (words) await this.#tell(idOf("event", known.id, nth, "question", words.at), { project: fields.project, task: task.id, who: { agent: task.fields.session ?? as }, what: "asked", text: cut(hide(words.summary, known.names)), leads_to: { session: task.fields.session }, at: words.at })
 		}
 		const asked = needs.join(", ")

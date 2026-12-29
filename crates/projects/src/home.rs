@@ -5,8 +5,7 @@ use std::collections::{HashMap, HashSet};
 use host::Place;
 use look::{corner, motion, size, space, text};
 use rune::{Color, El, Tx, col, el, row, spacer};
-use types::blind::Role;
-use types::tracker::{Author, Change, Content, Happened, MessageRef, Record, Reminder, Task, TaskState};
+use types::tracker::{Change, Content, Happened, MessageRef, Record, Reminder, Task, TaskState};
 use types::{Message, State as Doing, Waits};
 
 use crate::asks::Stops;
@@ -201,14 +200,10 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
     let mut all: Vec<Listed> = Vec::new();
     work::did("records");
     let duels = types::blind::parts(&s.store().records);
-    // An attempt stands under "Duels", also one that lost, and so does all of a duel that is only suggested.
-    let stands_there = |record: &Record| {
-        let role = duels.get(&*record.id);
-        matches!(role, Some(Role::Attempt | Role::Lost)) || (role.is_some() && record.made.by != Author::User)
-    };
     for record in s.store().records.iter() {
         let Content::Task(task) = &record.content else { continue };
-        if stands_there(record) {
+        // All of a duel stands under "Duels": the attempts, also those that lost, and what was given, which nobody starts.
+        if duels.contains_key(&*record.id) {
             continue;
         }
         let task: &Task = task;
