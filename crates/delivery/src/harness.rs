@@ -8,6 +8,8 @@ use std::time::Duration;
 use opencode::Opencode;
 use types::{Agents, Command, Refusal, Ticket, Update, Waker};
 
+/// The variable with the server's password. Programs that are started here don't get it, except for a window.
+pub const PASSWORD: &str = "OPENCODE_SERVER_PASSWORD";
 /// How often it looks for the server.
 const AGAIN: Duration = Duration::from_secs(1);
 

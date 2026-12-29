@@ -31,6 +31,9 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// `basic("test")` of the server's password.
 const SIGN_IN: &str = "Basic b3BlbmNvZGU6dGVzdA==";
 
+/// Each program that is started writes its name down when it got the server's password.
+const LEAKS: &str = "[ -z \"$OPENCODE_SERVER_PASSWORD\" ] || echo \"$0\" >> \"$HOME/leaks\"";
+
 /// The program that delivers, as a process of its own.
 struct Delivery(Child);
 
@@ -57,6 +60,8 @@ impl Drop for Team {
     /// A test that fails says how far everything was. The folder is gone afterward.
     fn drop(&mut self) {
         if !std::thread::panicking() {
+            let leaks = fs::read_to_string(self.home.join("leaks")).unwrap_or_default();
+            assert_eq!(leaks, "", "these got the server's password");
             return;
         }
         for file in [self.home.join("delivery.log"), self.data().join("delivery.json"), self.data().join("tracker.log")]
@@ -92,7 +97,7 @@ impl Team {
         let server = log[at..].split(|c: char| c.is_whitespace() || c == '"').next().expect("an address").to_owned();
         let stand_in = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tracker.ts");
         let program = home.join("tracker");
-        fs::write(&program, format!("#!/bin/sh\nexec bun '{}' \"$1\"\n", stand_in.display())).unwrap();
+        fs::write(&program, format!("#!/bin/sh\n{LEAKS}\nexec bun '{}' \"$1\"\n", stand_in.display())).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
         // The programs of the system: what plays a sound, and what keeps the computer awake.
         for (name, does) in [
@@ -101,7 +106,7 @@ impl Team {
         ] {
             let program = home.join("bin").join(name);
             fs::create_dir_all(home.join("bin")).unwrap();
-            fs::write(&program, format!("#!/bin/sh\n{does}\n")).unwrap();
+            fs::write(&program, format!("#!/bin/sh\n{LEAKS}\n{does}\n")).unwrap();
             fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
         }
         Team { live, home, address: server.clone(), server, bus: String::new() }
