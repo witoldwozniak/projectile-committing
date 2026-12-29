@@ -1608,6 +1608,53 @@ fn a_letter_for_a_covered_field_that_just_went_ends_nothing() {
     }
 }
 
+/// They looked for a service, left, and come back with the key ready. The page has to ask for the services again, and they begin
+/// before they saw where the cursor is. A key must not stand in the field for the search, where everybody can read it.
+#[test]
+fn a_key_that_comes_too_early_is_not_in_the_search_for_a_service() {
+    use types::accounts::{Service, Told, Way, WayKind};
+    let (mut app, _, _folder) = on_setup();
+    exists(&mut app);
+    let mut drawn = in_window(app, (1200.0, 900.0));
+    let frames = |drawn: &mut rune::Runtime<App>, count| (0..count).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let way = Way { id: None, kind: WayKind::Key, label: "API key".into(), asks: Vec::new() };
+    let service = Service { id: "openai".into(), name: "OpenAI".into(), ways: vec![way], accounts: Vec::new() };
+    let answers = |drawn: &mut rune::Runtime<App>, works: bool| {
+        drawn.update(|s, tx| {
+            for ticket in (0..200).map(types::Ticket) {
+                let told = Told::Services(vec![service.clone()]);
+                let why = types::Refusal::Failed("The server refused it.".into());
+                let refused = Update::Refused { ticket, why };
+                s.hear(&if works { Update::Accounts { ticket, told } } else { refused }, tx);
+            }
+        });
+    };
+    let goes = |drawn: &mut rune::Runtime<App>, place: Place| {
+        drawn.update(|s, tx| s.go(place, tx));
+        (0..9).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    frames(&mut drawn, 9);
+    goes(&mut drawn, Place::Accounts(None));
+    answers(&mut drawn, true);
+    frames(&mut drawn, 9);
+    host::click(&mut drawn, "find-service");
+    frames(&mut drawn, 9);
+    drawn.update(|s, tx| s.hear(&Update::AccountsChanged, tx));
+    frames(&mut drawn, 3);
+    answers(&mut drawn, false);
+    frames(&mut drawn, 9);
+    goes(&mut drawn, Place::Session(ROOT.into()));
+    goes(&mut drawn, Place::Accounts(None));
+    answers(&mut drawn, true);
+    frames(&mut drawn, 9);
+    for letter in "lamp-oil".chars() {
+        drawn.key(rune::KeyEvent { key: rune::Key::Text(letter.to_string()), mods: rune::Mods::NONE });
+    }
+    frames(&mut drawn, 9);
+    let words = host::words(&mut drawn);
+    assert!(!words.contains("lamp-oil"), "{words}");
+}
+
 /// It is held back by an approval, which has the text box's place, or it stands above the text box. However long its goal is
 /// and however low the window, its buttons are in sight, and so is what stands below it.
 #[test]

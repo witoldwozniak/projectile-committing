@@ -162,6 +162,8 @@ pub fn open<H: ToolsHost>(s: &mut H, service: Option<&str>) {
     state.asked = false;
     state.done = None;
     state.report = None;
+    // Whoever left while they looked for a service may come back with a key, which everybody could read there.
+    state.search.focused = false;
     if let Some(service) = service {
         state.search = TextEdit::new("");
         state.open = Some(Open::new(service, 0));
