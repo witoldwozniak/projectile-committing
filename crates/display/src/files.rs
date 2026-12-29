@@ -614,9 +614,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
         .h_full()
         .child(bar)
         .children(words.and_then(|words| question::<H>(look, id, words)))
-        .children(words.filter(|words| !words.hidden.is_empty()).map(|words| {
-            frame::warning(look, &format!("Characters that you can't see are on {}.", kind::named(&words.hidden)))
-        }))
+        .children(words.and_then(|words| frame::unseen(look, &words.hidden)))
         .child(col().w_full().grow(1.0).min_h(0.0).child(content))
         .children(comment::bar(s, session, Some(&id.1)))
 }

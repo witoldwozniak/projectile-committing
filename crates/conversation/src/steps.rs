@@ -201,7 +201,10 @@ fn in_project(name: &str, step: &Step, directory: &str) -> Option<String> {
         None => return None,
     };
     // A link can't lead there.
-    if path.is_empty() || path.contains([':', '\\']) || path.split('/').any(|part| part == "..") {
+    if path.is_empty()
+        || [root, path].iter().any(|part| part.contains([':', '\\']))
+        || path.split('/').any(|part| part == "..")
+    {
         return None;
     }
     Some(format!("{root}/{path}").replace('%', "%25").replace('#', "%23"))
@@ -312,4 +315,19 @@ fn changes<H: ConversationHost>(s: &H, d: &Drawing, key: &str, diff: &DiffState)
         .clip_rounded(corner::ROW)
         .border(size::LINE, s.look().line)
         .child(view.grow(1.0).min_h(0.0).w_full())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A link can't lead there, so the content of the message is shown.
+    #[test]
+    fn a_folder_with_a_colon_in_its_name_has_no_links_to_its_files() {
+        let step = Step { tool: "read".into(), ..Step::default() };
+        for name in ["docs/pier.pdf", "/work/pier: old/docs/pier.pdf"] {
+            assert_eq!(in_project(name, &step, "/work/pier: old"), None, "{name}");
+        }
+        assert_eq!(in_project("docs/pier.pdf", &step, "/work").as_deref(), Some("/work/docs/pier.pdf"));
+    }
 }
