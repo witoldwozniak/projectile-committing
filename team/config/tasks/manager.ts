@@ -16,6 +16,7 @@ import { branchOf, brief as briefForAttempt, Duels, LIMIT, ownBranch, SESSION as
 import { type Choice, DEFAULT, Harness, Pass, type Session } from "./harness.ts"
 import { granted, type Mode, MODE, modeOf, MODES, rules } from "./modes.ts"
 import type { Policy } from "./policy.ts"
+import { gitHub } from "../setups/ours.ts"
 import { configFolder } from "../setups/setup.ts"
 import { refused } from "../setups/threads.ts"
 import { agreed, type Given, given, type Raise, rank, type Rights, RIGHTS, same } from "./raised.ts"
@@ -1783,10 +1784,12 @@ export class Manager {
 	}
 
 	async #askWhatMerged() {
+		const token = gitHub()
+		if (!token) return
 		for (const landing of await this.#stored<Landing>("merge:")) {
 			if (this.#landing.has(`merge:${landing.repository}#${landing.pull}`)) continue
 			try {
-				const github = new GitHub(landing.repository, process.env.GH_TOKEN ?? "", process.env.PROJECTILE_COMMITTING_GITHUB_API)
+				const github = new GitHub(landing.repository, token, process.env.PROJECTILE_COMMITTING_GITHUB_API)
 				const pull = await github.pull(landing.pull, AbortSignal.timeout(GITHUB_MS))
 				// It may only say so a moment later. As long as it is open, it can still be merged.
 				if (pull.merged ? !pull.merge_commit_sha : pull.state === "open") continue

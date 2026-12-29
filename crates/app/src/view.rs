@@ -10,6 +10,7 @@ use crate::closing;
 use crate::keyboard;
 use crate::larger;
 use crate::missing;
+use crate::no_github;
 use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box, tools, voice};
 use crate::right_click;
 
@@ -58,6 +59,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::Setup => {
             let said = troubles(s, s.trouble());
             rune::col().key("setup").child(tools::view(s).grow(1.0).min_h(0.0)).children(said)
+        }
+        Page::SetUp => {
+            let said = troubles(s, s.trouble());
+            rune::col().key("set-up-page").child(setup::view(s).grow(1.0).min_h(0.0)).children(said)
         }
         Page::Accounts => {
             let said = troubles(s, s.trouble());
@@ -200,7 +205,7 @@ pub fn troubles(s: &App, words: Vec<String>) -> Vec<El> {
     let look = s.look();
     // When the team ended, everything else that is wrong comes from that.
     let missing = missing::view(s).filter(|_| !s.team_ended());
-    let mut lines: Vec<El> = missing.into_iter().chain(said(look, words)).collect();
+    let mut lines: Vec<El> = missing.into_iter().chain(no_github::view(s)).chain(said(look, words)).collect();
     if let Some(problem) = &s.problem {
         let close = ::look::icon_button(look, "close-problem", "Close this message", &icons::CLOSE_SMALL)
             .on_press(|s: &mut App, _: &mut Tx| s.problem = None);
@@ -334,7 +339,7 @@ mod tests {
 
     #[test]
     fn the_desktop_does_not_change_the_colors() {
-        for page in [Page::Start, Page::Talk, Page::Setup, Page::Accounts] {
+        for page in [Page::Start, Page::Talk, Page::Setup, Page::SetUp, Page::Accounts] {
             for (colors, look) in [(Colors::Dark, Look::dark()), (Colors::Lighter, Look::lighter())] {
                 let mut dark = drawn(page, colors, true);
                 let mut light = drawn(page, colors, false);

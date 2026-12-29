@@ -9,9 +9,11 @@ mod keyboard;
 mod larger;
 mod launch;
 mod missing;
+mod no_github;
 mod notice;
 mod parts;
 mod right_click;
+mod setting_up;
 mod stopping;
 mod team;
 mod unsaved;
@@ -61,6 +63,10 @@ fn main() -> ExitCode {
         stopping::ask(works);
         return ExitCode::SUCCESS;
     }
+    if setting_up::asked(args) {
+        setting_up::open();
+        return ExitCode::SUCCESS;
+    }
     let launch = match launch::parse(args).and_then(|options| launch::launch(&options)) {
         Ok(launch) => launch,
         Err(problem) => {
@@ -71,6 +77,7 @@ fn main() -> ExitCode {
     let mut app = App::new(launch);
     app.larger = larger::by_plasma();
     app.opened_by(team::Team::new(), team::says());
+    app.no_github = no_github::says();
     let spec = AppSpec {
         fonts: look::FONTS,
         families: look::FAMILIES,

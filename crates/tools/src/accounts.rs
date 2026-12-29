@@ -89,6 +89,8 @@ struct Browser {
     code: TextEdit,
     /// As in `Open`.
     fresh: u8,
+    /// What was given for it, to cut it out if the service repeats it. It goes with the sign-in.
+    given: Option<Key>,
     /// When to look again, on the window's clock.
     next: f64,
 }
@@ -224,10 +226,11 @@ pub(crate) fn poll<H: ToolsHost>(s: &mut H, tx: &mut Tx) -> bool {
         state.asked = true;
         let ticket = s.send(Command::Accounts(Ask::Look));
         s.tools_mut().accounts.looks = Some(ticket);
-    } else if !shows && (state.open.is_some() || state.removing.is_some()) {
-        // Nobody sees any more that a key stands there.
+    } else if !shows {
+        // Nobody sees any more that a key or a code stands there.
+        let code = state.browser.as_mut().and_then(|browser| taken(&mut browser.code));
+        changed = state.open.is_some() || state.removing.is_some() || code.is_some();
         state.close();
-        changed = true;
     }
     let now = s.clock();
     let state = &mut s.tools_mut().accounts;
@@ -282,7 +285,8 @@ fn answered(state: &mut State, doing: Doing, update: &Update, now: f64, tx: &mut
             // The page has its address too, for a browser that doesn't open.
             let _ = tx.open_url(&sign_in.address);
             let sign_in = sign_in.clone();
-            state.browser = Some(Browser { service, sign_in, code: covered(), fresh: DRAWN, next: now + LOOK });
+            state.browser =
+                Some(Browser { service, sign_in, code: covered(), given: None, fresh: DRAWN, next: now + LOOK });
         }
         (Doing::HowIs, Update::Accounts { told: Told::Goes(goes), .. }) => {
             if *goes == Goes::Waits {
@@ -291,13 +295,17 @@ fn answered(state: &mut State, doing: Doing, update: &Update, now: f64, tx: &mut
             let Some(browser) = state.browser.take() else { return };
             let name = state.name(&browser.service);
             state.asked = false;
+            let without = |why: &str| match &browser.given {
+                Some(given) => why.replace(given.reveal(), "…"),
+                None => why.to_owned(),
+            };
             state.report = match goes {
-                Goes::Failed(why) => Some(report(&state.tried, why)),
+                Goes::Failed(why) => Some(report(&state.tried, &without(why))),
                 Goes::Expired => Some(report(&state.tried, "It took too long.")),
                 _ => None,
             };
             state.done = Some(match goes {
-                Goes::Failed(why) => format!("The sign-in at {name} didn't work: {why}"),
+                Goes::Failed(why) => format!("The sign-in at {name} didn't work: {}", without(why)),
                 Goes::Expired => format!("The sign-in at {name} took too long. Start it again."),
                 _ => format!("You are signed in at {name}. Its models can be picked now."),
             });
@@ -383,6 +391,7 @@ fn give_code<H: ToolsHost>(s: &mut H) {
     let Some(browser) = &mut state.browser else { return };
     let Some(code) = taken(&mut browser.code) else { return };
     let (service, sign_in) = (browser.service.clone(), browser.sign_in.id.clone());
+    browser.given = Some(code.clone());
     // How it went comes with the next look.
     send(s, Ask::Code { service, sign_in, code }, Doing::Code);
 }
@@ -901,7 +910,7 @@ fn in_the_browser(look: Look) -> Window {
     };
     let next = stage.clock() + 1e9;
     stage.tools_mut().accounts.browser =
-        Some(Browser { service: "openai".into(), sign_in, code: covered(), fresh: 0, next });
+        Some(Browser { service: "openai".into(), sign_in, code: covered(), given: None, fresh: 0, next });
     stage
 }
 
@@ -1110,6 +1119,43 @@ mod tests {
         assert!(report.contains("Claude Agent (claude-agent)") && report.contains("isn't signed in"), "{report}");
         click(&mut drawn, "close-report");
         assert_eq!(pasted(&drawn), None);
+    }
+
+    #[test]
+    fn a_code_stays_nowhere_when_the_page_is_left_or_the_service_repeats_it() {
+        let mut drawn = page(stage(Look::dark(), services()));
+        click(&mut drawn, "way-openai-0");
+        click(&mut drawn, "do-way");
+        answer(&mut drawn, |ticket| Update::Accounts { ticket, told: Told::SignIn(sign_in("con_1", true)) });
+        type_key(&mut drawn, "sign-in-code", "lampoil");
+        drawn.state.place = Place::Home;
+        drawn.update(|s, tx| assert!(poll(s, tx)));
+        assert_eq!(drawn.state.tools().accounts.browser.as_ref().unwrap().code.text, "");
+        drawn.state.place = Place::Accounts(None);
+        drawn.frame(0.0);
+        type_key(&mut drawn, "sign-in-code", "lampoil");
+        click(&mut drawn, "give-code");
+        answer(&mut drawn, Update::Done);
+        drawn.state.tools_mut().accounts.browser.as_mut().unwrap().next = 0.0;
+        drawn.update(|s, tx| _ = poll(s, tx));
+        let why = Goes::Failed("The code lampoil is too old.".into());
+        answer(&mut drawn, |ticket| Update::Accounts { ticket, told: Told::Goes(why) });
+        let said = said_on(&mut drawn);
+        assert!(said.contains("is too old") && !said.contains("lampoil"), "{said}");
+    }
+
+    #[test]
+    fn a_key_that_is_typed_stays_when_something_else_is_done() {
+        let mut drawn = page(several(Look::dark()));
+        click(&mut drawn, "prefer-cred_home");
+        click(&mut drawn, "way-anthropic-0");
+        type_key(&mut drawn, "service-key", KEY);
+        answer(&mut drawn, Update::Done);
+        assert_eq!(drawn.state.tools().accounts.open.as_ref().expect("still open").key.text, KEY);
+        // After its own answer it closes.
+        click(&mut drawn, "do-way");
+        answer(&mut drawn, Update::Done);
+        assert!(drawn.state.tools().accounts.open.is_none());
     }
 
     #[test]

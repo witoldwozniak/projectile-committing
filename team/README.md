@@ -16,10 +16,12 @@ On the computer where you'll use it, Linux with an x64 processor:
 1. **Programs.** You need [Bun](https://bun.sh) 1.3.14 or newer, [rustup](https://rustup.rs), a C compiler, Clang 16 or
    newer with its linker `lld`, `git`, `gh` and `pass-cli`. On Fedora: `sudo dnf install rustup gcc clang lld git gh unzip`,
    then `rustup-init` and a new terminal. Bun's own installer needs `unzip`. A Fedora with KDE or
-   GNOME has every other library that the app uses. In this folder, run `bun install`. Git has to know your name and address
-   (`git config --global user.name` and `user.email`), because the team's commits carry them.
-2. **GitHub.** Make a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository
-   only, with these permissions and no others (GitHub adds *Metadata* by itself):
+   GNOME has every other library that the app uses. In this folder, run `bun install`. Git has to know your name and address,
+   because the team's commits carry them. The app asks for them when they are missing.
+2. **GitHub.** This can wait until the app runs: its page **Set up** opens GitHub's page with nearly all filled in, says which
+   repository to pick, tries the token and saves it in Proton Pass, and the team has it at once. By hand, make a
+   [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this repository only,
+   with these permissions and no others (GitHub adds *Metadata* by itself):
 
    | Permission | Access | For |
    |---|---|---|
@@ -28,7 +30,8 @@ On the computer where you'll use it, Linux with an x64 processor:
    | Actions | Read | Seeing whether the tests passed |
 
    Save it in Proton Pass, in the vault `Agents`, as an item `command-center-github` (the program's
-   old name) with a field `token`. The start script reads it from there and doesn't write it down.
+   old name) with a field `token`. The start script reads it from there and doesn't write it down. Without it the team
+   starts all the same, and agents commit their work but can't push, review or merge. The window and the agents say so.
 3. **The app.** Run `bun run install-app`. It builds the window, the program that delivers to agents, the one for
    voice and the work tracker, and puts **Projectile Committing** in the app menu. It first says what is missing, how long it takes and how much space
    it needs. The tracker is written in Blood, whose own installer it runs if you say yes.
@@ -47,7 +50,9 @@ On the computer where you'll use it, Linux with an x64 processor:
 
 ## Use it
 
-Open **Projectile Committing** from the app menu. It starts the team and opens the start screen, with the team's project in the
+Open **Projectile Committing** from the app menu. When a program is missing that the team needs, or Git doesn't know your name, the page
+**Set up** comes first: it says what is missing and gets it with a click, on Fedora with your desktop asking for the password. Elsewhere
+it shows the command. Later the settings have that page under **This computer**. The app starts the team and opens the start screen, with the team's project in the
 taskbar. Right-click the icon for **New conversation** and **Stop the team**. In KDE, the same menu pins it to the
 taskbar, and System Settings › Keyboard › Shortcuts gives it a key.
 

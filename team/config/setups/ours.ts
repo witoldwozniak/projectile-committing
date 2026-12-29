@@ -4,6 +4,7 @@
 
 import { dlopen, ptr } from "bun:ffi"
 import type { Env } from "./run.ts"
+import { Problem } from "./setup.ts"
 
 /** Whatever begins with this is ours. */
 const PREFIX = "PROJECTILE_COMMITTING_"
@@ -73,6 +74,29 @@ export function hold() {
 	close()
 }
 
+/** The team's sign-in at GitHub, when there is one. */
+export const gitHub = () => process.env[GITHUB] || undefined
+
+/** What agents and the window are told while there is none. */
+export const WITHOUT_GITHUB = "There is no token for GitHub yet, so nobody can push, open, review or merge a pull request."
+
+/** One for the whole server. OpenCode loads the plugin once for each folder, and each has its own copy of what a file holds. */
+export function shared<T>(name: string, make: () => T): T {
+	const all = globalThis as Record<symbol, unknown>
+	return (all[Symbol.for(`projectile-committing.${name}`)] ??= make()) as T
+}
+
+/** Those that counted before. A program that still runs can print one. */
+const former = shared("former", () => new Set<string>())
+
+/** Takes one that the user saved after the start. It is held back like the one from the start. */
+export function takeGitHub(token: string) {
+	if (!/^(github_pat|ghp|ghs)_\w+$/.test(token)) throw new Problem("That isn't a token of GitHub: one begins with github_pat_ or ghp_.")
+	const { env } = process
+	if (env[GITHUB]) former.add(env[GITHUB])
+	Object.setPrototypeOf(env, Object.create(Object.getPrototypeOf(env), { [GITHUB]: { value: token, writable: true } }))
+}
+
 /** What the commands of agents, those of the project and our own Git get back: the team's sign-in at GitHub. */
 export const forCommands = (): Env => (process.env[GITHUB] === undefined ? {} : { [GITHUB]: process.env[GITHUB] })
 
@@ -80,7 +104,7 @@ export const forCommands = (): Env => (process.env[GITHUB] === undefined ? {} : 
 export const serverOnly = () => opening().filter((name) => name !== GITHUB)
 
 /** The values, to hide them. */
-export const values = () => opening().map((name) => process.env[name]).filter((value) => value !== undefined)
+export const values = () => [...former, ...opening().map((name) => process.env[name])].filter((value) => value !== undefined)
 
 /** For each start of Bun by the app, so that it takes no settings from anywhere. It also has to start outside of a project. */
 export const PLAIN = ["--config=/dev/null", "--env-file=/dev/null"]

@@ -1,0 +1,67 @@
+{
+  "asks": {
+    "check": { "ask": "check" },
+    "do": { "ask": "do", "id": "git", "given": { "name": "Ada", "email": "ada@example.com" }, "shown": "It is saved for the team alone. Git's own settings stay as they are." },
+    "server": { "ask": "server", "url": "http://127.0.0.1:4097", "password": "a password" }
+  },
+  "tells": {
+    "rows": {
+      "tell": "rows",
+      "rows": [
+        {
+          "id": "programs",
+          "group": "start",
+          "title": "Programs that the team uses",
+          "why": "Git keeps every version of your files, `gh` talks to GitHub, `notify-send` tells you when an agent needs you, and `setpriv` ends the team's programs with the app.",
+          "state": "missing",
+          "says": "Missing: GitHub's `gh`.",
+          "button": "Install",
+          "shows": "Your desktop asks for your password and runs: dnf install -y gh. With -y, what they need in turn comes too, without another question."
+        },
+        {
+          "id": "git",
+          "group": "start",
+          "title": "Your name and address for Git",
+          "why": "They stand in every commit of the team, and whoever sees the commits sees them.",
+          "state": "missing",
+          "says": "Git doesn't know your name and email address yet.",
+          "button": "Save",
+          "shows": "It is saved for the team alone. Git's own settings stay as they are.",
+          "fields": [
+            { "id": "name", "label": "Name", "value": "" },
+            { "id": "email", "label": "Email address", "value": "" }
+          ]
+        },
+        {
+          "id": "sound",
+          "group": "extra",
+          "title": "Sound",
+          "why": "The app's sounds and talking with agents need two programs of PipeWire.",
+          "state": "missing",
+          "says": "Missing: `pw-play`, `pw-cat`.",
+          "copy": "sudo apt install pipewire-bin"
+        },
+        {
+          "id": "github_token",
+          "group": "extra",
+          "title": "GitHub for the team",
+          "why": "With a token of its own the team pushes branches, opens pull requests and merges them. Without one nothing leaves this computer.",
+          "state": "missing",
+          "says": "There is no token for GitHub yet, so nobody can push, open, review or merge a pull request.",
+          "button": "Save it in Proton Pass",
+          "shows": "Asks GitHub whether the token works, then saves it with your sign-in at Proton Pass as command-center-github in the vault Agents.",
+          "fields": [{ "id": "token", "label": "The token, which begins with github_pat_", "secret": true }],
+          "steps": [
+            "Open GitHub's page. The name, the 90 days and the permissions are filled in.",
+            "Under \"Repository access\" pick \"Only select repositories\", then exactly ada/lighthouse.",
+            "Press \"Generate token\" and copy it. GitHub shows it once."
+          ],
+          "link": { "label": "Open GitHub's page", "address": "https://github.com/settings/personal-access-tokens/new?name=Projectile+Committing" }
+        }
+      ]
+    },
+    "link": { "tell": "link", "id": "proton_pass", "link": { "label": "Open Proton's page", "address": "https://account.proton.me/login" } },
+    "wrote": { "tell": "wrote", "id": "programs", "line": "Installing: gh" },
+    "ended": { "tell": "ended", "id": "git", "problem": "Write your name, without < and >." }
+  }
+}

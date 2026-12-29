@@ -21,9 +21,10 @@ const model = Bun.serve({
 		const { messages, tools } = (await request.json()) as { messages: { role: string; content: unknown }[]; tools?: unknown[] }
 		const last = messages.at(-1)
 		told.push(JSON.stringify(messages))
-		const builds = tools?.length && last?.role === "user" && JSON.stringify(last.content).includes("Build it")
+		const builds = tools?.length && last?.role === "user" && /Build it|Merge it/.test(JSON.stringify(last.content))
 		const command = 'until [ -e "$HOME/built" ]; do sleep 0.1; done; touch "$HOME/finished"'
-		const call = { name: "shell", arguments: JSON.stringify({ command, description: "Build", background: true }) }
+		const merges = JSON.stringify(last?.content ?? "").includes("Merge it")
+		const call = merges ? { name: "merge_pull", arguments: JSON.stringify({ pull: 7 }) } : { name: "shell", arguments: JSON.stringify({ command, description: "Build", background: true }) }
 		const delta = builds ? { tool_calls: [{ index: 0, id: "call", type: "function", function: call }] } : { content: "Fine." }
 		const chunk = (choice: object) => `data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", choices: [{ index: 0, ...choice }] })}\n\n`
 		const text = chunk({ delta: { role: "assistant", ...delta } }) + chunk({ delta: {}, finish_reason: builds ? "tool_calls" : "stop" })
@@ -85,6 +86,7 @@ beforeEach(async () => {
 	program(
 		"projectile-committing",
 		`if [ "$1" = --problem ]; then printf '%s\\n' "$2" >> "$HOME/problems"; exit; fi
+		if [ "$1" = --setup ]; then echo "$PROJECTILE_COMMITTING_SETUP" >> "$HOME/setups"; [ ! -e "$HOME/set-up" ] || . "$HOME/set-up"; exit 11; fi
 		if [ "$1" = --stop ]; then shift; printf '%s\n' "$@" >> "$HOME/questions"; exit "$(cat "$HOME/answer")"; fi
 		echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"
 		echo $$ >> "$HOME/pids"
@@ -137,7 +139,7 @@ function standIn(does: string) {
 	script = join(home, "team/start.ts")
 	const opencode = join(home, "team/node_modules/@opencode/cli-linux-x64/bin/opencode")
 	mkdirSync(dirname(opencode), { recursive: true })
-	for (const file of [...START, "config/setups/ours.ts", "config/setups/setup.ts"]) {
+	for (const file of [...START, "config/pull-requests/github.ts", "config/setups/ours.ts", "config/setups/setup.ts"]) {
 		mkdirSync(dirname(join(home, "team", file)), { recursive: true })
 		copyFileSync(join(import.meta.dir, file), join(home, "team", file))
 	}
@@ -312,6 +314,57 @@ test("agents get their own sign-in for Proton Pass, and nothing else does", asyn
 	expect(files.filter((path) => /pst_agents|pat_1/.test(readFileSync(path, "latin1")) && path !== join(home, "signed-in"))).toEqual([])
 })
 
+test.each([
+	["Proton Pass is signed out", "exit 1", "pass-cli login"],
+	["something else stands there", "echo hunter2", "doesn't hold a GitHub token"],
+	["there is no Proton Pass", undefined, "isn't installed"],
+])("without GitHub's token the team starts, says so, and takes one later: %s", async (_, pass, why) => {
+	if (pass) program("pass-cli", pass)
+	else rmSync(join(home, "bin/pass-cli"))
+	program("projectile-committing", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"; echo "$PROJECTILE_COMMITTING_NO_GITHUB" > "$HOME/said"; echo x >> "$HOME/windows"; exec sleep 60`)
+	start("--desktop")
+	await until("the window", () => windows().length === 1)
+	expect(written("said")).toStartWith("Agents can't push or merge yet: ")
+	expect(written("said")).toContain(why)
+	expect(written("said")).not.toContain("hunter2")
+	const session = await ask("session", { agent: "builder", location: { directory: project() } })
+	const hears = async (text: string) => {
+		told.length = 0
+		await ask(`session/${session.id}/prompt`, { text })
+		// Not the question for a title.
+		const asked = () => told.find((all) => all.includes(text) && !all.includes("You name conversations"))
+		await until("the model to be asked", () => asked() !== undefined)
+		return asked()!
+	}
+	const missing = "There is no token for GitHub yet"
+	expect(await hears("Hello")).toContain(missing)
+	const take = async (token: string) => {
+		const query = new URLSearchParams({ "location[directory]": project() })
+		const answer = await fetch(`http://127.0.0.1:${port}/api/rpc/projectile-committing.setups/take_github_token?${query}`, {
+			method: "POST",
+			headers: { authorization: `Basic ${btoa(`opencode:${written("password").trim()}`)}`, "content-type": "application/json" },
+			body: JSON.stringify({ input: { token } }),
+		})
+		return `${answer.status} ${await answer.text()}`
+	}
+	const coordinator = await ask("session", { agent: "coordinator", location: { directory: project() } })
+	await ask(`session/${coordinator.id}/prompt`, { text: "Merge it" })
+	await until("the merge to be refused", () => told.some((all) => all.includes(`${missing}, so nobody can push, open, review or merge a pull request. Tell the user`)))
+	const refused = await take("hunter2")
+	expect(refused).toContain("That isn't a token of GitHub")
+	expect(refused).not.toContain("hunter2")
+	expect(await take("ghp_cameLater")).toStartWith("200")
+	// A window that opens now has nothing to say about it.
+	start("--desktop")
+	await until("another window", () => windows().length === 2)
+	expect(written("said")).toBe("\n")
+	await until("the agents are quiet", async () => Object.keys(await ask("session/active")).length === 0)
+	const now = (await hears("Again")).split("What you have to work with in this project")
+	expect(now.length).toBe(3)
+	expect([now[1]!.includes(missing), now[2]!.includes(missing)]).toEqual([true, false])
+	expect(written(".local/share/projectile-committing/server.log")).not.toContain("ghp_cameLater")
+})
+
 test("agents' temporary files are where nobody else can look, and other programs keep the usual place", async () => {
 	const folder = join(home, ".local/share/projectile-committing")
 	program("looks", `env > "$HOME/$1.new"; mv "$HOME/$1.new" "$HOME/$1"; exec sleep 60`)
@@ -436,10 +489,11 @@ test("a second click during the start opens a second window", async () => {
 })
 
 test("a problem during a start from the app menu gets a window of its own", async () => {
-	program("pass-cli", `printf '\\033[31mthere is no session\\033[0m\\n' >&2; exit 1`)
+	rmSync(project(), { recursive: true })
+	program("git", `case "$*" in *clone*) printf '\\033[31mthere is no network\\033[0m\\n' >&2; exit 1;; esac; exec ${Bun.which("git")} "$@"`)
 	expect(await start("--desktop").exited).toBe(1)
-	expect(written("problems")).toContain("pass-cli login")
-	expect(written("problems")).toContain("\n\nthere is no session\n")
+	expect(written("problems")).toContain("`git clone --quiet` failed.")
+	expect(written("problems")).toContain("\n\nthere is no network\n")
 	expect(windows()).toEqual([])
 })
 
@@ -461,6 +515,59 @@ test.each([
 	expect(said.includes('\ngit config --global user.name "Your name"\n')).toBe(missing.includes("name"))
 	expect(said.includes("\ngit config --global user.email you@example.com\n")).toBe(missing.includes("email"))
 	expect(windows()).toEqual([])
+	// The window that sets it up came first, and here it did nothing.
+	expect(written("setups").trim().split("\n").length).toBe(1)
+})
+
+test("what is missing is set up in a window, and then the team goes on by itself", async () => {
+	rmSync(join(home, ".gitconfig"))
+	writeFileSync(join(home, "set-up"), "until [ -e \"$HOME/go\" ]; do sleep 0.05; done")
+	start("--desktop")
+	await until("the window", () => written("setups") !== "")
+	// It knows how to get what it shows.
+	expect(JSON.parse(written("setups"))).toEqual([process.execPath, "--config=/dev/null", "--env-file=/dev/null", join(import.meta.dir, "setup/run.ts")])
+	// Another click on the icon doesn't open the team's window before there is a team.
+	expect(await start("--desktop").exited).toBe(0)
+	writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.com\n")
+	writeFileSync(join(home, "go"), "")
+	await until("the team's window", () => windows().length === 1)
+	await Bun.sleep(300)
+	expect([windows().length, written("problems"), written("setups").trim().split("\n").length]).toEqual([1, "", 1])
+})
+
+test("closing the window that sets up ends everything, and nothing was started", async () => {
+	rmSync(join(home, ".gitconfig"))
+	writeFileSync(join(home, "set-up"), "exit 0")
+	expect(await start("--desktop").exited).toBe(0)
+	expect([written("problems"), windows().length, existsSync(join(home, "deliveries"))]).toEqual(["", 0, false])
+})
+
+test("stopping the team closes the window that sets up", async () => {
+	rmSync(join(home, ".gitconfig"))
+	writeFileSync(join(home, "set-up"), "echo $$ > \"$HOME/setting-up\"; exec sleep 60")
+	const team = start("--desktop")
+	await until("the window", () => written("setups") !== "" && written("setting-up") !== "")
+	expect(await start("--desktop", "stop").exited).toBe(0)
+	await team.exited
+	expect(existsSync(`/proc/${written("setting-up").trim()}`)).toBe(false)
+})
+
+test("agents get nothing that sets up this computer", async () => {
+	start("--desktop")
+	await until("the window", () => windows().length === 1)
+	const [server] = running("opencode", `--port\0${port}\0`)
+	expect(readFileSync(`/proc/${server}/environ`, "utf8")).not.toMatch(/PROJECTILE_COMMITTING_SETUP|setup\/run/)
+	// What the server loads: roles, tools and commands.
+	for (const file of new Bun.Glob("**/*.{ts,json,md}").scanSync({ cwd: join(import.meta.dir, "config") })) {
+		if (/node_modules|\.test\.ts$/.test(file)) continue
+		expect([file, /pkexec|setup\/(run|rows|programs|git)\b/.test(readFileSync(join(import.meta.dir, "config", file), "utf8"))]).toEqual([file, false])
+	}
+})
+
+test("a start in a terminal opens that window too, and says there what is still missing", async () => {
+	rmSync(join(home, ".gitconfig"))
+	expect(await start().exited).toBe(1)
+	expect([written("setups").trim().split("\n").length, written("problems")]).toEqual([1, ""])
 })
 
 test("settings that Git can't read are said in its own words", async () => {
@@ -482,7 +589,7 @@ test("an error that nobody expected gets a window too", async () => {
 })
 
 test("a problem's window doesn't hold up the next start", async () => {
-	program("pass-cli", `[ -e "$HOME/problems" ] && echo ghp_test`)
+	program("git", `[ -e "$HOME/problems" ] || exit 3; exec ${Bun.which("git")} "$@"`)
 	program("projectile-committing", `if [ "$1" = --problem ]; then echo "$2" >> "$HOME/problems"; exec sleep 60; fi; echo "$*" >> "$HOME/windows"; exec sleep 60`)
 	const failed = start("--desktop")
 	await until("the problem", () => written("problems") !== "")
@@ -493,10 +600,10 @@ test("a problem's window doesn't hold up the next start", async () => {
 })
 
 test("a problem that no window can show becomes a notification", async () => {
-	program("pass-cli", "exit 1")
+	program("git", "exit 3")
 	program("projectile-committing", "exit 101")
 	expect(await start("--desktop").exited).toBe(1)
-	expect(written("notices")).toContain("pass-cli login")
+	expect(written("notices")).toContain("user.name`")
 })
 
 test("a missing window program becomes a notification", async () => {
@@ -1098,7 +1205,7 @@ test("connecting a provider says when it can't be read whether agents are at wor
 test("whoever stopped the team to connect a provider hears that it's stopped, also when the start fails", async () => {
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
-	program("pass-cli", "exit 1")
+	program("git", "exit 3")
 	const { said, code } = await connect("y")
 	expect(await team.exited).toBe(0)
 	expect(said).toContain("The team is stopped. Open Projectile Committing again.")
