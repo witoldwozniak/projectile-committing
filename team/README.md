@@ -58,7 +58,8 @@ stop them, and ask the coordinator in plain words to take a merged task back. Ho
 brings you back to the same team. A team that waits for your answer hasn't finished, and neither has one with a command
 that an agent left running in the background, such as a development server, so both stay. What you run yourself in a terminal
 on the display doesn't keep the team: the last window asks before it closes, and names what still runs there. **Stop the
-team** ends all of it without a question. What goes wrong
+team** asks first when an agent is at work, or something runs that an agent left or that you started in a terminal, and names
+it. `bun start stop` ends all of it without a question. What goes wrong
 shows in a window, such as a Proton Pass that is signed out.
 
 When the team's process is killed, everything ends with it but the window. That one stays for what you wrote in it, says so,
@@ -136,6 +137,7 @@ change the tests' workflow file.
 | `start.ts` | Starts the program that delivers to agents ([crates/delivery](../crates/delivery/README.md)), which starts the tracker, then the server and the window |
 | `needs.ts` | What the installation needs to build everything |
 | `control.ts` | How a second start reaches the team that runs |
+| `terminals.ts` | What runs in the terminals on the display |
 | `home.ts` | The data folder, and the move from its old name |
 | `install.ts`, `desktop/` | Puts the app, its icon and its menu entry in place |
 

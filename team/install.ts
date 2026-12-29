@@ -4,7 +4,7 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
-import { launcher, menuEntry } from "./desktop/files.ts"
+import { launcher, menuEntry, START } from "./desktop/files.ts"
 import { HOME, moveOldHome } from "./home.ts"
 import { BLOOD, blood, computer, installer, INSTALLER, missing, noDownload, plan } from "./needs.ts"
 import { Problem } from "./problem.ts"
@@ -119,7 +119,7 @@ step(1, "the window, the program that delivers to agents and the one for voice. 
 await run(["cargo", "build", "--release", "--locked", "--target-dir", built, "--package", "projectile-committing", "--package", "delivery", "--package", "voice", ...(phone ? ["--package", "phone-server"] : [])], repository)
 mkdirSync(join(fresh, "bin"))
 for (const program of ["projectile-committing", "projectile-committing-delivery", "projectile-committing-voice", ...(phone ? ["projectile-committing-phone"] : [])]) cpSync(join(built, "release", program), join(fresh, "bin", program))
-for (const part of ["start.ts", "control.ts", "home.ts", "problem.ts", "repository.ts", "config", "package.json", "bun.lock"]) cpSync(join(import.meta.dir, part), join(team, part), { recursive: true })
+for (const part of [...START, "config", "package.json", "bun.lock"]) cpSync(join(import.meta.dir, part), join(team, part), { recursive: true })
 // `config/opencode.json` names it by its place in the repository.
 const plugin = "crates/delivery/plugin"
 cpSync(join(import.meta.dir, "..", plugin), join(fresh, plugin), { recursive: true })
