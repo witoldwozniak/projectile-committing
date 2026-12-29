@@ -46,13 +46,30 @@ test("nothing that the program itself wrote is missing, also when the server har
 }, 60_000)
 
 test("a limit and a stop end the whole group, as long as the program runs itself", async () => {
-	const [ran, ms] = await took(bash("sleep 20 & sleep 20; touch never", { limit: 300 }))
+	const [ran, ms] = await took(bash("sleep 20 & echo $! > child; sleep 20; touch never", { limit: 300 }))
 	expect(ran).toMatchObject({ late: true })
 	expect(ran.exit).toBeUndefined()
+	const lives = () => existsSync(`/proc/${readFileSync(join(cwd, "child"), "utf8").trim()}/cmdline`) && readFileSync(`/proc/${readFileSync(join(cwd, "child"), "utf8").trim()}/cmdline`, "utf8") !== ""
+	for (let wait = 0; wait < 40 && lives(); wait++) await Bun.sleep(25)
+	expect(lives()).toBe(false)
 	const stop = new AbortController()
 	setTimeout(() => stop.abort(), 300)
 	const [stopped] = await took(bash("sleep 20 & sleep 20; touch never", { signal: stop.signal }))
 	expect(stopped.exit).toBeUndefined()
 	expect(ms).toBeLessThan(5000)
 	expect(existsSync(join(cwd, "never"))).toBe(false)
+})
+
+test("a secret of which only a part is read doesn't show in part", async () => {
+	const secret = "correct-horse-battery-staple"
+	const hide = [secret]
+	// The one that was left behind writes the rest after nobody listens any more.
+	const open = await bash(`(printf 'key: ${secret.slice(0, 20)}'; sleep 1; printf '${secret.slice(20)}') & sleep 0.1`, { hide })
+	expect(open.out).toBe("key: [hidden]")
+	// Only the end is kept, and that begins in the middle of it.
+	const cut = await bash(`printf '${secret} is the key'`, { hide, most: 20 })
+	expect([cut.out, cut.cut]).toEqual(["[hidden] is the key", true])
+	// What only looks a little like it stays, and so does all of an output that is whole.
+	expect((await bash("sleep 1 & printf 'a decor'", { hide })).out).toBe("a decor")
+	expect((await bash("printf 'it is correct'", { hide })).out).toBe("it is correct")
 })

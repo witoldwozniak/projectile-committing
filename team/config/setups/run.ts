@@ -39,7 +39,7 @@ export async function run(command: string[], options: { cwd: string; env: Env; l
 		await through(outputs)
 		const [out, errors] = outputs
 		const hide = options.hide ?? []
-		return { ...(child.exitCode !== null && !late && { exit: child.exitCode }), out: hidden(out.kept, hide), errors: hidden(errors.kept, hide), late, cut: out.cut }
+		return { ...(child.exitCode !== null && !late && { exit: child.exitCode }), out: out.without(hide), errors: errors.without(hide), late, cut: out.cut }
 	} finally {
 		clearTimeout(timer)
 		options.signal?.removeEventListener("abort", end)
@@ -57,6 +57,9 @@ export function json<T>({ out, cut }: Ran): T | undefined {
 
 /** For what is read whole: nobody writes this much by hand. */
 export const PLENTY = 32 * 1024 * 1024
+
+/** A shorter part of a secret says nothing, and could stand in any text. */
+const TELLING = 4
 
 /** What a program writes. It is read to its end, also when nobody looks at it any more: whoever writes where nobody reads is
  * ended by that. */
@@ -82,6 +85,16 @@ class Output {
 			this.kept = this.kept.slice(-most)
 		}
 		this.closed = true
+	}
+
+	/** What was kept, with the secrets hidden, also one of which only a part was kept. */
+	without(secrets: string[]) {
+		const text = hidden(this.kept, secrets)
+		const all = secrets.flatMap(shapes)
+		const longest = (part: (shape: string, length: number) => boolean) => Math.max(0, ...all.map((shape) => Array.from({ length: shape.length }, (_, less) => shape.length - less).find((length) => length >= TELLING && part(shape, length)) ?? 0))
+		const before = this.cut ? longest((shape, length) => text.startsWith(shape.slice(-length))) : 0
+		const after = this.closed ? 0 : longest((shape, length) => text.endsWith(shape.slice(0, length)))
+		return (before ? HIDDEN : "") + text.slice(before, Math.max(before, text.length - after)) + (after ? HIDDEN : "")
 	}
 
 	/** Keeps nothing of what comes from now on. */
