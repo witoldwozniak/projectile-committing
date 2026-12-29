@@ -1,4 +1,4 @@
-// Rules out of corrections, which the tracker keeps (format/README.md, "The tracker"). The plugin signs in as agents do,
+// Rules out of corrections, and what the user has to hear, which the tracker keeps (format/README.md, "The tracker"). The plugin signs in as agents do,
 // so it can suggest a rule and can't make one hold: only the user does that, and the tracker sees to it.
 
 import { existsSync, readFileSync } from "node:fs"
@@ -60,6 +60,12 @@ export class Tracker {
 
 	async suggest(session: string, rule: Omit<Rule, "state">): Promise<void> {
 		await this.#call(session, "save", { kind: "rule", fields: { ...rule, state: "suggested" } })
+	}
+
+	/** Writes down for the user what happened, in the project's timeline. The same id is there once. */
+	async asked(session: string, id: string, about: { project: string; task?: string; text: string; why: string; at: number }): Promise<void> {
+		const there = (await this.#list(session, "event")).some((record) => record.id === id)
+		if (!there) await this.#call(session, "save", { kind: "event", id, revision: 0, fields: { ...about, who: { agent: session }, what: "asked", leads_to: { session } } })
 	}
 
 	/** The id of the project's record. */
