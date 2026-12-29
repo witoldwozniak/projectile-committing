@@ -454,7 +454,7 @@ test("a missing sign-in at Proton Pass is said with the way out, and the click o
 		const ends = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10)
 		writeFileSync(join(server.home, "standins/pass-agents"), `- [pat_1]: lamps (expires: ${ends})\n`)
 		expect((await check()).status).toBe(200)
-		expect((await server.look(project)).pass).toEqual({ state: "works", ends, soon: true, why: null })
+		expect((await server.look(project)).pass).toEqual({ state: "works", ends, soon: true, why: null, opens: null })
 		// The same thread goes on, on the same server, and the new token is hidden like the old one.
 		writeFileSync(join(project, "note.txt"), renewed)
 		expect((await server.shell(session, 'echo "${#LAMP_TOKEN}"; cat note.txt')).output).toContain(`${SECRET.length}\\n[hidden]`)
