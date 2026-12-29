@@ -97,7 +97,8 @@ What to know about the rest:
   nothing is allowed (`Refusal::Changed`, with its name).
 - **What that comparison can't tell** stands in `Approval::uncompared`: files that the server doesn't show, because they
   are outside the session's folder, behind a link that leads out of it, or larger than 64 MB (`files::LARGEST`), and every file of a request
-  that is older than the window. Of those, a change by hand is noticed only near the places that the agent changes,
+  that is older than the window. A change of more than 32 MB is one of those: OpenCode's client doesn't take its event in,
+  loses the connection over it, and finds the request in the list afterward. Of those, a change by hand is noticed only near the places that the agent changes,
   because OpenCode shows no more of the file, and of `patch` without the beginning that its lines have in common. Nothing
   is compared for what is allowed without a question (full access, a saved "always"), and between the last look and the
   writing there is a moment that nobody watches.
