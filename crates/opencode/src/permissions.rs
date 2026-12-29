@@ -122,8 +122,27 @@ pub fn default_agent(agents: &Value, settings: &Value) -> Option<String> {
     let documents = settings.as_array()?.iter();
     let named = documents.filter_map(|document| document["info"]["default_agent"].as_str()).next_back();
     let id = first["id"].as_str().filter(|id| !id.is_empty())?;
-    let is_for_people = first["mode"] != "subagent" && first["hidden"] != true;
-    (is_for_people && named.is_none_or(|named| named == id)).then(|| id.to_owned())
+    (is_for_people(first) && named.is_none_or(|named| named == id)).then(|| id.to_owned())
+}
+
+/// Whether any of `agents` can answer the person.
+pub fn can_anybody_answer(agents: &Value) -> bool {
+    agents.as_array().into_iter().flatten().any(is_for_people)
+}
+
+fn is_for_people(agent: &Value) -> bool {
+    agent["mode"] != "subagent" && agent["hidden"] != true
+}
+
+/// The files among `settings` that switch an agent off: `agent`, or any.
+pub fn switching_off(settings: &Value, agent: Option<&str>) -> Vec<String> {
+    let documents = settings.as_array().into_iter().flatten();
+    let off = documents.filter(|document| {
+        let agents = document["info"]["agents"].as_object();
+        let is_it = |id: &str| agent.is_none_or(|agent| agent == id);
+        agents.into_iter().flatten().any(|(id, agent)| is_it(id) && agent["disabled"] == true)
+    });
+    off.filter_map(|document| document["path"].as_str().map(str::to_owned)).collect()
 }
 
 /// The mode that a session got from the one that made it, though nothing says so. OpenCode's tool with which an agent makes a

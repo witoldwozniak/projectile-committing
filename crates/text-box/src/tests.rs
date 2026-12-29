@@ -223,6 +223,31 @@ fn what_another_part_inserts_goes_behind_what_was_written() {
     assert_eq!(prompt.files, [picture()]);
 }
 
+/// A thread that has no text box: the agent that reads it has to know which thread is meant, and in which folder.
+#[test]
+fn what_is_about_a_thread_begins_with_its_name() {
+    let comment = || Insert::Comment { path: "guide.md".into(), lines: (3, 4), text: "Which one?".into() };
+    let file = || Insert::File("docs/guide.md".into());
+    let picture = || Insert::Attachment(picture());
+    for (inserts, expected, notes) in [
+        (vec![comment(), comment()], "Yes.\n@ guide.md:3-4: Which one?\n@ guide.md:3-4: Which one?", 2),
+        (vec![Insert::Text("Look here.".into()), picture(), picture()], "Yes.\n@ Look here.", 1),
+        (vec![picture()], "Yes.\n@ harbor.png", 1),
+        (vec![file()], "Yes.\n@ docs/guide.md", 1),
+    ] {
+        let mut stage = with(Look::dark(), SESSION, "Yes.");
+        for insert in inserts {
+            crate::insert_about(&mut stage, SESSION, THREAD, insert, &mut Tx::default());
+        }
+        let name = format!("#{}", host::Host::name(&stage, THREAD));
+        let written = stage.part.draft_mut(SESSION).unwrap().written();
+        assert_eq!(written.text, expected.replace("@ ", &format!("{name} ")));
+        assert!(written.chips.iter().all(|(.., chip)| *chip == Chip::Thread(THREAD.into())));
+        assert_eq!(crate::notes_about(&stage, SESSION, THREAD), notes);
+        assert_eq!(crate::notes_about(&stage, SESSION, "ses_other"), 0);
+    }
+}
+
 /// Another window sent it, or this one before it was closed.
 #[test]
 fn a_message_that_was_sent_elsewhere_comes_back_with_its_files() {
@@ -2040,6 +2065,42 @@ fn the_arrows_bring_back_earlier_messages() {
     press(&mut drawn, Key::Up);
     press(&mut drawn, Key::Up);
     assert_eq!(text(&drawn), "two\nlines!", "a changed one is a draft like any other");
+}
+
+/// The agent gets the id, and the user reads the name, also in the queue.
+#[test]
+fn a_waiting_message_that_names_a_thread_is_read_and_changed_by_its_name() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    let mut waiting = drawn.state.store.talk(HARBOR).unwrap().waiting.clone();
+    let named = waiting.iter_mut().find(|waits| waits.message.id == "msg_3").expect("it waits");
+    named.message.text = "Ask #first-room (session ses_first_room) first.".into();
+    hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting });
+    let all = host::words(&mut drawn);
+    assert!(all.contains("Ask #first-room first.") && !all.contains("ses_first_room"), "{all}");
+    settle(&mut drawn);
+    drawn.frame(1.0);
+    click(&mut drawn, "change-ses_harbor-msg_3");
+    let written = draft(&drawn).written();
+    assert_eq!(written.text, "Ask #first-room first.");
+    assert_eq!(written.chips, [(4, 15, Chip::Thread("ses_first_room".into()))]);
+}
+
+/// It went out with its id, for the agent.
+#[test]
+fn a_thread_in_an_earlier_message_is_a_chip_again() {
+    let mut stage = window(Look::dark(), SESSION);
+    let messages = vec![says("msg_1", "Ask #first-room (session ses_first_room) first.")];
+    stage.hear(Update::Messages { session: SESSION.into(), messages, older: false });
+    let mut drawn = on(stage);
+    press(&mut drawn, Key::Up);
+    let written = draft(&drawn).written();
+    assert_eq!(written.text, "Ask #first-room first.");
+    assert_eq!(written.chips, [(4, 15, Chip::Thread("ses_first_room".into()))]);
+    press(&mut drawn, Key::Down);
+    assert_eq!(text(&drawn), "", "it is still the earlier message, and no draft");
+    press(&mut drawn, Key::Up);
+    press(&mut drawn, Key::Enter);
+    assert_eq!(sent(&drawn).0.text, "Ask #first-room (session ses_first_room) first.");
 }
 
 #[test]

@@ -97,6 +97,12 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
   OpenCode was off, the user is asked before each step. Two quick changes of a running task are enough for that, also harmless
   ones. "Stop" and "Start" end it. The same holds for a Worker on a Coordinator's
   task that began before the plugin followed its changes: after that update it asks at each step until then. `random.test.ts` tries all of this in random orders.
+- When only a missed change holds a Worker back, and the task still gives all that it began with, the question has `asks: go_on`:
+  the window offers one click for it. That click is the user's start. The steps that waited are sent back, and the Worker does
+  them again, so that whatever else they need approval for is still asked.
+  The same Worker goes on when the goal or the check says something else by then, and it is told so. When one of them changes again
+  around the click, nothing runs until the user was shown that too. A Worker that is held back is stopped when its task fails
+  or goes to another one.
 - Two things are the user's word on what a task gives: a part that they changed themselves, and their start after they were shown
   all of it. That they put the task back, move it or save it for another reason says nothing about the rest.
 - A Worker's question stands in the timeline with all its lines, up to 8,000 characters. A longer one says that the rest is in the
