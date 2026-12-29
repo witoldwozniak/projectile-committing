@@ -11,7 +11,7 @@ use crate::app::App;
 #[derive(Default)]
 pub struct Part {
     pub state: State,
-    /// Where somebody types, until they do something else than answer what waits.
+    /// Where somebody types or reads, until they do something else than answer what waits.
     typed: Option<Typed>,
     /// The chat that gets the cursor when the place that it was just given back to is gone.
     given_back: Option<(String, String)>,
@@ -20,7 +20,7 @@ pub struct Part {
     behind: Option<u8>,
 }
 
-/// The place in the window where somebody types, as Rune's path of what has the keyboard.
+/// The place in the window where somebody types or reads, as Rune's path of what has the keyboard.
 struct Typed {
     path: String,
     /// They went to a card since, to answer it.
@@ -130,21 +130,21 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 /// Whether the keyboard stays where it is although something came or went in the chats `swapped`. It is only ever where one
-/// types or on a card, and never on another button, which a space would press: it can come to one by itself, when what had
-/// it goes.
+/// types or reads or on a card, and never on another button, which a space would press: it can come to one by itself, when
+/// what had it goes.
 fn stays(s: &App, swapped: &[String], tx: &Tx) -> bool {
     let Some(path) = tx.focused_path() else { return covered(s) };
     let changed = swapped.iter().any(|chat| tx.focus_within(&crate::view::foot_key(chat)));
-    covered(s) || !changed && (types(path, tx) || ::approvals::is_card(path))
+    covered(s) || !changed && (is_place(path, tx) || ::approvals::is_card(path))
 }
 
-/// Whether words go to what has the keyboard, at Rune's path `path`.
-fn types(path: &str, tx: &Tx) -> bool {
-    tx.text_focused() || ::display::takes_words(path)
+/// Whether somebody types in what has the keyboard, at Rune's path `path`, or reads it and goes on in it with the keys.
+fn is_place(path: &str, tx: &Tx) -> bool {
+    tx.text_focused() || ::display::takes_words(path) || ::pdf::leads_to_pages(path)
 }
 
-/// Gives the keyboard to what waits in `chat`, or else to where the person typed before they answered, or else to the text
-/// box.
+/// Gives the keyboard to what waits in `chat`, or else to where the person typed or read before they answered, or
+/// else to the text box.
 fn hand_over(s: &mut App, chat: String, tx: &mut Tx) {
     if focus(s, &chat, tx) {
         return;
@@ -174,14 +174,16 @@ fn to_text_box(s: &mut App, session: &str, tx: &mut Tx) {
     s.text_box.state.draft_mut(session).into_iter().for_each(|draft| draft.edit.focused = has_one);
 }
 
-/// Whoever answered goes on where they typed before, at the same place in the text.
+/// Whoever answered goes on where they typed or read before, at the same place.
 fn give_back(s: &mut App, session: String, path: String, tx: &mut Tx) {
-    let (within, key) = path.rsplit_once('/').unwrap_or(("", &path));
-    tx.focus_in_path(within, key, false);
+    let (within, last) = path.rsplit_once('/').unwrap_or(("", &path));
+    // Rune writes a key like this in a path when it has a slash, such as the name of a file.
+    let key = last.strip_prefix("#!").map(|key| key.replace("%2F", "/").replace("%25", "%"));
+    tx.focus_in_path(within, key.unwrap_or_else(|| last.to_owned()), false);
     s.approvals.given_back = Some((session, path));
 }
 
-/// Notes where somebody types, and whether they went from there to a card.
+/// Notes where somebody types or reads, and whether they went from there to a card.
 fn follow(s: &mut App, tx: &mut Tx) {
     if let Some((session, path)) = s.approvals.given_back.take()
         && tx.focused_path() != Some(&*path)
@@ -194,14 +196,14 @@ fn follow(s: &mut App, tx: &mut Tx) {
         return;
     };
     let foot = s.chats().iter().map(|chat| crate::view::foot_key(chat)).find(|foot| tx.focus_within(foot));
-    let types = types(path, tx);
+    let is_place = is_place(path, tx);
     let typed = &mut s.approvals.typed;
     if ::approvals::is_card(path) {
         // The text box that the card stands for is no other place.
         typed.take_if(|typed| typed.path.split('/').any(|part| Some(part) == foot.as_deref()));
         typed.iter_mut().for_each(|typed| typed.answers = true);
     } else {
-        *typed = types.then(|| Typed { path: path.to_owned(), answers: false });
+        *typed = is_place.then(|| Typed { path: path.to_owned(), answers: false });
     }
 }
 

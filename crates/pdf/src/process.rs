@@ -138,6 +138,25 @@ impl Process {
         }
     }
 
+    /// One that never says anything, for the tests of another part.
+    #[cfg(feature = "testing")]
+    pub fn silent() -> Process {
+        let (tell, heard) = channel();
+        // Without this end it would seem to be over.
+        std::mem::forget(tell);
+        Process {
+            asks: channel().0,
+            events: channel().0,
+            heard,
+            waiting: Arc::default(),
+            over: false,
+            #[cfg(test)]
+            id: Arc::default(),
+            #[cfg(test)]
+            asked: std::cell::Cell::new(0),
+        }
+    }
+
     pub fn ask(&self, ask: Ask) {
         #[cfg(test)]
         self.asked.set(self.asked.get() + 1);
