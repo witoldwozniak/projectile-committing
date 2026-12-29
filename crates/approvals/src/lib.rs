@@ -248,11 +248,17 @@ pub trait ApprovalsHost: Host {
     }
 }
 
-/// The requests to answer in `session`, which works in `directory`, in the order they came.
+/// The requests to answer in `session`, which works in `directory`, in the order they came. The one that stands there already
+/// stays first: an older one can come back from another chat, and takes no card away from whoever reads or answers it.
 pub fn waiting<'a, H: ApprovalsHost>(s: &'a H, session: &str, directory: &str) -> Vec<&'a Request> {
     let store = s.store();
     let here = |request: &&Request| store.shows(session, directory, request) && !s.stands_elsewhere(session, request);
-    store.requests().iter().filter(here).collect()
+    let mut waiting: Vec<&Request> = store.requests().iter().filter(here).collect();
+    let stands = s.approvals().places.get(session).and_then(|stands| stands.request.as_ref());
+    if let Some(at) = stands.and_then(|stands| waiting.iter().position(|request| request.id == stands.id)) {
+        waiting[..=at].rotate_right(1);
+    }
+    waiting
 }
 
 /// The limits that stopped `session` or a thread that it started.
