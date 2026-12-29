@@ -11,7 +11,8 @@ use crate::{ProjectsHost, bits};
 /// Whether nobody wrote anything yet. Until the harness listed all of it, nobody knows.
 pub fn begins<H: ProjectsHost>(s: &H) -> bool {
     let store = s.store();
-    s.listed() && store.offline.is_none() && store.waits == Waits::Known && store.all_conversations().is_empty()
+    let known = s.begins_here() && s.listed();
+    known && store.offline.is_none() && store.waits == Waits::Known && store.all_conversations().is_empty()
 }
 
 /// `provider` is what to do while no model can answer.

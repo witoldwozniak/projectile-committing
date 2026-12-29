@@ -132,6 +132,11 @@ pub trait ProjectsHost: Host {
     /// Whether the harness has said which projects and conversations there are.
     fn listed(&self) -> bool;
 
+    /// Whether Home leads a new user to the first message. That takes a folder to pick and a terminal for the provider.
+    fn begins_here(&self) -> bool {
+        true
+    }
+
     /// Whether the harness runs on the computer of the window, so that a folder that is picked here is there too.
     fn same_folders(&self) -> bool;
 
