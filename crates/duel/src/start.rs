@@ -222,6 +222,7 @@ fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
         what: Happened::Started,
         text: format!("Started a duel of {} models: {}", attempts.len(), bits::line(&given.goal)),
         why: None,
+        asks: None,
         leads_to: None,
         at: s.now(),
     };

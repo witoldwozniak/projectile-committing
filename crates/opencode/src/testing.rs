@@ -109,7 +109,7 @@ fn call_words(what: &What) -> String {
             format!("go on {}{model}{again}", go_on.session)
         }
         What::Keep { session, stop, .. } => format!("{} {session}", if *stop { "stop and keep" } else { "keep" }),
-        What::File(files::What::StartTerminal { session, name, command }) => {
+        What::File(files::What::StartTerminal { session, name, command, .. }) => {
             format!("terminal {session} {name}: {}", command.as_deref().unwrap_or_default())
         }
         _ => "other call".to_owned(),

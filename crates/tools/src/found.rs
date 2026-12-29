@@ -17,6 +17,8 @@ pub struct Found {
     pub commands: Vec<CommandFound>,
     pub servers: Vec<Server>,
     pub skills: Vec<Skill>,
+    /// Automations of ended tasks, which wait for the user.
+    pub held: Vec<Held>,
     /// What keeps the setup from working, such as a secret that can't be read.
     pub problems: Vec<String>,
 }
@@ -73,6 +75,32 @@ pub enum Source {
 pub struct Server {
     pub name: String,
     pub on: bool,
+}
+
+/// An automation that is held back (`team/config/setups/automations.ts`).
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Held {
+    pub id: String,
+    pub name: String,
+    pub kind: Kind,
+    /// What it runs, whole.
+    pub runs: String,
+    /// The conversation that a prompt goes to. `None`: a new one each time, or it is no prompt.
+    pub to: Option<String>,
+    pub when: String,
+    pub why: String,
+    /// For which end or limit of the task. The plugin gets it back when the user lets the automation go on.
+    pub mark: Option<String>,
+    /// Of the task. `None`: it was removed.
+    pub goal: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Shell,
+    Code,
+    Prompt,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

@@ -527,7 +527,9 @@ impl Opencode {
             Command::Changes { directory, since } => self.file(ticket, files::What::Changes { directory, since }),
             Command::Terminals { session } => self.file(ticket, files::What::Terminals { session }),
             Command::StartTerminal { session, name, command } => {
-                self.file(ticket, files::What::StartTerminal { session, name, command });
+                let talk = self.talks.get(&session).filter(|_| self.sessions.get(&session).is_none());
+                let folder = talk.map(|talk| talk.directory.clone());
+                self.file(ticket, files::What::StartTerminal { session, folder, name, command });
             }
             Command::EndTerminal { terminal } => {
                 let runs_in = self.terminals.iter().find(|(_, terminals)| terminals.contains(&terminal));
@@ -546,6 +548,10 @@ impl Opencode {
     }
 
     fn requeue(&mut self, ticket: Ticket, session: String, change: Requeue) {
+        if let Some(talk) = self.talks.get_mut(&session) {
+            talk.change(&change, &self.runs);
+            self.touch(&session);
+        }
         let runs = self.runs.on(&session);
         self.call(Some(ticket), What::Requeue { session, change, runs });
     }
@@ -1234,6 +1240,12 @@ impl Opencode {
                 Ok(messages) => self.take_older(session, messages),
                 Err(error) => self.refuse(ticket, calls::refusal(&error)),
             },
+            Heard::Requeued { session } => {
+                if let Some(talk) = self.talks.get_mut(&session) {
+                    talk.changed();
+                    self.read_queue(&session);
+                }
+            }
             Heard::Queue { session, asked, waiting } => match (self.talks.get_mut(&session), waiting) {
                 (Some(talk), Ok(waiting)) => talk.waits(waiting, asked),
                 // One that is gone or closed has none, and a lost connection asks again.

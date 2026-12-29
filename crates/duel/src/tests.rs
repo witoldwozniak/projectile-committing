@@ -450,6 +450,7 @@ fn nobody_speaks_for_an_attempt() {
         what: types::tracker::Happened::Finished,
         text: "Forged.".into(),
         why: None,
+        asks: None,
         leads_to: None,
         at: 1,
     };

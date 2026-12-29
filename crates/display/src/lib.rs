@@ -135,8 +135,8 @@ pub trait DisplayHost: Host {
     }
 
     /// The chat of another session, for its place on the display: its messages, with the text box or the request that
-    /// waits under them. The window draws it, because this crate doesn't know the parts it is made of. Until "Putting it
-    /// together" does that, a note stands there.
+    /// waits under them. The window draws it, because this crate doesn't know the parts it is made of. In a scene there is
+    /// only a note.
     fn chat(&self, session: &str) -> El {
         let words = format!("The chat with #{} will be here.", self.name(session));
         rune::col().key(format!("chat-{session}")).w_full().h_full().child(frame::note(self.look(), &words, ""))
@@ -309,6 +309,39 @@ fn measured<H: DisplayHost>(el: El, key: String) -> El {
             tx.live_only();
         }
     })
+}
+
+/// The sessions whose chat is in front on the display that is on screen.
+pub fn chats<H: DisplayHost>(s: &H) -> Vec<String> {
+    let chat = |seen: Seen| match seen.item {
+        Item::Chat { session } => Some(session),
+        _ => None,
+    };
+    seen(s).into_iter().filter_map(chat).collect()
+}
+
+/// Shows `item`, which stands in the chat of `session`, where the user sees it: on the display that is on screen, also when
+/// the chat is a thread's on that display. A thread can work in a folder of its own, and there the same path is another
+/// file, so that comes in the dialog.
+pub fn show_from<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, tx: &mut Tx) {
+    let here = s.here().unwrap_or_else(|| session.to_owned());
+    let elsewhere = s.directory(&here) != s.directory(session);
+    match item {
+        Item::File { .. } | Item::Folder { .. } | Item::Changes { .. } if elsewhere => {
+            show(s, session, item, Beside::Over, tx);
+        }
+        // A terminal belongs to its session, and only the display of that has it.
+        Item::Terminal { .. } => {
+            show(s, session, item, how, tx);
+            if here != session {
+                s.say(format!(
+                    "The terminal is on the display of \u{201c}{}\u{201d}. Open that to see it.",
+                    s.name(session)
+                ));
+            }
+        }
+        item => show(s, &here, item, how, tx),
+    }
 }
 
 /// Shows `item` for the user, on the display of `session` or in the dialog.

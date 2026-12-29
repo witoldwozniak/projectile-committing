@@ -2,10 +2,10 @@
 // through a stand-in for the user's own server, under a path of its own.
 
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Locator, Page } from "playwright"
-import { World, touch, until, words } from "./world.ts"
+import { World, placeOf, touch, until, words } from "./world.ts"
 
 setDefaultTimeout(90_000)
 
@@ -85,7 +85,7 @@ async function scroll(page: Page, name: string) {
 	const touches = await page.context().newCDPSession(page)
 	const finger = (type: string, y?: number) => touches.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints: y === undefined ? [] : [{ x: width / 2, y }] })
 	await until(`${name} in sight`, async () => {
-		const { y, height: high } = (await button.boundingBox())!
+		const { y, height: high } = await placeOf(button)
 		if (y > 60 && y + high < height - 60) return true
 		await finger("touchStart", height / 2)
 		for (let step = 1; step <= 10; step++) await finger("touchMove", height / 2 + (y > height / 2 ? -step : step) * 15)
@@ -98,6 +98,12 @@ async function scroll(page: Page, name: string) {
 		await Bun.sleep(700)
 		return false
 	})
+}
+
+/** Turns to the projects. For a moment the page still names what is on Home, where there can be a "lighthouse" too. */
+async function toProjects(page: Page) {
+	await touch(page, "tab", /Projects/)
+	await page.locator("[data-rune-a11y]").getByRole("button", { name: "lighthouse: menu" }).waitFor({ state: "attached" })
 }
 
 async function write(page: Page, text: string) {
@@ -204,9 +210,10 @@ test("a message whose answer got lost is there once, whatever the user touches t
 		return data.filter((message) => message.type === "user" && JSON.stringify(message).includes(text)).length
 	}
 	const gone = async (text: string) => {
-		await until("the offer to go away", async () => !/Maybe sent|Send again/.test(await words(page)))
+		// Not only not there yet: the phone hears of the lost answer a moment after the computer has the message.
+		const offers = async () => /Maybe sent|Send again/.test(await words(page))
+		await until("the offer to go away", async () => !(await offers()) && (await Bun.sleep(1000), !(await offers())))
 		await until("the text box to be empty", async () => !(await page.locator("textarea").evaluateAll((all) => all.map((one) => (one as HTMLTextAreaElement).value).join())).includes(text))
-		await Bun.sleep(1000)
 		expect([text, await sent(text)]).toEqual([text, 1])
 	}
 	const lose = (more = () => {}) =>
@@ -219,7 +226,7 @@ test("a message whose answer got lost is there once, whatever the user touches t
 	// The computer gets the message, and the connection breaks before the phone hears of it.
 	await lose()
 	await write(page, "Trim the wick")
-	await touch(page, "button", /^Send/)
+	await touch(page, "button", /^Send$/)
 	await until("the message at the computer", async () => (await sent("Trim the wick")) === 1)
 	await gone("Trim the wick")
 	await page.unroute("**/prompt")
@@ -228,9 +235,9 @@ test("a message whose answer got lost is there once, whatever the user touches t
 	await lose(() => void world.front.stop())
 	// The text box still has the keyboard.
 	await page.keyboard.insertText("Polish the lens")
-	await touch(page, "button", /^Send/)
+	await touch(page, "button", /^Send$/)
+	await until("the message at the computer", async () => (await sent("Polish the lens")) === 1)
 	await says(page, "Maybe sent")
-	expect(await sent("Polish the lens")).toBe(1)
 	await page.unroute("**/prompt")
 	await touch(page, "button", "Send again")
 	await Bun.sleep(1000)
@@ -243,7 +250,7 @@ test("a message whose answer got lost is there once, whatever the user touches t
 test("a first message that the computer refuses comes back with the reason, and can be sent again", async () => {
 	await world.say("Hello")
 	const { page, context } = await world.paired()
-	await touch(page, "tab", /Projects/)
+	await toProjects(page)
 	await touch(page, "button", /^lighthouse: \d|^lighthouse$/)
 	await touch(page, "button", "lighthouse: menu")
 	await touch(page, "menuitem", "New conversation")
@@ -393,7 +400,7 @@ test("a phone asks about one that was paired after it, and can remove it", async
 type Color = [red: number, green: number, blue: number]
 /** How many pixels in the picture of `what` have a color like this. */
 async function pixels(what: Locator, like: (color: Color) => boolean) {
-	const picture = (await what.page().screenshot({ clip: (await what.boundingBox())! })).toString("base64")
+	const picture = (await what.page().screenshot({ clip: await placeOf(what) })).toString("base64")
 	const all = await what.page().evaluate(async (picture) => {
 		const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${picture}`)).blob())
 		const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d")!
@@ -419,6 +426,34 @@ test("code is drawn in colors", async () => {
 	await context.close()
 })
 
+test("a project gets the color that it has on the computer, without a new start", async () => {
+	await world.say("Hello")
+	const { page, context } = await world.paired()
+	await toProjects(page)
+	const project = page.locator("[data-rune-a11y]").getByRole("button", { name: /^lighthouse: \d|^lighthouse$/ }).first()
+	const near = (wanted: Color) => (is: Color) => is.every((part, at) => Math.abs(part - wanted[at]!) < 4)
+	// `tints` in `crates/look`. The window's file has them by their places from 0.
+	const TINTS = [0x5b67c7, 0x4c8a5c, 0xa9557b, 0x6f62b8, 0x3d82ae, 0x96713a, 0x3f8786, 0xa85c48].map((all): Color => [all >> 16, (all >> 8) & 255, all & 255])
+	const has = async () => {
+		for (const [at, tint] of TINTS.entries()) if ((await pixels(project, near(tint))) > 500) return at
+	}
+	const own = await until("a color", async () => (await has())?.toString())
+	const other = (Number(own) + 3) % TINTS.length
+	const folder = join(world.home, ".config/projectile-committing")
+	mkdirSync(folder, { recursive: true })
+	writeFileSync(join(folder, "window.json"), JSON.stringify({ projects: { colors: { [world.project]: other } } }))
+	// The phone asks when it connects again.
+	await world.front.stop()
+	await Bun.sleep(500)
+	world.front.start()
+	await until("the computer's color", async () => (await has()) === other)
+	await page.reload()
+	await toProjects(page)
+	await until("the same color after a new start", async () => (await has()) === other)
+	rmSync(join(folder, "window.json"))
+	await context.close()
+})
+
 test("Polish, Japanese and emoji are drawn", async () => {
 	const { page, context } = await world.paired()
 	for (const [words, one, other] of [["Pchnąć w tę łódź jeża", "ż", "ł"], ["灯台を点ける", "灯", "台"], ["Świetnie 👍🎉", "👍", "🎉"]]) {
@@ -430,7 +465,7 @@ test("Polish, Japanese and emoji are drawn", async () => {
 		await says(page, "it works")
 		// A letter that no font has is drawn as a box, and every box looks the same.
 		const picture = async (letter: string) => {
-			const { x, y } = (await page.locator("[data-rune-a11y]").getByText(letter, { exact: true }).first().boundingBox())!
+			const { x, y } = await placeOf(page.locator("[data-rune-a11y]").getByText(letter, { exact: true }).first())
 			return (await page.screenshot({ clip: { x, y, width: 20, height: 20 } })).toString("base64")
 		}
 		const empty = (await page.screenshot({ clip: { x: 200, y: 60, width: 20, height: 20 } })).toString("base64")
@@ -444,7 +479,7 @@ test("a file from a link and the display are looked at, and nothing is changed t
 	const session = await world.say("Where is it written?")
 	await open(page, session)
 	await says(page, "the notes")
-	const link = (await page.locator("[data-rune-a11y]").getByText("In the notes.", { exact: true }).first().boundingBox())!
+	const link = await placeOf(page.locator("[data-rune-a11y]").getByText("In the notes.", { exact: true }).first())
 	await page.touchscreen.tap(link.x + link.width * 0.7, link.y + link.height / 2)
 	await says(page, "This link leads to")
 	await touch(page, "button", "Open it")

@@ -13,6 +13,7 @@ of one exchange, and the tests of every side read the same files: `crates/types/
 | Window and tracker | HTTP and an event stream | [The tracker](#the-tracker) |
 | Agents and tracker | MCP over HTTP | [The tools of agents](#the-tools-of-agents) |
 | Window and the program that delivers to agents | A file with the settings | [The settings](#the-settings) |
+| Window and the program that serves the phone | The same, and the colors of the projects in another | [The settings](#the-settings) |
 
 Times are milliseconds since the start of 1970. Names are in `snake_case`. A field that isn't there and one that is
 `null` mean the same, except in an edit, where `null` as the text means that the message was deleted. A reader skips
@@ -124,6 +125,13 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 - The user's stop and start of a task are also an `event` by the user, with `who` = `"user"`: `failed` or `finished` for a stop,
   as the task's new state says, and `started` for a start. It is saved before the task. After a stop nothing runs for that task
   until a start, whatever the task says, because agents may change tasks but no event of the user.
+- An `event` that is `asked` can say in `asks` what kind of answer fits, so that the window shows a button for it
+  (`tracker/tool-asks.json`). `go_on`: a Worker is held back, and goes on once the user agrees to what its task gives now. It
+  counts only from the Worker of the task itself. `answer`: a question that the user answers in words. It stays in sight,
+  whatever the Worker is held back for after it, until an event of the task says that it is over: `answered`, `finished`,
+  `failed`, the user's `started`, or what another agent `wrote` to the Worker. Whoever reads a word that they don't know
+  takes it as absent, and nobody goes by `text`. It gives no rights: an agent can write it, so the window shows what the
+  task's own record gives, and the user's answer is a start of exactly the revision that they saw.
 - `position` orders issues and tasks, the smallest first. One that moves between two others gets a number halfway.
 - A record refers to others by their ids. The tracker refuses an issue, a task, an event, a duel, a report or a rule of a
   project that isn't there. A rule can name one that it contradicts in `against` (`tracker/create-against.json`), and that
@@ -326,10 +334,15 @@ anything else. `agents_token` is where the agents' own token for Proton Pass is,
 `setups.last.json` is the window's own copy of what it wrote there last. When the two differ, something else changed the
 file, and the user is asked what counts.
 
-`window.json` holds what the parts of the window keep for themselves. Nothing else reads it.
+`window.json` holds what the parts of the window keep for themselves, also what the user typed and didn't send. One other
+program reads it, the one that serves the phone, and only the colors of the projects: `window.json`. Each stands under the
+project's folder, as the place of its color in `tints` of `crates/look`, from 0. The window puts a new file in the place
+of the old one, so nobody reads half of it.
 
 What agents really find on the computer is told by the plugin that holds them to the setup (`team/config/setups`). The
 window calls `POST /api/rpc/projectile-committing.setups/look?location[directory]={folder}` with an empty `input`
-(`setups/look.json`). `problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is
-refused with its reason. `version` (`setups/version.json`)
-says that a server has the plugin at all. The first call for a folder can be answered with `rpc.unavailable` while the plugin starts there.
+(`setups/look.json`). `held` are the automations that are held back, and `mark` names the end or limit of the task that
+they are held back for. The method `let_go` takes the `id` of one back with its `runs`, `to`, `when`, `why` and `mark`
+as they were shown, and refuses when one is another by now. `problems` are sentences for the user about what doesn't
+work now. A setup with a mistake in it is refused with its reason. `version` (`setups/version.json`) says that a server
+has the plugin at all. The first call for a folder can be answered with `rpc.unavailable` while the plugin starts there.

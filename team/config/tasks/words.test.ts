@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import type { Kept, Task } from "./tracker.ts"
+import { brief as briefForAttempt } from "./duels.ts"
 import { added, brief, happened, line, question, settled } from "./words.ts"
 
 const ENDS = ["\n", "\r", "\r\n", "\u000b", "\u000c", "\u0085", "\u2028", "\u2029", "\u0000", "\u202e"]
@@ -31,4 +32,10 @@ test("a question to the user stays whole, and says so when it can't", () => {
 	expect(cut).toStartWith(`${"ż".repeat(8000)}…`)
 	expect(cut).toEndWith("The whole question is in the Worker's conversation.)")
 	expect(question("ż".repeat(8000))).toBe("ż".repeat(8000))
+})
+
+test("every Worker is told not to repeat secrets", () => {
+	const task: Task = { project: "project_1", goal: "x", place: { folder: "/work" }, state: "working", session: "ses_1", position: 1 } as Task
+	for (const parent of [undefined, "ses_2"]) expect(brief({ id: "task_1", task, parent })).toContain("Never repeat a password, a key or another secret there")
+	expect(briefForAttempt("task_1", task, "duel-1")).toContain("Never repeat a password, a key or another secret there")
 })

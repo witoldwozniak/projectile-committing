@@ -336,6 +336,7 @@ impl App {
         changed |= self.miss_tracker(tx) | self.miss_team(tx);
         changed |= projects::poll(self, tx) | overview::poll(self, tx);
         self.leave_deleted(tx);
+        projects::side_in_front(self, tx);
         changed |= display::poll(self, tx) | tools::poll(self, tx);
         ::duel::poll(self, tx);
         changed |= crash::poll(self, tx);
@@ -534,18 +535,13 @@ impl App {
     /// Shows the conversation or thread `session`, as it was left. Says so when it can't: it may have been deleted since
     /// the person last saw it, and an agent can name a thread that the harness hasn't described yet.
     pub fn open(&mut self, session: &str, tx: &mut Tx) {
-        if self.text_box.state.draft(session).is_none() {
-            let Some(info) = self.store.session(session) else {
-                self.problem = Some(if self.store.is_gone(session) {
-                    "This conversation or thread was deleted.".into()
-                } else {
-                    "This conversation or thread is still loading. Try again in a moment.".into()
-                });
-                return;
-            };
-            let mut draft = Draft::new(session.to_owned(), info.directory.clone());
-            draft.begin();
-            self.text_box.state.insert(draft);
+        if !self.has_draft(session) {
+            self.problem = Some(if self.store.is_gone(session) {
+                "This conversation or thread was deleted.".into()
+            } else {
+                "This conversation or thread is still loading. Try again in a moment.".into()
+            });
+            return;
         }
         self.bring(session.to_owned(), tx);
     }
@@ -553,7 +549,54 @@ impl App {
     /// Whether the open conversation takes messages from the person. A thread takes them from its coordinator only, until it
     /// asks the person something.
     pub fn writes(&self) -> bool {
-        self.store.family.parent(&self.open).is_none() || ::projects::answers(self, &self.open)
+        self.writes_in(&self.open)
+    }
+
+    /// The same for the conversation or thread `session`.
+    pub fn writes_in(&self, session: &str) -> bool {
+        self.store.family.parent(session).is_none() || ::projects::answers(self, session)
+    }
+
+    /// The sessions whose chat is on screen: the open one first, then those on the display. A narrow window that shows the
+    /// display doesn't draw the open one.
+    pub fn chats(&self) -> Vec<String> {
+        if self.page != Page::Talk {
+            return Vec::new();
+        }
+        let main = (!self.display.alone.get()).then(|| self.open.clone());
+        main.into_iter().chain(display::chats(self)).collect()
+    }
+
+    /// The session whose chat gets the keys that nothing with the focus takes: a chat on the display while the keyboard is
+    /// in it, and otherwise the main one.
+    pub fn talks_in(&self) -> &str {
+        self.display.keyboard.as_deref().filter(|session| *session != self.open).unwrap_or(&self.open)
+    }
+
+    /// Has a draft for `session`, which the harness has, so that it can be drawn with its text box.
+    fn has_draft(&mut self, session: &str) -> bool {
+        if self.text_box.state.draft(session).is_some() {
+            return true;
+        }
+        let Some(info) = self.store.session(session) else { return false };
+        let mut draft = Draft::new(session.to_owned(), info.directory.clone());
+        draft.begin();
+        self.text_box.state.insert(draft);
+        true
+    }
+
+    /// Shows `session` in a chat on the display: its messages are read, and what is written there has a place.
+    pub fn open_beside(&mut self, session: &str) -> bool {
+        if !self.has_draft(session) {
+            return false;
+        }
+        let directory = self.directory_of(session).expect("it has a draft").to_owned();
+        // For the lists of its text box.
+        if self.store.catalog(&directory).is_none() {
+            self.ask(Command::Catalog { directory: directory.clone() });
+        }
+        self.ask(Command::Open { session: session.to_owned(), directory });
+        true
     }
 
     /// Starts a conversation in the project in the folder `home`. The harness hears of it with its first message.
@@ -663,6 +706,8 @@ impl App {
         self.open = session;
         let writes = self.writes();
         self.writing_mut().edit.focused = writes;
+        // Whoever goes somewhere writes there next, and not in a chat on the display.
+        self.display.keyboard = None;
         let (home, directory) = (self.home().to_owned(), self.writing().directory.clone());
         self.last.insert(home, self.open.clone());
         if directory != before {
@@ -676,7 +721,7 @@ impl App {
         }
         self.moved(tx);
         if !approvals::focus(self, tx) && writes {
-            tx.focus("prompt", false);
+            text_box::focus(&self.open, tx);
         }
     }
 
@@ -809,12 +854,17 @@ impl App {
 
     /// Everything to say above the text box.
     pub fn chat_trouble(&self) -> Vec<String> {
-        let draft = self.writing();
+        let window = self.trouble().into_iter().chain(self.text_box.problem.clone()).chain(display::trouble(self));
+        window.chain(self.trouble_in(&self.open)).collect()
+    }
+
+    /// The part of that which is about `session` alone. It also stands in a chat on the display.
+    pub fn trouble_in(&self, session: &str) -> Vec<String> {
+        let draft = self.text_box.state.draft(session);
         // Before the messages are here, the timeline says why they aren't.
-        let missing = self.store.talk(&self.open).filter(|talk| talk.loaded).and_then(|talk| talk.problem.clone());
-        let ours = [self.text_box.problem.clone(), missing, draft.problem.clone(), draft.notice.clone()];
-        let ours = ours.into_iter().flatten().chain(display::trouble(self));
-        self.trouble().into_iter().chain(ours).chain(approvals::trouble(self)).collect()
+        let missing = self.store.talk(session).filter(|talk| talk.loaded).and_then(|talk| talk.problem.clone());
+        let written = draft.into_iter().flat_map(|draft| [draft.problem.clone(), draft.notice.clone()]);
+        missing.into_iter().chain(written.flatten()).chain(approvals::trouble(self, session)).collect()
     }
 
     /// Puts the projects in order. That waits until all of them are known: the order stays as it is after that.
@@ -837,16 +887,19 @@ impl App {
         self.store.arrange(&open);
     }
 
-    /// Tells the harness that the person has the latest reply of the open conversation on screen.
+    /// Tells the harness which latest replies the person has on screen.
     fn mark_viewed(&mut self) {
         // Every app on the server shares what was read, so a window in the background must not say it was.
-        let loaded = self.store.talk(&self.open).is_some_and(|talk| talk.loaded);
-        if !self.focused || self.page != Page::Talk || !loaded || self.store.works(&self.open) {
+        if !self.focused {
             return;
         }
-        let Some(info) = self.info().filter(|info| info.parent.is_none() && info.unread()) else { return };
-        let until = info.idle.expect("an unread reply ended at some time");
-        self.ask(Command::Viewed { session: self.open.clone(), until });
+        for session in self.chats() {
+            let loaded = self.store.talk(&session).is_some_and(|talk| talk.loaded);
+            let info = self.store.session(&session).filter(|info| info.parent.is_none() && info.unread());
+            let Some(info) = info.filter(|_| loaded && !self.store.works(&session)) else { continue };
+            let until = info.idle.expect("an unread reply ended at some time");
+            self.ask(Command::Viewed { session, until });
+        }
     }
 
     // What the person does

@@ -8,6 +8,7 @@ use types::ModelChoice;
 use types::agents::PermissionMode;
 
 use super::*;
+use crate::app::Page;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
 

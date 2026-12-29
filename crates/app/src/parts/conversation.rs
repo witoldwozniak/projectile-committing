@@ -32,8 +32,16 @@ impl ConversationHost for App {
     }
     fn has_tab(&self, session: &str, item: &Item) -> bool {
         let name = self.tab_name(item);
-        let canvas = self.display().canvases.get(session);
+        let here = App::here(self);
+        // Such as a file of a thread that works in a folder of its own. It comes in the dialog.
+        if self.directory(here) != self.directory(session) {
+            return true;
+        }
+        let canvas = self.display().canvases.get(here);
         canvas.is_some_and(|canvas| canvas.tabs().any(|tab| ::display::name_of(&tab.item) == name))
+    }
+    fn on_screen(&self, session: &str) -> bool {
+        self.chats().iter().any(|chat| chat == session)
     }
 }
 
@@ -56,9 +64,16 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// The messages of `session`, under `header`.
-pub fn view(s: &App, p: &Pal, session: &str, header: El) -> El {
+pub fn view(s: &App, p: &Pal, session: &str, header: Option<El>) -> El {
     let messages = ::conversation::view(s, session);
-    col().key(format!("chat-of-{session}")).grow(1.0).min_h(0.0).w_full().fill(p.bg_base).child(header).child(messages)
+    col()
+        .key(format!("chat-of-{session}"))
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .fill(p.bg_base)
+        .children(header)
+        .child(messages)
 }
 
 impl TimelineHost for App {
@@ -661,6 +676,7 @@ mod tests {
     fn escape_stops_the_agent_also_when_no_text_box_is_on_screen() {
         let (mut drawn, asked) = working();
         drawn.set_viewport((500.0, 700.0), 1.0);
+        run(&mut drawn, 1);
         drawn.update(|s, tx| {
             let item = Item::File { path: "lamp.md".into(), lines: None };
             super::super::display::show(s, item, host::Beside::Tab, tx);

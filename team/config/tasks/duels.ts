@@ -5,7 +5,8 @@
 
 import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
-import { PLENTY, run } from "../setups/run.ts"
+import { PLENTY } from "../setups/run.ts"
+import { alone, patient } from "../setups/turns.ts"
 import { ALONE, refusesCommand } from "./alone.ts"
 import type { Choice, Harness, Session } from "./harness.ts"
 import { hide } from "./names.ts"
@@ -26,6 +27,8 @@ export const LIMIT = "waits, because a limit is used up"
 /** So much of what an attempt says comes into the timeline. */
 const MOST = 6000
 const GIT_MS = 60_000
+/** For one that waits until the worktrees of others are made or gone. */
+const TURN_MS = 15 * 60_000
 /** So much time counts between two looks at most. The rest is a computer that slept, and nothing could come from an attempt. */
 const LOOK_MS = 60_000
 /** The longest time that OpenCode lets a command run (`CODEMODE_MAX_TIMEOUT_MS` in its tool/plugin/shell.ts). */
@@ -635,7 +638,10 @@ function wrong(given: Kept<Task>, attempts: Kept<Task>[], { duel }: Policy): str
 
 async function git(cwd: string, ...words: string[]) {
 	if (!existsSync(cwd)) return { ok: false, out: "", errors: `There is no folder ${cwd}.` }
-	const ran = await run(["git", ...words], { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, limit: GIT_MS, most: PLENTY })
+	const options = { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, limit: GIT_MS, most: PLENTY }
+	// All attempts get their worktrees and branches at the same moment, and each of these reads what the others have half made. The
+	// time they wait for each other counts too.
+	const ran = await (words[0] === "switch" || words[0] === "branch" ? alone(words, { ...options, limit: TURN_MS }) : patient(["git", ...words], options))
 	return { ok: ran.exit === 0 && !ran.cut, out: ran.out.trim(), errors: ran.errors.trim().slice(-500) }
 }
 
@@ -702,7 +708,7 @@ export function brief(id: string, task: Task, branch: string): string {
 			"- Don't look for the others' work, and write to no other agent.",
 			"- Say nowhere which model you are or who made you: not in the code, in a commit or in what you say.",
 		].join("\n"),
-		"When you are through, call `task_end` once, with `done` or `failed`, or with `needs_user` when only the user can answer something. The user reads what you say there beside what the others say: what you changed, what you left out, and how the check went.",
+		"When you are through, call `task_end` once, with `done` or `failed`, or with `needs_user` when only the user can answer something. The user reads what you say there beside what the others say: what you changed, what you left out, and how the check went. Never repeat a password, a key or another secret there, not even when the user gave it to you.",
 	].join("\n\n")
 }
 

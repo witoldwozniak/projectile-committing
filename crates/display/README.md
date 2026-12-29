@@ -181,6 +181,9 @@ DISPLAY=:77 cargo test -p display -- --ignored
 
 ## The terminal
 
+A terminal can open before the first message of its conversation: the server takes it by the id that the conversation will
+have, and it stays when the conversation begins.
+
 OpenCode's `terminal` builds a part of Ghostty the first time, so the build downloads Zig 0.17, Ghostty 1.4 and their
 packages, each checked against a hash, and keeps the result in `~/.cache/seer/ghostty-vt`. The terminal itself runs on
 OpenCode's server, so it goes on when the window closes. After a lost connection the window attaches to it again. Several

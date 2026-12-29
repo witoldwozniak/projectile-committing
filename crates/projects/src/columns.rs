@@ -18,18 +18,32 @@ const COVERED: f64 = 0.03;
 /// How far an arrow key moves the line.
 const STEP: f32 = 0.02;
 
+const CHAT: (&str, &str, &str) = ("chat-column", "main", "Chat");
+const DISPLAY: (&str, &str, &str) = ("display-column", "complementary", "Display");
+
+fn column<H: ProjectsHost>(s: &H, (key, role, says): (&str, &'static str, &str), content: El) -> El {
+    let column = col().key(key.to_owned()).role(role).label(says.to_owned()).h_full().min_w(0.0).fill(s.look().chat);
+    column.child(content.w_full().grow(1.0).min_h(0.0))
+}
+
+/// Only one of the columns, in a window without room for both. It has the same place in the tree as beside the other one:
+/// elsewhere Rune would take it for a new one, and what stands in it would lose the keyboard.
+pub fn one<H: ProjectsHost>(s: &H, content: El, is_display: bool) -> El {
+    let column = column(s, if is_display { DISPLAY } else { CHAT }, content);
+    row().key("columns").w_full().h_full().min_w(0.0).child(column.grow(1.0).flex_basis(0.0))
+}
+
 /// Both columns, in the user's order. `room` is the width that they share, at least [`BOTH`].
 pub fn view<H: ProjectsHost>(s: &H, room: f32, chat: El, display: El) -> El {
     let look = s.look();
     let kept = s.projects().kept();
     let center = (share(s, room) * room).round();
-    let place = |content: El, key: &str, role: &'static str, says: &str, in_center: bool| {
-        let column = col().key(key.to_owned()).role(role).label(says.to_owned()).h_full().min_w(0.0).fill(look.chat);
+    let place = |column: El, in_center: bool| {
         let column = if in_center { column.w(center).shrink_by(0.0) } else { column.grow(1.0).flex_basis(0.0) };
-        column.child(content.w_full().grow(1.0).min_h(0.0)).motion(motion::GLIDE)
+        column.motion(motion::GLIDE)
     };
-    let chat = place(chat, "chat-column", "main", "Chat", !kept.swapped);
-    let display = place(display, "display-column", "complementary", "Display", kept.swapped);
+    let chat = place(column(s, CHAT, chat), !kept.swapped);
+    let display = place(column(s, DISPLAY, display), kept.swapped);
     let (first, second) = if kept.swapped { (display, chat) } else { (chat, display) };
     let grip = el()
         .key("divider")
@@ -74,6 +88,12 @@ pub fn view<H: ProjectsHost>(s: &H, room: f32, chat: El, display: El) -> El {
         .covered
         .map(|_| el().key("cover").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(look.chat).a11y_hidden());
     row().key("columns").w_full().h_full().min_w(0.0).child(first).child(line).child(second).children(cover)
+}
+
+/// Which column has the keyboard: whether it is the display. `None`: neither.
+pub fn typing_in_display(tx: &Tx) -> Option<bool> {
+    let within = |key: &str| tx.focus_within(key);
+    within(DISPLAY.0).then_some(true).or_else(|| within(CHAT.0).then_some(false))
 }
 
 fn fits(share: f32, room: f32) -> f32 {

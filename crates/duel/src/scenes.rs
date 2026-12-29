@@ -199,6 +199,7 @@ pub(crate) fn says(window: &mut Window, name: &str, at: usize, what: Happened, t
         what,
         text: text.into(),
         why: why.map(str::to_owned),
+        asks: None,
         leads_to: Some(LeadsTo::Session(session(name, at))),
         at: BEGAN + 50 * MINUTE,
     };

@@ -60,7 +60,7 @@ pub fn tasks<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     // later. And in a conversation that was deleted nobody can answer.
     let asks = |session: &str| s.state(session) != Doing::Waits && !store.works(session) && !store.is_gone(session);
     let waiting = asks::waiting(s).into_iter().filter_map(|(record, task, waits)| match (waits, &task.session) {
-        (asks::Waits::Word, _) => Some(Waiting::Word(record, task)),
+        (asks::Waits::Word | asks::Waits::GoOn, _) => Some(Waiting::Word(record, task)),
         (asks::Waits::Talk, Some(session)) if asks(session) => Some(Waiting::Talk(record, task, session)),
         (asks::Waits::Talk, _) => None,
     });
@@ -93,7 +93,7 @@ pub fn answers<'a, H: ProjectsHost>(s: &'a H, session: &str) -> Option<&'a Recor
         return None;
     }
     let mut waiting = asks::waiting(s).into_iter();
-    let here = waiting.find(|(_, task, waits)| *waits == asks::Waits::Talk && task.session.as_deref() == Some(session));
+    let here = waiting.find(|(_, task, waits)| *waits != asks::Waits::Word && task.session.as_deref() == Some(session));
     here.map(|(record, ..)| record)
 }
 
@@ -124,7 +124,7 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
             line(s, &info.id, of(&info.id), words, None, Place::Session(info.id.clone()))
         }
         Waiting::Note(shown) => notes::home_row(s, shown),
-        Waiting::Word(record, task) => asks::card(s, record, task),
+        Waiting::Word(record, task) => asks::card(s, record, task, false),
         Waiting::Talk(record, task, session) => {
             let place = Place::Session((*session).to_owned());
             line(s, &record.id, of(session), task.goal.clone(), asks::question(s, record), place)
@@ -166,6 +166,7 @@ fn entry<H: ProjectsHost>(
     let look = s.look();
     let project = home.map(|home| s.store().projects.name(home)).unwrap_or("A project");
     let from = name.map_or_else(|| project.to_owned(), |name| format!("{project}  {name}"));
+    let asks = asks.map(|asks| bits::flat(&asks));
     let label = [Some(&words), asks.as_ref(), Some(&from)].into_iter().flatten().cloned().collect::<Vec<_>>().join(" ");
     let asks = asks.map(|asks| bits::note(look, asks).color(look.text).max_lines(3).wrap_anywhere());
     bits::pressable(look, format!("waits-{key}"), label)

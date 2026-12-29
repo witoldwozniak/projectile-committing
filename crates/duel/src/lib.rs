@@ -253,6 +253,7 @@ fn stop<H: DuelHost>(s: &mut H, id: &str, letter: char) {
         what: tracker::Happened::Failed,
         text: format!("Stopped attempt {letter}: {}", bits::line(&task.goal)),
         why: None,
+        asks: None,
         leads_to: task.session.clone().map(tracker::LeadsTo::Session),
         at: s.now(),
     });
