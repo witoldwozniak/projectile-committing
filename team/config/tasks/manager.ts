@@ -1213,7 +1213,7 @@ export class Manager {
 	}
 
 	/** The user wrote to a Worker, which answers its question. */
-	async spoke(session: string, id: string, text: string) {
+	async spoke(session: string, id: string) {
 		if (!this.tracker.runs) return
 		const record = await this.taskOf(session)
 		if (!record || !(await this.#storage.get(`question:${record.id}`))) return
@@ -1222,9 +1222,9 @@ export class Manager {
 			steps: now.fields.state !== "needs_user" || (await this.#ended(now)) ? [] : [
 				{ keep: { key: `question:${now.id}`, value: "" } },
 				{ change: { as: session, task: now.id, session, set: { state: "working" } } },
-				// Not by whom: an agent with a shell can write there too.
-				event(session, { project: now.fields.project, task: now.id, who: session, what: "answered", text: `Answered in the Worker's conversation: ${line(text, 300)}`, leads_to: { session } }, id, "answered"),
-				...(parent ? [{ tell: { session: parent, id: message(Date.now(), id, "answered"), text: answered(now, text), label: "A question was answered", wake: false } }] : []),
+				// Without the answer, which may be a password. And not by whom: an agent with a shell can write there too.
+				event(session, { project: now.fields.project, task: now.id, who: session, what: "answered", text: `${line(now.fields.goal)}: answered in the Worker's conversation`, leads_to: { session } }, id, "answered"),
+				...(parent ? [{ tell: { session: parent, id: message(Date.now(), id, "answered"), text: answered(now), label: "A question was answered", wake: false } }] : []),
 			],
 			answer: undefined,
 		}))
