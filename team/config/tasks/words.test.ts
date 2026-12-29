@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { MISSED } from "./manager.ts"
 import type { Kept, Task } from "./tracker.ts"
 import { brief as briefForAttempt } from "./duels.ts"
 import { added, brief, happened, line, question, settled } from "./words.ts"
@@ -38,4 +39,8 @@ test("every Worker is told not to repeat secrets", () => {
 	const task: Task = { project: "project_1", goal: "x", place: { folder: "/work" }, state: "working", session: "ses_1", position: 1 } as Task
 	for (const parent of [undefined, "ses_2"]) expect(brief({ id: "task_1", task, parent })).toContain("Never repeat a password, a key or another secret there")
 	expect(briefForAttempt("task_1", task, "duel-1")).toContain("Never repeat a password, a key or another secret there")
+})
+
+test("the window knows the approvals of a hold by how they begin", async () => {
+	expect(await Bun.file(new URL("../../../format/held.json", import.meta.url)).json()).toEqual({ begins: MISSED })
 })

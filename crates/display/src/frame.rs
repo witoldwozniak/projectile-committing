@@ -518,6 +518,12 @@ pub fn bar(look: &Look) -> El {
         .border_sides([0.0, 0.0, size::LINE, 0.0], look.line)
 }
 
+/// Warns that the lines `hidden` have characters that nobody sees. They can hide words, or turn them around.
+pub fn unseen(look: &Look, hidden: &[u32]) -> Option<El> {
+    let words = || format!("Characters that you can't see are on {}.", crate::kind::named(hidden));
+    (!hidden.is_empty()).then(|| warning(look, &words()))
+}
+
 /// What stands where there is nothing to show, and why.
 pub fn note(look: &Look, title: &str, words: &str) -> El {
     let words = (!words.is_empty()).then(|| {
