@@ -244,15 +244,18 @@ pub fn home(s: &App, p: &Pal, places: Places) -> El {
 
 /// The chat and the display, or one of them when `room` is too narrow for both. `chat` is told whether it stands alone.
 pub fn columns(s: &App, p: &Pal, room: f32, chat: impl Fn(bool) -> El, display: impl Fn() -> El) -> El {
+    // In both layouts, or it would lose the keyboard.
+    let display =
+        |heading: Option<El>| col().key("display-side").children(heading).child(display().grow(1.0).min_h(0.0));
     if room >= ::projects::BOTH {
-        return ::projects::columns(s, room, chat(false), display());
+        return ::projects::columns(s, room, chat(false), display(None));
     }
     if !s.projects.canvas_first {
-        return chat(true);
+        return ::projects::one(s, chat(true), false);
     }
     let heading = ::projects::alone(s, s.here(), |s: &mut App| s.projects.canvas_first = false);
-    let display = display().grow(1.0).min_h(0.0);
-    col().key("talk").child(heading).child(display).children(troubles(s, p, s.chat_trouble()))
+    let display = display(Some(heading)).children(troubles(s, p, s.chat_trouble()));
+    ::projects::one(s, display, true)
 }
 
 /// While both columns are there, the one with the keyboard is the one that stays when the window gets too narrow for both.
