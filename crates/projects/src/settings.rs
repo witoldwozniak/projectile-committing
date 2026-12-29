@@ -15,13 +15,15 @@ use crate::menu::{self, Of};
 use crate::{ProjectsHost, bits, icons, keep, work};
 
 /// How large everything can be, in percent.
-const SIZES: [(Option<u16>, &str); 6] = [
+const SIZES: [(Option<u16>, &str); 8] = [
     (None, "As the desktop"),
     (Some(90), "90%"),
     (Some(100), "100%"),
     (Some(110), "110%"),
     (Some(125), "125%"),
     (Some(150), "150%"),
+    (Some(175), "175%"),
+    (Some(200), "200%"),
 ];
 const SOUNDS: [(Sound, &str); 5] = [
     (Sound::Merge, "A merge"),
@@ -37,12 +39,16 @@ fn change<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Settings)) {
     s.change_settings(settings);
 }
 
+/// What the words of a line get at least. A control that leaves less stands below them.
+const WORDS: f32 = 180.0;
+
 /// A row with what is set, a word about it, and the control.
 fn line<H: ProjectsHost>(s: &H, words: &str, note: &str, control: El) -> El {
     let look = s.look();
     let note = (!note.is_empty()).then(|| bits::note(look, note).wrap());
-    let words = col().grow(1.0).min_w(0.0).child(bits::body(look, words)).children(note);
-    row().w_full().min_h(40.0).items_center().gap(space::L).child(words).child(control.shrink_by(0.0))
+    let words = col().grow(1.0).flex_basis(WORDS).min_w(0.0).child(bits::body(look, words)).children(note);
+    let line = row().w_full().min_h(40.0).flex_wrap().items_center().gap(space::L);
+    line.child(words).child(control.shrink_by(1.0).min_w(0.0))
 }
 
 fn turns<H: ProjectsHost>(s: &H, key: &'static str, words: &str, note: &str, of: fn(&mut Settings) -> &mut bool) -> El {

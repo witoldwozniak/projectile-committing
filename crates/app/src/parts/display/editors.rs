@@ -22,9 +22,15 @@ pub struct Part {
     presents: Option<(Id, bool)>,
     /// Files that the display shows by itself, and that the user has opened in an editor all the same.
     asked_for: BTreeSet<Id>,
-    /// The new file on each tab, by the session and the tab.
-    new: BTreeMap<(String, String), Id>,
+    /// The new file on each tab, by the session and the tab. `None`: what an earlier window kept of it wasn't read yet.
+    new: Option<New>,
 }
+
+type New = BTreeMap<String, BTreeMap<String, Id>>;
+
+/// The name under which the window keeps the new files on tabs. A file can be kept while no window is open, and what is left of
+/// it finds it by its tab then.
+const NEW: &str = "editors-new";
 
 impl EditorsHost for App {
     fn editors(&self) -> &State {
@@ -209,19 +215,39 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
-/// A new file was kept, by the user or by an agent: its tab has it under another name. What was left of it goes along.
+/// A new file was kept, by the user or by an agent: its tab has it under another name. What was left of it goes along, also
+/// when no window saw it move.
 fn follow(s: &mut App) {
+    let before = s.display.editors.new.take().unwrap_or_else(|| {
+        let kept = s.kept(NEW).cloned().map(serde_json::from_value::<New>);
+        kept.transpose()
+            .unwrap_or_else(|problem| {
+                s.say(format!(
+                    "What an earlier window kept of the new files under \"{NEW}\" can't be read: {problem}."
+                ));
+                None
+            })
+            .unwrap_or_default()
+    });
     let mut moved = Vec::new();
-    let mut new = BTreeMap::new();
+    // A display that isn't here yet may still have them on it.
+    let waits = |session: &String| {
+        let ended = s.store.is_gone(session) || s.store.session(session).is_some_and(|one| one.archived.is_some());
+        !ended && s.display.state.canvases.get(session).is_none()
+    };
+    let mut new: New =
+        before.iter().filter(|(session, _)| waits(session)).map(|(a, b)| (a.clone(), b.clone())).collect();
     for ((session, tab), file) in display::tabs(s) {
-        let place = (session.clone(), tab.clone());
         if editors::is_new(&file.1) {
-            new.insert(place, file);
-        } else if let Some(before) = s.display.editors.new.get(&place).filter(|before| before.0 == file.0) {
-            moved.push((before.clone(), file.1));
+            new.entry(session.clone()).or_default().insert(tab.clone(), file);
+        } else if let Some(old) = before.get(session).and_then(|tabs| tabs.get(tab)).filter(|old| old.0 == file.0) {
+            moved.push((old.clone(), file.1));
         }
     }
-    s.display.editors.new = new;
+    if new != before {
+        s.keep(NEW, serde_json::to_value(&new).expect("all keys are text"));
+    }
+    s.display.editors.new = Some(new);
     moved.iter().for_each(|(from, to)| editors::words::moved(&mut s.display.editors.state, from, to));
 }
 
