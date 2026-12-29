@@ -3136,6 +3136,49 @@ fn what_was_open_in_a_page_is_there_after_a_crash_and_after_closing() {
     assert_eq!((&left[0]["where"], &left[0]["text"]), (&json!("cell B4"), &json!("half a number")));
 }
 
+/// Whoever keeps a new file, its tab stays the same one and gets the new path.
+#[test]
+fn words_that_were_open_in_a_new_file_go_with_it_when_it_is_kept() {
+    let (new, kept) = (".projectile/new/Sheet.sheet.json", "Sheet.sheet.json");
+    let where_they_are = |app: &App| {
+        let left = ::editors::words::to_keep(&app.display.editors.state);
+        left.as_array().unwrap().iter().map(|one| one["path"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    let left = json!([{"directory": "/work", "path": new, "where": "cell B4", "text": "half a number", "was": 0}]);
+    let mut app = self::app();
+    app.keep(::editors::words::OPEN, left);
+    hear(&mut app, Incoming::Opened);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    canvas_event(&mut app, 1, new);
+    app.poll(0.0, &mut Tx::default());
+    assert_eq!(where_they_are(&app), [new]);
+    canvas_event(&mut app, 2, kept);
+    app.poll(0.1, &mut Tx::default());
+    assert_eq!(where_they_are(&app), [kept]);
+    let folder = app.kept.folder().to_owned();
+    within(&mut app, 1.0, |_| copied(&folder, "half a number") && !copied(&folder, new));
+
+    // Another file under the old name has nothing of it, and what is open in that one stays there.
+    canvas_event(&mut app, 3, new);
+    app.poll(9.0, &mut Tx::default());
+    let place = ("/work".to_owned(), new.to_owned());
+    let words = ::editors::words::Words { place: "cell A1".into(), text: "of another file".into() };
+    ::editors::words::found(&mut app.display.editors.state, &place, vec![words]);
+    assert_eq!(where_they_are(&app), [kept, new]);
+}
+
+/// An agent can keep a file while somebody types in it. Its page is gone after the move.
+#[test]
+fn words_of_a_page_that_goes_after_the_move_belong_to_the_file_in_its_new_place() {
+    let (new, kept) = (".projectile/new/Sheet.sheet.json", "Sheet.sheet.json");
+    let (mut app, _) = shows(new);
+    canvas_event(&mut app, 2, kept);
+    app.poll(0.1, &mut Tx::default());
+    let words = ::editors::words::Words { place: "cell B4".into(), text: "half a number".into() };
+    ::editors::words::found(&mut app.display.editors.state, &("/work".into(), new.into()), vec![words]);
+    assert_eq!(::editors::words::to_keep(&app.display.editors.state)[0]["path"], kept);
+}
+
 /// The process of [`what_was_typed_is_there_after_a_kill`].
 #[test]
 #[ignore = "another test runs it, and kills it"]
