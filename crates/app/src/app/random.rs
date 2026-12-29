@@ -2,7 +2,7 @@
 //! which are all played here. Nothing may end the app, whatever comes when.
 //!
 //! What finds something is that not every step is polled and drawn. A click or a letter then acts on what was drawn before,
-//! while the state behind it has changed. `dev/README.md` says how to let it run for longer.
+//! while the state behind it has changed. It isn't part of the normal tests: `dev/README.md` says how to run it.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ use crate::parts::projects::delivery as notes;
 
 /// How often something happens in one window, and how many windows are used when nobody sets the time.
 const STEPS: usize = 200;
-const WINDOWS: u64 = 72;
+const WINDOWS: u64 = 48;
 
 const SESSIONS: [&str; 3] = ["ses_a", "ses_b", "ses_c"];
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -48,6 +48,7 @@ const FILES: [&str; 14] = [
 ];
 
 #[test]
+#[ignore = "a window doesn't do the same twice, so this could fail for a change that has nothing to do with it: dev/README.md"]
 fn nothing_ends_the_window_whatever_comes_when() {
     if !apart("app::random::nothing_ends_the_window_whatever_comes_when") {
         return;

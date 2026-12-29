@@ -11,6 +11,8 @@ const SECONDS: &str = "RANDOM_SECONDS";
 const FROM: &str = "RANDOM_FROM";
 /// Set for the process that [`apart`] starts.
 const APART: &str = "RANDOM_APART";
+/// How long that process may go on after the time that was set. A window that hangs must not hold up everybody.
+const LIMIT: Duration = Duration::from_secs(600);
 /// How many of the last steps a failure tells.
 const TOLD: usize = 40;
 
@@ -84,26 +86,54 @@ pub fn side_by_side() -> u64 {
     std::thread::available_parallelism().map_or(1, usize::from) as u64
 }
 
-/// Whether this process may use the window at random. The first time, the test `name` runs again in a process of its own,
-/// with an empty home, no program that it could start and no way into a network, and this returns false once that ended well.
+/// Whether this process may use the window at random. The first time, the test `name` runs again in a process of its own, and
+/// this returns false once that ended well. That process has an empty home, finds no programs and no desktop, and whatever
+/// asks the environment for a proxy gets into no network. It ends when this one does.
 pub fn apart(name: &str) -> bool {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     if std::env::var_os(APART).is_some() {
+        end_in_time();
         return true;
     }
     let count = COUNT.fetch_add(1, Ordering::Relaxed);
-    let home = std::env::temp_dir().join(format!("projectile-random-{}-{count}", std::process::id()));
+    // A short name: the browser puts a socket into the home, or into `/tmp` when its path gets too long.
+    let home = std::env::temp_dir().join(format!("random-{}-{count}", std::process::id()));
     std::fs::create_dir_all(&home).expect("a folder for the other process");
     let mut other = Command::new(std::env::current_exe().expect("this program has a path"));
-    other.args(["--exact", name, "--nocapture"]).env_clear().env(APART, "1");
+    other.args(["--exact", name, "--include-ignored", "--nocapture"]).env_clear().env(APART, "1");
     other.envs([SECONDS, FROM].into_iter().filter_map(|name| Some((name, std::env::var_os(name)?))));
-    other.envs(["HOME", "TMPDIR"].map(|name| (name, &home)));
+    other.envs(["HOME", "TMPDIR", "XDG_RUNTIME_DIR"].map(|name| (name, &home)));
+    // Without the first, the system looks in its own folders. Without the second, it finds the desktop's bus.
+    other.env("PATH", home.join("programs"));
+    other.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", home.join("bus").display()));
     other.envs(["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"].map(|name| (name, "http://127.0.0.1:9")));
-    let ended = other.stdout(Stdio::piped()).stderr(Stdio::piped()).output().expect("this program runs again");
+    other.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut other = other.spawn().expect("this program runs again");
+    // It reads this to its end, which comes when this process ends, however that happens.
+    let held = other.stdin.take();
+    let ended = other.wait_with_output().expect("it is a child of this process");
+    drop(held);
     std::fs::remove_dir_all(&home).expect("nobody uses it any more");
     let [said, wrong] = [&ended.stdout, &ended.stderr].map(|said| String::from_utf8_lossy(said));
     assert!(ended.status.success(), "it ended ({}):\n{said}\n{wrong}", ended.status);
     assert!(said.contains(" 1 passed"), "there is no test {name}:\n{said}");
     println!("{said}");
     false
+}
+
+/// Ends this process when the one that started it is gone, or when it takes far too long.
+fn end_in_time() {
+    let set = std::env::var(SECONDS).ok().and_then(|seconds| seconds.parse().ok()).unwrap_or(0);
+    let limit = LIMIT + Duration::from_secs(set);
+    std::thread::spawn(move || {
+        std::thread::sleep(limit);
+        eprintln!("It took longer than {} seconds.", limit.as_secs());
+        std::process::exit(1);
+    });
+    std::thread::spawn(|| {
+        std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).ok();
+        // Nobody else clears it away any more.
+        std::env::var_os("HOME").map(std::fs::remove_dir_all);
+        std::process::exit(1);
+    });
 }

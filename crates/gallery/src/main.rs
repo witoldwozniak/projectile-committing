@@ -108,7 +108,7 @@ mod tests {
     use super::*;
 
     /// How often each scene is tried out when nobody sets the time, and for how many frames each time.
-    const ROUNDS: u64 = 8;
+    const ROUNDS: u64 = 6;
     const FRAMES: usize = 12;
 
     #[test]

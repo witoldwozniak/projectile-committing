@@ -78,24 +78,27 @@ Ubuntu needs the packages `xvfb`, `xdotool`, `libxkbcommon-x11-0` and `mesa-vulk
 
 # Looking for what ends the app
 
-Two tests use the app at random and fail when it ends. Each opens the same windows every time, and takes less than a
-minute:
+Two tests use the app at random and fail when it ends:
 
-- `nothing_ends_the_window_whatever_comes_when` (`crates/app/src/app/random.rs`) uses the whole window, with a server, a
-  tracker and a delivery program that are played.
 - `no_scene_ends_whatever_is_pressed_before_a_frame` (`crates/gallery/src/main.rs`) presses several things at once in the
-  scenes of all parts, except those of PDFs. A new scene is in it by itself.
+  scenes of all parts, except those of PDFs. A new scene is in it by itself. It does the same every time, so it is one of
+  the normal tests.
+- `nothing_ends_the_window_whatever_comes_when` (`crates/app/src/app/random.rs`) uses the whole window, with a server, a
+  tracker and a delivery program that are played. It doesn't do the same every time, not even with the same number: files
+  are read on threads, and some things wait by the clock. In the normal tests it could fail for a change that has nothing to
+  do with it, so it only runs by hand.
 
-They find more in more time. Before a release, or after a change to how something opens and closes:
+Before a release, or after a change to how something opens and closes, let both run for longer:
 
 ```sh
-RANDOM_SECONDS=1800 RANDOM_FROM=1000000 cargo test -p projectile-committing nothing_ends_the_window -- --nocapture
+RANDOM_SECONDS=1800 RANDOM_FROM=1000000 cargo test -p projectile-committing nothing_ends_the_window -- --ignored --nocapture
 RANDOM_SECONDS=600 RANDOM_FROM=1000000 cargo test -p gallery no_scene_ends -- --nocapture
 ```
 
-`RANDOM_FROM` is the number of the first window. Take another one each time. A failure says what the window did last. The
-same number doesn't always fail again, because files are read on threads: write a test for what the steps show, in the
-part that ended. There the state has to change between `key` and `frame`. `Runtime::update` draws first and hides it.
+`RANDOM_FROM` is the number of the first window or try. Take another one each time. A failure says what was done last. Write
+a test for that in the part that ended. There the state has to change between `key` and `frame`: `Runtime::update` draws
+first and hides it.
 
-The tests run in a process of their own, with an empty home and no way into a network. They don't cover terminals, web
-pages, real PDFs, or a wrong picture: only what ends the app.
+Both run in a process of their own with an empty home, which finds no programs and no desktop. What asks the environment for
+a proxy, such as the download of the browser, gets into no network. They don't cover terminals, web pages, real PDFs, or a
+wrong picture: only what ends the app.
