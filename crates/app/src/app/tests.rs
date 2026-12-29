@@ -27,6 +27,7 @@ fn asking_in(directory: &str, start: bool) -> (App, Asked) {
         directory: directory.into(),
         conversation,
         start,
+        by_chance: false,
         kept,
     });
     app.attach(std::sync::Arc::new(|| {}));
@@ -39,7 +40,7 @@ fn asking() -> (App, Asked) {
     asking_in("/work", false)
 }
 
-fn app() -> App {
+pub fn app() -> App {
     asking().0
 }
 
@@ -236,6 +237,8 @@ fn projects_keep_their_order_and_the_started_folder_is_among_them() {
 #[test]
 fn a_folder_inside_the_started_repository_is_not_a_project_of_its_own() {
     let mut app = app();
+    // Whoever runs the test has a home folder in that repository.
+    app.store.projects.at_home_in(None);
     let repository = json!({"id": "p", "canonical": "/", "vcs": "git", "time": {}});
     hear(&mut app, Incoming::Projects(vec![parse_project(&repository).unwrap()]));
     hear(&mut app, Incoming::Sessions { sessions: Vec::new(), epoch: 0 });
@@ -358,7 +361,7 @@ fn files_and_chips_of_a_conversation_that_was_deleted_move_too() {
 fn window_with(conversation: Conversation, kept: Kept) -> App {
     let (agents, _) = opencode::testing::opencode();
     let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
-    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, by_chance: false, kept });
     app.attach(std::sync::Arc::new(|| {}));
     app
 }
@@ -414,7 +417,7 @@ fn a_message_to_a_conversation_that_exists_never_starts_one() {
     let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
     let kept = Kept::read(crate::kept::tests::nowhere()).unwrap();
     let conversation = Conversation::Open(ROOT.into());
-    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+    let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, by_chance: false, kept });
     app.attach(std::sync::Arc::new(|| {}));
     asked.take(&app.agents);
     let id = say(&mut app, "Hello");
@@ -476,7 +479,8 @@ fn a_conversation_that_is_not_listed_is_looked_up_when_it_is_opened() {
     let window = |conversation, kept| {
         let (agents, asked) = opencode::testing::opencode();
         let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
-        let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+        let mut app =
+            App::new(Launch { agents, tracker, directory, conversation, start: false, by_chance: false, kept });
         app.attach(std::sync::Arc::new(|| {}));
         (app, asked)
     };
@@ -849,8 +853,35 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     app.poll(0.0, &mut Tx::default());
     app.poll(60.0, &mut Tx::default());
     let all = app.trouble();
-    let begins = [gone, "The work tracker stopped. Until the work tracker is back,"];
-    assert!(all.len() == 2 && begins.iter().zip(&all).all(|(start, one)| one.starts_with(start)), "{all:?}");
+    assert_eq!(all, [gone]);
+    let missing = crate::missing::missing(&app).unwrap();
+    assert!(
+        missing.says.starts_with("Reactions, replies, tasks") && missing.why.starts_with("The work tracker stopped.")
+    );
+}
+
+#[test]
+fn a_home_folder_that_nobody_named_is_no_project() {
+    let shown = |by_chance: bool| {
+        let mut app = app();
+        app.by_chance = by_chance;
+        arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+        app.arrange();
+        app.store.projects.order().to_vec()
+    };
+    assert_eq!(shown(false), ["/lamp", "/work"]);
+    assert_eq!(shown(true), ["/lamp"]);
+
+    let mut app = app();
+    app.by_chance = true;
+    arrive(&mut app, Vec::new());
+    app.go(Place::New("/notes".into()), &mut Tx::default());
+    app.go(Place::Home, &mut Tx::default());
+    assert_eq!(app.store.projects.order(), ["/notes"], "nothing was said there yet");
+    // The person opens the home folder after all.
+    app.go(Place::New("/work".into()), &mut Tx::default());
+    app.go(Place::Home, &mut Tx::default());
+    assert_eq!(app.store.projects.order(), ["/notes", "/work"]);
 }
 
 /// Somebody else changed the task just then. The window stops it again, so there is nothing to tell.
@@ -900,12 +931,92 @@ fn a_stop_that_is_made_again_is_no_error() {
     assert_eq!(drawn.state.problem, None);
 }
 
+const THREAD: &str = "ses_thread";
+
+/// The task that the Worker in [`THREAD`] has.
+fn task_of_worker(state: types::tracker::TaskState, revision: u64) -> types::tracker::Record {
+    use types::tracker::{Author, Content, Task, sample};
+    let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
+            "place": {"folder": "/work"}, "check": "", "state": state, "session": THREAD, "position": 1.0}))
+    .unwrap();
+    let record = sample("task_lamp", Author::User, 1, Content::Task(Box::new(task)));
+    types::tracker::Record { revision, ..record }
+}
+
+/// The records of a project with that task, and the Worker's question about it.
+fn worker_that_asks(state: types::tracker::TaskState) -> Vec<types::tracker::Record> {
+    use types::tracker::{Author, Content, Event, Happened, Project, ProjectState, sample};
+    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let asks: Event = serde_json::from_value(
+        json!({"project": "project_work", "task": "task_lamp", "who": {"agent": THREAD}, "at": 1,
+        "what": Happened::Asked, "text": "Asked: red or blue?", "why": "Red or blue?"}),
+    )
+    .unwrap();
+    let project = sample("project_work", Author::User, 1, Content::Project(is));
+    let asks = sample("event_asks", Author::Agent(THREAD.into()), 2, Content::Event(asks));
+    vec![project, task_of_worker(state, 1), asks]
+}
+
+fn in_window(app: App, size: (f32, f32)) -> rune::Runtime<App> {
+    let spec = rune::AppSpec {
+        fonts: rune_theme_opencode::FONTS,
+        families: rune_theme_opencode::FAMILIES,
+        poll: Some(|s: &mut App, now, tx: &mut Tx| s.poll(now, tx)),
+        ..rune::AppSpec::new("test", size, || unreachable!("the state is made above"), crate::view::view)
+    };
+    spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0))
+}
+
+/// Whatever stands above the text box scrolls, so that it stays in sight.
+#[test]
+fn the_text_box_stays_in_sight_in_a_low_window() {
+    let low = above_the_text_box((640.0, 420.0));
+    let (high, higher) = (above_the_text_box((640.0, 900.0)), above_the_text_box((640.0, 1800.0)));
+    assert!(low < high && high == higher, "it scrolls only where it has to: {low} {high} {higher}");
+}
+
+/// How much room there is above the text box of a Worker that asks, for all that can stand there.
+fn above_the_text_box(size: (f32, f32)) -> f32 {
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1), session(THREAD, Some(ROOT), "/work", 2)]);
+    told.borrow_mut().news.push(types::tracker::Update::All(worker_that_asks(types::tracker::TaskState::NeedsUser)));
+    app.go(Place::Session(THREAD.into()), &mut Tx::default());
+    // Nobody answers at the server's address, which is heard at some moment and would take the place of what is said here.
+    let until = Instant::now() + Duration::from_secs(20);
+    while app.store.catalog("/work").is_none() {
+        assert!(Instant::now() < until, "nobody read what the server can do there");
+        std::thread::sleep(Duration::from_millis(10));
+        app.poll(0.0, &mut Tx::default());
+    }
+    // No provider is connected, and three messages came back.
+    let catalog = types::Update::Catalog { directory: "/work".into(), catalog: Ok(types::Catalog::default()) };
+    let back = [("msg_1", "One"), ("msg_2", "Two"), ("msg_3", "Three")].map(|(id, text)| {
+        let (session, message, text) = (THREAD.to_owned(), id.to_owned(), text.to_owned());
+        let why = types::Refusal::Failed("The server is busy.".into());
+        types::Update::NotSent { session, message, text, files: Vec::new(), why }
+    });
+    for update in [catalog].into_iter().chain(back) {
+        app.store.apply(update.clone());
+        app.hear(&update, &mut Tx::default());
+    }
+    let mut drawn = in_window(app, size);
+    (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} isn't there")).0;
+    place(&format!("connect-{THREAD}"));
+    place(&format!("unsent-panel-{THREAD}"));
+    let ([_, question, _, high], [_, top, _, height]) = (place("asked-here"), place(&format!("text-box-{THREAD}")));
+    assert!(top > 0.0 && top + height <= size.1, "{top} {height}");
+    assert!(question + high <= top, "the question is nearest to it: {question} {high} {top}");
+    place(&format!("above-{THREAD}"))[3]
+}
+
 /// A thread gets its work from its coordinator, and has no text box. It gets one when its Worker asked the user something,
 /// for as long as the task waits for the answer.
 #[test]
 fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
-    use types::tracker::{Author, Content, Event, Happened, Project, ProjectState, Task, TaskState, Update, sample};
-    const THREAD: &str = "ses_thread";
+    use types::tracker::{TaskState, Update};
     /// Hears nothing, and says that somebody told it to stop.
     struct Ears(std::rc::Rc<std::cell::Cell<bool>>);
     impl text_box::dictation::Ears for Ears {
@@ -925,38 +1036,16 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     let (tracker, told) = Told::new();
     app.tracker = Box::new(tracker);
     arrive(&mut app, vec![session(ROOT, None, "/work", 1), session(THREAD, Some(ROOT), "/work", 2)]);
-    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
-    let task = |state: TaskState, revision: u64| {
-        let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
-            "place": {"folder": "/work"}, "check": "", "state": state, "session": THREAD, "position": 1.0}))
-        .unwrap();
-        let record = sample("task_lamp", Author::User, 1, Content::Task(Box::new(task)));
-        types::tracker::Record { revision, ..record }
-    };
-    let asks: Event = serde_json::from_value(
-        json!({"project": "project_work", "task": "task_lamp", "who": {"agent": THREAD}, "at": 1,
-        "what": Happened::Asked, "text": "Asked: red or blue?", "why": "Red or blue?"}),
-    )
-    .unwrap();
-    let project = sample("project_work", Author::User, 1, Content::Project(is));
-    let asks = sample("event_asks", Author::Agent(THREAD.into()), 2, Content::Event(asks));
-    told.borrow_mut().news.push(Update::All(vec![project, task(TaskState::Working, 1), asks]));
+    told.borrow_mut().news.push(Update::All(worker_that_asks(TaskState::Working)));
     app.go(Place::Session(THREAD.into()), &mut Tx::default());
-    let size = (1300.0, 900.0);
-    let spec = rune::AppSpec {
-        fonts: rune_theme_opencode::FONTS,
-        families: rune_theme_opencode::FAMILIES,
-        poll: Some(|s: &mut App, now, tx: &mut Tx| s.poll(now, tx)),
-        ..rune::AppSpec::new("test", size, || unreachable!("the state is made above"), crate::view::view)
-    };
-    let mut drawn = spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0));
+    let mut drawn = in_window(app, (1300.0, 900.0));
     let settle = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
     let field = format!("text-box-{THREAD}/prompt");
     settle(&mut drawn);
     assert!(drawn.find("thread-bar").is_some() && drawn.find(&field).is_none());
 
     // It takes the keyboard from nobody.
-    told.borrow_mut().news.push(Update::Record(Box::new(task(TaskState::NeedsUser, 2))));
+    told.borrow_mut().news.push(Update::Record(Box::new(task_of_worker(TaskState::NeedsUser, 2))));
     settle(&mut drawn);
     assert!(drawn.find("thread-bar").is_none() && drawn.find(&field).is_some());
     assert!(!drawn.state.writing().edit.focused);
@@ -997,7 +1086,22 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     assert!(drawn.find("thread-bar").is_some() && drawn.find(&field).is_none());
     assert!(!drawn.state.writing().edit.focused);
     assert_eq!(drawn.state.writing().edit.text, "Dark red.");
-    assert!(host::words(&mut drawn).contains("What you wrote here is kept"));
+    // It can be read whole, copied and thrown away there, also when the thread never asks again.
+    let said = host::words(&mut drawn);
+    assert!(said.contains("Not sent.") && said.contains("Dark red."), "{said}");
+    host::click(&mut drawn, &format!("copy-{THREAD}-own"));
+    assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "Dark red.");
+    host::click(&mut drawn, &format!("discard-{THREAD}-own"));
+    settle(&mut drawn);
+    assert!(drawn.state.writing().box_is_empty() && host::words(&mut drawn).contains("Thrown away"));
+    host::click(&mut drawn, &format!("undo-{THREAD}-0"));
+    settle(&mut drawn);
+    let kept = |drawn: &rune::Runtime<App>| drawn.state.writing().unarrived_text().contains("Dark red.");
+    assert!(kept(&drawn) && host::words(&mut drawn).contains("You didn't send this."));
+    host::click(&mut drawn, &format!("discard-{THREAD}-0"));
+    (0..15).for_each(|_| settle(&mut drawn));
+    assert!(!kept(&drawn) && !host::words(&mut drawn).contains("Not sent."));
+    drawn.update(|s, _| s.writing_mut().edit.insert("Dark red."));
     drawn.update(|s, tx| {
         assert!(!text_box_part::key(s, &rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE }, tx))
     });
@@ -1039,14 +1143,15 @@ fn without_the_program_that_delivers_the_window_says_that_nothing_reaches_the_ag
     let mut app = app();
     let (woke, wakes) = std::sync::mpsc::channel();
     app.projects.delivery.connect(folder, Duration::from_millis(20), std::sync::Arc::new(move || _ = woke.send(())));
-    while app.trouble().is_empty() {
+    let missing = |app: &App| crate::missing::missing(app);
+    while missing(&app).is_none() {
         wakes.recv_timeout(Duration::from_secs(10)).expect("it is told");
         app.poll(0.0, &mut Tx::default());
     }
-    let said = |all: Vec<String>| {
-        all.iter().filter(|one| one.contains("reaches the agents") && one.contains("isn't running")).count()
-    };
-    assert_eq!((said(app.trouble()), said(app.chat_trouble())), (1, 1), "{:?}", app.trouble());
+    let said = missing(&app).unwrap();
+    assert!(said.says.contains("don't reach the agents") && said.says.contains("from its icon"), "{said:?}");
+    assert!(said.why.contains("delivers to agents isn't running"), "{said:?}");
+    assert!(app.trouble().is_empty() && app.chat_trouble().is_empty(), "it is said once");
 }
 
 #[test]
@@ -1695,21 +1800,20 @@ fn a_tracker_that_is_not_there_is_said_until_it_is() {
     // After a crash it is back in a moment.
     polls(&mut app, 10.0, gone());
     polls(&mut app, 12.0, None);
-    assert!(app.chat_trouble().is_empty());
+    let missing = |app: &App| crate::missing::missing(app);
+    assert_eq!(missing(&app), None);
     polls(&mut app, 12.5, Some(Update::All(Vec::new())));
     polls(&mut app, 20.0, gone());
     polls(&mut app, 22.9, None);
-    assert!(app.chat_trouble().is_empty(), "it is counted anew");
+    assert_eq!(missing(&app), None, "it is counted anew");
 
     assert!(polls(&mut app, 23.0, None), "it is drawn");
-    let said = app.chat_trouble();
-    assert_eq!(said.len(), 1, "{said:?}");
-    for words in ["Until the work tracker is back", "reactions", "tasks", "tracker.log", "Nobody answers."] {
-        assert!(said[0].contains(words), "{said:?}");
-    }
+    let said = missing(&app).expect("it is said");
+    assert!(said.says.contains("Reactions") && said.says.contains("tasks"), "{said:?}");
+    assert!(said.why.contains("tracker.log") && said.why.contains("Nobody answers."), "{said:?}");
     assert!(!polls(&mut app, 24.0, None), "and not again and again");
     polls(&mut app, 25.0, Some(Update::All(Vec::new())));
-    assert!(app.chat_trouble().is_empty());
+    assert_eq!(missing(&app), None);
 }
 
 /// The window on the page of the project in `/work`, and the folder with its files.
@@ -2522,7 +2626,8 @@ fn what_was_typed_in_a_deleted_file_is_there_after_a_crash_and_makes_no_file() {
         let (agents, asked) = opencode::testing::opencode();
         let (tracker, directory) = (Box::new(tracker::Nowhere::default()), "/work".into());
         let (conversation, kept) = (Conversation::New(ROOT.into()), Kept::read(folder.clone()).unwrap());
-        let mut app = App::new(Launch { agents, tracker, directory, conversation, start: false, kept });
+        let mut app =
+            App::new(Launch { agents, tracker, directory, conversation, start: false, by_chance: false, kept });
         app.attach(std::sync::Arc::new(|| {}));
         hear(&mut app, Incoming::Opened);
         app.poll(0.0, &mut Tx::default());

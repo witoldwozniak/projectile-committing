@@ -31,13 +31,14 @@ pub(crate) fn is_missing<H: TextBoxHost>(s: &H, session: &str) -> bool {
     catalog(s, session).is_some_and(|catalog| catalog.models.is_empty())
 }
 
-pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
+/// What to do while no model can answer in `session`.
+pub fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     if !is_missing(s, session) {
         return None;
     }
     let look = s.look();
     let Connects { command, reopens, password } = s.connects();
-    let then = if reopens { "Then open the app again." } else { "Then write here." };
+    let then = if reopens { "Then open the app again." } else { "Then come back here." };
     let first = if password { " This server has a password: set OPENCODE_PASSWORD to it there first." } else { "" };
     let says = format!(
         "No model can answer yet, because no model provider is connected. Run this in a terminal, and pick yours from the \
