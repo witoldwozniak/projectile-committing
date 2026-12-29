@@ -126,6 +126,10 @@ const SURROUNDINGS = new RegExp(
 	"m",
 )
 
+/** The variables that say whose sign-in it is. In the one that is left out, an agent has to say why it reads an item
+ * (https://protonpass.github.io/pass-cli/commands/agent/). */
+const VARIABLES = /PROTON_PASS(?!_AGENT_REASON\b)/
+
 class Judge {
 	readonly #reaches = new Map<string, { tool: string; reach: Reach }>()
 	readonly #budget = new Budget()
@@ -210,7 +214,7 @@ class Judge {
 		if (by_name) {
 			// By its path, by a link to it, or without the variable it would go around the program in front.
 			const text = `${this.whole}\n${this.#plain}`
-			if (program === tool ? text.includes("PROTON_PASS") : head || this.real(program) !== undefined) return { rank: DENY, why: by_name }
+			if (program === tool ? VARIABLES.test(text) : head || this.real(program) !== undefined) return { rank: DENY, why: by_name }
 			// Here it may, and there are good reasons for a clean shell.
 			if (SURROUNDINGS.test(text)) return { rank: ASK, why: `This also changes what surrounds \`${tool}\`, so it could run with your own sign-in and not with the agents'. ${by_name}` }
 		}

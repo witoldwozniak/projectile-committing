@@ -282,6 +282,10 @@ test("pass-cli is called by its name alone, because our own program stands in fr
 	const around = ["/usr/bin/pass-cli info", "./pass-cli info", "/home/x/keys info", "env /home/x/keys info", "env -u PROTON_PASS_SESSION_DIR pass-cli info", "PROTON_PASS_SESSION_DIR=/x pass-cli info", "export PROTON_PASS_PERSONAL_ACCESS_TOKEN=x\npass-cli login", "PATH=/usr/bin env -u PROTON_PASS_SESSION_DIR pass-cli info"]
 	for (const command of around) for (const reach of LEVELS) expect([command, reach, by(command, reach).effect]).toEqual([command, reach, "deny"])
 	expect(by(around[0]!, "freely").why).toContain("never with the user's")
+	// Proton Pass wants to know why an agent reads an item.
+	const reason = "PROTON_PASS_AGENT_REASON='nightly build' pass-cli item view pass://a/b/c"
+	expect([by(reason, "look_only").effect, by(reason, "freely").effect]).toEqual(["ask", undefined])
+	expect(by(`PROTON_PASS_SESSION_DIR=/x ${reason}`, "freely").effect).toBe("deny")
 	expect([by("pass-cli info", "look_only").effect, by("echo $PROTON_PASS_SESSION_DIR", "look_only").effect]).toEqual([undefined, undefined])
 	// A link counts for the other tools too, wherever it stands.
 	expect(judge({ parts: ["env /home/x/hub pr merge 7"], tools: reaches({ ...none, gh: "never" }), real: (program) => (program === "/home/x/hub" ? "/usr/bin/gh" : undefined) }).effect).toBe("deny")
