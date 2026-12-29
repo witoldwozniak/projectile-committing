@@ -9,8 +9,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use opencode::Opencode;
-use types::tracker::Tracker as _;
-use types::{Agents as _, Command, Plan, Settings, Store, Ticket, Time, Update};
+use types::tracker::{self, Tracker as _};
+use types::{Agents as _, Blind, Command, Plan, Settings, Store, Ticket, Time, Update};
 
 use crate::files;
 use crate::notes::{Due, Notes, paired};
@@ -194,6 +194,7 @@ impl Harness {
         });
         let mut listener = Listener {
             harness: harness.clone(),
+            blind: Blind::default(),
             store: Store::default(),
             records,
             asked: None,
@@ -213,6 +214,8 @@ impl Harness {
 
 struct Listener {
     harness: Arc<Harness>,
+    /// No notification says whose an attempt in a duel is before the user has chosen.
+    blind: Blind,
     store: Store,
     records: ::tracker::Connection,
     /// The command that reads the limits, while it is on its way.
@@ -242,8 +245,10 @@ impl Listener {
             rings.recv_timeout(TICK).ok();
             while rings.try_recv().is_ok() {}
             self.hear(opencode.poll());
-            for update in self.records.poll() {
-                self.store.records.apply(update);
+            let records = self.records.poll();
+            self.hear_records(records);
+            for command in self.names() {
+                opencode.send(command);
             }
             let wants = std::mem::take(&mut self.limits().wanted);
             if wants && self.asked.is_none() {
@@ -271,6 +276,14 @@ impl Listener {
         }
     }
 
+    fn hear_records(&mut self, updates: Vec<tracker::Update>) {
+        for update in updates {
+            let (told, said) = self.blind.hear_tracker(update);
+            told.into_iter().for_each(|update| self.store.records.apply(update));
+            said.into_iter().for_each(|update| self.store.apply(update));
+        }
+    }
+
     fn hear(&mut self, updates: Vec<Update>) {
         // A folder stays known after its last conversation is gone, as it does in OpenCode.
         let folders = updates.iter().flat_map(|update| match update {
@@ -282,13 +295,21 @@ impl Listener {
         let mut read = false;
         for update in updates {
             read |= self.limits_in(&update);
-            self.store.apply(update);
+            self.blind.hear(update).into_iter().for_each(|update| self.store.apply(update));
         }
         if read {
             self.asked = None;
             self.limits().at = Some(Instant::now());
             self.harness.read.notify_all();
         }
+    }
+
+    /// Asks what the models in a duel are called, so that no notification says it. What else the filter wants would read a
+    /// conversation again, which nobody looks at here.
+    fn names(&mut self) -> Vec<Command> {
+        let mut wanted = self.blind.commands();
+        wanted.retain(|command| matches!(command, Command::Catalog { .. }));
+        wanted
     }
 
     fn limits(&self) -> MutexGuard<'_, Read> {
@@ -348,4 +369,78 @@ impl Listener {
 fn topic(about: &str) -> String {
     let hash = ring::digest::digest(&ring::digest::SHA256, about.as_bytes());
     hash.as_ref()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use types::tracker::{Author, Content, Duel, sample};
+    use types::{ModelChoice, Session};
+
+    use super::*;
+    use crate::phones::tests::Folder;
+
+    fn listener(folder: &Path) -> Listener {
+        let upstream = Upstream { host: "127.0.0.1:1".into(), auth: None };
+        Listener {
+            harness: Arc::new(Harness {
+                upstream: RwLock::new(upstream),
+                folders: RwLock::default(),
+                settings: RwLock::default(),
+                limits: Mutex::default(),
+                read: Condvar::new(),
+            }),
+            blind: Blind::default(),
+            store: Store::default(),
+            records: ::tracker::Connection::new(folder.join("tracker.json")),
+            asked: None,
+            phones: Arc::new(Mutex::new(Phones::read(folder).unwrap())),
+            sender: Arc::new(Sender::new(folder, None).unwrap()),
+            notes: Notes::read(folder).unwrap(),
+            sending: Arc::default(),
+            chosen: Chosen::read(&folder.join("settings.json")).unwrap(),
+        }
+    }
+
+    #[test]
+    fn what_the_notes_are_made_of_doesnt_say_whose_an_attempt_is() {
+        let folder = Folder::new();
+        let mut listener = listener(&folder.0);
+        let model = ModelChoice { provider: "pond".into(), id: "heron-2".into(), effort: None };
+        let session = |id: &str| Session { id: id.into(), model: Some(model.clone()), ..Session::default() };
+        let hear = |listener: &mut Listener, id: &str| {
+            listener.hear(vec![Update::Session(Box::new(session(id)))]);
+            format!("{:?}", listener.store.session(id).expect("it was told"))
+        };
+        assert!(hear(&mut listener, "ses_other").contains("heron"), "a conversation outside of a duel says it");
+        assert!(!hear(&mut listener, "ses_duel_a").contains("heron"));
+        // The records go the same way: an attempt's task names the model that the user gave it.
+        let duel = Duel {
+            project: "project_1".into(),
+            task: "task_given".into(),
+            attempts: vec!["task_a".into(), "task_b".into()],
+            kind_of_work: "tests".into(),
+            choice: None,
+        };
+        let task = tracker::Task {
+            project: "project_1".into(),
+            issue: None,
+            goal: "Light it".into(),
+            agent: None,
+            model: Some(model.clone()),
+            permissions: None,
+            place: types::agents::Place::Folder("/work/lamp".into()),
+            check: String::new(),
+            state: tracker::TaskState::Working,
+            session: Some("ses_duel_a".into()),
+            commits: Vec::new(),
+            pull_requests: Vec::new(),
+            position: 1.0,
+        };
+        let record = |id, content| tracker::Update::Record(Box::new(sample(id, Author::User, 1, content)));
+        listener
+            .hear_records(vec![record("duel_1", Content::Duel(duel)), record("task_a", Content::Task(Box::new(task)))]);
+        let told = format!("{:?}", listener.store.records.get("task_a").expect("it was told"));
+        assert!(told.contains("Light it") && !told.contains("heron"), "{told}");
+        assert_eq!(listener.names(), [Command::Catalog { directory: "/work/lamp".into() }]);
+    }
 }

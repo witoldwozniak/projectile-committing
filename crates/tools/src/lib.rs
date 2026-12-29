@@ -245,7 +245,8 @@ pub fn key<H: ToolsHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scenes::{Window, changed, contradicting, general, project, stage};
+    use crate::found::PassState;
+    use crate::scenes::{MISSING, Window, changed, contradicting, general, project, stage, without_pass};
     use host::{Done, click, draw, words};
     use look::Look;
     use rune::Runtime;
@@ -435,12 +436,13 @@ mod tests {
 
     #[test]
     fn a_tool_with_a_token_has_no_sign_in_but_says_what_helps() {
-        for (tool, helps) in
-            [("gh", "GitHub refuses that"), ("pass-cli", "Make a token for them with pass-cli agent create")]
-        {
+        for (tool, helps, then) in [
+            ("gh", "GitHub refuses that", "start the team again"),
+            ("pass-cli", "signing in yourself changes nothing", "The steps are below, under \"Secrets\"."),
+        ] {
             let mut drawn = draw(scenes::refused(Look::dark(), tool), SIZE, project);
             let said = words(&mut drawn);
-            assert!(said.contains(helps) && said.contains("start the team again"), "{said}");
+            assert!(said.contains(helps) && said.contains(then), "{said}");
             assert_eq!(said.contains("Sign in"), tool != "gh", "{said}");
         }
     }
@@ -461,6 +463,84 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_sign_in_at_proton_pass_is_said_before_a_secret_stops_anything() {
+        let mut stage = without_pass(Look::dark(), PassState::Missing, MISSING);
+        let mut setups = stage.setups().clone();
+        setups.projects.get_mut(HOME).unwrap().secrets.clear();
+        setups.general.secrets.clear();
+        stage.change_setups(setups);
+        let mut drawn = draw(stage, SIZE, project);
+        // Nobody needs it yet.
+        let said = words(&mut drawn);
+        assert!(said.contains("How to do that shows here when you add a secret."), "{said}");
+        assert!(!said.contains("agent create projectile"));
+        // The first letter of a new secret is enough.
+        drawn.update(|s, _| *s.tools_mut().fields.edit_mut("secret-name") = TextEdit::new("L"));
+        drawn.frame(0.1);
+        let said = words(&mut drawn);
+        for wanted in [
+            MISSING,
+            "Do this first: once a secret stands here that can't be read, no command of an agent runs.",
+            "pass-cli login",
+            "pass-cli vault create --name 'agents'",
+            "pass-cli agent create projectile-committing --expiration 3m --vault 'agents'",
+            "a new item \"lighthouse\", in a hidden field \"token\"",
+        ] {
+            assert!(said.contains(wanted), "{wanted} is missing from:\n{said}");
+        }
+        click(&mut drawn, "copy-step-2");
+        let copied = drawn.take_copy_request().expect("something was copied").to_string();
+        assert_eq!(copied, "pass-cli agent create projectile-committing --expiration 3m --vault 'agents'");
+        // Nothing runs by itself, and the check only asks the plugin, once at a time.
+        let sent = |drawn: &Runtime<Window>| {
+            let calls = drawn.state.done.iter().filter_map(|done| match done {
+                Done::Sent(Command::Setups { method, .. }) if method != "look" => Some(method.clone()),
+                _ => None,
+            });
+            calls.collect::<Vec<_>>()
+        };
+        assert_eq!(sent(&drawn), Vec::<String>::new());
+        click(&mut drawn, "check-pass");
+        click(&mut drawn, "check-pass");
+        assert_eq!(sent(&drawn), ["check_sign_in"]);
+        let ticket = drawn.state.tools().deciding.last().copied();
+        let why = "Your own sign-in at Proton Pass can't read pass://agents/lighthouse/token.";
+        let answer = Err(DisplayRefusal::Refused(why.into()));
+        drawn.update(|s, tx| hear(s, &Update::Setups { ticket, directory: HOME.into(), answer }, tx));
+        assert!(drawn.state.done.iter().any(|done| matches!(done, Done::Said(said) if said.contains(why))));
+        drawn.frame(0.1);
+        click(&mut drawn, "check-pass");
+        assert_eq!(sent(&drawn).len(), 2);
+    }
+
+    #[test]
+    fn a_token_that_ended_is_renewed_and_one_that_works_says_until_when() {
+        let why = "The agents' token for Proton Pass ended on 2026-12-28.";
+        let said = words(&mut draw(without_pass(Look::dark(), PassState::Ended, why), SIZE, project));
+        for wanted in
+            [why, "Until this is done, no command", "pass-cli agent renew projectile-committing --expiration 3m"]
+        {
+            assert!(said.contains(wanted), "{wanted} is missing from:\n{said}");
+        }
+        assert!(!said.contains("agent create projectile"));
+        let mut drawn = page(project);
+        assert!(words(&mut drawn).contains("works. Its token ends on 2027-03-29."));
+        // A week before, the way to a new one is there while the old one still works.
+        let mut soon = crate::scenes::found();
+        soon.pass.soon = true;
+        drawn.update(|s, _| s.tools_mut().found(HOME.into(), Ok(soon)));
+        drawn.frame(0.1);
+        let said = words(&mut drawn);
+        assert!(said.contains("ends on 2027-03-29. After that, no command") && said.contains("agent renew"), "{said}");
+        let mut unknown = crate::scenes::found();
+        unknown.pass.ends = None;
+        drawn.update(|s, _| s.tools_mut().found(HOME.into(), Ok(unknown)));
+        drawn.frame(0.1);
+        let said = words(&mut drawn);
+        assert!(said.contains("Its end isn't known: a token counts for as long as it was made for"), "{said}");
+    }
+
+    #[test]
     fn the_agents_sign_in_can_be_in_another_place() {
         let place =
             |drawn: &Runtime<Window>| drawn.state.setups().agents_token.as_ref().map(|one| one.reference().to_owned());
@@ -474,7 +554,7 @@ mod tests {
         write(&mut drawn, "token-place", "pass://Own/agents/token");
         click(&mut drawn, "add-token");
         assert_eq!(place(&drawn).as_deref(), Some("pass://Own/agents/token"));
-        assert!(!words(&mut page(project)).contains("The agents' sign-in"));
+        assert!(!words(&mut page(project)).contains("The app reads it from there."));
     }
 
     #[test]

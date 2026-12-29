@@ -1,4 +1,4 @@
-// Which files the user types in. Agents wait: they can't change such a file, cover its tab or close it. The window says so
+// Which files and tabs the user types in. Agents wait: they can't change such a file, cover its tab or close it. The window says so
 // again while it goes on, with the time until which it holds, so a window that crashed locks nothing for long.
 
 import { realpath } from "node:fs/promises"
@@ -11,20 +11,27 @@ const LONGEST = 10 * 60_000
 export class Typing {
 	/** Until when, by the file's full path. All sessions of the folder share it. */
 	readonly #until = new Map<string, number>()
+	/** The same for what is no file, by its session and tab. */
+	readonly #tabs = new Map<string, number>()
 
 	/** The user types in `path` until `until`. A time that has passed ends it. */
 	async set(directory: string, path: string, until: number, now = Date.now()) {
 		const file = await full(directory, path)
-		if (until <= now) this.#until.delete(file)
-		else this.#until.set(file, Math.min(until, now + LONGEST))
+		hold(this.#until, file, until, now)
+	}
+
+	/** The same for the tab `tab` of `session`. */
+	setTab(session: string, tab: string, until: number, now = Date.now()) {
+		hold(this.#tabs, name(session, tab), until, now)
+	}
+
+	hasTab(session: string, tab: string, now = Date.now()): boolean {
+		return holds(this.#tabs, name(session, tab), now)
 	}
 
 	async has(directory: string, path: string, now = Date.now()): Promise<boolean> {
 		if (this.#until.size === 0) return false
-		const file = await full(directory, path)
-		const until = this.#until.get(file)
-		if (until !== undefined && until <= now) this.#until.delete(file)
-		return until !== undefined && until > now
+		return holds(this.#until, await full(directory, path), now)
 	}
 
 	/** Refuses a tool that would change a file the user types in. */
@@ -35,6 +42,19 @@ export class Typing {
 					`The user types in ${JSON.stringify(path)} now, so it can't be changed. It's free again a few minutes after they stop. Go on with something else, or ask them.`,
 				)
 	}
+}
+
+const name = (session: string, tab: string) => JSON.stringify([session, tab])
+
+function hold(all: Map<string, number>, key: string, until: number, now: number) {
+	if (until <= now) all.delete(key)
+	else all.set(key, Math.min(until, now + LONGEST))
+}
+
+function holds(all: Map<string, number>, key: string, now: number): boolean {
+	const until = all.get(key)
+	if (until !== undefined && until <= now) all.delete(key)
+	return until !== undefined && until > now
 }
 
 /** The files that a tool of OpenCode's is about to change. A shell command can change any, and nothing here can tell. */

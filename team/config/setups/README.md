@@ -18,6 +18,7 @@ The OpenCode plugin that carries out a project's setup. The window writes the se
 | Gives commands variables | The general ones, then those of an allowed `.envrc`, then the project's own. The later one wins. The page opens a terminal in which the user reads the `.envrc` and allows it (`crates/tools/src/allow.sh`): it shows hidden characters as signs, and allows only the content that it showed |
 | Gives commands secrets | `secrets.ts` reads them from Proton Pass and keeps them in memory. The shell that hides them asks for them itself (`shells.ts`), and it lasts as long as the call can still start, so a command may wait for the yes for days. It gets them only when OpenCode started it for the command that was announced, in the same folder, once, and with the key of that call. OpenCode gets the key before it asks the user and hands it to nothing but the command that it starts after the yes: the key is in how the path of the shell is written. So no other command has it before. An automation never has one, because OpenCode starts it with a shell of its own. The secrets go into a pipe of that very process. Whoever else asks gets nothing, and the log says so. OpenCode takes that shell for commands of agents and for those that the user runs with `!`, and not for automations. There the variable isn't set, because a script would send whatever stood in it as its token. An automation that names a secret is refused with the reason, and agents are told so at the start of a thread. So nothing gets a secret without the shell that hides it |
 | Hides them | `mask.ts` stands in for the shell of commands of agents and of the user's `!`, also where no secret is set, and hides the secrets, the server's password, the GitHub token, and the sign-ins of the tracker and of Proton Pass, as they are and as Base64. The results of other tools are gone through too |
+| Holds back what opens something | `ours.ts`: OpenCode hands its own variables on to whatever it starts. So the server's password, the sign-ins at GitHub and Proton Pass, all that begins with `PROJECTILE_COMMITTING_`, and all that `start.ts` gives the server and that isn't on the list of harmless ones there, are taken out of them while the plugin loads, before any of those programs starts. MCP servers, formatters, OpenCode's terminals and the programs in a command's template get none. An MCP server whose settings name one, such as `"environment": {"GITHUB_TOKEN": "{env:GH_TOKEN}"}`, gets that one. Commands of agents and of the project, and the Git that makes worktrees and with it a repository's hooks, get the sign-in at GitHub |
 | Protects the setup | `guard.ts` refuses files, searches and commands that touch it, the sign-ins of the tracker and of Proton Pass, what `direnv` trusts, the shells that wait (`projectile-committing-shells-…` in the folder for temporary files), and what a program was started with (`/proc/…/environ`, `ps e`). It asks when a variable in a path could lead there. The folders are below |
 | Runs commands for new worktrees | `worktree.ts` takes the place of OpenCode's `git` strategy. A worktree whose commands fail is taken away again. One with files that the user made on the display and hasn't kept stays until they say otherwise, and an agent asks before `git worktree remove` (`made.ts`). Two at the same moment would make Git fail, so they are made and removed one after the other for each repository: `flock` holds `projectile-committing-worktrees.lock` in its Git folder as long as Git runs, and Git is tried again when it met one that somebody else had half made (`turns.ts`). The project's commands run outside the lock |
 | Offers the project's commands | `commands.ts`: the recipes of the `justfile` and those of the setup, as slash commands |
@@ -52,14 +53,10 @@ by its full path or through `npx`, a script in `package.json` that does, or a pr
 `crates/tools/src/page.rs`).
 
 `pass-cli` has a program in front, too, wherever agents may use it. It always uses the agents' sign-in, whatever a command did to
-the variables, so a script that calls it by its name can't reach the user's. A command that calls it by a path or a link, or names
-its variables, goes around that and is refused (`by_name` and `keeps` in `known.json`), also where the tool is free. A script that
-calls it by its full path with other variables isn't seen.
-
-`pass-cli` has a program in front, too, wherever agents may use it. It always uses the agents' sign-in, whatever a command did to
-the variables, so a script that calls it by its name can't reach the user's. A command that calls it by a path or a link, or names
-its variables, goes around that and is refused (`by_name` and `keeps` in `known.json`), also where the tool is free. A script that
-calls it by its full path with other variables isn't seen.
+the variables, so a script that calls it by its name can't reach the user's. A command that goes around it is refused, also where the
+tool is free (`by_name` in `known.json`): by a path or a link that leads to it, or one that names its variables. In a command that
+also changes `PATH`, the other variables or the shell, such as `env -i bash -lc …`, the user is asked. A command or a script that
+hides the program's name, or a script that calls it by its full path with other variables, isn't seen. Only a sandbox would close that.
 
 ## What holding an automation back means
 
@@ -81,17 +78,43 @@ is taken away in the conversation.
 
 ## A sign-in for agents at Proton Pass
 
-Secrets are read with a token that opens only the vaults you pick, never with your own sign-in:
+Secrets are read with a token that opens only the vaults you pick, never with your own sign-in. The page "What agents have to
+work with" leads through it under "Secrets", with each command to copy and a check at the end. In short:
 
 ```sh
 pass-cli agent create projectile-committing --expiration 3m --vault Agents
 ```
 
 It prints a token once. Save it in Proton Pass, in the vault `Agents`, as an item `projectile-committing-agents` with a field
-`token`, or elsewhere, and name the place on the page for all projects, under "Secrets". `team/start.ts` reads it from there at each start, doesn't write it down, and hands it to the server in the variable
-`PROJECTILE_COMMITTING_PASS_TOKEN`. Without it, the team works, and a project that has secrets says what is missing. The plugin
-signs in with it in a folder of its own (`~/.local/share/projectile-committing/proton-pass`), and every `pass-cli` that an
-agent runs uses that sign-in too. The variable reaches no command of an agent.
+`token`, or elsewhere, and name the place on the page for all projects.
+
+Then press "Check" on the page, and it counts at once. Without that it counts from the next start of the app. The new token is
+tried apart first, so one that is wrong never takes the place of one that works.
+
+**Your own sign-in is used at two moments only: when the app starts, and when you press "Check".** At both, two commands run with
+it, and both only look:
+
+- `pass-cli item view` with the token's place, `pass://Agents/projectile-committing-agents/token` or the one that you named.
+- `pass-cli agent list --output human`, which tells the day on which the token ends. The agents' sign-in can't ask for that.
+
+It is never used by itself, by a timer, for a new thread or because of an agent, and no secret of a project is read with it. No
+agent can bring about the click: the plugin's calls need the server's password, and no tool leads to them. What makes, changes or
+deletes something in Proton Pass is a command that you copy and run yourself.
+
+`team/start.ts` hands the token and that list to the plugin in a call that needs the server's password, once the server is ready.
+The plugin keeps them in memory. They are in no file and not among the server's variables, because each MCP server gets those too.
+The plugin signs in with the token in a folder of its own (`~/.local/share/projectile-committing/proton-pass`), and every
+`pass-cli` that an agent runs uses that sign-in too. Only the day is written down, in `proton-pass-ends` beside it.
+
+A server that you start by yourself can have the token in the variable `PROJECTILE_COMMITTING_PASS_TOKEN`. No command of an agent
+gets it, and no other program that this OpenCode starts.
+
+**While a secret can't be read, no command of an agent runs in a project that has one.** The message names the secret and the page.
+
+**The token ends**, with the command above after 3 months. Then those commands stop until there is a new one:
+`pass-cli agent renew projectile-committing --expiration 3m`, saved in the place of the old one. The page shows the day, and the
+project's timeline says it a week before, both from the last start or "Check". When the list looks different from what the
+documentation of `pass-cli` says, the page says that the day isn't known.
 
 ## Try it
 

@@ -48,12 +48,18 @@ pub(crate) fn recorded() -> Recorded {
     Recorded { says: std::iter::once(Update::Connected).chain(told).chain(more).collect(), ..Recorded::default() }
 }
 
+/// A page with this name, when no other one is open.
+pub(crate) fn page(name: &str) -> (String, fn(&str) -> bool) {
+    (name.to_owned(), |_| false)
+}
+
 fn app(tab: Tab, scale: f32) -> App {
     let mut app = App::new(
         Box::new(recorded()),
         Box::new(tracker::Nowhere::default()),
         Settings::default(),
         Box::new(Memory::default()),
+        page("a"),
     );
     app.enlarge(scale);
     let mut tx = Tx::default();
@@ -146,6 +152,7 @@ mod tests {
             Box::new(tracker::Nowhere::default()),
             Settings::default(),
             Box::new(Memory::default()),
+            page("a"),
         );
         app.poll(0.0, &mut Tx::default());
         let mut drawn = drawn(app, USUAL);
@@ -229,7 +236,8 @@ mod tests {
         let recorded = recorded();
         let asked = recorded.asked.clone();
         let nowhere = Box::new(tracker::Nowhere::default());
-        let mut app = App::new(Box::new(recorded), nowhere, Settings::default(), Box::new(Memory::default()));
+        let mut app =
+            App::new(Box::new(recorded), nowhere, Settings::default(), Box::new(Memory::default()), page("a"));
         app.poll(0.0, &mut Tx::default());
         app.go(Place::Session(LIGHTHOUSE_COORDINATOR.into()), &mut Tx::default());
         let mut drawn = drawn(app, USUAL);
@@ -267,7 +275,8 @@ mod tests {
         recorded.says.push_back(Update::Asked(question));
         let asked = recorded.asked.clone();
         let nowhere = Box::new(tracker::Nowhere::default());
-        let mut app = App::new(Box::new(recorded), nowhere, Settings::default(), Box::new(Memory::default()));
+        let mut app =
+            App::new(Box::new(recorded), nowhere, Settings::default(), Box::new(Memory::default()), page("a"));
         app.poll(0.0, &mut Tx::default());
         app.go(Place::Session(LIGHTHOUSE_COORDINATOR.into()), &mut Tx::default());
         let mut drawn = drawn(app, USUAL);
@@ -315,7 +324,13 @@ mod tests {
         let recorded = Recorded { says: told.into(), ..Recorded::default() };
         let asked = recorded.asked.clone();
         (
-            App::new(Box::new(recorded), Box::new(tracker::Nowhere::default()), Settings::default(), Box::new(keeper)),
+            App::new(
+                Box::new(recorded),
+                Box::new(tracker::Nowhere::default()),
+                Settings::default(),
+                Box::new(keeper),
+                page("a"),
+            ),
             asked,
         )
     }
@@ -363,6 +378,7 @@ mod tests {
             Box::new(tracker::Nowhere::default()),
             Settings::default(),
             Box::new(Memory::default()),
+            page("a"),
         );
         app.colors_from(Box::new(window.clone()));
         let asked = || window.0.borrow().asked;
@@ -390,6 +406,78 @@ mod tests {
         app.poll(120.0, &mut tx);
         assert_eq!(asked(), 2);
         assert_eq!(app.problem, None);
+    }
+
+    /// Writes in the open conversation of a page, which then ends. What the next page has, once it heard `told`.
+    fn after_a_new_start(told: Vec<Update>) -> App {
+        let keeper = Memory::default();
+        let new = |name: &str, says: Vec<Update>| {
+            let agents = Box::new(Recorded { says: says.into(), ..recorded() });
+            let tracker = Box::new(tracker::Nowhere::default());
+            App::new(agents, tracker, Settings::default(), Box::new(keeper.clone()), page(name))
+        };
+        let mut first = new("a", recorded().says.into());
+        let mut tx = Tx::default();
+        first.poll(0.0, &mut tx);
+        first.go(Place::Session(LIGHTHOUSE_COORDINATOR.into()), &mut tx);
+        first.insert(LIGHTHOUSE_COORDINATOR, host::Insert::Text("Oil the hinges".into()), &mut tx);
+        first.poll(0.1, &mut tx);
+        // The phone ends it a moment after the user left it.
+        first.see(false);
+        drop(first);
+        let mut next = new("b", told);
+        next.follow_address(&format!("#session/{LIGHTHOUSE_COORDINATOR}"));
+        (0..4).for_each(|at| _ = next.poll(f64::from(at) * 0.1, &mut tx));
+        next
+    }
+
+    fn written(app: &App) -> String {
+        use text_box::TextBoxHost as _;
+        app.text_box()
+            .draft(app.session().expect("one is open"))
+            .map(|draft| draft.edit.text.clone())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn what_was_written_is_there_after_a_new_start() {
+        let app = after_a_new_start(recorded().says.into());
+        assert_eq!((app.session(), &*written(&app)), (Some(LIGHTHOUSE_COORDINATOR), "Oil the hinges"));
+        assert_eq!(app.problem, None);
+    }
+
+    #[test]
+    fn the_words_of_a_conversation_that_was_deleted_go_on_in_a_new_one() {
+        let gone = Update::Gone(LIGHTHOUSE_COORDINATOR.into());
+        // While the app is open, and while it was closed: then nobody lists the conversation, and it is asked for.
+        let all: Vec<Update> = recorded().says.into();
+        let known = all.iter().cloned().chain([gone.clone()]).collect();
+        let of_it =
+            |update: &Update| matches!(update, Update::Session(session) if session.id == LIGHTHOUSE_COORDINATOR);
+        let unlisted = all.into_iter().filter(|update| !of_it(update)).chain([gone]).collect();
+        for told in [known, unlisted] {
+            let app = after_a_new_start(told);
+            assert_ne!(app.session(), Some(LIGHTHOUSE_COORDINATOR));
+            assert_eq!((app.tab, &*written(&app)), (Tab::Chat, "Oil the hinges"));
+            let said = app.chat_trouble(app.session().unwrap());
+            assert!(said.iter().any(|said| said.contains("deleted. This is a new one")), "{said:?}");
+            assert_eq!(app.problem, None);
+        }
+    }
+
+    /// The harness gives it back just before it says that the conversation is gone.
+    #[test]
+    fn a_message_that_nobody_read_moves_too_when_its_conversation_is_deleted() {
+        let session = LIGHTHOUSE_COORDINATOR.to_owned();
+        let why = types::Refusal::Failed("The conversation was deleted before the agent read it.".into());
+        let (message, text) = ("msg_unread".to_owned(), "Also this".to_owned());
+        let back = Update::NotSent { session: session.clone(), message, text, files: Vec::new(), why };
+        let all: Vec<Update> = recorded().says.into();
+        let app = after_a_new_start(all.into_iter().chain([back, Update::Gone(session)]).collect());
+        assert_eq!(written(&app), "Oil the hinges");
+        let mut drawn = drawn(app, USUAL);
+        let words = host::words(&mut drawn);
+        assert!(words.contains("Also this") && words.contains("before the agent read it"), "{words}");
     }
 
     #[test]
@@ -472,5 +560,57 @@ mod tests {
         app.follow_address("#session/ses_old");
         app.poll(0.0, &mut tx);
         assert_eq!(app.problem.as_deref(), Some("This conversation isn't there any more."));
+    }
+
+    /// The window's test of the same is `nothing_in_the_window_names_the_model_of_an_attempt`.
+    #[test]
+    fn nothing_on_the_phone_names_the_model_of_an_attempt() {
+        let project = recordings::lighthouse().into_iter().find_map(|told| match told.update {
+            Update::Session(session) if session.id == LIGHTHOUSE_COORDINATOR => {
+                Some((session.project, session.directory))
+            }
+            _ => None,
+        });
+        let (project, directory) = project.expect("the recording has a coordinator");
+        let model = types::ModelChoice { provider: "marsh".into(), id: "bittern-9".into(), effort: None };
+        let attempt = types::Session {
+            id: "ses_duel_a".into(),
+            title: "Attempt A: Light it".into(),
+            project,
+            directory: directory.clone(),
+            model: Some(model),
+            cost: 7.77,
+            created: 1,
+            idle: Some(9),
+            outcome: Some(types::Outcome::Succeeded),
+            ..types::Session::default()
+        };
+        let mut harness = recorded();
+        harness.says.push_back(Update::Session(Box::new(attempt)));
+        let approval = types::Approval {
+            action: "shell".into(),
+            resources: vec!["echo by bittern-9 > lamp".into()],
+            ..types::Approval::default()
+        };
+        let ask = types::Ask::Approval(approval);
+        let request = types::Request { id: "per_a".into(), session: Some("ses_duel_a".into()), directory: None, ask };
+        harness.says.push_back(Update::Asked(request));
+        // The filter asks for it by itself, because a name in it would have to be hidden too.
+        harness.says.push_back(Update::Catalog { directory, catalog: Ok(types::Catalog::default()) });
+        let records = Box::new(tracker::Nowhere::default());
+        let mut app = App::new(Box::new(harness), records, Settings::default(), Box::new(Memory::default()), page("a"));
+        let mut tx = Tx::default();
+        app.poll(0.0, &mut tx);
+        let known = app.store().session("ses_duel_a").expect("it is in the store");
+        assert_eq!((&known.model, known.cost, known.idle), (&None, 0.0, None));
+        let mut shown = String::new();
+        for place in [Place::Home, Place::Session("ses_duel_a".into())] {
+            app.go(place, &mut tx);
+            let mut drawn = drawn(app, (390.0, 4000.0));
+            shown += &host::words(&mut drawn);
+            app = drawn.state;
+        }
+        assert!(shown.contains("echo by [hidden] > lamp"), "{shown}");
+        assert!(!shown.contains("bittern") && !shown.contains("marsh") && !shown.contains("7.77"), "{shown}");
     }
 }
