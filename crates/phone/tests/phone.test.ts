@@ -281,6 +281,27 @@ test("a removed phone is asked to pair again, and keeps nothing", async () => {
 	await context.close()
 })
 
+test("a phone that waits for the user's word goes on by itself, also when the computer was away meanwhile", async () => {
+	for (const wrong of [500, 502]) {
+		const { page, context } = await world.phone()
+		await page.goto(world.url)
+		await page.getByLabel("Code from the computer").fill(world.code())
+		await page.getByRole("button", { name: "Pair" }).tap()
+		const waits = page.getByText("Say on the computer that this device is yours")
+		await waits.waitFor()
+		// The user's own server says so in its own words.
+		const asked = page.waitForResponse((answer) => answer.status() === wrong)
+		await page.route("**/phone/state", (route) => route.fulfill({ status: wrong, contentType: "text/html", body: "<h1>Nobody is there</h1>" }))
+		await asked
+		await Bun.sleep(300)
+		expect(await waits.isVisible()).toBe(true)
+		await page.unroute("**/phone/state")
+		await world.keep()
+		await world.opened(page)
+		await context.close()
+	}
+})
+
 test("a phone asks about one that was paired after it, and can remove it", async () => {
 	const { page, context } = await world.paired()
 	const other = await world.phone()

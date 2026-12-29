@@ -64,7 +64,7 @@ async function call(method: string, path: string, body?: unknown): Promise<any> 
 	})
 	// The user's own server wants them to sign in first. Only opening the page anew gets there.
 	if (answer.type === "opaqueredirect" || !answer.headers.get("content-type")?.startsWith("application/json")) {
-		if (answer.status >= 502) throw new Unreachable(`${answer.status}`)
+		if (answer.status >= 500) throw new Unreachable(`${answer.status}`)
 		signInAgain()
 		throw new Unreachable("the server in front answered")
 	}
@@ -261,12 +261,17 @@ function scale() {
 }
 
 /** What the computer knows of this phone. `undefined`: it doesn't answer, and the app can show what it last knew. */
-async function look(): Promise<State | undefined> {
+async function look(waits = false): Promise<State | undefined> {
 	for (;;) {
 		try {
 			return (await call("GET", "phone/state")) as State
 		} catch (problem) {
 			if (!(problem instanceof Unreachable)) throw problem
+			if (waits) {
+				// The user may just be saying the word there.
+				await new Promise((later) => setTimeout(later, 1500))
+				continue
+			}
 			if (localStorage.getItem(SETTINGS)) return undefined
 			await choose(["Try again"], element("h1", "The computer doesn't answer"), element("p", "It has to be on, and the program for the phone has to run there."))
 		}
@@ -287,7 +292,7 @@ async function run() {
 			await pair()
 			window.phoneRemoved = false
 		}
-		state = await look()
+		state = await look(state.waits)
 	}
 	if (state) {
 		await askAbout(state.newer)
