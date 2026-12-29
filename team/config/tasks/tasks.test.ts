@@ -573,6 +573,24 @@ test("a Worker whose message the user allowed waits for the answer", async () =>
 	await Bun.write(join(folder, "hold"), "")
 }, LIMIT)
 
+test("a check that the Coordinator adds to the user's task is named as the Coordinator's", async () => {
+	const { id: project, folder } = await world.project("whose-check")
+	const coordinator = await world.session(folder)
+	const fields = { project, place: { folder }, state: "next", position: 1, permissions: "full_access" }
+	await world.save("task_checkless", { ...fields, goal: "Wind the clock", check: "" })
+	await world.save("task_checked", { ...fields, goal: "Set the clock", check: "It is right" })
+	for (const id of ["task_checkless", "task_checked"]) {
+		world.work(id === "task_checked" ? "Set the clock" : "Wind the clock", done("Done."))
+		await world.use(coordinator, "task_start", { task: id, why: "It is time.", check: "Run make all" })
+		await until(`${id} to be done`, async () => (await state(id)) === "done")
+	}
+	const [added, own] = await Promise.all(["task_checkless", "task_checked"].map(async (id) => (await heard(await sessionOf(id)))[0]!))
+	expect(added).toContain("The Coordinator says when it is done, and not whoever wrote the task:\n> Run make all")
+	expect((await events("task_checkless", 2))[0].why).toBe("It is time. The Coordinator added when it is done: Run make all")
+	expect(own).toContain("It is done when this holds:\n> It is right")
+	expect(own).not.toContain("make all")
+}, LIMIT)
+
 test("a task of the tracker isn't started with several models, and says so", async () => {
 	const { id: project, folder } = await world.project("several-of-one")
 	const coordinator = await world.session(folder)

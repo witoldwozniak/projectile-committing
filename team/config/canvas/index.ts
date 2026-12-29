@@ -7,6 +7,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { Rule } from "../setups/denied.ts"
 import { beside } from "./beside.ts"
 import { inside } from "./files.ts"
+import kinds from "./kinds.json"
 import { type Canvas, close, describe, type Item, open, Refusal, resize, show, tabs } from "./layout.ts"
 import { Store } from "./store.ts"
 import { Typing } from "./typing.ts"
@@ -43,6 +44,9 @@ function object<P extends Record<string, unknown>>(properties: P) {
 
 const TAB = { type: "string", description: "Number of a tab" } as const
 
+/** The kinds of files that the user can change on the display. A test of `crates/editors` keeps kinds.json as the editors are. */
+const NAMES = kinds.map(({ name }) => name)
+
 /** What an agent can show, one at a time. */
 interface ShowInput {
 	file?: string
@@ -58,6 +62,14 @@ interface ShowInput {
 
 /** The items by the name of the field that asks for them. */
 const KINDS = ["file", "folder", "changes", "web", "terminal", "thread"] as const
+
+/** How to write a file that the user can change on the display too. */
+function howTo(kind: string) {
+	const known = kinds.find(({ name }) => name === kind)
+	if (!known) throw new Refusal(`The canvas knows no ${JSON.stringify(kind)}. It knows ${NAMES.join(", ")}.`)
+	const start = known.start === null ? "" : `\n\nA new one holds this:\n${known.start}`
+	return `A ${kind}: ${known.endings.join(", ")}\n\n${known.about}${start}`
+}
 
 const plugin: Plugin.Plugin = {
 	id: ID,
@@ -191,7 +203,9 @@ const plugin: Plugin.Plugin = {
 			tools.add({
 				name: "canvas_show",
 				description:
-					"Shows the person something on your canvas, the space beside this conversation in their window. Name one thing: a file of the project (a document, code, a picture, a table or a web page), a folder, the changes in the code, a web page on the internet, a terminal, or the chat of another thread, where the person can talk to it. It opens as a tab, and comes forward when it's already there. The canvas follows files, so changes to them appear by themselves. A file that the person types in stays in front, and you can't change it until they're done.",
+					"Shows the person something on your canvas, the space beside this conversation in their window. Name one thing: a file of the project (a document, code, a picture, a table or a web page), a folder, the changes in the code, a web page on the internet, a terminal, or the chat of another thread, where the person can talk to it. It opens as a tab, and comes forward when it's already there. The canvas follows files, so changes to them appear by themselves. A file that the person types in stays in front, and you can't change it until they're done. " +
+					`The person can also change these files there, and you with your tools for files: ${kinds.map(({ name, endings }) => `${name} (${endings.join(", ")})`).join(", ")}. ` +
+					"Before you write one that isn't a document, have `canvas_look` say how with its `kind`.",
 				options: { codemode: false },
 				input: {
 					type: "object",
@@ -226,10 +240,18 @@ const plugin: Plugin.Plugin = {
 			})
 			tools.add({
 				name: "canvas_look",
-				description: "Says what is on your canvas now. The person can open and close tabs too.",
+				description:
+					"Says what is on your canvas now. The person can open and close tabs too. With `kind`, it says how to write a file of that kind instead.",
 				options: { codemode: false },
-				input: { type: "object", properties: {}, additionalProperties: false },
-				execute: async (_, context) => ({ content: describe(await store.read(context.sessionID)) }),
+				input: {
+					type: "object",
+					properties: { kind: { enum: NAMES, description: "A kind of file that the person can change on the canvas" } },
+					additionalProperties: false,
+				},
+				execute: async (input, context) => {
+					const { kind } = input as { kind?: string }
+					return { content: kind === undefined ? describe(await store.read(context.sessionID)) : howTo(kind) }
+				},
 			})
 		})
 

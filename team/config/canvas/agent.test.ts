@@ -122,3 +122,14 @@ test("an agent leaves alone what the user types in, until they are done", async 
 	await show({ file: "docs/rooms.md" })
 	expect((await window("read", {})).sides[0]!.open).toBe("3")
 })
+
+test("an agent learns how to write what the user can change too", async () => {
+	const look = tools.get("canvas_look")!
+	const sheet = await look({ kind: "sheet" })
+	expect(sheet).toContain(".sheet.json")
+	expect(sheet).toContain("=SUM(B1:B3)")
+	expect(JSON.parse(sheet.slice(sheet.indexOf("holds this:\n") + 12)).sheetOrder).toEqual(["sheet1"])
+	expect(await look({ kind: "3D build" })).not.toContain("holds this")
+	expect(await look({})).not.toContain(".sheet.json")
+	expect(look({ kind: "song" })).rejects.toThrow("knows no")
+})

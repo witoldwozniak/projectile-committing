@@ -829,16 +829,21 @@ fn questions_go_when_the_program_that_delivers_does() {
 
 #[test]
 fn what_is_wrong_is_said_once_and_names_who_says_it() {
+    use delivery::windows::About;
     let mut app = app();
     let (tracker, told) = Told::new();
     app.tracker = Box::new(tracker);
     let gone = "Not connected to http://server: http status: 401";
-    app.projects.delivery.has(&[gone, "The tracker isn't there yet.", "There are no sounds."]);
+    let harness = (About::Agents, gone);
+    // It says it in the words of the tracker's client, too.
+    let no_tracker = (About::Tracker, "The work tracker can't be reached: refused.");
+    let lost = (About::Letters, "A reaction didn't reach the agent: no such session");
+    app.projects.delivery.has(&[harness, no_tracker, (About::Sounds, "There are no sounds."), lost]);
     let all = app.trouble();
     let letters = |one: &String| one.starts_with("Reactions and replies may not reach the agents.");
-    assert_eq!(all.iter().map(letters).collect::<Vec<_>>(), [true, true, false], "{all:?}");
+    assert_eq!(all.iter().map(letters).collect::<Vec<_>>(), [true, true, false, false], "{all:?}");
     assert_eq!(all[2], "The program that delivers to agents says: There are no sounds.");
-    app.projects.delivery.has(&[gone, "The tracker isn't there yet."]);
+    app.projects.delivery.has(&[harness, no_tracker]);
     app.store.offline = Some(gone.into());
     told.borrow_mut().news.push(types::tracker::Update::Offline("The work tracker stopped.".into()));
     app.poll(0.0, &mut Tx::default());
@@ -867,7 +872,7 @@ fn without_the_program_that_delivers_the_window_says_that_nothing_reaches_the_ag
 #[test]
 fn the_program_that_delivers_hears_what_is_on_screen_and_what_was_chosen() {
     use delivery::notices::{Choice, Kind, Notice, Opens};
-    use delivery::windows::{News, Said, Starter, Told, Windows as _, listen as program};
+    use delivery::windows::{About, News, Problem, Said, Starter, Told, Windows as _, listen as program};
     let long = std::time::Duration::from_secs(10);
     let folder = crate::kept::tests::nowhere();
     std::fs::create_dir_all(&folder).unwrap();
@@ -919,7 +924,11 @@ fn the_program_that_delivers_hears_what_is_on_screen_and_what_was_chosen() {
     ::projects::choose(&mut app, "talk", "stop");
     said(&mut app, Said::Chose { key: "talk".into(), choice: "stop".into() });
     told(&mut app, Told::NoteGone("talk".into()), &|app| asks(app) == 0);
-    told(&mut app, Told::Problems(vec!["The tracker stopped.".into()]), &|app| !app.trouble().is_empty());
+    told(
+        &mut app,
+        Told::Wrong(vec![Problem { about: About::Tracker, words: "The tracker stopped.".into() }]),
+        &|app| !app.trouble().is_empty(),
+    );
     assert!(app.trouble()[0].ends_with("says: The tracker stopped."), "{:?}", app.trouble());
     let opens = Told::Open { opens: Opens::Session(ROOT.into()), token: None };
     told(&mut app, opens, &|app| app.page == Page::Talk);
@@ -1037,6 +1046,42 @@ fn a_project_whose_record_was_removed_is_no_error() {
     let (error, home) = refused(types::Refusal::Changed("There was a record, and it was removed.".into()));
     assert!(!error && home.is_some_and(|words| words.ends_with(": lamp.")));
     assert_eq!(refused(types::Refusal::Failed("The disk is full.".into())), (true, None));
+}
+
+/// The number of the removal shows the tracker that whoever makes the record again knows of it.
+#[test]
+fn a_project_record_that_was_removed_is_made_again_once() {
+    use types::tracker::{Change, Content, Update};
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+    let mut nth = 0;
+    // Polls, and gives what was tried for the lamp since, with its ticket.
+    let mut tries = |app: &mut App, news: Vec<Update>| {
+        told.borrow_mut().news.extend(news);
+        (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+        let all = told.borrow().sent.clone();
+        let new = all.iter().enumerate().skip(std::mem::replace(&mut nth, all.len()));
+        let tried = new.filter_map(|(at, change)| match change {
+            Change::Save { id, content: Content::Project(project), revision } if project.directory == "/lamp" => {
+                Some((id.clone(), *revision, Ticket(at as u64 + 1)))
+            }
+            _ => None,
+        });
+        tried.collect::<Vec<_>>()
+    };
+    let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Changed("It was removed.".into()) };
+    let [(id, 0, first)] = &tries(&mut app, vec![Update::All(Vec::new())])[..] else { panic!("it is new here") };
+    let removed = Update::Removed { id: id.clone(), revision: 7 };
+    let [(again, 7, second)] = &tries(&mut app, vec![removed, refused(*first)])[..] else { panic!("it is made again") };
+    assert_eq!((again, ::projects::without_record(&app), &app.problem), (id, None, &None));
+    // The tracker says no again, and has no other number.
+    assert!(tries(&mut app, vec![refused(*second)]).is_empty());
+    assert!(::projects::without_record(&app).is_some() && app.problem.is_none());
+    // While the window is open it is removed once more.
+    let later = Update::Removed { id: id.clone(), revision: 9 };
+    assert!(matches!(&tries(&mut app, vec![later])[..], [(_, 9, _)]));
 }
 
 /// The server names a folder without the slash that somebody typed.
@@ -1756,6 +1801,164 @@ fn two_windows_leave_each_others_unsaved_text_alone() {
     assert_eq!(window().part(::display::PART).unwrap()["unsaved"], json!([left("c.md")]));
 }
 
+// The editors on the display
+
+/// The window on a conversation whose display shows `file`, as it is drawn next.
+fn shows(file: &str) -> (App, Asked) {
+    let (mut app, asked) = asking();
+    hear(&mut app, Incoming::Opened);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    canvas_event(&mut app, 1, file);
+    asked.take(&app.agents);
+    app.poll(0.0, &mut Tx::default());
+    (app, asked)
+}
+
+/// Answers whatever was asked: whoever didn't ask it leaves it alone.
+fn answer_all(app: &mut App, update: impl Fn(Ticket) -> Update) {
+    // Backwards, so that what is asked meanwhile gets no answer yet.
+    (1..200).rev().for_each(|ticket| display::hear(app, &update(Ticket(ticket)), &mut Tx::default()));
+}
+
+fn arrives(app: &mut App, data: &str) {
+    let file = types::Attachment { data: Some(data.into()), ..Default::default() };
+    answer_all(app, |ticket| Update::File { ticket, file: file.clone(), version: "1".into() });
+}
+
+fn edited<'a>(app: &'a mut App, file: &str) -> &'a mut ::editors::File {
+    app.display.editors.state.file_mut("/work", file).expect("it is open")
+}
+
+fn is_open(app: &App, file: &str) -> bool {
+    app.display.editors.state.is_open("/work", file)
+}
+
+#[test]
+fn a_file_on_screen_is_opened_by_its_editor_and_closed_with_its_tab() {
+    let (mut app, asked) = shows("a.md");
+    arrives(&mut app, "b25lCg==");
+    assert_eq!(edited(&mut app, "a.md").text(), "one\n");
+    app.poll(0.0, &mut Tx::default());
+    edited(&mut app, "a.md").change("two\n".into(), 1, 0.0);
+    app.poll(0.0, &mut Tx::default());
+    let asks = asked.take(&app.agents);
+    assert!(asks.iter().any(|ask| ask.starts_with("display ses_root typing")), "agents wait: {asks:?}");
+
+    // Nobody knows what is on the display while the connection is gone.
+    app.display.state.canvases.gap();
+    app.poll(0.1, &mut Tx::default());
+    assert!(is_open(&app, "a.md"));
+    canvas_event(&mut app, 2, "b.rs");
+    app.poll(0.2, &mut Tx::default());
+    assert!(is_open(&app, "a.md"), "what was typed is on its way");
+    answer_all(&mut app, |ticket| Update::Written { ticket, version: "2".into() });
+    app.poll(0.3, &mut Tx::default());
+    assert!(!is_open(&app, "a.md") && !is_open(&app, "b.rs"));
+}
+
+#[test]
+fn a_file_that_cannot_be_saved_comes_back_and_its_text_stays() {
+    let (mut app, asked) = shows("a.md");
+    arrives(&mut app, "b25lCg==");
+    edited(&mut app, "a.md").change("two\n".into(), 1, 0.0);
+    canvas_event(&mut app, 2, "b.rs");
+    app.poll(0.0, &mut Tx::default());
+    asked.take(&app.agents);
+    let full = types::Refusal::Failed("the disk is full".into());
+    answer_all(&mut app, |ticket| Update::Refused { ticket, why: full.clone() });
+    assert!(app.problem.take().unwrap().contains("a.md was closed and couldn't be saved: the disk is full"));
+    for _ in 0..3 {
+        app.poll(0.1, &mut Tx::default());
+    }
+    let asks = asked.take(&app.agents);
+    let shows = asks.iter().filter(|ask| ask.starts_with("display ses_root show") && ask.contains("a.md")).count();
+    assert_eq!(shows, 1, "{asks:?}");
+    assert_eq!(edited(&mut app, "a.md").text(), "two\n");
+    app.quit();
+    let left = app.kept.part(::editors::UNSAVED).expect("it is kept");
+    assert!(left[0]["left"].as_str().unwrap().contains("two"), "{left}");
+}
+
+#[test]
+fn what_was_typed_in_a_deleted_file_waits_under_plus() {
+    let (mut app, asked) = shows("a.md");
+    arrives(&mut app, "b25lCg==");
+    let changed = Update::FileChanged { directory: "/work".into(), path: "a.md".into() };
+    display::hear(&mut app, &changed, &mut Tx::default());
+    let gone = types::Refusal::NoFile { why: "There is no file a.md.".into(), path: "a.md".into() };
+    answer_all(&mut app, |ticket| Update::Refused { ticket, why: gone.clone() });
+    app.problem = None;
+    edited(&mut app, "a.md").change("two\n".into(), 1, 0.0);
+    canvas_event(&mut app, 2, "b.rs");
+    asked.take(&app.agents);
+    let tx = &mut Tx::default();
+    app.poll(9.0, tx);
+    let said = app.problem.take().unwrap();
+    assert!(said.contains("isn't saved") && said.ends_with("It waits under \"+\" on the display."), "{said}");
+    assert!(display::layer(&app).is_none(), "nothing pops up by itself");
+    app.poll(9.1, tx);
+    assert_eq!(app.problem, None, "it is said once");
+    assert_eq!(edited(&mut app, "a.md").text(), "two\n");
+    assert_eq!(::display::DisplayHost::left(&app, "/work"), ["a.md"]);
+    assert!(::display::DisplayHost::left(&app, "/other").is_empty());
+    let item = Item::File { path: "a.md".into(), lines: None };
+    display::show(&mut app, item, Beside::Over, tx);
+    app.poll(9.15, tx);
+    assert!(display::layer(&app).is_some() && ::display::DisplayHost::left(&app, "/work").is_empty());
+    let asks = asked.take(&app.agents);
+    assert!(!asks.iter().any(|ask| ask.starts_with("display ses_root show")), "no tab can have it: {asks:?}");
+    edited(&mut app, "a.md").discard();
+    display::key(&mut app, &KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE }, tx);
+    app.poll(9.2, tx);
+    assert!(!is_open(&app, "a.md"));
+}
+
+#[test]
+fn a_window_that_closes_waits_for_an_editor_and_the_next_one_has_what_was_left() {
+    let (mut app, _) = shows("a.md");
+    arrives(&mut app, "b25lCg==");
+    let tx = &mut Tx::default();
+    edited(&mut app, "a.md").change("two\n".into(), 1, 0.0);
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    app.closing = Some(Instant::now() - Duration::from_secs(10));
+    app.poll(0.0, tx);
+    assert!(closing::ends(&app));
+    app.quit();
+    let left = app.kept.part(::editors::UNSAVED).unwrap().clone();
+
+    let (mut next, _) = asking();
+    next.keep(::editors::UNSAVED, left.clone());
+    next.quit();
+    assert_eq!(next.kept.part(::editors::UNSAVED), Some(&left), "it closed before its first connection");
+    let mut next = self::app();
+    next.keep(::editors::UNSAVED, left);
+    hear(&mut next, Incoming::Opened);
+    next.poll(0.0, tx);
+    assert_eq!(edited(&mut next, "a.md").text(), "two\n");
+    arrives(&mut next, "b25lCg==");
+    answer_all(&mut next, |ticket| Update::Written { ticket, version: "2".into() });
+    next.poll(0.0, tx);
+    assert!(!is_open(&next, "a.md"), "nobody has it on a display, and it is saved");
+    assert_eq!(next.kept.part(::editors::UNSAVED), Some(&json!([])));
+}
+
+#[test]
+fn a_page_lives_as_long_as_its_file_and_is_shown_by_the_display() {
+    let (mut app, _) = shows("a.excalidraw");
+    assert!(::display::DisplayHost::own_pages(&app).is_empty());
+    // {"type":"excalidraw","elements":[]}
+    arrives(&mut app, "eyJ0eXBlIjoiZXhjYWxpZHJhdyIsImVsZW1lbnRzIjpbXX0=");
+    let pages = ::display::DisplayHost::own_pages(&app);
+    assert_eq!(pages.len(), 1);
+    assert!(pages[0].address.starts_with("http://127.0.0.1:"));
+    assert_eq!(pages[0].file, ("/work".to_owned(), "a.excalidraw".to_owned()));
+    canvas_event(&mut app, 2, "b.rs");
+    // Its file is closed first, because `poll` of the display would start a browser.
+    display::forget(&mut app, ROOT);
+    app.poll(0.1, &mut Tx::default());
+    assert!(::display::DisplayHost::own_pages(&app).is_empty());
+}
+
 // Pointing at the display
 
 /// A capture with a picture and no marks, made in the open conversation.
@@ -1879,4 +2082,29 @@ fn nothing_in_the_window_names_the_model_of_an_attempt() {
     assert!(shown.contains("Attempt A: Light it"), "{shown}");
     assert!(!shown.to_lowercase().contains("heron") && !shown.contains("pond") && !shown.contains("1.25"), "{shown}");
     assert!(!app.writes(), "who writes to an attempt would choose its model");
+}
+
+/// A killed team takes its server along, and the next one has another password.
+#[test]
+fn a_window_whose_team_ended_says_so_and_whether_there_is_another_one() {
+    let mut app = app();
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let control = folder.join("control.sock");
+    app.problem = Some("Kept.".into());
+    app.opened_by(Some(crate::team::Team::gone(control.clone())), Some("No secrets.".into()));
+    assert_eq!(app.problem.as_deref(), Some("Kept. No secrets."), "neither hides the other");
+    let tx = &mut Tx::default();
+    app.poll(10.0, tx);
+    assert!(app.trouble().is_empty(), "nobody looks while its server is there");
+    app.store.apply(Update::Offline("GET /api/event: status 401".into()));
+    assert!(app.poll(20.0, tx));
+    let [said] = &app.trouble()[..] else { panic!("{:?}", app.trouble()) };
+    assert!(said.contains("The team ended") && said.contains("can still be copied"), "{said}");
+    let team = std::os::unix::net::UnixListener::bind(&control).unwrap();
+    assert!(!app.poll(21.0, tx), "it doesn't look all the time");
+    assert!(app.poll(22.0, tx));
+    assert!(app.trouble()[0].contains("started again") && app.trouble().len() == 1);
+    drop(team);
+    std::fs::remove_dir_all(folder).unwrap();
 }

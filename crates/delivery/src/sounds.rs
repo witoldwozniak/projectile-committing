@@ -9,6 +9,8 @@ use std::thread;
 
 use types::Sound;
 
+use crate::harness;
+
 /// The most pressing first: when several come at once, that one is played for all.
 pub const ALL: [Sound; 5] = [Sound::Failure, Sound::Question, Sound::Merge, Sound::Finished, Sound::Message];
 
@@ -145,7 +147,8 @@ fn file(folder: &Path, sound: Sound) -> Result<PathBuf, String> {
 
 fn play(file: &Path) -> Result<(), String> {
     for (player, args) in PLAYERS {
-        let output = Command::new(player).args(args).arg(file).stdin(Stdio::null()).output();
+        let output =
+            Command::new(player).args(args).arg(file).env_remove(harness::PASSWORD).stdin(Stdio::null()).output();
         return match output {
             Ok(output) if output.status.success() => Ok(()),
             Ok(output) => {

@@ -12,6 +12,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -34,7 +35,14 @@ fn store() -> Store {
     static INSTALLED: OnceLock<()> = OnceLock::new();
     INSTALLED.get_or_init(|| {
         for what in ["listening", "phonon", "supertonic-f", "supertonic-m"] {
-            store.install(&Catalog::read(), &Catalog::read().pack(what).unwrap(), &mut |_, _| {}).unwrap();
+            store
+                .install(
+                    &Catalog::read(),
+                    &Catalog::read().pack(what).unwrap(),
+                    &AtomicBool::new(false),
+                    &mut |_, _| {},
+                )
+                .unwrap();
         }
     });
     store
@@ -289,6 +297,9 @@ fn speaks(tell: &Tell) -> bool {
     matches!(tell, Tell::State { state: State::Speaking | State::OnlySpeaking })
 }
 
+/// What the stand-in understands. The tests that change it are the only ones that look at it.
+static STANDS_IN: Mutex<&str> = Mutex::new("understood");
+
 /// The real one, or one that has always understood the same.
 fn hex(folder: &std::path::Path) -> PathBuf {
     if let Some(file) = std::env::var_os("VOICE_HEX") {
@@ -321,7 +332,7 @@ fn hex(folder: &std::path::Path) -> PathBuf {
             let body = if head.starts_with("get") {
                 r#"[{"id":"x","installed":true,"verified":true,"languages":["en","pl"],"supportsLanguageDetection":true}]"#
             } else {
-                r#"{"transcript":"understood"}"#
+                &*format!(r#"{{"transcript":"{}"}}"#, STANDS_IN.lock().unwrap())
             };
             let length = body.len();
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}").unwrap();
@@ -705,6 +716,25 @@ fn who_talks_right_after_the_voice_began_is_heard_from_the_first_word() {
 }
 
 #[test]
+fn a_yes_by_voice_sends_what_was_read_back() {
+    let [words, yes] = ["Please run only the first test.", "Yes, send it."].map(|text| person(text, "en"));
+    let mut talking = talking(r#"{"choices":{"language":"en"}}"#);
+    talking.answer("a", ANSWER);
+    talking.until("it speaks", 10.0, |tell| *tell == Tell::State { state: State::OnlySpeaking });
+    talking.room.say(&words);
+    talking.until("words to check", 20.0, |tell| matches!(tell, Tell::Turn { check: true, .. }));
+    talking.until("it has asked", 30.0, |tell| *tell == Tell::State { state: State::Listening });
+    *STANDS_IN.lock().unwrap() = "Yes, send it.";
+    talking.room.say(&yes);
+    let (_, tell) = talking.until("the answer", 20.0, |tell| matches!(tell, Tell::Checked { .. } | Tell::Turn { .. }));
+    *STANDS_IN.lock().unwrap() = "understood";
+    assert_eq!(tell, Tell::Checked { send: true });
+    if let Some(hex) = understands() {
+        println!("played: {:?}", hex.write(&slower(&talking.room.played()), Some("en")).unwrap());
+    }
+}
+
+#[test]
 fn a_new_voice_in_the_middle_of_the_answer_loses_no_word() {
     let mut talking = talking("{}");
     let answer =
@@ -768,6 +798,12 @@ fn stopping_closes_the_microphone_and_the_speaker_and_keeps_what_was_said() {
         talking.until("it is off", 1.0, |tell| *tell == Tell::State { state: State::Off });
         thread::sleep(Duration::from_millis(100));
         assert_eq!(talking.room.open(), (false, false), "locked: {lock}");
+        let told: Vec<bool> = talking
+            .told
+            .iter()
+            .filter_map(|(_, tell)| if let Tell::Microphone { open } = tell { Some(*open) } else { None })
+            .collect();
+        assert_eq!(told, [true, false], "the window knows");
         let (_, tell) = talking.until("what was said", 20.0, |tell| matches!(tell, Tell::Turn { .. }));
         assert!(matches!(tell, Tell::Turn { to, .. } if to == "1 here"));
         assert_eq!(talking.room.open(), (false, false));
@@ -817,4 +853,44 @@ fn without_a_microphone_it_stops_and_says_so() {
         assert_eq!(told.last(), Some(&Tell::State { state: State::Off }), "{told:?}");
         assert_eq!(talking.room.open(), (false, false));
     }
+}
+
+/// `llama-server` runs beside this program, and any program can die or hang.
+#[test]
+fn a_voice_whose_program_dies_goes_on_and_one_that_hangs_is_silent_at_once() {
+    let (store, catalog) = (store(), Catalog::read());
+    store.install(&catalog, &catalog.pack("kokoro").unwrap(), &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    let mut voice = Voice::load(catalog.voice("kokoro").unwrap(), &catalog, &store, None).unwrap();
+    let signal = |signal: &str| {
+        let parent = std::process::id().to_string();
+        assert!(
+            std::process::Command::new("pkill")
+                .args([signal, "-P", &parent, "llama-server"])
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    let mut say = |wanted: &dyn Fn() -> bool| {
+        let mut sound = Vec::new();
+        let mut add = |piece: &[f32]| {
+            sound.extend_from_slice(piece);
+            wanted()
+        };
+        voice.speak("All of the tests pass now.", &mut add).unwrap();
+        sound.len() as f32 / SPEAKS as f32
+    };
+    let whole = say(&|| true);
+    assert!(whole > 1.0);
+    signal("-KILL");
+    let again = say(&|| true);
+    assert!((again - whole).abs() < 0.2, "{again} s and not {whole} s");
+    signal("-STOP");
+    let begin = Instant::now();
+    say(&|| begin.elapsed() < Duration::from_millis(200));
+    assert!(begin.elapsed() < Duration::from_secs(1), "it took {:?} until it was silent", begin.elapsed());
+    signal("-CONT");
+    // It hangs, so it is started anew after a while.
+    signal("-STOP");
+    assert!((say(&|| true) - whole).abs() < 0.2);
 }

@@ -2,6 +2,7 @@
 //! part draws and does is in `parts/`.
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 use host::{Beside, Host, Insert, Place};
@@ -18,6 +19,7 @@ use crate::closing;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
 use crate::parts::{approvals, conversation, display, pointing, projects, text_box as text_box_part, tools};
+use crate::team::{self, Team};
 use crate::unsaved::{self, Answered, Unsaved};
 
 /// What the program is called.
@@ -41,6 +43,12 @@ pub enum Page {
     Talk,
     /// What agents have to work with.
     Setup,
+}
+
+/// For what goes wrong when there is no window any more to say it in. Whoever listened may be gone too, and `eprintln!`
+/// would end the program then, before everything is saved.
+fn last_words(words: &str) {
+    writeln!(std::io::stderr(), "{words}").ok();
 }
 
 /// Whether the tracker is there.
@@ -78,6 +86,9 @@ pub struct App {
     pub duels: ::duel::State,
     pub clock: f64,
     tracker_there: Tracked,
+    team: Option<Team>,
+    /// When it was looked at the last time, by [`Self::clock`].
+    team_looked: f64,
     pub page: Page,
     /// The session that's on screen, or was last. It always has a draft.
     open: String,
@@ -147,6 +158,8 @@ impl App {
             pointing: pointing::Part::default(),
             clock: 0.0,
             tracker_there: Tracked::There,
+            team: None,
+            team_looked: f64::NEG_INFINITY,
             page,
             open: id.clone(),
             last: HashMap::new(),
@@ -214,6 +227,14 @@ impl App {
         }
     }
 
+    /// The team that opened this window, and what went wrong while it started that doesn't keep it from working.
+    pub fn opened_by(&mut self, team: Option<Team>, says: Option<String>) {
+        self.team = team;
+        if let Some(says) = says {
+            self.problem = Some(self.problem.take().map_or(says.clone(), |problem| format!("{problem} {says}")));
+        }
+    }
+
     /// The person comes to the window, or leaves it.
     pub fn looks(&mut self, focused: bool) {
         self.focused = focused;
@@ -231,8 +252,7 @@ impl App {
         let before = self.problem.take();
         text_box::save(self);
         if let Some(problem) = std::mem::replace(&mut self.problem, before) {
-            // There is no window any more to say it in.
-            eprintln!("What you wrote and didn't send may be lost. {problem}");
+            last_words(&format!("What you wrote and didn't send may be lost. {problem}"));
         }
         let (start, tx) = (Instant::now(), &mut Tx::default());
         display::quit(self, tx);
@@ -257,12 +277,11 @@ impl App {
             && !unreadable
             && let Err(problem) = self.kept.keep(UNSAVED, left)
         {
-            // There is no window any more to say it in.
-            eprintln!("What couldn't be saved in the work tracker is lost. {problem}");
+            last_words(&format!("What couldn't be saved in the work tracker is lost. {problem}"));
         }
         for (part, left) in display::to_keep(self) {
             if let Err(problem) = self.kept.keep(part, left) {
-                eprintln!("What you typed in a file and wasn't saved is lost. {problem}");
+                last_words(&format!("What you typed in a file and wasn't saved is lost. {problem}"));
             }
         }
     }
@@ -285,7 +304,7 @@ impl App {
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         self.clock = now;
         let mut changed = self.listen(tx);
-        changed |= self.miss_tracker(tx);
+        changed |= self.miss_tracker(tx) | self.miss_team(tx);
         changed |= projects::poll(self, tx);
         self.leave_deleted(tx);
         changed |= display::poll(self, tx) | tools::poll(self, tx);
@@ -341,6 +360,22 @@ impl App {
         changed
     }
 
+    /// Looks after the team while nothing is heard of its server. Returns whether there is something new to draw.
+    fn miss_team(&mut self, tx: &mut Tx) -> bool {
+        let Some(team) = self.team.as_mut().filter(|team| self.store.offline.is_some() || team.trouble().is_some())
+        else {
+            return false;
+        };
+        let left = self.team_looked + team::LOOK - self.clock;
+        if left > 0.0 {
+            tx.wake_after(Duration::from_secs_f64(left));
+            return false;
+        }
+        self.team_looked = self.clock;
+        tx.wake_after(Duration::from_secs_f64(team::LOOK));
+        team.look()
+    }
+
     /// Says that the tracker is away when it has been for a while. Returns whether there is something new to draw.
     fn miss_tracker(&mut self, tx: &mut Tx) -> bool {
         if self.store.records.offline.is_none() {
@@ -390,7 +425,8 @@ impl App {
             Update::Refused { .. }
                 if projects::shows_itself(self, update)
                     || conversation::shows_itself(self, update)
-                    || ::duel::shows_itself(self, update) => {}
+                    || ::duel::shows_itself(self, update)
+                    || display::shows_itself(self, update) => {}
             Update::Refused { why, .. } => self.problem = Some(why.words().to_owned()),
             Update::Projects(_) => {
                 self.lists.0 = true;
@@ -691,6 +727,10 @@ impl App {
 
     /// Everything to say about the harness and the window as a whole.
     pub fn trouble(&self) -> Vec<String> {
+        // Everything else that is wrong then comes from that.
+        if let Some(ended) = self.team.as_ref().and_then(Team::trouble) {
+            return vec![ended.into()];
+        }
         let missed = self.tracker_there == Tracked::Missed;
         let tracker = self.store.records.offline.as_ref().filter(|_| missed).map(|why| format!("{NO_TRACKER} {why}"));
         let delivery = projects::delivery::trouble(self, tracker.is_some());
