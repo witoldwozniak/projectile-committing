@@ -91,7 +91,8 @@ test("a request that waits is told once, and one that was answered isn't", async
 	// Neither time nor a restart sends it again, nor the one that was answered.
 	await world.serve()
 	await Bun.sleep(6_000)
-	expect(to("first").length).toBe(1)
+	const told = to("first").map(async ({ body }) => (await decrypted(first.keys, body)).about)
+	expect({ told: await Promise.all(told), answered: soon.id }).toEqual({ told: [`request/${request.id}`], answered: soon.id })
 	await allow(session, request.id)
 	await first.leave()
 })
