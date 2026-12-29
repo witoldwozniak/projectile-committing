@@ -1366,7 +1366,8 @@ export class Manager {
 		const key = `nudged:${record.id}`
 		const count = Number((await this.#storage.get(key)) ?? 0)
 		if (count < this.#policy.nudges) {
-			if (await this.#wake(session, message(record.changed.at, record.id, record.revision, count), nudge(record.id), "Asked how the task ended")) await this.#storage.set(key, String(count + 1))
+			// With `sent`, because the user's words begin a new count without changing the task, and OpenCode takes each id only once.
+			if (await this.#wake(session, message(record.changed.at, record.id, record.revision, sent, count), nudge(record.id), "Asked how the task ended")) await this.#storage.set(key, String(count + 1))
 		} else await this.#fell(record, "failed", "ended without a result", "It stopped several times without saying whether the task is done.")
 	}
 

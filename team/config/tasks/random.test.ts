@@ -453,7 +453,8 @@ test("a Worker whose old turn ends just as the user answers it isn't reminded, a
 		if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
 		const { task, session } = started.value
 		const told: string[] = []
-		fake.manager.harness.tell = async (to, _, text) => void (to === session && told.push(text))
+		// OpenCode takes each message only once, by its id.
+		fake.manager.harness.tell = async (to, id) => void (to === session && !told.includes(id) && told.push(id))
 		const turn = async () => {
 			await Bun.sleep(2)
 			Object.assign(sessions.get(session).time, { busy: Date.now() })
@@ -482,6 +483,15 @@ test("a Worker whose old turn ends just as the user answers it isn't reminded, a
 		await fake.manager.spoke(session, "msg_more")
 		await fake.manager.settle(session, false)
 		expect([state(), told.length]).toEqual(["working", 3])
+		// From then on it is reminded as often as at first.
+		for (const count of [4, 5]) {
+			await turn()
+			await fake.manager.settle(session, false)
+			expect([state(), told.length]).toEqual(["working", count])
+		}
+		await turn()
+		await fake.manager.settle(session, false)
+		expect([state(), told.length]).toEqual(["failed", 5])
 	} finally {
 		await fake.stop()
 	}
