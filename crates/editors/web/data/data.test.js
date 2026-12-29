@@ -390,8 +390,10 @@ test("a click ends what is typed before its row is here, and it stays with its c
 
 test("a value stays in its row when one above it is removed at the same time", async () => {
   const file = slow(50, () => 0);
-  // Each change takes a while, so the table still shows the rows as they were.
-  const late = async (what) => (what.ask === "change" && (await sleep(300)), file.answer(what));
+  // No change is done before all keys are pressed, so the table still shows the rows as they were.
+  let go;
+  const pressed = new Promise((done) => (go = done));
+  const late = async (what) => (what.ask === "change" && (await pressed), file.answer(what));
   const { page, calls, shut } = await open("data", undefined, { answer: late, size: { width: 500, height: 600 } });
   file.rows.forEach((row, at) => (row[1] = String(at)));
   await cell(page, 3, 0).click();
@@ -405,6 +407,7 @@ test("a value stays in its row when one above it is removed at the same time", a
   await cell(page, 3, 0).click();
   await page.keyboard.type("43");
   await page.keyboard.press("Enter");
+  go();
   await page.evaluate(() => editor.finish());
   expect(file.rows.length).toBe(49);
   expect(file.rows.filter(([a]) => a !== "7")).toEqual([["42", "9"]]);
