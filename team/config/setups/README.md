@@ -82,17 +82,43 @@ is taken away in the conversation.
 
 ## A sign-in for agents at Proton Pass
 
-Secrets are read with a token that opens only the vaults you pick, never with your own sign-in:
+Secrets are read with a token that opens only the vaults you pick, never with your own sign-in. The page "What agents have to
+work with" leads through it under "Secrets", with each command to copy and a check at the end. In short:
 
 ```sh
 pass-cli agent create projectile-committing --expiration 3m --vault Agents
 ```
 
 It prints a token once. Save it in Proton Pass, in the vault `Agents`, as an item `projectile-committing-agents` with a field
-`token`, or elsewhere, and name the place on the page for all projects, under "Secrets". `team/start.ts` reads it from there at each start, doesn't write it down, and hands it to the server in the variable
-`PROJECTILE_COMMITTING_PASS_TOKEN`. Without it, the team works, and a project that has secrets says what is missing. The plugin
-signs in with it in a folder of its own (`~/.local/share/projectile-committing/proton-pass`), and every `pass-cli` that an
-agent runs uses that sign-in too. The variable reaches no command of an agent.
+`token`, or elsewhere, and name the place on the page for all projects.
+
+Then press "Check" on the page, and it counts at once. Without that it counts from the next start of the app. The new token is
+tried apart first, so one that is wrong never takes the place of one that works.
+
+**Your own sign-in is used at two moments only: when the app starts, and when you press "Check".** At both, two commands run with
+it, and both only look:
+
+- `pass-cli item view` with the token's place, `pass://Agents/projectile-committing-agents/token` or the one that you named.
+- `pass-cli agent list --output human`, which tells the day on which the token ends. The agents' sign-in can't ask for that.
+
+It is never used by itself, by a timer, for a new thread or because of an agent, and no secret of a project is read with it. No
+agent can bring about the click: the plugin's calls need the server's password, and no tool leads to them. What makes, changes or
+deletes something in Proton Pass is a command that you copy and run yourself.
+
+`team/start.ts` hands the token and that list to the plugin in a call that needs the server's password, once the server is ready.
+The plugin keeps them in memory. They are in no file and not among the server's variables, because each MCP server gets those too.
+The plugin signs in with the token in a folder of its own (`~/.local/share/projectile-committing/proton-pass`), and every
+`pass-cli` that an agent runs uses that sign-in too. Only the day is written down, in `proton-pass-ends` beside it.
+
+A server that you start by yourself can have the token in the variable `PROJECTILE_COMMITTING_PASS_TOKEN`. No command of an agent
+gets it, and no other program that this OpenCode starts.
+
+**While a secret can't be read, no command of an agent runs in a project that has one.** The message names the secret and the page.
+
+**The token ends**, with the command above after 3 months. Then those commands stop until there is a new one:
+`pass-cli agent renew projectile-committing --expiration 3m`, saved in the place of the old one. The page shows the day, and the
+project's timeline says it a week before, both from the last start or "Check". When the list looks different from what the
+documentation of `pass-cli` says, the page says that the day isn't known.
 
 ## Try it
 

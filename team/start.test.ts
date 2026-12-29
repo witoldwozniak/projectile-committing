@@ -284,16 +284,30 @@ test("agents get their own sign-in for Proton Pass, and nothing else does", asyn
 		*command-center-github*) echo ghp_test;;
 		*pass://Other/lamps/token) echo pst_agents::KEY;;
 		login) echo "$PROTON_PASS_PERSONAL_ACCESS_TOKEN" > "$HOME/signed-in";;
+		info) [ -e "$HOME/signed-in" ] && echo "- Personal Access Token: lamps";;
+		"agent list --output human") [ -z "$PROTON_PASS_SESSION_DIR" ] && echo x >> "$HOME/listed"; echo "- [pat_1]: lamps (expires: 2099-01-02)";;
 		*pass://work/lamp/token) echo lamp-oil-4711;;
 		*) exit 1;; esac`,
 	)
 	program("projectile-committing", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"; echo "$PROJECTILE_COMMITTING_PASS_TOKEN" > "$HOME/window-token"; echo "$*" >> "$HOME/windows"; exec sleep 60`)
-	start({ PROJECTILE_COMMITTING_PASS_TOKEN: "" }, "--desktop")
+	program("looks-around", `env > "$HOME/mcp-env"; exec sleep 60`)
+	const servers = { looks: { type: "local", command: [join(home, "bin/looks-around")] } }
+	start({ PROJECTILE_COMMITTING_PASS_TOKEN: "", OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, mcp: { servers } }) }, "--desktop")
 	await until("the window", () => windows().length === 1)
 	await build()
 	expect(written("signed-in")).toBe("pst_agents::KEY\n")
+	// The day on which it ends was asked for at the start, once.
+	expect([written("listed"), written(".local/share/projectile-committing/proton-pass-ends")]).toEqual(["x\n", expect.stringMatching(/^\w{64} 2099-01-02$/)])
 	expect(written("window-token")).toBe("\n")
 	expect(written("problems")).toBe("")
+	// An MCP server gets what the server has around it, so neither the token nor the list of agents is there. Nor are they in a file.
+	await until("the MCP server", () => written("mcp-env") !== "")
+	expect(written("mcp-env")).toContain("HOME=")
+	expect(written("mcp-env")).not.toMatch(/pst_agents|pat_1|PASS_TOKEN|PASS_AGENTS/)
+	const [server] = running("opencode", `--port\0${port}\0`)
+	expect(readFileSync(`/proc/${server}/environ`, "utf8")).not.toMatch(/pst_agents|pat_1/)
+	const files = readdirSync(home, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.parentPath !== join(home, "bin")).map((entry) => join(entry.parentPath, entry.name))
+	expect(files.filter((path) => /pst_agents|pat_1/.test(readFileSync(path, "latin1")) && path !== join(home, "signed-in"))).toEqual([])
 })
 
 test("an MCP server gets nothing that opens something, unless its settings name it", async () => {
@@ -667,7 +681,12 @@ const silentServer = () =>
 		const data = { "/api/agent": agents, "/api/plugin": plugins.map((id) => ({ id, state: { status: "active" } })), "/api/session/active": {} }
 		const knows = () => require("node:fs").existsSync(process.env.HOME + "/knows")
 		const answer = (path) => data[path] ?? (knows() ? [] : undefined)
-		Bun.serve({ hostname: "127.0.0.1", port: ${port}, fetch: ({ url }) => {
+		let calls = 0
+		Bun.serve({ hostname: "127.0.0.1", port: ${port}, fetch: async (request) => {
+			const { url } = request
+			// Like the plugin while it starts in a folder.
+			if (url.includes("/take_sign_in") && calls++ < 2) return Response.json({ type: "rpc.unavailable" }, { status: 503 })
+			if (url.includes("/take_sign_in")) return require("node:fs").writeFileSync(process.env.HOME + "/handed", await request.text()), Response.json({})
 			const found = answer(new URL(url).pathname)
 			return found ? Response.json({ data: found }) : new Response("busy", { status: 503 })
 		} })`)
@@ -687,6 +706,15 @@ test("a team without a window stays while its server can't say whether agents wo
 	expect(written("notices")).not.toContain("keeps working")
 	writeFileSync(join(home, "knows"), "")
 	expect(await team.exited).toBe(0)
+	expect(written("problems")).toBe("")
+})
+
+test("the agents' token is handed over again while the plugin still starts", async () => {
+	silentServer()
+	program("pass-cli", `case "$*" in *command-center-github*) echo ghp_test;; "agent list"*) echo "- lamps";; *) echo pst_agents::KEY;; esac`)
+	start("--desktop")
+	await until("the window", () => windows().length === 1)
+	expect(JSON.parse(written("handed"))).toEqual({ input: { token: "pst_agents::KEY", agents: "- lamps\n" } })
 	expect(written("problems")).toBe("")
 })
 

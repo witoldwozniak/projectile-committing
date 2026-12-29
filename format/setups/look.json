@@ -159,6 +159,12 @@
           "goal": null
         }
       ],
+      "pass": {
+        "state": "works",
+        "ends": "2027-03-29",
+        "soon": false,
+        "why": null
+      },
       "problems": []
     }
   }
