@@ -796,6 +796,12 @@ impl projects::ProjectsHost for App {
     fn focused(&self) -> bool {
         self.visible
     }
+    fn listed(&self) -> bool {
+        self.listed
+    }
+    fn begins_here(&self) -> bool {
+        false
+    }
     fn same_folders(&self) -> bool {
         // The folders are the computer's, and the phone can't pick one of those.
         false
