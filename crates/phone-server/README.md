@@ -66,6 +66,9 @@ that the phone shows too. Click "It's mine", and the phone goes on by itself. Un
 *When the code isn't right any more:* run `pair` again. Five wrong tries end a code. *When nobody clicks within ten
 minutes:* the pairing ends, so start this step again. *When you didn't pair anything and are asked:* click "Remove it".
 
+*When the phone says that nothing is here yet:* write your first message to an agent on the computer. Then the project shows up
+on the phone too.
+
 **7. Turn on notifications.** The phone offers it right after pairing: touch "Turn on notifications", then "Allow".
 
 *When it doesn't offer it:* you are in Safari and not in the app from the home screen. *When you said no:* iPhone Settings,

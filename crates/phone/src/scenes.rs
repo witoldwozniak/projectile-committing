@@ -174,6 +174,21 @@ mod tests {
         assert!(asked.borrow().contains(&answer), "{:?}", asked.borrow());
     }
 
+    #[test]
+    fn a_computer_without_a_conversation_is_said_and_not_waited_for() {
+        let (mut app, _) = hears(vec![Update::Connected, Update::Waits(Waits::Known)], Memory::default());
+        app.poll(0.0, &mut Tx::default());
+        let mut waits = drawn(app, SMALL);
+        assert!(host::words(&mut waits).contains("Loading the projects."));
+        let told =
+            vec![Update::Connected, Update::Waits(Waits::Known), Update::Projects(Vec::new()), Update::AllSessions];
+        let (mut app, _) = hears(told, Memory::default());
+        app.poll(0.0, &mut Tx::default());
+        let mut drawn = drawn(app, SMALL);
+        let words = host::words(&mut drawn);
+        assert!(words.contains("Write the first message on the computer.") && !words.contains("Loading"), "{words}");
+    }
+
     /// While nothing moves no frame is drawn, and the next thing that the app hears of can be a touch.
     #[test]
     fn time_goes_on_between_two_frames() {

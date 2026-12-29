@@ -123,7 +123,13 @@ fn tabs(s: &App) -> El {
 }
 
 /// What waits for the user, and below it what the parts put there. Usage and the settings open in its place.
+/// OpenCode has no project before the first conversation in it, and a phone can't pick a folder of the computer.
+const NO_PROJECTS: &str = "Nothing is here yet. Write the first message on the computer.";
+
 fn home(s: &App) -> El {
+    if s.has_no_projects() {
+        return empty(s, NO_PROJECTS).fill(s.look.chat);
+    }
     projects::view_page(s, Places::default()).fill(s.look.chat)
 }
 
@@ -132,7 +138,7 @@ fn projects_and_channels(s: &App) -> El {
     let look = &s.look;
     let channels = match projects::open(s) {
         Some(_) => projects::channels(s).w_full(),
-        None => empty(s, "There are no projects yet."),
+        None => empty(s, NO_PROJECTS),
     };
     row()
         .fill(look.side)

@@ -531,6 +531,11 @@ impl App {
         known.then(|| self.heard.requests().iter().map(|request| request.id.clone()).collect())
     }
 
+    /// Whether all was listed, and there is no project among it.
+    pub(crate) fn has_no_projects(&self) -> bool {
+        self.listed && self.before.is_none() && self.store().projects.order().is_empty()
+    }
+
     pub(crate) fn trouble(&self) -> &[String] {
         &self.heard.trouble
     }
