@@ -530,8 +530,13 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             }
             let mine = state.asked.remove(ticket) == Some(Asked::Mine(session.clone()));
             let problem = state.canvases.answered(*ticket, answer);
-            if mine && let (Ok(_), Some(canvas)) = (answer, state.canvases.get(session)) {
-                state.web.allow(session, &canvas.sides[canvas.front].open);
+            // Newer than this answer, it can be empty again.
+            let side = state.canvases.get(session).and_then(|canvas| canvas.sides.get(canvas.front));
+            if mine
+                && answer.is_ok()
+                && let Some(side) = side
+            {
+                state.web.allow(session, &side.open);
             }
             problem.into_iter().for_each(|problem| s.say(problem));
         }

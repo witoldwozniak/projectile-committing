@@ -19,8 +19,9 @@ pub enum Id {
     Asked(String, String),
 }
 
+/// The second one is for whatever still asks for changes that are gone. It has no files.
 #[derive(Default)]
-pub struct All(HashMap<Id, Changes>);
+pub struct All(HashMap<Id, Changes>, DiffState);
 
 #[derive(Default)]
 struct Changes {
@@ -156,12 +157,14 @@ impl All {
         self.0.get(id).filter(|changes| changes.here.is_some()).map(|changes| changes.counts)
     }
 
+    /// Rune also asks for it after it's gone: the pointer leaves a line only once the line isn't drawn any more. Then it gets
+    /// one without files, where nothing happens.
     fn state(&self, id: &Id) -> &DiffState {
-        self.0.get(id).and_then(|changes| changes.here.as_ref()).expect("drawn only when it's here")
+        self.0.get(id).and_then(|changes| changes.here.as_ref()).unwrap_or(&self.1)
     }
 
     fn state_mut(&mut self, id: &Id) -> &mut DiffState {
-        self.0.get_mut(id).and_then(|changes| changes.here.as_mut()).expect("drawn only when it's here")
+        self.0.get_mut(id).and_then(|changes| changes.here.as_mut()).unwrap_or(&mut self.1)
     }
 }
 
@@ -527,7 +530,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
                 Id::Asked(request, path) => format!("asked-{request}-{path}"),
             })
             .on_comment(move |s: &mut H, lines: LineRange, tx: &mut Tx| {
-                let file = &s.display().changes.state(&commented).files()[lines.file];
+                let Some(file) = s.display().changes.state(&commented).files().get(lines.file) else { return };
                 let path = file.new_path.as_ref().or(file.old_path.as_ref()).cloned().unwrap_or_default();
                 comment::begin(s, &session, &path, (lines.start.line, lines.end.line), tx);
             })

@@ -666,7 +666,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
         let (edited, typed, sent) = (page.clone(), page.clone(), page.clone());
         TextInput::new(&open.address)
             .label("Address")
-            .on_edit(move |s: &mut H| &mut s.display_mut().web.pages.get_mut(&edited).expect("it is drawn").address)
+            .on_edit_opt(move |s: &mut H| s.display_mut().web.pages.get_mut(&edited).map(|open| &mut open.address))
             .on_focus_change(move |s: &mut H, focused, _: &mut Tx| {
                 s.display_mut().web.pages.get_mut(&typed).into_iter().for_each(|open| open.typing = focused);
             })
