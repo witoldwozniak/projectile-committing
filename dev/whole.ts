@@ -133,6 +133,8 @@ async function start(display: string) {
 			TMPDIR: join(home, "tmp"),
 			DISPLAY: display,
 			WAYLAND_DISPLAY: "",
+			// Without it, they would find the desktop of whoever runs this.
+			DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(home, "no-bus")}`,
 			...(process.env.VK_ICD_FILENAMES && { VK_ICD_FILENAMES: process.env.VK_ICD_FILENAMES }),
 			PROJECTILE_COMMITTING_PORT: String(await testPort()),
 			PROJECTILE_COMMITTING_GITHUB_API: github.url,
