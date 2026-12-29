@@ -1,8 +1,9 @@
 // The canvas as the window meets it: over HTTP, on OpenCode itself. The window's side is in crates/display.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { Tracker } from "../tasks/stand-ins.ts"
 import { TestServer } from "../test-server.ts"
 
 let server: TestServer
@@ -106,4 +107,80 @@ test("the canvas of a conversation deleted earlier is forgotten when the next pr
 		await Bun.sleep(100)
 	}
 	expect((await rpc("read", { session })).body.output.sides[0].tabs[0].item).toEqual(plan)
+})
+
+/** A conversation with a new file on its display, and what is in that file. */
+async function withNew(name: string) {
+	const made = await server.call("POST", "session", { location: { directory: server.home } })
+	const session = ((await made.json()) as { data: { id: string } }).data.id
+	const path = `.projectile/new/${name}`
+	mkdirSync(join(server.home, ".projectile/new"), { recursive: true })
+	writeFileSync(join(server.home, path), name)
+	await rpc("show", { session, item: { kind: "file", path }, beside: false })
+	return { session, path, isThere: () => existsSync(join(server.home, path)) }
+}
+async function until(holds: () => Promise<boolean> | boolean) {
+	for (let tries = 0; !(await holds()); tries++) {
+		if (tries > 100) throw new Error(`It doesn't happen: ${holds}`)
+		await Bun.sleep(50)
+	}
+}
+const trash = async () => (await rpc("trash", {})).body.output.files as { id: string; path: string; until?: number }[]
+
+test("a new file goes to the trash with its conversation and comes back", async () => {
+	const [linked, archived, deleted] = [await withNew("Linked.md"), await withNew("Archived.md"), await withNew("Deleted.md")]
+	// The tracker isn't there yet, so nobody can say that nothing leads to a file.
+	for (const { session } of [linked, archived]) await server.call("PATCH", `session/${session}`, { archived: true })
+	await server.call("DELETE", `session/${deleted.session}`)
+	await Bun.sleep(500)
+	expect([linked, archived, deleted].map((one) => one.isThere())).toEqual([true, true, true])
+
+	const tracker = new Tracker()
+	try {
+		tracker.save("user", "project_1", 0, { name: "Lamps", directory: server.home, state: "active" })
+		tracker.save("user", "project_2", 0, { name: "Boats", directory: "/work/boats", state: "active" })
+		tracker.save("user", "report_1", 0, { project: "project_1", now: "The lamps are drawn in .projectile/new/Linked.md." })
+		// Another project has files of the same names.
+		tracker.save("user", "issue_1", 0, { project: "project_2", title: "Boats", description: ".projectile/new/Archived.md" })
+		mkdirSync(join(server.home, ".local/share/projectile-committing"), { recursive: true })
+		writeFileSync(join(server.home, ".local/share/projectile-committing/tracker.json"), JSON.stringify(tracker.access), { mode: 0o600 })
+		// A conversation begins with its first message. Until then OpenCode doesn't know the one that the window shows.
+		const draft = ".projectile/new/Draft.md"
+		writeFileSync(join(server.home, draft), "words")
+		await rpc("show", { session: "ses_draft", item: { kind: "file", path: draft }, beside: false })
+		const last = await withNew("Last.md")
+		await server.call("DELETE", `session/${last.session}`)
+		await until(() => !archived.isThere() && !deleted.isThere() && !last.isThere())
+		expect([linked.isThere(), existsSync(join(server.home, draft))]).toEqual([true, true])
+		expect((await rpc("keep", { session: "ses_draft", path: draft })).body.output).toEqual({ path: "Draft.md" })
+		expect((await rpc("read", { session: "ses_draft" })).body.output.sides[0].tabs[0].item.path).toBe("Draft.md")
+		const files = await trash()
+		expect(files.map(({ path }) => path).sort()).toEqual([archived.path, deleted.path, last.path].sort())
+		expect(files.some((file) => "until" in file)).toBe(false)
+		const { output } = (await rpc("told", { ids: files.map(({ id }) => id) })).body
+		for (const { until } of output.files) expect(Math.abs(until - Date.now() - 7 * 24 * 60 * 60_000)).toBeLessThan(60_000)
+
+		expect((await rpc("trash", {})).body.output.new).toEqual([{ path: linked.path, linked: "a report" }])
+
+		await server.call("PATCH", `session/${archived.session}`, { archived: false })
+		await until(archived.isThere)
+		const { id } = files.find(({ path }) => path === deleted.path)!
+		expect((await rpc("back", { session: archived.session, id })).body.output).toEqual({ path: deleted.path })
+		expect(deleted.isThere()).toBe(true)
+		expect((await rpc("back", { session: archived.session, id })).body.message).toContain("isn't in the trash any more")
+		expect((await trash()).map(({ path }) => path)).toEqual([last.path])
+	} finally {
+		await tracker.stop()
+	}
+})
+
+test("a new file that is kept moves into the project, and its tab with it", async () => {
+	const { session, path } = await withNew("Kept.md")
+	const before = (await rpc("read", { session })).body.output
+	expect((await rpc("keep", { session, path })).body.output).toEqual({ path: "Kept.md" })
+	expect(readFileSync(join(server.home, "Kept.md"), "utf8")).toBe("Kept.md")
+	const [side] = before.sides
+	const moved = { ...before, revision: before.revision + 1, sides: [{ ...side, tabs: [{ ...side.tabs[0], item: { kind: "file", path: "Kept.md" } }] }] }
+	expect((await rpc("read", { session })).body.output).toEqual(moved)
+	expect((await rpc("keep", { session, path: "Kept.md" })).body.message).toContain("in the project already")
 })

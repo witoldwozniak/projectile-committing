@@ -1,0 +1,34 @@
+{
+  "about": "The user knows of these files now, so they are deleted after so many days. The answer is that of `trash`, where each has an `until` then, in milliseconds since 1970.",
+  "request": {
+    "method": "POST",
+    "path": "/api/rpc/command-center.canvas/told?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
+    "body": {
+      "input": {
+        "ids": [
+          "2099-12-31-0a1b2c3d4e5f"
+        ]
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "output": {
+        "folder": "/work/lighthouse/.projectile/trash",
+        "days": 7,
+        "files": [
+          {
+            "id": "2099-12-31-0a1b2c3d4e5f",
+            "path": ".projectile/new/Lamps.md"
+          }
+        ],
+        "new": [
+          {
+            "path": ".projectile/new/Lamps 2.md"
+          }
+        ]
+      }
+    }
+  }
+}
