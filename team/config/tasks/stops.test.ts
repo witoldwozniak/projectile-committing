@@ -123,6 +123,56 @@ test("a stop that was seen holds without its event too", async () => {
 	}
 }, LIMIT)
 
+/** The user starts a task in the window, and an agent changes it before anybody looks. */
+async function startsBeside(id: string, agent: string, fields: object) {
+	await says(id, "started")
+	const now = await world.task(id)
+	await world.save(id, { ...now.fields, state: "working" }, now.revision)
+	await meddles(agent, id, fields)
+}
+
+test("the user's start isn't lost when an agent moves the task just then", async () => {
+	const { id, coordinator, worker } = await busy("the moved start")
+	await stops(id)
+	await until("the Worker to stop", async () => !(await runs(worker)))
+	await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped by the user")))
+	world.answer("The user has you go on", done)
+	await startsBeside(id, coordinator, { position: 9 })
+	await until("it to be done", async () => (await state(id)) === "done")
+	expect((await world.task(id)).fields).toMatchObject({ session: worker, position: 9 })
+	// That start is used up: an agent can't take it for one of its own.
+	await meddles(coordinator, id, { state: "working" })
+	await Bun.sleep(2500)
+	expect(await runs(worker)).toBe(false)
+
+	// The same with one that nobody has begun yet.
+	const fields = { project: (await world.task(id)).fields.project, goal: "Begin it", place: { folder: (await world.info(coordinator)).location.directory }, agent: "builder", check: "", state: "next", position: 1 }
+	await world.save("task_firststart", fields)
+	await until("the plugin to see it", async () => (await heard(coordinator)).some((text) => text.includes("task_firststart")))
+	world.work("Begin it", done)
+	await startsBeside("task_firststart", coordinator, { position: 4 })
+	await until("it to be done", async () => (await state("task_firststart")) === "done")
+}, LIMIT)
+
+test("the user's start doesn't count for what an agent puts in just then", async () => {
+	const { id, coordinator, worker } = await busy("the swapped start")
+	await stops(id)
+	await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped by the user")))
+	await startsBeside(id, coordinator, { goal: "Do something else" })
+	await until("the question", async () => (await world.events(id)).at(-1)?.what === "asked")
+	await until("nothing to start", async () => (await state(id)) === "failed")
+	expect((await world.events(id)).at(-1).why).toContain(`It was changed by the agent ${coordinator} just when you started it, so nothing was started.`)
+	expect(await runs(worker)).toBe(false)
+	expect(await world.use(coordinator, "task_go_on", { task: id, text: "Go on" })).toContain("Only the user can take it up again")
+	// Now they have read it, and start it like that.
+	world.work("Do something else", done)
+	await says(id, "started")
+	const now = await world.task(id)
+	await world.save(id, { ...now.fields, state: "working" }, now.revision)
+	await until("it to be done", async () => (await state(id)) === "done")
+	expect((await world.task(id)).fields.session).not.toBe(worker)
+}, LIMIT)
+
 test("a stop that comes after the end leaves a finished task as it is", async () => {
 	const { folder } = await world.project("too late")
 	const coordinator = await world.session(folder)
@@ -142,6 +192,9 @@ test("a stop that comes after the end leaves a finished task as it is", async ()
 	expect((await world.events(id)).map(({ what }) => what)).toEqual(["started", "finished", "failed"])
 	// The user did say stop, so nobody has it go on.
 	expect(await world.use(coordinator, "task_go_on", { task: id, text: "More" })).toContain("Only the user can take it up again")
+	// Nor by setting it to working.
+	await meddles(coordinator, id, { state: "working" })
+	await until("it to be put right", async () => (await state(id)) === "done")
 	// When the window takes its word back after all, it is a finished task like any other.
 	world.tracker!.records.delete(event)
 	world.tracker!.revision++

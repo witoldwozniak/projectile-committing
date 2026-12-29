@@ -96,7 +96,9 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
   task, and the tracker lets no agent make or change such an event. The newest one counts. When the task says something
   else, it is put right, and the timeline says who had changed it. A task that was done before the user's stop stays
   done. An agent whose commands run as the user can still find the window's token and speak as the user
-  (`format/README.md`, "Finding it and signing in").
+  (`format/README.md`, "Finding it and signing in"). When an agent changes a task just as the user starts it, the start
+  is carried out if what the task gives is still the same (goal, check, role, mode, model, place), with no more rights
+  than the Coordinator may give. Otherwise nothing starts, and the user is asked.
 - The Worker of a task is the session that the plugin made for it, by its own note (`made:`), whatever session the record names.
   A record that names another one is put right. When a task is removed while its Worker works, the Worker is stopped.
 - A check that the Coordinator adds to a task without one is named as the Coordinator's, to the Worker and in the timeline.
