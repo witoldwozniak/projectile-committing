@@ -379,13 +379,82 @@ fn a_folder_becomes_a_project_by_its_whole_path() {
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert!(words(&mut drawn).contains("Write the whole path"));
     let mut drawn = self::drawn(drawn.state);
-    drawn.update(|s, tx| {
-        finder::open(s, Mode::Folder, tx);
-        finder::write(s, "/work/new/");
-    });
-    drawn.frame(0.1);
+    let mut enter = |typed: String| {
+        drawn.update(|s, tx| {
+            finder::open(s, Mode::Folder, tx);
+            finder::write(s, &typed);
+        });
+        drawn.frame(0.1);
+        press(&mut drawn, Key::Enter, Mods::NONE);
+        (words(&mut drawn), drawn.state.done.clone())
+    };
+    // One that isn't there would become a project in which nothing works.
+    let here = env!("CARGO_MANIFEST_DIR");
+    for (typed, why) in [("nope", "There is no folder"), ("Cargo.toml", "it isn't a folder")] {
+        let (said, done) = enter(format!("{here}/{typed}"));
+        assert!(said.contains(why) && done.is_empty(), "{said}");
+    }
+    let (_, done) = enter(format!("{here}/src/../src/"));
+    assert_eq!(done, [Done::Went(Place::New(format!("{here}/src")))]);
+}
+
+#[test]
+fn home_shows_the_first_steps_until_somebody_wrote() {
+    let begin = || {
+        let mut stage: Window = host::Stage::new(State::default(), Look::dark(), &[], Place::Home);
+        stage.store.waits = types::Waits::Known;
+        stage
+    };
+    let mut drawn = drawn(begin());
+    let said = words(&mut drawn);
+    assert!(said.contains("First steps") && said.contains("Write to an agent"), "{said}");
+    assert!(!said.contains("Loading") && !said.contains("Nothing."), "{said}");
+    assert!(drawn.find("first-conversation").is_none(), "there is no project yet");
+    click(&mut drawn, "first-folder");
+    assert!(drawn.state.part.finder.is_some());
+
+    let mut stage = begin();
+    stage.store.arrange(&["/work/lamp".into()]);
+    let mut drawn = self::drawn(stage);
+    assert!(drawn.find("first-folder").is_none() && words(&mut drawn).contains("Projects"));
+    click(&mut drawn, "first-conversation");
+    assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New("/work/lamp".into()))));
+
+    // Without the tracker a task may wait, which nobody knows. That is no reason to keep the steps from a new user.
+    let mut stage = begin();
+    stage.store.records.offline = Some("It isn't running.".into());
+    let said = words(&mut self::drawn(stage));
+    let (steps, may) = (said.find("Write to an agent"), said.find("A task may wait for you"));
+    assert!(steps.is_some() && steps < may, "{said}");
+
+    // What waits comes first, and later it is as ever.
+    let mut stage = begin();
+    stage.store.waits = types::Waits::Unsure;
+    assert!(words(&mut self::drawn(stage)).contains("Something else may wait"));
+    assert!(!words(&mut self::drawn(start(Look::dark()))).contains("First steps"));
+}
+
+#[test]
+fn a_folder_with_everything_in_it_opens_only_when_the_user_means_it() {
+    let mut drawn = drawn(project(Look::dark()));
+    let mut enter = |typed: &str| {
+        drawn.update(|s, tx| {
+            finder::open(s, Mode::Folder, tx);
+            finder::write(s, typed);
+        });
+        drawn.frame(0.1);
+        press(&mut drawn, Key::Enter, Mods::NONE);
+        assert_eq!(drawn.state.done, [], "{typed}");
+        words(&mut drawn)
+    };
+    let home = std::env::home_dir().unwrap().canonicalize().unwrap().to_str().unwrap().to_owned();
+    let name = home.rsplit('/').next().unwrap();
+    for typed in [home.clone(), format!("{home}/../{name}/"), "~".into(), "~/".into()] {
+        assert!(enter(&typed).contains("This is your home folder"), "{typed}");
+    }
+    assert!(enter("/").contains("Your home folder is in there"));
     press(&mut drawn, Key::Enter, Mods::NONE);
-    assert_eq!(drawn.state.done, [Done::Went(Place::New("/work/new".into()))]);
+    assert_eq!(drawn.state.done, [Done::Went(Place::New("/".into()))]);
 }
 
 #[cfg(unix)]
@@ -409,18 +478,18 @@ fn a_folder_that_is_picked_opens_under_its_own_name() {
         drawn.state.done
     };
     assert_eq!(picked(&[None]), [], "it was closed again");
-    assert_eq!(picked(&[None, Some(link)]), [Done::Went(Place::New(folder))]);
+    assert_eq!(picked(&[None, Some(link)]), [Done::Went(Place::New(folder.clone()))]);
 
     let mut drawn = drawn(project(Look::dark()));
     click(&mut drawn, "add-project");
-    drawn.update(|s, _| finder::write(s, "/work/typed"));
+    drawn.update(|s, _| finder::write(s, &folder));
     drawn.frame(0.1);
     click(&mut drawn, "pick-folder");
     drawn.resolve_file_dialog(Some(home.join("gone"))).unwrap();
     drawn.frame(0.1);
-    assert!(words(&mut drawn).contains("gone can't be opened"));
+    assert!(words(&mut drawn).contains("There is no folder"));
     press(&mut drawn, Key::Enter, Mods::NONE);
-    assert_eq!(drawn.state.done, [Done::Went(Place::New("/work/typed".into()))], "what was typed is still there");
+    assert_eq!(drawn.state.done, [Done::Went(Place::New(folder))], "what was typed is still there");
     std::fs::remove_dir_all(home).unwrap();
 }
 
