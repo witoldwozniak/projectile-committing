@@ -1,5 +1,6 @@
 // What every editor in a browser has in common: how it gets its file and hands back what the user changed. The other side
 // is ../src/server.rs, which says what is asked and answered.
+import { useWindowsClipboard } from "./clipboard"
 
 export interface Editor {
   /** Shows the text of the file, in place of what is shown. `first` is the first time. Whatever the editor makes of the
@@ -63,6 +64,26 @@ export async function ask(what: object) {
 export async function kept(): Promise<any> {
   const answer = await fetch("kept").catch(() => {})
   return answer?.ok ? answer.json() : null
+}
+
+/** Redoing has two keys, and people know one of them. An editor that hears only `heard` gets it for the other one too. */
+export function redoWithBoth(heard: "y" | "shift+z") {
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      const { ctrlKey, metaKey, altKey, shiftKey } = event
+      const pressed = (shiftKey ? "shift+" : "") + event.key.toLowerCase()
+      const other = heard === "y" ? "shift+z" : "y"
+      if (!(ctrlKey || metaKey) || altKey || pressed !== other) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      const y = heard === "y"
+      const [key, code, keyCode] = y ? ["y", "KeyY", 89] : ["Z", "KeyZ", 90]
+      const says = { key, code, keyCode, which: keyCode, ctrlKey, metaKey, shiftKey: !y, bubbles: true, cancelable: true }
+      event.target?.dispatchEvent(new KeyboardEvent("keydown", says as KeyboardEventInit))
+    },
+    true,
+  )
 }
 
 /** Keeps an editor from outside from leading anywhere, such as to its makers' pages. A link that the user put into the
@@ -162,7 +183,11 @@ export function connect(editor: Editor): () => void {
   }
 
   async function listen() {
-    if (!viewer) viewer = (await answered(post("open", ""))).viewer
+    if (!viewer) {
+      const open = await answered(post("open", ""))
+      viewer = open.viewer
+      if (open.clipboard) useWindowsClipboard((what) => `${what}?viewer=${viewer}`)
+    }
     opened(viewer)
     while (!over) {
       const next: { turn: number; text: string; mixed: boolean } | undefined = await answered(

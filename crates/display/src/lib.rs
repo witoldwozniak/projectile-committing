@@ -160,6 +160,30 @@ pub trait DisplayHost: Host {
         unreachable!("no part draws {}", file.file.1)
     }
 
+    /// Whether another part has an editor for files with this name. It does all there is to do with the file, from reading to
+    /// saving and to saying what goes wrong, so nothing here asks for it. This comes before [`Self::draws`].
+    fn edits(&self, _path: &str) -> bool {
+        false
+    }
+
+    /// The file is on screen, so its editor opens it. Called before each frame, also when it is open already.
+    fn edit(&mut self, file: &Id, _: &mut Tx) {
+        unreachable!("no part edits {}", file.1)
+    }
+
+    /// The editor with the file, on the display of `session`. It calls [`typing`] with each change that the user makes. It
+    /// can be drawn before [`Self::edit`] was called. `over`: it is drawn in the dialog, where the same file can be on a tab
+    /// behind it.
+    fn editor(&self, _session: &str, file: &Id, _over: bool) -> El {
+        unreachable!("no part edits {}", file.1)
+    }
+
+    /// The files in the folder `directory` with something of the user's that isn't saved and that no tab shows, such as deleted
+    /// ones. "+" lists them, and opens them in the dialog.
+    fn left(&self, _directory: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The pages that other parts serve on this computer for their views, as long as each lives. One opens when its file is
     /// first on screen, and is only hidden when the tab closes, so that it can finish. It ends when it is gone from here.
     fn own_pages(&self) -> Vec<OwnPage> {
@@ -623,6 +647,7 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     let seen = seen(s);
     for seen in &seen {
         match &seen.item {
+            Item::File { path, .. } if s.edits(path) => s.edit(&(seen.directory.clone(), path.clone()), tx),
             Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
             Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
             Item::Changes { since } => changes::need(s, &changes::Id::Since(seen.directory.clone(), *since)),

@@ -38,6 +38,9 @@ impl Editor for Builds {
     fn blank(&self) -> String {
         String::new()
     }
+    fn is_made_by_a_program(&self) -> bool {
+        true
+    }
     fn about(&self) -> &'static str {
         "A Blender file, which you make and change with Baku, in a session of your own. The user sees what you have saved, and \
          can rename, move, turn, resize and remove objects, so give them names that say what they are. Open the file again \
