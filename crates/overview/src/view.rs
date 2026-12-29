@@ -1,6 +1,6 @@
 //! How the overview looks: a row for each project, and below them who wrote it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use host::Place;
 use look::{corner, size, space, text};
@@ -8,16 +8,16 @@ use rune::{El, Tx, col, row};
 use types::tracker::{Content, TaskState};
 use types::{State as Doing, Time};
 
-use crate::kept::Said;
-use crate::policy::{AT_MOST_EVERY, MINUTE};
-use crate::source::{Need, Source, plain, sources};
-use crate::{OverviewHost, change};
+use crate::kept::{Failed, Said};
+use crate::policy::{AN_HOUR, AT_MOST_EVERY, MINUTE};
+use crate::source::{Need, Source, sources};
+use crate::{OverviewHost, change, want};
 
 const HOUR: Time = 60 * MINUTE;
 const DAY: Time = 24 * HOUR;
 
 const WHO: &str = "A model writes this from the reports of each project's own agents. It can only read, and it can be wrong. \
-                   What waits for you is counted by the app.";
+                   The app counts what waits for you: requests, conversations that stand still, and tasks.";
 
 fn ago(now: Time, then: Time) -> String {
     match (now - then).max(0) {
@@ -45,15 +45,16 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
             let words = "This OpenCode server can't have a model sum up the reports. They stand below as the agents wrote them.";
             return Some(note(words.to_owned()).key("overview-cannot"));
         }
-        let waits = waits(s);
+        let waits = waits(s, &sources);
         for source in &sources {
-            let said = kept.said.get(source.project);
-            let need = source.need(s, said);
-            news |= matches!(need, Need::Now | Need::Later(_));
-            let count = waits.get(source.home).copied().unwrap_or(0);
+            let need = source.need(s, kept, &state.models);
+            news |= matches!(need, Need::Now | Need::Later(_) | Need::Models);
             // One whose report was taken back goes too.
-            let shown = said.filter(|said| s.store().records.get(&said.report).is_some());
-            rows.push(project(s, source.home, shown, count, about(source, shown, &need)));
+            let said = kept.said.get(source.project).filter(|said| s.store().records.get(&said.report).is_some());
+            let failed = kept.failed.get(source.project).filter(|_| need != Need::None);
+            let failed = failed.map(|failed| fails(failed, now, kept.only_on_click));
+            let count = waits.get(source.home).copied().unwrap_or(0);
+            rows.push(project(s, source.home, said, count, about(source, said, &need), failed));
         }
     } else {
         // What was written before is still there without the tracker, and without the server.
@@ -62,7 +63,7 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
             return None;
         }
         all.sort_by_key(|said| &said.home);
-        rows.extend(all.into_iter().map(|said| project(s, &said.home, Some(said), 0, None)));
+        rows.extend(all.into_iter().map(|said| project(s, &said.home, Some(said), 0, None, None)));
         rows.push(
             note("The projects or their reports aren't known right now, so this may be old.".into())
                 .key("overview-old"),
@@ -77,29 +78,22 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
         };
         note(format!("A model is reading the reports of {name}.")).key("overview-asks")
     });
-    let failed = kept.failed.as_ref().map(|failed| {
-        let left = (failed.at + AT_MOST_EVERY - now).clamp(0, AT_MOST_EVERY);
-        let again = match (kept.only_on_click, (left + MINUTE - 1) / MINUTE) {
-            (true, _) => String::new(),
-            (_, 0) => " It is tried again.".to_owned(),
-            (_, minutes) => format!(" It is tried again in {minutes} min."),
-        };
-        let why = failed.why.trim_end_matches('.');
-        note(format!("The last try, {}, failed: {why}.{again}", ago(now, failed.at)))
-            .color(look.failed)
-            .key("overview-failed")
+    let full = kept.within_an_hour(now).count() >= AN_HOUR && news && !kept.only_on_click;
+    let full = full.then(|| {
+        note(format!(
+            "{AN_HOUR} times within an hour is enough by itself. The rest follows later, or when you ask for it."
+        ))
+        .key("overview-full")
     });
+    let limits = (!state.wanted.is_empty() && s.store().plans.is_none())
+        .then(|| note("It begins when the limits of your subscriptions are known.".into()).key("overview-limits"));
     let broken = state.broken.as_ref().map(|why| {
         note(format!("Nothing new is summed up, because the overview can't be kept: {why}"))
             .color(look.failed)
             .key("overview-broken")
     });
-    let button = (news && asks.is_none()).then(|| {
-        look::button(look, "overview-now", "Sum up what is new").on_press(|s: &mut H, _: &mut Tx| {
-            let state = s.overview_mut();
-            (state.wanted, state.next) = (true, 0.0);
-        })
-    });
+    let button = (news && asks.is_none())
+        .then(|| look::button(look, "overview-now", "Sum up what is new").on_press(|s: &mut H, _: &mut Tx| want(s)));
     let says = if kept.only_on_click { "Sum up by itself" } else { "Only when I ask" };
     let switch = look::button(look, "overview-switch", says).on_press(|s: &mut H, _: &mut Tx| {
         change(s, |kept| kept.only_on_click = !kept.only_on_click);
@@ -119,32 +113,67 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
         .child(note(who).key("overview-who").grow(1.0).flex_basis(320.0).min_w(0.0))
         .children(button)
         .child(switch);
-    Some(col().w_full().gap(space::XS).children(rows).children(asks).children(failed).children(broken).child(foot))
+    Some(
+        col()
+            .w_full()
+            .gap(space::XS)
+            .children(rows)
+            .children(asks)
+            .children(limits)
+            .children(full)
+            .children(broken)
+            .child(foot),
+    )
+}
+
+/// Why there is no newer statement. The reason is what the provider or the server says, so it stands in quotes.
+fn fails(failed: &Failed, now: Time, only_on_click: bool) -> String {
+    let left = (failed.at + AT_MOST_EVERY - now + MINUTE - 1) / MINUTE;
+    let again = match left {
+        _ if only_on_click => String::new(),
+        1..=15 => format!(" It is tried again in {left} min."),
+        _ => " It is tried again.".to_owned(),
+    };
+    format!("The last try, {}, failed: \u{201c}{}\u{201d}.{again}", ago(now, failed.at), failed.why)
 }
 
 /// What is to be said about a statement beside how old it is.
 fn about(source: &Source, said: Option<&Said>, need: &Need) -> Option<String> {
     let left_out = (source.strangers > 0).then(|| match source.strangers {
-        1 => "1 report is left out, because it isn't known that an agent of this project wrote it.".to_owned(),
-        n => format!("{n} reports are left out, because it isn't known that agents of this project wrote them."),
+        1 => "1 newer report is left out, because it isn't known that an agent of this project wrote it.".to_owned(),
+        n => format!("{n} newer reports are left out, because it isn't known that agents of this project wrote them."),
     });
     let new = match need {
-        Need::None | Need::Catalog => None,
-        Need::Now | Need::Later(_) if said.is_some() => Some("A newer report isn't in it yet.".to_owned()),
-        Need::Now | Need::Later(_) => Some("Not summed up yet.".to_owned()),
+        Need::None => None,
+        Need::Now | Need::Later(_) | Need::Models if said.is_some() => {
+            Some("A newer report isn't in it yet.".to_owned())
+        }
+        Need::Now | Need::Later(_) | Need::Models => Some("Not summed up yet.".to_owned()),
         Need::Limit(limit) => {
             Some(format!("Its new report isn't summed up, because the limit \"{limit}\" is nearly used up."))
         }
         Need::NoModel => {
-            Some("Its new report isn't summed up, because it isn't known which model its agents use.".to_owned())
+            Some("Its new report isn't summed up, because it isn't known which model wrote it.".to_owned())
         }
     };
-    let all: Vec<String> = new.into_iter().chain(left_out).collect();
+    let others = said.filter(|said| said.others > 0).map(|said| match said.others {
+        1 => "1 report isn't in it, because its agent uses another provider.".to_owned(),
+        n => format!("{n} reports aren't in it, because their agents use other providers."),
+    });
+    let waits = source.names_waits().then(|| "The newest report names something that waits for you.".to_owned());
+    let all: Vec<String> = waits.into_iter().chain(new).chain(others).chain(left_out).collect();
     (!all.is_empty()).then(|| all.join(" "))
 }
 
 /// The whole row leads to the project.
-fn project<H: OverviewHost>(s: &H, home: &str, said: Option<&Said>, waits: usize, about: Option<String>) -> El {
+fn project<H: OverviewHost>(
+    s: &H,
+    home: &str,
+    said: Option<&Said>,
+    waits: usize,
+    about: Option<String>,
+    failed: Option<String>,
+) -> El {
     let (look, now) = (s.look(), s.now());
     let name = s.store().projects.name(home).to_owned();
     let waits = match waits {
@@ -156,24 +185,29 @@ fn project<H: OverviewHost>(s: &H, home: &str, said: Option<&Said>, waits: usize
         let reports = if said.reports == 1 { "a report".to_owned() } else { format!("{} reports", said.reports) };
         let newest = if said.reports == 1 { "made" } else { "the newest made" };
         let (written, reported) = (ago(now, said.at), ago(now, said.reported));
-        // An agent's words too: it can name its conversation.
-        let by = s.store().session(&said.by).map(|_| format!(" by #{}", plain(&s.name(&said.by)))).unwrap_or_default();
-        format!("Written {written} from {reports}{by}, {newest} {reported}.")
+        // Not the name of the conversation: an agent can choose it, and here it would look like the app's words.
+        format!("Written {written} from {reports} by this project's agents, {newest} {reported}.")
     });
     let below = age.into_iter().chain(about).collect::<Vec<_>>().join(" ");
     // A screen reader reads only this of a row that can be pressed.
     let wrote = said.map(|said| format!("A model wrote: {}", said.text));
-    let says =
-        [Some(format!("Open {name}")), waits.clone(), wrote, Some(below.clone()).filter(|words| !words.is_empty())];
+    let says = [
+        Some(format!("Open {name}")),
+        waits.clone(),
+        wrote,
+        Some(below.clone()).filter(|words| !words.is_empty()),
+        failed.clone(),
+    ];
     let says = says.into_iter().flatten().collect::<Vec<_>>().join("\n");
     let title = rune::text(name.clone()).font(text::NAME).color(look.text).truncate();
     // On each row, because what stands there without it looks like the app's own words.
     let whose = said.map(|_| look::badge(look, "Model's words").key(format!("overview-model-{home}")));
     let head = row()
         .w_full()
+        .flex_wrap()
         .items_center()
         .gap(space::S)
-        .child(title.min_w(0.0))
+        .child(title.shrink_by(0.0).max_w_frac(1.0))
         .children(whose)
         .children(waits.map(|words| rune::text(words).font(text::SMALL).color(look.waits).nowrap()));
     let folder = home.to_owned();
@@ -200,38 +234,41 @@ fn project<H: OverviewHost>(s: &H, home: &str, said: Option<&Said>, waits: usize
                 .children(
                     said.map(|said| rune::text(said.text.clone()).font(text::BODY).color(look.text).wrap_anywhere()),
                 )
-                .child(rune::text(below).font(text::SMALL).color(look.muted).wrap()),
+                .child(rune::text(below).font(text::SMALL).color(look.muted).wrap())
+                .children(failed.map(|words| rune::text(words).font(text::SMALL).color(look.failed).wrap_anywhere())),
         )
         .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Project(folder.clone()), tx))
 }
 
 /// How many things wait for the user in each project, by its folder: requests, sessions that stand still, and tasks that
 /// need the user. Nothing that an agent says about it counts, apart from the state of its task.
-fn waits<H: OverviewHost>(s: &H) -> HashMap<&str, usize> {
+fn waits<'a, H: OverviewHost>(s: &'a H, sources: &[Source<'a>]) -> HashMap<&'a str, usize> {
     let store = s.store();
-    let mut found: BTreeMap<String, &str> = BTreeMap::new();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
     let mut asked: HashSet<&str> = HashSet::new();
     for request in store.requests() {
         asked.extend(request.session.as_deref());
         if let Some(home) = store.home_of_request(request) {
-            found.insert(format!("request {}", request.id), home);
+            *counts.entry(home).or_default() += 1;
         }
     }
     let stands = |id: &str| store.state(id, None) == Doing::Waits;
     for session in store.sessions().filter(|session| !asked.contains(&*session.id) && stands(&session.id)) {
-        found.extend(store.home(&session.id).map(|home| (format!("session {}", session.id), home)));
-    }
-    for source in sources(s) {
-        for record in store.records.of_project(source.project) {
-            let Content::Task(task) = &record.content else { continue };
-            // What its session asks for is counted already.
-            let known = task.session.as_deref().is_some_and(stands);
-            if task.state == TaskState::NeedsUser && !known {
-                found.insert(format!("task {}", record.id), source.home);
-            }
+        if let Some(home) = store.home(&session.id) {
+            *counts.entry(home).or_default() += 1;
         }
     }
-    let mut counts = HashMap::new();
-    found.into_values().for_each(|home| *counts.entry(home).or_default() += 1);
+    let homes: HashMap<&str, &str> = sources.iter().map(|source| (source.project, source.home)).collect();
+    for record in store.records.iter() {
+        let Content::Task(task) = &record.content else { continue };
+        // What its session asks for is counted already.
+        let known = task.session.as_deref().is_some_and(stands);
+        if task.state == TaskState::NeedsUser
+            && !known
+            && let Some(home) = homes.get(&*task.project)
+        {
+            *counts.entry(home).or_default() += 1;
+        }
+    }
     counts
 }

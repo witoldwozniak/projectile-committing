@@ -97,6 +97,8 @@ struct Window {
     later: Duration,
     /// Every question to a model.
     asked: Vec<String>,
+    /// The model of each.
+    models: Vec<String>,
     said: Vec<String>,
 }
 
@@ -128,8 +130,11 @@ impl Host for Window {
     }
     fn send(&mut self, command: Command) -> Ticket {
         match &command {
-            Command::Compose { prompt, .. } => self.asked.push(prompt.clone()),
-            Command::Catalog { .. } => {}
+            Command::Compose { prompt, model } => {
+                self.asked.push(prompt.clone());
+                self.models.push(model.clone().expect("the model is named").id);
+            }
+            Command::Usage { .. } => {}
             other => panic!("the overview sent {other:?}"),
         }
         self.live.send(command)
@@ -196,6 +201,7 @@ impl Window {
             start: Instant::now(),
             later: Duration::ZERO,
             asked: Vec::new(),
+            models: Vec::new(),
             said: Vec::new(),
         }
     }
@@ -288,14 +294,16 @@ fn a_model_sums_up_what_agents_reported_and_only_what_changed() {
         {"said": "The lamp turns.", "turns": [{"text": "The lamp turns.", "tools": evil}]},
         {"said": "The beds are dug.", "turns": [{"text": "The beds are dug."}]},
     ]});
-    let mut live = Live::start(&script, "lighthouse", &[("notes.md", "# Notes\n")]);
+    // Only the settings of this project say that its agent runs with another model than the default one.
+    let settings = json!({"agents": {"build": {"model": "standin/other"}}}).to_string();
+    let mut live = Live::start(&script, "lighthouse", &[("opencode.json", &settings)]);
     let (lighthouse, garden) = (live.folder(), garden(&live));
     let keeper = live.say_first("Begin");
     let prompt = live.prompt("Begin");
     let gardener = live.begin(types::agents::Place::Folder(garden.clone()), None, None, prompt);
     live.until_quiet(&keeper);
     live.until_quiet(&gardener);
-    // As in a conversation in which nobody picked a model: which one runs, only the settings of OpenCode say.
+    // As in a conversation in which nobody picked a model.
     assert!([&keeper, &gardener].iter().all(|id| live.store.session(id).unwrap().model.is_none()));
 
     let records = Records::start();
@@ -328,6 +336,10 @@ fn a_model_sums_up_what_agents_reported_and_only_what_changed() {
     assert_eq!(window.asked.len(), 2);
     assert!(window.asked.iter().all(|prompt| !prompt.contains("run a script")));
     assert!(window.asked.iter().all(|prompt| !(prompt.contains("lamp turns") && prompt.contains("beds are dug"))));
+
+    // Each through the model that had written the report.
+    let lamp = window.asked.iter().position(|prompt| prompt.contains("lamp turns")).unwrap();
+    assert_eq!((&*window.models[lamp], &*window.models[1 - lamp]), ("other", "standin"));
 
     // An hour later one of them has reported again.
     window.later = Duration::from_secs(3600);

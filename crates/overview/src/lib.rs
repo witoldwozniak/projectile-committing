@@ -19,19 +19,19 @@ mod source;
 mod tests;
 mod view;
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use host::{Host, Place};
 use rune::Tx;
 use serde_json::{Map, Value};
-use types::{Command, Refusal, Ticket, Time, Update, tracker};
+use types::{Command, ModelChoice, Refusal, Ticket, Time, Update, UsageOf, tracker};
 
 pub use kept::PART;
 use kept::{Asked, Failed, Kept, Said};
-use policy::{ANSWERS, AT_MOST_EVERY, LIMITS_TOLD, OTHER_WINDOW, SETTLES};
+use policy::{AN_HOUR, ANSWERS, FAILURE, LIMITS_TOLD, MINUTE, OTHER_WINDOW, REPLY, SETTLES, STATEMENT};
 pub use scenes::scenes;
-use source::{Need, plain, prompt, sources};
+use source::{Models, Need, Ran, plain, prompt, sources};
 pub use view::view;
 
 /// What this part needs of the window besides [`Host`].
@@ -56,12 +56,12 @@ pub struct State {
     tracked: bool,
     /// The server has no way to have a text written.
     cannot: bool,
+    /// With which models the reports were written, as far as that was asked.
+    models: Models,
     /// What this window asked a model.
     asked: Option<Mine>,
-    /// The folders whose models the harness was asked for since it is there.
-    looked: HashSet<String>,
-    /// The user clicked: everything that is new is asked about, one after the other.
-    wanted: bool,
+    /// The projects that had something new when the user clicked, by the ids of their records. Each is asked about once.
+    wanted: BTreeSet<String>,
     /// Since when the user looks at the start screen, on the window's clock.
     since: Option<f64>,
     /// Nothing is looked through before this time, on the window's clock. Whatever changes sets it back.
@@ -88,14 +88,15 @@ fn change<H: OverviewHost, T>(s: &mut H, change: impl FnOnce(&mut Kept) -> T) ->
     let written = s.change_overview(&mut |entries| {
         let mut kept = Kept::read(entries).unwrap_or_else(|problem| {
             unread = Some(problem);
-            Kept::default()
+            Kept::unreadable()
         });
         let change = change.take().expect("the window changes it once");
         result = Some((change(&mut kept), kept.clone()));
         kept.write(entries);
     });
     if let Some(problem) = unread {
-        s.say(format!("What was kept of the overview can't be read, so it begins anew: {problem}"));
+        s.say(format!("What was kept of the overview can't be read. It begins anew, and nothing is summed up before you ask for it: \
+             {problem}"));
     }
     let state = s.overview_mut();
     state.broken = written.err();
@@ -111,7 +112,8 @@ fn change<H: OverviewHost, T>(s: &mut H, change: impl FnOnce(&mut Kept) -> T) ->
 pub fn poll<H: OverviewHost>(s: &mut H, tx: &mut Tx) -> bool {
     if s.place() != Place::Home || !s.in_front() {
         let state = s.overview_mut();
-        (state.since, state.wanted) = (None, false);
+        state.since = None;
+        state.wanted.clear();
         return false;
     }
     let clock = s.clock();
@@ -121,6 +123,7 @@ pub fn poll<H: OverviewHost>(s: &mut H, tx: &mut Tx) -> bool {
         change(s, |_| ());
         let state = s.overview_mut();
         (state.since, state.read, state.next) = (Some(clock), true, 0.0);
+        state.models.retain(|_, ran| *ran != Ran::Unknown);
         changed = true;
     }
     if clock < s.overview().next {
@@ -156,67 +159,96 @@ fn look<H: OverviewHost>(s: &mut H, clock: f64) -> (f64, bool) {
         change(s, |_| ());
         return (OTHER_WINDOW, true);
     }
-    if !state.wanted {
-        if state.kept.only_on_click {
-            return (f64::INFINITY, false);
-        }
-        let looks = clock - state.since.expect("the user looks at it");
-        let waits = if s.store().plans.is_none() { LIMITS_TOLD } else { SETTLES };
-        if looks < waits {
-            return (waits - looks, false);
-        }
-        let again = state.kept.failed.as_ref().map(|failed| failed.at + AT_MOST_EVERY - now);
-        if let Some(left) = again.filter(|left| (1..=AT_MOST_EVERY).contains(left)) {
-            return (seconds(left), false);
-        }
+    if state.kept.only_on_click && state.wanted.is_empty() {
+        return (f64::INFINITY, false);
+    }
+    let looks = clock - state.since.expect("the user looks at it");
+    // A limit counts for a click too.
+    let waits = match (s.store().plans.is_none(), state.wanted.is_empty()) {
+        (true, _) => LIMITS_TOLD,
+        (false, true) => SETTLES,
+        (false, false) => 0.0,
+    };
+    if looks < waits {
+        return (waits - looks, false);
     }
     ask(s)
 }
 
+/// The user clicked: whatever is new now is asked about, once for each project.
+fn want<H: OverviewHost>(s: &mut H) {
+    let state = s.overview();
+    let is_new = |source: &source::Source| !matches!(source.need(s, &state.kept, &state.models), Need::None);
+    let wanted = sources(s).iter().filter(|source| is_new(source)).map(|source| source.project.to_owned()).collect();
+    let state = s.overview_mut();
+    (state.wanted, state.next) = (wanted, 0.0);
+}
+
 fn ask<H: OverviewHost>(s: &mut H) -> (f64, bool) {
     let (now, state) = (s.now(), s.overview());
+    let kept = &state.kept;
     let mut again = f64::INFINITY;
-    let (mut found, mut folders) = (None, Vec::new());
-    for source in sources(s) {
-        let known = state.kept.said.get(source.project);
-        match source.need(s, known) {
-            Need::Later(next) if !state.wanted => again = again.min((next - now) as f64 / 1000.0),
+    let mut done = Vec::new();
+    let mut found = None;
+    // One that the user asked for doesn't wait behind the others.
+    let mut all = sources(s);
+    all.sort_by_key(|source| !state.wanted.contains(source.project));
+    // Only the oldest of the last hour makes room for the next one.
+    let times: Vec<Time> = kept.within_an_hour(now).collect();
+    let full = (times.len() >= AN_HOUR).then(|| times.iter().min().expect("there are some") + 60 * MINUTE);
+    for source in &all {
+        let wanted = state.wanted.contains(source.project);
+        if !wanted && kept.only_on_click {
+            break;
+        }
+        match source.need(s, kept, &state.models) {
+            Need::Models => {
+                let unread = source.unread(kept.said.get(source.project)).iter();
+                let unasked = unread.filter(|record| !state.models.contains_key(&source::key(record)));
+                let unasked = unasked.map(|record| {
+                    let author = source::author(record).expect("only reports of agents are taken").to_owned();
+                    (source::key(record), author, record.changed.at)
+                });
+                return look_up(s, unasked.collect());
+            }
+            Need::Later(next) if !wanted => again = again.min((next - now) as f64 / 1000.0),
             Need::Now | Need::Later(_) => {
-                let unread = source.unread(known);
-                let model = source.model(s).ok().flatten().expect("there is a need only with one");
-                found = Some((source.project.to_owned(), source.to_say(unread, now), prompt(unread), model));
+                if let Some(next) = full.filter(|_| !wanted) {
+                    again = again.min((next - now) as f64 / 1000.0);
+                    break;
+                }
+                let unread = source.unread(kept.said.get(source.project));
+                let read = source.readable(unread, &state.models);
+                let said = source.to_say(&read, unread.len() - read.len(), now);
+                // How hard the agent thinks is for its work, and this is a small text.
+                let model = source.model(&state.models).cloned().expect("there is a need only with one");
+                found = Some((source.project.to_owned(), said, prompt(&read), ModelChoice { effort: None, ..model }));
                 break;
             }
-            Need::Catalog => folders.push(source.home.to_owned()),
-            Need::None | Need::Limit(_) | Need::NoModel => {}
+            Need::None | Need::Limit(_) | Need::NoModel => done.push(source.project.to_owned()),
         }
     }
-    for directory in folders {
-        if s.overview_mut().looked.insert(directory.clone()) {
-            s.send(Command::Catalog { directory });
-        }
-    }
+    s.overview_mut().wanted.retain(|project| !done.contains(project));
     let Some((project, said, prompt, model)) = found else {
-        s.overview_mut().wanted = false;
         // The words about how old it all is change with the time. Limits renew without a word, too.
-        return (again.min(60.0), true);
+        return (again.clamp(0.1, 60.0), true);
     };
     // Only one window gets this far with the same report.
     let mine = change(s, |kept| {
-        let known = kept
-            .said
-            .get(&project)
-            .is_some_and(|known| (&known.report, known.revision) == (&said.report, said.revision));
-        if known || kept.asked.as_ref().is_some_and(|asked| asked.runs(now)) {
+        let same = |known: &Said| (&known.report, known.revision) == (&said.report, said.revision);
+        if kept.said.get(&project).is_some_and(same) || kept.asked.as_ref().is_some_and(|asked| asked.runs(now)) {
             return false;
         }
         kept.asked = Some(Asked { project: project.clone(), at: now });
+        kept.times = kept.within_an_hour(now).chain([now]).collect();
         true
     });
     match mine {
         Some(true) => {
             let ticket = s.send(Command::Compose { prompt, model: Some(model) });
-            s.overview_mut().asked = Some(Mine { ticket, project, said });
+            let state = s.overview_mut();
+            state.wanted.remove(&project);
+            state.asked = Some(Mine { ticket, project, said });
             (ANSWERS as f64 / 1000.0, true)
         }
         Some(false) => (0.1, true),
@@ -224,11 +256,30 @@ fn ask<H: OverviewHost>(s: &mut H) -> (f64, bool) {
     }
 }
 
-/// Ends the question of this window, and keeps why it has no answer.
+/// Asks the harness with which model each of these reports was written: the one of the last reply that began before it.
+fn look_up<H: OverviewHost>(s: &mut H, reports: Vec<((String, u64), String, Time)>) -> (f64, bool) {
+    for (report, session, at) in reports {
+        let ticket = s.send(Command::Usage { of: UsageOf::Session(session), from: at - REPLY, to: at + 1 });
+        s.overview_mut().models.insert(report, Ran::Asked(ticket));
+    }
+    // The answer sets it back.
+    (f64::INFINITY, false)
+}
+
+/// Takes in with which model the report was written that `ticket` asked about, if it did.
+fn ran<H: OverviewHost>(s: &mut H, ticket: Ticket, model: Option<ModelChoice>) {
+    let state = s.overview_mut();
+    if let Some(ran) = state.models.values_mut().find(|ran| **ran == Ran::Asked(ticket)) {
+        *ran = model.filter(|model| !model.provider.is_empty()).map_or(Ran::Unknown, Ran::With);
+        state.next = 0.0;
+    }
+}
+
+/// Ends the question of this window, and keeps why it has no answer. The other projects go on.
 fn failed<H: OverviewHost>(s: &mut H, why: String) {
-    end(s, |kept, at| kept.failed = Some(Failed { at, why }));
-    // One that failed would fail for the others too.
-    s.overview_mut().wanted = false;
+    let project = s.overview().asked.as_ref().expect("this window asked").project.clone();
+    let why = plain(&why, FAILURE).trim_end_matches('.').to_owned();
+    end(s, |kept, at| _ = kept.failed.insert(project, Failed { at, why }));
 }
 
 fn end<H: OverviewHost>(s: &mut H, then: impl FnOnce(&mut Kept, Time)) {
@@ -251,22 +302,22 @@ pub fn hear<H: OverviewHost>(s: &mut H, update: &Update, _: &mut Tx) {
             // It may be another server, or a newer one.
             let state = s.overview_mut();
             (state.cannot, state.next) = (false, 0.0);
-            state.looked.clear();
+            state.models.clear();
         }
-        // Which reports count, and which model reads them, depends on these.
-        Update::Session(_) | Update::Projects(_) | Update::AllSessions | Update::Limits(_) | Update::Catalog { .. } => {
-            s.overview_mut().next = 0.0
+        // Which reports count depends on these.
+        Update::Session(_) | Update::Projects(_) | Update::AllSessions | Update::Limits(_) => {
+            s.overview_mut().next = 0.0;
         }
+        Update::Usage { ticket, spent } => ran(s, *ticket, spent.first().map(|spent| spent.model.clone())),
         Update::Composed { ticket, text } if asked_for(s, *ticket) => {
-            let text = plain(text);
-            if text.is_empty() {
+            let text = plain(text, STATEMENT);
+            if !text.contains(char::is_alphanumeric) {
                 return failed(s, "The model wrote nothing.".into());
             }
             let mine = s.overview().asked.as_ref().expect("this window asked");
             let (project, said) = (mine.project.clone(), Said { text, ..mine.said.clone() });
             end(s, |kept, at| {
-                // Of projects that are gone nothing is left.
-                kept.failed = None;
+                kept.failed.remove(&project);
                 kept.said.insert(project, Said { at, ..said });
             });
             forget(s);
@@ -276,8 +327,9 @@ pub fn hear<H: OverviewHost>(s: &mut H, update: &Update, _: &mut Tx) {
                 s.overview_mut().cannot = true;
                 end(s, |_, _| ());
             }
-            why => failed(s, plain(why.words())),
+            why => failed(s, why.words().to_owned()),
         },
+        Update::Refused { ticket, .. } => ran(s, *ticket, None),
         _ => {}
     }
 }
@@ -287,10 +339,14 @@ fn forget<H: OverviewHost>(s: &mut H) {
     if !s.overview().tracked {
         return;
     }
-    let ids: Vec<String> = s.overview().kept.said.keys().cloned().collect();
+    let kept = &s.overview().kept;
+    let ids: Vec<String> = kept.said.keys().chain(kept.failed.keys()).cloned().collect();
     let gone: Vec<String> = ids.into_iter().filter(|id| s.store().records.get(id).is_none()).collect();
     if !gone.is_empty() {
-        change(s, |kept| kept.said.retain(|id, _| !gone.contains(id)));
+        change(s, |kept| {
+            kept.said.retain(|id, _| !gone.contains(id));
+            kept.failed.retain(|id, _| !gone.contains(id));
+        });
     }
 }
 
@@ -301,7 +357,8 @@ fn asked_for<H: OverviewHost>(s: &H, ticket: Ticket) -> bool {
 /// Whether `update` refuses something that this part asked by itself and says in its place. Then the window needn't say it
 /// too. Call it before [`hear`].
 pub fn shows_itself<H: OverviewHost>(s: &H, update: &Update) -> bool {
-    matches!(update, Update::Refused { ticket, .. } if asked_for(s, *ticket))
+    let looked_up = |ticket| s.overview().models.values().any(|ran| *ran == Ran::Asked(ticket));
+    matches!(update, Update::Refused { ticket, .. } if asked_for(s, *ticket) || looked_up(*ticket))
 }
 
 /// Takes in what the tracker says. New records are in the store already.

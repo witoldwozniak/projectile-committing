@@ -531,7 +531,7 @@ pub enum Update {
     /// Every subscription, in place of those before.
     Limits(Vec<Plan>),
     Versions(Versions),
-    /// One entry for each model.
+    /// One entry for each model. For a session, the one that it ran with last in that time comes first.
     Usage {
         ticket: Ticket,
         spent: Vec<Spent>,

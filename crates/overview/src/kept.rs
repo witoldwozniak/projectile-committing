@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use types::Time;
 
-use crate::policy::ANSWERS;
+use crate::policy::{ANSWERS, MINUTE};
 
 /// The name of this part, for what it keeps.
 pub const PART: &str = "overview";
@@ -19,7 +19,10 @@ pub struct Kept {
     /// By the id of the project's record.
     pub said: BTreeMap<String, Said>,
     pub asked: Option<Asked>,
-    pub failed: Option<Failed>,
+    /// The last try for a project, when it failed. By the id of its record.
+    pub failed: BTreeMap<String, Failed>,
+    /// When a model was asked within the last hour.
+    pub times: Vec<Time>,
 }
 
 /// What a model wrote about a project.
@@ -29,13 +32,16 @@ pub struct Said {
     pub at: Time,
     /// The folder of the project.
     pub home: String,
-    /// The newest report that it was made from, at which revision, when that was made and in which session.
+    /// The newest report that it was made from, at which revision, and when it was written.
     pub report: String,
     pub revision: u64,
     pub reported: Time,
-    pub by: String,
+    /// Tells the words of that report from others ([`crate::source::digest`]).
+    pub words: String,
     /// How many reports it was made from.
     pub reports: usize,
+    /// How many were left out, because their agent used another provider.
+    pub others: usize,
 }
 
 /// A question that is under way, in this window or another one. There is one at a time.
@@ -61,6 +67,16 @@ pub struct Failed {
 impl Kept {
     pub fn read(entries: &Map<String, Value>) -> Result<Kept, String> {
         serde_json::from_value(Value::Object(entries.clone())).map_err(|problem| problem.to_string())
+    }
+
+    /// What holds when nothing can be read: nobody is asked before the user says so again.
+    pub fn unreadable() -> Kept {
+        Kept { only_on_click: true, ..Kept::default() }
+    }
+
+    /// The questions of the last hour. A time after now is from a clock that was turned back.
+    pub fn within_an_hour(&self, now: Time) -> impl Iterator<Item = Time> {
+        self.times.iter().copied().filter(move |at| (0..60 * MINUTE).contains(&(now - at)))
     }
 
     /// Entries that this version doesn't know stay.

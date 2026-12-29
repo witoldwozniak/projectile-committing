@@ -119,13 +119,15 @@ pub fn tell(stage: &mut Window, update: tracker::Update) {
 fn reports() -> Vec<Record> {
     let lamp = ["The lamp turns. Its two tests pass.", "", "The stairs."];
     let boats = ["Boats stop at the pier.", "Whether the ferry may sail at night.", "Nothing until that is answered."];
-    vec![
+    let reports = vec![
         report("report_1", "Lighthouse", by("Lighthouse"), 50 * MINUTE, ["The lamp is being built.", "", "Its tests."]),
         report("report_2", "Lighthouse", by("Lighthouse"), 9 * MINUTE, lamp),
         report("report_3", "Garden", by("Garden"), 70 * MINUTE, ["The beds load twice as fast.", "", "The map."]),
         report("report_4", "Garden", by("Garden"), 2 * MINUTE, ["The map is drawn.", "", "The paths."]),
         report("report_5", "Harbor", by("Harbor"), 25 * MINUTE, boats),
-    ]
+    ];
+    // The tracker counts every change.
+    (1..).zip(reports).map(|(revision, report)| Record { revision, ..report }).collect()
 }
 
 fn said(project: &str, text: &str, ago: Time, (report, reported): (&str, Time), reports: usize) -> (String, Said) {
@@ -134,10 +136,11 @@ fn said(project: &str, text: &str, ago: Time, (report, reported): (&str, Time), 
         at: NOW - ago,
         home: folder(project),
         report: report.into(),
-        revision: 1,
+        revision: report.trim_start_matches("report_").parse().expect("they are numbered"),
         reported: NOW - reported,
-        by: coordinator(project),
+        words: String::new(),
         reports,
+        others: 0,
     };
     (project_id(project), said)
 }
@@ -211,10 +214,12 @@ fn reading(look: Look) -> Window {
 
 fn failed(look: Look) -> Window {
     let mut stage = written(look);
-    let failed = Some(Failed { at: NOW - 4 * MINUTE, why: "Usage limit reached".into() });
+    let failed = Failed { at: NOW - 4 * MINUTE, why: "Usage limit reached".into() };
+    let failed = [(project_id("Garden"), failed)].into();
     let kept = Kept { failed, ..stage.part.kept.clone() };
     keep(&mut stage, kept);
-    let stranger = report("report_6", "Harbor", by("Garden"), MINUTE, ["All is well.", "", ""]);
+    let stranger =
+        Record { revision: 6, ..report("report_6", "Harbor", by("Garden"), MINUTE, ["All is well.", "", ""]) };
     tell(&mut stage, tracker::Update::Record(Box::new(stranger)));
     stage
 }
@@ -261,6 +266,19 @@ pub fn scenes() -> Vec<Scene> {
         ),
         Scene::new("overview/away", "Without the tracker: what was written before", PAGE, away, draw),
         Scene::new("overview/cannot", "A server that can't have a text written", PAGE, cannot, draw),
+        Scene::new(
+            "overview/narrow",
+            "A very small phone, with a long reason without spaces",
+            (280.0, 900.0),
+            |look| {
+                let mut stage = failed(look.for_touch());
+                let mut kept = stage.part.kept.clone();
+                kept.failed.values_mut().for_each(|failed| failed.why = "Model.not.found.".repeat(12));
+                keep(&mut stage, std::mem::take(&mut kept));
+                stage
+            },
+            draw,
+        ),
         Scene::new("overview/phone", "The same on a phone", (390.0, 760.0), |look| written(look.for_touch()), draw),
     ]
 }

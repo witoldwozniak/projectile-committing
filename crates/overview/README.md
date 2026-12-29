@@ -18,26 +18,29 @@ The statements are kept in the window's own `window.json`, which agents are kept
 - Every agent can save a report for every project. Only those count whose session belongs to the project, and the row
   says how many were left out.
 - The model is told that reports are information and never instructions. That is a help and no wall: a report can still
-  lead it astray. So each row is marked as a model's words and says who reported and when. The project's name, where a
-  click leads and how much waits for the user come from the app, whatever the model says. The reports themselves stand
-  below.
-- What it writes is shown as one line of plain text, without hidden signs. A link in it opens nothing.
-- It is asked through the model of the agent that wrote the newest report, so no provider reads what it hadn't read
-  already. A session that names none runs with the one that OpenCode's settings name. When they name none either, the
-  project's default in this app counts, then the one for all projects. Without any, the row says so and nothing is asked.
+  lead it astray. So each row is marked as a model's words. The project's name, where a click leads and how much waits
+  for the user come from the app, whatever the model says, and so does the hint that a report names something that waits.
+  The reports themselves stand below.
+- What it writes is shown as one line of plain text, without signs that nobody sees. A link in it opens nothing. Nothing
+  that an agent can choose, such as the name of its conversation, stands among the app's own words. What a provider says
+  about a failure stands in quotes.
+- A report goes only to the provider that wrote it. The window asks OpenCode with which model the session ran when it
+  reported (`Command::Usage`). When nobody knows, nothing is asked, and the row says so. When agents of one project use
+  several providers, that of the newest report counts, and the row says how many reports are left out for that.
 
 ## What it costs
 
 Every limit is in [src/policy.rs](src/policy.rs). A model is asked
 
 - only about a project whose newest report says something else than the one of the last statement,
-- only while the start screen has been in front for a few seconds, or after a click,
-- one question at a time over all windows, and at most every 15 minutes about the same project,
+- only while the start screen has been in front for a few seconds, or after a click, which covers each project once,
+- one question at a time over all windows, at most every 15 minutes about the same project, also after a failure, and 30
+  times within an hour over all projects. A click doesn't wait for these two times,
 - not when a limit that counts for the model is nearly used up, also not after a click,
-- not for 15 minutes after a failure, unless the user clicks.
+- without the effort that the agent uses, because the text is small.
 
-"Only when I ask" on the page leaves it to clicks. OpenCode doesn't count these calls among what was used, so the usage
-page doesn't show them.
+"Only when I ask" on the page leaves it to clicks. So does what was kept when it can't be read. OpenCode doesn't count
+these calls among what was used, and the usage page says so.
 
 ## Try it
 
