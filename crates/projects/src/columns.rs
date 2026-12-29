@@ -137,11 +137,11 @@ fn to_channels<H: ProjectsHost>(s: &H) -> Option<El> {
 }
 
 /// What stands over the display while it has the place of the chat of `session`: the way back to that.
-pub fn alone<H: ProjectsHost>(s: &H, session: &str, to_chat: fn(&mut H)) -> El {
+pub fn alone<H: ProjectsHost>(s: &H, session: &str, to_chat: fn(&mut H, &mut Tx)) -> El {
     let look = s.look();
     let back = look::button(look, "show-chat", "Back to the chat")
         .fill(look.accent)
-        .on_press(move |s: &mut H, _: &mut Tx| to_chat(s));
+        .on_press(move |s: &mut H, tx: &mut Tx| to_chat(s, tx));
     let bar = row().key("heading").w_full().h(size::HEADING).items_center().gap(space::S).px(space::M);
     let name = rune::text(s.name(session)).font(text::HEADING).color(look.text).truncate();
     let bar = bar.children(to_channels(s)).child(back).child(name);
@@ -150,7 +150,7 @@ pub fn alone<H: ProjectsHost>(s: &H, session: &str, to_chat: fn(&mut H)) -> El {
 
 /// The heading of the chat of `session`. `to_display` is there while the window is too narrow for both columns, and shows
 /// the display in the chat's place.
-pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut H)>) -> El {
+pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut H, &mut Tx)>) -> El {
     let alone = to_display.is_some();
     let look = s.look();
     let root = s.store().root(session).to_owned();
@@ -167,7 +167,7 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
     });
     let to_display = to_display.map(|show| {
         look::icon_button(look, "show-display", "Show the display", &bits::DISPLAY)
-            .on_press(move |s: &mut H, _: &mut Tx| show(s))
+            .on_press(move |s: &mut H, tx: &mut Tx| show(s, tx))
     });
     let swap = (!alone).then(|| {
         look::icon_button(look, "swap", "Swap the chat and the display (Ctrl+\\)", &bits::SWAP)

@@ -257,9 +257,26 @@ pub fn columns(s: &App, p: &Pal, room: f32, chat: impl Fn(bool) -> El, display: 
     if !s.projects.canvas_first {
         return ::projects::one(s, chat(true), false);
     }
-    let heading = ::projects::alone(s, s.here(), |s: &mut App| s.projects.canvas_first = false);
+    let heading = ::projects::alone(s, s.here(), to_chat);
     let display = display(Some(heading)).children(troubles(s, p, s.chat_trouble()));
     ::projects::one(s, display, true)
+}
+
+/// The button that was pressed goes with its side. Whatever has the keyboard then must not be a button of the strip, where a
+/// space would open the settings: whoever goes back to the chat writes there.
+fn to_chat(s: &mut App, tx: &mut Tx) {
+    s.projects.canvas_first = false;
+    s.display.keyboard = None;
+    if s.writes() {
+        s.writing_mut().edit.focused = true;
+    } else {
+        tx.focus_when_shown("show-display", false);
+    }
+}
+
+fn to_display(s: &mut App, tx: &mut Tx) {
+    s.projects.canvas_first = true;
+    tx.focus_when_shown("show-chat", false);
 }
 
 /// While both columns are there, the one with the keyboard is the one that stays when the window gets too narrow for both.
@@ -283,8 +300,7 @@ pub fn shows_display(s: &App, room: f32) -> bool {
 
 /// `alone`: the window has no room for the display beside the chat.
 pub fn heading(s: &App, _: &Pal, alone: bool) -> El {
-    let to_display: fn(&mut App) = |s| s.projects.canvas_first = true;
-    ::projects::heading(s, s.here(), alone.then_some(to_display))
+    ::projects::heading(s, s.here(), alone.then_some(to_display as fn(&mut App, &mut Tx)))
 }
 
 /// What stands under a thread that has no text box: what was written there and not sent, and where its work comes from.
