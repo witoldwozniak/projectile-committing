@@ -8,26 +8,32 @@ export type Request =
 	/** `token` lets the desktop bring the new window to the front. */
 	{ kind: "open"; fresh: boolean; token?: string } | { kind: "stop" }
 
-/** Asks whether agents, or the commands that they left running, are at work. */
-const WORKS = { kind: "works" }
-type Says = "ok" | "works" | "rests"
+/** Asks for the {@link Work}. */
+const WORKS = { kind: "works" } as const
+
+/** Whether agents, or the commands that they left running, are at work. */
+export type Work = "works" | "rests" | "unknown"
 
 /** How long a start waits for a team that is just stopping. */
 const PATIENCE_MS = 30_000
 
 /** Hands the request to the running team. False when none is running. */
 export async function send(path: string, request: Request): Promise<boolean> {
-	return (await ask(path, request)) !== undefined
+	const says = await ask(path, request)
+	if (says !== undefined && says !== "ok\n") throw new Error("The running team didn't take the request.")
+	return says !== undefined
 }
 
-/** Whether the running team is at work. Nothing when none is running. */
-export async function works(path: string) {
+/** What the running team is at. Nothing when none is running. A team from before this question refuses it, or takes it for
+ * another one. */
+export async function works(path: string): Promise<Work | undefined> {
 	const says = await ask(path, WORKS)
-	return says && says !== "rests"
+	if (says === undefined) return undefined
+	return says === "works\n" || says === "rests\n" ? (says.trim() as Work) : "unknown"
 }
 
 /** What the running team says to the request. Nothing when none is running. */
-function ask(path: string, request: Request | typeof WORKS): Promise<Says | undefined> {
+function ask(path: string, request: Request | typeof WORKS): Promise<string | undefined> {
 	return new Promise((resolve, reject) => {
 		const socket = new Socket()
 		let answer = ""
@@ -38,11 +44,7 @@ function ask(path: string, request: Request | typeof WORKS): Promise<Says | unde
 			if (problem.code === "ENOENT" || problem.code === "ECONNREFUSED") resolve(undefined)
 			else reject(problem)
 		})
-		socket.on("close", () => {
-			const says = (["ok", "works", "rests"] as const).find((says) => answer === `${says}\n`)
-			if (says) resolve(says)
-			else reject(new Error("The running team didn't take the request."))
-		})
+		socket.on("close", () => resolve(answer))
 		// Last, because Bun 1.3 can report a missing socket at once.
 		socket.connect(path)
 	})
@@ -57,7 +59,7 @@ export interface Claim {
 
 /** Makes this the running team, which takes the requests of later starts. When another team is running, that one gets
  * `request` and this returns nothing. */
-export async function claim(path: string, request: Request, take: (request: Request) => void, works = async () => false): Promise<Claim | undefined> {
+export async function claim(path: string, request: Request, take: (request: Request) => void, works: () => Promise<Work> = async () => "unknown"): Promise<Claim | undefined> {
 	const end = Date.now() + PATIENCE_MS
 	while (Date.now() < end) {
 		if (await send(path, request)) return undefined
@@ -111,7 +113,17 @@ function listen(server: Server, name: string): Promise<Server> {
 	})
 }
 
-function answer(socket: Socket, take: (request: Request) => void, works: () => Promise<boolean>) {
+/** Throws when it is something else. */
+function read(text: string): Request | typeof WORKS {
+	const given = JSON.parse(text) as Partial<Record<"kind" | "fresh" | "token", unknown>> | null
+	if (given?.kind === "stop") return { kind: "stop" }
+	if (given?.kind === "works") return WORKS
+	const { kind, fresh, token } = given ?? {}
+	if (kind === "open" && typeof fresh === "boolean" && (token === undefined || typeof token === "string")) return { kind, fresh, token }
+	throw new Error("it asks neither for a window, nor for a stop, nor for whether there is work")
+}
+
+function answer(socket: Socket, take: (request: Request) => void, works: () => Promise<Work>) {
 	let text = ""
 	socket.on("error", (problem) => console.error(problem))
 	socket.on("data", (data) => {
@@ -119,15 +131,19 @@ function answer(socket: Socket, take: (request: Request) => void, works: () => P
 		if (!text.endsWith("\n")) return
 		let request: Request | typeof WORKS
 		try {
-			request = JSON.parse(text)
+			request = read(text)
 		} catch (problem) {
 			// Whoever asked hears that it wasn't taken, and the team goes on.
 			console.error(`A request that can't be read: ${problem}`)
 			socket.destroy()
 			return
 		}
-		if (request.kind === "works") return void works().then((works) => socket.end(works ? "works\n" : "rests\n"))
-		take(request as Request)
+		if (request.kind === "works") {
+			// Without an answer it isn't known, too.
+			works().then((says) => socket.end(`${says}\n`), () => socket.destroy())
+			return
+		}
+		take(request)
 		socket.end("ok\n")
 	})
 }
