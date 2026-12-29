@@ -1829,6 +1829,42 @@ fn quick_messages_stand_in_the_order_of_the_server_with_their_replies() {
     assert!(place("M1") < place("One.") && place("One.") < place("M2") && place("M2") < place("Two."), "{here:?}");
 }
 
+/// The agent hasn't read it yet, whenever that is.
+#[test]
+fn a_message_that_was_taken_back_goes_in_every_window() {
+    let mut live = start(&answers(&[("Work", slow(8))]));
+    let mut other = live.another_window();
+    let mut there = types::Store::default();
+    let session = live.say_first("Work");
+    until_text(&mut live, &session);
+    let directory = live.folder();
+    other.send(Command::Open { session: session.clone(), directory });
+    live.until("the conversation in the other window", |_| {
+        other.poll().into_iter().for_each(|update| there.apply(update));
+        there.talk(&session).is_some_and(|talk| !talk.messages.is_empty())
+    });
+    for (n, wait) in [0, 20, 300].into_iter().enumerate() {
+        let message = live.say(&session, &format!("Also {n}"), When::Now);
+        let sent = std::time::Instant::now();
+        live.until("a moment", |live| {
+            let is_taken =
+                live.told.iter().any(|told| matches!(&told.update, Update::Sent { message: id, .. } if *id == message));
+            is_taken && sent.elapsed() > std::time::Duration::from_millis(wait)
+        });
+        live.carry_out(Command::Withdraw { session: session.clone(), message });
+    }
+    live.until_quiet(&session);
+    live.until("the end in the other window", |_| {
+        other.poll().into_iter().for_each(|update| there.apply(update));
+        there.session(&session).is_some_and(|info| info.outcome.is_some())
+    });
+    for store in [&live.store, &there] {
+        let talk = store.talk(&session).unwrap();
+        let of_user = talk.messages.iter().filter(|message| matches!(message, Message::User(_)));
+        assert_eq!((of_user.count(), talk.waiting.len()), (1, 0), "{:#?}", talk.messages);
+    }
+}
+
 /// Nobody touched a file, so nothing may be called changed, whatever the change looks like.
 #[test]
 fn a_change_that_nobody_disturbed_is_allowed_at_once() {

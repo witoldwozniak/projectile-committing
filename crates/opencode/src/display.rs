@@ -1,8 +1,9 @@
 //! Carries what the window asks to its plugins in OpenCode, and the answers back, without looking inside either: that of
 //! the display (`team/config/canvas`), and that of tools and project setups (`team/config/setups`).
 
+use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use opencode_kit::async_task::{AsyncQueue, async_queue, sleep_async};
@@ -68,10 +69,24 @@ pub struct Answer {
     pub answer: Result<Value, DisplayRefusal>,
 }
 
-/// Asks the plugin `rpc` one question after the other, so changes are made in the order the person made them.
+/// Asks the plugin `rpc` one question after the other in each folder, so changes are made in the order the person made them,
+/// and a folder that takes long to load holds up no other.
 pub fn connect(rpc: &'static str, server: Server, waker: Waker) -> (AsyncQueue<Question>, Receiver<Answer>) {
     let (answers, inbox) = channel();
+    let mut lanes: HashMap<String, AsyncQueue<Question>> = HashMap::new();
     let questions = async_queue(rpc, move |question: Question| {
+        let lane = lanes.entry(question.directory.clone());
+        let lane = lane.or_insert_with(|| lane_of(rpc, server.clone(), answers.clone(), waker.clone()));
+        // It ends when nobody listens any more.
+        let is_open = lane.send(question).is_ok();
+        std::future::ready(if is_open { ControlFlow::Continue(()) } else { ControlFlow::Break(()) })
+    });
+    (questions, inbox)
+}
+
+/// The questions of one folder.
+fn lane_of(rpc: &'static str, server: Server, answers: Sender<Answer>, waker: Waker) -> AsyncQueue<Question> {
+    async_queue(rpc, move |question: Question| {
         let (server, answers, waker) = (server.clone(), answers.clone(), waker.clone());
         async move {
             let answer = put(rpc, &server, &question).await.map_err(|error| refusal(&error));
@@ -82,8 +97,7 @@ pub fn connect(rpc: &'static str, server: Server, waker: Waker) -> (AsyncQueue<Q
             waker();
             ControlFlow::Continue(())
         }
-    });
-    (questions, inbox)
+    })
 }
 
 async fn put(rpc: &str, server: &Server, question: &Question) -> Result<Value, WireError> {
@@ -180,5 +194,25 @@ mod tests {
         let answer = inbox.recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!((answer.ticket, answer.answer), (Ticket(7), Ok(json!({"revision": 1}))));
         answering.join().unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_takes_long_to_load_holds_up_no_other() {
+        let (server, _) = crate::calls::tests::played(|_, words| {
+            let slow = words.contains("slow");
+            Some(match words.starts_with("POST") {
+                true if slow => (400, json!({"message": format!("RPC is unavailable: {RPC}")})),
+                true => (200, json!({"output": 1})),
+                false => (200, json!({"data": []})),
+            })
+        });
+        let (questions, inbox) = connect(RPC, server, std::sync::Arc::new(|| {}));
+        for (ticket, directory) in [(1, "/slow"), (2, "/fast"), (3, "/fast")] {
+            let (about, directory, method) = (String::new(), directory.to_owned(), "show".to_owned());
+            let question = Question { ticket: Ticket(ticket), about, directory, method, input: json!({}) };
+            assert!(questions.send(question).is_ok());
+        }
+        let next = || inbox.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!([next(), next(), next()].map(|answer| answer.ticket), [Ticket(2), Ticket(3), Ticket(1)]);
     }
 }

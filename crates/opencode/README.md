@@ -114,7 +114,9 @@ What to know about the rest:
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and
   add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes
-  back as `NotSent` with its files.
+  back as `NotSent` with its files. When that stops halfway, the command is refused with `Unsure`; any other refusal
+  means that nothing was changed. A message that was taken back, here or in another window, goes from the conversation
+  when the server says so.
 - **`Stop`** ends the run and nothing else starts. A message that the server didn't confirm yet is taken back and comes
   back as `NotSent`, unless the agent has read it: then it stands in the conversation, and the run it began is stopped.
   OpenCode's own app goes on with messages for the running turn. `GoOn` then sends the first message that waits, or,
@@ -217,8 +219,9 @@ before it sends anything.
 - **Once it has loaded the folder**, a message waits up to three seconds for a model and is sent all the same: then the
   server says best what is missing. Work that goes on waits up to ten seconds, and is refused after that. When the
   options of a plugin change, the server has no model for 20 to 40 milliseconds.
-- **The window's own plugins** aren't there before that either. A call to one waits while the server loads the folder, and
-  three seconds longer, because a plugin that has to be installed first comes later. Only then it is said to be missing.
+- **The window's own plugins** aren't there before that either. A call to one waits while the server loads the folder
+  (each folder has a line of its own), and three seconds longer, because a plugin that has to be installed first comes
+  later. Only then it is said to be missing.
 
 ### Usage
 

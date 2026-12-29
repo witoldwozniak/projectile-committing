@@ -1249,7 +1249,12 @@ async fn requeue(server: &Server, ticket: Option<Ticket>, session: String, chang
             failed = Some(error);
         }
     }
-    heard.extend(done(ticket, failed.map_or(Ok(()), Err)));
+    heard.push(match failed {
+        None => return heard.into_iter().chain(done::<()>(ticket, Ok(()))).collect(),
+        // Some of them are changed or in another place by now.
+        Some(error) if !out.is_empty() => refused(ticket, Refusal::Unsure(plain(&error))),
+        Some(error) => refused(ticket, refusal(&error)),
+    });
     heard
 }
 
@@ -1334,7 +1339,7 @@ fn prompt_again(row: &Value, runs: bool) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn row(id: &str) -> Value {
@@ -1367,7 +1372,7 @@ mod tests {
 
     /// A server that answers each request with what `answer` says about its first line, or breaks off. Returns what it was
     /// asked.
-    fn played(
+    pub(crate) fn played(
         answer: impl Fn(usize, &str) -> Option<(u16, Value)> + Send + 'static,
     ) -> (Server, Arc<std::sync::Mutex<Vec<String>>>) {
         heard_by(move |count, words, _| answer(count, words))
@@ -2075,7 +2080,24 @@ mod tests {
         let Update::NotSent { message, text, files, .. } = &told[0] else { panic!("{told:?}") };
         let file = Attachment { name: "a.txt".into(), mime: "text/plain".into(), data: Some("aGk=".into()) };
         assert_eq!((message.as_str(), text.as_str(), &files[..]), ("a", "a", &[file][..]));
-        assert!(matches!(told[1], Update::Refused { .. }), "{told:?}");
+        assert!(matches!(told[1], Update::Refused { why: Refusal::Unsure(_), .. }), "{told:?}");
+    }
+
+    /// Only a refusal that isn't `Unsure` means that nothing was done.
+    #[test]
+    fn a_change_that_stopped_halfway_is_not_called_undone() {
+        // The new order takes out b and then a. The server refuses one of them.
+        for (refuses, changed) in [("/b", false), ("/a", true)] {
+            let (server, asked) = played(move |_, words| match words {
+                "GET /api/session/s/inbox" => Some((200, json!({"data": [row("a"), row("b")]}))),
+                _ if words.starts_with("DELETE") && words.ends_with(refuses) => Some((400, json!({"message": "No."}))),
+                _ => Some((200, json!({"data": {}}))),
+            });
+            let told = reorder(server);
+            let [Update::Refused { why, .. }] = &told[..] else { panic!("{told:?}") };
+            assert_eq!(matches!(why, Refusal::Unsure(_)), changed, "{why:?}");
+            assert_eq!(asked.lock().unwrap().iter().any(|asked| asked.starts_with("POST")), changed);
+        }
     }
 
     #[test]
