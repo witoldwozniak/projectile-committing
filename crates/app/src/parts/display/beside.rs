@@ -2055,3 +2055,26 @@ fn an_enter_after_a_field_that_goes_sends_no_message() {
         }
     }
 }
+
+/// A click can begin and end between two looks at what has the keyboard, so nobody saw the button with it. Tab stays in the part of
+/// the window in which they clicked, and doesn't lead to the text box, where the next Enter would send what they were writing.
+#[test]
+fn tab_after_a_quick_click_never_leads_to_the_text_box() {
+    for back in [false, true] {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "Half a");
+        drawn.update(|s, _| s.problem = Some("Something is wrong.".into()));
+        frames(&mut drawn);
+        let poll = drawn.poll.take();
+        host::click(&mut drawn, "close-problem");
+        drawn.frame(1.0 / 60.0);
+        drawn.poll = poll;
+        frames(&mut drawn);
+        assert_eq!(has_keyboard(&drawn), None);
+        drawn.key(KeyEvent { key: Key::Tab, mods: Mods { shift: back, ..Mods::NONE } });
+        frames(&mut drawn);
+        let keyboard = has_keyboard(&drawn).map(|(path, _)| path).unwrap_or_default();
+        assert!(keyboard.contains("/chat-column/") && !keyboard.contains("/prompt/"), "back: {back}: {keyboard}");
+    }
+}
