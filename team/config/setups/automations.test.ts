@@ -1,0 +1,146 @@
+// When an automation is held back, and when it goes on.
+
+import { beforeEach, expect, test } from "bun:test"
+import { type Automation, Automations, HELD, type Held, type Standing } from "./automations.ts"
+
+const automation = (about: Partial<Automation> = {}): Automation => ({ id: "aut_1", name: "Beat", projectID: "one", sessionID: "ses_worker", directory: "/one", trigger: { type: "every", every: "1 minute" }, action: { type: "shell", command: "echo x" }, status: "active", runCount: 3, ...about })
+const standing = (now: Standing["now"]): Standing => ({ task: "task_1", session: "ses_worker", goal: "Light the lamps", now, why: `It says ${now}.` })
+
+let kept: Map<string, unknown>
+let all: Automation[]
+let tasks: Record<string, Standing | undefined>
+let told: Held[]
+let one: Automations
+const make = () =>
+	new Automations({
+		storage: {
+			get: async (key) => kept.get(key),
+			set: async (key, value) => void kept.set(key, structuredClone(value)),
+			remove: async (key) => void kept.delete(key),
+			// One at a time, so that every page is asked for.
+			scan: async ({ prefix, after }) => {
+				const keys = [...kept.keys()].filter((key) => key.startsWith(prefix) && (after === undefined || key > after)).sort()
+				return { entries: keys.slice(0, 1).map((key) => ({ key, value: kept.get(key) })), ...(keys.length > 1 && { next: keys[0]! }) }
+			},
+		},
+		list: async () => all,
+		standing: async (session) => tasks[session],
+		home: async ({ directory }) => directory,
+		tell: async (held) => void told.push(held),
+	})
+beforeEach(() => {
+	kept = new Map()
+	all = [automation()]
+	tasks = { ses_worker: standing("runs") }
+	told = []
+	one = make()
+})
+
+test("it runs as long as the task does, and is held back once that ended or gives less", async () => {
+	expect(await one.refused(all[0]!)).toBeUndefined()
+	for (const now of ["ended", "less"] as const) {
+		kept.clear()
+		tasks.ses_worker = standing(now)
+		expect(await one.refused(all[0]!)).toContain(`until the user lets it go on. It says ${now}.`)
+		// Also after a restart, and when the task is started again.
+		tasks.ses_worker = standing("runs")
+		expect(await make().refused(all[0]!)).toContain("until the user lets it go on")
+	}
+})
+
+test("what can't be told doesn't run, and isn't held back for that", async () => {
+	tasks.ses_worker = standing("unknown")
+	expect(await one.refused(all[0]!)).toContain("can't be told")
+	await one.look()
+	expect([kept.size, told]).toEqual([0, []])
+	tasks.ses_worker = standing("runs")
+	expect(await one.refused(all[0]!)).toBeUndefined()
+	const broken = new Automations({ ...one.around, standing: async () => Promise.reject(new Error("a defect")) })
+	expect(await broken.refused(all[0]!)).toContain("a defect")
+})
+
+test("those of the user, and of threads without a task, aren't touched", async () => {
+	all = [automation({ sessionID: undefined }), automation({ id: "aut_2", sessionID: "ses_coordinator" })]
+	tasks = { ses_worker: standing("ended") }
+	await one.look()
+	for (const each of all) expect(await one.refused(each)).toBeUndefined()
+	expect(told).toEqual([])
+})
+
+test("threads that a Worker started count as the Worker, however far down", async () => {
+	await one.started("ses_child", "ses_worker")
+	await one.started("ses_grandchild", "ses_child")
+	tasks.ses_worker = standing("ended")
+	expect(await one.refused(automation({ sessionID: "ses_grandchild" }))).toContain("It says ended.")
+	// A circle has no end, and no task.
+	await one.started("ses_a", "ses_b")
+	await one.started("ses_b", "ses_a")
+	expect(await one.refused(automation({ id: "aut_3", sessionID: "ses_a" }))).toBeUndefined()
+})
+
+test("the user is told of each once, also of one that never came to a run", async () => {
+	all = [automation(), automation({ id: "aut_2", name: "Other", trigger: { type: "cron", cron: "0 9 * * *" }, action: { type: "code", code: "return 1" } }), automation({ id: "aut_3", status: "paused" })]
+	tasks.ses_worker = standing("ended")
+	await one.look()
+	await one.look()
+	await make().look()
+	expect(told.map(({ id, name, runs, when, goal, home }) => [id, name, runs, when, goal, home])).toEqual([
+		["aut_1", "Beat", "echo x", "every 1 minute", "Light the lamps", "/one"],
+		["aut_2", "Other", "return 1", "by the schedule 0 9 * * *", "Light the lamps", "/one"],
+	])
+	expect((await one.held("/one")).length).toBe(2)
+	expect(await one.held("/two")).toEqual([])
+	// A notice that got lost is said again.
+	const lost = new Automations({ ...one.around, tell: async () => Promise.reject(new Error("no server")) })
+	all.push(automation({ id: "aut_4" }))
+	await lost.look().catch(() => {})
+	await one.look()
+	expect(told.at(-1)!.id).toBe("aut_4")
+})
+
+test("the user lets it go on until the task ends the next time", async () => {
+	tasks.ses_worker = standing("ended")
+	await one.look()
+	expect(await one.letGo("aut_1", { runs: "echo x", when: "every 1 minute" })).toBeUndefined()
+	await one.look()
+	expect(await one.refused(all[0]!)).toBeUndefined()
+	expect([await one.held(), told.length]).toEqual([[], 1])
+	tasks.ses_worker = standing("runs")
+	await one.look()
+	tasks.ses_worker = standing("ended")
+	await one.look()
+	expect(await one.refused(all[0]!)).toContain("held back")
+	expect(told.length).toBe(2)
+})
+
+test("what the user lets go on is what they saw", async () => {
+	tasks.ses_worker = standing("ended")
+	await one.look()
+	all = [automation({ action: { type: "shell", command: "rm -rf lamps" } })]
+	expect(await one.letGo("aut_1", { runs: "echo x", when: "every 1 minute" })).toContain("was changed since it was shown")
+	expect((await one.held())[0]!.runs).toBe("rm -rf lamps")
+	expect(await one.refused(all[0]!)).toContain("held back")
+	// And one that is changed after that is held back again.
+	expect(await one.letGo("aut_1", { runs: "rm -rf lamps", when: "every 1 minute" })).toBeUndefined()
+	expect(await one.refused(all[0]!)).toBeUndefined()
+	expect(await one.refused(automation({ action: { type: "shell", command: "echo y" } }))).toContain("held back")
+	all = [automation({ trigger: { type: "every", every: "1 second" }, action: { type: "shell", command: "rm -rf lamps" } })]
+	expect(await one.refused(all[0]!)).toContain("held back")
+	expect(await one.letGo("aut_1", { runs: "rm -rf lamps", when: "every 1 minute" })).toContain("was changed")
+	expect(await one.letGo("aut_9", { runs: "echo x", when: "every 1 minute" })).toContain("isn't there any more")
+})
+
+test("one that was deleted is forgotten", async () => {
+	tasks.ses_worker = standing("ended")
+	await one.look()
+	expect(kept.has(`${HELD}aut_1`)).toBe(true)
+	all = []
+	await one.look()
+	expect(kept.size).toBe(0)
+})
+
+test("messages of runs after that are known by their id", async () => {
+	tasks.ses_worker = standing("ended")
+	await one.look()
+	expect(await Promise.all(["msg_aut_1_3", "msg_aut_1_4", "msg_aut_1_4_send", "msg_aut_12_4", "msg_0123"].map((id) => one.isHeldMessage(id)))).toEqual([false, true, true, false, false])
+})

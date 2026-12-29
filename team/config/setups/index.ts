@@ -10,6 +10,7 @@ import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
 import { denied, deniedInside, type Rule } from "./denied.ts"
 import { Direnv, type Envrc } from "./direnv.ts"
 import { changes, isKept, names, PERHAPS, WHY } from "./guard.ts"
+import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
 import { loses } from "./made.ts"
 import { type Env, hidden, run } from "./run.ts"
@@ -49,9 +50,14 @@ const SHOWN = 16_000
 type Registration = Awaited<ReturnType<Plugin.Context["tool"]["transform"]>>
 
 const answer = { type: "object" } as const
+const text = { type: "string" } as const
+/** Only the window can call these: they need the server's password. */
 const RPC = {
 	id: ID,
-	methods: { look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
+	methods: {
+		let_go: { input: { type: "object", properties: { id: text, runs: text, when: text }, required: ["id", "runs", "when"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		delete_automation: { input: { type: "object", properties: { id: text }, required: ["id"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		 look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
 	events: {},
 } as const
 
@@ -100,8 +106,24 @@ const plugin: Plugin.Plugin = {
 			for (const name of SERVER_ONLY) delete event.env[name]
 			return prepare?.(event)
 		})
+		// Also before the rest, so that no automation runs that isn't asked about.
+		const { all: automations, stop: letAll } = await holding(ctx, home)
 		let answers: { look(): Promise<object> } | undefined
 		await ctx.rpc.register(RPC, {
+			let_go: async (input, { error }) => {
+				const { id, runs, when } = input as unknown as { id: string; runs: string; when: string }
+				const why = await automations.letGo(id, { runs, when })
+				if (why) throw error("refused", why, {})
+				return {}
+			},
+			delete_automation: async (input, { error }) => {
+				const { id } = input as unknown as { id: string }
+				// Only one that is held back: the others aren't this page's.
+				if (!(await automations.held(home)).some((held) => held.id === id)) throw error("refused", "This automation isn't there any more, or it goes on already.", {})
+				await ctx.experimental.automation.delete({ automationID: id } as any)
+				await automations.look()
+				return {}
+			},
 			version: async () => ({ version: VERSION }) as any,
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})
@@ -190,6 +212,10 @@ const plugin: Plugin.Plugin = {
 				// Also when the user refused it, or its session is gone.
 				calls.get(event.id)?.ended?.(event.status === "completed")
 				calls.delete(event.id)
+				if (event.tool === "opencode_session_create" && event.status === "completed") {
+					const { sessionID } = ((event.result as { output?: unknown }).output ?? {}) as { sessionID?: unknown }
+					if (typeof sessionID === "string") await automations.started(sessionID, event.sessionID)
+				}
 				if (event.tool === "automation_create" && event.status === "completed") {
 					const { id } = ((event.result as { output?: unknown }).output ?? {}) as { id?: unknown }
 					if (typeof id === "string") await ctx.storage.set(`automation:${id}`, event.sessionID)
@@ -490,6 +516,7 @@ const plugin: Plugin.Plugin = {
 					commands: commands.map(({ name, about, run, from }) => ({ name, about, run: run.replace(/ "\$@"$/, ""), from })),
 					servers: [...servers].map(([name, on]) => ({ name, on: all.servers[name] ?? on })),
 					skills: [...skills].map(([id, name]) => ({ id, name, on: all.skills[id] ?? true })),
+					held: (await automations.held(home)).map(({ id, name, kind, runs, to, when, why, goal }) => ({ id, name, kind, runs, to: to ?? null, when, why, goal })),
 					problems,
 				}
 			}
@@ -541,7 +568,10 @@ const plugin: Plugin.Plugin = {
 			return starting
 		}
 		await attempt()
-		return () => stop?.()
+		return async () => {
+			stop?.()
+			await letAll()
+		}
 	},
 }
 

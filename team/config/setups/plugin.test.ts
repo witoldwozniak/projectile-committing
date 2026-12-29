@@ -41,17 +41,25 @@ async function started(broken?: string) {
 		order.push(part)
 		if (part === breaks.part) throw new Error(`${part} is broken`)
 	}
+	/** All that are there run, one after the other. */
+	const add = (name: string, run: (event: any) => unknown) => {
+		const before = hooks.get(name)
+		hooks.set(name, before ? async (event) => (await before(event), run(event)) : run)
+	}
 	const domain = (name: string) => ({
-		hook: async (event: string, run: (event: any) => unknown) => (fails(`${name}.${event}`), hooks.set(`${name}.${event}`, run), registered(`${name}.${event}`)),
+		hook: async (event: string, run: (event: any) => unknown) => (fails(`${name}.${event}`), add(`${name}.${event}`, run), registered(`${name}.${event}`)),
 		transform: async () => (fails(`${name}.transform`), registered(`${name}.transform`)),
 		reload: async () => {},
 		list: async () => ({ data: [{ id: "build", permissions: [{ action: "*", resource: "*", effect: "allow" }] }] }),
 	})
 	const context = {
-		location: { directory: home, project: { canonical: home } },
-		storage: { get: async (key: string) => (fails("storage"), kept.get(key)), set: async (key: string, value: unknown) => (fails("storage"), void kept.set(key, value)), remove: async () => {} },
+		location: { directory: home, project: { id: "one", canonical: home } },
+		storage: { scan: async () => ({ entries: [] }), get: async (key: string) => (fails("storage"), kept.get(key)), set: async (key: string, value: unknown) => (fails("storage"), void kept.set(key, value)), remove: async () => {} },
 		...Object.fromEntries(["tool", "permission", "shell", "command", "worktree", "mcp", "skill", "agent"].map((name) => [name, domain(name)])),
 		session: { ...domain("session"), get: async () => ({ agent: "build" }) },
+		experimental: { automation: { list: async () => [] } },
+		event: { subscribe: async function* () {} },
+		plugin: { list: async () => ({ data: [] }) },
 		rpc: { register: async (_: unknown, given: typeof methods) => (fails("rpc"), Object.assign(methods, given)) },
 	}
 	const stop = (await plugin.setup(context as any)) as () => void

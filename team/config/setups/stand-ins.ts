@@ -267,6 +267,16 @@ export class Server {
 		return (await this.call("GET", `session/${session}/context`)).data
 	}
 
+	/** How often the model was asked with `words` as the last thing that somebody said. */
+	asked(words: string) {
+		return this.#model.calls.filter(({ messages }) => messages.findLast(({ role }) => role === "user")?.text === words).length
+	}
+
+	/** Whether the model ever read `words` as something that somebody said. */
+	read(words: string) {
+		return this.#model.calls.some(({ messages }) => messages.some(({ role, text }) => role === "user" && text === words))
+	}
+
 	/** Everything the model was told in its last call. */
 	seen() {
 		return this.#model.calls.at(-1)!.messages.map(({ text }) => text).join("\n")
