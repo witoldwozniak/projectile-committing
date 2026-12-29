@@ -50,24 +50,28 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     projects::with_layers(s, window).children(over)
 }
 
+/// One line about something that is wrong.
+fn alert(s: &App, key: &str, words: String) -> El {
+    let look = &s.look;
+    let words = rune::text(words).font(text::SMALL).color(look.text).wrap_anywhere().grow(1.0).min_w(0.0);
+    row()
+        .key(key.to_owned())
+        .role("alert")
+        .w_full()
+        .min_h(32.0)
+        .shrink_by(0.0)
+        .items_center()
+        .px(space::L)
+        .py(space::XS)
+        .fill(look.raised)
+        .transition(motion::arrive())
+        .child(words)
+}
+
 /// What is wrong, one line each. Only what doesn't mend by itself can be closed.
 fn notes(s: &App) -> Vec<El> {
     let look = &s.look;
-    let line = |key: &str, words: String| {
-        let words = rune::text(words).font(text::SMALL).color(look.text).wrap_anywhere().grow(1.0).min_w(0.0);
-        row()
-            .key(key.to_owned())
-            .role("alert")
-            .w_full()
-            .min_h(32.0)
-            .shrink_by(0.0)
-            .items_center()
-            .px(space::L)
-            .py(space::XS)
-            .fill(look.raised)
-            .transition(motion::arrive())
-            .child(words)
-    };
+    let line = |key: &str, words: String| alert(s, key, words);
     let away = s.unreachable().map(|words| line("unreachable", words));
     let trouble = s.trouble().iter().enumerate().map(|(at, words)| line(&format!("trouble-{at}"), words.clone()));
     let problem = s.problem.clone().map(|words| {
@@ -178,6 +182,7 @@ fn chat(s: &App) -> El {
         None if s.writes(session) => text_box::view(s, session),
         None => projects::thread_foot(s, session),
     };
+    let trouble = s.chat_trouble(session).into_iter().enumerate();
     col()
         .key("chat")
         .role("main")
@@ -185,6 +190,7 @@ fn chat(s: &App) -> El {
         .child(heading(s, session))
         .child(look::line_across(look))
         .child(conversation::view(s, session))
+        .children(trouble.map(|(at, words)| alert(s, &format!("chat-trouble-{at}"), words)))
         .child(foot)
 }
 

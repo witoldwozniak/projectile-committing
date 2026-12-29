@@ -1138,7 +1138,7 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     assert_eq!(drawn.state.writing().edit.text, "Dark red.");
     // It can be read whole, copied and thrown away there, also when the thread never asks again.
     let said = host::words(&mut drawn);
-    assert!(said.contains("Not sent.") && said.contains("Dark red."), "{said}");
+    assert!(said.contains("What you wrote here") && said.contains("Dark red."), "{said}");
     host::click(&mut drawn, &format!("copy-{THREAD}-own"));
     assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "Dark red.");
     host::click(&mut drawn, &format!("discard-{THREAD}-own"));
@@ -1150,7 +1150,7 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     assert!(kept(&drawn) && host::words(&mut drawn).contains("You didn't send this."));
     host::click(&mut drawn, &format!("discard-{THREAD}-0"));
     (0..15).for_each(|_| settle(&mut drawn));
-    assert!(!kept(&drawn) && !host::words(&mut drawn).contains("Not sent."));
+    assert!(!kept(&drawn) && !host::words(&mut drawn).contains("What you wrote here"));
     drawn.update(|s, _| s.writing_mut().edit.insert("Dark red."));
     drawn.update(|s, tx| {
         assert!(!text_box_part::key(s, &rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE }, tx))
