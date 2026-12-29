@@ -323,25 +323,26 @@ const plugin: Plugin.Plugin = {
 			// Variables and secrets
 
 			/** Why a command gets nothing: an automation with the same text runs now, so it may be that one that asks. */
-			const isAutomated = async (command: string) => {
+			const isAutomated = async (command: string, cwd: string) => {
 				try {
 					const found = (await ctx.experimental.automation.list({} as any)) as unknown as Automation[] | { data: Automation[] }
-					const same = (Array.isArray(found) ? found : found.data).some(({ running, action }) => running && action.type === "shell" && action.command === command)
-					return same ? "The command didn't run. An automation with exactly this text runs just now, and the two can't be told apart. An automation gets no secrets. Wait until it ended, or write the command a little differently." : undefined
+					const same = (Array.isArray(found) ? found : found.data).some(({ running, action, directory }) => running && action.type === "shell" && action.command === command && real(directory) === real(cwd))
+					return same ? "The command didn't run. An automation with exactly this text runs here just now, and the two can't be told apart. An automation gets no secrets. Wait until it ended, or write the command a little differently." : undefined
 				} catch (problem) {
 					return `The command didn't run. It can't be told whether it is an automation's, which gets no secrets: ${problem instanceof Error ? problem.message : problem}`
 				}
 			}
 			prepare = async (event) => {
 				const base = { ...event.env }
+				// OpenCode doesn't say that this is an automation, and it puts that one's own shell back but keeps the variables. With
+				// a key among them, whoever reads what it was started with could ask for the secrets. Asked first, before its thread can
+				// change what it runs.
+				const automated = await isAutomated(event.command, event.cwd)
 				let shell: () => string
 				let found: Awaited<ReturnType<typeof environment>>
 				try {
 					found = await environment(event.cwd, base)
 					const given = Object.fromEntries(found.secret.map((name) => [name, found.env[name]!]))
-					// OpenCode doesn't say that this is an automation, and it puts that one's own shell back but keeps the variables. With
-					// a key among them, whoever reads what it was started with could ask for the secrets.
-					const automated = await isAutomated(event.command)
 					const want = wanted.get(event.command)
 					shell = () => {
 						if (automated) return stopping(shells, event.shell, automated)
