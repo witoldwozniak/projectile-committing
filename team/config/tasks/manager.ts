@@ -64,6 +64,12 @@ interface Saving {
 	history: string
 }
 
+/** What a task takes back: these commits of another one. */
+interface Undoes {
+	of: string
+	commits: string[]
+}
+
 /** A Worker that wrote to another agent and may end its turn until the answer comes. */
 interface Waiting {
 	/** A session, or the id of a project. */
@@ -109,6 +115,8 @@ interface Plan {
 	making?: boolean
 	/** All that it says is the user's word. */
 	theirs?: boolean
+	/** Its check is the Coordinator's, in a task that somebody else wrote. */
+	added?: boolean
 	directory?: string
 	prepared?: string
 }
@@ -118,7 +126,7 @@ type Step =
 	/** Changes a task, whatever else was changed in it. */
 	| { change: { as: string; task: string; session?: string; set?: Partial<Task>; add?: { commits: string[]; pull_requests: string[] } } }
 	| { tell: { session: string; id: string; text: string; label: string; wake: boolean } }
-	| { keep: { key: string; value: string | Waiting } }
+	| { keep: { key: string; value: string | Waiting | Undoes } }
 
 interface Job {
 	id: string
@@ -251,10 +259,14 @@ export class Manager {
 	}
 
 	async #stored<T>(prefix: string): Promise<T[]> {
-		const all: T[] = []
+		return (await this.#entries(prefix)).map(({ value }) => value as T)
+	}
+
+	async #entries(prefix: string): Promise<{ key: string; value: unknown }[]> {
+		const all: { key: string; value: unknown }[] = []
 		for (let after: string | undefined; ; ) {
 			const { entries, next } = await this.#storage.scan({ prefix, limit: 100, ...(after !== undefined && { after }) })
-			all.push(...entries.map(({ value }) => value as T))
+			all.push(...entries)
 			if (next === undefined) return all
 			after = next
 		}
@@ -343,6 +355,7 @@ export class Manager {
 				...(wish.why && { why: wish.why }),
 				...(wish.undo && { undo: wish.undo }),
 				...(theirs && !starter && { theirs }),
+				...(starter && record && !record.fields.check && wish.check && { added: true }),
 				at: Date.now(),
 			}
 		})
@@ -491,10 +504,10 @@ export class Manager {
 		}
 		const worker: Worker = { task: plan.task, project, directory: plan.directory!, alone: "new_worktree" in plan.fields.place }
 		await this.#storage.set(`worker:${session}`, worker as any)
-		const text = brief({ id: plan.task, task: plan.fields, from: plan.starter, parent: plan.parent, prepared: plan.prepared })
+		const text = brief({ id: plan.task, task: plan.fields, from: plan.starter, parent: plan.parent, prepared: plan.prepared, added: plan.added })
 		await this.#do(plan.task, [
-			...(plan.undo ? [{ keep: { key: `undoes:${plan.task}`, value: plan.undo.of } }] : []),
-			event(plan.as, { project, task: plan.task, who: plan.starter ?? session, what: "started", text: `Started: ${line(plan.fields.goal)}`, why: plan.why ?? (plan.starter ? undefined : "The user started it"), leads_to: { session } }, plan.task, session, "started"),
+			...(plan.undo ? [{ keep: { key: `undoes:${plan.task}`, value: { of: plan.undo.of, commits: plan.undo.look.commits } } }] : []),
+			event(plan.as, { project, task: plan.task, who: plan.starter ?? session, what: "started", text: `Started: ${line(plan.fields.goal)}`, why: plan.added ? `${plan.why ? `${plan.why} ` : ""}The Coordinator added when it is done: ${line(plan.fields.check, 500)}` : (plan.why ?? (plan.starter ? undefined : "The user started it")), leads_to: { session } }, plan.task, session, "started"),
 		])
 		await this.harness.begin(session, message(plan.at, plan.task, session, "brief"), text)
 		await this.#storage.remove(key)
@@ -531,12 +544,54 @@ export class Manager {
 
 	/** Prepares a task that takes back all commits of another one. */
 	async undo(home: string, starter: string, id: string, why: string) {
+		// One after the other, so that two calls at once don't take it back twice.
+		return this.#one(`undo:${id}`, () => this.#undo(home, starter, id, why))
+	}
+
+	/** The commits of a task that were merged here. The record can be changed by any agent. */
+	async #commitsOf(id: string): Promise<string[]> {
+		return ((await this.#storage.get(`merged:${id}`)) as string[] | undefined) ?? []
+	}
+
+	/** The commits of a task that hold: not taken back, or taken back by a task that was taken back itself. `by` are the merged
+	 * tasks that took back the others. */
+	async #holding(id: string): Promise<{ commits: string[]; by: string[] }> {
+		const gone = new Set<string>()
+		const by: string[] = []
+		for (const { key, value } of await this.#entries("undoes:")) {
+			const { of, commits } = value as Undoes
+			const task = key.slice("undoes:".length)
+			if (of !== id || (await this.#holding(task)).commits.length === 0) continue
+			by.push(task)
+			for (const commit of commits) gone.add(commit)
+		}
+		return { commits: (await this.#commitsOf(id)).filter((commit) => !gone.has(commit)), by }
+	}
+
+	/** A task that is on its way to take back one of these commits. */
+	async #takesBack(id: string, commits: string[]): Promise<string | undefined> {
+		// One that is still prepared is only in its plan, also when a kill came in between.
+		const plans = (await this.#stored<Plan>("start:")).flatMap(({ task, undo }) => (undo ? [{ task, of: undo.of, commits: undo.look.commits }] : []))
+		const planned = plans.find((plan) => plan.of === id && plan.commits.some((commit) => commits.includes(commit)))
+		if (planned) return planned.task
+		for (const { key, value } of await this.#entries("undoes:")) {
+			const undoes = value as Undoes
+			const task = key.slice("undoes:".length)
+			if (undoes.of !== id || !undoes.commits.some((commit) => commits.includes(commit)) || (await this.#commitsOf(task)).length > 0) continue
+			if (["working", "needs_user", "done"].includes((await this.#task(task))?.fields.state ?? "")) return task
+		}
+		return undefined
+	}
+
+	async #undo(home: string, starter: string, id: string, why: string) {
 		const record = await this.#task(id)
 		const project = await this.tracker.project(home)
 		if (!record || record.fields.project !== project.id) throw new Refused(`This project has no task ${id}.`)
-		// Those that were merged here. The record can be changed by any agent.
-		const commits = ((await this.#storage.get(`merged:${id}`)) as string[] | undefined) ?? []
-		if (commits.length === 0) throw new Refused(`No commit of the task ${id} was merged here, so there is nothing to take back${record.fields.pull_requests?.length ? `. Its pull requests are ${record.fields.pull_requests.join(", ")}` : ""}.`)
+		if ((await this.#commitsOf(id)).length === 0) throw new Refused(`No commit of the task ${id} was merged here, so there is nothing to take back${record.fields.pull_requests?.length ? `. Its pull requests are ${record.fields.pull_requests.join(", ")}` : ""}.`)
+		const { commits, by } = await this.#holding(id)
+		if (commits.length === 0) throw new Refused(`The task ${id} was taken back already, by ${by.join(" and ")}. To have it again, take that back.`)
+		const other = await this.#takesBack(id, commits)
+		if (other) throw new Refused(`The task ${other} takes back ${id} already, and isn't merged yet. Have its Worker go on with \`task_go_on\` if something is missing.`)
 		const look = await lookAtUndo(home, this.#policy.base, commits)
 		const [started] = await this.start({ home, starter, goal: undoing(record, look.commits), agent: "builder", check: `The pull request takes back exactly ${look.commits.join(", ")}, and the project's checks pass.`, why, undo: { of: id, look } })
 		if (started?.status === "rejected") throw started.reason
@@ -1166,7 +1221,7 @@ export class Manager {
 
 	async #merged({ repository, pull, url, title, coordinator, why }: Landing, commit: string, project: string, task?: string) {
 		const about = task ?? project
-		const undoes = task && ((await this.#storage.get(`undoes:${task}`)) as string | undefined)
+		const undoes = task && ((await this.#storage.get(`undoes:${task}`)) as unknown as Undoes | undefined)
 		const same = [repository, pull, about]
 		if (task) {
 			const before = ((await this.#storage.get(`merged:${task}`)) as string[] | undefined) ?? []
@@ -1175,7 +1230,7 @@ export class Manager {
 		await this.#do(about, [
 			...(task ? [{ change: { as: coordinator, task, add: { commits: [commit], pull_requests: [url] } } }] : []),
 			event(coordinator, { project, ...(task && { task }), who: coordinator, what: "merged", text: line(title, 300), why, leads_to: { pull_request: url } }, "merged", ...same),
-			...(undoes ? [event(coordinator, { project, task: undoes, who: coordinator, what: "undone", text: `Taken back: ${line(title, 300)}`, why, leads_to: { pull_request: url } }, "undone", ...same)] : []),
+			...(undoes ? [event(coordinator, { project, task: undoes.of, who: coordinator, what: "undone", text: `Taken back: ${line(title, 300)}`, why, leads_to: { pull_request: url } }, "undone", ...same)] : []),
 		])
 	}
 

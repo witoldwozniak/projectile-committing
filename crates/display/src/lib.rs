@@ -335,6 +335,11 @@ struct Moved {
 }
 
 impl State {
+    /// Whether the dialog lies over the window, and what is under it can't be read.
+    pub fn has_dialog(&self) -> bool {
+        self.over.is_some()
+    }
+
     /// The address that a tab with `item` opens: where its page was last. `None`: another window knows it.
     #[cfg(not(target_arch = "wasm32"))]
     fn stands_at<'a>(&'a self, session: &str, tab: &str, item: &'a str) -> Option<&'a str> {
@@ -554,8 +559,13 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             }
             let mine = state.asked.remove(ticket) == Some(Asked::Mine(session.clone()));
             let problem = state.canvases.answered(*ticket, answer);
-            if mine && let (Ok(_), Some(canvas)) = (answer, state.canvases.get(session)) {
-                state.web.allow(session, &canvas.sides[canvas.front].open);
+            // Newer than this answer, it can be empty again.
+            let side = state.canvases.get(session).and_then(|canvas| canvas.sides.get(canvas.front));
+            if mine
+                && answer.is_ok()
+                && let Some(side) = side
+            {
+                state.web.allow(session, &side.open);
             }
             problem.into_iter().for_each(|problem| s.say(problem));
         }
@@ -590,15 +600,21 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             }
         }
         Update::AskedChange { request, path, patch } => {
-            let folder = s.store().request(request).and_then(|asks| match &asks.session {
+            // Read now and kept with the change: once the request is answered, the store forgets it.
+            let waits = s.store().request(request);
+            let folder = waits.and_then(|asks| match &asks.session {
                 Some(session) => s.directory(session),
                 None => asks.directory.clone(),
+            });
+            let asks = waits.and_then(|asks| match &asks.ask {
+                types::Ask::Approval(approval) => Some(approval.clone()),
+                types::Ask::Questions(_) => None,
             });
             let state = s.display_mut();
             let about = Asked::Changes(changes::Id::Asked(request.clone(), path.clone()));
             // It names itself, and not its ticket.
             state.asked.retain(|_, asked| *asked != about);
-            state.changes.arrived_asked(request, path, patch, folder.as_deref());
+            state.changes.arrived_asked(request, path, patch, folder.as_deref(), asks.as_ref());
         }
         // An agent's run may have changed anything.
         Update::Works { works: false, .. } => {

@@ -91,17 +91,22 @@ fn call_words(what: &What) -> String {
         What::Answer { session, .. } => format!("answer {session}"),
         What::Viewed { session, .. } => format!("view {session}"),
         What::Holds { directory } => format!("holds {directory}"),
-        What::Approval { id, .. } => format!("approval {id}"),
+        What::Approval { id, is_new, .. } => format!("approval {id}{}", if *is_new { "" } else { " of before" }),
         What::Resumed { session } => format!("resumed {session}"),
         What::Start(new) => match &new.place {
             Place::Folder(directory) => format!("start {} in {directory}", new.session),
             Place::NewWorktree { of, .. } => format!("start {} in a worktree of {of}", new.session),
         },
         What::Send { session, .. } => format!("send {session}"),
-        What::Stop { session, .. } => format!("stop {session}"),
+        What::Stop { session, going, mark, .. } => {
+            let going = if going.is_empty() { "" } else { " going on" };
+            format!("stop {session}{going}{}", if mark.is_some() { " everywhere" } else { "" })
+        }
+        What::Forget { session, .. } => format!("forget {session}"),
         What::GoOn(go_on) => {
             let model = go_on.model.as_ref().map(|model| format!(" with {}", model.id)).unwrap_or_default();
-            format!("go on {}{model}", go_on.session)
+            let again = if go_on.failed > 0 { format!(" after {}", go_on.failed) } else { String::new() };
+            format!("go on {}{model}{again}", go_on.session)
         }
         What::Keep { session, stop, .. } => format!("{} {session}", if *stop { "stop and keep" } else { "keep" }),
         What::File(files::What::StartTerminal { session, name, command }) => {
