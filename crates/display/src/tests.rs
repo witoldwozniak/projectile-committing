@@ -697,6 +697,83 @@ fn a_change_stays_while_only_the_dialog_has_it() {
     assert!(words(&mut drawn(stage, LONE)).contains("from_secs(12)"));
 }
 
+/// It is in the message, so nobody is asked for it.
+#[test]
+fn a_picture_of_a_message_shows_without_the_plugin_or_a_file() {
+    let mut stage = attached(Look::dark(), Some(map()));
+    assert!(
+        !stage.done.iter().any(|done| matches!(done, Done::Sent(Command::Read { path, .. }) if path.contains("Plan")))
+    );
+    stage.part.canvases.gap();
+    read(&mut stage);
+    let ticket = Some(Ticket(stage.done.len() as u64));
+    let answer = Err(types::agents::DisplayRefusal::NoPlugin);
+    hear(&mut stage, &Update::Display { ticket, session: ROOT.into(), answer }, &mut Tx::default());
+    let mut page = drawn(stage, (1240.0, 760.0));
+    assert!(page.find("picture").is_some() && words(&mut page).contains("Plan of the harbor.svg"));
+    assert!(page.find("over-move").is_none(), "there is no tab for it");
+    // It is forgotten with the dialog.
+    click(&mut page, "over-close");
+    page.update(|s, tx| {
+        poll(s, tx);
+    });
+    assert!(page.state.part.attached.is_empty());
+}
+
+/// The arrows and the buttons go through the pictures of one message, and leave out its other files.
+#[test]
+fn several_pictures_of_a_message_can_be_gone_through() {
+    assert!(drawn(attached(Look::dark(), Some(map())), LONE).find("picture-next").is_none(), "there is only one");
+    let mut page = drawn(several(Look::dark()), (1240.0, 760.0));
+    let at = |page: &Runtime<Window>| match &page.state.part.over {
+        Some((_, Item::Picture { at, .. })) => *at,
+        over => panic!("{over:?}"),
+    };
+    let press = |page: &mut Runtime<Window>, key| {
+        page.key(KeyEvent { key, mods: rune::Mods::NONE });
+        page.frame(1.0 / 60.0);
+    };
+    use rune::Key::{Left, Right};
+    for (key, wanted) in [(Left, 0), (Right, 2), (Right, 3), (Right, 3), (Left, 2)] {
+        press(&mut page, key);
+        assert_eq!(at(&page), wanted);
+    }
+    assert!(words(&mut page).contains("2 of 3") && words(&mut page).contains("The pier.svg"), "{}", words(&mut page));
+    click(&mut page, "picture-next");
+    assert_eq!(at(&page), 3);
+    let shown = words(&mut page);
+    assert!(shown.contains("The lamp.svg") && !shown.contains("/work/lighthouse/The"), "{shown}");
+    click(&mut page, "picture-back");
+    assert_eq!(at(&page), 2);
+}
+
+#[test]
+fn a_picture_that_cannot_be_shown_says_why() {
+    let says = |stage: Window| words(&mut drawn(stage, (1240.0, 760.0)));
+    let without = says(attached(Look::dark(), None));
+    assert!(without.contains("can't be shown") && without.contains("only its name"), "{without}");
+    let broken = says(attached(Look::dark(), Some(kind::base64(b"no picture"))));
+    assert!(broken.contains("can't be read"), "{broken}");
+    // The conversation began anew without its older messages, and later they come.
+    let mut stage = attached(Look::dark(), Some(map()));
+    let messages = stage.store.talk(ROOT).unwrap().messages.clone();
+    stage.part.over = None;
+    poll(&mut stage, &mut Tx::default());
+    stage.store.apply(Update::Messages { session: ROOT.into(), messages: Vec::new(), older: true });
+    let item = Item::Picture { session: ROOT.into(), message: "msg_plan".into(), step: None, at: 0 };
+    show(&mut stage, ROOT, item, Beside::Over, &mut Tx::default());
+    poll(&mut stage, &mut Tx::default());
+    let mut page = drawn(stage, (1240.0, 760.0));
+    let gone = words(&mut page);
+    assert!(gone.contains("isn't loaded here"), "{gone}");
+    page.update(move |s, tx| {
+        s.store.apply(Update::Messages { session: ROOT.into(), messages, older: false });
+        assert!(poll(s, tx), "it is drawn again");
+    });
+    page.frame(1.0 / 60.0);
+    assert!(page.find("picture").is_some());
+}
+
 #[test]
 fn a_move_is_told_by_what_the_server_sends() {
     let folder = "/work/lighthouse";

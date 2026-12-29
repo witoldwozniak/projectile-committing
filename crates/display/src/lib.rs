@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use types::{Command, Item, Profile, Refusal, Ticket, Time, Update, tracker};
 
+mod attached;
 mod canvas;
 mod changes;
 mod comment;
@@ -65,6 +66,7 @@ pub struct State {
     files: files::Files,
     folders: folder::Folders,
     changes: changes::All,
+    attached: attached::Attached,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
     comments: comment::Comments,
@@ -778,7 +780,8 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
             Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
             Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
             Item::Changes { since } => changes::need(s, &changes::Id::Since(seen.directory.clone(), *since)),
-            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } | Item::Duel { .. } => {}
+            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } | Item::Duel { .. } | Item::Picture { .. } => {
+            }
             Item::Asked { request, path } => changes::need(s, &changes::Id::Asked(request.clone(), path.clone())),
         }
     }
@@ -792,6 +795,9 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         let is = |item: &&Item| matches!((item, id), (Item::Asked { request, path }, changes::Id::Asked(a, b)) if (request, path) == (a, b));
         items.iter().any(is)
     });
+    let pictures: Vec<&Item> =
+        seen.iter().map(|seen| &seen.item).filter(|item| matches!(item, Item::Picture { .. })).collect();
+    unmarked |= attached::need(s, &pictures);
     reveal(s, &seen, tx);
     let saves = files::save(s, tx);
     left(s);
