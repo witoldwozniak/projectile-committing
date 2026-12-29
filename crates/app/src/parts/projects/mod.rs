@@ -62,6 +62,9 @@ impl ProjectsHost for App {
     fn focused(&self) -> bool {
         self.focused
     }
+    fn listed(&self) -> bool {
+        self.lists == (true, true)
+    }
     fn same_folders(&self) -> bool {
         self.agents.is_here()
     }
@@ -209,6 +212,7 @@ pub fn taskbar(s: &App, _: &Pal) -> El {
 
 /// Home, or the page for usage or settings, under what went wrong.
 pub fn home(s: &App, p: &Pal, places: Places) -> El {
+    let places = Places { provider: ::text_box::without_provider(s, s.here()), ..places };
     let page = ::projects::view_page(s, places).grow(1.0).min_h(0.0);
     col().key("start").children(troubles(s, p, s.trouble())).child(page)
 }

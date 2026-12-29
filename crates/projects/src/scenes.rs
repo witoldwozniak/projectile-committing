@@ -21,6 +21,9 @@ impl ProjectsHost for Window {
         #[cfg(not(test))]
         true
     }
+    fn listed(&self) -> bool {
+        true
+    }
     fn same_folders(&self) -> bool {
         true
     }
@@ -93,6 +96,7 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("projects/home", "What waits, a card for each project, and what happened", WINDOW, start, draw),
+        Scene::new("projects/first", "Nothing was written yet, and there is no project", (900.0, 520.0), first, draw),
         Scene::new("projects/work", "Tasks to start, and reports to ask for", (1300.0, 1300.0), work, draw),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
         Scene::new("projects/asked", "A question with its answers, in a note and on Home", WINDOW, asked, draw),
@@ -178,6 +182,12 @@ pub(crate) fn start(look: Look) -> Window {
     stage.hear_tracker(tracker::Update::All(sample::night()));
     stage.place = Place::Home;
     poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+fn first(look: Look) -> Window {
+    let mut stage = Stage::new(State::default(), look, &[], Place::Home);
+    stage.store.waits = types::Waits::Known;
     stage
 }
 

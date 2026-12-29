@@ -48,7 +48,7 @@ pub use choice::now as choice;
 pub use draft::{Draft, Picked, Unsent};
 pub use keep::{Broken, restore, save};
 pub use menu::{Kind, open};
-pub use provider::Connects;
+pub use provider::{Connects, view as without_provider};
 pub use scenes::scenes;
 pub use submit::send;
 pub use written::{Attached, Chip, Written};

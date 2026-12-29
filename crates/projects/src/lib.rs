@@ -10,6 +10,7 @@ mod channels;
 mod columns;
 mod doing;
 mod finder;
+mod first;
 mod home;
 mod icons;
 pub mod kept;
@@ -122,6 +123,9 @@ pub trait ProjectsHost: Host {
     /// Whether the window has the focus, so that the user sees what is on it.
     fn focused(&self) -> bool;
 
+    /// Whether the harness has said which projects and conversations there are.
+    fn listed(&self) -> bool;
+
     /// Whether the harness runs on the computer of the window, so that a folder that is picked here is there too.
     fn same_folders(&self) -> bool;
 
@@ -177,6 +181,8 @@ fn keep<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Kept)) {
 /// place is `None`. One that has nothing has no heading either.
 #[derive(Default)]
 pub struct Places {
+    /// What to do while no model provider is connected. It is one of the first steps, and has no heading of its own.
+    pub provider: Option<El>,
     /// The summary of all projects. The "Overview assistant" part fills it.
     pub overview: Option<El>,
     /// Tasks that run, and the button that asks for a report. The "Tasks" part fills it.

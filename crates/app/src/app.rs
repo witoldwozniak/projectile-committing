@@ -91,13 +91,15 @@ pub struct App {
     directory: String,
     /// [`Launch::by_chance`].
     by_chance: bool,
+    /// The folders that the person opened in this window, which are projects before anything was said there.
+    opened: Vec<String>,
     /// The last thing that went wrong outside a conversation.
     pub problem: Option<String>,
     pub missing: crate::missing::Part,
     /// The person can see the window. The system says so when it changes.
     pub focused: bool,
     /// Whether all projects and all conversations were listed once.
-    lists: (bool, bool),
+    pub lists: (bool, bool),
     /// Sessions that were deleted, and what was said, that the window has yet to act on. The store knows of both.
     gone: Vec<String>,
     news: Vec<Update>,
@@ -161,6 +163,7 @@ impl App {
             last: HashMap::new(),
             directory: launch.directory.clone(),
             by_chance: launch.by_chance,
+            opened: Vec::new(),
             problem,
             focused: false,
             lists: (false, false),
@@ -171,6 +174,8 @@ impl App {
             closing: None,
             right_click: None,
         };
+        let home = std::env::home_dir().filter(|_| app.agents.is_here());
+        app.store.projects.at_home_in(home.and_then(|home| home.into_os_string().into_string().ok()));
         // First, because in a conversation that is open already a draft brings no picks along.
         text_box::restore(&mut app);
         if app.text_box.state.draft(&id).is_none() {
@@ -500,6 +505,10 @@ impl App {
 
     /// Starts a conversation in the project in the folder `home`. The harness hears of it with its first message.
     pub fn open_new(&mut self, home: String, tx: &mut Tx) {
+        if !self.opened.contains(&home) {
+            self.opened.push(home.clone());
+            self.arrange();
+        }
         let blank = self.blank(|draft| self.home_of(draft) == home);
         self.open_blank(blank, home, tx);
     }
@@ -759,6 +768,7 @@ impl App {
         let shown = |draft: &&Draft| self.store.session(&draft.session).is_some() || self.is_draft(draft);
         let drafts = self.text_box.state.drafts().filter(shown).map(|draft| self.home_of(draft).to_owned());
         let around = self.store.projects.around(&self.directory).to_owned();
+        let drafts = drafts.chain(self.opened.iter().cloned());
         let open: HashSet<String> = drafts.filter(|home| *home != around).collect();
         let mut open: Vec<String> = open.into_iter().collect();
         open.sort_unstable();

@@ -11,7 +11,7 @@ use types::{Message, State as Doing, Waits};
 use crate::asks::Stops;
 use crate::bits::{self, count};
 use crate::doing::{Goings, Sum, goings, pressing, sums, words};
-use crate::{Places, ProjectsHost, asks, finder, icons, notes, settled, timeline, work};
+use crate::{Places, ProjectsHost, asks, finder, first, icons, notes, settled, timeline, work};
 
 /// The narrowest that a project's card gets before they stand in fewer columns, and the most columns that the page has.
 const CARD: f32 = 260.0;
@@ -26,7 +26,9 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
         col().key(key.to_owned()).w_full().gap(space::S).child(bits::title(look, words)).children(content)
     };
     // What nobody else drew comes from the tracker's records.
+    let (first, provider) = (first::begins(s), places.provider);
     let places = Places {
+        provider: None,
         tasks: places.tasks.or_else(|| tasks(s)),
         timeline: places.timeline.or_else(|| timeline::view(s)),
         reports: places.reports.or_else(|| reports(s)),
@@ -36,7 +38,14 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     };
     let without = asks::without_record(s).map(|words| bits::note(look, words).wrap());
     let projects = cards(s).into_iter().chain(without).collect();
-    let mut all = vec![section("waits", "Waits for you", waits(s)), section("projects", "Projects", projects)];
+    let mut all = match waits(s) {
+        // What waits is seen even before the first message.
+        None if first => vec![section("first", "First steps", first::steps(s, provider))],
+        waits => vec![section("waits", "Waits for you", waits.unwrap_or_else(|| vec![bits::note(look, "Nothing.")]))],
+    };
+    if !(first && s.store().projects.order().is_empty()) {
+        all.push(section("projects", "Projects", projects));
+    }
     all.extend(places.filled().into_iter().map(|(key, title, content)| section(key, title, vec![content])));
     timeline::watch(s, bits::page(look, "home", all))
 }
@@ -47,7 +56,8 @@ fn card(look: &look::Look) -> El {
 
 // What waits
 
-fn waits<H: ProjectsHost>(s: &H) -> Vec<El> {
+/// `None`: nothing waits.
+fn waits<H: ProjectsHost>(s: &H) -> Option<Vec<El>> {
     let look = s.look();
     let store = s.store();
     let requests = store.requests().iter().map(|request| {
@@ -71,10 +81,11 @@ fn waits<H: ProjectsHost>(s: &H) -> Vec<El> {
     let note = match store.waits {
         Waits::Unsure => Some("Something else may wait, but the server didn't say."),
         Waits::Unknown => Some("Looking for what waits for you."),
-        Waits::Known => rows.is_empty().then_some("Nothing."),
+        Waits::Known if rows.is_empty() => return None,
+        Waits::Known => None,
     };
     rows.extend(note.map(|words| bits::note(look, words)));
-    vec![col().w_full().gap(space::XS).motion(motion::ASIDE).children(rows)]
+    Some(vec![col().w_full().gap(space::XS).motion(motion::ASIDE).children(rows)])
 }
 
 fn waiting<H: ProjectsHost>(
@@ -115,7 +126,7 @@ fn cards<H: ProjectsHost>(s: &H) -> Vec<El> {
     let look = s.look();
     let order = s.store().projects.order();
     if order.is_empty() {
-        let lost = s.store().offline.is_some();
+        let lost = s.store().offline.is_some() || s.listed();
         return if lost { Vec::new() } else { vec![bits::note(look, "Loading the projects.")] };
     }
     let goings = goings(s);

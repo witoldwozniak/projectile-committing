@@ -617,7 +617,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         _ => None,
     };
     let hint = hint.map(|words| {
-        let words = bits::note(look, words).wrap();
+        let words = bits::note(look, words).wrap().shrink().min_w(0.0);
         let words = if problem.is_some() { words.color(look.failed).role("alert") } else { words };
         row().w_full().px(space::S).py(space::S).child(words)
     });

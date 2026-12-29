@@ -237,6 +237,8 @@ fn projects_keep_their_order_and_the_started_folder_is_among_them() {
 #[test]
 fn a_folder_inside_the_started_repository_is_not_a_project_of_its_own() {
     let mut app = app();
+    // Whoever runs the test has a home folder in that repository.
+    app.store.projects.at_home_in(None);
     let repository = json!({"id": "p", "canonical": "/", "vcs": "git", "time": {}});
     hear(&mut app, Incoming::Projects(vec![parse_project(&repository).unwrap()]));
     hear(&mut app, Incoming::Sessions { sessions: Vec::new(), epoch: 0 });
@@ -869,6 +871,13 @@ fn a_home_folder_that_nobody_named_is_no_project() {
     };
     assert_eq!(shown(false), ["/lamp", "/work"]);
     assert_eq!(shown(true), ["/lamp"]);
+
+    let mut app = app();
+    app.by_chance = true;
+    arrive(&mut app, Vec::new());
+    app.go(Place::New("/notes".into()), &mut Tx::default());
+    app.go(Place::Home, &mut Tx::default());
+    assert_eq!(app.store.projects.order(), ["/notes"], "nothing was said there yet");
 }
 
 /// Somebody else changed the task just then. The window stops it again, so there is nothing to tell.

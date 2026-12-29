@@ -389,6 +389,35 @@ fn a_folder_becomes_a_project_by_its_whole_path() {
 }
 
 #[test]
+fn home_shows_the_first_steps_until_somebody_wrote() {
+    let begin = || {
+        let mut stage: Window = host::Stage::new(State::default(), Look::dark(), &[], Place::Home);
+        stage.store.waits = types::Waits::Known;
+        stage
+    };
+    let mut drawn = drawn(begin());
+    let said = words(&mut drawn);
+    assert!(said.contains("First steps") && said.contains("Write to an agent"), "{said}");
+    assert!(!said.contains("Loading") && !said.contains("Nothing."), "{said}");
+    assert!(drawn.find("first-conversation").is_none(), "there is no project yet");
+    click(&mut drawn, "first-folder");
+    assert!(drawn.state.part.finder.is_some());
+
+    let mut stage = begin();
+    stage.store.arrange(&["/work/lamp".into()]);
+    let mut drawn = self::drawn(stage);
+    assert!(drawn.find("first-folder").is_none() && words(&mut drawn).contains("Projects"));
+    click(&mut drawn, "first-conversation");
+    assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New("/work/lamp".into()))));
+
+    // What waits comes first, and later it is as ever.
+    let mut stage = begin();
+    stage.store.waits = types::Waits::Unsure;
+    assert!(words(&mut self::drawn(stage)).contains("Something else may wait"));
+    assert!(!words(&mut self::drawn(start(Look::dark()))).contains("First steps"));
+}
+
+#[test]
 fn a_folder_with_everything_in_it_opens_only_when_the_user_means_it() {
     let mut drawn = drawn(project(Look::dark()));
     let mut enter = |typed: &str| {
