@@ -126,7 +126,7 @@ async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Ref
             Update::Listed { ticket, entries: entries(&listed)? }
         }
         What::Read { directory, path } => {
-            let bytes = content(server, &directory, &path).await.map_err(failed)?;
+            let bytes = content(server, &directory, &path).await.map_err(|error| unread(&path, &error))?;
             let bytes = bytes.ok_or_else(|| no_file(&path))?;
             let mime = mime(&path, &bytes);
             let data = data_url(mime, &bytes);
@@ -136,7 +136,12 @@ async fn read(server: &Server, ticket: Ticket, what: What) -> Result<Update, Ref
             Update::File { ticket, file, version: version(&bytes) }
         }
         What::Write { directory, path, text, from } => {
-            let before = content(server, &directory, &path).await.map_err(failed)?;
+            if text.len() > LARGEST {
+                let (now, most) = (text.len().div_ceil(1 << 20), LARGEST >> 20);
+                let why = format!("it is {now} MB now, and one of more than {most} MB couldn't be opened again.");
+                return Err(Refusal::Failed(format!("{path} wasn't written: {why}")));
+            }
+            let before = content(server, &directory, &path).await.map_err(|error| unread(&path, &error))?;
             let now = before.as_deref().map(version);
             if now != from {
                 if now.is_none() {
@@ -204,10 +209,24 @@ pub(crate) fn change(row: &Value) -> Option<Change> {
     })
 }
 
+/// The largest file that is read, and so the largest that is written: one that can't be read again would be lost to its
+/// editor.
+pub const LARGEST: usize = 64 << 20;
+
+fn too_large(path: &str) -> Refusal {
+    Refusal::Failed(format!("{path} is larger than {} MB.", LARGEST >> 20))
+}
+
+/// Why a file wasn't read, without the address that was asked.
+fn unread(path: &str, error: &WireError) -> Refusal {
+    if let WireKind::TooLarge { .. } = error.kind { too_large(path) } else { refusal(error) }
+}
+
 /// `None`: there is no such file.
 pub(crate) async fn content(server: &Server, directory: &str, path: &str) -> Result<Option<Vec<u8>>, WireError> {
     let parts: Vec<String> = path.split('/').map(encode).collect();
-    match server.get_bytes(&format!("/api/fs/read/{}{}", parts.join("/"), location_query(Some(directory)))).await {
+    let address = format!("/api/fs/read/{}{}", parts.join("/"), location_query(Some(directory)));
+    match server.get_bytes_with_limit(&address, LARGEST as u64).await {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if is_no_file(&error) => Ok(None),
         Err(error) => Err(error),

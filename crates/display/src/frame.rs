@@ -294,7 +294,8 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
         })
     };
     // Over the window, because a deleted file can't have a tab.
-    let left = s.directory(session).map(|directory| s.display().files.stuck_in(&directory)).unwrap_or_default();
+    let left = |directory: String| [s.left(&directory), s.display().files.stuck_in(&directory)].concat();
+    let left = s.directory(session).map(left).unwrap_or_default();
     let left = left.into_iter().map(|path| {
         let (session, item) = (session.to_owned(), Item::File { path: path.clone(), lines: None });
         look::button(look, &format!("open-left-{path}"), &path).on_press(move |s: &mut H, tx: &mut Tx| {

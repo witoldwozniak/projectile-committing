@@ -3,10 +3,11 @@ import "@univerjs/preset-sheets-core/lib/index.css"
 import english from "@univerjs/preset-sheets-core/locales/en-US"
 import { CommandType, LocaleType, createUniver } from "@univerjs/presets"
 import type { ICellData, IWorkbookData } from "@univerjs/presets"
-import { connect, stay } from "../frame"
+import { connect, redoWithBoth, stay } from "../frame"
 import "./style.css"
 
 stay()
+redoWithBoth("y")
 
 const { univerAPI: api } = createUniver({
   locale: LocaleType.EN_US,
