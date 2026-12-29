@@ -2151,8 +2151,8 @@ fn what_the_user_writes_in_goes_away_under_their_hands() {
     let mut page = drawn(stage, LONE);
     click(&mut page, "comment-words");
     types(&mut page);
-    assert_eq!(page.state.part.comment.as_ref().map(|comment| &*comment.words.text), Some("x"));
-    too_late(&mut page, letter(), |s| s.part.comment = None);
+    assert_eq!(page.state.part.comments.of(ROOT).map(|comment| &*comment.words.text), Some("x"));
+    too_late(&mut page, letter(), |s| _ = s.part.comments.take(ROOT));
     // The address of a page.
     let mut stage = one(Look::dark(), Item::Web { address: "https://example.org/".into(), profile: Profile::Agents });
     stage.part.web.stand_in(PAGE.as_bytes());
@@ -2168,7 +2168,7 @@ fn what_the_user_writes_in_goes_away_under_their_hands() {
     click(&mut page, "comment-words");
     page.key(KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
     types(&mut page);
-    assert!(page.state.part.comment.is_none());
+    assert!(page.state.part.comments.is_empty());
 }
 
 #[test]

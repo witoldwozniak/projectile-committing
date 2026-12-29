@@ -205,7 +205,7 @@ impl Files {
     }
 
     /// What the user typed and no file has.
-    fn unsaved(&self) -> impl Iterator<Item = (&Id, &Shared)> {
+    pub fn unsaved(&self) -> impl Iterator<Item = (&Id, &Shared)> {
         let words =
             self.known.iter().filter_map(|(id, known)| Some((id, &known.content.as_ref()?.text.as_ref()?.shared)));
         words.filter(|(_, shared)| shared.keeps())
@@ -227,7 +227,10 @@ impl Files {
             (self.left, known.problem) = (true, None);
             // Two windows may have left something of the same file.
             if let Some(words) = known.words_mut().filter(|words| words.shared.keeps()) {
-                words.shared.left_too(unsaved);
+                // A crash can leave the same twice: before the window lets go of what it took over.
+                if !words.shared.to_keep().contains(&unsaved) {
+                    words.shared.left_too(unsaved);
+                }
                 continue;
             }
             let (kind, shared) = (kind::of(&path, Some(&unsaved.text)), Shared::left(unsaved, now));
@@ -367,10 +370,10 @@ impl File {
 /// What an earlier window left of a file.
 #[derive(Serialize, Deserialize)]
 pub struct Left {
-    directory: String,
-    path: String,
+    pub directory: String,
+    pub path: String,
     #[serde(flatten)]
-    unsaved: Unsaved,
+    pub unsaved: Unsaved,
 }
 
 impl Words {

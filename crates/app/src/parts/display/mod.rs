@@ -10,6 +10,7 @@ use serde_json::Value;
 use types::{Item, Update};
 
 use crate::app::{App, Page};
+use crate::crash;
 
 mod editors;
 
@@ -113,8 +114,14 @@ pub fn show(s: &mut App, item: Item, how: Beside, tx: &mut Tx) {
 }
 
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
+    if let Update::Connected = update {
+        crash::take_over(s);
+    }
     display::hear(s, update, tx);
     editors::hear(s, update, tx);
+    if let Update::Connected = update {
+        crash::took_over(s);
+    }
 }
 
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
@@ -132,6 +139,11 @@ pub fn quit(s: &mut App, tx: &mut Tx) {
 /// The files that something the person did is on its way to.
 pub fn saving(s: &App) -> Vec<String> {
     display::saving(s).into_iter().chain(::editors::saving(&s.display.editors.state)).collect()
+}
+
+/// Whether [`to_keep`] has all that was typed. Not when what an earlier window left can't be read: that stays in its place.
+pub fn keeps_all(s: &App) -> bool {
+    display::keeps(s) && ::editors::to_keep(&s.display.editors.state).is_some()
 }
 
 /// What to keep for the next window, and under which name.

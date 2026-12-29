@@ -1,0 +1,466 @@
+//! What stays when the window crashes or is killed: copies of all that was typed on the display and that no file has. When
+//! the window closes as it should, `App::quit` keeps the same in `window.json`, and the copies go.
+//!
+//! Each window has a folder of its own for them beside `window.json`, with one file for each thing. So only what changed is
+//! written, and a thread of its own does that. The window holds a lock on the folder for as long as it lives, whatever ends
+//! it. A folder that nobody holds is of a window that crashed, and the next one takes over what is in it. It deletes that
+//! only once it has written copies of its own.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{self, File, TryLockError};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use host::Host as _;
+use rune::{Tx, Waker};
+use serde_json::{Value, json};
+
+use crate::app::App;
+use crate::kept;
+
+/// Seconds between two looks at what changed. A look compares texts and copies nothing.
+const EVERY: f64 = 0.7;
+/// One that took long to write rests this many times as long, so that a large file isn't written all the time.
+const RESTS: u32 = 10;
+/// How long to wait when nothing could be written: the disk may be full.
+const AGAIN: Duration = Duration::from_secs(10);
+
+/// In the window's folder: the folders of all windows.
+const FOLDER: &str = "unsaved";
+/// In the folder of a window. The window holds it.
+const LOCK: &str = ".lock";
+
+type Make = Box<dyn FnOnce() -> Value + Send>;
+
+enum Message {
+    /// `None`: it is saved, so the copy goes.
+    Copy(String, Option<Make>),
+    /// What earlier windows left, in these folders and in `window.json`, is in this window now. Its copies came before this.
+    TookOver(Vec<Dead>),
+    /// The window closes. Whether the copies are still needed.
+    End(bool),
+}
+
+enum Said {
+    /// They can't be written, and why.
+    Failed(String),
+    /// All that was taken over has copies here.
+    Written,
+}
+
+/// The copies of this window.
+#[derive(Default)]
+pub struct Copies {
+    /// When to look the next time.
+    next: f64,
+    took_over: bool,
+    /// What it took over from, until that is handed on.
+    dead: Vec<Dead>,
+    writer: Option<Writer>,
+}
+
+#[cfg(test)]
+impl Copies {
+    /// What the system does when the process ends. Here the thread would live on for a moment.
+    pub fn ends_with_the_process(&mut self) {
+        let Some(Writer { to, thread, .. }) = self.writer.take() else { return };
+        drop(to);
+        thread.join().unwrap();
+    }
+}
+
+struct Writer {
+    to: Sender<Message>,
+    said: Receiver<Said>,
+    thread: JoinHandle<()>,
+}
+
+/// The folder of a window that isn't there any more. This one holds it now.
+struct Dead {
+    folder: PathBuf,
+    /// Those that were read.
+    files: Vec<PathBuf>,
+    _lock: File,
+}
+
+/// Takes over what windows that crashed left. Does it once, so call it as soon as there is a connection to save it with, and
+/// before what is in `window.json` is taken in: that can be older.
+pub fn take_over(s: &mut App) {
+    if std::mem::replace(&mut s.crash.took_over, true) {
+        return;
+    }
+    let (found, problem) = dead(s.kept.folder());
+    let mut problems: Vec<String> = problem.into_iter().collect();
+    for (mut dead, copies) in found {
+        for (file, copy) in copies {
+            let taken = copy.and_then(|(name, what)| match name.split_once(' ') {
+                Some(("display", _)) => display::copies::take_over(s, what),
+                Some(("editors", _)) => editors::copies::take_over(s, what),
+                _ => Err(format!("nobody knows \"{name}\"")),
+            });
+            match taken {
+                Ok(()) => dead.files.push(file),
+                Err(why) => problems.push(format!("{} can't be read, and stays there: {why}.", file.display())),
+            }
+        }
+        s.crash.dead.push(dead);
+    }
+    if !problems.is_empty() {
+        tell(s, format!("Something that you typed before the app crashed may be missing. {}", problems.join(" ")));
+    }
+}
+
+/// All that earlier windows left is taken in, also from `window.json`. It goes as soon as this window has copies of it.
+pub fn took_over(s: &mut App) {
+    let dead = std::mem::take(&mut s.crash.dead);
+    if !dead.is_empty() || waits(s) {
+        look(s);
+        send(s, Message::TookOver(dead));
+    }
+}
+
+fn waits(s: &App) -> bool {
+    display::copies::waits(s) || editors::copies::waits(&s.display.editors.state)
+}
+
+/// Has copies written of what changed.
+pub fn poll(s: &mut App, tx: &mut Tx) {
+    let said: Vec<Said> = s.crash.writer.iter().flat_map(|writer| writer.said.try_iter()).collect();
+    for said in said {
+        match said {
+            Said::Failed(why) => unkept(s, &why),
+            Said::Written => {
+                display::copied(s);
+                editors::copies::written(s);
+            }
+        }
+    }
+    if s.clock < s.crash.next {
+        if waits(s) {
+            tx.wake_after(Duration::from_secs_f64(s.crash.next - s.clock));
+        }
+        return;
+    }
+    s.crash.next = s.clock + EVERY;
+    look(s);
+}
+
+/// Hands on what changed since the last look.
+fn look(s: &mut App) {
+    let shown = display::copies::changed(s).into_iter().map(|(name, make)| (format!("display {name}"), make));
+    let edited = editors::copies::changed(&mut s.display.editors.state);
+    let edited = edited.into_iter().map(|(name, make)| (format!("editors {name}"), make));
+    let changed: Vec<_> = shown.chain(edited).collect();
+    changed.into_iter().for_each(|(name, make)| send(s, Message::Copy(name, make)));
+}
+
+/// The window closes. `kept`: all of it is in `window.json`.
+pub fn end(s: &mut App, kept: bool) {
+    if !kept {
+        look(s);
+    }
+    let Some(Writer { to, said, thread }) = s.crash.writer.take() else { return };
+    // When the thread is gone, it wrote what it could.
+    to.send(Message::End(!kept)).ok();
+    thread.join().ok();
+    for said in said.try_iter().filter(|_| !kept) {
+        if let Said::Failed(why) = said {
+            crate::app::last_words(&format!("What you typed in a file and wasn't saved is lost. {why}"));
+        }
+    }
+}
+
+fn send(s: &mut App, message: Message) {
+    let writer = match s.crash.writer.take() {
+        Some(writer) => writer,
+        None => match start(s.kept.folder(), s.waker.clone()) {
+            Ok(writer) => writer,
+            Err(why) => return unkept(s, &why),
+        },
+    };
+    match writer.to.send(message) {
+        Ok(()) => s.crash.writer = Some(writer),
+        // The next copy starts another one.
+        Err(_) => unkept(s, "What writes the copies broke."),
+    }
+}
+
+fn unkept(s: &mut App, why: &str) {
+    tell(s, format!("If the app crashes now, what isn't saved in a file is lost. {why}"));
+}
+
+/// Beside what is said already.
+fn tell(s: &mut App, words: String) {
+    let before = s.problem.take().filter(|before| !before.contains(&words));
+    s.say(before.map_or(words.clone(), |before| format!("{before} {words}")));
+}
+
+fn start(folder: &Path, waker: Option<Waker>) -> Result<Writer, String> {
+    let ((to, messages), (say, said)) = (channel(), channel());
+    let mut writes = Writes::new(
+        folder.to_owned(),
+        Box::new(move |what| {
+            // The window may be gone.
+            say.send(what).ok();
+            waker.iter().for_each(|waker| waker());
+        }),
+    );
+    let thread = std::thread::Builder::new().name("copies".to_owned()).spawn(move || writes.run(&messages));
+    Ok(Writer { to, said, thread: thread.map_err(|why| format!("No thread started for it: {why}."))? })
+}
+
+/// What the thread has.
+struct Writes {
+    /// The window's folder, where [`FOLDER`] is.
+    folder: PathBuf,
+    /// This window's own, once there was something to write, with the lock.
+    own: Option<(PathBuf, File)>,
+    /// What isn't written yet, by name. `None`: it goes.
+    pending: BTreeMap<String, Option<Value>>,
+    /// The long texts that each copy has in files of their own.
+    long: HashMap<String, BTreeSet<String>>,
+    /// Those that rest, and until when.
+    rests: HashMap<String, Instant>,
+    /// Nothing could be written, and when to try again.
+    failed: Option<(String, Instant)>,
+    /// Where earlier windows left something, until this one has copies of it. `None`: nothing waits for that.
+    dead: Option<Vec<Dead>>,
+    say: Box<dyn Fn(Said) + Send>,
+}
+
+impl Writes {
+    fn new(folder: PathBuf, say: Box<dyn Fn(Said) + Send>) -> Writes {
+        Writes {
+            folder,
+            own: None,
+            pending: BTreeMap::new(),
+            long: HashMap::new(),
+            rests: HashMap::new(),
+            failed: None,
+            dead: None,
+            say,
+        }
+    }
+
+    fn run(&mut self, messages: &Receiver<Message>) {
+        loop {
+            let message = match self.due() {
+                Some(due) => match messages.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                    Ok(message) => Some(message),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                },
+                None => match messages.recv() {
+                    Ok(message) => Some(message),
+                    Err(_) => return,
+                },
+            };
+            // Of several copies of the same, only the last one is written.
+            for message in message.into_iter().chain(messages.try_iter().collect::<Vec<_>>()) {
+                match message {
+                    Message::Copy(name, make) => _ = self.pending.insert(name, make.map(|make| make())),
+                    Message::TookOver(dead) => self.dead.get_or_insert_default().extend(dead),
+                    Message::End(needed) => return self.end(needed),
+                }
+            }
+            self.write(Instant::now());
+        }
+    }
+
+    /// When there is something to do without another message.
+    fn due(&self) -> Option<Instant> {
+        let rests = |name: &String| self.rests.get(name).copied().unwrap_or_else(Instant::now);
+        let first = self.pending.keys().map(rests).min()?;
+        Some(self.failed.as_ref().map_or(first, |(_, again)| first.max(*again)))
+    }
+
+    fn write(&mut self, now: Instant) {
+        if self.failed.as_ref().is_some_and(|(_, again)| now < *again) {
+            return;
+        }
+        let awake = |name: &&String| self.rests.get(*name).is_none_or(|until| now >= *until);
+        let names: Vec<String> = self.pending.keys().filter(awake).cloned().collect();
+        for name in names {
+            let what = self.pending.remove(&name).expect("it is there");
+            let start = Instant::now();
+            if let Err(why) = self.put(&name, what.as_ref()) {
+                self.pending.insert(name, what);
+                if self.failed.as_ref().is_none_or(|(before, _)| *before != why) {
+                    (self.say)(Said::Failed(why.clone()));
+                }
+                self.failed = Some((why, Instant::now() + AGAIN));
+                return;
+            }
+            self.failed = None;
+            self.rests.insert(name, Instant::now() + start.elapsed() * RESTS);
+        }
+        if self.pending.is_empty()
+            && let Some(dead) = self.dead.take()
+        {
+            for dead in dead {
+                if let Err(why) = dead.delete() {
+                    (self.say)(Said::Failed(why));
+                }
+            }
+            (self.say)(Said::Written);
+        }
+    }
+
+    fn put(&mut self, name: &str, what: Option<&Value>) -> Result<(), String> {
+        let file = format!("{}.json", &rune_core::blake3::hash(name.as_bytes()).to_hex()[..32]);
+        let Some(what) = what else {
+            // Nothing was written yet.
+            let Some((folder, _)) = &self.own else { return Ok(()) };
+            remove(&folder.join(file))?;
+            self.long.remove(name);
+            self.rests.remove(name);
+            return self.tidy();
+        };
+        if self.own.is_none() {
+            self.own = Some(own(&self.folder)?);
+        }
+        let (folder, _) = self.own.as_ref().expect("just made");
+        let aside = kept::aside(what);
+        for (long, text) in &aside.files {
+            // A name is made of the text, so one that is there has the same.
+            if !self.long.values().any(|all| all.contains(long)) {
+                kept::write_text(folder, long, text)?;
+            }
+        }
+        let text = json!({"name": name, "what": aside.rest}).to_string();
+        kept::write_text(folder, &file, &text)?;
+        self.long.insert(name.to_owned(), aside.files.into_keys().collect());
+        self.tidy()
+    }
+
+    /// Deletes the long texts that no copy has any more.
+    fn tidy(&self) -> Result<(), String> {
+        let Some((folder, _)) = &self.own else { return Ok(()) };
+        for file in list(folder)? {
+            let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if name.starts_with("text-") && !self.long.values().any(|all| all.contains(&name)) {
+                remove(&file)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn end(&mut self, needed: bool) {
+        if needed {
+            // Whatever rests or failed gets its last chance.
+            self.rests.clear();
+            self.failed = None;
+            self.write(Instant::now());
+            return;
+        }
+        let own = self.own.as_ref().map(|(folder, _)| folder);
+        let removed = own.map_or(Ok(()), |own| {
+            fs::remove_dir_all(own).map_err(|why| format!("{} can't be removed: {why}.", own.display()))
+        });
+        // What was taken over is in `window.json` too.
+        let dead = self.dead.take().into_iter().flatten().map(|dead| dead.delete());
+        for why in dead.chain([removed]).filter_map(Result::err) {
+            crate::app::last_words(&why);
+        }
+    }
+}
+
+impl Dead {
+    /// Deletes what was read, and the folder when nothing else is left in it.
+    fn delete(&self) -> Result<(), String> {
+        self.files.iter().try_for_each(|file| remove(file))?;
+        let is_copy = |file: &PathBuf| file.extension().is_some_and(|end| end == "json");
+        if list(&self.folder)?.iter().any(is_copy) {
+            return Ok(());
+        }
+        fs::remove_dir_all(&self.folder).map_err(|why| format!("{} can't be removed: {why}.", self.folder.display()))
+    }
+}
+
+/// Makes a folder for this window. No other window looks for folders meanwhile.
+fn own(folder: &Path) -> Result<(PathBuf, File), String> {
+    let all = folder.join(FOLDER);
+    let make = || {
+        let _others = kept::lock(folder)?;
+        let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let own = all.join(format!("{}-{}", started.as_nanos(), std::process::id()));
+        fs::create_dir_all(&own)?;
+        let lock = File::create(own.join(LOCK))?;
+        lock.lock()?;
+        Ok((own, lock))
+    };
+    make().map_err(|why: std::io::Error| format!("{} can't be written: {why}", all.display()))
+}
+
+/// A copy by its file, with its name.
+type Found = (PathBuf, Result<(String, Value), String>);
+
+/// The folders of windows that aren't there any more, with what is in them, and why others can't be looked at.
+fn dead(folder: &Path) -> (Vec<(Dead, Vec<Found>)>, Option<String>) {
+    let all = folder.join(FOLDER);
+    if !all.exists() {
+        return (Vec::new(), None);
+    }
+    let _others = match kept::lock(folder) {
+        Ok(lock) => lock,
+        Err(why) => return (Vec::new(), Some(format!("{} can't be read: {why}.", all.display()))),
+    };
+    let mut folders = match list(&all) {
+        Ok(folders) => folders,
+        Err(why) => return (Vec::new(), Some(why)),
+    };
+    // The names begin with when the window was opened. What is newer comes first.
+    folders.sort();
+    let (mut found, mut problems) = (Vec::new(), Vec::new());
+    for folder in folders.into_iter().rev() {
+        let lock = match File::create(folder.join(LOCK)) {
+            Ok(lock) => lock,
+            Err(why) => {
+                problems.push(format!("{} can't be read: {why}.", folder.display()));
+                continue;
+            }
+        };
+        match lock.try_lock() {
+            Ok(()) => {}
+            // That window is open.
+            Err(TryLockError::WouldBlock) => continue,
+            Err(TryLockError::Error(why)) => {
+                problems.push(format!("Nobody can tell whose {} is: {why}.", folder.display()));
+                continue;
+            }
+        }
+        match list(&folder) {
+            Ok(files) => {
+                let copies = files.into_iter().filter(|file| file.extension().is_some_and(|end| end == "json"));
+                let copies = copies.map(|file| (file.clone(), copy(&folder, &file))).collect();
+                found.push((Dead { folder, files: Vec::new(), _lock: lock }, copies));
+            }
+            Err(why) => problems.push(why),
+        }
+    }
+    (found, (!problems.is_empty()).then(|| problems.join(" ")))
+}
+
+fn copy(folder: &Path, file: &Path) -> Result<(String, Value), String> {
+    let text = fs::read_to_string(file).map_err(|why| why.to_string())?;
+    let mut copy: Value = serde_json::from_str(&text).map_err(|why| why.to_string())?;
+    kept::with_long(folder, &mut copy)?;
+    let name = copy["name"].as_str().ok_or("it has no name")?.to_owned();
+    Ok((name, copy["what"].take()))
+}
+
+fn list(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let read = fs::read_dir(folder).and_then(|all| all.map(|one| Ok(one?.path())).collect());
+    read.map_err(|why: std::io::Error| format!("{} can't be read: {why}.", folder.display()))
+}
+
+fn remove(file: &Path) -> Result<(), String> {
+    match fs::remove_file(file) {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{} can't be removed: {why}.", file.display()))
+        }
+        _ => Ok(()),
+    }
+}
