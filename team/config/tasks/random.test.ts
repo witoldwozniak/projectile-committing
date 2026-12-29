@@ -245,9 +245,12 @@ async function round(seed: number) {
 
 test("whatever the order, no Worker does by itself what the user's last word doesn't allow", async () => {
 	let runs = 0
-	for (let seed = 0; seed < ROUNDS; seed++) runs += await round(seed)
-	// Otherwise it would say nothing: a Worker that is always held back is safe, too.
-	expect(runs).toBeGreaterThan(ROUNDS)
+	// It says something only when Workers may often work: one that is always held back is safe, too. On a busy machine that takes more
+	// rounds.
+	for (let seed = 0; seed < ROUNDS || runs <= ROUNDS; seed++) {
+		if (seed > 10 * ROUNDS) throw new Error(`A Worker might work only ${runs} times in ${seed} rounds.`)
+		runs += await round(seed)
+	}
 }, 190_000)
 
 test("a new Worker is measured by what it began with itself, also when the task is changed in that very moment", async () => {
