@@ -6,6 +6,7 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, r
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
+import { mustRun, onFreePort } from "../../test-port.ts"
 import { TOKEN } from "./secrets.ts"
 import type { Rule } from "./tracker.ts"
 
@@ -125,8 +126,11 @@ export class Server {
 		await this.#serve(true)
 	}
 
-	async #serve(ours: boolean) {
-		const port = 20_000 + Math.floor(Math.random() * 20_000)
+	#serve(ours: boolean) {
+		return onFreePort((port) => this.#serveOn(port, ours))
+	}
+
+	async #serveOn(port: number, ours: boolean) {
 		this.#url = `http://127.0.0.1:${port}`
 		this.#process = Bun.spawn([join(import.meta.dir, "../../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", ...(this.#service ? ["--service"] : []), "--print-logs", "--port", String(port)], {
 			cwd: this.home,
@@ -158,15 +162,17 @@ export class Server {
 			stdout: Bun.file(join(this.home, "server.log")),
 			stderr: Bun.file(join(this.home, "server-errors.log")),
 		})
+		const said = (file: string) => readFileSync(join(this.home, file), "utf8")
 		await until("the server", async () => {
+			mustRun(this.#process!, port, () => said("server-errors.log"))
 			const plugins = await this.call("GET", "plugin").catch(() => undefined)
 			if (!ours) return plugins?.status === 200
 			const plugin = plugins?.data?.find((one: { id: string }) => one.id === "projectile-committing.setups")
 			if (plugin?.state.status === "failed") throw new Error(`The plugin doesn't load: ${plugin.state.error}`)
 			return plugin?.state.status === "active"
 		}, 30_000).catch((problem) => {
-			const end = (file: string) => readFileSync(join(this.home, file), "utf8").slice(-3000)
-			throw new Error(`${problem.message}. It says:\n${end("server-errors.log")}\n${end("server.log")}`)
+			if (this.#process!.exitCode !== null) throw problem
+			throw new Error(`${problem.message}. It says:\n${said("server-errors.log").slice(-3000)}\n${said("server.log").slice(-3000)}`)
 		})
 	}
 

@@ -2,6 +2,7 @@
 // How to set it up and use it is in README.md.
 
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { createServer } from "node:net"
 import { join } from "node:path"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, ended, send, works, type Request, type Work } from "./control.ts"
@@ -215,7 +216,7 @@ class Team {
 			if (!(await tracked(signal))) console.error(NO_TRACKER)
 		})
 		this.#server = server
-		void server.exited.then(() => this.#end.reject(new Problem(`The server stopped. Its log is in ${log}`)))
+		void server.exited.then(() => this.#end.reject(stopped()))
 		await ready(server, password, signal)
 		this.#says = says
 		// After the server, because it looks for that at once. The system ends it when this process is killed.
@@ -528,14 +529,29 @@ async function environment(token: string, password: string): Promise<Env> {
 	}
 }
 
-/** Makes sure that no other server is at the address. */
+const TAKEN = `Something already runs on ${url}. If a team or \`bun start connect\` is open in a terminal, end it there with Ctrl+C. After a crash, \`fuser -k ${PORT}/tcp\` ends the server that it left behind.`
+
+/** Why the server ended by itself. Somebody can take the port right before it does. */
+const stopped = () => new Problem(readFileSync(log, "utf8").includes(`Is port ${PORT} in use?`) ? TAKEN : `The server stopped. Its log is in ${log}`)
+
+/** How long the server of a team that was just killed may take to end. */
+const PORT_MS = 5000
+
+/** Makes sure that no other program has the port. It isn't asked anything, because it may never answer. */
 async function free(signal?: AbortSignal) {
-	const taken = await fetch(url, { signal }).then(
-		() => true,
-		() => false,
-	)
-	if (taken) throw new Problem(`Something already runs on ${url}. If a team or \`bun start connect\` is open in a terminal, end it there with Ctrl+C. After a crash, \`fuser -k ${PORT}/tcp\` ends the server that it left behind.`)
+	for (const end = Date.now() + PORT_MS; !(await isFree()); await Bun.sleep(100)) {
+		signal?.throwIfAborted()
+		if (Date.now() > end) throw new Problem(TAKEN)
+	}
 	signal?.throwIfAborted()
+}
+
+function isFree(): Promise<boolean> {
+	return new Promise((resolve, reject) => {
+		const server = createServer()
+		server.on("error", (problem: NodeJS.ErrnoException) => (problem.code === "EADDRINUSE" ? resolve(false) : reject(problem)))
+		server.listen(PORT, "127.0.0.1", () => server.close(() => resolve(true)))
+	})
 }
 
 /** Waits a moment for the tracker, so that agents have its tools from their first message on. Whether it came. Without it the
@@ -598,7 +614,7 @@ async function ready(server: Bun.Subprocess, password: string, signal?: AbortSig
 	while (Date.now() < end) {
 		signal?.throwIfAborted()
 		const patience = AbortSignal.any([AbortSignal.timeout(ANSWER_MS), ...(signal ? [signal] : [])])
-		if (server.exitCode !== null) throw new Problem(`The server stopped. Its log is in ${log}`)
+		if (server.exitCode !== null) throw stopped()
 		try {
 			const agents = await ask<{ id: string }[]>("agent", password, patience)
 			const roles = ROLES.filter((role) => !agents.some((agent) => agent.id === role))

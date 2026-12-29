@@ -2,7 +2,7 @@
 
 import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, statSync } from "node:fs"
-import { connect as reach } from "node:net"
+import { connect as reach, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { send } from "./control.ts"
@@ -749,6 +749,23 @@ test("a stop during the start ends what the start is doing", async () => {
 	expect(existsSync(project())).toBe(false)
 	expect(written("problems")).toBe("")
 })
+
+test("a port that another program has is said in words, whatever that one answers", async () => {
+	const silent = createServer()
+	const deaf = createServer((connection) => connection.destroy())
+	for (const other of [silent, deaf]) {
+		await new Promise<void>((ready) => other.listen(port, "127.0.0.1", ready))
+		const team = start("--desktop")
+		expect(await Promise.race([team.exited, Bun.sleep(10_000)])).toBe(1)
+		expect(written("problems")).toContain(`Something already runs on http://127.0.0.1:${port}.`)
+		rmSync(join(home, "problems"))
+		await new Promise((done) => other.close(done))
+	}
+	// Somebody takes it between the look and the start.
+	standIn(`console.error("Error: Failed to start server. Is port ${port} in use?"); process.exit(1)`)
+	expect(await Promise.race([start("--desktop").exited, Bun.sleep(10_000)])).toBe(1)
+	expect(written("problems")).toContain(`Something already runs on http://127.0.0.1:${port}.`)
+}, 40_000)
 
 test("a stop during the start doesn't wait for a server that never answers", async () => {
 	standIn(`require("node:net").createServer(() => require("node:fs").writeFileSync("asked", "")).listen(${port}, "127.0.0.1")`)
