@@ -55,6 +55,13 @@ mod here {
         Ok(folder.join("projectile-committing").join(name))
     }
 
+    /// `program`, without what only the window has to know.
+    fn asked(program: &str) -> Command {
+        let mut command = Command::new(program);
+        command.env_remove("OPENCODE_SERVER_PASSWORD");
+        command
+    }
+
     impl Computer for ThisComputer {
         fn ask(
             &self,
@@ -66,7 +73,7 @@ mod here {
             // Away from any project, whose settings could make it do more than answer. Nobody else puts files there.
             let alone = file("alone")?;
             std::fs::create_dir_all(&alone).map_err(|e| format!("{}: {e}", alone.display()))?;
-            let started = Command::new(program)
+            let started = asked(program)
                 .args(args)
                 .current_dir(alone)
                 .stdin(Stdio::piped())
@@ -122,6 +129,13 @@ mod here {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_program_does_not_get_the_password_of_the_server() {
+            let command = asked("cat");
+            let removed: Vec<_> = command.get_envs().filter(|(_, value)| value.is_none()).collect();
+            assert_eq!(removed, [("OPENCODE_SERVER_PASSWORD".as_ref(), None)]);
+        }
 
         #[test]
         fn a_program_is_asked_and_one_that_is_missing_is_no_error() {
