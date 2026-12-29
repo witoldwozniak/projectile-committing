@@ -137,6 +137,86 @@ fn an_approval_and_a_question_are_answered() {
     assert_eq!(replies.last().unwrap().text(), "Done.");
 }
 
+/// The agent that answers when nobody picks one is the one that the settings name, and the session has to say so.
+#[test]
+fn a_conversation_that_nobody_picked_an_agent_for_says_who_answers() {
+    let rules = json!({"rules": [{"said": "", "turns": [{"text": "Yes."}], "again": true}]});
+    let lead = "---\nmode: primary\n---\nYou lead.";
+    let settings = json!({"default_agent": "lead"}).to_string();
+    let files = [(".opencode/agents/lead.md", lead), ("opencode.json", &*settings)];
+    let mut live = Live::start(&rules, "project", &files);
+    let agent = |live: &Live, session: &str| {
+        let kept = live.ask("GET", &format!("/api/session/{session}"), &Value::Null)["data"]["agent"].clone();
+        let known = live.store.session(session).unwrap().agent.clone();
+        assert_eq!(kept.as_str(), known.as_deref(), "the window knows what the server has");
+        known
+    };
+    // At once, while the server still loads the folder. And in one that it has never seen, whose own settings name another.
+    let first = live.say_first("Hello");
+    let other = live.project.parent().unwrap().join("other");
+    std::fs::create_dir_all(other.join(".opencode/agents")).unwrap();
+    std::fs::write(other.join(".opencode/agents/guide.md"), "---\nmode: primary\n---\nYou guide.").unwrap();
+    std::fs::write(other.join("opencode.json"), json!({"default_agent": "guide"}).to_string()).unwrap();
+    let done = std::process::Command::new("git").args(["init", "-q"]).current_dir(&other).status().unwrap();
+    assert!(done.success());
+    let begin = |live: &mut Live, said: &str, folder: &std::path::Path, parent, agent: Option<&str>| {
+        let prompt = Prompt { agent: agent.map(str::to_owned), ..live.prompt(said) };
+        let place = types::agents::Place::Folder(folder.to_str().unwrap().to_owned());
+        let session = live.begin(place, parent, None, prompt);
+        live.until("the reply", |live| replies(live, &session).iter().any(|reply| reply.text() == "Yes."));
+        session
+    };
+    let project = live.project.clone();
+    let elsewhere = begin(&mut live, "Elsewhere", &other, None, None);
+    live.until("the first reply", |live| replies(live, &first).iter().any(|reply| reply.text() == "Yes."));
+    assert_eq!(agent(&live, &first).as_deref(), Some("lead"));
+    assert_eq!(agent(&live, &elsewhere).as_deref(), Some("guide"));
+    let picked = begin(&mut live, "Picked", &project, None, Some("build"));
+    assert_eq!(agent(&live, &picked).as_deref(), Some("build"));
+    let thread = begin(&mut live, "Thread", &project, Some(first.clone()), None);
+    assert_eq!(agent(&live, &thread), None, "a thread isn't led by whoever leads the conversation");
+}
+
+/// Those that were begun before the window named the agent get it with the next message of the person.
+#[test]
+fn a_conversation_from_before_gets_the_agent_with_the_next_message() {
+    // OpenCode drops a switch to the agent of the last whole reply, so there is none before the message of the person.
+    let fails = json!({"fail": {"status": 400, "message": "No"}});
+    let rules = json!({"rules": [
+        {"said": "Do it", "turns": [fails]}, {"said": "Hello", "turns": [{"text": "Yes."}], "again": true},
+    ]});
+    let lead = "---\nmode: primary\n---\nYou lead.";
+    let settings = json!({"default_agent": "lead"}).to_string();
+    let files = [(".opencode/agents/lead.md", lead), ("opencode.json", &*settings)];
+    let mut live = Live::start(&rules, "project", &files);
+    let directory = live.folder();
+    let make = |live: &Live, more: Value| {
+        let mut body = json!({"location": {"directory": directory}});
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        live.ask("POST", "/api/session", &body)["data"]["id"].as_str().unwrap().to_owned()
+    };
+    let before = make(&live, json!({}));
+    let under = make(&live, json!({"metadata": {"projectile-committing-parent": before}}));
+    let by_agent = make(&live, json!({}));
+    let origin = json!({"text": "Do it", "metadata": {"sessionOrigin": {"sessionID": before}}});
+    live.ask("POST", &format!("/api/session/{by_agent}/prompt"), &origin);
+    live.ask("POST", &format!("/api/experimental/session/{by_agent}/wait"), &Value::Null);
+    for (session, named) in [(before, true), (under, false), (by_agent, false)] {
+        live.send(Command::Open { session: session.clone(), directory: directory.clone() });
+        live.until("the session", |live| live.store.session(&session).is_some());
+        for times in 1..=2 {
+            live.say(&session, &format!("Hello {session}"), When::Now);
+            let yes = |live: &Live| replies(live, &session).iter().filter(|reply| reply.text() == "Yes.").count();
+            live.until("the reply", |live| yes(live) == times && !live.store.works(&session));
+        }
+        let info = live.ask("GET", &format!("/api/session/{session}"), &Value::Null);
+        assert_eq!(info["data"]["agent"].as_str(), named.then_some("lead"), "{info}");
+        let rows = live.ask("GET", &format!("/api/session/{session}/message"), &Value::Null);
+        let of = |kind: &str| rows["data"].as_array().unwrap().iter().filter(|row| row["type"] == *kind).count();
+        assert_eq!(of("agent-switched"), usize::from(named), "it is said once");
+    }
+}
+
 #[test]
 fn a_run_can_be_stopped() {
     let mut live = start(&turns("Talk", json!([{"text": "And so on. ".repeat(500)}])));
