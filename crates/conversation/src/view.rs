@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use host::{Beside, Place};
-use look::{Look, Mark, corner, motion, size, space, text};
+use look::{Look, Mark, Ringed, corner, motion, size, space, text};
 use rune::{El, GrowthSpec, KeyEvent, PopupItem, ScrollSpec, SelectionChange, Tx, col, el, icon, row};
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextArea};
 use rune_theme_opencode::icons as shared;
@@ -38,11 +38,14 @@ const CARD: f32 = 440.0;
 pub(crate) struct Drawing {
     pub session: Rc<str>,
     pub kit: Arc<Kit>,
+    look: Look,
     style: MarkdownStyle,
     page: Page,
     offset: i32,
     /// The agent's name, when a message doesn't say it.
     agent: String,
+    /// From [`host::Host::focused_link`].
+    link: Option<(String, String)>,
 }
 
 pub fn view_key(session: &str) -> String {
@@ -66,9 +69,11 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         session: session.into(),
         style: MarkdownStyle::from_kit(&kit).body_font(text::BODY),
         kit: Arc::clone(&kit),
+        look: *look,
         page: Page::new(&state::source(s, session), room.news.as_deref(), offset),
         offset,
         agent: agent.unwrap_or_else(|| "agent".into()),
+        link: s.focused_link().map(|(path, to)| (path.to_owned(), to.to_owned())),
     });
     let (keys, rows, count) = (Rc::clone(&d), Rc::clone(&d), d.page.rows.len());
     let (near, tail, chosen) = (session.to_owned(), session.to_owned(), list_key(session));
@@ -221,7 +226,7 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
             .items_center()
             .radius(corner::ROW)
             .hover(look.hover)
-            .focus_ring(2.0, 0.0, look.accent)
+            .ring(look)
             .child(rune::text(title.to_owned()).font(text::BODY).color(look.text).nowrap())
             .children(says.map(|says| says.truncate().shrink().min_w(0.0)))
     };
@@ -342,7 +347,7 @@ fn small_button(look: &Look, key: &str, words: &str) -> El {
         .fill(look.raised)
         .hover(look.selected)
         .press_scale(motion::PRESSED)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .child(rune::text(words.to_owned()).font(text::SMALL).color(look.text).nowrap())
 }
 
@@ -462,7 +467,7 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
         .motion(motion::TOUCH)
         .focusable(true)
         .tab_index(-1)
-        .focus_ring(1.0, -1.0, s.look().accent)
+        .ring_inside(s.look())
         .on_hover_change(move |s: &mut H, is, _: &mut Tx| {
             let pointed = &mut s.conversation_mut().room_mut(&over.0.session).pointed;
             if is {
@@ -505,7 +510,7 @@ fn heading<H: ConversationHost>(s: &H, d: &Drawing, who: &Who, time: String, ids
             .center()
             .radius(corner::ROW)
             .hover(look.selected)
-            .focus_ring(2.0, 0.0, look.accent)
+            .ring(look)
             .child(icon(glyph, 12.0).color(color))
     };
     let keep = marks().find(|(_, marks)| !marks.bookmarks.is_empty()).map(|(id, _)| {
@@ -613,8 +618,10 @@ fn disguised(look: &Look, words: &str) -> Option<El> {
 fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown {
     let session = Rc::clone(&d.session);
     let careful: Vec<String> = links::disguised(words).into_iter().map(|(_, leads)| leads).collect();
-    Markdown::new(words.trim())
-        .key(format!("text-{id}"))
+    let key = format!("text-{id}");
+    let link = d.link.as_ref().filter(|(path, _)| path.split('/').any(|part| part == key));
+    look::ringed_link(Markdown::new(words.trim()), &d.look, link.map(|(_, to)| &**to))
+        .key(key)
         .selectable(true)
         .hard_breaks(true)
         .html_as_text(true)
@@ -862,7 +869,7 @@ fn answered<H: ConversationHost>(s: &H, d: &Drawing, frame: &Frame, on: &str) ->
         .key(format!("answers-{on}"))
         .role("link")
         .focusable(true)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .min_h(dense(look, 0.0))
         .w_full()
         .gap(space::S)
@@ -942,7 +949,7 @@ fn thread<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Option<El> {
         .gap(space::S)
         .items_center()
         .radius(corner::ROW)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .child(title.truncate().shrink().min_w(0.0))
         .child(small(count, look.link).nowrap())
         .children(news)
@@ -1065,7 +1072,7 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
                 .gap(space::XS)
                 .items_center()
                 .radius(corner::ROW)
-                .focus_ring(2.0, 0.0, look.accent)
+                .ring(look)
                 .child(rune::text(words).font(text::SMALL).color(look.muted))
                 .children(failed.map(|failed| rune::text(failed).font(text::SMALL).color(look.failed)))
                 .child(icon(arrow, 12.0).color(look.muted))
@@ -1096,7 +1103,17 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
             failure_line(look, &format!("Then this {how}: {}{why}", steps::name(step)))
         }));
     }
-    inside.extend(turn.failures(talk).into_iter().map(|failure| reason(look, failure)));
+    let failures = turn.failures(talk);
+    // A key that the service refuses is said by nobody before this.
+    let is_refused = failures.iter().any(|failure| failure.kind == "provider.auth");
+    inside.extend(failures.into_iter().map(|failure| reason(look, failure)));
+    inside.extend(is_refused.then(|| {
+        let model = turn.replies(talk).next_back().and_then(|last| last.model.as_ref());
+        let service = model.map(|model| model.provider.clone());
+        small_button(look, &format!("accounts-{}", one.key), "Sign in again under \"Accounts\"")
+            .self_start()
+            .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Accounts(service.clone()), tx))
+    }));
     if turn.broke_off(talk) {
         inside.push(failure_line(look, "The answer broke off here."));
     }
@@ -1245,7 +1262,7 @@ fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, labe
         .items_center()
         .radius(corner::ROW)
         .hover(look.hover)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .child(icon(&shared::OUTLINE_BRAIN, 14.0).color(look.muted))
         .child(rune::text(label).font(text::SMALL).color(look.muted))
         .on_press(move |s: &mut H, _: &mut Tx| {
@@ -1305,7 +1322,7 @@ fn workers<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, turn: &Turn) ->
             .fill(look.sunken)
             .hover(look.raised)
             .press_scale(0.99)
-            .focus_ring(2.0, 0.0, look.accent)
+            .ring(look)
             .child(picture)
             .child(rune::text(format!("# {name}")).font(text::NAME).color(look.text).truncate().shrink().min_w(0.0))
             .children(agent.map(|agent| look::badge(look, &agent)))
@@ -1387,7 +1404,7 @@ fn changed<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, one: &Row, turn
             .px(space::XS)
             .gap(space::S)
             .items_center()
-            .focus_ring(2.0, 0.0, look.accent)
+            .ring(look)
             .child(what)
             .child(rune::spacer())
             .child(lines(look, file.lines))
@@ -1446,7 +1463,7 @@ fn compaction_row<H: ConversationHost>(s: &H, d: &Drawing, one: &Compaction) -> 
         .min_h(dense(look, 24.0))
         .gap(space::L)
         .items_center()
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .child(row().w(size::PICTURE).shrink_by(0.0).justify_center().child(icon(&shared::COLLAPSE, 14.0).color(color)))
         .child(rune::text(words).font(text::SMALL).color(color).wrap().shrink().min_w(0.0))
         .children(runs.then(|| dots(look)))

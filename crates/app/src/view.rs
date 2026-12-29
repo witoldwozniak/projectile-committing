@@ -19,6 +19,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     // Only `keyboard.rs` decides where the keyboard goes when what had it is gone.
     cx.no_focus_rescue();
+    look::rings(s.look(), cx);
     s.keyboard.draws();
     // Enter presses the button that has the keyboard, as Space does.
     cx.press_on_return();
@@ -61,6 +62,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Page::SetUp => {
             let said = troubles(s, s.trouble());
             rune::col().key("set-up-page").child(setup::view(s).grow(1.0).min_h(0.0)).children(said)
+        }
+        Page::Accounts => {
+            let said = troubles(s, s.trouble());
+            rune::col().key("accounts").child(::tools::accounts::view(s).grow(1.0).min_h(0.0)).children(said)
         }
         Page::Talk => projects::columns(s, room, |alone| chat(s, alone), || display::view(s)),
     };
@@ -333,7 +338,7 @@ mod tests {
 
     #[test]
     fn the_desktop_does_not_change_the_colors() {
-        for page in [Page::Start, Page::Talk, Page::Setup, Page::SetUp] {
+        for page in [Page::Start, Page::Talk, Page::Setup, Page::SetUp, Page::Accounts] {
             for (colors, look) in [(Colors::Dark, Look::dark()), (Colors::Lighter, Look::lighter())] {
                 let mut dark = drawn(page, colors, true);
                 let mut light = drawn(page, colors, false);

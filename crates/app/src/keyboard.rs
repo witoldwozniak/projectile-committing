@@ -62,6 +62,8 @@ pub struct Keyboard {
     on_card: bool,
     /// They wrote something since the last frame.
     writes: bool,
+    /// The link that they went to with the keys: Rune's path of its text, and where it leads.
+    link: Option<(String, String)>,
 }
 
 /// The place in the window where somebody types or reads, as Rune's path of what has the keyboard.
@@ -95,7 +97,13 @@ pub fn heard(window: El) -> El {
             if hits_enter_again(s, pressed, tx) || hits_enter_unaware(s, pressed, tx) {
                 return true;
             }
-            begin_line(s, pressed, tx);
+            if begins_line(s, pressed, tx) {
+                return true;
+            }
+            if pressed.key == Key::Tab {
+                // To see where the keyboard is then, for the ring of a link.
+                tx.wake_after(Duration::from_millis(16));
+            }
             s.keyboard.presses =
                 tx.focused_path().filter(|_| presses(pressed, tx)).map(|path| (path.to_owned(), tx.clock()));
             s.keyboard.writes |= matches!(pressed.key, Key::Text(_) | Key::Backspace | Key::Delete | Key::Enter);
@@ -109,7 +117,24 @@ pub fn heard(window: El) -> El {
         })
 }
 
+/// Notes which link has the keyboard. Returns whether that is another one now.
+pub fn link(s: &mut App, tx: &Tx) -> bool {
+    let own = |path: &str| path.rsplit('/').next().map(key_of);
+    let link = tx.focused_path().zip(tx.focused()).filter(|(path, key)| {
+        // For anything else, both name the same.
+        tx.focus_visible() && own(path).as_deref() != Some(key)
+    });
+    let link = link.map(|(path, to)| (path.to_owned(), to.to_owned()));
+    let changed = s.keyboard.link != link;
+    s.keyboard.link = link;
+    changed
+}
+
 impl Keyboard {
+    pub fn link(&self) -> Option<(&str, &str)> {
+        self.link.as_ref().map(|(path, to)| (&**path, &**to))
+    }
+
     /// The window is about to be drawn.
     pub fn draws(&self) {
         self.acts.set(false);
@@ -118,6 +143,12 @@ impl Keyboard {
     /// Whether they may not have seen yet that what they typed in is gone.
     pub fn is_unaware(&self) -> bool {
         self.moved.is_some()
+    }
+
+    /// Whether they were writing over a card in the chat of `session`.
+    pub fn wrote_on_card_of(&self, session: &str) -> bool {
+        let here = |place: &Place| place.written && place.path.split('/').any(|part| part == foot_key(session));
+        self.place.as_ref().is_some_and(here)
     }
 
     /// The person writes in a chat although the keyboard is on its card, so that is their place now.
@@ -366,6 +397,9 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => Some(s.talks_in().to_owned()).filter(|chat| s.writes_in(chat)),
     };
     let Some(chat) = chat else { return false };
+    if s.keyboard.begins_a_line && takes_back(ev) {
+        return true;
+    }
     if std::mem::take(&mut s.keyboard.begins_a_line) && matches!(ev.key, Key::Text(_)) {
         end_line(s, &chat);
     }
@@ -387,7 +421,9 @@ fn unseen(s: &mut App, tx: &Tx) {
     for chat in gone {
         s.text_box.state.draft_mut(&chat).expect("it has a draft").edit.focused = false;
     }
-    ::approvals::unfocus_answers(s, tx.focused_path().unwrap_or_default());
+    let path = tx.focused_path().unwrap_or_default();
+    ::approvals::unfocus_answers(s, path);
+    ::display::unfocus(s, path);
 }
 
 /// Agents leave alone what the person types in on the display.
@@ -439,15 +475,26 @@ pub fn writes_beside(s: &App, session: &str) -> bool {
     s.keyboard.place.as_ref().filter(within).is_some_and(|place| !place.answers)
 }
 
-/// The first letter in a text box that got the keyboard by itself.
-fn begin_line(s: &mut App, pressed: &KeyEvent, tx: &Tx) {
-    if !std::mem::take(&mut s.keyboard.begins_a_line) || !matches!(pressed.key, Key::Text(_)) {
-        return;
+/// The first key in a text box that got the keyboard by itself. A letter begins a line there. What takes a letter back was meant
+/// for one that is gone, and changes nothing. Returns whether the key is done with that.
+fn begins_line(s: &mut App, pressed: &KeyEvent, tx: &Tx) -> bool {
+    if !s.keyboard.begins_a_line {
+        return false;
     }
     let in_foot = |chat: &String| tx.focus_within(&foot_key(chat));
-    if let Some(chat) = s.chats().into_iter().find(in_foot) {
+    let chat = s.chats().into_iter().find(in_foot);
+    if takes_back(pressed) {
+        return chat.is_some();
+    }
+    s.keyboard.begins_a_line = false;
+    if let Some(chat) = chat.filter(|_| matches!(pressed.key, Key::Text(_))) {
         end_line(s, &chat);
     }
+    false
+}
+
+fn takes_back(pressed: &KeyEvent) -> bool {
+    matches!(pressed.key, Key::Backspace | Key::Delete)
 }
 
 fn end_line(s: &mut App, chat: &str) {

@@ -340,10 +340,10 @@ async function run() {
 	document.addEventListener("visibilitychange", lookForNewer)
 	setInterval(lookForNewer, 60_000)
 	window.addEventListener("waits", async (event) => {
-		const waiting = new Set((event as CustomEvent<string[]>).detail.map((id) => `request/${id}`))
-		navigator.setAppBadge?.(waiting.size).catch(() => {})
+		const { known, waits, all } = (event as CustomEvent<{ known: string[]; waits: string[]; all: number }>).detail
+		navigator.setAppBadge?.(all).catch(() => {})
 		const notes = (await (await worker?.getRegistration(base))?.getNotifications()) ?? []
-		for (const note of notes) if (note.tag.startsWith("request/") && !waiting.has(note.tag)) note.close()
+		for (const note of notes) if (known.some((kind) => note.tag.startsWith(kind)) && !waits.includes(note.tag)) note.close()
 	})
 	window.addEventListener("runepanic", () => {
 		show(element("h1", "The app stopped"), element("p", "Something went wrong in it. Nothing on the computer is lost."), element("button", "Open it again", { onclick: () => location.reload() }))

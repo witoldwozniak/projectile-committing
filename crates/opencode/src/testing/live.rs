@@ -164,6 +164,11 @@ impl Live {
         live
     }
 
+    /// What the server wrote so far.
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.home.join("server.log")).expect("the server's log")
+    }
+
     /// Ends the server as a crash does.
     pub fn stop_server(&mut self) {
         self.server = None;
@@ -267,6 +272,7 @@ impl Live {
             | Update::File { ticket: about, .. }
             | Update::Written { ticket: about, .. }
             | Update::Changes { ticket: about, .. }
+            | Update::Accounts { ticket: about, .. }
             | Update::Running { ticket: about, .. } => *about == ticket,
             _ => false,
         };

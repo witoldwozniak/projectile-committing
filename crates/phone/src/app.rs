@@ -73,6 +73,16 @@ pub enum Tab {
     Chat,
 }
 
+/// What waits for the user, by the names of the notifications that tell of it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Waiting {
+    /// What the names begin with of which all are known. The others may wait, although they aren't here.
+    pub known: Vec<&'static str>,
+    pub waits: Vec<String>,
+    /// How much Home lists, also what no notification tells of. The number on the app's icon.
+    pub all: usize,
+}
+
 pub struct App {
     agents: Box<dyn Agents>,
     tracker: Box<dyn Tracker>,
@@ -83,7 +93,7 @@ pub struct App {
     /// When to ask it for the colors, and whether to ask once more when one is missing.
     colors: (Option<f64>, bool),
     /// What both said since the app was opened.
-    heard: Store,
+    pub(crate) heard: Store,
     /// What the phone knew before that, shown until the computer has told everything again.
     before: Option<Store>,
     /// When the computer was last heard.
@@ -746,10 +756,20 @@ impl App {
         Some(format!("{why} This is from {ago}."))
     }
 
-    /// The requests that wait, when all of them are known.
-    pub fn waiting(&self) -> Option<Vec<String>> {
-        let known = self.before.is_none() && self.heard.offline.is_none() && self.heard.waits == Waits::Known;
-        known.then(|| self.heard.requests().iter().map(|request| request.id.clone()).collect())
+    /// What waits for the user, for the notifications about it. `None` while it isn't known.
+    pub fn waiting(&self) -> Option<Waiting> {
+        if self.before.is_some() || self.heard.offline.is_some() || self.heard.waits != Waits::Known {
+            return None;
+        }
+        let requests = self.heard.requests().iter().map(|request| format!("request/{}", request.id));
+        let mut all = Waiting { known: vec!["request/"], waits: requests.collect(), all: projects::waiting(self) };
+        let records = &self.heard.records;
+        if records.offline.is_none() && records.iter().next().is_some() {
+            let duels = types::blind::waiting(&self.heard).into_iter();
+            all.waits.extend(duels.map(|(duel, at)| types::blind::note_name(duel, at)));
+            all.known.push("duel/");
+        }
+        Some(all)
     }
 
     /// Whether all was listed, and there is no project among it.
@@ -926,6 +946,7 @@ impl Host for App {
             Place::Request(request) => self.open_request(&request, tx),
             Place::Setup(_) => self.say("What agents have to work with is set up on the computer.".into()),
             Place::SetUp => self.say("What the app needs is set up on the computer.".into()),
+            Place::Accounts(_) => self.say("Providers are connected on the computer, on its page \"Accounts\".".into()),
         }
     }
     fn show(&mut self, item: Item, how: Beside, tx: &mut Tx) {
@@ -969,11 +990,6 @@ impl conversation::ConversationHost for App {
 }
 
 impl text_box::TextBoxHost for App {
-    fn connects(&self) -> text_box::Connects {
-        // On the computer, where the app was installed (`team/install.ts`). The phone's program runs beside that one.
-        let command = "~/.local/share/projectile-committing/app/projectile-committing connect".to_owned();
-        text_box::Connects { command, reopens: true, password: false }
-    }
     fn text_box(&self) -> &text_box::State {
         &self.text_box
     }

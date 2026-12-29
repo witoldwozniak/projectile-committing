@@ -10,6 +10,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `talk.rs` | One open session: its messages, those on their way to the server, and those that wait for the agent |
 | `authors.rs` | Who wrote a message that OpenCode calls the user's |
 | `holes.rs` | Lets a reply grow that was opened while the agent wrote it |
+| `accounts.rs` | Signing in to services with models and out again, as `opencode auth login` does it. A key goes to the server once and into nothing else |
 | `approvals.rs` | What OpenCode's client leaves out of an approval |
 | `calls.rs` | What this adapter asks of the server by itself, where OpenCode's client can't or doesn't say who asked |
 | `halts.rs`, `engine/halts.rs` | Sessions that stand still: a used-up limit, a run that was cut off, and going on later |

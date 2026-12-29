@@ -7,7 +7,8 @@ import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { BY, type Choice } from "./harness.ts"
 import { Manager, type Started } from "./manager.ts"
-import { MODES, type Mode } from "./modes.ts"
+import { pathsOf, reaches } from "../links/links.ts"
+import { allows, MODES, type Mode, rules as modeRules } from "./modes.ts"
 import { policy } from "./policy.ts"
 import { isLater, isUnreachable } from "./tracker.ts"
 import { line } from "./words.ts"
@@ -75,13 +76,22 @@ const plugin: Plugin.Plugin = {
 		 * aren't enough: some models count them from the start in each conversation. */
 		const approvedCalls = new Set<string>()
 		// Whoever woke a Worker, what counts is what it does then. `manager.holds` decides that for all of them.
-		const holds = (sessionID: string) => manager.holds(sessionID).catch((problem) => ({ effect: "ask" as const, why: `It isn't known whether this Worker may still go on, so you are asked: ${words(problem)}` }))
+		const holds = (sessionID: string): ReturnType<typeof manager.holds> => manager.holds(sessionID).catch((problem) => ({ effect: "ask" as const, why: `It isn't known whether this Worker may still go on, so you are asked: ${words(problem)}` }))
 		await ctx.permission.hook("evaluate", async (event) => {
 			// The mode that allows the least lets an agent ask the user something, too.
 			if (event.effect === "deny" || event.action === "question") return
 			if (event.source && approvedCalls.has(`${event.sessionID} ${event.source.messageID} ${event.action}`)) return
 			const held = await holds(event.sessionID)
 			if (!held) return
+			// What the lower mode allows by itself is no question. When that can't be told, it is one.
+			const allowed = async (mode: Mode, agent: string) => {
+				const { permissions } = await manager.harness.agent(ctx.location.directory, agent)
+				const paths = pathsOf(event)
+				// Its own rules may allow what a link leads to, so ../links doesn't ask about it.
+				const behind = paths && reaches({ action: event.action, paths, folder: ctx.location.directory, project: ctx.location.project.directory, rules: [...permissions, ...modeRules(mode, permissions)] })
+				return allows(mode, permissions, event.action, event.resources) && (!behind || behind.effect === "allow")
+			}
+			if (held.mode && event.agent && event.effect === "allow" && !event.metadata?.[STEP] && (await allowed(held.mode, event.agent).catch(() => false))) return
 			event.effect = held.effect
 			event.message = [held.why, event.metadata?.[STEP], event.message].filter(Boolean).join("\n")
 		})

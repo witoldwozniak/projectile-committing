@@ -61,6 +61,8 @@ flowchart TD
   - `recordings/` has conversations as OpenCode told them, for scenes and tests.
 - **`look`** has every color, corner, size, style of text and movement (`motion.rs`), and small elements that all parts share: pictures, badges,
   buttons, marks. `Look::kit()` gives Rune's own components the same look.
+  What has the keyboard gets its ring with `Ringed::ring`, or `ring_inside` where the edge is cut off. Nothing else sets one: a test in `look`
+  reads all crates for it.
 - **`host`** is what a part can ask of the window: go somewhere, show something on the display, put words into the text
   box, send a command, save a record, read and change the settings, keep something small for the next window. `Stage` is a window without a server for scenes and tests. It writes down what was
   asked of it.

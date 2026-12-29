@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use host::Place;
-use look::{Look, corner, motion, size, space};
+use look::{Look, Ringed, corner, motion, size, space};
 use rune::{El, PayloadHoverPhase, ScrollSpec, Side, Tx, col, el, row};
 
 use crate::bits::{self, Scrolled, count};
@@ -12,7 +12,7 @@ use crate::doing::{Sum, goings, sums};
 use crate::finder::{self, Mode};
 use crate::kept::{Dragged, Folder, Item, Target};
 use crate::menu::{self, Of};
-use crate::{ProjectsHost, icons, keep, open, waits};
+use crate::{ProjectsHost, icons, keep, open};
 
 /// The height that each icon has for itself.
 const SLOT: f32 = size::PROJECT + space::S;
@@ -35,7 +35,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     let here = open(s);
     let strip = Strip { s, look, sums: &sums, here: here.as_deref(), drag: s.projects().drag.as_ref() };
     let mut icons: Vec<El> = Vec::new();
-    // What waits, with the middle of its icon, to point to it when it is out of sight.
+    // What with the middle of its icon, to point to it when it is out of sight.
     let mut waits: Vec<(String, f32)> = Vec::new();
     let mut top = 0.0;
     for (at, spot) in spots.iter().enumerate() {
@@ -81,15 +81,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         .radius(corner::PROJECT)
         .fill(if at_home { look.accent } else { look.raised })
         .child(bits::glyph(look, &bits::HOME, 18.0).color(look.text));
-    let all = crate::waiting(s);
-    let unsure = waits::unsure(s);
-    let says = match (all, unsure) {
-        (0, false) => "Home".to_owned(),
-        (0, true) => "Home: something may wait for you".to_owned(),
-        (1, false) => "Home: 1 waits for you".to_owned(),
-        (n, false) => format!("Home: {n} wait for you"),
-        (n, true) => format!("Home: {n} or more wait for you"),
-    };
+    let (all, unsure) = (crate::waiting(s), crate::waiting_unsure(s));
+    let says = crate::waiting_words(s).map_or_else(|| "Home".to_owned(), |words| format!("Home: {words}"));
     let start = strip
         .slot("to-home", &says, at_home, Mark { waits: all, unsure, news: false }, start)
         .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Home, tx));
@@ -210,7 +203,7 @@ impl<H: ProjectsHost> Strip<'_, H> {
             .h(SLOT)
             .shrink_by(0.0)
             .center()
-            .focus_ring(2.0, -2.0, look.accent)
+            .ring_inside(look)
             .press_scale(motion::PRESSED)
             .child(icon)
             .child(mark)

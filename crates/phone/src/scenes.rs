@@ -6,6 +6,7 @@ use host::{Host as _, Place, Scene};
 use look::Look;
 use rune::Tx;
 use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
+use types::tracker::{self as tracked, TaskState};
 use types::{Agents, Command, Settings, Ticket, Update, Waits, Waker};
 
 use crate::app::{App, Memory, Tab};
@@ -55,6 +56,50 @@ pub(crate) fn page(name: &str) -> (String, fn(&str) -> bool) {
     (name.to_owned(), |_| false)
 }
 
+/// A duel of the user with two attempts in these states, and what belongs to it.
+fn duel(states: [TaskState; 2], choice: Option<tracked::Verdict>) -> Vec<tracked::Record> {
+    use tracked::{Author, Content, Duel, Project, ProjectState, Task, sample};
+    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let task = |id: &str, state: TaskState| {
+        let task = Task {
+            project: "project_work".into(),
+            issue: None,
+            goal: "Make the lamp turn once every ten seconds, and stop it when the door is open.".into(),
+            agent: None,
+            model: None,
+            permissions: None,
+            place: types::agents::Place::Folder("/work".into()),
+            check: String::new(),
+            state,
+            session: None,
+            commits: Vec::new(),
+            pull_requests: Vec::new(),
+            position: 1.0,
+        };
+        sample(id, Author::User, 1, Content::Task(Box::new(task)))
+    };
+    let duel = Duel {
+        project: "project_work".into(),
+        task: "task_lamp".into(),
+        attempts: vec!["task_a".into(), "task_b".into()],
+        kind_of_work: "tests".into(),
+        choice,
+    };
+    vec![
+        sample("project_work", Author::User, 1, Content::Project(is)),
+        task("task_lamp", TaskState::Working),
+        task("task_a", states[0]),
+        task("task_b", states[1]),
+        sample("duel_1", Author::User, 1, Content::Duel(duel)),
+    ]
+}
+
+fn with_duel() -> App {
+    let mut app = app(Tab::Home, 1.0);
+    app.heard.records.apply(tracked::Update::All(duel([TaskState::Working, TaskState::NeedsUser], None)));
+    app
+}
+
 fn app(tab: Tab, scale: f32) -> App {
     let mut app = App::new(
         Box::new(recorded()),
@@ -86,6 +131,7 @@ pub fn scenes() -> Vec<Scene> {
     }
     vec![
         scene!("phone/home", "What waits for the user", USUAL, app(Tab::Home, 1.0)),
+        scene!("phone/duel", "A duel that runs, which is compared on the computer", USUAL, with_duel()),
         scene!("phone/projects", "The projects and the channels of one", USUAL, app(Tab::Projects, 1.0)),
         scene!("phone/chat", "A conversation in which something waits", USUAL, app(Tab::Chat, 1.0)),
         scene!("phone/home-small", "The same on a small phone", SMALL, app(Tab::Home, 1.0)),
@@ -638,5 +684,217 @@ mod tests {
         }
         assert!(shown.contains("echo by [hidden] > lamp"), "{shown}");
         assert!(!shown.contains("bittern") && !shown.contains("marsh") && !shown.contains("7.77"), "{shown}");
+    }
+
+    /// Home says of a duel that it runs or waits, and a notification about it goes once it doesn't wait any more. Without the
+    /// tracker nobody knows that.
+    #[test]
+    fn a_duel_stands_on_home_and_its_notifications_go_when_it_is_decided() {
+        use TaskState::{Done, Failed, NeedsUser, Working};
+        use types::tracker::Verdict;
+        for (states, choice, words, waits) in [
+            ([Working, Working], None, Some("works"), &[][..]),
+            ([Working, NeedsUser], None, Some("Attempt B needs you"), &["duel/duel_1/B"]),
+            ([Done, Failed], None, Some("Choose"), &["duel/duel_1"]),
+            ([Done, Failed], Some(Verdict::Tie), None, &[]),
+        ] {
+            let mut harness = recorded();
+            harness.says.push_back(Update::Waits(types::Waits::Known));
+            let kept = Box::new(Memory::default());
+            let mut app = App::new(
+                Box::new(harness),
+                Box::new(tracker::Nowhere::default()),
+                Settings::default(),
+                kept,
+                page("a"),
+            );
+            let mut tx = Tx::default();
+            app.poll(0.0, &mut tx);
+            app.heard.records.offline = None;
+            assert_eq!(app.waiting().unwrap().known, ["request/"], "no record came yet");
+            app.heard.records.apply(types::tracker::Update::All(duel(states, choice)));
+            let all = app.waiting().unwrap();
+            assert_eq!(all.known, ["request/", "duel/"]);
+            let duels: Vec<&String> = all.waits.iter().filter(|name| name.starts_with("duel/")).collect();
+            assert_eq!(duels, waits);
+            app.heard.records.apply(types::tracker::Update::Offline("It stopped.".into()));
+            assert_eq!(app.waiting().unwrap().known, ["request/"]);
+            app.heard.records.offline = None;
+            app.go(Place::Home, &mut tx);
+            let mut drawn = drawn(app, (390.0, 4000.0));
+            let shown = host::words(&mut drawn);
+            assert_eq!(shown.contains("compared and decided on the computer"), words.is_some(), "{shown}");
+            assert!(words.is_none_or(|words| shown.lines().any(|line| line == words)), "{shown}");
+            assert!(drawn.find("task-task_lamp").is_none(), "nobody starts what was given");
+        }
+    }
+
+    /// The number on "Home", the one on its icon beside the projects and the one on the app's icon are how many stand in its
+    /// list, whatever waits. The window counts with the same function.
+    #[test]
+    fn whatever_waits_is_listed_on_home_and_counted_everywhere() {
+        use text_box::TextBoxHost as _;
+        use tracked::{Asks, Author, Content, Event, Happened, Record, sample};
+        const COORDINATOR: &str = "ses_boss";
+        const WORKER: &str = "ses_worker";
+        let session = |id: &str, parent: Option<&str>| types::Session {
+            id: id.into(),
+            parent: parent.map(str::to_owned),
+            title: id.into(),
+            directory: "/work".into(),
+            created: 1,
+            ..Default::default()
+        };
+        let later: std::rc::Rc<std::cell::RefCell<Vec<Update>>> = Default::default();
+        let hears = |app: &mut App, update: Update| {
+            later.borrow_mut().push(update);
+            app.poll(0.1, &mut Tx::default());
+        };
+        let keeps = |app: &mut App, record: Record| app.heard.records.apply(tracked::Update::Record(Box::new(record)));
+        let halts = |app: &mut App, id: &str, why: types::Halt| {
+            let halted = Some(types::Halted { why, until: None });
+            hears(app, Update::Session(Box::new(types::Session { halted, ..session(id, Some(COORDINATOR)) })));
+        };
+        let request = |id: &str, session: &str, reason: &str| {
+            let types::Ask::Approval(asks) = recordings::approval().ask else { panic!("it is an approval") };
+            let ask = types::Ask::Approval(types::Approval { message: reason.into(), ..asks });
+            Update::Asked(types::Request { id: id.into(), session: Some(session.into()), directory: None, ask })
+        };
+        // A task that needs the user, and what its Worker asked.
+        let task = |app: &mut App, id: &str, worker: Option<&str>, asks: Option<Asks>, why: &str| {
+            let mut record = duel([TaskState::NeedsUser; 2], None).swap_remove(1);
+            let Content::Task(task) = &mut record.content else { panic!("it is a task") };
+            (task.state, task.session) = (TaskState::NeedsUser, worker.map(str::to_owned));
+            keeps(app, Record { id: id.into(), ..record });
+            let by = Author::Agent(worker.unwrap_or(COORDINATOR).into());
+            let event = Event {
+                project: "project_work".into(),
+                task: Some(id.into()),
+                who: by.clone(),
+                what: Happened::Asked,
+                text: "Shall it go on?".into(),
+                why: Some(why.into()),
+                asks,
+                leads_to: None,
+                at: 2,
+            };
+            keeps(app, sample(&format!("event_{id}"), by, 2, Content::Event(event)));
+        };
+        let week = || {
+            types::Halt::UsedUp(types::UsedUp { provider: "Family".into(), limit: Some("Week".into()), renews: None })
+        };
+        const HELD: &str =
+            "A change of this task was missed, so it isn't known whether you took something away from it.";
+
+        type Change<'a> = Box<dyn Fn(&mut App) + 'a>;
+        let kinds: Vec<(&str, Change, usize, &str)> = vec![
+            ("a request", Box::new(|app| hears(app, request("per_one", COORDINATOR, ""))), 1, "git push origin lamp"),
+            (
+                "one limit in two threads",
+                Box::new(|app| ["ses_a", "ses_b"].iter().for_each(|id| halts(app, id, week()))),
+                1,
+                "2 threads wait",
+            ),
+            ("a restart", Box::new(|app| halts(app, "ses_c", types::Halt::Restart)), 1, "Stands still after a restart"),
+            (
+                "a task to agree to",
+                Box::new(|app| task(app, "task_word", None, None, "It gives more than you said.")),
+                1,
+                "It gives more than you said.",
+            ),
+            (
+                "a task whose Worker asked",
+                Box::new(|app| {
+                    hears(app, Update::Session(Box::new(session("ses_asks", Some(COORDINATOR)))));
+                    task(app, "task_talk", Some("ses_asks"), Some(Asks::Answer), "Which lamp shall it be?");
+                }),
+                1,
+                "Which lamp shall it be?",
+            ),
+            (
+                "a Worker that is held back, with the approval that its card stands for",
+                Box::new(|app| {
+                    task(app, "task_held", Some(WORKER), Some(Asks::GoOn), "This task gives everything.");
+                    hears(app, request("per_held", WORKER, HELD));
+                }),
+                1,
+                "This task gives everything.",
+            ),
+            (
+                "words of a conversation that was deleted",
+                Box::new(|app| {
+                    hears(app, Update::Session(Box::new(session("ses_gone", None))));
+                    let mut draft = text_box::Draft::new("ses_gone".into(), "/work".into());
+                    draft.edit.text = "Paint it blue.".into();
+                    app.text_box_mut().insert(draft);
+                    hears(app, Update::Gone("ses_gone".into()));
+                }),
+                1,
+                "Paint it blue.",
+            ),
+            (
+                "a duel in which the user chooses",
+                Box::new(|app| {
+                    for record in duel([TaskState::Done, TaskState::Failed], None) {
+                        keeps(app, record);
+                    }
+                }),
+                1,
+                "All attempts are through. Choose the best one",
+            ),
+        ];
+        let quiet = || {
+            let mut harness = Recorded { later: later.clone(), ..Default::default() };
+            harness.says.extend([
+                Update::Connected,
+                Update::Session(Box::new(session(COORDINATOR, None))),
+                Update::Session(Box::new(session(WORKER, Some(COORDINATOR)))),
+                Update::Projects(vec![types::Project {
+                    id: "prj".into(),
+                    name: "work".into(),
+                    directory: "/work".into(),
+                    ..Default::default()
+                }]),
+                Update::Waits(Waits::Known),
+                Update::AllSessions,
+            ]);
+            let (kept, nowhere) = (Box::new(Memory::default()), Box::new(tracker::Nowhere::default()));
+            let mut app = App::new(Box::new(harness), nowhere, Settings::default(), kept, page("a"));
+            app.poll(0.0, &mut Tx::default());
+            app.heard.records.offline = None;
+            keeps(&mut app, duel([TaskState::Working; 2], None).swap_remove(0));
+            app
+        };
+        let check = |mut app: App, number: usize, says: &[&str], kind: &str| {
+            app.go(Place::Home, &mut Tx::default());
+            let onto_icon = app.waiting().expect("all is known").all;
+            assert_eq!(onto_icon, number, "{kind}: on the app's icon");
+            let mut drawn = drawn(app, (390.0, 6000.0));
+            let shown = host::words(&mut drawn);
+            for says in says {
+                assert!(shown.contains(says), "{kind}: {says} in {shown}");
+            }
+            assert_eq!(shown.contains("Nothing."), number == 0, "{kind}: {shown}");
+            // The numbers after "Home", from top to bottom.
+            let numbers = |drawn: &mut rune::Runtime<App>| -> Vec<usize> {
+                let words = host::words(drawn);
+                let digits = |line: &str| line.chars().filter(char::is_ascii_digit).collect::<String>();
+                let named = words.lines().filter(|line| line.starts_with("Home"));
+                named.map(|line| digits(line).parse().unwrap_or(0)).collect()
+            };
+            assert_eq!(numbers(&mut drawn), [number], "{kind}: on the tab");
+            host::click(&mut drawn, "tab-projects");
+            assert_eq!(numbers(&mut drawn), [number; 2], "{kind}: beside the projects, and on the tab");
+        };
+        check(quiet(), 0, &[], "nothing");
+        for (kind, change, number, says) in &kinds {
+            let mut app = quiet();
+            change(&mut app);
+            check(app, *number, &[says], kind);
+        }
+        let mut app = quiet();
+        kinds.iter().for_each(|(_, change, ..)| change(&mut app));
+        let says: Vec<&str> = kinds.iter().map(|(.., says)| *says).collect();
+        check(app, kinds.iter().map(|(_, _, number, _)| number).sum(), &says, "all of it");
     }
 }

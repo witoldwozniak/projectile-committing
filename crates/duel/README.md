@@ -32,7 +32,8 @@ none. The choices add up to a table.
    winner pushes its work and opens a pull request, which is reviewed and merged like any other. A tie and none end the
    duel. A duel can be given up earlier, which counts as none. What each attempt took and
    cost is written down at that moment, because the winner's grows afterwards.
-   The phone hides the same things and says when a duel waits, but a duel is compared and decided on the computer.
+   The phone hides the same things, shows on Home which duels run and says when one waits, but a duel is compared and decided on the
+   computer. A note that a duel waits goes on both once it doesn't any more.
 6. **The others** are kept for a week. Then their worktrees are removed, unless something in them isn't committed or somebody still
    uses them. Their commits stay on a branch `duel/<duel>-<letter>` on this computer. The timeline and the duel say so.
 

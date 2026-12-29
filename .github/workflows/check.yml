@@ -211,13 +211,13 @@ jobs:
           key: phone-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml', 'crates/phone/bun.lock') }}
 
   # Parts side by side, because one after the other they take half an hour. Each test file is in exactly one: `kills` has
-  # those about tasks with "kill" in their name, except for the two sweeps through a duel, which are long and have a part each.
+  # those about tasks with "kill" in their name, except for the sweeps through a duel, which are long: three parts.
   # `tasks` has the others about tasks, and `rest` everything else.
   team:
     strategy:
       fail-fast: false
       matrix:
-        part: [kills, duel-kills-until, duel-kills-after, tasks, rest]
+        part: [kills, duel-kills-until-odd, duel-kills-until-even, duel-kills-after, tasks, rest]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:

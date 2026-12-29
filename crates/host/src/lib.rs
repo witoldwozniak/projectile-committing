@@ -86,6 +86,12 @@ pub trait Host: Sized + 'static {
     /// Tells the person what went wrong. It stays until they close it.
     fn say(&mut self, problem: String);
 
+    /// The link that has the keyboard: Rune's path of the text that it is in, and where it leads. `None` when the keyboard
+    /// is elsewhere, or came there by a click.
+    fn focused_link(&self) -> Option<(&str, &str)> {
+        None
+    }
+
     // Made of the above
 
     /// What the person wrote for `session` and hasn't sent.
@@ -140,6 +146,8 @@ pub enum Place {
     Setup(Option<String>),
     /// What the app itself needs from this computer.
     SetUp,
+    /// The accounts at services with models, with this service open to sign in to.
+    Accounts(Option<String>),
 }
 
 /// Where something new is shown.

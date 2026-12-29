@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use look::{Look, Mark, corner, size, space, text};
+use look::{Look, Mark, Ringed, corner, size, space, text};
 use rune::{El, ScrollSpec, Tx, col, el, row, spacer};
 use rune_kit::{Switch, TextInput};
 use serde_json::json;
@@ -12,7 +12,7 @@ use crate::found::{EnvrcState, Found, Kind, PassState, Source, Trouble};
 use crate::write::{self, Block};
 use crate::{Run, State, ToolsHost, change, change_all, decide, known, rules, secretish};
 
-const WIDTH: f32 = 960.0;
+pub(crate) const WIDTH: f32 = 960.0;
 pub const REACHES: [(Reach, &str, &str); 4] = [
     (Reach::Freely, "freely", "Freely"),
     (Reach::LookOnly, "look", "Look only"),
@@ -331,7 +331,7 @@ impl<H: ToolsHost> Page<'_, H> {
                 .label(format!("{name}: {label}"))
                 .a11y_selected(on)
                 .focusable(true)
-                .focus_ring(2.0, 0.0, look.accent)
+                .ring(look)
                 .h(24.0)
                 .px(space::S)
                 .center()
@@ -1018,7 +1018,7 @@ pub(crate) fn icon(look: &Look, key: &str, says: &str, sign: &str) -> El {
         .label(says.to_owned())
         .help(says.to_owned())
         .focusable(true)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .size(24.0, 24.0)
         .shrink_by(0.0)
         .center()

@@ -2247,14 +2247,99 @@ fn whoever_loses_their_chat_on_the_display_hears_where_their_words_are() {
         clicks(&mut drawn, &in_text_box(HERE));
         types(&mut drawn, "Half a");
         clicks(&mut drawn, &in_text_box(THERE));
-        types(&mut drawn, "blu");
+        types(&mut drawn, "blu, and as wide as it was before");
         if card {
             hears(&mut drawn, HERE, "permission.asked", approval(HERE));
         }
         hears(&mut drawn, THERE, "session.deleted", json!({}));
         let said = drawn.state.problem.clone().unwrap_or_default();
-        assert!(said.contains("What you wrote there waits in a new one, \"blu\". What you type now"), "{said}");
+        let line = "The chat on the display was deleted. Your words there are in “blu, and as wide as it w…”. What you type now \
+                    goes in here.";
+        assert_eq!(said, line);
+        // They were about to take back a letter there.
+        for key in [Key::Backspace, Key::Delete] {
+            drawn.key(KeyEvent { key: key.clone(), mods: Mods::NONE });
+            drawn.key_up(KeyEvent { key, mods: Mods::NONE });
+            frames(&mut drawn);
+        }
+        assert_eq!(text(&drawn, HERE), "Half a", "card: {card}");
         ["e", " sky"].into_iter().for_each(|words| types(&mut drawn, words));
         assert_eq!(text(&drawn, HERE), "Half a\ne sky", "card: {card}");
+        // From now on it is their message.
+        drawn.key(KeyEvent { key: Key::Backspace, mods: Mods::NONE });
+        frames(&mut drawn);
+        assert_eq!(text(&drawn, HERE), "Half a\ne sk", "card: {card}");
+        // Elsewhere that would be wrong, and where their words are still helps.
+        drawn.update(|s, tx| s.open_start(tx));
+        frames(&mut drawn);
+        let line = "The chat on the display was deleted. Your words there are in “blu, and as wide as it w…”.";
+        assert_eq!(drawn.state.problem.as_deref(), Some(line));
     }
+}
+
+/// They close the line above the text box with a click, and go on with Tab, or back with Shift+Tab. "Send" is no place to go to by
+/// that, either: the next Enter would send what they were writing.
+#[test]
+fn tab_after_a_click_never_leads_to_send() {
+    for shift in [false, true] {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "Half a");
+        drawn.update(|s, _| s.problem = Some("Something is wrong.".into()));
+        frames(&mut drawn);
+        clicks(&mut drawn, "close-problem");
+        for key in [
+            KeyEvent { key: Key::Tab, mods: Mods { shift, ..Mods::NONE } },
+            KeyEvent { key: Key::Enter, mods: Mods::NONE },
+        ] {
+            drawn.key(key);
+            frames(&mut drawn);
+        }
+        assert_eq!(text(&drawn, HERE), "Half a", "it isn't sent, with shift: {shift}");
+        let keyboard = has_keyboard(&drawn).map(|(path, _)| path).unwrap_or_default();
+        assert!(!keyboard.contains("/foot-of-"), "with shift: {shift}: {keyboard}");
+    }
+}
+
+/// They typed an address on an empty display when its conversation was deleted. Later they write over a card in another one, whose
+/// display is empty too.
+#[test]
+fn an_address_that_comes_back_takes_the_keyboard_from_nobody() {
+    let mut drawn = as_it_runs(THERE);
+    let empty = |drawn: &mut Runtime<App>, session: &str| {
+        let canvas = json!({"revision": 20, "next": 9, "front": 0, "ratio": 0.5, "sides": []});
+        hears(drawn, session, "rpc.command-center.canvas.changed", json!({"session": session, "canvas": canvas}));
+    };
+    empty(&mut drawn, HERE);
+    empty(&mut drawn, THERE);
+    hears(&mut drawn, THERE, "permission.asked", approval(THERE));
+    clicks(&mut drawn, "display-address");
+    types(&mut drawn, "har");
+    hears(&mut drawn, HERE, "session.deleted", json!({}));
+    drawn.update(|s, tx| s.open(THERE, tx));
+    frames(&mut drawn);
+    ["one", "two"].into_iter().for_each(|words| types(&mut drawn, words));
+    assert_eq!(text(&drawn, THERE), "onetwo");
+}
+
+/// They write over a card in a thread that has a text box. The thread goes on, so that goes, and the card stays.
+#[test]
+fn words_over_a_card_of_a_thread_are_not_lost_when_it_goes_on() {
+    use types::tracker::{Author, Content, Project, ProjectState, Task, Update, sample};
+    let mut drawn = as_it_runs(THREAD);
+    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
+        "place": {"folder": "/work"}, "check": "", "state": "needs_user", "session": THREAD, "position": 1.0}))
+    .unwrap();
+    let project = sample("project_work", Author::User, 1, Content::Project(is));
+    let task = sample("task_lamp", Author::User, 1, Content::Task(Box::new(task)));
+    drawn.state.store.records.apply(Update::All(vec![project, task]));
+    frames(&mut drawn);
+    clicks(&mut drawn, &in_text_box(THREAD));
+    hears(&mut drawn, THREAD, "permission.asked", approval(THREAD));
+    types(&mut drawn, "Re");
+    hears(&mut drawn, THREAD, "session.execution.started", json!({}));
+    ["d", " roof"].into_iter().for_each(|words| types(&mut drawn, words));
+    let written: String = drawn.state.text_box.state.drafts().map(|draft| draft.unarrived_text()).collect();
+    assert_eq!(written, "Red roof");
 }

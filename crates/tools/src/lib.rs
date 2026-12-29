@@ -3,6 +3,7 @@
 //! plugin for OpenCode in `team/config/setups/`. This crate belongs to the "Tools and project setups" part of
 //! docs/plan.md.
 
+pub mod accounts;
 mod file;
 mod found;
 mod known;
@@ -34,6 +35,7 @@ pub fn scenes() -> Vec<Scene> {
 /// What the page itself keeps.
 #[derive(Default)]
 pub struct State {
+    pub(crate) accounts: accounts::State,
     /// What the plugin found, by the folder that was asked about. The page for all projects asks about the folder of
     /// [`ToolsHost::anywhere`].
     found: BTreeMap<String, Result<Found, String>>,
@@ -151,7 +153,8 @@ fn change<H: ToolsHost>(s: &mut H, home: Option<&str>, change: impl FnOnce(&mut 
 }
 
 /// Takes in what the store doesn't keep, such as the answer to a command of this part.
-pub fn hear<H: ToolsHost>(s: &mut H, update: &Update, _: &mut Tx) {
+pub fn hear<H: ToolsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
+    accounts::hear(s, update, tx);
     let state = s.tools_mut();
     match update {
         // Without a ticket it only says that something changed there.
@@ -218,7 +221,8 @@ pub fn hear_tracker<H: ToolsHost>(s: &mut H, update: &tracker::Update, _: &mut T
 
 /// Runs before each frame. Returns whether something changed that is drawn. While a page is open, it asks the plugin
 /// what is there, once and again after each change.
-pub fn poll<H: ToolsHost>(s: &mut H, _: &mut Tx) -> bool {
+pub fn poll<H: ToolsHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let changed = accounts::poll(s, tx);
     let directory = match s.place() {
         Place::Setup(home) => home.or_else(|| s.anywhere()),
         _ => None,
@@ -230,11 +234,11 @@ pub fn poll<H: ToolsHost>(s: &mut H, _: &mut Tx) -> bool {
         state.deleting = None;
         directory.iter().for_each(|directory| _ = state.asked.remove(directory));
     }
-    let Some(directory) = directory else { return false };
+    let Some(directory) = directory else { return changed };
     if s.tools_mut().asked.insert(directory.clone()) {
         s.send(Command::Setups { directory, method: "look".into(), input: serde_json::json!({}) });
     }
-    false
+    changed
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.
