@@ -151,7 +151,11 @@ All are in `~/.local/share/projectile-committing`, for the user only:
 ## Notifications
 
 `src/notes.rs` says what is told: what waits for four seconds without being dealt with, and as the window's settings say, what
-failed or finished. That another phone was paired is told whatever they say. A phone can't take one back that was answered elsewhere, so the app closes it when it is opened.
+failed or finished. That another phone was paired is told whatever they say. A phone can't take one back that was answered
+elsewhere, so the app closes it when it is opened.
+
+When the program is stopped while it sends, it ends only once that is written down, so nothing rings again after the next
+start. Killed or crashed in that moment, it sends that one again.
 
 ## Work on it
 
