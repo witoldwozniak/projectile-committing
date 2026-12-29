@@ -79,6 +79,8 @@ pub struct Waiting {
     /// What the names begin with of which all are known. The others may wait, although they aren't here.
     pub known: Vec<&'static str>,
     pub waits: Vec<String>,
+    /// How much Home lists, also what no notification tells of. The number on the app's icon.
+    pub all: usize,
 }
 
 pub struct App {
@@ -760,7 +762,7 @@ impl App {
             return None;
         }
         let requests = self.heard.requests().iter().map(|request| format!("request/{}", request.id));
-        let mut all = Waiting { known: vec!["request/"], waits: requests.collect() };
+        let mut all = Waiting { known: vec!["request/"], waits: requests.collect(), all: projects::waiting(self) };
         let records = &self.heard.records;
         if records.offline.is_none() && records.iter().next().is_some() {
             let duels = types::blind::waiting(&self.heard).into_iter();

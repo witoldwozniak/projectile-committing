@@ -728,4 +728,173 @@ mod tests {
             assert!(drawn.find("task-task_lamp").is_none(), "nobody starts what was given");
         }
     }
+
+    /// The number on "Home", the one on its icon beside the projects and the one on the app's icon are how many stand in its
+    /// list, whatever waits. The window counts with the same function.
+    #[test]
+    fn whatever_waits_is_listed_on_home_and_counted_everywhere() {
+        use text_box::TextBoxHost as _;
+        use tracked::{Asks, Author, Content, Event, Happened, Record, sample};
+        const COORDINATOR: &str = "ses_boss";
+        const WORKER: &str = "ses_worker";
+        let session = |id: &str, parent: Option<&str>| types::Session {
+            id: id.into(),
+            parent: parent.map(str::to_owned),
+            title: id.into(),
+            directory: "/work".into(),
+            created: 1,
+            ..Default::default()
+        };
+        let later: std::rc::Rc<std::cell::RefCell<Vec<Update>>> = Default::default();
+        let hears = |app: &mut App, update: Update| {
+            later.borrow_mut().push(update);
+            app.poll(0.1, &mut Tx::default());
+        };
+        let keeps = |app: &mut App, record: Record| app.heard.records.apply(tracked::Update::Record(Box::new(record)));
+        let halts = |app: &mut App, id: &str, why: types::Halt| {
+            let halted = Some(types::Halted { why, until: None });
+            hears(app, Update::Session(Box::new(types::Session { halted, ..session(id, Some(COORDINATOR)) })));
+        };
+        let request = |id: &str, session: &str, reason: &str| {
+            let types::Ask::Approval(asks) = recordings::approval().ask else { panic!("it is an approval") };
+            let ask = types::Ask::Approval(types::Approval { message: reason.into(), ..asks });
+            Update::Asked(types::Request { id: id.into(), session: Some(session.into()), directory: None, ask })
+        };
+        // A task that needs the user, and what its Worker asked.
+        let task = |app: &mut App, id: &str, worker: Option<&str>, asks: Option<Asks>, why: &str| {
+            let mut record = duel([TaskState::NeedsUser; 2], None).swap_remove(1);
+            let Content::Task(task) = &mut record.content else { panic!("it is a task") };
+            (task.state, task.session) = (TaskState::NeedsUser, worker.map(str::to_owned));
+            keeps(app, Record { id: id.into(), ..record });
+            let by = Author::Agent(worker.unwrap_or(COORDINATOR).into());
+            let event = Event {
+                project: "project_work".into(),
+                task: Some(id.into()),
+                who: by.clone(),
+                what: Happened::Asked,
+                text: "Shall it go on?".into(),
+                why: Some(why.into()),
+                asks,
+                leads_to: None,
+                at: 2,
+            };
+            keeps(app, sample(&format!("event_{id}"), by, 2, Content::Event(event)));
+        };
+        let week = || {
+            types::Halt::UsedUp(types::UsedUp { provider: "Family".into(), limit: Some("Week".into()), renews: None })
+        };
+        const HELD: &str =
+            "A change of this task was missed, so it isn't known whether you took something away from it.";
+
+        type Change<'a> = Box<dyn Fn(&mut App) + 'a>;
+        let kinds: Vec<(&str, Change, usize, &str)> = vec![
+            ("a request", Box::new(|app| hears(app, request("per_one", COORDINATOR, ""))), 1, "git push origin lamp"),
+            (
+                "one limit in two threads",
+                Box::new(|app| ["ses_a", "ses_b"].iter().for_each(|id| halts(app, id, week()))),
+                1,
+                "2 threads wait",
+            ),
+            ("a restart", Box::new(|app| halts(app, "ses_c", types::Halt::Restart)), 1, "Stands still after a restart"),
+            (
+                "a task to agree to",
+                Box::new(|app| task(app, "task_word", None, None, "It gives more than you said.")),
+                1,
+                "It gives more than you said.",
+            ),
+            (
+                "a task whose Worker asked",
+                Box::new(|app| {
+                    hears(app, Update::Session(Box::new(session("ses_asks", Some(COORDINATOR)))));
+                    task(app, "task_talk", Some("ses_asks"), Some(Asks::Answer), "Which lamp shall it be?");
+                }),
+                1,
+                "Which lamp shall it be?",
+            ),
+            (
+                "a Worker that is held back, with the approval that its card stands for",
+                Box::new(|app| {
+                    task(app, "task_held", Some(WORKER), Some(Asks::GoOn), "This task gives everything.");
+                    hears(app, request("per_held", WORKER, HELD));
+                }),
+                1,
+                "This task gives everything.",
+            ),
+            (
+                "words of a conversation that was deleted",
+                Box::new(|app| {
+                    hears(app, Update::Session(Box::new(session("ses_gone", None))));
+                    let mut draft = text_box::Draft::new("ses_gone".into(), "/work".into());
+                    draft.edit.text = "Paint it blue.".into();
+                    app.text_box_mut().insert(draft);
+                    hears(app, Update::Gone("ses_gone".into()));
+                }),
+                1,
+                "Paint it blue.",
+            ),
+            (
+                "a duel in which the user chooses",
+                Box::new(|app| {
+                    for record in duel([TaskState::Done, TaskState::Failed], None) {
+                        keeps(app, record);
+                    }
+                }),
+                1,
+                "All attempts are through. Choose the best one",
+            ),
+        ];
+        let quiet = || {
+            let mut harness = Recorded { later: later.clone(), ..Default::default() };
+            harness.says.extend([
+                Update::Connected,
+                Update::Session(Box::new(session(COORDINATOR, None))),
+                Update::Session(Box::new(session(WORKER, Some(COORDINATOR)))),
+                Update::Projects(vec![types::Project {
+                    id: "prj".into(),
+                    name: "work".into(),
+                    directory: "/work".into(),
+                    ..Default::default()
+                }]),
+                Update::Waits(Waits::Known),
+                Update::AllSessions,
+            ]);
+            let (kept, nowhere) = (Box::new(Memory::default()), Box::new(tracker::Nowhere::default()));
+            let mut app = App::new(Box::new(harness), nowhere, Settings::default(), kept, page("a"));
+            app.poll(0.0, &mut Tx::default());
+            app.heard.records.offline = None;
+            keeps(&mut app, duel([TaskState::Working; 2], None).swap_remove(0));
+            app
+        };
+        let check = |mut app: App, number: usize, says: &[&str], kind: &str| {
+            app.go(Place::Home, &mut Tx::default());
+            let onto_icon = app.waiting().expect("all is known").all;
+            assert_eq!(onto_icon, number, "{kind}: on the app's icon");
+            let mut drawn = drawn(app, (390.0, 6000.0));
+            let shown = host::words(&mut drawn);
+            for says in says {
+                assert!(shown.contains(says), "{kind}: {says} in {shown}");
+            }
+            assert_eq!(shown.contains("Nothing."), number == 0, "{kind}: {shown}");
+            // The numbers after "Home", from top to bottom.
+            let numbers = |drawn: &mut rune::Runtime<App>| -> Vec<usize> {
+                let words = host::words(drawn);
+                let digits = |line: &str| line.chars().filter(char::is_ascii_digit).collect::<String>();
+                let named = words.lines().filter(|line| line.starts_with("Home"));
+                named.map(|line| digits(line).parse().unwrap_or(0)).collect()
+            };
+            assert_eq!(numbers(&mut drawn), [number], "{kind}: on the tab");
+            host::click(&mut drawn, "tab-projects");
+            assert_eq!(numbers(&mut drawn), [number; 2], "{kind}: beside the projects, and on the tab");
+        };
+        check(quiet(), 0, &[], "nothing");
+        for (kind, change, number, says) in &kinds {
+            let mut app = quiet();
+            change(&mut app);
+            check(app, *number, &[says], kind);
+        }
+        let mut app = quiet();
+        kinds.iter().for_each(|(_, change, ..)| change(&mut app));
+        let says: Vec<&str> = kinds.iter().map(|(.., says)| *says).collect();
+        check(app, kinds.iter().map(|(_, _, number, _)| number).sum(), &says, "all of it");
+    }
 }

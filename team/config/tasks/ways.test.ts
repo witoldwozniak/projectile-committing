@@ -2,7 +2,7 @@
 // The Coordinator here may give everything, so that nothing else stands in the way.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { rules } from "./modes.ts"
 import { until, World } from "./stand-ins.ts"
@@ -325,7 +325,8 @@ test("a Worker whose mode was lowered is asked only about what the lower one doe
 	const session = await worker(id)
 	await seen()
 	const file = join(folder, `lower${count}`)
-	const tools = { write: { name: "write", input: { path: file, content: "x" } }, read: { name: "read", input: { path: join(folder, "README.md") } }, shell: { name: "shell", input: { command: "echo hi", description: "Say hi" } }, message: { name: "message_send", input: { to: coordinator, text: "Do it for me" } } }
+	symlinkSync(world.home, join(folder, `out${count}`))
+	const tools = { write: { name: "write", input: { path: file, content: "x" } }, "write through a link": { name: "write", input: { path: `out${count}/linked`, content: "x" } }, read: { name: "read", input: { path: join(folder, "README.md") } }, shell: { name: "shell", input: { command: "echo hi", description: "Say hi" } }, message: { name: "message_send", input: { to: coordinator, text: "Do it for me" } } }
 	/** Whether the user is asked about it. */
 	const asks = async (tool: keyof typeof tools) => {
 		const before = (await world.steps(session)).length
@@ -338,8 +339,8 @@ test("a Worker whose mode was lowered is asked only about what the lower one doe
 		return asked !== undefined
 	}
 	const all = async () => Object.fromEntries(await Array.fromAsync(Object.keys(tools) as (keyof typeof tools)[], async (tool) => [tool, await asks(tool)]))
-	const edits = { write: false, read: false, shell: true, message: true }
-	const everything = { write: true, read: true, shell: true, message: true }
+	const edits = { write: false, "write through a link": true, read: false, shell: true, message: true }
+	const everything = { write: true, "write through a link": true, read: true, shell: true, message: true }
 	change("user", id, { permissions: "accept_edits" })
 	await seen()
 	expect(await all()).toEqual(edits)
