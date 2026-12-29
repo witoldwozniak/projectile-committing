@@ -175,6 +175,16 @@ describe("merge", () => {
 		expect(fake.state.merges).toEqual([])
 	})
 
+	test.each([
+		["into another branch", () => void (fake.state.pull.base.ref = "release"), "goes into release"],
+		["with another commit", () => void (fake.state.pull.head.sha = SECOND), "It needs a new review"],
+	])("a pull request that goes %s while the tests run isn't merged", async (_, change, why) => {
+		await judge("approved")
+		fake.state.onRun = async () => change()
+		await expect(land()).rejects.toThrow(why)
+		expect(fake.state.merges).toEqual([])
+	})
+
 	test("an approval counts for its own pull request only", async () => {
 		await judge("approved")
 		fake.state.number = 8

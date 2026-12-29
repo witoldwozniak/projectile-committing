@@ -11,6 +11,7 @@ import { denied, deniedInside, type Rule } from "./denied.ts"
 import { Direnv, type Envrc } from "./direnv.ts"
 import { changes, isKept, names, PERHAPS, WHY } from "./guard.ts"
 import { judge, reaches } from "./judge.ts"
+import { loses } from "./made.ts"
 import { type Env, hidden, run } from "./run.ts"
 import { own as ownPass, Secrets, TOKEN } from "./secrets.ts"
 import { Problem, SetupFile } from "./setup.ts"
@@ -259,6 +260,7 @@ const plugin: Plugin.Plugin = {
 					}
 					const reason = event.metadata?.reason
 					const { effect, why } = judge({ parts: event.resources, whole, tools: reaches(file.of(home).all.tools), real: realProgram, ...(typeof reason === "string" && { opaque: reason }) })
+					ask ??= commands.map((command) => loses(command, directory)).find(Boolean)
 					if (!effect && !ask) return
 					event.effect = effect ?? "ask"
 					event.message = why ?? ask
