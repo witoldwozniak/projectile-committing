@@ -854,6 +854,29 @@ fn a_window_in_which_nobody_works_is_still() {
     assert!((0..60).all(|_| !drawn.frame(1.0 / 60.0)));
 }
 
+/// Larger text on a phone is the same page in less room: 229 is a small phone with text of 1.4 times the size.
+#[test]
+fn what_a_card_asks_is_whole_on_a_phone() {
+    let at = |width: f32| {
+        let mut drawn = host::draw(crate::scenes::held_on_home(Look::dark()), (width, 2000.0), crate::scenes::page);
+        settle(&mut drawn);
+        let place = |key: &str| drawn.presented(key).unwrap_or_else(|| panic!("{key} at {width}")).0;
+        ["asks", "stop-task_next_0", "start-task_next_0"].map(place)
+    };
+    let [asks, ..] = at(1300.0);
+    for width in [600.0, 375.0, 320.0, 268.0, 229.0] {
+        let [here, stop, start] = at(width);
+        assert_eq!(here[2..], asks[2..], "the question is cut or broken at {width}");
+        let ends = |[x, _, w, _]: [f32; 4]| x + w;
+        assert!(ends(here).max(ends(stop)).max(ends(start)) <= width, "{width}: {here:?} {stop:?} {start:?}");
+        let is_beside = stop[1] < here[1] + here[3];
+        assert!(
+            is_beside == (width >= 375.0) || width == 320.0,
+            "the buttons go below it for want of room, at {width}"
+        );
+    }
+}
+
 #[test]
 fn a_finger_can_hit_everything_that_can_be_pressed() {
     let look = || Look::dark().for_touch();
@@ -3361,9 +3384,9 @@ fn a_worker_that_is_held_back_goes_on_with_one_click() {
     assert_eq!(stops, 1, "its buttons stand on the card, and not in the list of tasks too");
     assert!(words(&mut busy).contains("Lighthouse: 3 wait for you"), "{}", words(&mut busy));
 
-    // An approval of the hold itself has its reason from the harness, and the card stands for it, also for a subagent's.
+    // The card stands for the approvals of the hold itself, also for a subagent's.
     // Nothing else is left out, and all of it is back when the card is gone.
-    let counts = |session: &str, reason: &str, question: bool| {
+    let counts = |session: &str, reason: &str, question: bool, beside: bool| {
         let mut stage = crate::scenes::held(Look::dark());
         let before = waits::all(&stage).len();
         stage.hear(Update::Session(Box::new(types::Session {
@@ -3374,11 +3397,20 @@ fn a_worker_that_is_held_back_goes_on_with_one_click() {
         })));
         let ask = match types::recordings::approval().ask {
             _ if question => types::Ask::Questions(Default::default()),
-            types::Ask::Approval(asks) => types::Ask::Approval(types::Approval { message: reason.into(), ..asks }),
+            types::Ask::Approval(asks) => {
+                // A command is the agent's own words.
+                let resources = vec![format!("{} && ls", asks::MISSED)];
+                types::Ask::Approval(types::Approval { message: reason.into(), resources, ..asks })
+            }
             other => other,
         };
         let request = types::Request { id: "per_held".into(), session: Some(session.into()), directory: None, ask };
         stage.hear(Update::Asked(request));
+        if beside {
+            let ordinary =
+                types::Request { id: "per_1".into(), session: Some(THREAD.into()), ..types::recordings::approval() };
+            stage.hear(Update::Asked(ordinary));
+        }
         let all = waits::all(&stage).len();
         let sums = doing::sums(&stage, &doing::goings(&stage));
         assert_eq!(sums.values().map(|sum| sum.waits).sum::<usize>(), all, "the projects count the same");
@@ -3393,15 +3425,24 @@ fn a_worker_that_is_held_back_goes_on_with_one_click() {
         );
         all - before
     };
-    const REASON: &str = "A change was missed, so you are asked.";
+    let example = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../format/held.json")).unwrap();
+    let example: serde_json::Value = serde_json::from_str(&example).unwrap();
+    assert_eq!(example["begins"], asks::MISSED);
+    let hold = &*format!("{}\nSo you are asked before each step.", asks::MISSED);
+    // Another plugin asks too, and an agent can quote the sentence.
+    let other = &*format!("The agent \"{0}\" wants to write this:\n{0}", asks::MISSED);
     for (session, reason, question, more) in [
-        (THREAD, REASON, false, 0),
-        ("ses_sub", REASON, false, 0),
+        (THREAD, hold, false, 0),
+        ("ses_sub", hold, false, 0),
+        (THREAD, other, false, 1),
         (THREAD, "", false, 1),
         (THREAD, "", true, 1),
-        ("ses_land", REASON, false, 1),
+        ("ses_land", hold, false, 1),
     ] {
-        assert_eq!(counts(session, reason, question), more, "{session} {reason} {question}");
+        for beside in [false, true] {
+            let wanted = more + usize::from(beside);
+            assert_eq!(counts(session, reason, question, beside), wanted, "{session} {reason} {question} {beside}");
+        }
     }
 
     // What the agent says is one line until somebody wants all of it.
@@ -3932,4 +3973,191 @@ fn an_attempt_has_no_row_no_stop_and_no_new_start_among_the_tasks() {
         let winner = Some(Verdict::Winner("task_next_0".into()));
         assert_eq!(with(user(), winner, state), bare, "the winner is a task like any other: {state:?}");
     }
+}
+
+/// Nobody ever starts what was given to several, so under "Tasks" it would stand as "nobody started it".
+#[test]
+fn what_was_given_to_a_duel_stands_only_under_duels() {
+    use tracker::TaskState;
+    let rows = |by: tracker::Author, state: TaskState, choice: Option<tracker::Verdict>| {
+        let duel = tracker::Duel {
+            project: "project_1".into(),
+            task: "task_next_0".into(),
+            attempts: vec!["task_a".into(), "task_b".into()],
+            kind_of_work: "tests".into(),
+            choice,
+        };
+        let duel = tracker::sample("duel_1", by, 1, tracker::Content::Duel(duel));
+        let change = |task: &mut tracker::Task| (task.state, task.session) = (state, None);
+        let mut drawn = drawn_in(waiting_task(change, vec![duel]), (1300.0, 3000.0));
+        settle(&mut drawn);
+        drawn.find("task-task_next_0").is_some()
+    };
+    for state in [TaskState::Working, TaskState::NeedsUser, TaskState::Failed] {
+        for choice in [None, Some(tracker::Verdict::None)] {
+            assert!(!rows(tracker::Author::User, state, choice), "{state:?}");
+        }
+        assert!(
+            rows(tracker::Author::Agent("ses_any".into()), state, None),
+            "an agent's duel hides nothing: {state:?}"
+        );
+    }
+}
+
+/// The user's duel, in which `task_next_0` is attempt B, and the program's word whose it was.
+fn told_duel(stage: &mut Window, by: tracker::Author, choice: Option<tracker::Verdict>, says: tracker::Author) {
+    use tracker::{Content, Duel, Event, Happened};
+    let duel = Duel {
+        project: "project_1".into(),
+        task: "task_given".into(),
+        attempts: vec!["task_other".into(), "task_next_0".into()],
+        kind_of_work: "tests".into(),
+        choice,
+    };
+    let told = Event {
+        project: "project_1".into(),
+        task: Some("task_next_0".into()),
+        who: tracker::Author::Agent("ses_land".into()),
+        what: Happened::Decided,
+        text: "Attempt B was pond/heron-2/high".into(),
+        why: None,
+        asks: None,
+        leads_to: None,
+        at: 1,
+    };
+    let records = [
+        tracker::sample("duel_1", by, 1, Content::Duel(duel)),
+        tracker::sample("event_whose", says, 2, Content::Event(told)),
+    ];
+    for record in records {
+        let update = tracker::Update::Record(Box::new(record));
+        stage.hear_tracker(update.clone());
+        hear_tracker(stage, &update, &mut Tx::default());
+    }
+}
+
+/// What the task says about changes that somebody else made to it.
+fn said_of(stage: &Window) -> String {
+    let record = stage.store.records.get("task_next_0").unwrap();
+    let tracker::Content::Task(task) = &record.content else { panic!("it is a task") };
+    asks::changed_since(stage, record, task).unwrap_or_default()
+}
+
+fn is_model(id: &str) -> impl Fn(&mut tracker::Task) {
+    let model = types::ModelChoice { provider: "pond".into(), id: id.into(), effort: Some("high".into()) };
+    move |task| task.model = Some(model.clone())
+}
+
+/// The user chose the winner without knowing its model, and the program for tasks writes that into the task afterwards.
+#[test]
+fn the_model_that_a_duel_tells_is_no_change_and_any_other_is() {
+    use tracker::{Author, TaskState, Verdict};
+    let program = || Author::Agent("tasks".into());
+    let agent = || Author::Agent("ses_land".into());
+    let won = || Some(Verdict::Winner("task_next_0".into()));
+    // Who says whose it was, what was chosen, what the user agreed to since, what the task names then, and whether that is
+    // somebody's change.
+    let cases = [
+        ("the duel says it", program(), won(), None, "heron-2", false),
+        ("an agent says it", agent(), won(), None, "heron-2", true),
+        ("the task names another one", program(), won(), None, "reed-4", true),
+        ("nobody has chosen", program(), None, None, "heron-2", true),
+        ("the user agreed to another one since", program(), won(), Some("reed-4"), "heron-2", true),
+    ];
+    for (what, says, choice, agreed, names, changed) in cases {
+        let mut stage = waiting_task(|_| {}, vec![]);
+        tells(&mut stage, Author::User, &|task| {
+            (task.state, task.session, task.model) = (TaskState::Working, Some("ses_stairs".into()), None);
+        });
+        told_duel(&mut stage, Author::User, choice, says);
+        if let Some(agreed) = agreed {
+            tells(&mut stage, Author::User, &|task| task.state = TaskState::Failed);
+            tells(&mut stage, Author::User, &|task| {
+                is_model(agreed)(task);
+                task.state = TaskState::Working;
+            });
+        }
+        tells(&mut stage, agent(), &is_model(names));
+        let said = said_of(&stage);
+        assert_eq!(said.contains("Model: pond/"), changed, "{what}: {said}");
+        // What else somebody changes is said all the same.
+        tells(&mut stage, agent(), &|task| task.check = "Push it.".into());
+        assert!(said_of(&stage).contains("Check: Push it"), "{what}");
+    }
+}
+
+/// The program for tasks gives an attempt the usual check when the user left it open in the dialog.
+#[test]
+fn the_usual_check_of_an_attempt_is_no_change_and_any_other_is() {
+    use tracker::{Author, TaskState};
+    let agent = || Author::Agent("ses_land".into());
+    let longer = format!("{} Then push to main.", asks::USUAL_CHECK);
+    // Whose duel it is, what the user wrote, what stands there then, and whether that is somebody's change.
+    let cases = [
+        ("the usual one", Author::User, "", asks::USUAL_CHECK, false),
+        ("another one", Author::User, "", "Push it.", true),
+        ("the usual one and more", Author::User, "", &longer, true),
+        ("in place of the user's", Author::User, "The lamp is lit.", asks::USUAL_CHECK, true),
+        ("in the duel of an agent", agent(), "", asks::USUAL_CHECK, true),
+    ];
+    for (what, by, wrote, check, changed) in cases {
+        let mut stage = waiting_task(|_| {}, vec![]);
+        tells(&mut stage, Author::User, &|task| {
+            (task.state, task.session) = (TaskState::Working, Some("ses_stairs".into()));
+            task.check = wrote.into();
+        });
+        told_duel(&mut stage, by, None, Author::Agent("tasks".into()));
+        tells(&mut stage, agent(), &|task| task.check = check.into());
+        let said = said_of(&stage);
+        assert_eq!(said.contains("Check: "), changed, "{what}: {said}");
+    }
+}
+
+/// The strip and the phone say the same.
+#[test]
+fn how_much_waits_is_said_as_a_least_while_nobody_knows_all_of_it() {
+    let says = |waits: usize, knows: types::Waits| {
+        let mut stage: Window = host::Stage::new(State::default(), Look::dark(), &[], Place::Home);
+        stage.store.arrange(&["/work/lamp".into()]);
+        stage.store.waits = knows;
+        crate::hear_tracker(&mut stage, &tracker::Update::All(Vec::new()), &mut Tx::default());
+        stage.drafts = (0..waits)
+            .map(|nth| types::Draft {
+                session: format!("ses_{nth}"),
+                directory: "/work/lamp".into(),
+                words: Some("Red".into()),
+                unsent: false,
+                was_in: Some(types::Deleted::default()),
+                replaces: true,
+            })
+            .collect();
+        assert_eq!((crate::waiting(&stage), crate::waiting_unsure(&stage)), (waits, knows != types::Waits::Known));
+        crate::waiting_words(&stage)
+    };
+    use types::Waits::{Known, Unknown, Unsure};
+    assert_eq!([says(0, Known), says(1, Known)], [None, Some("1 waits for you".into())]);
+    assert_eq!(says(2, Known).unwrap(), "2 wait for you");
+    for knows in [Unknown, Unsure] {
+        assert_eq!(says(0, knows).unwrap(), "something may wait for you");
+        assert_eq!(
+            [says(1, knows).unwrap(), says(2, knows).unwrap()],
+            ["1 or more wait for you", "2 or more wait for you"]
+        );
+    }
+}
+
+#[test]
+fn a_question_that_is_asked_on_home_only_lies_over_nothing_and_can_be_answered() {
+    let mut stage = start(Look::dark());
+    let before = crate::waiting(&stage);
+    let note = crate::scenes::question();
+    crate::ask_on_home(&mut stage, note.clone());
+    crate::ask_on_home(&mut stage, note.clone());
+    assert_eq!((notes::on_screen(&stage).count(), crate::waiting(&stage)), (0, before + 1));
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let answer = &note.choices[0];
+    click(&mut drawn, &format!("home-{}-{}", answer.id, note.key));
+    let chosen = crate::chosen_in_notes(&mut drawn.state);
+    assert_eq!((&*chosen[0].key, &*chosen[0].choice, chosen.len()), (&*note.key, &*answer.id, 1));
 }

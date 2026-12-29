@@ -139,11 +139,12 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	need("gh", "Install it with `sudo dnf install gh`.")
 	const author = await gitAuthor()
 	const password = crypto.randomUUID()
-	const env = await environment(await token(signal), password, author)
+	const { found: gitHubToken, says: noGitHub } = await token(signal)
+	const env = await environment(gitHubToken, password, author)
 	const narrowed = narrow()
 	if (narrowed) console.error(narrowed)
 	const { found: agentsPass, agents, says: missing } = await passToken(signal)
-	const says = [narrowed, missing].filter(Boolean).join(" ") || undefined
+	const says = [narrowed, noGitHub, missing].filter(Boolean).join(" ") || undefined
 	if (!existsSync(project)) {
 		console.log(`Getting a working copy of ${REPOSITORY} for the team`)
 		// Under its own name only when it's complete.
@@ -539,14 +540,23 @@ function need(program: string, advice: string) {
 	if (!Bun.which(program)) throw new Problem(`\`${program}\` isn't installed. ${advice}`)
 }
 
-/** The team's own GitHub token, never the one that `gh` is signed in with. */
-async function token(signal?: AbortSignal) {
+/** The team's own GitHub token, never the one that `gh` is signed in with. Without one the team works, and nobody can push or merge. */
+async function token(signal?: AbortSignal): Promise<{ found?: string; says?: string }> {
 	const given = process.env.PROJECTILE_COMMITTING_GITHUB_TOKEN
-	if (given) return given
-	need("pass-cli", `The team's GitHub token is read from ${TOKEN}.`)
-	const found = (await run(["pass-cli", "item", "view", TOKEN], { capture: true, limit: desktop ? PASS_MS : undefined, signal })).trim()
-	if (!/^(github_pat|ghp|ghs)_\w+$/.test(found)) throw new Problem(`${TOKEN} doesn't hold a GitHub token. README.md says how to make one.`)
-	return found
+	if (given) return { found: given }
+	const without = (why: string) => {
+		const says = `Agents can't push or merge yet: ${why} Everything else works. The step "GitHub" in team/README.md says how to save a token, and the next start takes it.`
+		console.error(says)
+		return { says }
+	}
+	if (!Bun.which("pass-cli")) return without("the token for GitHub is read from Proton Pass with `pass-cli`, and that isn't installed.")
+	try {
+		const found = (await run(["pass-cli", "item", "view", TOKEN], { capture: true, limit: desktop ? PASS_MS : undefined, signal })).trim()
+		return /^(github_pat|ghp|ghs)_\w+$/.test(found) ? { found } : without(`${TOKEN} doesn't hold a GitHub token.`)
+	} catch (problem) {
+		if (!(problem instanceof Problem) || signal?.aborted) throw problem
+		return without(`the token for GitHub can't be read. ${problem.message}`)
+	}
 }
 
 /** The agents' own token for Proton Pass, with which they read the secrets of projects and only those. It is for the plugin in config/setups, which keeps it from every command. Without one
@@ -599,7 +609,7 @@ async function gitAuthor() {
 }
 
 /** What the server and the commands of its agents get. */
-async function environment(token: string, password: string, author: { name: string; email: string }): Promise<Env> {
+async function environment(token: string | undefined, password: string, author: { name: string; email: string }): Promise<Env> {
 	// The team's git signs in with the token only, so it can't use the SSH keys and saved sign-ins of this computer.
 	const gitconfig = join(home, "gitconfig")
 	writeFileSync(

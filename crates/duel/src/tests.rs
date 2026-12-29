@@ -792,6 +792,64 @@ fn all_that_a_duel_uses_up_can_be_read_with_the_keyboard() {
     }
 }
 
+#[test]
+fn a_duel_starts_with_two_models_at_least_and_says_so() {
+    let mut drawn = draw(home(Look::dark()), SIZE, page);
+    drawn.update(start::open);
+    look(&mut drawn);
+    change(&mut drawn, |form| (form.goal, form.kind) = (rune::TextEdit::new("Paint"), rune::TextEdit::new("bug")));
+    for (model, words, starts) in [
+        ("", "Start", false),
+        ("duel-model-pond/heron-2", "Start", false),
+        ("duel-model-pond/wagtail-3", "Start 2 attempts", true),
+        ("duel-model-meadow/reed-4", "Start 3 attempts", true),
+    ] {
+        if !model.is_empty() {
+            goes_to(&mut drawn, model);
+            space(&mut drawn);
+        }
+        let shown = shown(&mut drawn);
+        assert!(shown.lines().any(|line| line == words), "{words}: {shown}");
+        assert_eq!(!shown.contains("Pick at least two models."), starts, "{shown}");
+        read(&mut drawn);
+        if !starts {
+            click(&mut drawn, "duel-begin");
+            assert_eq!(saved(&drawn.state), []);
+        }
+    }
+}
+
+#[test]
+fn where_not_all_attempts_fit_it_says_how_many_there_are_and_leads_to_each() {
+    let in_sight = |drawn: &rune::Runtime<Window>, letter: char| {
+        let all = drawn.elements();
+        let place = |key: &str| all.iter().find(|one| one.key.as_deref() == Some(key)).unwrap().rect;
+        let ([x, _, wide, _], [from, _, room, _]) =
+            (place(&format!("duel-attempt-{letter}")), place("duel-columns-duel_lamp"));
+        x >= from - 0.5 && x + wide <= from + room + 0.5
+    };
+    for (scene, wide) in [(waits as fn(Look) -> Window, 620.0), (runs, 900.0), (decided, 620.0)] {
+        let mut drawn = draw(scene(Look::dark()), (wide, 800.0), one);
+        read(&mut drawn);
+        assert!(shown(&mut drawn).contains("3 attempts, and not all fit here"));
+        assert!(in_sight(&drawn, 'A') && !in_sight(&drawn, 'C'));
+        for letter in ['C', 'B', 'A'] {
+            goes_to(&mut drawn, &format!("duel-to-{letter}"));
+            space(&mut drawn);
+            assert!(in_sight(&drawn, letter), "{letter} at {wide}");
+        }
+        assert_eq!(choices(&drawn.state), []);
+    }
+    let mut drawn = draw(waits(Look::dark()), SIZE, one);
+    read(&mut drawn);
+    assert!(('A'..='C').all(|letter| in_sight(&drawn, letter)) && drawn.find("duel-leads").is_none());
+}
+
+fn shown(drawn: &mut rune::Runtime<Window>) -> String {
+    look(drawn);
+    words(drawn)
+}
+
 /// With Tab, as somebody who has only the keyboard.
 fn goes_to_field(drawn: &mut rune::Runtime<Window>, field: &str) {
     let there = (0..60).any(|_| {

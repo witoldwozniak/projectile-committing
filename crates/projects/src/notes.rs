@@ -79,6 +79,14 @@ pub fn show<H: ProjectsHost>(s: &mut H, note: Note) {
     });
 }
 
+/// Asks a question on Home only. On a phone the note would lie over the same question in that list.
+pub fn ask_on_home<H: ProjectsHost>(s: &mut H, note: Note) {
+    assert!(note.asks(), "one without answers would be gone at once");
+    let key = note.key.clone();
+    show(s, note);
+    close(s, &key);
+}
+
 /// The notes that are drawn over the window. A question that was closed is on Home only.
 pub fn on_screen<H: ProjectsHost>(s: &H) -> impl Iterator<Item = &Shown> {
     s.projects().notes.all.iter().filter(|shown| !shown.closed)

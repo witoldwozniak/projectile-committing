@@ -1944,6 +1944,7 @@ dependencies = [
  "approvals",
  "conversation",
  "display",
+ "duel",
  "host",
  "look",
  "opencode",

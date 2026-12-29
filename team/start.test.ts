@@ -21,9 +21,10 @@ const model = Bun.serve({
 		const { messages, tools } = (await request.json()) as { messages: { role: string; content: unknown }[]; tools?: unknown[] }
 		const last = messages.at(-1)
 		told.push(JSON.stringify(messages))
-		const builds = tools?.length && last?.role === "user" && JSON.stringify(last.content).includes("Build it")
+		const builds = tools?.length && last?.role === "user" && /Build it|Merge it/.test(JSON.stringify(last.content))
 		const command = 'until [ -e "$HOME/built" ]; do sleep 0.1; done; touch "$HOME/finished"'
-		const call = { name: "shell", arguments: JSON.stringify({ command, description: "Build", background: true }) }
+		const merges = JSON.stringify(last?.content ?? "").includes("Merge it")
+		const call = merges ? { name: "merge_pull", arguments: JSON.stringify({ pull: 7 }) } : { name: "shell", arguments: JSON.stringify({ command, description: "Build", background: true }) }
 		const delta = builds ? { tool_calls: [{ index: 0, id: "call", type: "function", function: call }] } : { content: "Fine." }
 		const chunk = (choice: object) => `data: ${JSON.stringify({ id: "1", object: "chat.completion.chunk", choices: [{ index: 0, ...choice }] })}\n\n`
 		const text = chunk({ delta: { role: "assistant", ...delta } }) + chunk({ delta: {}, finish_reason: builds ? "tool_calls" : "stop" })
@@ -314,6 +315,53 @@ test("agents get their own sign-in for Proton Pass, and nothing else does", asyn
 	expect(files.filter((path) => /pst_agents|pat_1/.test(readFileSync(path, "latin1")) && path !== join(home, "signed-in"))).toEqual([])
 })
 
+test.each([
+	["Proton Pass is signed out", "exit 1", "pass-cli login"],
+	["something else stands there", "echo hunter2", "doesn't hold a GitHub token"],
+	["there is no Proton Pass", undefined, "isn't installed"],
+])("without GitHub's token the team starts, says so, and takes one later: %s", async (_, pass, why) => {
+	if (pass) program("pass-cli", pass)
+	else rmSync(join(home, "bin/pass-cli"))
+	program("projectile-committing", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"; echo "$PROJECTILE_COMMITTING_SAYS" > "$HOME/said"; echo x >> "$HOME/windows"; exec sleep 60`)
+	start("--desktop")
+	await until("the window", () => windows().length === 1)
+	expect(written("said")).toStartWith("Agents can't push or merge yet: ")
+	expect(written("said")).toContain(why)
+	expect(written("said")).not.toContain("hunter2")
+	const session = await ask("session", { agent: "builder", location: { directory: project() } })
+	const hears = async (text: string) => {
+		told.length = 0
+		await ask(`session/${session.id}/prompt`, { text })
+		// Not the question for a title.
+		const asked = () => told.find((all) => all.includes(text) && !all.includes("You name conversations"))
+		await until("the model to be asked", () => asked() !== undefined)
+		return asked()!
+	}
+	const missing = "There is no token for GitHub yet"
+	expect(await hears("Hello")).toContain(missing)
+	const take = async (token: string) => {
+		const query = new URLSearchParams({ "location[directory]": project() })
+		const answer = await fetch(`http://127.0.0.1:${port}/api/rpc/projectile-committing.setups/take_github_token?${query}`, {
+			method: "POST",
+			headers: { authorization: `Basic ${btoa(`opencode:${written("password").trim()}`)}`, "content-type": "application/json" },
+			body: JSON.stringify({ input: { token } }),
+		})
+		return `${answer.status} ${await answer.text()}`
+	}
+	const coordinator = await ask("session", { agent: "coordinator", location: { directory: project() } })
+	await ask(`session/${coordinator.id}/prompt`, { text: "Merge it" })
+	await until("the merge to be refused", () => told.some((all) => all.includes(`${missing}, so nobody can push, open, review or merge a pull request. Tell the user`)))
+	const refused = await take("hunter2")
+	expect(refused).toContain("That isn't a token of GitHub")
+	expect(refused).not.toContain("hunter2")
+	expect(await take("ghp_cameLater")).toStartWith("200")
+	await until("the agents are quiet", async () => Object.keys(await ask("session/active")).length === 0)
+	const now = (await hears("Again")).split("What you have to work with in this project")
+	expect(now.length).toBe(3)
+	expect([now[1]!.includes(missing), now[2]!.includes(missing)]).toEqual([true, false])
+	expect(written(".local/share/projectile-committing/server.log")).not.toContain("ghp_cameLater")
+})
+
 test("agents' temporary files are where nobody else can look, and other programs keep the usual place", async () => {
 	const folder = join(home, ".local/share/projectile-committing")
 	program("looks", `env > "$HOME/$1.new"; mv "$HOME/$1.new" "$HOME/$1"; exec sleep 60`)
@@ -537,7 +585,7 @@ test("an error that nobody expected gets a window too", async () => {
 })
 
 test("a problem's window doesn't hold up the next start", async () => {
-	program("pass-cli", `[ -e "$HOME/problems" ] && echo ghp_test`)
+	program("git", `[ -e "$HOME/problems" ] || exit 3; exec ${Bun.which("git")} "$@"`)
 	program("projectile-committing", `if [ "$1" = --problem ]; then echo "$2" >> "$HOME/problems"; exec sleep 60; fi; echo "$*" >> "$HOME/windows"; exec sleep 60`)
 	const failed = start("--desktop")
 	await until("the problem", () => written("problems") !== "")
@@ -548,10 +596,10 @@ test("a problem's window doesn't hold up the next start", async () => {
 })
 
 test("a problem that no window can show becomes a notification", async () => {
-	program("pass-cli", "exit 1")
+	program("git", "exit 3")
 	program("projectile-committing", "exit 101")
 	expect(await start("--desktop").exited).toBe(1)
-	expect(written("notices")).toContain("pass-cli login")
+	expect(written("notices")).toContain("git config --global user.name` failed")
 })
 
 test("a missing window program becomes a notification", async () => {
@@ -1153,7 +1201,7 @@ test("connecting a provider says when it can't be read whether agents are at wor
 test("whoever stopped the team to connect a provider hears that it's stopped, also when the start fails", async () => {
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
-	program("pass-cli", "exit 1")
+	program("git", "exit 3")
 	const { said, code } = await connect("y")
 	expect(await team.exited).toBe(0)
 	expect(said).toContain("The team is stopped. Open Projectile Committing again.")

@@ -85,7 +85,8 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
   agent's name (`raised.ts`). That is only to read afterwards: what may run is decided as above. What the user left out and a
   Coordinator filled in is no such change. When a change in between went by unseen, the event names nobody, because it may have
   been the user's, and from then on it isn't known what the user had said about that part. A lowering by the user that was put
-  back before anybody looked isn't noticed at all: the tracker keeps only the last change.
+  back before anybody looked isn't noticed at all: the tracker keeps only the last change. So "you had said" means the last word of
+  theirs that was seen.
 - One place decides whether a Worker may run (`#mayRun` in manager.ts), and nothing that starts one works without its pass. A
   Worker keeps the mode, the role and the place that it began with. So when any of these was taken away since, it doesn't go on:
   not with `task_go_on`, a message, a reminder, after a restart, or while its folder is still prepared. The user is asked, and
@@ -95,6 +96,8 @@ A merge is written down before GitHub is asked. Without a clear answer, GitHub i
   manager.ts), also in the middle of a turn and for its subagents. When something was taken away since, each step needs the user's
   approval, also with tools that ask for none by themselves, such as those that start another thread or an automation, which would
   get the rights that the Worker began with. Only a few that show or tell the user something are free (`HARMLESS` in index.ts).
+  When only the mode was lowered and each change since was seen, what the lower mode allows by itself isn't asked about, such as edits
+  in "accept edits". The lowest mode counts that the task had since the user last chose one.
   When the task was ended, put back, removed or given to another Worker, nothing is done, unless the user has just
   written there: then each step is asked about. When the tracker doesn't answer for five seconds, the user is asked too.
   What a step already does, such as a running command, goes on: only "Stop" ends that.
