@@ -655,6 +655,26 @@ fn a_change_that_nobody_knows_any_more_says_why() {
 }
 
 #[test]
+fn without_the_plugin_the_dialog_has_the_change_and_offers_no_tab() {
+    let mut stage = asked_change(Look::dark());
+    let item = Item::Asked { request: "per_first_lamp".into(), path: "src/lamp.rs".into() };
+    show(&mut stage, ROOT, item, Beside::Over, &mut Tx::default());
+    let offers = |stage| {
+        let page = &mut drawn(stage, (1240.0, 760.0));
+        assert!(words(page).contains("from_secs(12)"));
+        page.find("over-move").is_some()
+    };
+    let mut without = asked_change(Look::dark());
+    without.part.over = stage.part.over.clone();
+    without.part.canvases.gap();
+    read(&mut without);
+    let ticket = Some(Ticket(without.done.len() as u64));
+    let answer = Err(types::agents::DisplayRefusal::NoPlugin);
+    hear(&mut without, &Update::Display { ticket, session: ROOT.into(), answer }, &mut Tx::default());
+    assert_eq!((offers(stage), offers(without)), (true, false));
+}
+
+#[test]
 fn a_change_stays_while_only_the_dialog_has_it() {
     let mut stage = asked_change(Look::dark());
     let item = Item::Asked { request: "per_first_lamp".into(), path: "src/lamp.rs".into() };
@@ -686,6 +706,20 @@ fn a_move_is_told_by_what_the_server_sends() {
         assert_eq!(words.contains("src/old.rs goes away"), says, "{words}");
         assert_eq!(words.contains("The file moves") || words.contains("its heading names"), says, "{words}");
     }
+}
+
+#[test]
+fn what_the_harness_found_out_stays_after_the_answer() {
+    let mut stage = asked_move(Look::dark());
+    let id = "per_first_lamp".to_owned();
+    let answered = Update::Answered(id.clone());
+    stage.store.apply(answered.clone());
+    hear(&mut stage, &answered, &mut Tx::default());
+    assert!(stage.store.request(&id).is_none());
+    let words = words(&mut drawn(stage, LONE));
+    assert!(words.contains("src/old.rs is moved to src/lamp.rs."), "{words}");
+    assert!(words.contains("src/lamp.rs is there already. Allowing replaces it."), "{words}");
+    assert!(words.contains("No longer waits"), "{words}");
 }
 
 #[test]
@@ -2012,4 +2046,159 @@ fn code_that_is_longer_than_its_room_scrolls_and_goes_to_the_lines_an_agent_name
     let shown = last(&drawn);
     let (_, rows) = lines(&shown);
     assert!(rows.iter().any(|row| row.line == 23), "{rows:?}");
+}
+
+/// Points at the middle of what shows `words`.
+fn point_at(page: &mut Runtime<Window>, words: &str) {
+    let (right, bottom, height) = edges(page, words);
+    page.pointer_move(right as f32 - 4.0, (bottom - height / 2.0) as f32);
+    (0..3).for_each(|_| _ = page.frame(1.0 / 60.0));
+}
+
+/// Does `act`, and draws on as the window does.
+fn then(page: &mut Runtime<Window>, act: impl FnOnce(&mut Window, &mut Tx)) {
+    // Longer than what closes takes to fade out. Until then it is still drawn, and the wheel can reach it.
+    let draws = |page: &mut Runtime<Window>| {
+        for _ in 0..30 {
+            page.update(|s, tx| _ = poll(s, tx));
+            page.wheel(300.0, 300.0, -900.0);
+            page.frame(1.0 / 60.0);
+        }
+    };
+    page.update(act);
+    draws(page);
+    page.pointer_move(1.0, 1.0);
+    draws(page);
+}
+
+/// The plugin says that no tab is open.
+fn empties(s: &mut Window) {
+    let empty = json!({"revision": 90, "next": 91, "front": 0, "ratio": 0.5, "sides": []});
+    s.part.canvases.changed(ROOT, &empty).unwrap();
+}
+
+#[test]
+fn a_change_goes_away_under_the_pointer() {
+    let item = Item::Asked { request: "per_first_lamp".into(), path: "src/lamp.rs".into() };
+    let many: String = (0..6_001).map(|at| format!("+let lamp_{at} = {at};\n")).collect();
+    let many = format!("@@ -0,0 +1,6001 @@\n{many}");
+    let is_gone =
+        |s: &Window| s.part.changes.counts(&changes::Id::Asked("per_first_lamp".into(), "src/lamp.rs".into()));
+    for (patch, line) in [(HUNKS, "from_secs(12)"), (&many, "lamp_3 ")] {
+        let over = || {
+            let mut stage = asked_change(Look::dark());
+            let (request, path) = ("per_first_lamp".into(), "src/lamp.rs".into());
+            hear(&mut stage, &Update::AskedChange { request, path, patch: patch.into() }, &mut Tx::default());
+            show(&mut stage, ROOT, item.clone(), Beside::Over, &mut Tx::default());
+            empties(&mut stage);
+            let mut page = drawn(stage, LONE);
+            point_at(&mut page, line);
+            page
+        };
+        // With Escape, with the ×, and after somebody else answered.
+        let mut page = over();
+        page.key(KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+        then(&mut page, |_, _| {});
+        assert!(is_gone(&page.state).is_none());
+        let mut page = over();
+        for name in [rune::Key::Tab, rune::Key::Text(" ".into())] {
+            page.key(KeyEvent { key: name, mods: rune::Mods::NONE });
+            page.frame(1.0 / 60.0);
+        }
+        then(&mut page, |s, _| close_dialog(s));
+        assert!(is_gone(&page.state).is_none());
+        let mut page = over();
+        click(&mut page, "over-close");
+        then(&mut page, |_, _| {});
+        assert!(is_gone(&page.state).is_none());
+        let mut page = over();
+        then(&mut page, |s, tx| hear(s, &Update::Answered("per_first_lamp".into()), tx));
+        page.wheel(300.0, 300.0, 1_000_000.0);
+        (0..60).for_each(|_| _ = page.frame(1.0 / 60.0));
+        point_at(&mut page, line);
+        then(&mut page, |s, _| close_dialog(s));
+        assert!(is_gone(&page.state).is_none());
+        // In a tab, which an agent closes.
+        let mut stage = asked_change(Look::dark());
+        let (request, path) = ("per_first_lamp".into(), "src/lamp.rs".into());
+        hear(&mut stage, &Update::AskedChange { request, path, patch: patch.into() }, &mut Tx::default());
+        let mut page = drawn(stage, LONE);
+        point_at(&mut page, line);
+        then(&mut page, |s, _| empties(s));
+        assert!(is_gone(&page.state).is_none());
+    }
+}
+
+#[test]
+fn what_the_user_writes_in_goes_away_under_their_hands() {
+    let gone = |id: files::Id| {
+        move |s: &mut Window| s.part.files.unread(&id, &Refusal::Failed("There is no such file.".into()))
+    };
+    let types =
+        |page: &mut Runtime<Window>| page.key(KeyEvent { key: rune::Key::Text("x".into()), mods: rune::Mods::NONE });
+    // A letter, a click and the wheel are on their way while the file goes.
+    let mut page = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+    page.pointer_down(300.0, 300.0);
+    page.pointer_up(300.0, 300.0);
+    page.frame(1.0 / 60.0);
+    types(&mut page);
+    page.frame(1.0 / 60.0);
+    let text = page.state.part.files.page(&id("src/lamp.rs")).expect("it is here").0.to_owned();
+    assert!(text.contains('x'), "the text has the keyboard");
+    types(&mut page);
+    page.pointer_down(300.0, 340.0);
+    then(&mut page, |s, _| gone(id("src/lamp.rs"))(s));
+    page.pointer_up(300.0, 340.0);
+    then(&mut page, |s, _| empties(s));
+    // A table.
+    let mut page = drawn(one(Look::dark(), a("docs/rooms.csv")), LONE);
+    point_at(&mut page, "The watch room");
+    let (right, bottom, _) = edges(&page, "The watch room");
+    page.pointer_down(right as f32 - 4.0, bottom as f32 - 4.0);
+    page.key(KeyEvent { key: rune::Key::Down, mods: rune::Mods::NONE });
+    then(&mut page, |s, _| gone(id("docs/rooms.csv"))(s));
+    page.pointer_up(right as f32 - 4.0, bottom as f32 - 4.0);
+    then(&mut page, |s, _| empties(s));
+    // A comment.
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    comment::begin(&mut stage, ROOT, "src/lamp.rs", (1, 1), &mut Tx::default());
+    let mut page = drawn(stage, LONE);
+    click(&mut page, "comment-words");
+    types(&mut page);
+    page.frame(1.0 / 60.0);
+    assert_eq!(page.state.part.comment.as_ref().map(|comment| &*comment.words.text), Some("x"));
+    types(&mut page);
+    then(&mut page, |s, _| s.part.comment = None);
+}
+
+#[test]
+fn a_page_that_opened_on_a_display_that_is_empty_again_asks_for_nothing() {
+    let mut stage = guide(Look::dark());
+    let page = Item::Web { address: "https://example.org/".into(), profile: Profile::User };
+    show(&mut stage, ROOT, page, Beside::Tab, &mut Tx::default());
+    let ticket = Some(Ticket(stage.done.len() as u64));
+    empties(&mut stage);
+    let answer = Ok(json!({"revision": 9, "next": 10, "front": 0, "ratio": 0.5, "sides": []}));
+    hear(&mut stage, &Update::Display { ticket, session: ROOT.into(), answer }, &mut Tx::default());
+    assert!(stage.part.canvases.get(ROOT).is_some_and(|canvas| canvas.sides.is_empty()));
+}
+
+#[test]
+fn a_page_that_this_computer_refuses_says_why_and_can_be_tried_again() {
+    let mut stage = one(Look::dark(), a("docs/page.html"));
+    stage.part.web.refuse();
+    // It was open, and opens anew with what is in the file now.
+    let file = Attachment { data: Some(kind::base64(b"<p>Hello")), ..Attachment::default() };
+    stage.part.files.arrived(&id("docs/page.html"), &file, "2", false, std::sync::Arc::new(|| {}));
+    let mut page = drawn(stage, LONE);
+    then(&mut page, |_, _| {});
+    let says = words(&mut page);
+    assert!(says.contains("This page can't be shown") && says.contains("Too many open files"), "{says}");
+    // It is tried again, and refused again.
+    click(&mut page, "web-again");
+    then(&mut page, |_, _| {});
+    assert!(words(&mut page).contains("This page can't be shown"));
+    // No longer. Nothing opens it here, because that would start a browser.
+    click(&mut page, "web-again");
+    assert!(words(&mut page).contains("Opening the page"));
 }

@@ -150,9 +150,15 @@ jobs:
       - run: bun run check
         working-directory: crates/editors/web
 
+  # Three parts side by side, because one after the other they take a quarter of an hour. Each test file is in exactly one:
+  # `kills` has those about tasks with "kill" in their name, `tasks` the others about tasks, and `rest` everything else.
   team:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [kills, tasks, rest]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: team
@@ -163,7 +169,19 @@ jobs:
         with:
           bun-version: 1.3.14
       - run: bun install --frozen-lockfile
-      - run: bun run check
+      - if: matrix.part == 'rest'
+        run: bunx tsc --noEmit && bun test ../dev
+      - run: |
+          files=$(git ls-files '*.test.ts')
+          case $PART in
+            kills) files=$(grep '^config/tasks/.*kill' <<< "$files") ;;
+            tasks) files=$(grep '^config/tasks/' <<< "$files" | grep -v kill) ;;
+            rest) files=$(grep -v '^config/tasks/' <<< "$files") ;;
+          esac
+          bun test $(sed 's|^|./|' <<< "$files")
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
 
   # The tracker is a program of its own, in Blood. The window's connection is tested against it.
   tracker:
