@@ -29,6 +29,16 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.help_look(help.radius(corner::ROW).font(::look::text::SMALL));
     // Until it is drawn: a narrow window shows only the chat.
     s.display.hidden.set(true);
+    // Nothing else is to be seen then, so nobody can point at the display either.
+    if let Some(page) = display::presented(s) {
+        return row()
+            .key("window")
+            .w_full()
+            .h_full()
+            .child(page)
+            .children(closing::layer(s))
+            .children(voice::sign(s, false, true));
+    }
     let room = cx.window_size().0 - projects::BAR;
     let page = match s.page {
         Page::Start => {

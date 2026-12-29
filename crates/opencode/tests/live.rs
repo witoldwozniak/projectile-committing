@@ -2367,3 +2367,33 @@ fn a_text_is_written_without_a_session_and_without_tools() {
     assert_eq!(live.ask("GET", "/api/session?limit=10", &Value::Null)["data"], json!([]), "nothing is kept");
     assert_eq!(live.store.requests(), []);
 }
+
+#[test]
+fn the_model_of_each_reply_is_known_also_after_a_change() {
+    let script =
+        json!({"title": "A chat", "rules": [{"said": "Hello", "turns": [{"text": "One."}, {"text": "Two."}]}]});
+    let mut live = start(&script);
+    let model = |id: &str| Some(ModelChoice { provider: "standin".into(), id: id.into(), effort: None });
+    let place = types::agents::Place::Folder(live.folder());
+    let first = Prompt { model: model("standin"), ..live.prompt("Hello") };
+    let session = live.begin(place, None, None, first);
+    live.until_quiet(&session);
+    let second = Prompt { model: model("other"), ..live.prompt("Hello again") };
+    live.send(Command::Send { session: session.clone(), prompt: second, when: When::Now });
+    live.until("the second reply", |live| replies(live, &session).len() == 2 && !live.store.works(&session));
+    let began: Vec<_> = replies(&live, &session).iter().map(|reply| reply.created).collect();
+    let mut ran = |session: &str, at| {
+        let ticket = live.send(Command::RanWith { session: session.into(), at });
+        live.answer(ticket)
+    };
+    let mut known = |at| match ran(&session, at) {
+        Update::RanWith { model, .. } => model.map(|model| model.id),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(known(began[0] - 1), None, "before the first one");
+    assert_eq!(known(began[0]).as_deref(), Some("standin"));
+    assert_eq!(known(began[1] - 1).as_deref(), Some("standin"));
+    assert_eq!(known(began[1]).as_deref(), Some("other"));
+    // Nobody could be asked, which isn't the same as no reply.
+    assert!(matches!(ran("ses_nobody", began[1]), Update::Refused { .. }));
+}

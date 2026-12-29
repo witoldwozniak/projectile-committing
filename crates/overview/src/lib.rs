@@ -25,11 +25,13 @@ use std::time::Duration;
 use host::{Host, Place};
 use rune::Tx;
 use serde_json::{Map, Value};
-use types::{Command, ModelChoice, Refusal, Ticket, Time, Update, UsageOf, tracker};
+use types::{Command, ModelChoice, Refusal, Ticket, Time, Update, tracker};
 
 pub use kept::PART;
 use kept::{Asked, Failed, Kept, Said};
-use policy::{AN_HOUR, ANSWERS, FAILURE, LIMITS_TOLD, MINUTE, NAME, OTHER_WINDOW, REPLY, SETTLES, STATEMENT};
+use policy::{
+    AN_HOUR, ANSWERS, FAILURE, KEEPS_TURN, LIMITS_TOLD, LOOKED_UP, MINUTE, NAME, OTHER_WINDOW, SETTLES, STATEMENT,
+};
 pub use scenes::scenes;
 use source::{Models, Need, Ran, plain, prompt, sources};
 pub use view::view;
@@ -187,11 +189,12 @@ fn want<H: OverviewHost>(s: &mut H) {
 }
 
 fn ask<H: OverviewHost>(s: &mut H) -> (f64, bool) {
-    let (now, state) = (s.now(), s.overview());
+    let (now, clock, state) = (s.now(), s.clock(), s.overview());
     let kept = &state.kept;
     let mut again = f64::INFINITY;
     let mut done = Vec::new();
     let mut found = None;
+    let (mut unknown, mut keeps) = (Vec::new(), false);
     // Those that the user asked for don't wait behind the others.
     let mut all = sources(s);
     // Then they take turns: the one whose last turn is the longest ago is next.
@@ -206,15 +209,26 @@ fn ask<H: OverviewHost>(s: &mut H) -> (f64, bool) {
         }
         match source.need(s, kept, &state.models) {
             Need::Models => {
-                let unread = source.unread(kept.said.get(source.project)).iter();
-                let unasked = unread.filter(|record| !state.models.contains_key(&source::key(record)));
-                let unasked = unasked.map(|record| {
-                    let author = source::author(record).expect("only reports of agents are taken").to_owned();
-                    (source::key(record), author, record.changed.at)
-                });
-                return look_up(s, unasked.collect());
+                for record in source.unread(kept.said.get(source.project)) {
+                    // When that takes long, the others go on meanwhile.
+                    let since = match state.models.get(&source::key(record)) {
+                        Some(Ran::Asked(_, since)) => *since,
+                        Some(_) => continue,
+                        None => clock,
+                    };
+                    let left = since + KEEPS_TURN - clock;
+                    if left > 0.0 {
+                        (keeps, again) = (true, again.min(left));
+                    }
+                    if !state.models.contains_key(&source::key(record)) {
+                        let author = source::author(record).expect("only reports of agents are taken").to_owned();
+                        unknown.push((source::key(record), author, record.changed.at));
+                    }
+                }
             }
             Need::Later(next) if !wanted => again = again.min((next - now) as f64 / 1000.0),
+            // It isn't its turn yet.
+            Need::Now | Need::Later(_) if keeps => {}
             Need::Now | Need::Later(_) => {
                 if let Some(next) = full.filter(|_| !wanted) {
                     again = again.min((next - now) as f64 / 1000.0);
@@ -231,6 +245,7 @@ fn ask<H: OverviewHost>(s: &mut H) -> (f64, bool) {
             Need::None | Need::Limit(_) | Need::NoModel => done.push(source.project.to_owned()),
         }
     }
+    look_up(s, unknown);
     s.overview_mut().wanted.retain(|project| !done.contains(project));
     let Some((project, said, prompt, model)) = found else {
         // The words about how old it all is change with the time. Limits renew without a word, too.
@@ -260,21 +275,22 @@ fn ask<H: OverviewHost>(s: &mut H) -> (f64, bool) {
     }
 }
 
-/// Asks the harness with which model each of these reports was written: the one of the last reply that began before it.
-fn look_up<H: OverviewHost>(s: &mut H, reports: Vec<((String, u64), String, Time)>) -> (f64, bool) {
-    for (report, session, at) in reports {
-        let ticket = s.send(Command::Usage { of: UsageOf::Session(session), from: at - REPLY, to: at + 1 });
-        s.overview_mut().models.insert(report, Ran::Asked(ticket));
+/// Asks the harness with which model these reports were written, each by its session at a time: the first ones, as many as
+/// may be under way at once. An answer has the next ones asked about.
+fn look_up<H: OverviewHost>(s: &mut H, reports: Vec<((String, u64), String, Time)>) {
+    let under_way = s.overview().models.values().filter(|ran| matches!(ran, Ran::Asked(..))).count();
+    let clock = s.clock();
+    for (report, session, at) in reports.into_iter().take(LOOKED_UP.saturating_sub(under_way)) {
+        let ticket = s.send(Command::RanWith { session, at });
+        s.overview_mut().models.insert(report, Ran::Asked(ticket, clock));
     }
-    // The answer sets it back.
-    (f64::INFINITY, false)
 }
 
 /// Takes in with which model the report was written that `ticket` asked about, if it did.
 fn ran<H: OverviewHost>(s: &mut H, ticket: Ticket, model: Option<ModelChoice>) {
     let state = s.overview_mut();
-    if let Some(ran) = state.models.values_mut().find(|ran| **ran == Ran::Asked(ticket)) {
-        *ran = model.filter(|model| !model.provider.is_empty()).map_or(Ran::Unknown, Ran::With);
+    if let Some(ran) = state.models.values_mut().find(|ran| ran.is_asked(ticket)) {
+        *ran = model.map_or(Ran::Unknown, Ran::With);
         state.next = 0.0;
     }
 }
@@ -316,7 +332,7 @@ pub fn hear<H: OverviewHost>(s: &mut H, update: &Update, _: &mut Tx) {
         Update::Session(_) | Update::Projects(_) | Update::AllSessions | Update::Limits(_) => {
             s.overview_mut().next = 0.0;
         }
-        Update::Usage { ticket, spent } => ran(s, *ticket, spent.first().map(|spent| spent.model.clone())),
+        Update::RanWith { ticket, model } => ran(s, *ticket, model.clone()),
         Update::Composed { ticket, text } if asked_for(s, *ticket) => {
             let text = plain(text, STATEMENT);
             if !text.contains(char::is_alphanumeric) {
@@ -365,7 +381,7 @@ fn asked_for<H: OverviewHost>(s: &H, ticket: Ticket) -> bool {
 /// Whether `update` refuses something that this part asked by itself and says in its place. Then the window needn't say it
 /// too. Call it before [`hear`].
 pub fn shows_itself<H: OverviewHost>(s: &H, update: &Update) -> bool {
-    let looked_up = |ticket| s.overview().models.values().any(|ran| *ran == Ran::Asked(ticket));
+    let looked_up = |ticket| s.overview().models.values().any(|ran| ran.is_asked(ticket));
     matches!(update, Update::Refused { ticket, .. } if asked_for(s, *ticket) || looked_up(*ticket))
 }
 
