@@ -117,6 +117,19 @@ fn a_click_right_after_switching_to_a_waiting_thread_is_ignored() {
 }
 
 #[test]
+fn why_nobody_is_known_to_answer_stands_in_the_conversations_of_its_folder_only() {
+    let mut app = app();
+    knows(&mut app, session("ses_here", None, "/work", 1));
+    knows(&mut app, session("ses_there", None, "/other", 1));
+    app.store.apply(types::Update::Unanswered { directory: "/other".into(), why: vec!["Nobody.".into()] });
+    for (open, said) in [("ses_here", 0), ("ses_there", 1)] {
+        app.open(open, &mut Tx::default());
+        assert_eq!(app.chat_trouble().iter().filter(|words| *words == "Nobody.").count(), said, "{open}");
+    }
+    assert!(!app.trouble().contains(&"Nobody.".to_owned()));
+}
+
+#[test]
 fn a_question_nobody_can_answer_here_is_said() {
     let mut app = app();
     assert!(app.chat_trouble().is_empty());

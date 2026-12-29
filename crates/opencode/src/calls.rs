@@ -157,6 +157,10 @@ pub(crate) enum What {
         /// Whether it would allow a change of files, which may have been changed since.
         changes: bool,
     },
+    /// Whether it is known by now who answers in `directory`.
+    WhoAnswers {
+        directory: String,
+    },
     /// The person read `session` until then.
     Viewed {
         session: String,
@@ -291,6 +295,11 @@ pub(crate) enum Why {
 /// What came back.
 pub(crate) enum Heard {
     Update(Update),
+    /// Who would answer in `directory` now.
+    AnswersNow {
+        directory: String,
+        answers: Answers,
+    },
     /// Who answers in a new conversation of the person in `directory`.
     Answers {
         directory: String,
@@ -663,6 +672,10 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
                 return vec![refused(ticket, why)];
             }
             done(ticket, server.cancel_inbox(&session, &message).await)
+        }
+        What::WhoAnswers { directory } => {
+            let answers = guard::who_answers_now(server, &directory).await;
+            vec![Heard::AnswersNow { directory, answers }]
         }
         What::Requeue { session, change, runs } => requeue(server, ticket, session, change, runs).await,
         What::Tell { session, id, text, label, wake } => {

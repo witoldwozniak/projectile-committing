@@ -15,6 +15,8 @@ pub struct Store {
     pub offline: Option<String>,
     /// What may be out of date or missing.
     pub trouble: Vec<String>,
+    /// Why it isn't known who answers in new conversations, by folder.
+    unanswered: HashMap<String, Vec<String>>,
     pub projects: Projects,
     pub family: Family,
     sessions: HashMap<String, Session>,
@@ -108,11 +110,18 @@ pub struct Draft {
 }
 
 impl Store {
+    /// Why it isn't known who answers in new conversations in `directory`, for its own conversations only.
+    pub fn unanswered(&self, directory: &str) -> &[String] {
+        self.unanswered.get(directory).map_or(&[], Vec::as_slice)
+    }
+
     pub fn apply(&mut self, update: Update) {
         match update {
             Update::Connected => self.offline = None,
             Update::Offline(why) => self.offline = Some(why),
             Update::Trouble(trouble) => self.trouble = trouble,
+            Update::Unanswered { directory, why } if why.is_empty() => _ = self.unanswered.remove(&directory),
+            Update::Unanswered { directory, why } => _ = self.unanswered.insert(directory, why),
             Update::Projects(projects) => self.projects.listed(projects),
             Update::Session(session) => {
                 self.family.learn(&session.id, session.parent.as_deref());
@@ -484,6 +493,19 @@ mod tests {
         store.apply(halted("a", "one", Some(9)));
         assert_eq!(asked(&store), [vec!["c"], vec!["b"]]);
         assert_eq!((store.state("a", None), store.whole_state("a", None)), (State::Later, State::Later));
+    }
+
+    #[test]
+    fn a_folder_where_nobody_is_known_to_answer_is_told_from_the_others() {
+        let mut store = Store::default();
+        let told = |why: &[&str]| Update::Unanswered {
+            directory: "/a".into(),
+            why: why.iter().map(|why| (*why).to_owned()).collect(),
+        };
+        store.apply(told(&["No."]));
+        assert_eq!((store.unanswered("/a").len(), store.unanswered("/b").len(), store.trouble.len()), (1, 0, 0));
+        store.apply(told(&[]));
+        assert!(store.unanswered("/a").is_empty());
     }
 
     #[test]

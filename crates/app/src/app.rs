@@ -790,7 +790,8 @@ impl App {
         let missing = self.store.talk(&self.open).filter(|talk| talk.loaded).and_then(|talk| talk.problem.clone());
         let ours = [self.text_box.problem.clone(), missing, draft.problem.clone(), draft.notice.clone()];
         let ours = ours.into_iter().flatten().chain(display::trouble(self));
-        self.trouble().into_iter().chain(ours).chain(approvals::trouble(self)).collect()
+        let unanswered = self.store.unanswered(&draft.directory).iter().cloned();
+        self.trouble().into_iter().chain(unanswered).chain(ours).chain(approvals::trouble(self)).collect()
     }
 
     /// Puts the projects in order. That waits until all of them are known: the order stays as it is after that.
