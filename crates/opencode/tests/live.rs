@@ -2732,8 +2732,22 @@ fn a_new_worktree_has_the_agents_of_its_branch_and_goes_when_its_agent_is_missin
         })
     });
     live.until("the end of the worktree", |live| trees(live) == 1);
+
+    // Somebody makes a commit in it before that. Git would remove it all the same.
+    let hook = live.project.join(".git/hooks/post-checkout");
+    let commit = "git -c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false commit";
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\n{commit} -q --allow-empty -m Own\n")).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&hook, mode).unwrap();
+    begin(&mut live, "nobody");
+    live.until("why it stays", |live| {
+        live.told.iter().any(|told| matches!(&told.update, Update::Problem(why) if why.contains("on no branch")))
+    });
+    assert_eq!(trees(&live), 2);
+    std::fs::remove_file(hook).unwrap();
     let session = begin(&mut live, "lamp");
     until_said(&mut live, &session, "Yes.");
     assert_eq!(live.store.session(&session).unwrap().agent.as_deref(), Some("lamp"));
-    assert_eq!(trees(&live), 2);
+    assert_eq!(trees(&live), 3);
 }

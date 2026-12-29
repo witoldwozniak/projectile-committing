@@ -4,10 +4,10 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { join } from "node:path"
-import { marked } from "./config/setups/ours.ts"
+import { marked, temporary } from "./config/setups/ours.ts"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, ended, send, works, type Request, type Work } from "./control.ts"
-import { HOME as home, moveOldHome, OLD_HOME } from "./home.ts"
+import { HOME as home, moveOldHome, narrow, OLD_HOME, ownTemporary } from "./home.ts"
 import { Problem } from "./problem.ts"
 import { REPOSITORY } from "./repository.ts"
 import { inTerminals } from "./terminals.ts"
@@ -133,7 +133,10 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	need("gh", "Install it with `sudo dnf install gh`.")
 	const password = crypto.randomUUID()
 	const env = await environment(await token(signal), password)
-	const { found: agentsPass, agents, says } = await passToken(signal)
+	const narrowed = narrow()
+	if (narrowed) console.error(narrowed)
+	const { found: agentsPass, agents, says: missing } = await passToken(signal)
+	const says = [narrowed, missing].filter(Boolean).join(" ") || undefined
 	if (!existsSync(project)) {
 		console.log(`Getting a working copy of ${REPOSITORY} for the team`)
 		// Under its own name only when it's complete.
@@ -145,7 +148,7 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	await free(signal)
 	await before?.(password)
 	const pass = agentsPass === undefined ? undefined : { token: agentsPass, ...(agents !== undefined && { agents }) }
-	return { server: serve(env), env, password, says, pass }
+	return { server: serve({ ...env, ...temporary(ownTemporary()) }), env, password, says, pass }
 }
 
 /** Opens a window of the team that runs already, or starts the team and stays until it's stopped. */

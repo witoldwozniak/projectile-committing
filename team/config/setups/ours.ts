@@ -16,6 +16,9 @@ const PASSWORDS = ["OPENCODE_SERVER_PASSWORD", "OPENCODE_PASSWORD"]
 /** Holds the token that `pass-cli agent create` prints, in the surroundings of the server. No command of an agent gets it. */
 export const TOKEN = `${PREFIX}PASS_TOKEN`
 
+/** Where temporary files are for all other programs: `TMPDIR` as the user has it, or empty. */
+const TEMPORARY = `${PREFIX}TMPDIR`
+
 /** What team/start.ts gives the server and any program may see, because it opens nothing. Whatever isn't here is held back. */
 const HARMLESS = [
 	"OPENCODE_CONFIG_DIR",
@@ -34,6 +37,10 @@ export function marked(given: Env): Env {
 	return { ...given, [OPENS]: Object.keys(given).filter((name) => given[name] !== undefined && !HARMLESS.includes(name)).join(" ") }
 }
 
+/** Has OpenCode name `folder` to its agents for temporary files, where it would take one that everybody can read. It looks at this
+ * once, right at its start. `hold` puts back what the user has, because other programs may need short paths or a folder that they share. */
+export const temporary = (folder: string): Env => ({ TMPDIR: folder, [TEMPORARY]: process.env.TMPDIR ?? "" })
+
 /** The names of those that open something. */
 const opening = () => [...new Set([GITHUB, ...PASSWORDS, TOKEN, ...(process.env[OPENS] ?? "").split(" ").filter(Boolean)])]
 
@@ -42,6 +49,7 @@ const opening = () => [...new Set([GITHUB, ...PASSWORDS, TOKEN, ...(process.env[
  * starts the first of those programs after it loaded the plugins, so this has to run while the plugin is loaded. */
 export function hold() {
 	const { env } = process
+	const users = Object.hasOwn(env, TEMPORARY) ? env[TEMPORARY] : undefined
 	const names = [...opening(), ...Object.keys(env).filter((name) => name.startsWith(PREFIX))]
 	const held: PropertyDescriptorMap = {}
 	for (const name of names) {
@@ -57,6 +65,11 @@ export function hold() {
 	// would take it from there.
 	const { symbols, close } = dlopen("libc.so.6", { unsetenv: { args: ["ptr"], returns: "i32" } })
 	for (const name of Object.keys(held)) if (symbols.unsetenv(ptr(Buffer.from(`${name}\0`))) !== 0) throw new Error(`${name} can't be held back from the programs that the server starts`)
+	if (users !== undefined) {
+		delete env.TMPDIR
+		if (symbols.unsetenv(ptr(Buffer.from("TMPDIR\0"))) !== 0) throw new Error("TMPDIR can't be put back for the programs that the server starts")
+		if (users) env.TMPDIR = users
+	}
 	close()
 }
 
