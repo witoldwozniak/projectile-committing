@@ -14,6 +14,8 @@ use crate::{VoiceHost, keep, save, send_message, tell_agent};
 
 /// So many seconds after somebody went on it has to be known what became of their message.
 const SETTLES: f64 = 5.0;
+/// An answer to a change that takes longer never comes.
+const ANSWERS: f64 = 60.0;
 
 /// The last message by voice of each thread.
 pub type Messages = BTreeMap<String, Sent>;
@@ -21,6 +23,8 @@ pub type Messages = BTreeMap<String, Sent>;
 #[derive(Debug, Default)]
 pub struct Sent {
     message: String,
+    /// The harness has it. Until then it can stand in the conversation already, and still come back.
+    arrived: bool,
     /// Its text before the last change and after it, because the list of what waits can still have the old one.
     changed: Option<(String, String)>,
     asked: Option<Asked>,
@@ -37,6 +41,7 @@ pub struct Sent {
 #[derive(Debug)]
 struct Asked {
     ticket: Ticket,
+    at: f64,
     before: String,
     whole: String,
     added: String,
@@ -82,7 +87,12 @@ pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) {
     let open: Vec<String> =
         s.voice().messages.iter().filter(|(_, sent)| sent.is_open()).map(|(session, _)| session.clone()).collect();
     for session in open {
-        settle(s, &session, tx);
+        let asked = s.voice().messages.get(&session).and_then(|sent| sent.asked.as_ref());
+        if asked.is_some_and(|asked| s.clock() - asked.at > ANSWERS) {
+            give_back(s, &session, tx);
+        } else {
+            settle(s, &session, tx);
+        }
     }
 }
 
@@ -92,9 +102,10 @@ fn settle<H: VoiceHost>(s: &mut H, session: &str, tx: &mut Tx) {
         return;
     };
     let talk = s.store().talk(session);
-    let was_read = talk.is_some_and(|talk| {
+    let is_shown = talk.is_some_and(|talk| {
         talk.messages.iter().any(|message| matches!(message, Message::User(user) if user.id == sent.message))
     });
+    let was_read = sent.arrived && is_shown;
     let waits = talk.and_then(|talk| {
         talk.waiting.iter().map(|waiting| &waiting.message).find(|message| message.id == sent.message && !sent.gone)
     });
@@ -114,10 +125,11 @@ fn settle<H: VoiceHost>(s: &mut H, session: &str, tx: &mut Tx) {
     // Hex writes dots where a sentence stops in the middle.
     let whole = format!("{} {added}", now.trim_end().trim_end_matches("...").trim_end_matches('…'));
     let (session, message, text) = (session.to_owned(), sent.message.clone(), whole.clone());
+    let at = s.clock();
     let ticket = s.send(Command::Rewrite { session: session.clone(), message, text });
     let sent = s.voice_mut().messages.get_mut(&session).expect("it was there");
     sent.more.clear();
-    sent.asked = Some(Asked { ticket, before, whole, added });
+    sent.asked = Some(Asked { ticket, at, before, whole, added });
 }
 
 /// The user decides about it, in the text box.
@@ -136,6 +148,13 @@ pub fn hear<H: VoiceHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     match update {
         Update::Done(ticket) => answered(s, *ticket, None, tx),
         Update::Refused { ticket, why } => answered(s, *ticket, Some(why), tx),
+        Update::Sent { session, message } => {
+            if let Some(sent) = s.voice_mut().messages.get_mut(session).filter(|sent| sent.message == *message) {
+                sent.arrived = true;
+                settle(s, session, tx);
+            }
+        }
+        Update::Queue { session, .. } => shown(s, session),
         Update::NotSent { session, message, text, .. } => {
             let Some(sent) = s.voice_mut().messages.get_mut(session).filter(|sent| sent.message == *message) else {
                 return;
@@ -145,6 +164,15 @@ pub fn hear<H: VoiceHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             give_back(s, session, tx);
         }
         _ => {}
+    }
+}
+
+/// Once the list has the change, only the list counts, because the user can change the text back.
+fn shown<H: VoiceHost>(s: &mut H, session: &str) {
+    let Some((_, whole)) = s.voice().messages.get(session).and_then(|sent| sent.changed.as_ref()) else { return };
+    let mut waiting = s.store().talk(session).into_iter().flat_map(|talk| &talk.waiting);
+    if waiting.any(|waiting| waiting.message.text == *whole) {
+        s.voice_mut().messages.get_mut(session).expect("it was there").changed = None;
     }
 }
 
@@ -167,6 +195,7 @@ fn answered<H: VoiceHost>(s: &mut H, ticket: Ticket, refused: Option<&Refusal>, 
         // It can have been changed all the same.
         Some(_) => return give_back(s, &session, tx),
     }
+    shown(s, &session);
     save(s);
     settle(s, &session, tx);
 }

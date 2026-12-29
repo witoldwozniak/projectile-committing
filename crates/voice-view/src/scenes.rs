@@ -739,12 +739,18 @@ mod tests {
         s.hear(Update::Queue { session: session.into(), waiting: waiting.collect() });
     }
 
-    /// The agent reads it.
-    fn reads(s: &mut Window, session: &str, id: &str) {
+    /// It stands in the conversation, which the adapter shows before the server has it.
+    fn shows(s: &mut Window, session: &str, id: &str) {
         waits(s, session, &[]);
         let message = Message::User(types::UserMessage { id: id.into(), ..Default::default() });
         s.hear(Update::Message { session: session.into(), message: Box::new(message) });
         poll(s);
+    }
+
+    /// The agent reads it.
+    fn reads(s: &mut Window, session: &str, id: &str) {
+        shows(s, session, id);
+        crate::hear(s, &Update::Sent { session: session.into(), message: id.into() }, &mut Tx::default());
     }
 
     /// The changes that were asked for, with their texts.
@@ -832,7 +838,26 @@ mod tests {
             files: Vec::new(),
             why: Refusal::Failed("no".into()),
         };
-        let cases: [Case; 5] = [
+        let cases: [Case; 7] = [
+            ("it was shown and came back", |s, id, back| {
+                let here = session(s);
+                shows(s, &here, id);
+                says(s, HALF, true);
+                poll(s);
+                assert_eq!(sent(s), [], "the server may still not take it");
+                let update = back(s, id, "Do not delete the branch.");
+                crate::hear(s, &update, &mut Tx::default());
+            }),
+            ("a change was never answered", |s, id, _| {
+                let here = session(s);
+                waits(s, &here, &[(id, "Do not delete the branch.")]);
+                says(s, HALF, true);
+                s.clock += 59.0;
+                poll(s);
+                assert_eq!(kept(s), []);
+                s.clock += 2.0;
+                poll(s);
+            }),
             ("it came back before", |s, id, back| {
                 let update = back(s, id, "Do not delete the branch.");
                 crate::hear(s, &update, &mut Tx::default());
@@ -920,6 +945,30 @@ mod tests {
         poll(&mut next);
         poll(&mut next);
         assert_eq!(kept(&next), [(there, "Never.")]);
+    }
+
+    #[test]
+    fn text_that_the_user_took_out_again_stays_out() {
+        for list_first in [true, false] {
+            let mut s = on(Look::dark());
+            let (here, id) = (session(&s), first(&mut s));
+            let list = |s: &mut Window, text: &str| {
+                waits(s, &here, &[(&id, text)]);
+                let update =
+                    Update::Queue { session: here.clone(), waiting: s.store.talk(&here).unwrap().waiting.clone() };
+                crate::hear(s, &update, &mut Tx::default());
+            };
+            list(&mut s, "Do not delete the branch.");
+            says(&mut s, HALF, true);
+            if list_first {
+                list(&mut s, WHOLE);
+            }
+            answers(&mut s, &here, None);
+            list(&mut s, WHOLE);
+            list(&mut s, "Do not delete the branch.");
+            says(&mut s, "Thanks.", true);
+            assert_eq!(changes(&s)[1..], ["Do not delete the branch. Thanks."], "{list_first}");
+        }
     }
 
     #[test]
