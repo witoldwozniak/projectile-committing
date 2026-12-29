@@ -24,10 +24,6 @@ struct Posted {
 /// A message that this window sent and that the agent doesn't have yet, as far as is known.
 struct Unread {
     message: UserMessage,
-    /// What the person wrote first.
-    text: String,
-    /// The server's words for that. A shortcut waits with those that it stands for, which are known from the first list.
-    theirs: Option<String>,
     /// The number of the last thing that was asked for when the server took it.
     taken: Option<u64>,
     /// The server has it no more: it was taken back, or read while nobody listened. When another window changes it, it
@@ -433,9 +429,7 @@ impl Talk {
             unread.out = listed.is_none() && (unread.out || is_known);
             if let Some(listed) = listed.filter(|_| self.changing.is_none()) {
                 // Somebody may have changed it since.
-                let now = &listed.message.text;
-                let is_first = unread.theirs.get_or_insert_with(|| now.clone()) == now;
-                unread.message.text.clone_from(if is_first { &unread.text } else { now });
+                unread.message.text.clone_from(&listed.message.text);
             }
         }
         self.waiting = waiting;
@@ -606,7 +600,8 @@ impl Talk {
         let waits = !self.outbox.is_empty();
         let is_busy = self.busy(runs);
         let (id, text) = (message.id.clone(), message.text.clone());
-        self.goes_out(message.clone(), Some(text.clone()));
+        self.goes_out(message.clone());
+        self.unheard.insert(id.clone());
         self.authors.insert(id.clone(), message.by.clone());
         if is_busy {
             self.posted.push(Posted { waiting: Waiting { message, when }, taken: None });
@@ -621,18 +616,16 @@ impl Talk {
         waits
     }
 
-    /// A shortcut goes to the server. What it says to the agent is only known when the agent reads it.
+    /// A shortcut goes to the server, which gives it an id of its own. So no event about it can be told from others. What it says to the agent is only known when the agent reads it.
     pub fn post_shortcut(&mut self, message: UserMessage, runs: &mut Runs) -> bool {
         let waits = !self.outbox.is_empty();
-        self.goes_out(message, None);
+        self.goes_out(message);
         self.expect(runs);
         waits
     }
 
-    fn goes_out(&mut self, message: UserMessage, theirs: Option<String>) {
-        self.unheard.insert(message.id.clone());
-        let text = message.text.clone();
-        self.unread.push(Unread { message: message.clone(), text, theirs, taken: None, out: false });
+    fn goes_out(&mut self, message: UserMessage) {
+        self.unread.push(Unread { message: message.clone(), taken: None, out: false });
         self.outbox.insert(message.id.clone(), message);
     }
 

@@ -1239,6 +1239,59 @@ fn the_late_end_of_a_run_before_does_not_end_the_one_of_a_new_message() {
     assert!(!works(&code), "all of them are read");
 }
 
+/// The agent worked for somebody else in between, and the window thought that it rests.
+#[test]
+fn what_is_told_before_a_message_arrived_stands_before_it() {
+    let mut code = new();
+    exists(&mut code);
+    let id = code.message_id();
+    let prompt = Prompt { id: id.clone(), text: "Go".into(), ..Prompt::default() };
+    code.send(Command::Send { session: ROOT.into(), prompt, when: When::Now });
+    event(&mut code, "session.execution.started", json!({}));
+    step(&mut code, "msg_before");
+    event(&mut code, "session.execution.succeeded", json!({}));
+    let works = |code: &Opencode| code.talks[ROOT].busy(&code.runs);
+    assert!(works(&code));
+    event(&mut code, "session.inbox.enqueued", json!({"inboxID": id}));
+    assert!(works(&code), "its own run is still to come");
+    event(&mut code, "session.execution.started", json!({}));
+    event(&mut code, "session.inbox.delivered", json!({"inboxID": id}));
+    step(&mut code, "msg_reply");
+    let ids: Vec<&str> = code.talks[ROOT].talk.messages.iter().map(|message| message.id()).collect();
+    assert_eq!(ids, ["msg_before", &id, "msg_reply"]);
+    event(&mut code, "session.execution.succeeded", json!({}));
+    assert!(!works(&code));
+}
+
+/// Nobody waits for an event that can't come any more, or that nobody can tell from others.
+#[test]
+fn a_run_ends_also_when_no_event_told_that_its_message_arrived() {
+    for case in 0..4 {
+        let mut runs = Runs::default();
+        let mut talk = Talk::new(ROOT.into(), "/work".into(), true);
+        let message = |id: &str| UserMessage { id: id.into(), ..UserMessage::default() };
+        match case {
+            0 | 1 => _ = talk.post(message("a"), When::Now, &mut runs),
+            2 => {
+                talk.post(message("a"), When::Now, &mut runs);
+                talk.post(message("b"), When::Now, &mut runs);
+                talk.give_back("a");
+                talk.arrived("b", &mut runs);
+            }
+            _ => _ = talk.post_shortcut(message("a"), &mut runs),
+        }
+        match case {
+            0 => talk.gap(),
+            1 => talk.listen(true),
+            _ => {}
+        }
+        assert!(talk.busy(&runs), "{case}");
+        runs.changed(ROOT, true);
+        runs.changed(ROOT, false);
+        assert!(!talk.busy(&runs), "{case}");
+    }
+}
+
 /// Whatever the events said, a page has the messages in their order.
 #[test]
 fn a_page_puts_messages_right_that_stand_in_another_order() {
@@ -1324,23 +1377,6 @@ fn what_nobody_read_comes_back_before_its_conversation_goes() {
     code.hear_call(taken_back(&waits));
     let news = code.poll();
     assert!(!news.iter().any(|news| matches!(news, Update::NotSent { .. })), "{news:?}");
-}
-
-/// The server keeps the words that a shortcut stands for, and the person wrote others.
-#[test]
-fn a_shortcut_comes_back_as_it_was_written_unless_it_was_changed() {
-    for (now, back) in [("Say it of the sea", "the sea"), ("Say it of the moon", "Say it of the moon")] {
-        let mut runs = Runs::default();
-        let mut talk = Talk::new(ROOT.into(), "/work".into(), true);
-        let message = |text: &str| UserMessage { id: "msg_a".into(), text: text.into(), ..UserMessage::default() };
-        talk.post_shortcut(message("the sea"), &mut runs);
-        talk.sent("msg_a", &mut runs);
-        for text in ["Say it of the sea", now] {
-            let asked = talk.ask();
-            talk.waits(vec![Waiting { message: message(text), when: When::Queued }], asked);
-        }
-        assert_eq!(talk.never_read(), [message(back)]);
-    }
 }
 
 #[test]
