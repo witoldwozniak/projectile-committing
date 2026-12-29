@@ -22,6 +22,8 @@ function having(programs: string[], { release = FEDORA, files = [PKEXEC, DNF], i
 	const at: At = {
 		home: join(home, "data"),
 		computer: { ...computer, which: (program) => (has.has(program) ? `/usr/bin/${program}` : null), exists: (path) => files.includes(path) },
+		write: here.write,
+		setups: here.setups,
 		fetch: () => Promise.reject(new Error("nothing is asked here")),
 		read: (path) => (path === "/etc/os-release" ? release : here.read(path)),
 		async run(command, say) {

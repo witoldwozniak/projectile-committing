@@ -4,51 +4,18 @@
 // which happens each time the window comes to the front, never asks Proton Pass: it says what was found out at the last click.
 // A secret goes to other programs only over their input, and to GitHub only in a header. No line that is said has one.
 
-import { join } from "node:path"
 import { repositoryOf } from "../config/pull-requests/github.ts"
 import { WITHOUT_GITHUB } from "../config/setups/ours.ts"
 import { Problem } from "../problem.ts"
+import { ANSWER_MS, hidden, knows, PASS, pass, type Place, reread, RPC, said, save, server } from "./proton.ts"
 import type { At, Row } from "./rows.ts"
 
-const PASS = "pass-cli"
 /** Where the start reads the token (`TOKEN` in ../start.ts). The item has the program's old name. */
-const VAULT = "Agents"
-const ITEM = "command-center-github"
-const FIELD = "token"
+const PLACE: Place = { vault: "Agents", item: "command-center-github", field: "token" }
 
-/** How long Proton Pass may take to answer. */
-const PASS_MS = 30_000
 /** How long the user has for the page of Proton. */
 const LOGIN_MS = 10 * 60_000
-/** How long GitHub and the team's server may take. */
-const ANSWER_MS = 15_000
 const DAYS = 90
-
-/** What the last click found out. */
-interface Known {
-	signedIn?: boolean
-	/** Proton wants a second password, and `pass-cli` asks for that only in a terminal. */
-	extra?: boolean
-	/** The token that was there before still opens what it opened. */
-	replaced?: boolean
-}
-const known = new WeakMap<At, Known>()
-const knows = (at: At) => known.get(at) ?? known.set(at, {}).get(at)!
-
-/** Without a token of GitHub in it: whoever is given one can repeat it when something goes wrong. */
-const hidden = (words: string) => words.replace(/github_pat_\w*/g, "[hidden]")
-/** What a program said about why it failed, without addresses: a page to sign in on is for the user alone. It is cut last, so
- * that no half of something hidden is left. */
-const said = (errors: string) => hidden(errors).trim().replace(/https?:\/\/\S+/g, "(an address)").slice(-600)
-
-const pass = (at: At, args: string[], input?: string) => at.run([PASS, ...args], undefined, { input, limit: PASS_MS })
-
-/** The answer of `pass-cli`, or a {@link Problem} that begins with `what`. */
-async function passed(at: At, what: string, args: string[], input?: string) {
-	const { code, out, errors } = await pass(at, args, input)
-	if (code !== 0) throw new Problem(`${what} ${said(errors) || "Proton Pass didn't say why."}`)
-	return out
-}
 
 /** The first page in `line` that is on one of `hosts` or below it. Only such a page is offered to sign in on. */
 export function pageOf(hosts: string[], line: string): string | undefined {
@@ -156,22 +123,6 @@ const NEW = `${TOKENS}/new?${new URLSearchParams({
 	actions: "read",
 })}`
 
-async function server<T>(at: At, path: string, input?: object): Promise<T> {
-	const { url, password } = at.server!
-	const query = new URLSearchParams({ "location[directory]": join(at.home, "project") })
-	const response = await at.fetch(`${url}/api/${path}?${query}`, {
-		method: input ? "POST" : "GET",
-		redirect: "error",
-		signal: AbortSignal.timeout(ANSWER_MS),
-		headers: { authorization: `Basic ${btoa(`opencode:${password}`)}`, ...(input && { "content-type": "application/json" }) },
-		body: input && JSON.stringify({ input }),
-	})
-	// What it answers can repeat what it was asked.
-	if (!response.ok) throw new Problem(`The team's server answered ${response.status}.`)
-	return (await response.json()) as T
-}
-const RPC = "rpc/projectile-committing.setups"
-
 /** The repositories on GitHub of the projects that the team knows. */
 async function repositories(at: At) {
 	const projects = await server<{ canonical: string }[]>(at, "project")
@@ -231,43 +182,6 @@ async function tried(at: At, token: string, repositories: string[]) {
 	}
 }
 
-/** The names in a list of `pass-cli`. */
-function names(out: string, of: "vaults" | "items", key: "name" | "title") {
-	try {
-		const found = JSON.parse(out)
-		const all = (Array.isArray(found) ? found : found[of]).map((one: Record<string, unknown>) => one[key])
-		if (all.every((name: unknown) => typeof name === "string")) return all as string[]
-	} catch {}
-	throw new Problem(`This app doesn't understand how pass-cli lists ${of}, so nothing was changed. Is pass-cli newer than the app?`)
-}
-
-/** Puts it where the start reads it. One that was there keeps its item, under another name. Returns whether there was one. */
-async function save(at: At, token: string) {
-	const vaults = names(await passed(at, "Your vaults can't be listed.", ["vault", "list", "--output", "json"]), "vaults", "name")
-	if (!vaults.includes(VAULT)) await passed(at, `The vault ${VAULT} can't be made.`, ["vault", "create", "--name", VAULT])
-	const items = names(await passed(at, `The vault ${VAULT} can't be read.`, ["item", "list", "--vault-name", VAULT, "--output", "json"]), "items", "title")
-	const had = items.filter((title) => title === ITEM).length
-	if (had > 1) throw new Problem(`The vault ${VAULT} has several items called ${ITEM}. Rename all but one in Proton Pass, then try again.`)
-	const rename = (from: string, to: string) =>
-		passed(at, `The old item can't be renamed.`, ["item", "update", "--vault-name", VAULT, "--item-title", from, "--field", `title=${to}`])
-	const old = `${ITEM}, replaced ${new Date().toISOString().slice(0, 19).replace("T", " ")}`
-	if (had) await rename(ITEM, old)
-	try {
-		const item = { title: ITEM, note: "The team of Projectile Committing works on GitHub with it.", extra_fields: [{ kind: "hidden", title: FIELD, value: token }] }
-		await passed(at, "Proton Pass didn't save the token.", ["item", "create", "note", "--vault-name", VAULT, "--from-template", "-"], JSON.stringify(item))
-	} catch (problem) {
-		// The next start would find none.
-		if (had)
-			await rename(old, ITEM).catch(() => {
-				throw new Problem(`${(problem as Error).message}\n\nThe token that was there is called "${old}" in the vault ${VAULT} now. Name it ${ITEM} again in Proton Pass: the start looks for that name.`)
-			})
-		throw problem
-	}
-	const kept = await passed(at, "The token was saved, but can't be read again.", ["item", "view", `pass://${VAULT}/${ITEM}/${FIELD}`])
-	if (kept.trim() !== token) throw new Problem(`The token was saved, but ${ITEM} in the vault ${VAULT} holds something else. Look at it in Proton Pass.`)
-	return had > 0
-}
-
 export const token: Row = {
 	id: "github_token",
 	group: "extra",
@@ -292,7 +206,7 @@ export const token: Row = {
 			link: output.github && replaced ? { label: "Open your tokens on GitHub", address: TOKENS } : { label: "Open GitHub's page", address: NEW },
 			fields: [{ id: "token", label: "The token, which begins with github_pat_", secret: true }],
 			button: "Save it in Proton Pass",
-			shows: `Asks GitHub whether the token works, then saves it with your sign-in at Proton Pass as ${ITEM} in the vault ${VAULT}, and makes that vault if it isn't there. A token that is there already stays under another name. The team uses the new one at once.`,
+			shows: `Asks GitHub whether the token works, then saves it with your sign-in at Proton Pass as ${PLACE.item} in the vault ${PLACE.vault}, and makes that vault if it isn't there. A token that is there already stays under another name. The team uses the new one at once.`,
 		}
 	},
 	async do(at, given, say) {
@@ -309,7 +223,8 @@ export const token: Row = {
 		const know = knows(at)
 		// Whether somebody is signed in shows by whether this works.
 		know.signedIn = undefined
-		const replaced = await save(at, token)
+		const replaced = await save(at, token, PLACE, "The team of Projectile Committing works on GitHub with it.")
+		await reread(at, token, PLACE)
 		know.signedIn = true
 		know.replaced ||= replaced
 		say("It is saved in Proton Pass.")

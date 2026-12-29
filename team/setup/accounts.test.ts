@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { SetupFile } from "../config/setups/setup.ts"
 import { PASSWORD, Server } from "../config/setups/stand-ins.ts"
 import { computer } from "../needs.ts"
 import { pageOf } from "./accounts.ts"
@@ -56,6 +57,8 @@ function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = t
 		home: "/data",
 		computer: { ...computer, which: (program) => `/usr/bin/${program}` },
 		read: () => undefined,
+		write: () => {},
+		setups: () => new SetupFile("/nowhere/setups.json").setups(),
 		server: { url: "http://127.0.0.1:1", password: "the-password" },
 		async run(command, say, how) {
 			w.ran.push(command)
@@ -71,7 +74,7 @@ function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = t
 				return Response.json({ message }, { status })
 			}
 			if (pathname === "/api/project") return Response.json([{ canonical: "/" }, ...projects.map((canonical) => ({ canonical }))])
-			if (pathname.endsWith("/version")) return Response.json({ output: { version: 1, github: w.taken !== undefined } })
+			if (pathname.endsWith("/version")) return Response.json({ output: { version: 1, github: w.taken !== undefined, agents: { token: false, ends: null, opens: null } } })
 			if (!w.serverTakes) return Response.json({ message: `refused ${TOKEN}` }, { status: 400 })
 			w.taken = JSON.parse(init.body as string).input.token
 			return Response.json({ output: {} })

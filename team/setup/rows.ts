@@ -1,9 +1,11 @@
 // What setting up needs, as data. The window draws a row for each and knows no command: it says which one to do.
 // ../../format/README.md, "Setting up", has the lines between them.
 
+import type { Setups } from "../config/setups/setup.ts"
 import type { Computer } from "../needs.ts"
 import { Problem } from "../problem.ts"
 import { claude, protonPass, token } from "./accounts.ts"
+import { agents } from "./agents.ts"
 import { git } from "./git.ts"
 import { sound, uses } from "./programs.ts"
 
@@ -16,6 +18,10 @@ export interface At {
 	run(command: string[], say?: (line: string) => void, how?: How): Promise<{ code: number; out: string; errors: string }>
 	/** A file of the system, or nothing when it isn't there. */
 	read(path: string): string | undefined
+	/** Writes a file of the app that only the user can read. */
+	write(path: string, text: string): void
+	/** What agents have to work with. */
+	setups(): Setups
 	/** The team's server, once there is one. */
 	server?: Server
 	fetch(address: string, init: RequestInit): Promise<Response>
@@ -31,6 +37,8 @@ export interface How {
 	input?: string
 	/** After so many milliseconds it is ended. */
 	limit?: number
+	/** Variables for it alone, beside those that it has anyway. */
+	env?: Record<string, string>
 }
 
 export interface Field {
@@ -87,7 +95,7 @@ export interface Row {
 }
 
 /** In the order in which they stand in the window. */
-export const ROWS: Row[] = [uses, git, protonPass, token, claude, sound]
+export const ROWS: Row[] = [uses, git, protonPass, token, agents, claude, sound]
 
 /** The click on a button, with what was typed. */
 export interface Do {

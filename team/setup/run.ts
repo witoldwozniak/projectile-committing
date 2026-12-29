@@ -2,8 +2,9 @@
 // of JSON each way (../../format/README.md, "Setting up"). It listens nowhere, so no agent has a tool or an address for it.
 // It ends when its input does.
 
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { createInterface } from "node:readline"
+import { SetupFile } from "../config/setups/setup.ts"
 import { HOME } from "../home.ts"
 import { computer } from "../needs.ts"
 import { carryOut, look, type At, type Do, type Link, type Shown, type Server } from "./rows.ts"
@@ -27,9 +28,11 @@ export const here: At = {
 	home: HOME,
 	computer,
 	read: (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined),
+	write: (path, text) => writeFileSync(path, text, { mode: 0o600 }),
+	setups: () => new SetupFile().setups(),
 	fetch: (address, init) => fetch(address, init),
-	async run(command, say, { input, limit } = {}) {
-		const child = Bun.spawn(command, { stdio: [input === undefined ? "ignore" : new Blob([input]), "pipe", "pipe"], timeout: limit })
+	async run(command, say, { input, limit, env } = {}) {
+		const child = Bun.spawn(command, { stdio: [input === undefined ? "ignore" : new Blob([input]), "pipe", "pipe"], timeout: limit, env: { ...process.env, ...env } })
 		const read = async (stream: ReadableStream<Uint8Array>, most = Infinity) => {
 			const decoder = new TextDecoder()
 			let [all, line] = ["", ""]

@@ -81,17 +81,18 @@ pub(crate) fn scenes() -> Vec<Scene> {
         Scene::new(
             "tools/pass-missing",
             "The way to a sign-in for agents at Proton Pass",
-            (900.0, 640.0),
+            (900.0, 340.0),
             |look| without_pass(look, PassState::Missing, MISSING),
             secrets_alone,
         ),
         Scene::new(
             "tools/pass-ended",
-            "The agents' token has ended, and is renewed",
-            (900.0, 520.0),
+            "The agents' token has ended",
+            (900.0, 340.0),
             |look| without_pass(look, PassState::Ended, "The agents' token for Proton Pass ended on 2026-12-28."),
             secrets_alone,
         ),
+        Scene::new("tools/pass-closed", "A secret that agents can't open yet", (900.0, 340.0), closed, secrets_alone),
         Scene::new(
             "tools/changed",
             "The setup was changed by something else, and the user decides",
@@ -221,7 +222,16 @@ fn troubled(look: Look) -> Window {
 pub(crate) fn without_pass(look: Look, state: PassState, why: &str) -> Window {
     let mut stage = stage(look);
     let mut found = found();
-    found.pass = Pass { state, ends: None, soon: false, why: Some(why.into()) };
+    found.pass = Pass { state, ends: None, soon: false, why: Some(why.into()), opens: None };
+    stage.part.state.found(LIGHTHOUSE.into(), Ok(found));
+    stage
+}
+
+/// A secret was added since the agents' sign-in was made.
+fn closed(look: Look) -> Window {
+    let mut stage = stage(look);
+    let mut found = found();
+    found.pass.opens = Some(Vec::new());
     stage.part.state.found(LIGHTHOUSE.into(), Ok(found));
     stage
 }
