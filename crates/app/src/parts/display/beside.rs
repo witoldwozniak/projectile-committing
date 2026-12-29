@@ -155,10 +155,34 @@ fn a_question_where_somebody_types_loses_no_word_and_answers_nothing() {
     let typed = [Key::Text("p".into()), Key::Backspace, Key::Text("lo".into()), Key::Text(" ".into()), Key::Enter];
     typed.into_iter().for_each(|key| press(&mut drawn, key));
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello ".into()));
+    // A new line and what is pasted belong to the message too.
+    press_with(&mut drawn, Key::Enter, Mods { shift: true, ..Mods::default() });
+    drawn.paste("to\r\nall of ");
+    frame(&mut drawn);
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello \nto\nall of ".into()));
     assert!(!drawn.state.store.answering("per_ses_there"));
     event(&mut drawn, THERE, "permission.replied", json!({"requestID": "per_ses_there"}));
     write(&mut drawn, "you");
-    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello you".into()));
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello \nto\nall of you".into()));
+}
+
+/// The request came behind it, so nothing had the keyboard when it closed.
+#[test]
+fn when_the_search_closes_over_a_request_words_go_on_in_the_draft() {
+    for answered in [false, true] {
+        let (mut drawn, _) = window(THERE, "/work");
+        click(&mut drawn, &in_text_box(HERE));
+        write(&mut drawn, "Hel");
+        press_with(&mut drawn, Key::Command('k'), Mods { ctrl: true, ..Mods::default() });
+        event(&mut drawn, HERE, "permission.asked", approval(HERE));
+        if answered {
+            event(&mut drawn, HERE, "permission.replied", json!({"requestID": format!("per_{HERE}")}));
+        }
+        press(&mut drawn, Key::Escape);
+        write(&mut drawn, "lo");
+        assert_eq!(text(&drawn, HERE), "Hello", "answered: {answered}");
+        assert!(!drawn.state.store.answering(&format!("per_{HERE}")));
+    }
 }
 
 /// Whoever types on the display, in whatever stands there, isn't in the main chat, although no other chat has the keyboard.

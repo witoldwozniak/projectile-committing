@@ -75,6 +75,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let sign = voice::sign(s, bar, covered || dialog.is_some() || ::conversation::covers(s));
     row()
         .key("window")
+        // Only the root hears a paste that no text field takes.
+        .on_paste(|s: &mut App, words, tx: &mut Tx| approvals::paste(s, words, tx))
         .w_full()
         .h_full()
         .fill(p.bg_deep)

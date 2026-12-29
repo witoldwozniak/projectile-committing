@@ -3,7 +3,7 @@
 use approvals::{ApprovalsHost, OnScreen, Polled, State};
 use host::Host as _;
 use opencode_ui::popup;
-use rune::{El, Key, KeyEvent, Tx};
+use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx};
 use types::{Ask, Questions, Request, Update, tracker};
 
 use crate::app::App;
@@ -15,6 +15,9 @@ pub struct Part {
     typed: Option<Typed>,
     /// The chat that gets the cursor when the place that it was just given back to is gone.
     given_back: Option<(String, String)>,
+    /// Something came or went while a dialog, the search or a menu lay over the window. Once that closed, this many frames
+    /// pass until it is known whether anything has the keyboard again.
+    behind: Option<u8>,
 }
 
 /// The place in the window where somebody types, as Rune's path of what has the keyboard.
@@ -37,13 +40,26 @@ impl ApprovalsHost for App {
         beside(self, session, request).is_some()
     }
     fn typed(&mut self, session: &str, ev: &KeyEvent) -> bool {
-        // A thread that has no text box has nothing that the words could go on in.
-        if !types_words(ev) || !self.writes_in(session) {
+        let new_line = ev.key == Key::Enter && ev.mods == Mods { shift: true, ..Mods::NONE };
+        if !new_line && !types_words(ev) {
             return false;
         }
-        let Some(draft) = self.text_box.state.draft_mut(session) else { return false };
-        draft.edit.key(ev, None);
-        true
+        goes_on(self, session, |edit| if new_line { edit.insert_user("\n") } else { drop(edit.key(ev, None)) })
+    }
+}
+
+/// Lets `write` go on in the message of `session` that a card stands for. A thread that has no text box has none.
+fn goes_on(s: &mut App, session: &str, write: impl FnOnce(&mut TextEdit)) -> bool {
+    let draft = if s.writes_in(session) { s.text_box.state.draft_mut(session) } else { None };
+    draft.map(|draft| write(&mut draft.edit)).is_some()
+}
+
+/// Something was pasted while no text field had the keyboard.
+pub fn paste(s: &mut App, words: &str, tx: &Tx) {
+    let session = s.talks_in().to_owned();
+    let card = approvals::card(s, &session, s.directory_of(&session).unwrap_or_default());
+    if card.is_some() && tx.focused() == card.as_deref() {
+        goes_on(s, &session, |edit| edit.insert_user(&words.replace("\r\n", "\n")));
     }
 }
 
@@ -90,20 +106,36 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let focused = s.focused && !covered(s);
     let Polled { changed, swapped } = ::approvals::poll(s, OnScreen { sessions, focused }, tx);
     follow(s, tx);
-    if swapped.is_empty() {
+    let writes = s.talks_in().to_owned();
+    if swapped.contains(&writes) && covered(s) {
+        s.approvals.behind = Some(2);
+    }
+    let shows = closes(s, tx);
+    if swapped.is_empty() && !shows {
         return changed;
     }
-    popup::dismiss(s, tx);
+    if !swapped.is_empty() {
+        popup::dismiss(s, tx);
+    }
     // What waits never takes the keyboard from somebody who may be in the middle of a word elsewhere: in another chat, or
     // in whatever stands on the display.
-    let writes = s.talks_in().to_owned();
-    if swapped.contains(&writes) && !types_elsewhere(s, &writes, tx) && !focus(s, tx) {
+    if (shows || swapped.contains(&writes)) && !types_elsewhere(s, &writes, tx) && !focus(s, tx) {
         match s.approvals.typed.take_if(|typed| typed.answers) {
             Some(Typed { path, .. }) => give_back(s, writes, path, tx),
             None => to_text_box(s, &writes),
         }
     }
     true
+}
+
+/// Whether what lay over the window is gone by now, and something had come or gone behind it.
+fn closes(s: &mut App, tx: &mut Tx) -> bool {
+    let Some(left) = s.approvals.behind.filter(|_| !covered(s)) else { return false };
+    s.approvals.behind = left.checked_sub(1);
+    if left > 0 {
+        tx.wake_after(std::time::Duration::from_millis(16));
+    }
+    left == 0
 }
 
 /// The text box takes the keyboard back, and a thread has none.
