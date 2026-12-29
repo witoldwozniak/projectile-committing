@@ -77,8 +77,11 @@ export class Refused extends Error {
 }
 
 const MOST = 100
-/** So many events that are known already are read again with the new ones. */
+/** At least so many events that are known already are read again with the new ones, */
 const OVERLAP = 20
+/** and all that say they happened after this long before the last look. Whoever writes an event chooses its time, and a new one
+ * comes before all that name a later time. */
+const LATE_MS = 60_000
 /** How often a long list is read again that changed meanwhile. */
 const TRIES = 5
 
@@ -90,7 +93,7 @@ export const isUser = (author: Author) => author === "user"
 
 export class Tracker {
 	/** The lists of the last look, by their kind, with the change that they are from. */
-	readonly #lists = new Map<string, { at: string; records: Kept[] }>()
+	readonly #lists = new Map<string, { at: string; records: Kept[]; read: number }>()
 
 	constructor(readonly path = join(dataFolder(), "tracker.json")) {}
 
@@ -114,20 +117,26 @@ export class Tracker {
 			const at = await this.at()
 			const known = this.#lists.get(kind)
 			if (known?.at === at) return known.records
+			const read = Date.now()
 			// Events only ever get more, and there are many: every change would have all of them read again.
-			const records = (kind === "event" && known?.at.split(" ")[0] === this.history && (await this.#readOn(kind, known.records))) || (await this.#read(kind))
+			const records = (kind === "event" && known?.at.split(" ")[0] === this.history && (await this.#readOn(kind, known.records, known.read))) || (await this.#read(kind))
 			// Something changed while the parts came. Then one may be missing.
 			const whole = records.length <= MOST || (await this.at()) === at
 			if (!whole && tries < TRIES) continue
-			if (whole) this.#lists.set(kind, { at, records })
+			if (whole) this.#lists.set(kind, { at, records, read })
 			return records
 		}
 	}
 
-	/** What is known with what came after it. Nothing when the known end isn't where it was, because one was removed, or put in
-	 * before it. Only a change in an older one stays unseen, and nobody but its maker can make that. */
-	async #readOn(kind: string, known: Kept[]): Promise<Kept[] | undefined> {
-		const from = Math.max(0, known.length - OVERLAP)
+	/** What is known with what came after it, by the times that the events name. `read` is when that was read. Nothing when the
+	 * known end isn't where it was, because one was removed, or put in before it. What is new has to come into that end, or one
+	 * that is removed before it could hide it. Only a change in an older one stays unseen, and nobody but its maker can make that. */
+	async #readOn(kind: string, known: Kept[], read: number): Promise<Kept[] | undefined> {
+		// The clock was set back, so what is new can be anywhere.
+		if (Date.now() < read) return undefined
+		const late = known.findIndex(({ fields }) => fields.at > read - LATE_MS)
+		// From the last one before those: what is put in right behind it has to move something that is known.
+		const from = Math.max(0, Math.min((late < 0 ? known.length : late) - 1, known.length - OVERLAP))
 		const end = await this.#read(kind, from)
 		const same = known.slice(from).every(({ id, revision }, at) => end[at]?.id === id && end[at].revision === revision)
 		return same ? [...known.slice(0, from), ...end] : undefined

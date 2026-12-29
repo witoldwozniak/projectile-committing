@@ -17,6 +17,7 @@ const PASSWORD = "stand-in-password-of-the-server"
 const headers = { authorization: `Basic ${btoa(`opencode:${PASSWORD}`)}`, "content-type": "application/json" }
 const CONFIG = join(import.meta.dir, "..")
 const REAL = { tracker: process.env.PROJECTILE_COMMITTING_TRACKER, delivery: process.env.PROJECTILE_COMMITTING_DELIVERY }
+if (REAL.tracker) console.log("With the real tracker and the real program that delivers")
 if (!REAL.tracker !== !REAL.delivery) throw new Error("Name both real programs, or none: Delivery starts the tracker.")
 /** The plugin with a storage that ends the server when the file `kill` says so. */
 const KILLED = (plugin: string, file: string) => `import plugin from ${JSON.stringify(plugin)}
