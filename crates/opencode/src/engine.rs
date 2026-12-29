@@ -504,6 +504,7 @@ impl Opencode {
             }
             Command::Usage { of, from, to } => self.call(Some(ticket), What::Usage { of, from, to }),
             Command::Compose { prompt, model } => self.call(Some(ticket), What::Compose { prompt, model }),
+            Command::RanWith { session, at } => self.call(Some(ticket), What::RanWith { session, at }),
             Command::Limits => self.call(Some(ticket), What::Limits),
             Command::Versions => self.call(Some(ticket), What::Versions),
             Command::Find { directory, words } => self.file(ticket, files::What::Find { directory, words }),

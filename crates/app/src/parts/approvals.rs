@@ -183,6 +183,113 @@ mod tests {
         assert!(drawn.state.store.answering("per_next"));
     }
 
+    /// Goes to "Allow once" of the request `id` with Tab.
+    fn tab_to_allow(drawn: &mut Runtime<App>, id: &str) {
+        let button = format!("once-{id}");
+        for _ in 0..12 {
+            if drawn.presented_focus_key() == Some(&*button) {
+                return;
+            }
+            press(drawn, Key::Tab);
+        }
+        panic!("Tab doesn't lead to {button}, but to {:?}", drawn.presented_focus_key());
+    }
+
+    fn hold_enter(drawn: &mut Runtime<App>, times: usize) {
+        for _ in 0..times {
+            drawn.repeat_key(KeyEvent { key: Key::Enter, mods: rune::Mods::default() });
+            frame(drawn);
+        }
+    }
+
+    #[test]
+    fn enter_presses_the_allow_button_that_somebody_went_to() {
+        let mut drawn = window();
+        event(&mut drawn, "permission.asked", approval(ROOT));
+        tab_to_allow(&mut drawn, "per_ses_root");
+        press(&mut drawn, Key::Enter);
+        assert!(!drawn.state.store.answering("per_ses_root"), "nobody could read it yet");
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        press(&mut drawn, Key::Enter);
+        assert!(drawn.state.store.answering("per_ses_root"));
+    }
+
+    #[test]
+    fn an_enter_for_something_else_answers_no_request() {
+        // It sends a message and is still held when the request comes.
+        let mut drawn = window();
+        press(&mut drawn, Key::Text("Go.".into()));
+        drawn.key(KeyEvent { key: Key::Enter, mods: rune::Mods::default() });
+        frame(&mut drawn);
+        assert!(drawn.state.writing().edit.text.is_empty(), "it was sent");
+        event(&mut drawn, "permission.asked", approval(ROOT));
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        hold_enter(&mut drawn, 5);
+        assert!(!drawn.state.store.answering("per_ses_root"));
+        // Also when the keyboard is on the button by now.
+        drawn.update(|_, tx| tx.focus("once-per_ses_root", true));
+        frame(&mut drawn);
+        hold_enter(&mut drawn, 5);
+        assert!(!drawn.state.store.answering("per_ses_root"));
+    }
+
+    #[test]
+    fn an_enter_that_is_held_answers_one_request_and_not_the_next() {
+        let mut drawn = window();
+        event(&mut drawn, "permission.asked", approval(ROOT));
+        let next = serde_json::json!({"id": "per_next", "action": "shell", "resources": ["ls"]});
+        event(&mut drawn, "permission.asked", next);
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        tab_to_allow(&mut drawn, "per_ses_root");
+        drawn.key(KeyEvent { key: Key::Enter, mods: rune::Mods::default() });
+        frame(&mut drawn);
+        assert!(drawn.state.store.answering("per_ses_root"));
+        drawn.update(|s, tx| {
+            let over = Update::Answered("per_ses_root".into());
+            s.store.apply(over.clone());
+            hear(s, &over, tx);
+        });
+        frame(&mut drawn);
+        assert!(drawn.find("once-per_next").is_some(), "the next one stands there");
+        hold_enter(&mut drawn, 3);
+        press(&mut drawn, Key::Enter);
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        hold_enter(&mut drawn, 3);
+        assert!(!drawn.state.store.answering("per_next"));
+    }
+
+    #[test]
+    fn enter_answers_a_question_only_on_the_button_that_somebody_went_to() {
+        let mut drawn = window();
+        press(&mut drawn, Key::Text("Go.".into()));
+        drawn.key(KeyEvent { key: Key::Enter, mods: rune::Mods::default() });
+        frame(&mut drawn);
+        let options = serde_json::json!([{"value": "top", "label": "Top", "description": ""},
+            {"value": "door", "label": "Door", "description": ""}]);
+        let field = serde_json::json!({"key": "k", "type": "multiselect", "title": "Place", "description": "Where?",
+            "options": options, "minItems": 1});
+        event(&mut drawn, "form.created", serde_json::json!({"id": "frm_1", "fields": [field]}));
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        // It is still held, wherever the keyboard goes meanwhile.
+        for key in ["pick-frm_1-k-top", "send-frm_1", "dismiss-frm_1"] {
+            drawn.update(move |_, tx| tx.focus(key, true));
+            frame(&mut drawn);
+            hold_enter(&mut drawn, 3);
+        }
+        assert!(!drawn.state.store.answering("frm_1"));
+        drawn.key_up(KeyEvent { key: Key::Enter, mods: rune::Mods::default() });
+        let go = |drawn: &mut Runtime<App>, key: &'static str| {
+            drawn.update(move |_, tx| tx.focus(key, true));
+            frame(drawn);
+            assert_eq!(drawn.presented_focus_key(), Some(key));
+            press(drawn, Key::Enter);
+        };
+        go(&mut drawn, "pick-frm_1-k-top");
+        assert!(!drawn.state.store.answering("frm_1"), "it is only picked");
+        go(&mut drawn, "send-frm_1");
+        assert!(drawn.state.store.answering("frm_1"));
+    }
+
     #[test]
     fn a_click_counts_only_in_a_window_that_has_been_in_front_for_a_while() {
         let mut drawn = window();

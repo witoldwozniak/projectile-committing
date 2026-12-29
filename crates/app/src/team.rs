@@ -27,7 +27,7 @@ pub fn connects() -> Connects {
         return Connects { command, reopens: true, password: false };
     }
     let command = login(named("OPENCODE_SERVER_URL").as_deref());
-    Connects { command, reopens: false, password: named("OPENCODE_SERVER_PASSWORD").is_some() }
+    Connects { command, reopens: false, password: opencode::password().is_some_and(|word| !word.is_empty()) }
 }
 
 /// OpenCode's command for the server at `url`. A name and a password in the address don't show, and it stays one word for
