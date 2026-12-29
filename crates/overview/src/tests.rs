@@ -415,6 +415,20 @@ fn a_harness_that_says_nothing_about_one_project_holds_up_no_other() {
     assert_eq!(stage.part.kept.said.keys().collect::<Vec<_>>(), [&project_id("Garden"), &project_id("Harbor")]);
 }
 
+/// Nothing else happens in the window that would have it look again.
+#[test]
+fn the_turn_is_given_away_by_itself() {
+    let mut stage = window(Look::dark(), vec![first("Lighthouse", "Lamp."), first("Garden", "Beds.")]);
+    let garden = source::key(stage.store.records.get("report_Garden").unwrap());
+    stage.part.models.insert(garden, source::Ran::With(model("standin").unwrap()));
+    poll(&mut stage, &mut TX());
+    for (seconds, count) in [(4, 0), (2, 0), (1, 1)] {
+        (stage.now, stage.clock) = (stage.now + seconds * 1000, stage.clock + seconds as f64);
+        poll(&mut stage, &mut TX());
+        assert_eq!(asked(&stage).len(), count);
+    }
+}
+
 #[test]
 fn only_a_few_reports_are_looked_up_at_once() {
     let mut stage = window(Look::dark(), vec![first("Garden", "Beds."), first("Harbor", "Boats.")]);
@@ -462,7 +476,9 @@ fn a_report_that_names_something_that_waits_is_said_whatever_the_model_writes() 
     let mut stage = window(Look::dark(), vec![waits]);
     looks(&mut stage);
     answer(&mut stage, "Nothing waits for you.");
-    assert!(shown(stage).contains("The newest report names something that waits for you."));
+    let mut drawn = host::draw(stage, (880.0, 900.0), draw);
+    assert!(words(&mut drawn).contains("The newest report names something that waits for you."));
+    assert!(drawn.find(&format!("overview-named-{}", folder("Garden"))).is_some(), "for the eye too");
     for nothing in [
         "",
         " \u{200b}",
@@ -958,7 +974,7 @@ fn what_a_model_writes_and_reads_has_an_end() {
     }
     assert_eq!(plain("हिन्दी", STATEMENT), "हिन्दी");
     // Somebody can write the sign for an unseen letter too.
-    assert_eq!(plain("a ⟨U+ b ⟨U+x⟩ c", STATEMENT), "a ⟨U+ b ⟨U+x⟩ c");
+    assert_eq!(plain("a ⟨U+ b ⟨U+x⟩ ⟨U+a⟩ c", STATEMENT), "a ⟨U+ b ⟨U+x⟩ ⟨U+a⟩ c");
     // The model reads nothing that the user can't see.
     let hidden =
         Report { project: "p".into(), now: "Be\u{e0041}\u{2028}ds.\u{85}".into(), waits: "".into(), next: "".into() };

@@ -249,7 +249,9 @@ fn project<H: OverviewHost>(
                 .min_w(0.0)
                 .gap(space::XS)
                 .child(head)
-                .children(named.then(|| rune::text(NAMED).font(text::SMALL).color(look.waits).wrap()))
+                .children(named.then(|| {
+                    rune::text(NAMED).key(format!("overview-named-{home}")).font(text::SMALL).color(look.waits).wrap()
+                }))
                 .children(
                     said.map(|said| rune::text(said.text.clone()).font(text::BODY).color(look.text).wrap_anywhere()),
                 )
