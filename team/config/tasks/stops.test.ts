@@ -120,6 +120,27 @@ test("a stop whose window didn't get to the task is done by itself", async () =>
 	expect((await world.events(id)).map(({ what }) => what)).toEqual(["started", "finished"])
 }, LIMIT)
 
+test("what the user writes to a Worker right after they stopped its task gets its answer", async () => {
+	// The window ends the Worker's run itself, and the plugin's next look comes any moment after that.
+	for (const event of [true, false, true, false]) {
+		const { id, worker } = await busy(`the words after stop ${++said}`)
+		const step = (await world.steps(worker)).length
+		if (event) await stops(id)
+		else await world.save(id, { ...(await world.task(id)).fields, state: "failed" }, (await world.task(id)).revision)
+		await world.call("POST", `session/${worker}/interrupt`)
+		await world.say(worker, slow)
+		const asked = async () => (await world.call("GET", `session/${worker}/permission`)).data as any[]
+		await until("the user to be asked about its step", async () => (await asked()).length > 0)
+		// By now it was looked at more than once.
+		await until("the end to be told", async () => (await world.events(id)).length > 0)
+		await Bun.sleep(1200)
+		expect(await asked()).toHaveLength(1)
+		await world.call("POST", `session/${worker}/permission/${(await asked())[0].id}/reply`, { decision: "reject", message: "No." })
+		await world.idle(worker)
+		expect((await world.steps(worker))[step]!.state).toMatchObject({ status: "error", error: { message: "No." } })
+	}
+}, LIMIT)
+
 test("a stop that was seen holds without its event too", async () => {
 	for (const written of [true, false]) {
 		const { id, worker } = await busy(`the seen stop ${written}`)
