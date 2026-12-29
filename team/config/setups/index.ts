@@ -14,7 +14,7 @@ import { changes, isKept, names, PERHAPS, WHY } from "./guard.ts"
 import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
 import { loses } from "./made.ts"
-import { forCommands, hold, serverOnly, values } from "./ours.ts"
+import { forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
 import { type Env, hidden, run } from "./run.ts"
 import { own as ownPass, Secrets } from "./secrets.ts"
 import { Problem, SetupFile } from "./setup.ts"
@@ -62,6 +62,7 @@ const RPC = {
 		let_go: { input: { type: "object", properties: { id: text, runs: text, to: maybe, when: text, why: text, mark: maybe }, required: ["id", "runs", "to", "when", "why", "mark"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		delete_automation: { input: { type: "object", properties: { id: text }, required: ["id"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		take_sign_in: { input: { type: "object", properties: { token: text, agents: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		take_github_token: { input: { type: "object", properties: { token: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		 look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
 	events: {},
@@ -134,6 +135,14 @@ const plugin: Plugin.Plugin = {
 				const { token, agents } = input as unknown as { token: string; agents?: string }
 				try {
 					secrets.take(token, agents)
+				} catch (problem) {
+					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
+				}
+				return {}
+			},
+			take_github_token: async (input, { error }) => {
+				try {
+					takeGitHub((input as unknown as { token: string }).token)
 				} catch (problem) {
 					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
 				}
@@ -466,7 +475,7 @@ const plugin: Plugin.Plugin = {
 				try {
 					const { all } = file.of(home)
 					const [tools, { envrc }] = await Promise.all([toolsForAgents(), environment(directory, process.env)])
-					return brief({ setup: all, reaches: reaches(all.tools), tools, envrc, commands })
+					return brief({ setup: all, reaches: reaches(all.tools), tools, envrc, commands, github: gitHub() !== undefined })
 				} catch (problem) {
 					if (!(problem instanceof Problem)) throw problem
 					return `Your commands don't run now. ${problem.message} Tell the user.`

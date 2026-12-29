@@ -103,6 +103,8 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         .min_h(0.0)
         .w_full()
         .scroll(ScrollSpec::stick_bottom())
+        // What Tab goes to doesn't stop behind "Jump to the newest".
+        .scroll_margin(if room.behind { look.row + 2.0 * space::M } else { 0.0 })
         .focusable(true)
         .tab_index(-1)
         .no_focus_ring()
