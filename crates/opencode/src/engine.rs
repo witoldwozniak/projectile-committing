@@ -383,7 +383,7 @@ impl Opencode {
             }
             _ => format!("{} didn't list its conversations: {}", address(&self.server), plain(&e)),
         })?;
-        let Some(latest) = sessions.into_iter().next() else { return Ok(None) };
+        let Some(latest) = sessions.into_iter().find(|info| !info.id.is_empty()) else { return Ok(None) };
         let id = latest.id.to_string();
         self.take_info(latest);
         Ok(Some(id))
