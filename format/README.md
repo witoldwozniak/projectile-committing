@@ -349,11 +349,6 @@ program reads it, the one that serves the phone, and only the colors of the proj
 project's folder, as the place of its color in `tints` of `crates/look`, from 0. The window puts a new file in the place
 of the old one, so nobody reads half of it.
 
-A Worker is held back when a change of its task was missed, and then each of its steps waits for an approval of OpenCode's.
-OpenCode gives a plugin no place for a mark on such an approval, only its `message`, so that begins with a fixed sentence:
-`begins` in `held.json`. Nothing that an agent writes can stand before it. The window leaves these out of its list only while
-the card with "Go on like that" stands for the task (`asks` of an event is `go_on`). An attempt in a duel has no such card.
-
 What agents really find on the computer is told by the plugin that holds them to the setup (`team/config/setups`). The
 window calls `POST /api/rpc/projectile-committing.setups/look?location[directory]={folder}` with an empty `input`
 (`setups/look.json`). `held` are the automations that are held back, and `mark` names the end or limit of the task that
