@@ -106,25 +106,26 @@ fn role_in(duel: &Record, record: &Record) -> Option<Role> {
     }
 }
 
+/// The user's duel in which the task `record` is an attempt, and its place there. The winner stays one after the choice.
+pub fn duel_of<'a>(records: &'a Records, record: &Record) -> Option<(&'a Duel, usize)> {
+    records.iter().find_map(|duel| {
+        let Content::Duel(known) = &duel.content else { return None };
+        let at = known.attempts.iter().position(|attempt| *attempt == record.id)?;
+        (duel.made.by == Author::User && is_part(duel, record)).then_some((known, at))
+    })
+}
+
 /// Whether the program for tasks says after the user's choice that the attempt `record` ran on the model that its task names. It
 /// had taken that out of the task for as long as the duel was open, and puts it back then.
 pub fn is_model_told(records: &Records, record: &Record) -> bool {
     let Content::Task(task) = &record.content else { return false };
     let Some(model) = &task.model else { return false };
+    let Some((_, at)) = duel_of(records, record).filter(|(duel, _)| duel.choice.is_some()) else { return false };
     let model: Vec<&str> = [&*model.provider, &*model.id].into_iter().chain(model.effort.as_deref()).collect();
-    let model = model.join("/");
-    records.iter().any(|duel| {
-        let Content::Duel(known) = &duel.content else { return false };
-        let at = known.attempts.iter().position(|attempt| *attempt == record.id);
-        let Some(at) = at.filter(|_| duel.made.by == Author::User && known.choice.is_some() && is_part(duel, record))
-        else {
-            return false;
-        };
-        let said = format!("Attempt {} was {model}", letter(at));
-        records.iter().filter(|other| is_told(other)).any(|other| {
-            matches!(&other.content, Content::Event(event)
-                if event.what == Happened::Decided && event.task.as_ref() == Some(&record.id) && event.text == said)
-        })
+    let said = format!("Attempt {} was {}", letter(at), model.join("/"));
+    records.iter().filter(|other| is_told(other)).any(|other| {
+        matches!(&other.content, Content::Event(event)
+            if event.what == Happened::Decided && event.task.as_ref() == Some(&record.id) && event.text == said)
     })
 }
 
