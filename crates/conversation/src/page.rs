@@ -485,7 +485,8 @@ impl Turn {
     pub fn failed(&self, talk: &Talk) -> usize {
         let steps = self.replies(talk).flat_map(|reply| reply.steps().map(move |step| (reply, step)));
         let steps = steps.filter(|(reply, step)| matches!(self.goes(talk, reply, step), Goes::Failed | Goes::BrokeOff));
-        let replies = self.replies(talk).filter(|reply| reply.failure.is_some() && !self.is_last(talk, reply));
+        let fails = |reply: &Reply| reply.failure.as_ref().is_some_and(|failure| !failure.stopped);
+        let replies = self.replies(talk).filter(|reply| fails(reply) && !self.is_last(talk, reply));
         steps.count() + replies.count()
     }
 

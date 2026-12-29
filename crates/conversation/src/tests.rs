@@ -463,6 +463,11 @@ fn what_somebody_stopped_is_no_failure() {
         assert!(!shown.to_lowercase().contains("failed") && !shown.contains("roke off"), "{shown}");
         assert!(drawn.elements().iter().all(|element| element.role != "alert"), "{shown}");
     }
+
+    // The agent went on without a new message of the user, so the stopped reply isn't the last one of its turn.
+    let messages = [messages, vec![reply("m3", 2, 1, vec![text("Done.")])]].concat();
+    let shown = words(&mut open(with(Look::dark(), messages, Vec::new())));
+    assert!(shown.contains("Done.") && !shown.contains("failed"), "{shown}");
 }
 
 #[test]
