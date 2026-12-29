@@ -23,13 +23,36 @@ const state = async (id: string) => (await world.task(id)).fields.state
 const task = async (goal: string, more: object = {}) => /task_[0-9a-f]+/.exec(await world.use(coordinator, "task_start", { goal, why: "To try it", ...more }))![0]
 const done = (pull?: number) => ({ tools: [{ name: "task_end", input: { state: "done", summary: "It is there.", check: "I checked.", ...(pull && { pull_requests: [`https://github.com/own/lamps/pull/${pull}`] }) } }] })
 
+/** Waits until a task is done and the Coordinator has read that. The model answers only the last of two messages that come at once,
+ * so what the Coordinator is asked next could be lost otherwise. */
+async function finished(id: string) {
+	await until(`the task ${id}`, async () => (await state(id)) === "done")
+	await until("its result", async () => JSON.stringify(await world.messages(coordinator)).includes(`My task ${id} is done`))
+	await world.idle(coordinator)
+}
+
+/** The Coordinator merges, and GitHub does it without an answer. The server is killed then, and `meanwhile` comes before the next. */
+async function mergedSilently(pull: number, meanwhile: () => void = () => {}) {
+	world.github.silent = true
+	try {
+		await world.say(coordinator, { tools: [{ name: "merge_pull", input: { pull } }] })
+		await until("the merge", () => world.github.merges.some((merge) => merge.number === pull))
+		meanwhile()
+		await world.kill()
+	} finally {
+		// Otherwise the tests after a failed one would hang too.
+		world.github.silent = false
+	}
+	await world.serve()
+}
+
 /** A builder's task that changes files and has a pull request, with the head of it. */
 async function built(goal: string, change: string) {
 	const pull = ++number
 	const command = `git fetch -q origin && git switch -q -c change-${pull} origin/main && ${change} && git add -A && git commit -q -m "${goal}" --trailer "Role: builder" --trailer "Session: $OPENCODE_SESSION_ID" && git push -q origin change-${pull}`
 	world.work(goal, { tools: [{ name: "shell", input: { command, description: "Change it" } }] }, done(pull))
 	const id = await task(goal)
-	await until(`the task “${goal}”`, async () => (await state(id)) === "done")
+	await finished(id)
 	const head = world.git(join(world.home, "lamps.git"), "rev-parse", `change-${pull}`)
 	open(pull, goal, `change-${pull}`)
 	return { id, pull, head }
@@ -43,7 +66,7 @@ function open(pull: number, title: string, branch: string) {
 async function reviewed(pull: number, commit: string, verdict = "approved") {
 	world.work(`Review pull request ${pull}`, { tools: [{ name: "review_pull", input: { pull, commit, verdict, summary: "It does what it says." } }] }, done())
 	const id = await task(`Review pull request ${pull}`, { agent: "reviewer" })
-	await until("the review", async () => (await state(id)) === "done")
+	await finished(id)
 	return id
 }
 
@@ -73,12 +96,7 @@ test("a reviewed and tested pull request is merged, and its task knows the commi
 test("a merge without an answer from GitHub is found out and written down once", async () => {
 	const { id, pull, head } = await built("Light b", "echo two > b.txt")
 	await reviewed(pull, head)
-	world.github.silent = true
-	await world.say(coordinator, { tools: [{ name: "merge_pull", input: { pull } }] })
-	await until("the merge", () => world.github.merges.some((merge) => merge.number === pull))
-	await world.kill()
-	world.github.silent = false
-	await world.serve()
+	await mergedSilently(pull)
 	await world.sessions(folder)
 	await until("the commit at the task", async () => ((await world.task(id)).fields.commits ?? []).length === 1, 40_000)
 	// It is written down a moment after the commit.
@@ -92,15 +110,12 @@ test("GitHub may say late that it merged, and only the commit that was approved 
 	const lost = async (goal: string, meanwhile: (pull: any) => void) => {
 		const { id, pull, head } = await built(goal, `echo ${number} > late-${number}.txt`)
 		await reviewed(pull, head)
-		world.github.silent = true
-		await world.say(coordinator, { tools: [{ name: "merge_pull", input: { pull } }] })
-		await until("the merge", () => world.github.merges.some((merge) => merge.number === pull))
 		const there = world.github.pulls.get(pull)!
-		const real = { ...there, head: { ...there.head } }
-		meanwhile(there)
-		await world.kill()
-		world.github.silent = false
-		await world.serve()
+		let real: any
+		await mergedSilently(pull, () => {
+			real = { ...there, head: { ...there.head } }
+			meanwhile(there)
+		})
 		return { id, there, real }
 	}
 	const commits = async (id: string) => (await world.task(id)).fields.commits ?? []
