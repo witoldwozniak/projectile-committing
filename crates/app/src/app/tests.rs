@@ -797,6 +797,356 @@ fn a_command_for_the_text_box_brings_the_chat_to_the_front() {
     }
 }
 
+/// Whoever asked is gone, so nobody would hear the answer.
+#[test]
+fn questions_go_when_the_program_that_delivers_does() {
+    use std::io::Write as _;
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let there = std::os::unix::net::UnixListener::bind(folder.join(delivery::windows::SOCKET)).unwrap();
+    let mut app = app();
+    let (woke, wakes) = std::sync::mpsc::channel();
+    app.projects.delivery.connect(
+        folder.clone(),
+        Duration::from_secs(60),
+        std::sync::Arc::new(move || _ = woke.send(())),
+    );
+    let until = |app: &mut App, questions: usize| {
+        while ::projects::questions(app) != questions {
+            wakes.recv_timeout(Duration::from_secs(10)).expect("it is told");
+            app.poll(0.0, &mut Tx::default());
+        }
+    };
+    let (mut window, _) = there.accept().unwrap();
+    let note = json!({"note": {"key": "talk", "kind": "question", "title": "Too many", "text": "", "opens": "home",
+        "choices": [{"id": "stop", "label": "Stop"}]}});
+    writeln!(window, "{note}").unwrap();
+    until(&mut app, 1);
+    window.shutdown(std::net::Shutdown::Both).unwrap();
+    until(&mut app, 0);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn what_is_wrong_is_said_once_and_names_who_says_it() {
+    use delivery::windows::About;
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    let gone = "Not connected to http://server: http status: 401";
+    let harness = (About::Agents, gone);
+    // It says it in the words of the tracker's client, too.
+    let no_tracker = (About::Tracker, "The work tracker can't be reached: refused.");
+    let lost = (About::Letters, "A reaction didn't reach the agent: no such session");
+    app.projects.delivery.has(&[harness, no_tracker, (About::Sounds, "There are no sounds."), lost]);
+    let all = app.trouble();
+    let letters = |one: &String| one.starts_with("Reactions and replies may not reach the agents.");
+    assert_eq!(all.iter().map(letters).collect::<Vec<_>>(), [true, true, false, false], "{all:?}");
+    assert_eq!(all[2], "The program that delivers to agents says: There are no sounds.");
+    app.projects.delivery.has(&[harness, no_tracker]);
+    app.store.offline = Some(gone.into());
+    told.borrow_mut().news.push(types::tracker::Update::Offline("The work tracker stopped.".into()));
+    app.poll(0.0, &mut Tx::default());
+    app.poll(60.0, &mut Tx::default());
+    let all = app.trouble();
+    let begins = [gone, "The work tracker isn't running."];
+    assert!(all.len() == 2 && begins.iter().zip(&all).all(|(start, one)| one.starts_with(start)), "{all:?}");
+}
+
+#[test]
+fn without_the_program_that_delivers_the_window_says_that_nothing_reaches_the_agents() {
+    let folder = crate::kept::tests::nowhere();
+    let mut app = app();
+    let (woke, wakes) = std::sync::mpsc::channel();
+    app.projects.delivery.connect(folder, Duration::from_millis(20), std::sync::Arc::new(move || _ = woke.send(())));
+    while app.trouble().is_empty() {
+        wakes.recv_timeout(Duration::from_secs(10)).expect("it is told");
+        app.poll(0.0, &mut Tx::default());
+    }
+    let said = |all: Vec<String>| {
+        all.iter().filter(|one| one.contains("reaches the agents") && one.contains("isn't running")).count()
+    };
+    assert_eq!((said(app.trouble()), said(app.chat_trouble())), (1, 1), "{:?}", app.trouble());
+}
+
+#[test]
+fn the_program_that_delivers_hears_what_is_on_screen_and_what_was_chosen() {
+    use delivery::notices::{Choice, Kind, Notice, Opens};
+    use delivery::windows::{About, News, Problem, Said, Starter, Told, Windows as _, listen as program};
+    let long = std::time::Duration::from_secs(10);
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let (news, heard) = std::sync::mpsc::channel();
+    let mut there = program(&folder, Starter::Program, move |what| _ = news.send(what), |why| panic!("{why}")).unwrap();
+    let mut app = app();
+    exists(&mut app);
+    knows(&mut app, session("ses_thread", Some(ROOT), "/work", 2));
+    let (woke, wakes) = std::sync::mpsc::channel();
+    app.projects.delivery.connect(
+        folder.clone(),
+        Duration::from_secs(60),
+        std::sync::Arc::new(move || _ = woke.send(())),
+    );
+    // Until it said something that fits, or it takes too long.
+    let said = |app: &mut App, wanted: Said| {
+        app.poll(0.0, &mut Tx::default());
+        loop {
+            if let News::Said(_, said) = heard.recv_timeout(long).expect("it says it")
+                && said == wanted
+            {
+                return;
+            }
+        }
+    };
+    let looks = |shows: &[&str]| Said::Window { focused: true, shows: shows.iter().map(|one| (*one).into()).collect() };
+    said(&mut app, looks(&[ROOT]));
+    // The request of its thread stands in the conversation, so nobody has to be told of it.
+    event(&mut app, "permission.asked", approval("ses_thread"));
+    said(&mut app, looks(&[ROOT, "ses_thread"]));
+    app.go(Place::Home, &mut Tx::default());
+    said(&mut app, looks(&[]));
+
+    let [title, text, text_when_locked] = ["Too many letters", "Two agents", ""].map(str::to_owned);
+    let choices = vec![Choice { id: "stop".into(), label: "Stop".into() }];
+    let (key, kind, opens) = ("talk".to_owned(), Kind::Question, Opens::Session(ROOT.into()));
+    let notice = Notice { key, kind, title, text, text_when_locked, opens, session: None, home: None, choices };
+    let mut told = |app: &mut App, what: Told, until: &dyn Fn(&App) -> bool| {
+        there.tell(1, &what);
+        while !until(app) {
+            wakes.recv_timeout(long).expect("it is told");
+            app.poll(0.0, &mut Tx::default());
+        }
+    };
+    let asks = |app: &App| ::projects::questions(app);
+    told(&mut app, Told::Note(notice), &|app| asks(app) == 1);
+    // It was there for a moment.
+    app.poll(1.0, &mut Tx::default());
+    ::projects::choose(&mut app, "talk", "stop");
+    said(&mut app, Said::Chose { key: "talk".into(), choice: "stop".into() });
+    told(&mut app, Told::NoteGone("talk".into()), &|app| asks(app) == 0);
+    told(
+        &mut app,
+        Told::Wrong(vec![Problem { about: About::Tracker, words: "The tracker stopped.".into() }]),
+        &|app| !app.trouble().is_empty(),
+    );
+    assert!(app.trouble()[0].ends_with("says: The tracker stopped."), "{:?}", app.trouble());
+    let opens = Told::Open { opens: Opens::Session(ROOT.into()), token: None };
+    told(&mut app, opens, &|app| app.page == Page::Talk);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn every_project_gets_its_record_in_the_tracker_once() {
+    use types::tracker::{Change, Content, Project, ProjectState, Update};
+    let named = |name: &str, directory: &str| {
+        let (name, directory) = (name.to_owned(), directory.to_owned());
+        Content::Project(Project { name, directory, state: ProjectState::Active })
+    };
+    let record = |id: &str, content| types::tracker::Record {
+        revision: 4,
+        ..types::tracker::sample(id, types::tracker::Author::User, 1, content)
+    };
+    let known = |id: &str, name: &str, directory: &str| {
+        parse_project(&json!({"id": id, "name": name, "canonical": directory, "vcs": "git", "time": {}})).unwrap()
+    };
+    let window = || {
+        let mut app = app();
+        let (tracker, told) = Told::new();
+        app.tracker = Box::new(tracker);
+        arrive(
+            &mut app,
+            vec![session("ses_a", None, "/a", 1), session("ses_b", None, "/b", 2), session("ses_c", None, "/c", 3)],
+        );
+        hear(&mut app, Incoming::Projects(vec![known("p_a", "Alpha", "/a"), known("p_b", "Beta", "/b")]));
+        (app, told)
+    };
+    let (mut app, told) = window();
+    let polls = |app: &mut App| (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+    polls(&mut app);
+    assert!(told.borrow().sent.is_empty(), "nobody knows yet what the tracker has");
+    // Beta has one already, with another id and an older name. The harness has no name for the folder of Sea.
+    let sea = record("project_sea", named("Sea", "/c"));
+    told.borrow_mut().news.push(Update::All(vec![record("project_older", named("Bee", "/b")), sea.clone()]));
+    polls(&mut app);
+    let sent = std::mem::take(&mut told.borrow_mut().sent);
+    let of = |directory: &str| {
+        let fits = |change: &&Change| matches!(change, Change::Save { content: Content::Project(project), .. } if project.directory == directory);
+        sent.iter().filter(fits).cloned().collect::<Vec<_>>()
+    };
+    let beta = Change::Save { id: "project_older".into(), content: named("Beta", "/b"), revision: 4 };
+    assert_eq!(of("/b"), [beta], "only its name changes");
+    assert_eq!(of("/c"), [], "a folder's last part is no better name");
+    let [Change::Save { id, content, revision: 0 }] = &of("/a")[..] else { panic!("{sent:?}") };
+    assert!(id.starts_with("project_") && id.len() == 24 && *content == named("Alpha", "/a"), "{id}");
+    // Another window makes the same.
+    let (mut other, heard) = window();
+    heard.borrow_mut().news.push(Update::All(Vec::new()));
+    polls(&mut other);
+    assert!(heard.borrow().sent.iter().any(|change| matches!(change, Change::Save { id: same, .. } if same == id)));
+    // Once it is there, nothing is saved again, also after the connection was lost.
+    let all = vec![record(id, named("Alpha", "/a")), record("project_older", named("Beta", "/b")), sea];
+    for news in [Update::Offline("gone".into()), Update::All(all)] {
+        told.borrow_mut().news.push(news);
+        polls(&mut app);
+    }
+    let again = told.borrow().sent.iter().filter(|change| matches!(change, Change::Save { .. })).count();
+    assert_eq!(again, 0);
+    // A name that comes back is saved again.
+    for (revision, name) in [(5, "Other"), (6, "Alpha")] {
+        hear(&mut app, Incoming::Projects(vec![known("p_a", name, "/a"), known("p_b", "Beta", "/b")]));
+        polls(&mut app);
+        let sent = std::mem::take(&mut told.borrow_mut().sent);
+        assert_eq!(sent, [Change::Save { id: id.clone(), content: named(name, "/a"), revision: revision - 1 }]);
+        let saved = types::tracker::Record { revision, ..record(id, named(name, "/a")) };
+        told.borrow_mut().news.push(Update::Record(Box::new(saved)));
+        polls(&mut app);
+    }
+}
+
+/// The tracker is often quicker than the list of conversations, and says nothing more after that.
+#[test]
+fn a_coordinator_that_is_heard_of_late_can_be_asked_for_a_report() {
+    use types::tracker::{Author, Content, Project, ProjectState, Update, sample};
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    let is = Project { name: "Second".into(), directory: "/second".into(), state: ProjectState::Active };
+    told.borrow_mut().news.push(Update::All(vec![sample("project_second", Author::User, 1, Content::Project(is))]));
+    (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+    let coordinator = parse_session(&json!({
+        "id": "ses_second", "title": "second", "agent": "coordinator", "projectID": "global",
+        "location": {"directory": "/second"}, "time": {"created": 1, "updated": 1},
+    }));
+    arrive(&mut app, vec![coordinator]);
+    let until = Instant::now() + Duration::from_secs(20);
+    while app.store.catalog("/second").is_none() {
+        assert!(Instant::now() < until, "nobody read what the server can do there");
+        app.poll(0.0, &mut Tx::default());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Every window would try to make it, and an error each time helps nobody.
+#[test]
+fn a_project_whose_record_was_removed_is_no_error() {
+    use types::tracker::{Change, Update};
+    let refused = |why: types::Refusal| {
+        let mut app = app();
+        let (tracker, told) = Told::new();
+        app.tracker = Box::new(tracker);
+        arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+        told.borrow_mut().news.push(Update::All(Vec::new()));
+        app.poll(0.0, &mut Tx::default());
+        let lamp = |change: &Change| matches!(change, Change::Save { content: types::tracker::Content::Project(project), .. } if project.directory == "/lamp");
+        let nth = told.borrow().sent.iter().position(lamp).unwrap() as u64 + 1;
+        told.borrow_mut().news.push(Update::Refused { ticket: Ticket(nth), why });
+        app.poll(0.0, &mut Tx::default());
+        (app.problem.is_some(), ::projects::without_record(&app))
+    };
+    let (error, home) = refused(types::Refusal::Changed("There was a record, and it was removed.".into()));
+    assert!(!error && home.is_some_and(|words| words.ends_with(": lamp.")));
+    assert_eq!(refused(types::Refusal::Failed("The disk is full.".into())), (true, None));
+}
+
+/// The number of the removal shows the tracker that whoever makes the record again knows of it.
+#[test]
+fn a_project_record_that_was_removed_is_made_again_once() {
+    use types::tracker::{Change, Content, Update};
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+    let mut nth = 0;
+    // Polls, and gives what was tried for the lamp since, with its ticket.
+    let mut tries = |app: &mut App, news: Vec<Update>| {
+        told.borrow_mut().news.extend(news);
+        (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+        let all = told.borrow().sent.clone();
+        let new = all.iter().enumerate().skip(std::mem::replace(&mut nth, all.len()));
+        let tried = new.filter_map(|(at, change)| match change {
+            Change::Save { id, content: Content::Project(project), revision } if project.directory == "/lamp" => {
+                Some((id.clone(), *revision, Ticket(at as u64 + 1)))
+            }
+            _ => None,
+        });
+        tried.collect::<Vec<_>>()
+    };
+    let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Changed("It was removed.".into()) };
+    let [(id, 0, first)] = &tries(&mut app, vec![Update::All(Vec::new())])[..] else { panic!("it is new here") };
+    let removed = Update::Removed { id: id.clone(), revision: 7 };
+    let [(again, 7, second)] = &tries(&mut app, vec![removed, refused(*first)])[..] else { panic!("it is made again") };
+    assert_eq!((again, ::projects::without_record(&app), &app.problem), (id, None, &None));
+    // The tracker says no again, and has no other number.
+    assert!(tries(&mut app, vec![refused(*second)]).is_empty());
+    assert!(::projects::without_record(&app).is_some() && app.problem.is_none());
+    // While the window is open it is removed once more.
+    let later = Update::Removed { id: id.clone(), revision: 9 };
+    assert!(matches!(&tries(&mut app, vec![later])[..], [(_, 9, _)]));
+}
+
+/// The server names a folder without the slash that somebody typed.
+#[test]
+fn a_slash_at_the_end_of_a_folder_makes_no_second_record() {
+    use types::tracker::{Change, Content, Update};
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session("ses_a", None, "/lamp", 1), session("ses_b", None, "/lamp/", 2)]);
+    told.borrow_mut().news.push(Update::All(Vec::new()));
+    app.poll(0.0, &mut Tx::default());
+    let sent = std::mem::take(&mut told.borrow_mut().sent);
+    let folders = sent.iter().filter_map(|change| match change {
+        Change::Save { content: Content::Project(project), .. } => Some(&*project.directory),
+        _ => None,
+    });
+    assert_eq!(folders.filter(|folder| folder.starts_with("/lamp")).collect::<Vec<_>>(), ["/lamp"]);
+}
+
+/// What a server offers is read for a project with a task to start, because only that says whether it would be started.
+#[test]
+fn what_the_server_offers_is_read_where_a_task_can_be_started() {
+    use types::tracker::{Author, Content, Project, ProjectState, Task, TaskState, Update, sample};
+    let mut app = app();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    let homes = [("a", TaskState::Next), ("b", TaskState::Done), ("c", TaskState::NeedsUser)];
+    let known = ["a", "b", "c"].map(|name| session(&format!("ses_{name}"), None, &format!("/{name}"), 1));
+    arrive(&mut app, known.to_vec());
+    let records = homes.into_iter().flat_map(|(name, state)| {
+        let (project, directory) = (format!("project_{name}"), format!("/{name}"));
+        let is = Project { name: name.into(), directory: directory.clone(), state: ProjectState::Active };
+        let task = json!({"project": project, "goal": "Paint", "place": {"folder": directory}, "check": "", "state": state, "position": 1.0});
+        let task: Task = serde_json::from_value(task).unwrap();
+        let id = format!("task_{name}");
+        [
+            sample(&project, Author::User, 1, Content::Project(is)),
+            sample(&id, Author::User, 1, Content::Task(Box::new(task))),
+        ]
+    });
+    told.borrow_mut().news.push(Update::All(records.collect()));
+    // There is no server here, so the answer is that it couldn't be read.
+    let until = Instant::now() + Duration::from_secs(20);
+    while app.store.catalog("/a").is_none() || app.store.catalog("/c").is_none() {
+        assert!(Instant::now() < until, "nobody read it");
+        app.poll(0.0, &mut Tx::default());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(app.store.catalog("/b").is_none());
+}
+
+#[test]
+fn a_report_is_asked_for_in_the_conversation_of_the_coordinator() {
+    let (mut app, asked) = asking();
+    arrive(&mut app, vec![session("ses_other", None, "/other", 1)]);
+    asked.take(&app.agents);
+    crate::parts::projects::ask_for_a_report(
+        &mut app,
+        ::projects::Wanted { home: "/other".into(), session: "ses_other".into() },
+    );
+    let said = asked.take(&app.agents);
+    assert!(said.contains(&"send ses_other".to_owned()), "{said:?}");
+}
+
 #[test]
 fn a_window_in_the_background_reads_nothing() {
     let (mut app, asked) = asking();
@@ -1451,6 +1801,164 @@ fn two_windows_leave_each_others_unsaved_text_alone() {
     assert_eq!(window().part(::display::PART).unwrap()["unsaved"], json!([left("c.md")]));
 }
 
+// The editors on the display
+
+/// The window on a conversation whose display shows `file`, as it is drawn next.
+fn shows(file: &str) -> (App, Asked) {
+    let (mut app, asked) = asking();
+    hear(&mut app, Incoming::Opened);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    canvas_event(&mut app, 1, file);
+    asked.take(&app.agents);
+    app.poll(0.0, &mut Tx::default());
+    (app, asked)
+}
+
+/// Answers whatever was asked: whoever didn't ask it leaves it alone.
+fn answer_all(app: &mut App, update: impl Fn(Ticket) -> Update) {
+    // Backwards, so that what is asked meanwhile gets no answer yet.
+    (1..200).rev().for_each(|ticket| display::hear(app, &update(Ticket(ticket)), &mut Tx::default()));
+}
+
+fn arrives(app: &mut App, data: &str) {
+    let file = types::Attachment { data: Some(data.into()), ..Default::default() };
+    answer_all(app, |ticket| Update::File { ticket, file: file.clone(), version: "1".into() });
+}
+
+fn edited<'a>(app: &'a mut App, file: &str) -> &'a mut ::editors::File {
+    app.display.editors.state.file_mut("/work", file).expect("it is open")
+}
+
+fn is_open(app: &App, file: &str) -> bool {
+    app.display.editors.state.is_open("/work", file)
+}
+
+#[test]
+fn a_file_on_screen_is_opened_by_its_editor_and_closed_with_its_tab() {
+    let (mut app, asked) = shows("a.md");
+    arrives(&mut app, "b25lCg==");
+    assert_eq!(edited(&mut app, "a.md").text(), "one\n");
+    app.poll(0.0, &mut Tx::default());
+    edited(&mut app, "a.md").change("two\n".into(), 1, 0.0);
+    app.poll(0.0, &mut Tx::default());
+    let asks = asked.take(&app.agents);
+    assert!(asks.iter().any(|ask| ask.starts_with("display ses_root typing")), "agents wait: {asks:?}");
+
+    // Nobody knows what is on the display while the connection is gone.
+    app.display.state.canvases.gap();
+    app.poll(0.1, &mut Tx::default());
+    assert!(is_open(&app, "a.md"));
+    canvas_event(&mut app, 2, "b.rs");
+    app.poll(0.2, &mut Tx::default());
+    assert!(is_open(&app, "a.md"), "what was typed is on its way");
+    answer_all(&mut app, |ticket| Update::Written { ticket, version: "2".into() });
+    app.poll(0.3, &mut Tx::default());
+    assert!(!is_open(&app, "a.md") && !is_open(&app, "b.rs"));
+}
+
+#[test]
+fn a_file_that_cannot_be_saved_comes_back_and_its_text_stays() {
+    let (mut app, asked) = shows("a.md");
+    arrives(&mut app, "b25lCg==");
+    edited(&mut app, "a.md").change("two\n".into(), 1, 0.0);
+    canvas_event(&mut app, 2, "b.rs");
+    app.poll(0.0, &mut Tx::default());
+    asked.take(&app.agents);
+    let full = types::Refusal::Failed("the disk is full".into());
+    answer_all(&mut app, |ticket| Update::Refused { ticket, why: full.clone() });
+    assert!(app.problem.take().unwrap().contains("a.md was closed and couldn't be saved: the disk is full"));
+    for _ in 0..3 {
+        app.poll(0.1, &mut Tx::default());
+    }
+    let asks = asked.take(&app.agents);
+    let shows = asks.iter().filter(|ask| ask.starts_with("display ses_root show") && ask.contains("a.md")).count();
+    assert_eq!(shows, 1, "{asks:?}");
+    assert_eq!(edited(&mut app, "a.md").text(), "two\n");
+    app.quit();
+    let left = app.kept.part(::editors::UNSAVED).expect("it is kept");
+    assert!(left[0]["left"].as_str().unwrap().contains("two"), "{left}");
+}
+
+#[test]
+fn what_was_typed_in_a_deleted_file_waits_under_plus() {
+    let (mut app, asked) = shows("a.md");
+    arrives(&mut app, "b25lCg==");
+    let changed = Update::FileChanged { directory: "/work".into(), path: "a.md".into() };
+    display::hear(&mut app, &changed, &mut Tx::default());
+    let gone = types::Refusal::NoFile { why: "There is no file a.md.".into(), path: "a.md".into() };
+    answer_all(&mut app, |ticket| Update::Refused { ticket, why: gone.clone() });
+    app.problem = None;
+    edited(&mut app, "a.md").change("two\n".into(), 1, 0.0);
+    canvas_event(&mut app, 2, "b.rs");
+    asked.take(&app.agents);
+    let tx = &mut Tx::default();
+    app.poll(9.0, tx);
+    let said = app.problem.take().unwrap();
+    assert!(said.contains("isn't saved") && said.ends_with("It waits under \"+\" on the display."), "{said}");
+    assert!(display::layer(&app).is_none(), "nothing pops up by itself");
+    app.poll(9.1, tx);
+    assert_eq!(app.problem, None, "it is said once");
+    assert_eq!(edited(&mut app, "a.md").text(), "two\n");
+    assert_eq!(::display::DisplayHost::left(&app, "/work"), ["a.md"]);
+    assert!(::display::DisplayHost::left(&app, "/other").is_empty());
+    let item = Item::File { path: "a.md".into(), lines: None };
+    display::show(&mut app, item, Beside::Over, tx);
+    app.poll(9.15, tx);
+    assert!(display::layer(&app).is_some() && ::display::DisplayHost::left(&app, "/work").is_empty());
+    let asks = asked.take(&app.agents);
+    assert!(!asks.iter().any(|ask| ask.starts_with("display ses_root show")), "no tab can have it: {asks:?}");
+    edited(&mut app, "a.md").discard();
+    display::key(&mut app, &KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE }, tx);
+    app.poll(9.2, tx);
+    assert!(!is_open(&app, "a.md"));
+}
+
+#[test]
+fn a_window_that_closes_waits_for_an_editor_and_the_next_one_has_what_was_left() {
+    let (mut app, _) = shows("a.md");
+    arrives(&mut app, "b25lCg==");
+    let tx = &mut Tx::default();
+    edited(&mut app, "a.md").change("two\n".into(), 1, 0.0);
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    app.closing = Some(Instant::now() - Duration::from_secs(10));
+    app.poll(0.0, tx);
+    assert!(closing::ends(&app));
+    app.quit();
+    let left = app.kept.part(::editors::UNSAVED).unwrap().clone();
+
+    let (mut next, _) = asking();
+    next.keep(::editors::UNSAVED, left.clone());
+    next.quit();
+    assert_eq!(next.kept.part(::editors::UNSAVED), Some(&left), "it closed before its first connection");
+    let mut next = self::app();
+    next.keep(::editors::UNSAVED, left);
+    hear(&mut next, Incoming::Opened);
+    next.poll(0.0, tx);
+    assert_eq!(edited(&mut next, "a.md").text(), "two\n");
+    arrives(&mut next, "b25lCg==");
+    answer_all(&mut next, |ticket| Update::Written { ticket, version: "2".into() });
+    next.poll(0.0, tx);
+    assert!(!is_open(&next, "a.md"), "nobody has it on a display, and it is saved");
+    assert_eq!(next.kept.part(::editors::UNSAVED), Some(&json!([])));
+}
+
+#[test]
+fn a_page_lives_as_long_as_its_file_and_is_shown_by_the_display() {
+    let (mut app, _) = shows("a.excalidraw");
+    assert!(::display::DisplayHost::own_pages(&app).is_empty());
+    // {"type":"excalidraw","elements":[]}
+    arrives(&mut app, "eyJ0eXBlIjoiZXhjYWxpZHJhdyIsImVsZW1lbnRzIjpbXX0=");
+    let pages = ::display::DisplayHost::own_pages(&app);
+    assert_eq!(pages.len(), 1);
+    assert!(pages[0].address.starts_with("http://127.0.0.1:"));
+    assert_eq!(pages[0].file, ("/work".to_owned(), "a.excalidraw".to_owned()));
+    canvas_event(&mut app, 2, "b.rs");
+    // Its file is closed first, because `poll` of the display would start a browser.
+    display::forget(&mut app, ROOT);
+    app.poll(0.1, &mut Tx::default());
+    assert!(::display::DisplayHost::own_pages(&app).is_empty());
+}
+
 // Pointing at the display
 
 /// A capture with a picture and no marks, made in the open conversation.
@@ -1548,4 +2056,29 @@ fn a_pdf_on_the_display_is_opened_by_its_part() {
     assert!(app.pdf(&key("/two")).is_none(), "it isn't the one that is open");
     crate::parts::display::poll(&mut app, &mut Tx::default());
     assert!(app.pdf(&key("/two")).is_some() && app.pdf(&key("/work")).is_some());
+}
+
+/// A killed team takes its server along, and the next one has another password.
+#[test]
+fn a_window_whose_team_ended_says_so_and_whether_there_is_another_one() {
+    let mut app = app();
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let control = folder.join("control.sock");
+    app.problem = Some("Kept.".into());
+    app.opened_by(Some(crate::team::Team::gone(control.clone())), Some("No secrets.".into()));
+    assert_eq!(app.problem.as_deref(), Some("Kept. No secrets."), "neither hides the other");
+    let tx = &mut Tx::default();
+    app.poll(10.0, tx);
+    assert!(app.trouble().is_empty(), "nobody looks while its server is there");
+    app.store.apply(Update::Offline("GET /api/event: status 401".into()));
+    assert!(app.poll(20.0, tx));
+    let [said] = &app.trouble()[..] else { panic!("{:?}", app.trouble()) };
+    assert!(said.contains("The team ended") && said.contains("can still be copied"), "{said}");
+    let team = std::os::unix::net::UnixListener::bind(&control).unwrap();
+    assert!(!app.poll(21.0, tx), "it doesn't look all the time");
+    assert!(app.poll(22.0, tx));
+    assert!(app.trouble()[0].contains("started again") && app.trouble().len() == 1);
+    drop(team);
+    std::fs::remove_dir_all(folder).unwrap();
 }

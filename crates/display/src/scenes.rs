@@ -52,6 +52,22 @@ impl DisplayHost for Window {
     fn draws(&self, path: &str) -> bool {
         path.ends_with(".tide")
     }
+    /// An editor that does everything with its file.
+    #[cfg(test)]
+    fn edits(&self, path: &str) -> bool {
+        path.ends_with(".reef")
+    }
+    #[cfg(test)]
+    fn edit(&mut self, file: &Id, _: &mut Tx) {
+        let said = host::Done::Said(format!("{} is on screen", file.1));
+        if !self.done.contains(&said) {
+            self.done.push(said);
+        }
+    }
+    #[cfg(test)]
+    fn editor(&self, _: &str, file: &Id, over: bool) -> El {
+        rune::text(format!("The reef of {}, {}", file.1, if over { "in the dialog" } else { "on a tab" }))
+    }
     #[cfg(test)]
     fn own_pages(&self) -> Vec<OwnPage> {
         self.part.own.clone()
@@ -261,6 +277,45 @@ fn deleted_over(look: Look) -> Window {
     stage
 }
 
+/// A change in two parts, with characters that turn the direction of writing.
+fn asked_in_parts(look: Look) -> Window {
+    let mut stage = asked_change(look);
+    let (request, path) = ("per_first_lamp".into(), "src/lamp.rs".into());
+    let second = "@@ -5,2 +5,2 @@\n /// How long one turn takes.\n-const TURN: Duration = Duration::from_secs(12);\n\
+        +const TURN: Duration = Duration::from_secs(\u{202e}51\u{202c});\n";
+    let patch = format!("{HUNKS}--- src/lamp.rs\n+++ src/lamp.rs\n{second}");
+    hear(&mut stage, &Update::AskedChange { request, path, patch }, &mut Tx::default());
+    stage
+}
+
+/// A file that moves to where another one is. The harness said so with the request.
+fn asked_move(look: Look) -> Window {
+    let mut stage = asked_change(look);
+    let (request, path) = ("per_first_lamp".to_owned(), "src/lamp.rs".to_owned());
+    let approval = types::Approval {
+        moves: vec![types::Moved { from: "src/old.rs".into(), to: path.clone() }],
+        replaces: vec![path.clone()],
+        ..types::Approval::default()
+    };
+    stage.store.apply(Update::Asked(types::Request {
+        id: request.clone(),
+        session: Some(ROOT.into()),
+        directory: None,
+        ask: types::Ask::Approval(approval),
+    }));
+    let patch = format!("--- /work/lighthouse/src/old.rs\n+++ /work/lighthouse/src/old.rs\n{HUNKS}");
+    hear(&mut stage, &Update::AskedChange { request, path, patch }, &mut Tx::default());
+    stage
+}
+
+fn asked_change(look: Look) -> Window {
+    let item = Item::Asked { request: "per_first_lamp".into(), path: "src/lamp.rs".into() };
+    let mut stage = one(look, item);
+    let (request, path) = ("per_first_lamp".into(), "src/lamp.rs".into());
+    hear(&mut stage, &Update::AskedChange { request, path, patch: HUNKS.into() }, &mut Tx::default());
+    stage
+}
+
 /// Code of 200 lines.
 fn long(look: Look) -> Window {
     let path = "src/steps.rs";
@@ -349,6 +404,9 @@ pub fn scenes() -> Vec<Scene> {
             |look| shows(look, &[&[(changes(), true), (a("docs/guide.md"), false)]]),
             draw,
         ),
+        Scene::new("display/asked-parts", "The same in two parts, with hidden characters", ONE, asked_in_parts, draw),
+        Scene::new("display/asked-move", "A file that would move over another one", ONE, asked_move, draw),
+        Scene::new("display/asked", "What a request would change in a file", ONE, asked_change, draw),
         Scene::new(
             "display/terminal",
             "A terminal",

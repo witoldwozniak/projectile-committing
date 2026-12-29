@@ -1,0 +1,547 @@
+// A real OpenCode server with the team's own settings and roles, and stand-ins for the model, GitHub, the tracker and the
+// program that delivers messages. Nothing it does leaves its temporary home.
+//
+// With PROJECTILE_COMMITTING_TRACKER and PROJECTILE_COMMITTING_DELIVERY, which name the real programs, those two take the
+// place of their stand-ins (README.md, "Try it").
+
+import { createHash, createHmac } from "node:crypto"
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
+import { testPort } from "../../test-port.ts"
+import type { Author, Kept, Task } from "./tracker.ts"
+import { quoted } from "./words.ts"
+
+const PASSWORD = "stand-in-password-of-the-server"
+const headers = { authorization: `Basic ${btoa(`opencode:${PASSWORD}`)}`, "content-type": "application/json" }
+const CONFIG = join(import.meta.dir, "..")
+const REAL = { tracker: process.env.PROJECTILE_COMMITTING_TRACKER, delivery: process.env.PROJECTILE_COMMITTING_DELIVERY }
+if (REAL.tracker) console.log("With the real tracker and the real program that delivers")
+if (!REAL.tracker !== !REAL.delivery) throw new Error("Name both real programs, or none: Delivery starts the tracker.")
+/** The plugin with a storage that ends the server when the file `kill` says so. */
+const KILLED = (plugin: string, file: string) => `import plugin from ${JSON.stringify(plugin)}
+import { existsSync, readFileSync } from "node:fs"
+let armed = "", left = 0
+const moment = () => {
+	if (!existsSync(${JSON.stringify(file)})) return void (armed = "")
+	if (armed === "") left = Number(armed = readFileSync(${JSON.stringify(file)}, "utf8"))
+	if (--left === 0) process.kill(process.pid, "SIGKILL")
+}
+const over = (target, change) => new Proxy(target, { get: (from, name) => change[name] ?? (typeof from[name] === "function" ? from[name].bind(from) : from[name]) })
+const watched = (storage) => {
+	const around = (name) => async (...all) => {
+		moment()
+		const answer = await storage[name](...all)
+		moment()
+		return answer
+	}
+	return over(storage, { set: around("set"), remove: around("remove") })
+}
+export default { ...plugin, setup: (ctx) => plugin.setup(over(ctx, { storage: watched(ctx.storage) })) }
+`
+/** As in crates/delivery/src/policy.rs. */
+export const TALK_BETWEEN_TWO = 20
+
+/** The tracker as far as this plugin and Delivery's stand-in use it (format/README.md). It keeps to what agents may do. */
+export class Tracker {
+	records = new Map<string, Kept & { changed_from: number }>()
+	revision = 0
+	/** Another one after an older file took the place of the records. */
+	history = "history_1"
+	/** Answers nothing, as while it is started again. */
+	away = false
+	/** Called before a change is saved, to do something in between. With `false` the change never arrives. */
+	before: ((id: string, fields: any) => boolean | void) | undefined
+	readonly #server: Bun.Server<undefined>
+
+	constructor() {
+		this.#server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
+			const gone = () => new Response("away", { status: 503 })
+			if (this.away) return gone()
+			const answer = await this.#answer(request)
+			return this.away ? gone() : answer
+		} })
+	}
+
+	get access() {
+		return { url: `http://127.0.0.1:${this.#server.port}`, tokens: { window: "window-token", delivery: "delivery-token", agents: "agents-token" }, proof: "0123456789abcdef0123456789abcdef" }
+	}
+
+	/** Is away for some time. Called while something is saved, only the answer to that is lost, and what comes after it. */
+	mute(ms: number) {
+		this.away = true
+		setTimeout(() => (this.away = false), ms)
+	}
+
+	stop() {
+		return this.#server.stop(true)
+	}
+
+	save(by: Author, id: string, revision: number, fields: any): { record: Kept } | { conflict: Kept | null; why: string } | { refused: string } {
+		if (this.before?.(id, fields) === false) return { refused: "It never arrived." }
+		const kind = id.split("_")[0]!
+		const there = this.records.get(id)
+		const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+		if (there && there.changed_from === revision && same(there.changed.by, by) && same(there.fields, fields)) return { record: there }
+		if (typeof by === "object" && "agent" in by) {
+			if (kind === "project" || kind === "edit") return { refused: "Only the user can do that." }
+			if (there && !["issue", "task"].includes(kind) && !same(there.made.by, by)) return { refused: "You didn't make this record." }
+			if (kind === "event" && !fields.who?.agent) return { refused: "In an event, name an agent in who." }
+		}
+		if ((there?.revision ?? 0) !== revision) return { conflict: there ?? null, why: `${id} was changed since.` }
+		if (fields.project && !this.records.has(fields.project)) return { refused: `There is no project ${fields.project}.` }
+		const mark = { by, at: Date.now() }
+		const record = { id, revision: ++this.revision, made: there?.made ?? mark, changed: mark, kind, fields, changed_from: revision }
+		this.records.set(id, record)
+		return { record }
+	}
+
+	async #answer(request: Request): Promise<Response> {
+		const { pathname, searchParams } = new URL(request.url)
+		const token = request.headers.get("authorization")?.replace("Bearer ", "")
+		const { tokens, proof } = this.access
+		if (pathname === "/v1/health") {
+			const challenge = searchParams.get("challenge")
+			return Response.json({ program: "projectile-committing-tracker", format: 1, history: this.history, ...(challenge && { proof: createHmac("sha256", proof).update(`${this.#server.port}:${challenge}`).digest("hex") }) })
+		}
+		const all = [...this.records.values()]
+		if (pathname === "/mcp") {
+			if (token !== tokens.agents) return new Response("no", { status: 401 })
+			const { id, params } = (await request.json()) as any
+			const session = params._meta?.["ai.opencode/sessionID"]
+			const say = (value: unknown, isError = false) => Response.json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: isError ? value : JSON.stringify(value) }], ...(isError && { isError }) } })
+			if (!session) return say("This call doesn't say which agent makes it, so nothing was done.", true)
+			const { kind, skip = 0, limit = 100, revision, fields, id: record } = params.arguments
+			if (params.name === "list") {
+				const found = all.filter((one) => !kind || one.kind === kind)
+				if (kind === "event") found.sort((a, b) => (a.fields as any).at - (b.fields as any).at || (a.id < b.id ? -1 : 1))
+				const end = skip + Math.min(limit, 100)
+				return say({ history: this.history, revision: this.revision, ...(found.length > limit && { total: found.length, ...(end < found.length && { next: { skip: end } }) }), records: found.slice(skip, end) })
+			}
+			if (params.name === "remove") {
+				const there = this.records.get(record)
+				if (JSON.stringify(there?.made.by) !== JSON.stringify({ agent: session }) || there!.revision !== revision) return say("You didn't make this record, or it was changed since.", true)
+				this.records.delete(record)
+				return say({ removed: ++this.revision })
+			}
+			const saved = this.save({ agent: session }, record, revision, fields)
+			if (this.away) return new Response("away", { status: 503 })
+			if ("record" in saved) return say(saved.record)
+			// As `call_tool` in tracker/src/tools.blood says it.
+			if ("conflict" in saved) return say(`${saved.why} Nothing was changed.${saved.conflict ? ` This is how it is now: ${JSON.stringify(saved.conflict)}` : ""}`, true)
+			return say(saved.refused, true)
+		}
+		if (token !== tokens.window) return new Response("no", { status: 401 })
+		if (request.method === "GET") return Response.json({ history: this.history, revision: this.revision, records: all })
+		const { revision, fields } = (await request.json()) as any
+		const saved = this.save("user", pathname.slice("/v1/records/".length), revision, fields)
+		return "record" in saved ? Response.json(saved.record) : Response.json({ error: "conflict" }, { status: 409 })
+	}
+}
+
+/** GitHub as far as the tools use it, for the repository `own/lamps`. */
+export class GitHubStandIn {
+	pulls = new Map<number, any>()
+	check: { status: string; conclusion: string | null } = { status: "completed", conclusion: "success" }
+	reviews: any[] = []
+	merges: any[] = []
+	/** Merges and then says nothing, as when the connection breaks. */
+	silent = false
+	readonly #server: Bun.Server<undefined>
+
+	constructor(readonly merge: (pull: any) => string) {
+		this.#server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			idleTimeout: 5,
+			fetch: async (request) => {
+				const [, number, rest] = /\/repos\/own\/lamps\/pulls\/(\d+)(\/\w+)?$/.exec(new URL(request.url).pathname) ?? []
+				if (request.url.includes("/actions/workflows/check.yml/runs")) return Response.json({ workflow_runs: [{ ...this.check, html_url: "https://github.test/run" }] })
+				const pull = this.pulls.get(Number(number))
+				if (!pull) return new Response("Not Found", { status: 404 })
+				const { commits, ...info } = pull
+				if (request.method === "GET") return Response.json(rest === "/commits" ? commits : { ...info, commits: commits.length })
+				const body = (await request.json()) as any
+				if (rest === "/reviews") {
+					this.reviews.push({ number: Number(number), ...body })
+					return Response.json({ html_url: "https://github.test/review" })
+				}
+				if (body.sha !== pull.head.sha || pull.state !== "open") return new Response("Head branch was modified", { status: 409 })
+				this.merges.push({ number: Number(number), ...body })
+				Object.assign(pull, { state: "closed", merged: true, merge_commit_sha: this.merge(pull) })
+				if (this.silent) return new Promise<Response>(() => {})
+				return Response.json({ sha: pull.merge_commit_sha })
+			},
+		})
+	}
+
+	get url() {
+		return `http://127.0.0.1:${this.#server.port}`
+	}
+
+	open(number: number, title: string, commits: { sha: string; message: string }[]) {
+		this.pulls.set(number, {
+			number, title, state: "open", draft: false, mergeable: true, merged: false, merge_commit_sha: null,
+			html_url: `https://github.com/own/lamps/pull/${number}`, head: { sha: commits.at(-1)!.sha }, base: { ref: "main" },
+			commits: commits.map(({ sha, message }) => ({ sha, commit: { message } })),
+		})
+	}
+
+	stop() {
+		return this.#server.stop(true)
+	}
+}
+
+export class World {
+	readonly tracker = REAL.tracker ? undefined : new Tracker()
+	readonly github
+	readonly #model
+	#server: Bun.Subprocess | undefined
+	#delivery: Bun.Subprocess | ReturnType<typeof setInterval> | undefined
+	#url = ""
+	#port = 0
+	/** What Delivery's stand-in told. */
+	readonly #told = new Set<string>()
+
+	private constructor(
+		readonly home: string,
+		readonly answers: Answers[],
+	) {
+		this.#model = standIn({ rules: answers, title: "A chat" })
+		this.github = new GitHubStandIn((pull) => {
+			// The branch goes into `main` on the server, in one commit.
+			const git = (...words: string[]) => this.git(join(home, "merges"), ...words)
+			if (!existsSync(join(home, "merges"))) this.git(home, "clone", "-q", join(home, "lamps.git"), "merges")
+			git("fetch", "-q", "origin")
+			git("switch", "-q", "-C", "main", "origin/main")
+			git("merge", "-q", "--squash", pull.head.sha)
+			git("commit", "-q", "--allow-empty", "-m", pull.title)
+			git("push", "-q", "origin", "main")
+			return git("rev-parse", "HEAD")
+		})
+	}
+
+	/** `options` are put over those of the plugin in the team's opencode.json. */
+	static async start(options: object = {}) {
+		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-tasks-")))
+		const world = new World(home, [])
+		for (const folder of ["bin", "tmp", "config/plugins", ".config/projectile-committing", ".local/share/projectile-committing"]) mkdirSync(join(home, folder), { recursive: true })
+		writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n")
+		// GitHub's address leads to a folder, but only when something is fetched or pushed.
+		const git = Bun.which("git")!
+		world.#program("git", `case " $* " in *" fetch "*|*" push "*) exec ${git} -c "url.${home}/.insteadOf=https://github.com/own/" "$@";; esac; exec ${git} "$@"`)
+		world.#program("gh", "exit 0")
+		for (const name of ["pw-play", "notify-send"]) world.#program(name, "exit 0")
+		world.#program("systemd-inhibit", "cat > /dev/null")
+		// The team's own settings, with the plugins by their full paths.
+		cpSync(join(CONFIG, "agents"), join(home, "config/agents"), { recursive: true })
+		writeFileSync(join(home, "config/plugins/setups.ts"), `export { default } from ${JSON.stringify(join(CONFIG, "setups/index.ts"))}\n`)
+		const settings = JSON.parse(readFileSync(join(CONFIG, "opencode.json"), "utf8"))
+		for (const plugin of settings.plugins) {
+			const own = plugin.package === "./tasks"
+			if (own) plugin.options = { ...plugin.options, ...options }
+			plugin.package = join(CONFIG, plugin.package)
+			if (own) {
+				mkdirSync(join(home, "config/tasks"))
+				writeFileSync(join(home, "config/tasks/index.ts"), KILLED(plugin.package, join(home, "kill")))
+				plugin.package = "./tasks"
+			}
+		}
+		writeFileSync(join(home, "config/opencode.json"), JSON.stringify(settings))
+		if (world.tracker) writeFileSync(world.data("tracker.json"), JSON.stringify(world.tracker.access), { mode: 0o600 })
+		await world.serve()
+		await world.deliver()
+		return world
+	}
+
+	data(file: string) {
+		return join(this.home, ".local/share/projectile-committing", file)
+	}
+
+	#program(name: string, script: string) {
+		const path = join(this.home, "bin", name)
+		writeFileSync(path, `#!/bin/sh\n${script}\n`)
+		chmodSync(path, 0o755)
+	}
+
+	git(cwd: string, ...words: string[]) {
+		const { exitCode, stdout, stderr } = Bun.spawnSync(["git", ...words], { cwd, env: { PATH: process.env.PATH, HOME: this.home } })
+		if (exitCode !== 0) throw new Error(`git ${words.join(" ")}: ${stderr}`)
+		return stdout.toString().trim()
+	}
+
+	get #env() {
+		// A server that is killed leaves its temporary files behind, so they are where the test clears up.
+		return { PATH: `${join(this.home, "bin")}:${process.env.PATH}`, HOME: this.home, TMPDIR: join(this.home, "tmp") }
+	}
+
+	async serve() {
+		this.#port ||= await testPort()
+		this.#url = `http://127.0.0.1:${this.#port}`
+		const log = Bun.file(join(this.home, "server.log"))
+		const provider = (name: string) => ({
+			name,
+			package: "@opencode/ai/providers/openai-compatible",
+			settings: { baseURL: this.#model.url, apiKey: "none" },
+			models: { standin: { name: "Stand-in", variants: ["low", "high"].map((id) => ({ id, settings: { reasoningEffort: id } })) }, other: { name: "Other stand-in" } },
+		})
+		this.#server = Bun.spawn([join(CONFIG, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--print-logs", "--port", String(this.#port)], {
+			cwd: this.home,
+			env: {
+				...this.#env,
+				OPENCODE_CONFIG_DIR: join(this.home, "config"),
+				OPENCODE_CONFIG_PROJECT_DISABLE: "1",
+				OPENCODE_DISABLE_MODELS_FETCH: "1",
+				OPENCODE_DISABLE_FREE_MODELS: "1",
+				OPENCODE_SERVER_PASSWORD: PASSWORD,
+				GH_TOKEN: "github-token",
+				PROJECTILE_COMMITTING_GITHUB_API: this.github.url,
+				OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: "first/standin", providers: { first: provider("First"), second: provider("Second") } }),
+			},
+			stdout: log,
+			stderr: log,
+		})
+		await until("the server", async () => {
+			const plugins = (await this.call("GET", "plugin").catch(() => undefined))?.data ?? []
+			const failed = plugins.find((one: any) => one.state.status === "failed")
+			if (failed) throw new Error(`A plugin doesn't load: ${failed.id} ${failed.state.error}`)
+			return ["command-center.pull-requests", "projectile-committing.setups", "projectile-committing.tasks"].every((id) => plugins.some((one: any) => one.id === id && one.state.status === "active"))
+		}, 40_000)
+	}
+
+	/** The server ends itself as a crash does at its `nth` write into the plugin's storage from now on, before and after each of
+	 * them. What the plugin does elsewhere lies between two of these, so every step is reached. */
+	killAtWrite(nth: number) {
+		writeFileSync(join(this.home, "kill"), String(nth))
+	}
+
+	/** Whether it did, after which it is started again. Otherwise it doesn't happen any more. */
+	async wasKilled(): Promise<boolean> {
+		rmSync(join(this.home, "kill"), { force: true })
+		if (this.#server!.exitCode === null && this.#server!.signalCode === null) return false
+		await this.serve()
+		return true
+	}
+
+	get gone() {
+		return this.#server!.exitCode !== null || this.#server!.signalCode !== null
+	}
+
+	/** Ends the server as a crash does, at once. */
+	async kill() {
+		this.#server?.kill("SIGKILL")
+		await this.#server?.exited
+	}
+
+	/** Kills the server when `when` holds for a change that the tracker gets, before or after it is saved, and starts it again. */
+	async killAt(saved: boolean, when: (id: string, fields: any) => boolean) {
+		const killed = Promise.withResolvers<void>()
+		this.tracker!.before = (id, fields) => {
+			if (!when(id, fields)) return
+			this.tracker!.before = undefined
+			this.kill().then(killed.resolve, killed.reject)
+			return saved
+		}
+		return async () => {
+			await killed.promise
+			await this.serve()
+		}
+	}
+
+	async deliver() {
+		if (REAL.delivery) {
+			const log = Bun.file(join(this.home, "delivery.log"))
+			this.#delivery = Bun.spawn([REAL.delivery], { env: { ...this.#env, OPENCODE_SERVER_URL: this.#url, OPENCODE_SERVER_PASSWORD: PASSWORD, PROJECTILE_COMMITTING_TRACKER: REAL.tracker, DBUS_SESSION_BUS_ADDRESS: "" }, stdin: "ignore", stdout: log, stderr: log })
+			await until("the tracker", async () => (await this.records().catch(() => undefined)) !== undefined, 30_000)
+			return
+		}
+		let busy = false
+		this.#delivery = setInterval(async () => {
+			if (busy) return
+			busy = true
+			// The server may be gone in a test that kills it. Then the post waits, as in Delivery itself.
+			await this.#passOn().catch(() => {})
+			busy = false
+		}, 50)
+	}
+
+	/** What Delivery does with a post, in few words: it hands it on once, and holds back too many between the same two. */
+	async #passOn() {
+		const posts = [...this.tracker!.records.values()].filter(({ kind }) => kind === "post")
+		const talks = new Map<string, number>()
+		for (const { id, made, fields } of posts) {
+			const from = (made.by as { agent: string }).agent
+			const to = fields.to.session ?? (await this.sessions(this.tracker!.records.get(fields.to.project)!.fields.directory)).find(({ agent }) => agent === "coordinator")?.id
+			if (!to) continue
+			const pair = ["between", ...[from, to].sort()].join(" ")
+			talks.set(pair, (talks.get(pair) ?? 0) + 1)
+			if (talks.get(pair)! > TALK_BETWEEN_TWO) {
+				if (!existsSync(this.data("delivery.json"))) writeFileSync(this.data("delivery.json"), JSON.stringify({ held: { [pair]: { since: Date.now(), stopped: false, notice: {} } } }))
+				continue
+			}
+			if (this.#told.has(id)) continue
+			const { status } = await this.call("POST", `session/${to}/synthetic`, { id: `msg_${id.replace("post_", "f")}`, text: `From: the agent ${from}, not the user\nThat agent writes to you:\n${quoted(fields.text)}` })
+			if (status === 200) this.#told.add(id)
+		}
+	}
+
+	async stop() {
+		if (typeof this.#delivery === "object" && "kill" in this.#delivery) {
+			this.#delivery.kill()
+			await this.#delivery.exited
+		} else clearInterval(this.#delivery as ReturnType<typeof setInterval>)
+		this.#server?.kill()
+		await this.#server?.exited
+		await Promise.all([this.#model.stop(), this.tracker?.stop(), this.github.stop()])
+		rmSync(this.home, { recursive: true, force: true })
+	}
+
+	// Projects and records
+
+	/** A new project with a repository, which the user has in the window. */
+	async project(name: string, files: Record<string, string> = {}, origin = false) {
+		const folder = join(this.home, name)
+		mkdirSync(folder, { recursive: true })
+		for (const [file, text] of Object.entries({ "README.md": `# ${name}\n`, ...files })) writeFileSync(join(folder, file), text)
+		this.git(folder, "init", "-q")
+		this.git(folder, "add", "-A")
+		this.git(folder, "commit", "-qm", "Begin")
+		if (origin) {
+			this.git(this.home, "clone", "-q", "--bare", folder, "lamps.git")
+			this.git(folder, "remote", "add", "origin", "https://github.com/own/lamps.git")
+			this.git(folder, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+		}
+		// As the window makes it: from the whole path, so that two windows make the same one.
+		const id = `project_${createHash("sha256").update(folder).digest("hex").slice(0, 16)}`
+		await this.save(id, { name, directory: folder, state: "active" })
+		return { id, folder }
+	}
+
+	async #ask(method: string, path: string, body?: object) {
+		const { url, tokens } = JSON.parse(readFileSync(this.data("tracker.json"), "utf8"))
+		const response = await fetch(`${url}/v1/${path}`, { method, headers: { authorization: `Bearer ${tokens.window}`, "content-type": "application/json" }, body: body && JSON.stringify(body) })
+		if (!response.ok) throw new Error(`The tracker answered ${response.status}: ${await response.text()}`)
+		return response.json() as Promise<any>
+	}
+
+	async records<Fields = any>(kind?: string): Promise<Kept<Fields>[]> {
+		return ((await this.#ask("GET", "records")).records as Kept<Fields>[]).filter((record) => !kind || record.kind === kind)
+	}
+
+	/** As the user does it in the window. */
+	save(id: string, fields: object, revision = 0): Promise<Kept> {
+		return this.#ask("PUT", `records/${id}`, { kind: id.split("_")[0], revision, fields })
+	}
+
+	async task(id: string): Promise<Kept<Task>> {
+		return (await this.records<Task>("task")).find((task) => task.id === id)!
+	}
+
+	async events(task?: string) {
+		return (await this.records("event")).filter(({ fields }) => !task || fields.task === task).map(({ fields }) => fields)
+	}
+
+	// Sessions
+
+	async call(method: string, path: string, body?: unknown): Promise<any> {
+		const response = await fetch(`${this.#url}/api/${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
+		const text = await response.text()
+		return text === "" ? { status: response.status } : { status: response.status, ...JSON.parse(text) }
+	}
+
+	async session(directory: string, agent = "coordinator", more: object = {}): Promise<string> {
+		const { data } = await this.call("POST", "session", { location: { directory }, agent, model: { providerID: "first", id: "standin" }, ...more })
+		return data.id
+	}
+
+	/** What a role may do in a folder. */
+	async rulesOf(directory: string, agent: string) {
+		let found: any
+		// OpenCode reads the settings when a folder is first used.
+		await until(`the rules of ${agent}`, async () => (found = (await this.call("GET", `agent?location%5Bdirectory%5D=${encodeURIComponent(directory)}`)).data.find(({ id }: any) => id === agent)) !== undefined)
+		return found.permissions
+	}
+
+	async info(session: string): Promise<any> {
+		return (await this.call("GET", `session/${session}`)).data
+	}
+
+	async sessions(directory?: string): Promise<any[]> {
+		return (await this.call("GET", `session?limit=200&order=desc${directory ? `&directory=${encodeURIComponent(directory)}` : ""}`)).data
+	}
+
+	#said = 0
+	/** The user says something, and the model answers with `turns` and then a word that ends it. */
+	async say(session: string, ...turns: Turn[]) {
+		const words = `Message number ${++this.#said} of the user.`
+		this.answers.unshift({ said: words, turns: [...turns, { text: "(quiet)" }] })
+		const { status } = await this.call("POST", `session/${session}/prompt`, { text: words, metadata: { "projectile-committing-by": "user" } })
+		if (status !== 200) throw new Error(`The message was answered with ${status}`)
+	}
+
+	/** Has the agent call a tool, and gives what came back. */
+	async use(session: string, name: string, input: object): Promise<string> {
+		const before = (await this.steps(session)).length
+		await this.say(session, { tools: [{ name, input }] })
+		let last: any
+		await until(`${name} to end`, async () => {
+			const quiet = !(await this.active()).includes(session)
+			last = (await this.steps(session))[before]
+			// A message of an agent came in the same moment. The stand-in answers only the last one, so this one was read and not
+			// answered.
+			if (!last && quiet && JSON.stringify(await this.messages(session)).includes(`Message number ${this.#said} of the user.`)) await this.say(session, { tools: [{ name, input }] })
+			return ["completed", "error"].includes(last?.state.status)
+		}, 40_000)
+		await this.idle(session)
+		return last.state.status === "error" ? `Error: ${last.state.error?.message ?? JSON.stringify(last.state)}` : JSON.stringify(last.state)
+	}
+
+	/** Answers whatever has `said` in the last message, and stays quiet otherwise. */
+	answer(said: string, ...turns: Turn[]) {
+		this.answers.unshift({ said, turns: [...turns, { text: "(quiet)" }] })
+	}
+
+	/** What a Worker does with a task of this goal. Others can read the goal too, as the name of its conversation. */
+	work(goal: string, ...turns: Turn[]) {
+		this.answer(`What to do:\n> ${goal}`, ...turns)
+	}
+
+	/** Everybody who has nothing else to do stays quiet. */
+	quiet() {
+		this.answers.push({ turns: [{ text: "(quiet)" }], again: true })
+	}
+
+	async messages(session: string): Promise<any[]> {
+		return (await this.call("GET", `session/${session}/context`)).data
+	}
+
+	async steps(session: string): Promise<any[]> {
+		return (await this.messages(session)).flatMap((message) => message.content ?? []).filter((part) => part.type === "tool")
+	}
+
+	async active(): Promise<string[]> {
+		return Object.keys((await this.call("GET", "session/active")).data)
+	}
+
+	async idle(session: string) {
+		await until(`${session} to be idle`, async () => !(await this.active()).includes(session))
+	}
+
+	/** The calls to the model so far. */
+	get calls() {
+		return this.#model.calls
+	}
+
+	log() {
+		return readFileSync(join(this.home, "server.log"), "utf8")
+	}
+}
+
+export async function until(what: string, holds: () => Promise<boolean> | boolean, limit = 20_000) {
+	const end = Date.now() + limit
+	while (!(await holds())) {
+		if (Date.now() > end) throw new Error(`It took too long: ${what}`)
+		await Bun.sleep(40)
+	}
+}

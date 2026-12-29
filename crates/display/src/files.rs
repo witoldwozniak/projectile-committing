@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use look::{Look, space, text};
+use look::{Look, space, text, unseen};
 use rune::{El, Image, ImageCache, SurfaceFit, TextEdit, Tx, Waker, col, el, row};
 use rune_kit::markdown::Markdown;
 use rune_kit::syntax::lang_for_path;
@@ -348,9 +348,9 @@ impl Files {
         drop(pictures);
     }
 
-    fn words(&self, id: &Id) -> &Words {
-        let content = self.known.get(id).and_then(|known| known.content.as_ref());
-        content.and_then(|content| content.text.as_ref()).expect("drawn only when it's here")
+    /// `None` also for a view that is about to go: its file can be gone before it.
+    fn words(&self, id: &Id) -> Option<&Words> {
+        self.known.get(id)?.content.as_ref()?.text.as_ref()
     }
 
     fn words_mut(&mut self, id: &Id) -> Option<&mut Words> {
@@ -397,7 +397,7 @@ impl Words {
     }
 
     fn format(&mut self, kind: Kind) {
-        self.hidden = kind::hidden(self.shared.text());
+        self.hidden = unseen::hidden(self.shared.text());
         if let Kind::Table(between) = kind {
             self.rows = kind::rows(self.shared.text(), between);
         }
@@ -530,8 +530,14 @@ pub fn key(tab: Option<&str>, path: &str) -> String {
 pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) -> El {
     let look: &Look = s.look();
     let files = &s.display().files;
-    let Some(known) = files.known.get(id) else { return col() };
     let key = key(tab, &id.1);
+    let folder = id.1.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let folder = rune::text(folder.to_owned()).font(text::SMALL).color(look.muted).truncate().grow(1.0).min_w(0.0);
+    if s.edits(&id.1) {
+        let editor = col().w_full().grow(1.0).min_h(0.0).child(s.editor(session, id, tab.is_none()));
+        return col().key(key).w_full().h_full().child(frame::bar(look).child(folder)).child(editor);
+    }
+    let Some(known) = files.known.get(id) else { return col() };
     let content = match (&known.problem, &known.content) {
         (Some(why), _) => frame::note(look, "The file didn't load", why),
         (None, None) => frame::note(look, "Reading the file…", ""),
@@ -555,7 +561,6 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
             }
         },
     };
-    let folder = id.1.rsplit_once('/').map_or("", |(folder, _)| folder);
     let words = known.content.as_ref().and_then(|content| content.text.as_ref());
     let toggle = known
         .content
@@ -567,8 +572,9 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
         .map(|_| {
             let (id, words) = (id.clone(), if known.source { "Formatted" } else { "Source" });
             look::button(look, &format!("{key}-source"), words).h(look.icon).on_press(move |s: &mut H, _: &mut Tx| {
-                let known = s.display_mut().files.known.get_mut(&id).expect("it is drawn");
-                known.source = !known.source;
+                if let Some(known) = s.display_mut().files.known.get_mut(&id) {
+                    known.source = !known.source;
+                }
             })
         });
     // Otherwise a page with something from the web in it would only look broken.
@@ -577,7 +583,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, id: &Id) ->
         rune::text(words).key("page-alone").font(text::SMALL).color(look.muted).truncate().min_w(0.0)
     });
     let bar = frame::bar(look)
-        .child(rune::text(folder.to_owned()).font(text::SMALL).color(look.muted).truncate().grow(1.0).min_w(0.0))
+        .child(folder)
         .children(alone)
         .children(words.and_then(|words| state(s, words)))
         .children(toggle);
@@ -719,18 +725,17 @@ fn table<H: DisplayHost>(s: &H, look: &Look, key: &str, id: &Id, words: &Words) 
     let Some(names) = words.rows.first() else { return frame::note(look, "This table is empty", "") };
     let (get, get_mut, count, cell): (Rc<Id>, Rc<Id>, Rc<Id>, Rc<Id>) =
         (id.clone().into(), id.clone().into(), id.clone().into(), id.clone().into());
-    let table = Table::new(
-        move |s: &H| &s.display().files.words(&get).table,
-        move |s: &mut H| &mut s.display_mut().files.words_mut(&get_mut).expect("it is drawn").table,
-        move |s: &H| s.display().files.words(&count).rows.len().saturating_sub(1),
+    let table = Table::new_opt(
+        move |s: &H| s.display().files.words(&get).map(|words| &words.table),
+        move |s: &mut H| s.display_mut().files.words_mut(&get_mut).map(|words| &mut words.table),
+        move |s: &H| s.display().files.words(&count).map_or(0, |words| words.rows.len().saturating_sub(1)),
         |_: &H, row| row.to_string().into(),
     )
     .key(format!("{key}-table"))
     .scroll_wide(true)
     .cell(move |s: &H, row, column: &str| {
-        let row = &s.display().files.words(&cell).rows[row + 1];
-        let text = column.parse::<usize>().ok().and_then(|column| row.get(column)).cloned().unwrap_or_default();
-        Cell::text(text)
+        let text = || s.display().files.words(&cell)?.rows.get(row + 1)?.get(column.parse::<usize>().ok()?).cloned();
+        Cell::text(text().unwrap_or_default())
     });
     let column = |(at, name): (usize, &String)| TableColumn::new(at.to_string(), name.clone()).flex(1.0).min(90.0);
     let table = names.iter().enumerate().map(column).fold(table, Table::column);
@@ -770,7 +775,7 @@ fn editor<H: DisplayHost>(look: &Look, key: &str, session: &str, id: &Id, known:
         .wrap(matches!(kind::of(&id.1, Some("")), Kind::Markdown))
         .layout_handle(&known.layouts.of(key))
         .gutter_line_fills(fill)
-        .on_edit(move |s: &mut H| &mut s.display_mut().files.words_mut(&edited).expect("it is drawn").edit)
+        .on_edit_opt(move |s: &mut H| s.display_mut().files.words_mut(&edited).map(|words| &mut words.edit))
         .on_change(move |s: &mut H, _: &mut Tx| took(s, &typed))
         // The numbers of the lines are for comments: a click for one line, and a drag for several.
         .on_gutter_press(move |s: &mut H, ev: GutterEvent, tx: &mut Tx| {

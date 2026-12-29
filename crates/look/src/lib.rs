@@ -5,13 +5,16 @@
 
 mod elements;
 pub mod motion;
+pub mod unseen;
 
 use std::sync::Arc;
 
 use rune::{Color, TextStyle};
 use rune_kit::Kit;
 
-pub use elements::{Mark, badge, button, icon_button, line_across, line_down, mark, picture, project, reaction};
+pub use elements::{
+    Mark, badge, button, icon_button, line_across, line_down, mark, picture, project, reaction, wrapping_button,
+};
 
 /// The fonts, for `AppSpec::fonts` and `AppSpec::families`: Inter and IBM Plex Mono, both under the SIL Open Font License.
 pub const FONTS: &[&[u8]] = rune_theme_opencode::FONTS;

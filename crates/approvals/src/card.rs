@@ -102,7 +102,7 @@ pub fn button<H: ApprovalsHost>(
     says: &str,
     press: Option<impl Fn(&mut H, &mut Tx) + 'static>,
 ) -> El {
-    let button = look::button(look, &key, says);
+    let button = look::wrapping_button(look, &key, says);
     match press {
         Some(press) => button.press_scale(motion::PRESSED).on_press(press).on_pressing_change(|s: &mut H, on, _| {
             let now = s.approvals().now();
@@ -128,7 +128,10 @@ const LEAST: f32 = 27.0;
 const LEAST_HEAD: f32 = 21.0;
 
 /// How tall the line that says who asks gets before it scrolls: names can be long.
-const HEAD: f32 = 66.0;
+const HEAD: f32 = 110.0;
+
+/// How much of the missing room that line gives, where the other parts give 1: it names the tool, so it goes last.
+const HEAD_GIVES: f32 = 0.05;
 
 /// The room under the buttons, down to the end of the foot.
 pub const UNDER: f32 = space::M + size::LINE + space::S;
@@ -147,7 +150,11 @@ impl Card<'_> {
     /// Adds the line that says who asks.
     pub fn head<H: ApprovalsHost>(&mut self, s: &H, what: El) {
         let key = format!("asks-{}", self.id);
-        self.add(if self.low { what.key(key) } else { scrolls(s, key, (LEAST_HEAD, HEAD), "", what) });
+        self.add(if self.low {
+            what.key(key)
+        } else {
+            scrolls(s, key, (LEAST_HEAD, HEAD), "", what).shrink_by(HEAD_GIVES)
+        });
         let changed = s.approvals().places.get(self.place).and_then(|stands| stands.changed);
         self.children.extend(changed.map(|says| note(self.look, says).color(self.look.waits).shrink_by(0.0)));
     }
@@ -159,8 +166,8 @@ fn scrolls<H: ApprovalsHost>(s: &H, key: String, (least, most): (f32, f32), abou
     let area = col().key(key.clone()).w_full().max_h(most).min_h(least).shrink().scroll(ScrollSpec::default());
     let area = area.on_at_bottom(at_bottom::<H>(key)).child(what);
     let line = at_end.map(|end| more(look, end, if end { "The end" } else { "More below, scroll to read it" }, about));
-    let least = if line.is_some() { least + space::XS + text::SMALL.line_px() } else { least };
-    col().w_full().min_h(least).shrink().gap(space::XS).child(area).children(line)
+    // The line under it can need several lines of its own, so the whole is as high as both need.
+    col().w_full().shrink().gap(space::XS).child(area).children(line)
 }
 
 /// Notes whether the end of what has the key `key` is on screen.
@@ -178,7 +185,7 @@ pub fn at_bottom<H: ApprovalsHost>(key: String) -> impl Fn(&mut H, bool) + 'stat
 pub fn more(look: &Look, end: bool, says: &str, about: &str) -> El {
     let about = if about.is_empty() { String::new() } else { format!(" · {about}") };
     let color = if end { look.muted } else { look.waits };
-    rune::text(format!("{says}{about}")).font(text::SMALL).color(color).nowrap().shrink_by(0.0)
+    note(look, format!("{says}{about}")).color(color).shrink_by(0.0)
 }
 
 /// How much there is of `text`.
@@ -186,6 +193,8 @@ pub fn amount(text: &str) -> String {
     match (text.lines().count(), text.chars().count()) {
         (0 | 1, 1) => "1 character".into(),
         (0 | 1, characters) => format!("{characters} characters"),
+        // Long lines say more than their number.
+        (lines, characters) if characters > lines * 200 => format!("{lines} lines, {characters} characters"),
         (lines, _) => format!("{lines} lines"),
     }
 }
@@ -235,26 +244,8 @@ impl Pick<'_> {
     }
 }
 
-/// `text` with every character shown that would hide something or change how the rest reads: an agent could write
-/// a command that looks like another one.
-pub fn plain(text: &str) -> String {
-    let hides = |c: char| {
-        (c.is_control() && c != '\n' && c != '\t')
-            || (c.is_whitespace() && !matches!(c, ' ' | '\n' | '\t'))
-            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}')
-            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}')
-            || matches!(c, '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
-    };
-    let mut shown = String::with_capacity(text.len());
-    for c in text.chars() {
-        if hides(c) {
-            shown.push_str(&format!("⟨U+{:04X}⟩", u32::from(c)));
-        } else {
-            shown.push(c);
-        }
-    }
-    shown
-}
+/// Everything on a card that somebody decides by goes through this.
+pub use look::unseen::spelled as plain;
 
 #[cfg(test)]
 mod tests {
@@ -265,10 +256,12 @@ mod tests {
         assert_eq!(plain("rm a\n\tls"), "rm a\n\tls");
         assert_eq!(plain("ls \u{202e}txt.sh\r\u{200b}\u{a0}"), "ls ⟨U+202E⟩txt.sh⟨U+000D⟩⟨U+200B⟩⟨U+00A0⟩");
         assert_eq!(plain("żółw 🐢"), "żółw 🐢");
+        assert_eq!(plain("a\u{e000}b\u{fe00}"), "a⟨U+E000⟩b⟨U+FE00⟩");
     }
 
     #[test]
     fn an_amount_is_in_lines_or_in_characters() {
         assert_eq!([amount("ls"), amount("a\nb\nc")], ["2 characters", "3 lines"]);
+        assert_eq!(amount(&format!("a\n{}", "b".repeat(7000))), "2 lines, 7002 characters");
     }
 }

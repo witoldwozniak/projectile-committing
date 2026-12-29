@@ -37,7 +37,7 @@ impl ConversationHost for App {
     }
 }
 
-pub use ::conversation::shows_itself;
+pub use ::conversation::{sent, shows_itself};
 
 pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
     ::conversation::hear(s, update, tx);
@@ -123,4 +123,248 @@ impl TimelineHost for App {
         super::display::follow(self, &session, url, None, other, tx);
     }
     session_view::delegate_view_state!(view);
+}
+
+#[cfg(test)]
+mod tests {
+    use opencode::testing::{Asked, Incoming, session};
+    use rune::{AppSpec, Env, Runtime, TextEdit};
+    use serde_json::json;
+    use types::agents::When;
+    use types::{Author, Message, UserMessage};
+
+    use super::*;
+    use crate::launch::{Conversation, Launch};
+
+    const HERE: &str = "ses_harbor";
+    const FRAME: f64 = 1.0 / 60.0;
+
+    /// The whole window, on a conversation with `count` messages, as `main` puts it together.
+    fn window(count: usize, less_motion: bool) -> (Runtime<App>, Asked) {
+        let (agents, asked) = opencode::testing::opencode();
+        let mut app = App::new(Launch {
+            agents,
+            tracker: Box::new(::tracker::Nowhere::default()),
+            directory: "/harbor".into(),
+            conversation: Conversation::Open(HERE.into()),
+            start: false,
+            kept: crate::kept::Kept::read(crate::kept::tests::nowhere()).unwrap(),
+        });
+        app.attach(std::sync::Arc::new(|| {}));
+        app.agents.hear_info(session(HERE, None, "/harbor", 1));
+        app.agents.hear(Incoming::Messages { session: HERE.into(), messages: Vec::new() });
+        app.poll(0.0, &mut Tx::default());
+        let said = |at: usize| {
+            let text = "The lamp turns.\n\n".repeat(3);
+            let by = Author::User;
+            Message::User(UserMessage { id: format!("msg_{at:03}"), created: Some(1), text, files: Vec::new(), by })
+        };
+        let messages = (0..count).map(said).collect();
+        app.store.apply(Update::Messages { session: HERE.into(), messages, older: false });
+        app.writing_mut().edit = TextEdit::new("Light the harbor.");
+        asked.take(&app.agents);
+        let size = (1200.0, 800.0);
+        let spec = AppSpec {
+            fonts: rune_theme_opencode::FONTS,
+            families: rune_theme_opencode::FAMILIES,
+            poll: Some(App::poll),
+            ..AppSpec::new("test", size, || unreachable!("the state is made above"), crate::view::view)
+        };
+        let mut drawn = spec.with_state(app).headless_runtime(size, Env::new(true, 1.0));
+        drawn.set_system_reduced_motion(less_motion);
+        run(&mut drawn, 60);
+        (drawn, asked)
+    }
+
+    fn run(drawn: &mut Runtime<App>, frames: usize) {
+        (0..frames).for_each(|_| {
+            drawn.frame(FRAME);
+        });
+    }
+
+    /// Where the element with the key `key` is drawn: its upper edge.
+    fn top(drawn: &Runtime<App>, key: &str) -> Option<f32> {
+        drawn.presented(key).map(|([_, y, ..], _)| y)
+    }
+
+    fn sent_id(drawn: &Runtime<App>) -> String {
+        drawn.state.store.talk(HERE).unwrap().messages.last().expect("a message").id().to_owned()
+    }
+
+    fn field(drawn: &Runtime<App>) -> f32 {
+        top(drawn, &format!("text-box-{HERE}/prompt")).expect("there is a text box")
+    }
+
+    #[test]
+    fn a_sent_message_flies_from_the_text_box_to_its_place_and_goes_out_once() {
+        let (mut drawn, asked) = window(2, false);
+        let from = field(&drawn);
+        host::click(&mut drawn, &format!("send-{HERE}"));
+        assert!(drawn.state.writing().edit.text.is_empty(), "the text box let go of it");
+        let place = format!("sent-{}", sent_id(&drawn));
+        let first = top(&drawn, &place).expect("it is drawn in the very next frame");
+        assert!((first - from).abs() < 30.0, "it starts at {first}, and the text box is at {from}");
+        run(&mut drawn, 8);
+        let halfway = top(&drawn, &place).unwrap();
+        run(&mut drawn, 120);
+        let end = top(&drawn, &place).unwrap();
+        assert!(end + 20.0 < halfway && halfway + 20.0 < first, "{first}, {halfway}, {end}");
+        let went = asked.take(&drawn.state.agents);
+        assert_eq!(went.iter().filter(|asked| asked.starts_with("send")).count(), 1, "{went:?}");
+        assert_eq!(drawn.state.store.talk(HERE).unwrap().messages.len(), 3);
+    }
+
+    #[test]
+    fn with_less_motion_it_is_in_its_place_at_once() {
+        let (mut drawn, _asked) = window(2, true);
+        host::click(&mut drawn, &format!("send-{HERE}"));
+        let place = format!("sent-{}", sent_id(&drawn));
+        let first = top(&drawn, &place).unwrap();
+        run(&mut drawn, 120);
+        assert!((first - top(&drawn, &place).unwrap()).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_message_that_waits_for_the_agent_does_not_fly() {
+        let (mut drawn, _asked) = window(2, false);
+        drawn.update(|s, _| {
+            s.agents.hear_event("session.execution.started", &json!({ "sessionID": HERE }));
+        });
+        run(&mut drawn, 60);
+        assert!(drawn.state.store.works(HERE));
+        drawn.update(|s, tx| {
+            text_box::send(s, HERE, When::Queued, tx).unwrap();
+        });
+        drawn.frame(FRAME);
+        let talk = drawn.state.store.talk(HERE).unwrap();
+        assert_eq!((talk.messages.len(), talk.waiting.len()), (2, 1));
+        let id = talk.waiting[0].message.id.clone();
+        assert!(top(&drawn, &format!("sent-{id}")).is_none());
+        // The agent reads it later. It was sent long ago then, and comes like any other.
+        drawn.update(|s, tx| {
+            let read = UserMessage { id: id.clone(), created: Some(2), text: "Light".into(), ..Default::default() };
+            let news = Update::Message { session: HERE.into(), message: Box::new(Message::User(read)) };
+            s.store.apply(news.clone());
+            hear(s, &news, tx);
+        });
+        drawn.frame(FRAME);
+        let (at, field) = (top(&drawn, &format!("sent-{id}")).unwrap(), field(&drawn));
+        assert!(at + 30.0 < field, "{at}, and the text box is at {field}");
+    }
+
+    #[test]
+    fn whoever_reads_further_up_comes_to_the_message_that_they_send() {
+        let (mut drawn, _asked) = window(60, false);
+        let list = format!("messages-{HERE}");
+        drawn.update(move |_, tx| tx.scroll_to_y(list, 0.0));
+        run(&mut drawn, 60);
+        assert!(drawn.find(&format!("to-the-end-{HERE}")).is_some(), "the newest messages are out of sight");
+        host::click(&mut drawn, &format!("send-{HERE}"));
+        run(&mut drawn, 180);
+        let (at, field) = (top(&drawn, &format!("sent-{}", sent_id(&drawn))).expect("it is drawn"), field(&drawn));
+        assert!((0.0..field).contains(&at), "{at}, and the text box is at {field}");
+    }
+
+    #[test]
+    fn two_messages_right_after_each_other_both_go_out_once_and_find_their_places() {
+        let (mut drawn, asked) = window(2, false);
+        host::click(&mut drawn, &format!("send-{HERE}"));
+        let first = sent_id(&drawn);
+        drawn.update(|s, _| s.writing_mut().edit = TextEdit::new("And the pier."));
+        drawn.frame(FRAME);
+        host::click(&mut drawn, &format!("send-{HERE}"));
+        run(&mut drawn, 180);
+        assert!(drawn.state.writing().edit.text.is_empty());
+        let went = asked.take(&drawn.state.agents);
+        assert_eq!(went.iter().filter(|asked| asked.starts_with("send")).count(), 2, "{went:?}");
+        let talk = drawn.state.store.talk(HERE).unwrap();
+        let ids = talk.messages.iter().map(Message::id).chain(talk.waiting.iter().map(|one| &*one.message.id));
+        let ids: Vec<String> = ids.map(str::to_owned).collect();
+        assert_eq!((ids.len(), &ids[2]), (4, &first), "{ids:?}");
+        let at = top(&drawn, &format!("sent-{first}")).unwrap();
+        assert!(at + 30.0 < field(&drawn), "the second one doesn't keep the first in the air");
+    }
+
+    #[test]
+    fn a_message_goes_out_when_the_window_turns_to_another_conversation_in_the_same_moment() {
+        const OTHER: &str = "ses_pier";
+        let (mut drawn, asked) = window(2, false);
+        drawn.update(|s, _| s.agents.hear_info(session(OTHER, None, "/harbor", 2)));
+        run(&mut drawn, 2);
+        drawn.update(|s, tx| {
+            text_box::send(s, HERE, When::Now, tx).unwrap();
+            s.open(OTHER, tx);
+        });
+        run(&mut drawn, 2);
+        let place = format!("sent-{}", sent_id(&drawn));
+        assert!(top(&drawn, &place).is_none(), "nothing flies through another conversation");
+        let went = asked.take(&drawn.state.agents);
+        assert_eq!(went.iter().filter(|asked| asked.starts_with("send")).count(), 1, "{went:?}");
+        // Back there, it is in its place and doesn't set off late.
+        drawn.update(|s, tx| s.open(HERE, tx));
+        drawn.frame(FRAME);
+        let (at, field) = (top(&drawn, &place).unwrap(), field(&drawn));
+        assert!(at + 30.0 < field, "{at}, and the text box is at {field}");
+    }
+
+    #[test]
+    fn a_kept_message_that_goes_out_by_itself_moves_nothing() {
+        let (mut drawn, asked) = window(60, false);
+        let tell = |drawn: &mut Runtime<App>, update: Update| {
+            drawn.update(|s, tx| {
+                s.store.apply(update.clone());
+                super::super::text_box::hear(s, &update, tx);
+                hear(s, &update, tx);
+            });
+            drawn.frame(FRAME);
+        };
+        tell(&mut drawn, Update::Works { session: HERE.into(), works: true });
+        // Another model can't come into the work that goes on, so the message waits here until that is over.
+        drawn.update(|s, _| {
+            let model = types::ModelChoice { provider: "standin".into(), id: "large".into(), effort: None };
+            s.writing_mut().pick.model = Some(model);
+        });
+        run(&mut drawn, 30);
+        host::click(&mut drawn, &format!("other-{HERE}"));
+        assert!(drawn.state.writing().edit.text.is_empty(), "it is kept");
+        let list = format!("messages-{HERE}");
+        drawn.update(move |s, tx| {
+            s.problem = Some("Nobody has read this.".into());
+            tx.scroll_to_y(list, 0.0);
+        });
+        run(&mut drawn, 60);
+        let first = |drawn: &Runtime<App>| top(drawn, "message-msg_000").expect("the oldest one shows");
+        let before = first(&drawn);
+        let known = drawn.state.store.session(HERE).unwrap().clone();
+        let (outcome, idle) = (Some(types::Outcome::Succeeded), Some(crate::app::now_ms()));
+        tell(&mut drawn, Update::Session(Box::new(types::Session { outcome, idle, ..known })));
+        asked.take(&drawn.state.agents);
+        tell(&mut drawn, Update::Works { session: HERE.into(), works: false });
+        run(&mut drawn, 120);
+        let went = asked.take(&drawn.state.agents);
+        assert_eq!(went.iter().filter(|asked| asked.starts_with("send")).count(), 1, "{went:?}");
+        assert_eq!(first(&drawn), before, "whoever reads further up stays there");
+        assert_eq!(drawn.state.problem.as_deref(), Some("Nobody has read this."));
+    }
+
+    #[test]
+    fn the_buttons_of_the_text_box_work_while_a_message_flies_over_them() {
+        let (mut drawn, asked) = window(2, false);
+        let send = format!("send-{HERE}");
+        host::click(&mut drawn, &send);
+        let flying = format!("sent-{}", sent_id(&drawn));
+        drawn.update(|s, _| s.writing_mut().edit = TextEdit::new("And the pier."));
+        drawn.frame(0.002);
+        let ([left, upper, wide, high], _) = drawn.presented(&send).unwrap();
+        let ([x, y, w, h], _) = drawn.presented(&flying).unwrap();
+        let (from, to) = ((left.max(x), upper.max(y)), ((left + wide).min(x + w), (upper + high).min(y + h)));
+        assert!(from.0 + 2.0 < to.0 && from.1 + 2.0 < to.1, "the words lie over a part of the button");
+        let at = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+        drawn.pointer_down(at.0, at.1);
+        drawn.pointer_up(at.0, at.1);
+        drawn.frame(FRAME);
+        assert!(drawn.state.writing().edit.text.is_empty(), "the click reached the button");
+        let went = asked.take(&drawn.state.agents);
+        assert_eq!(went.iter().filter(|asked| asked.starts_with("send")).count(), 2, "{went:?}");
+    }
 }

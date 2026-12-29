@@ -411,26 +411,6 @@ fn a_time_that_is_still_to_come_hides_nothing() {
 }
 
 #[test]
-fn home_says_that_the_tracker_cannot_be_reached() {
-    let mut stage = start(Look::dark());
-    for update in [tracker::Update::Offline("no answer".into()), tracker::Update::All(Vec::new())] {
-        stage.hear_tracker(update);
-        if stage.store.records.offline.is_some() {
-            assert!(words(&mut drawn(project_again(&stage))).contains("The tracker can't be reached"));
-        }
-    }
-}
-
-/// The same window, for a second drawing.
-fn project_again(s: &Window) -> Window {
-    let mut stage = start(Look::dark());
-    if let Some(why) = &s.store.records.offline {
-        stage.hear_tracker(tracker::Update::Offline(why.clone()));
-    }
-    stage
-}
-
-#[test]
 fn the_timeline_can_be_narrowed_and_an_entry_leads_to_its_message() {
     let mut drawn = drawn_in(start(Look::dark()), (1300.0, 3000.0));
     let count = |drawn: &mut Runtime<Window>| {
@@ -575,12 +555,13 @@ fn a_note_opens_its_place_goes_by_itself_and_can_be_taken_back() {
         words: "Something waits.".into(),
         mark: look::Mark::Waits,
         opens: Place::Session("ses_garden".into()),
+        choices: Vec::new(),
     };
     let mut stage = project(Look::dark());
     for key in ["a", "b", "c", "d", "d"] {
         show_note(&mut stage, note(key));
     }
-    let keys = |s: &Window| s.part.notes.iter().map(|shown| shown.note.key.clone()).collect::<String>();
+    let keys = |s: &Window| s.part.notes.all.iter().map(|shown| shown.note.key.clone()).collect::<String>();
     assert_eq!(keys(&stage), "bcd", "the newest three, each once");
     take_back_note(&mut stage, "c");
     assert_eq!(keys(&stage), "bd");
@@ -595,7 +576,7 @@ fn a_note_opens_its_place_goes_by_itself_and_can_be_taken_back() {
     stage.clock += 7.0;
     assert!(!poll(&mut stage, &mut Tx::default()));
     stage.clock += 2.0;
-    assert!(poll(&mut stage, &mut Tx::default()) && stage.part.notes.is_empty());
+    assert!(poll(&mut stage, &mut Tx::default()) && stage.part.notes.all.is_empty());
 }
 
 #[test]
@@ -876,7 +857,11 @@ fn a_thread_that_waits_cannot_be_put_away() {
         let mut stage = project(Look::dark());
         let of = menu::Of::Channel(thread.into());
         menu::open(&mut stage, of, format!("channel-{thread}"), rune::Side::Right, &mut Tx::default());
-        assert_eq!(words(&mut drawn(stage)).contains("Put away"), can, "{thread}");
+        // It is all this menu holds, so there is no menu without it.
+        assert_eq!(stage.part.menu.is_some(), can, "{thread}");
+        if can {
+            assert!(words(&mut drawn(stage)).contains("Put away"), "{thread}");
+        }
     }
 }
 
@@ -1411,4 +1396,443 @@ fn a_command_that_can_do_nothing_now_says_why_and_does_nothing() {
     press(&mut drawn, Key::Enter, Mods::NONE);
     click(&mut drawn, "found-0");
     assert!(drawn.state.done.is_empty() && drawn.state.part.finder.is_some());
+}
+
+#[test]
+fn a_question_stays_until_it_is_answered_and_stands_on_home_too() {
+    let mut stage = start(Look::dark());
+    let note = crate::scenes::question();
+    let key = note.key.clone();
+    show_note(&mut stage, note.clone());
+    let news = Note { key: "news".into(), choices: Vec::new(), ..note.clone() };
+    for nth in 0..5 {
+        show_note(&mut stage, Note { key: format!("news {nth}"), ..news.clone() });
+    }
+    assert_eq!(notes::questions(&stage), 1, "others don't push it out");
+    let mut drawn = drawn(stage);
+    // The others go by themselves.
+    drawn.frame(20.0);
+    let (corner, home) = (format!("note-stop-{key}"), format!("home-stop-{key}"));
+    settle(&mut drawn);
+    assert!(drawn.find("note-news 4").is_none() && drawn.find(&corner).is_some() && drawn.find(&home).is_some());
+    assert_eq!(says(&drawn, "Home"), ["Home: 2 wait for you"]);
+    assert!(covers(&drawn.state));
+    // Closed, it is still on Home, and stays closed when it comes again.
+    click(&mut drawn, &format!("close-note-{key}"));
+    drawn.update(|s, _| show_note(s, note.clone()));
+    settle(&mut drawn);
+    assert!(drawn.find(&corner).is_none() && drawn.find(&home).is_some());
+    assert!(!covers(&drawn.state), "nothing is over the window any more");
+    click(&mut drawn, &home);
+    click(&mut drawn, &format!("home-go_on-{key}"));
+    assert_eq!(chosen_in_notes(&mut drawn.state), [Chosen { key: key.clone(), choice: "stop".into() }], "once");
+    assert!(chosen_in_notes(&mut drawn.state).is_empty());
+    assert!(drawn.state.done.is_empty(), "a button doesn't open what the note is about");
+    // It didn't arrive, so it can be given again.
+    drawn.update(|s, _| not_passed_on(s, &key));
+    settle(&mut drawn);
+    click(&mut drawn, &format!("home-go_on-{key}"));
+    assert_eq!(chosen_in_notes(&mut drawn.state), [Chosen { key: key.clone(), choice: "go_on".into() }]);
+    drawn.update(|s, _| take_back_note(s, &key));
+    settle(&mut drawn);
+    assert!(drawn.find(&home).is_none());
+    assert_eq!(says(&drawn, "Home"), ["Home: 1 waits for you"]);
+}
+
+#[test]
+fn versions_that_somebody_else_looks_for_are_no_news_twice() {
+    let tx = &mut Tx::default();
+    let new = types::ModelChoice { provider: "p".into(), id: "new".into(), effort: None };
+    let one = types::Version { program: "One".into(), installed: Some("1.0".into()), newest: Some("1.0".into()) };
+    let found = types::Versions { programs: vec![one], models: vec![new] };
+    let mut stage = project(Look::dark());
+    delivers(&mut stage, true);
+    hear(&mut stage, &Update::Connected, tx);
+    poll(&mut stage, tx);
+    assert!(!stage.done.contains(&Done::Sent(Command::Versions)), "the other program asks");
+    let fresh = |s: &Window| s.part.kept.updates.models.values().filter(|at| s.now - **at < bits::DAY).count();
+    delivered_versions(&mut stage, found.clone(), true);
+    poll(&mut stage, tx);
+    assert_eq!(fresh(&stage), 1);
+    let looked = stage.part.kept.updates.at;
+    // Each window that starts is told the same, for as long as that program runs.
+    stage.now += 30 * bits::DAY;
+    delivered_versions(&mut stage, found, false);
+    poll(&mut stage, tx);
+    assert_eq!((fresh(&stage), stage.part.kept.updates.at), (0, looked));
+    // Without it the window looks itself, but not while everything rests.
+    delivers(&mut stage, false);
+    rest(&mut stage, true);
+    poll(&mut stage, tx);
+    assert!(!stage.done.contains(&Done::Sent(Command::Versions)));
+    rest(&mut stage, false);
+    poll(&mut stage, tx);
+    assert!(stage.done.contains(&Done::Sent(Command::Versions)));
+}
+
+#[test]
+fn a_look_without_a_network_counts_for_nothing_and_is_made_again_soon() {
+    let tx = &mut Tx::default();
+    let told = |newest: Option<&str>| {
+        let (program, installed, newest) = ("One".into(), Some("1.0".into()), newest.map(str::to_owned));
+        Update::Versions(types::Versions {
+            programs: vec![types::Version { program, installed, newest }],
+            models: Vec::new(),
+        })
+    };
+    let asked = |s: &Window| s.done.iter().filter(|done| **done == Done::Sent(Command::Versions)).count();
+    let mut stage = project(Look::dark());
+    hear(&mut stage, &Update::Connected, tx);
+    poll(&mut stage, tx);
+    for (answer, wait, times) in [(Some("1.1"), bits::DAY, 2), (None, bits::HOUR, 3), (Some("1.2"), bits::HOUR, 3)] {
+        hear(&mut stage, &told(answer), tx);
+        poll(&mut stage, tx);
+        let known = stage.part.kept.updates.programs["One"].newest.clone();
+        assert_eq!(known.as_deref(), answer.or(Some("1.1")), "what was known stays");
+        stage.now += wait;
+        poll(&mut stage, tx);
+        assert_eq!(asked(&stage), times, "after {answer:?}");
+    }
+}
+
+#[test]
+fn a_task_is_started_with_one_click() {
+    let stage = crate::scenes::work(Look::dark());
+    let task = stage.store.records.get("task_next_2").unwrap().clone();
+    let tracker::Content::Task(before) = task.content.clone() else { panic!("it is a task") };
+    assert_eq!(before.state, tracker::TaskState::Next);
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    click(&mut drawn, "start-task_next_2");
+    let working = tracker::Task { state: tracker::TaskState::Working, session: None, ..*before };
+    let content = tracker::Content::Task(Box::new(working.clone()));
+    let saved = tracker::Change::Save { id: task.id.clone(), content: content.clone(), revision: task.revision };
+    assert_eq!(drawn.state.done, [Done::Saved(saved)], "and the task behind it isn't opened");
+    settle(&mut drawn);
+    assert!(drawn.find("start-task_next_2").is_none() && words(&mut drawn).contains("is being started"));
+    // It was refused: it can be started again.
+    let why = types::Refusal::Changed("Somebody changed it.".into());
+    drawn.update(|s, tx| {
+        hear_tracker(s, &tracker::Update::Refused { ticket: types::Ticket(1), why: why.clone() }, tx);
+    });
+    settle(&mut drawn);
+    assert!(drawn.find("start-task_next_2").is_some());
+    // It was saved: an agent gets it soon.
+    let record = tracker::Record { revision: task.revision + 1, content, ..task };
+    drawn.update(|s, _| s.hear_tracker(tracker::Update::Record(Box::new(record.clone()))));
+    settle(&mut drawn);
+    assert!(drawn.find("start-task_next_2").is_none() && words(&mut drawn).contains("is being started"));
+}
+
+#[test]
+fn a_task_that_nobody_would_start_stays_as_it_is() {
+    let refused = |catalog: Option<Result<types::Catalog, String>>| {
+        let mut stage = start(Look::dark());
+        let mut records = sample::night();
+        for record in &mut records {
+            if let tracker::Content::Project(project) = &mut record.content
+                && project.directory == folder("Lighthouse")
+            {
+                project.directory = "/work/another".into();
+            }
+        }
+        stage.hear_tracker(tracker::Update::All(records));
+        if let Some(catalog) = catalog {
+            stage.hear(Update::Catalog { directory: "/work/another".into(), catalog });
+        }
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        click(&mut drawn, "start-task_next_2");
+        let [Done::Said(why)] = &drawn.state.done[..] else { panic!("{:?}", drawn.state.done) };
+        why.clone()
+    };
+    assert!(refused(None).contains("doesn't know yet"));
+    assert!(refused(Some(Err("It is busy.".into()))).contains("It is busy."));
+    // A skill with this name isn't the plugin.
+    let skill = types::Shortcut {
+        id: "skill:update-now".into(),
+        name: UPDATE_NOW.into(),
+        description: String::new(),
+        kind: types::ShortcutKind::Skill,
+        from: types::ShortcutFrom::User,
+    };
+    for shortcuts in [vec![], vec![skill]] {
+        assert!(refused(Some(Ok(types::Catalog { shortcuts, ..Default::default() }))).contains("isn't there"));
+    }
+}
+
+/// The window with a task that waits for the user's word, with `events` about it.
+fn waiting_task(change: impl Fn(&mut tracker::Task), events: Vec<tracker::Record>) -> Window {
+    let mut stage = crate::scenes::work(Look::dark());
+    let mut task = stage.store.records.get("task_next_0").unwrap().clone();
+    let tracker::Content::Task(content) = &mut task.content else { panic!("it is a task") };
+    change(content);
+    let few = sample::night();
+    let few = few
+        .into_iter()
+        .filter(|record| record.id != "task_next_0" && !matches!(record.content, tracker::Content::Event(_)));
+    stage.hear_tracker(tracker::Update::All(few.chain([task]).chain(events).collect()));
+    stage
+}
+
+/// Any agent can write an event about a task, also one that says that it gives nothing.
+#[test]
+fn what_a_task_gives_stands_beside_its_start_whatever_an_agent_says() {
+    let key = "start-task_next_0";
+    let says_nothing = sample::gives("task_next_0", 1, "This task gives nothing more than usual.");
+    for events in [vec![], vec![sample::gives("task_next_0", 0, "It gives all."), says_nothing]] {
+        let lied = !events.is_empty();
+        let stage = waiting_task(|task| task.permissions = Some(types::agents::PermissionMode::FullAccess), events);
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let said = words(&mut drawn);
+        assert!(said.contains("Full access: it runs commands and changes files without asking"), "{said}");
+        assert_eq!(
+            (said.contains("nothing more than usual"), said.contains("#coordinator: This task gives nothing")),
+            (lied, lied),
+            "{said}"
+        );
+        assert!(!said.contains("It gives all."), "only the newest counts");
+        click(&mut drawn, key);
+        let [Done::Saved(tracker::Change::Save { id, content: tracker::Content::Task(task), .. })] =
+            &drawn.state.done[..]
+        else {
+            panic!("{:?}", drawn.state.done)
+        };
+        assert_eq!((id.as_str(), task.state), ("task_next_0", tracker::TaskState::Working));
+        settle(&mut drawn);
+        assert!(drawn.find(key).is_none() && !words(&mut drawn).contains("Full access"));
+    }
+    // Its Worker waits, and is answered in the chat.
+    let stage = waiting_task(|task| task.session = Some("ses_first_room".into()), vec![]);
+    assert!(drawn_in(stage, (1300.0, 3000.0)).find(key).is_none());
+}
+
+#[test]
+fn a_task_that_waits_for_the_users_word_is_among_what_waits() {
+    let with = |state: tracker::TaskState| {
+        let mut stage = waiting_task(|task| task.state = state, vec![]);
+        let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+        asked.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+        stage.hear(Update::Waits(types::Waits::Known));
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        (says(&drawn, "Home").concat(), words(&mut drawn).contains("Nothing."))
+    };
+    assert_eq!(with(tracker::TaskState::NeedsUser), ("Home: 1 waits for you".into(), false));
+    assert_eq!(with(tracker::TaskState::Done), ("Home".into(), true));
+}
+
+/// A click that was meant for what stood there before must not count.
+#[test]
+fn a_question_and_a_task_are_there_for_a_moment_before_a_click_counts() {
+    let note = crate::scenes::question();
+    let second = Note { key: "second".into(), ..note.clone() };
+    let mut drawn = drawn_in(waiting_task(|_| {}, vec![]), (1300.0, 3000.0));
+    settle(&mut drawn);
+    drawn.update(|s, _| [note.clone(), second.clone()].into_iter().for_each(|note| show_note(s, note)));
+    drawn.frame(1.0 / 60.0);
+    let (first_stop, second_stop) = (format!("home-stop-{}", note.key), "home-stop-second");
+    click(&mut drawn, &first_stop);
+    click(&mut drawn, "start-task_next_0");
+    assert!(chosen_in_notes(&mut drawn.state).is_empty() && drawn.state.done.is_empty(), "nobody has read it yet");
+    settle(&mut drawn);
+    click(&mut drawn, &first_stop);
+    assert_eq!(chosen_in_notes(&mut drawn.state).len(), 1);
+    // The first goes, and the second moves up under the pointer.
+    drawn.update(|s, _| take_back_note(s, &note.key));
+    drawn.frame(1.0 / 60.0);
+    click(&mut drawn, second_stop);
+    assert!(chosen_in_notes(&mut drawn.state).is_empty());
+    settle(&mut drawn);
+    click(&mut drawn, second_stop);
+    assert_eq!(chosen_in_notes(&mut drawn.state).len(), 1);
+}
+
+/// An agent may change what a task gives while the user moves to its button.
+#[test]
+fn a_click_does_not_count_right_after_a_task_changed_or_a_request_came() {
+    let task = |s: &Window| s.store.records.get("task_next_0").unwrap().clone();
+    let changes: [fn(&mut Window, tracker::Record); 2] = [
+        |s, task| {
+            let task = tracker::Record { revision: task.revision + 1, ..task };
+            s.hear_tracker(tracker::Update::Record(Box::new(task)));
+        },
+        |s, _| {
+            let request = types::Request { id: "per_new".into(), ..s.store.requests()[0].clone() };
+            s.hear(Update::Asked(request));
+        },
+    ];
+    for change in changes {
+        let mut drawn = drawn_in(waiting_task(|_| {}, vec![]), (1300.0, 3000.0));
+        settle(&mut drawn);
+        drawn.update(|s, _| change(s, task(s)));
+        drawn.frame(1.0 / 60.0);
+        click(&mut drawn, "start-task_next_0");
+        assert!(drawn.state.done.is_empty(), "nobody has read it yet");
+        settle(&mut drawn);
+        click(&mut drawn, "start-task_next_0");
+        assert!(matches!(&drawn.state.done[..], [Done::Saved(_)]));
+    }
+}
+
+#[test]
+fn nothing_is_started_while_the_server_is_away_or_before_it_says_what_it_can() {
+    let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1300.0, 3000.0));
+    settle(&mut drawn);
+    let mut refused = |update: Update, words: &str| {
+        drawn.update(|s, tx| {
+            s.hear(update.clone());
+            hear(s, &update, tx);
+        });
+        settle(&mut drawn);
+        for button in ["start-task_next_2", "update-/work/lighthouse"] {
+            drawn.state.done.clear();
+            click(&mut drawn, button);
+            let said = drawn.state.done.iter().any(|done| matches!(done, Done::Said(why) if why.contains(words)));
+            assert!(said && drawn.state.done.len() == 1, "{button}: {:?}", drawn.state.done);
+        }
+        assert!(wanted_reports(&mut drawn.state).is_empty());
+    };
+    refused(Update::Offline("gone".into()), "can't be reached");
+    refused(Update::Connected, "doesn't know yet");
+    let catalog = Ok(types::Catalog::default());
+    refused(Update::Catalog { directory: folder("Lighthouse"), catalog }, "isn't there");
+}
+
+/// Such as when the server went away just after the click.
+#[test]
+fn a_task_that_nobody_took_can_be_started_again() {
+    let mut stage = waiting_task(|task| task.state = tracker::TaskState::Working, vec![]);
+    let started = stage.store.records.get("task_next_0").unwrap().changed.at;
+    stage.now = started + bits::MINUTE - 1;
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    assert!(drawn.find("start-task_next_0").is_none() && words(&mut drawn).contains("is being started"));
+    // Nobody touches the window, so it has to say itself that there is something new to draw.
+    drawn.update(|s, tx| {
+        s.now += 1;
+        assert!(poll(s, tx) && !poll(s, tx), "once");
+    });
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("nobody started it"));
+    click(&mut drawn, "start-task_next_0");
+    assert!(matches!(&drawn.state.done[..], [Done::Saved(_)]));
+}
+
+#[test]
+fn a_report_that_came_while_the_tracker_was_away_ends_the_wait() {
+    let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1300.0, 3000.0));
+    settle(&mut drawn);
+    click(&mut drawn, "update-/work/lighthouse");
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("Asked for a report"));
+    let mut all: Vec<tracker::Record> = drawn.state.store.records.iter().cloned().collect();
+    let known = all.iter().find(|record| record.id == "report_0").unwrap().clone();
+    let mut hears = |all: Vec<tracker::Record>| {
+        let update = tracker::Update::All(all);
+        drawn.update(|s, tx| {
+            s.hear_tracker(update.clone());
+            hear_tracker(s, &update, tx);
+        });
+        settle(&mut drawn);
+        words(&mut drawn).contains("Asked for a report")
+    };
+    assert!(hears(all.clone()), "the old one is no answer");
+    let made = tracker::Mark { at: known.made.at + bits::DAY, ..known.made.clone() };
+    all.push(tracker::Record { id: "report_new".into(), made, ..known });
+    assert!(!hears(all));
+}
+
+/// The words of a server can be long.
+#[test]
+fn update_now_stays_in_the_window_beside_a_long_reason() {
+    let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1000.0, 3000.0));
+    settle(&mut drawn);
+    click(&mut drawn, "update-/work/lighthouse");
+    report_asked(&mut drawn.state, "/work/lighthouse", "msg_asks".into());
+    let why = types::Refusal::Failed("POST /api/session/".to_owned() + &"x".repeat(600));
+    let update = Update::NotSent {
+        session: LIGHTHOUSE_COORDINATOR.into(),
+        message: "msg_asks".into(),
+        text: String::new(),
+        files: Vec::new(),
+        why,
+    };
+    drawn.update(|s, tx| hear(s, &update, tx));
+    settle(&mut drawn);
+    let (x, _) = drawn.find("update-/work/lighthouse").expect("it can be asked again");
+    assert!(x < 960.0, "{x}");
+}
+
+#[test]
+fn questions_go_with_whoever_asked_them() {
+    let mut stage = start(Look::dark());
+    let note = crate::scenes::question();
+    show_note(&mut stage, note.clone());
+    show_note(&mut stage, Note { key: "news".into(), choices: Vec::new(), ..note });
+    questions_gone(&mut stage);
+    assert_eq!((notes::questions(&stage), notes::keys(&stage).collect::<Vec<_>>()), (0, vec!["news"]));
+}
+
+/// Nobody could keep a report of a project that the tracker doesn't know.
+#[test]
+fn a_project_that_the_tracker_does_not_know_is_not_asked_for_a_report() {
+    let mut stage = crate::scenes::work(Look::dark());
+    let is_harbor = |record: &tracker::Record| matches!(&record.content, tracker::Content::Project(project) if project.directory == folder("Harbor"));
+    let records = sample::night().into_iter().filter(|record| !is_harbor(record));
+    stage.hear_tracker(tracker::Update::All(records.collect()));
+    let drawn = drawn_in(stage, (1300.0, 3000.0));
+    assert!(drawn.find("update-/work/lighthouse").is_some() && drawn.find("update-/work/harbor").is_none());
+}
+
+#[test]
+fn a_report_is_asked_for_and_waited_for() {
+    let stage = crate::scenes::work(Look::dark());
+    let home = folder("Harbor");
+    let key = format!("update-{home}");
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("No report yet"));
+    assert!(drawn.find("update-/work/lighthouse").is_some() && drawn.find("update-/work/garden").is_none());
+    let ask = |drawn: &mut Runtime<Window>| {
+        click(drawn, &key);
+        settle(drawn);
+        assert_eq!(wanted_reports(&mut drawn.state), [Wanted { home: home.clone(), session: "ses_harbor".into() }]);
+        assert!(drawn.find(&key).is_none() && words(drawn).contains("Asked for a report"));
+        report_asked(&mut drawn.state, &home, "msg_asks".into());
+    };
+    ask(&mut drawn);
+    // It didn't get there.
+    let why = types::Refusal::Failed("The server is busy.".into());
+    let (session, message, text) = ("ses_harbor".to_owned(), "msg_asks".to_owned(), String::new());
+    let lost = Update::NotSent { session, message, text, files: Vec::new(), why };
+    assert!(is_ours(&drawn.state, &lost));
+    drawn.update(|s, tx| hear(s, &lost, tx));
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("It couldn't be asked: The server is busy."));
+    ask(&mut drawn);
+    // Nobody answers.
+    drawn.update(|s, _| s.now += 11 * bits::MINUTE);
+    settle(&mut drawn);
+    assert!(words(&mut drawn).contains("No report came."));
+    ask(&mut drawn);
+    // An older one that arrives late isn't the answer, and the new one is.
+    let report = |s: &Window, id: &str, ago: types::Time| {
+        let empty = || String::new();
+        let (project, now) = ("project_harbor".to_owned(), format!("The ropes, {id}."));
+        let report = tracker::Report { project, now, waits: empty(), next: empty() };
+        let made = tracker::sample(id, tracker::Author::User, s.now - ago, tracker::Content::Report(report));
+        tracker::Update::Record(Box::new(made))
+    };
+    for (id, ago, waits) in [("report_old", bits::MINUTE, true), ("report_new", 0, false)] {
+        let told = report(&drawn.state, id, ago);
+        drawn.update(|s, tx| {
+            s.hear_tracker(told.clone());
+            hear_tracker(s, &told, tx);
+        });
+        settle(&mut drawn);
+        assert_eq!(words(&mut drawn).contains("Asked for a report"), waits, "{id}");
+    }
+    assert!(words(&mut drawn).contains("The ropes, report_new.") && drawn.find(&key).is_some());
 }

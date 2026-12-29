@@ -10,9 +10,13 @@ serde.workspace = true
 serde_json.workspace = true
 approvals.workspace = true
 conversation.workspace = true
+delivery.workspace = true
 display.workspace = true
+editors.workspace = true
 host.workspace = true
 look.workspace = true
+# For ids that are made from a folder. The tracker uses it too.
+ring = "0.17"
 opencode.workspace = true
 pdf.workspace = true
 pointing.workspace = true
@@ -22,7 +26,8 @@ tools.workspace = true
 tracker.workspace = true
 types.workspace = true
 rune.workspace = true
-rune-kit.workspace = true
+rune-core.workspace = true
+rune-kit = { workspace = true, features = ["menu"] }
 rune-knobs.workspace = true
 rune-theme-opencode.workspace = true
 # OpenCode's views. Each goes when the part that replaces it is done: crates/opencode-crates.json.

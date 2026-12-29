@@ -4,7 +4,7 @@
 use types::{Halt, Halted, ModelChoice};
 
 use super::*;
-use crate::calls::GoOn;
+use crate::calls::{GoOn, Why};
 use crate::halts::{Details, Later, Note, used_up};
 
 /// How often in a row a session goes on by itself after a restart, as OpenCode's own server does it.
@@ -15,6 +15,12 @@ const RECENT: Time = 24 * 60 * 60 * 1000;
 const LIMITS_LAST: Time = 31 * RECENT;
 /// How long the adapter sleeps at most until it looks whether a session is due. A computer that was asleep notices then.
 const LOOK: Duration = Duration::from_secs(60);
+
+/// When going on later doesn't get through, it is tried again as often as [`LOOK`] for so long, then so often, and after so
+/// long the work waits for the person.
+const OFTEN: Time = 60 * 60 * 1000;
+const SELDOM: Duration = Duration::from_secs(10 * 60);
+const AT_MOST: Time = 24 * 60 * 60 * 1000;
 
 /// What is known about sessions that stand still.
 #[derive(Default)]
@@ -43,10 +49,20 @@ pub(crate) struct Halts {
     looked: bool,
     /// Sessions that the server goes on with by itself after a restart.
     resumed: HashSet<String>,
+    /// The messages on their way that tell sessions to go on, by session.
+    going: HashMap<String, Vec<Going>>,
     /// When each session was last told to go on.
     told: HashMap<String, Instant>,
+    /// How often in a row that didn't get through.
+    failed: HashMap<String, u32>,
     /// Rings when it's time to look at those that go on later.
     clock: Option<Receiver<()>>,
+}
+
+/// A message on its way that tells a session to go on.
+struct Going {
+    id: String,
+    after_restart: bool,
 }
 
 /// The message that tells a session to go on whose run began at `busy`. Every window makes the same one, so it arrives
@@ -55,6 +71,13 @@ fn after_restart(session: &str, busy: Time) -> String {
     let letters: Vec<char> = session.chars().filter(char::is_ascii_alphanumeric).collect();
     let end: String = letters[letters.len().saturating_sub(14)..].iter().collect();
     format!("msg_{:012x}{end}", (busy as u64).wrapping_mul(0x1000) & 0xffff_ffff_ffff)
+}
+
+impl Halts {
+    /// The messages on their way that tell `session` to go on.
+    pub fn going(&self, session: &str) -> Vec<String> {
+        self.going.get(session).into_iter().flatten().map(|going| going.id.clone()).collect()
+    }
 }
 
 impl Opencode {
@@ -93,15 +116,15 @@ impl Opencode {
             && let Some(later) = &note.later
         {
             // It was read before the person's word reached the server.
-            let known = self.halts.stopped.contains(&later.id);
+            let forgotten = later.id.clone();
+            let known = self.halts.stopped.contains(&forgotten);
             let blind = self.halts.stopped_blind.remove(session).is_some_and(|at| note.made <= at);
             if known || blind {
-                self.halts.stopped.insert(later.id.clone());
+                self.halts.stopped.insert(forgotten.clone());
                 note.later = None;
             }
             if blind {
-                let note = Some(note.clone());
-                self.call(None, What::Keep { session: session.to_owned(), note, stop: false });
+                self.call(None, What::Forget { session: session.to_owned(), id: forgotten });
             }
         }
         if details.permissions.is_some() {
@@ -213,6 +236,16 @@ impl Opencode {
     /// The person decided what happens to sessions that were cut off.
     pub(super) fn go_on_after_restart(&mut self, go_on: bool) {
         self.halts.go_on = Some(go_on);
+        if !go_on {
+            // Also those that wait for a model.
+            let restarted = |(session, all): (&String, &Vec<Going>)| {
+                let ids: Vec<String> = all.iter().filter(|one| one.after_restart).map(|one| one.id.clone()).collect();
+                (!ids.is_empty()).then(|| (session.clone(), ids))
+            };
+            for (session, going) in self.halts.going.iter().filter_map(restarted).collect::<Vec<_>>() {
+                self.call(None, What::Stop { session, on_way: Vec::new(), going, mark: false });
+            }
+        }
         if self.link.is_some() && !self.offline {
             self.go_on_with_cut_off();
             self.ask_whether_resumed();
@@ -224,6 +257,9 @@ impl Opencode {
             return;
         }
         let waits = |info: &&SessionInfo| {
+            if self.note(info).is_some_and(|note| note.stopped.is_some()) {
+                return false;
+            }
             let halted = self.halted(info);
             halted.is_some_and(|halted| halted.why == Halt::Restart && halted.until.is_none())
         };
@@ -243,7 +279,18 @@ impl Opencode {
             }
             let note = Note { made: Self::moment(info), restart: true, restarts, ..Note::default() };
             let id = after_restart(&session, info.busy.get().unwrap_or(0));
-            self.tell_to_go_on(None, GoOn { session, stop: false, id, model: None, waiting: None, note: Some(note) });
+            self.tell_to_go_on(
+                None,
+                GoOn {
+                    session,
+                    stop: false,
+                    id,
+                    model: None,
+                    waiting: None,
+                    why: Why::Restart(note.into()),
+                    failed: 0,
+                },
+            );
         }
     }
 
@@ -272,6 +319,7 @@ impl Opencode {
                 self.halts.cut_off.remove(session);
                 self.halts.suspects.remove(session);
                 self.halts.told.remove(session);
+                self.halts.failed.remove(session);
                 self.failed_with(session, None, 0);
                 self.tell_session(session);
                 if self.halts.resumed.remove(session) {
@@ -315,15 +363,22 @@ impl Opencode {
             // After a stop the queue is what waits. Work in the middle comes before it.
             let waiting = queued.filter(|_| halted.is_none()).map(|waiting| waiting.message.id);
             let model = model.as_ref().map(translate::their_model);
-            let go_on =
-                GoOn { stop: self.runs.on(&session), session, id: client::message_id(), model, waiting, note: None };
+            let go_on = GoOn {
+                stop: self.runs.on(&session),
+                session,
+                id: client::message_id(),
+                model,
+                waiting,
+                why: Why::Asked,
+                failed: 0,
+            };
             return self.tell_to_go_on(Some(ticket), go_on);
         };
         let Some(Halted { why, .. }) = halted else {
             return self.refuse(ticket, no("Only work that was cut off or that used up a limit can go on later."));
         };
         self.halts.stopped_blind.remove(&session);
-        let later = Some(Later { at, id: client::message_id(), model });
+        let later = Some(Later { at, id: client::message_id(), model, tried: None });
         let (restart, limit) = match why {
             Halt::Restart => (true, None),
             Halt::UsedUp(limit) => (false, Some(limit)),
@@ -334,33 +389,63 @@ impl Opencode {
     }
 
     fn tell_to_go_on(&mut self, ticket: Option<Ticket>, go_on: GoOn) {
+        let failed = self.halts.failed.get(&go_on.session).copied().unwrap_or(0);
+        let go_on = GoOn { failed, ..go_on };
         self.halts.told.insert(go_on.session.clone(), Instant::now());
+        self.halts
+            .going
+            .entry(go_on.session.clone())
+            .or_default()
+            .push(Going { id: go_on.id.clone(), after_restart: matches!(go_on.why, Why::Restart(_)) });
         self.call(ticket, What::GoOn(Box::new(go_on)));
     }
 
-    pub(super) fn went_on(&mut self, session: &str, failed: Option<String>, asked_for: bool) {
-        // It's told again when the clock rings the next time.
-        if let Some(why) = failed.filter(|_| !asked_for) {
-            let title = self.sessions.get(session).map(|info| info.title.to_string()).unwrap_or_default();
-            self.news.push(Update::Problem(format!("{title} couldn't go on: {why}")));
+    pub(super) fn went_on(&mut self, session: &str, id: &str, failed: Option<String>, asked_for: bool) {
+        if let Some(going) = self.halts.going.get_mut(session) {
+            going.retain(|known| known.id != id);
+        }
+        let Some(why) = failed.filter(|_| !asked_for) else { return };
+        let times = self.halts.failed.entry(session.to_owned()).or_default();
+        *times += 1;
+        // What was to go on later is told again when the clock rings the next time. That isn't said each time: the
+        // conversation says it once it goes on.
+        let is_first = *times == 1;
+        let info = self.sessions.get(session);
+        let title = info.map(|info| info.title.to_string()).unwrap_or_default();
+        let later = info.and_then(|info| self.note(info)).and_then(|note| note.later.as_ref());
+        if later.and_then(|later| later.tried).is_some_and(|tried| now() - tried >= AT_MOST) {
+            self.give_up(session);
+            let why =
+                format!("{title} couldn't go on for a whole day, so it waits for you now. The last reason: {why}");
+            self.news.push(Update::Problem(why));
+        } else if is_first {
+            let again = " It is tried again, every minute at first, and for a day at most.";
+            let again = if later.is_some() { again } else { "" };
+            self.news.push(Update::Problem(format!("{title} couldn't go on: {why}{again}")));
         }
     }
 
-    /// The person stopped `session`, so it doesn't go on by itself either.
+    /// The person stopped `session`, so it doesn't go on by itself either. The server hears of that with the stop.
     pub(super) fn forget_later(&mut self, session: &str) {
-        let Some(details) = self.halts.details.get_mut(session) else {
+        if self.halts.details.contains_key(session) {
+            self.drop_later(session);
+        } else {
             self.halts.stopped_blind.insert(session.to_owned(), now());
-            return;
-        };
-        // At once: its time can come while the server is being told.
-        if let Some(note) = &mut details.note
-            && let Some(later) = note.later.take()
-        {
-            self.halts.stopped.insert(later.id);
-            let note = Some(note.clone());
-            self.call(None, What::Keep { session: session.to_owned(), note, stop: false });
-            self.tell_session(session);
         }
+    }
+
+    fn give_up(&mut self, session: &str) {
+        if let Some(id) = self.drop_later(session) {
+            self.call(None, What::Forget { session: session.to_owned(), id });
+        }
+    }
+
+    /// At once: its time can come while the server is being told. Returns the message that isn't sent any more.
+    fn drop_later(&mut self, session: &str) -> Option<String> {
+        let later = self.halts.details.get_mut(session)?.note.as_mut()?.later.take()?;
+        self.halts.stopped.insert(later.id.clone());
+        self.tell_session(session);
+        Some(later.id)
     }
 
     /// Tells every session to go on whose time has come, and sets the clock for the next one.
@@ -374,14 +459,20 @@ impl Opencode {
         let later = |info: &SessionInfo| Some((info.id.to_string(), self.note(info)?.later.clone()?));
         let all: Vec<(String, Later)> = self.sessions.iter().filter_map(later).collect();
         let Some(next) = all.iter().map(|(_, later)| later.at).min() else { return };
-        for (session, later) in all.into_iter().filter(|(_, later)| later.at <= now()) {
-            if self.halts.told.get(&session).is_some_and(|told| told.elapsed() < LOOK) {
+        for (session, mut later) in all.into_iter().filter(|(_, later)| later.at <= now()) {
+            let tried = *later.tried.get_or_insert_with(now);
+            let pause = if now() - tried < OFTEN { LOOK } else { SELDOM };
+            if self.halts.told.get(&session).is_some_and(|told| told.elapsed() < pause) {
                 continue;
             }
             // The note stays until the run begins, so nothing is lost when this doesn't get through.
-            let note = self.halts.details.get(&session).and_then(|details| details.note.clone());
+            let note = self.halts.details.get_mut(&session).and_then(|details| details.note.as_mut());
+            note.expect("it was just read").later = Some(later.clone());
             let model = later.model.as_ref().map(translate::their_model);
-            self.tell_to_go_on(None, GoOn { session, stop: false, id: later.id, model, waiting: None, note });
+            self.tell_to_go_on(
+                None,
+                GoOn { session, stop: false, id: later.id, model, waiting: None, why: Why::Later { tried }, failed: 0 },
+            );
         }
         let wait = Duration::from_millis(u64::try_from(next - now()).unwrap_or(0).max(1));
         let wait = if next <= now() { LOOK } else { wait.min(LOOK) };
@@ -409,6 +500,13 @@ impl Opencode {
 #[cfg(test)]
 impl Halts {
     pub fn forget_clock(&mut self) {
+        self.clock = None;
+    }
+
+    /// Whatever was told to go on was told `minutes` ago.
+    pub fn told_ago(&mut self, minutes: u64) {
+        let then = Instant::now().checked_sub(Duration::from_secs(60 * minutes)).expect("a computer that ran so long");
+        self.told.values_mut().for_each(|told| *told = then);
         self.clock = None;
     }
 }

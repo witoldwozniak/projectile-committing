@@ -1,8 +1,9 @@
 # The team
 
-Three roles that work on this repository through the app. You talk to the **coordinator**. It hands the work
-to a **builder**, who opens a pull request, and to a **reviewer**, who reads it with fresh eyes. The coordinator merges
-it when the reviewer has approved and the tests have passed. Nobody waits for you on the way.
+Three roles that work on a project through the app: on this repository, and on any other project that you add. You talk to
+the **coordinator**. It hands out the work as tasks: to a **builder**, who opens a pull request, and to a **reviewer**, who reads
+it with fresh eyes. The coordinator merges it when the reviewer has approved and the tests have passed. Nobody waits for you on
+the way.
 
 Every commit, review and merge names the role and the conversation it came from.
 
@@ -47,11 +48,17 @@ taskbar. Right-click the icon for **New conversation** and **Stop the team**. In
 taskbar, and System Settings › Keyboard › Shortcuts gives it a key.
 
 Pick a model under the text box, then write what you want done. The coordinator shows you what it talks about on the
-canvas beside the chat, and each builder and reviewer has a canvas in its own thread. The builder and the reviewer use the coordinator's
-model. When you close the window, the team finishes what it's working on and then ends. Opening the app before that
+canvas beside the chat, and each builder and reviewer has a canvas in its own thread. They use the coordinator's model, unless
+you ask for another one, or for several at once to compare them. Each builder works in a Git worktree of its own. What they do
+stands in the timeline, and the home screen shows the tasks and how the project stands. You can add tasks yourself, start and
+stop them, and ask the coordinator in plain words to take a merged task back. How all of this works is in
+[config/tasks/](config/tasks/README.md). When you close the window, the team finishes what it's working on and then ends. Opening the app before that
 brings you back to the same team. A team that waits for your answer hasn't finished, and neither has one with a command
 running in the background, such as a development server, so both stay. **Stop the team** ends them. What goes wrong
 shows in a window, such as a Proton Pass that is signed out.
+
+When the team's process is killed, everything ends with it but the window. That one stays for what you wrote in it, says so,
+and can't be used with the next team.
 
 The team ends about 15 seconds after the last window is closed, when nothing works any more. Nothing runs after that, so a
 reminder that comes due later is shown at the next start.
@@ -78,7 +85,7 @@ start opens a window of the one that runs.
 
 Everything the team keeps is in `~/.local/share/projectile-committing`: its own copy of the repository, its conversations,
 OpenCode's sign-ins, what the tracker holds, and the logs in `server.log`,
-`delivery.log` and `tracker.log`. Only Claude Code, which Claude Agent runs, keeps its files in
+`delivery.log` and `tracker.log`, and those of the last windows in `logs`. Only Claude Code, which Claude Agent runs, keeps its files in
 its usual place. Your checkout and any other OpenCode on the computer stay as they are.
 
 The app was called Command center before, and kept everything in `~/.local/share/command-center-team`. The first start
@@ -86,8 +93,13 @@ or installation under the new name moves that folder and leaves a link in its pl
 paths in it. The installation also replaces the old entry in the app menu. A window that was installed by itself is
 removed with `cargo uninstall command-center`.
 
-The team follows this repository's `CLAUDE.md` and your own `~/.config/opencode/AGENTS.md`. An `opencode.json` or
-`.opencode` folder in the repository doesn't count for it, because a builder could give itself more rights there.
+The team follows the `AGENTS.md` and `CLAUDE.md` of the project it works on, from its main checkout, and your own
+`~/.config/opencode/AGENTS.md`. An `opencode.json` or `.opencode` folder in the project doesn't count for it, because a builder
+could give itself more rights there.
+
+**Another project** needs two things to have its pull requests merged: the GitHub token has to include its repository, and
+`config/opencode.json` has to know its branch and its tests when they aren't `main` and `check.yml`:
+`"repositories": { "owner/name": { "base": "trunk", "check": "test.yml" } }` in the options of `./pull-requests`.
 
 ## What stops a bad merge
 
@@ -110,7 +122,8 @@ change the tests' workflow file.
 | File | What it holds |
 |---|---|
 | `config/agents/` | What each role is told and may use. `config/roles.test.ts` tests the rights in OpenCode itself |
-| `config/opencode.json` | The branch, the workflow and the number of rounds, and what no role may do |
+| `config/opencode.json` | The branch, the workflow and the number of rounds, the ready-made tasks and their limits, and what no role may do |
+| `config/tasks/` | Tasks, messages between agents, decisions and reports ([its README](config/tasks/README.md)) |
 | `config/pull-requests/` | `review_pull` and `merge_pull`. `rules.ts` decides, `github.ts` talks to GitHub |
 | `config/canvas/` | `canvas_show`, `canvas_close` and `canvas_look`, and what the window asks. The calls are in [format/](../format/README.md). `layout.ts` splits the canvas, `files.ts` says which files may be shown, `store.ts` keeps each canvas in OpenCode's plugin storage |
 | `config/test-server.ts` | A real OpenCode server for the tests |

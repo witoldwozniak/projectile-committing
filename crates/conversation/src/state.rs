@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use host::{Insert, Place};
-use look::motion;
+use look::{motion, size, space, text};
 use rune::{PresentedOutcome, TextEdit, Tx};
 use rune_kit::diff::DiffState;
 use types::tracker::{self, MessageRef, RuleState};
@@ -19,7 +19,9 @@ const SETTLED: f64 = 1.5;
 /// How long the message that somebody jumped to stands out.
 const FLASH: f64 = 1.5;
 /// How long a question has to be on screen before a click can answer it.
-const READ: f64 = 0.5;
+const READ: f64 = motion::TOO_SOON.as_secs_f64();
+/// How long a sent message is on its way at most.
+const FLIGHT: f64 = 0.8;
 /// A second click on a file this soon belongs to the first one.
 const DOUBLE_CLICK: f64 = 0.5;
 
@@ -44,6 +46,8 @@ pub struct State {
     unwanted: HashSet<String>,
     /// Steps back and forth on their way to the harness.
     steps: HashMap<Ticket, Step>,
+    /// What left the text box since the last [`poll`]: the session, the message, and the key of the field it left.
+    sent: Option<(String, String, String)>,
 }
 
 /// One session, as it is drawn.
@@ -55,6 +59,10 @@ pub(crate) struct Room {
     closing: HashMap<String, f64>,
     /// New rows, and since when: they arrive, while those that are scrolled to are simply there.
     fresh: HashMap<String, f64>,
+    /// The messages that fly here from the text box, and since when.
+    flying: HashMap<String, f64>,
+    /// How wide and how high the messages are drawn.
+    pub size: (f32, f32),
     /// The message under the pointer.
     pub pointed: Option<String>,
     pub older: Older,
@@ -324,6 +332,11 @@ impl Room {
     pub fn is_news(&self, talk: &Talk, root: &str, newest: &str) -> bool {
         !self.is_open(&thread_fold(root))
             && self.read.get(root).or(self.base.as_ref()).is_some_and(|read| is_after(talk, newest, read))
+    }
+
+    /// Whether the message `id` flies here from the text box.
+    pub fn flies(&self, id: &str) -> bool {
+        self.flying.contains_key(id)
     }
 
     /// Whether the row has just come.
@@ -642,6 +655,41 @@ fn live(store: &Store, session: &str) -> Option<String> {
     Some(format!("turn-{}", before.map_or("", Message::id)))
 }
 
+/// The message `message` of `session` left the field with the key `field` just now. Nothing happens to it here: [`poll`]
+/// shows it on its way, if it stands in the conversation by then.
+pub fn sent<H: ConversationHost>(s: &mut H, session: &str, message: &str, field: &str) {
+    s.conversation_mut().sent = Some((session.into(), message.into(), field.into()));
+}
+
+/// Lets a message that was just sent fly from its field to its place. Rune runs [`poll`] between the click that sent it
+/// and the next frame, so it is the same change that empties the field and brings the message. One that waits for the
+/// agent, or was refused, isn't in the conversation and stays where it is.
+fn fly<H: ConversationHost>(s: &mut H, tx: &mut Tx) {
+    let Some((session, message, field)) = s.conversation_mut().sent.take() else { return };
+    let talk = s.store().talk(&session);
+    let said = talk.and_then(|talk| talk.messages.iter().rfind(|known| known.id() == message));
+    let Some(Message::User(said)) = said else { return };
+    // Whoever reads further up comes to it.
+    tx.scroll_to_bottom(crate::view::list_key(&session));
+    let (words, clock) = (said.text.trim().to_owned(), s.clock());
+    let room = s.conversation_mut().room_mut(&session);
+    // The words of a long one would lie over the text box while somebody types on.
+    if !room.behind && !words.is_empty() && height(&words, room.size.0) <= room.size.1 / 3.0 {
+        room.flying.insert(message.clone(), clock);
+        tx.motion(motion::SEND);
+        tx.launch(field, crate::view::sent_key(&message));
+        tx.wake_after(std::time::Duration::from_secs_f64(FLIGHT + 0.01));
+    }
+}
+
+/// About how high `words` are among messages that are `width` wide: a letter is about half as wide as it is high.
+fn height(words: &str, width: f32) -> f32 {
+    let beside = 2.0 * space::L + size::PICTURE + space::L;
+    let letters = ((width - beside) / (text::BODY.size / 2.0)).max(1.0) as usize;
+    let lines: usize = words.lines().map(|line| line.chars().count().div_ceil(letters).max(1)).sum();
+    lines as f32 * text::BODY.line_height
+}
+
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: ConversationHost>(s: &mut H, tx: &mut Tx) -> bool {
     let place = s.place();
@@ -649,6 +697,7 @@ pub fn poll<H: ConversationHost>(s: &mut H, tx: &mut Tx) -> bool {
     if came {
         enter(s, place);
     }
+    fly(s, tx);
     let sessions: Vec<String> = s.conversation().rooms.keys().cloned().collect();
     sessions.iter().fold(came, |changed, session| tend(s, session, tx) | changed)
 }
@@ -733,6 +782,9 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     let gone = |since: &mut f64| clock - *since > SETTLED;
     room.closing.retain(|_, since| !gone(since));
     room.fresh.retain(|_, since| !gone(since));
+    let fly = room.flying.len();
+    room.flying.retain(|_, since| clock - *since <= FLIGHT);
+    changed |= room.flying.len() != fly;
     changed |= room.flash.take_if(|(_, since)| clock - *since > FLASH).is_some();
     match room.older {
         Older::Arrived => (room.older, changed) = (Older::Idle, true),

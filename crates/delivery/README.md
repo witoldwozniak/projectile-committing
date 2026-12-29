@@ -119,8 +119,7 @@ the server's variables, because every command of an agent would inherit those.
 
 ## Talking to it
 
-**The app's window doesn't do this yet.** Until it does, notes, the buttons on them, `problems` and what a click opens reach the
-person through the desktop and the log only. This is what is ready for it:
+The window's end of it is `crates/app/src/parts/projects/delivery.rs`.
 
 Windows connect to `delivery.sock` in the data folder (`~/.local/share/projectile-committing`), which only the user can
 open. Each side sends lines of JSON, and skips what it doesn't know. `format/said.json` has an example of each line that a window
@@ -135,6 +134,10 @@ sends, and `format/told.json` of each that it gets. The types are in `src/window
 - With the focus, it gets `note` instead of a notification, and `note_gone` when that was dealt with elsewhere.
 - `open` says what a click on a notification is to open. Without a window one is started, and gets it as soon as it said
   where the user is.
+- Every ten seconds comes the line `"alive"`, from the same place that decides everything. After 30 seconds without any line
+  `Connection` takes the program for hanging and ends, as when the program is gone. Nobody who uses it sees that line.
+- `problems` has a sentence for each thing that is wrong, and `wrong` right after it the same with what it is `about`:
+  `agents`, `tracker`, `letters`, `held`, `notifications`, `sounds`, `sleep` or `other`. A window that knows `wrong` leaves out `problems`.
 - `rests` says that nothing that can wait should be looked for. `versions` and `limits` are what was found last.
 - The program for voice says `talks` while the user or an agent talks. When its connection ends, nobody does.
 
