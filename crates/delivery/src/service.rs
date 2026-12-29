@@ -602,8 +602,8 @@ impl Service {
             }
         } else if let Content::Event(event) = &record.content
             && self.wall - event.at < policy::STALE
-            // Of its own the user was told already.
-            && record.made.by != Author::Program(NAME.into())
+            // The user knows what they did, and was told of this program's own already.
+            && ![Author::User, Author::Program(NAME.into())].contains(&record.made.by)
         {
             self.tell_event(&record.id, event, now);
         }
@@ -1108,8 +1108,6 @@ impl Service {
                 Stage::Asks | Stage::Ended => continue,
             };
             if !waits {
-                // Killed after this, the answer of the user isn't lost.
-                self.keep();
                 self.phones.insert(id, Try::Asked);
                 self.outside.phones.ask(ask);
             }
