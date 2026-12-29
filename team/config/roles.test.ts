@@ -42,11 +42,20 @@ test("each role has a canvas of its own", () => {
 			expect([role, tool, may(role, tool, "*")]).toEqual([role, tool, true])
 })
 
+test("only the coordinator starts tasks, and only for the two roles that are ready", () => {
+	const allowed = (action: string, resource: string) => [...roles.keys()].filter((role) => may(role, action, resource))
+	for (const role of ["builder", "reviewer"]) expect(allowed("task_start", role)).toEqual(["coordinator"])
+	for (const role of ["coordinator", "general", "build"]) expect(allowed("task_start", role)).toEqual([])
+	for (const tool of ["task_go_on", "task_undo", "project_report"]) expect(allowed(tool, "*")).toEqual(["coordinator"])
+	for (const role of ["coordinator", "builder", "reviewer"]) for (const tool of ["task_list", "message_send"]) expect([role, tool, may(role, tool, "*")]).toEqual([role, tool, true])
+	for (const role of ["builder", "reviewer"]) expect([role, may(role, "task_end", "*")]).toEqual([role, true])
+})
+
 test("only the builder changes files, and it hands no work on", () => {
 	expect(["coordinator", "builder", "reviewer"].map((role) => may(role, "edit", "src/main.rs"))).toEqual([false, true, false])
 	expect(may("builder", "subagent", "reviewer")).toBe(false)
-	expect(may("coordinator", "subagent", "builder")).toBe(true)
-	expect(may("coordinator", "subagent", "general")).toBe(false)
+	// What the coordinator hands out is a task, so that the user sees it.
+	expect(may("coordinator", "subagent", "builder")).toBe(false)
 })
 
 test.each(["coordinator", "reviewer"])("the shell of the %s reads and doesn't write", (role) => {

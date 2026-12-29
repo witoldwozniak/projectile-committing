@@ -37,12 +37,26 @@ A view that only reads is done with that. One that changes the file:
 - **Saves the file itself.** The display never writes a file that `draws` names, and has no button for its source, so only
   one of the two brings changes together.
 
+An editor that does everything with its file, from reading it to saying why it can't be opened, has four other methods, and
+they come before `draws`. The display then doesn't read the file, so an editor stays on screen with what the user typed also
+when its file is deleted:
+
+- `edits(path)` says that there is one for files with this name.
+- `edit(file)` is called before each frame while the file is on screen, and opens it.
+- `editor(session, file, over)` draws it. `over`: in the dialog.
+- `left(directory)` names the files with something unsaved that no tab shows. "+" lists them first.
+
+All editors of `crates/editors` are connected like that, in `crates/app/src/parts/display/editors.rs`.
+
 An editor that is a web page, served by its part on this computer, is drawn with `display::own_page(s, address, title)`:
 
 - `own_pages()` lists every address that lives, with the file it belongs to. A page opens when its file is first on screen.
   When its tab closes, it is hidden and goes on working, and it ends when it's gone from the list. How long it may take is
   up to the part that serves it.
 - Each has a private profile that ends with it. The address holds a secret: this crate doesn't store, send or say it.
+- Ctrl+Z, Ctrl+Shift+Z and Ctrl+A reach the page as keys, and so do Ctrl+C, Ctrl+X and Ctrl+V. In every other page they are
+  commands of the browser, which know only text. The page has to do the clipboard itself, with the help of its part of the
+  window: `crates/editors/web/clipboard.ts`.
 - **It can't be left.** A plain link, a form or `location` that leads to another server is stopped, and its address goes
   where the user's links go, like that of `window.open`. Only the web and mail are followed. Its own server's pages may
   replace each other. If a page of another server gets there all the same, such as from a frame, the user sees a note with
@@ -72,6 +86,19 @@ What the user typed is never dropped. When it can't be saved (the answer is miss
 more), closing the tab says so, the text stays and is found under "+", and agents stop waiting. The window writes
 what it can when it closes and keeps the rest (`quit`, `to_keep`). The next one reads the file and saves it, or asks. What
 several windows left of one file comes in one after the other, each against the version it was made from.
+
+## A change that waits for an answer
+
+Somebody decides by what they read there (`changes.rs`, `Item::Asked`), so nothing may be missed in silence:
+
+- Lines wrap. One that Rune would still cut, at a word without a place to break it or behind 4096 bytes, gets a row of our
+  own. More than 20,000 letters of one line aren't drawn, and that is said.
+- Characters that nobody sees, and spaces that aren't plain ones, are spelled out: `⟨U+202E⟩`.
+- What only a heading says (another name, another mode), other line endings, and whatever can't be read as a change are told
+  above it.
+
+One limit: OpenCode takes the indentation that all lines of a part share away before it asks, so a part can stand further
+to the left here than in the file.
 
 ## The browser
 
@@ -114,7 +141,7 @@ read, has it then. In another window such a tab says that it was opened elsewher
   included. It answers for `http://project.invalid/`, where the files of the project are, and sends nothing on. Other
   programs can't use it without its password.
 - The plugin hands out the files (`team/config/canvas/beside.ts`): only what is in the project once every link is followed,
-  and nothing that looks like a secret or that the rules of an agent deny to read.
+  only what a page without scripts can show, and nothing that looks like a secret or that the rules of an agent deny to read.
 - **One thing goes around the proxy:** the browser looks up the names of WebRTC's TURN servers itself, whatever its settings
   say, and a name can carry what a script has read. A name server that wrote down what it was asked showed it. The engine
   removes the switch that could stop it (`host-resolver-rules`) and can't be started with others. So no script runs in a

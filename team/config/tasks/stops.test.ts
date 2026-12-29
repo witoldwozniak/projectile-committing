@@ -1,0 +1,205 @@
+// What the user says about a task holds against everybody and across restarts: their stop and start, which are events in their own
+// name, and their setting "Threads go on after a restart".
+
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test"
+import { rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { until, World } from "./stand-ins.ts"
+
+const LIMIT = 60_000
+let world: World
+beforeAll(async () => {
+	world = await World.start({ check_every_seconds: 1, look_every_seconds: 0.5, restarts_a_day: 3 })
+	world.quiet()
+}, 90_000)
+afterAll(() => world?.stop())
+
+const slow = { tools: [{ name: "shell", input: { command: "sleep 30", description: "Work" } }] }
+const done = { tools: [{ name: "task_end", input: { state: "done", summary: "It is there.", check: "I checked." } }] }
+const heard = async (session: string) => (await world.messages(session)).flatMap(({ type, text }) => (type !== "assistant" && text ? [String(text)] : []))
+const state = async (id: string) => (await world.task(id)).fields.state
+const runs = async (session: string) => (await world.active()).includes(session)
+
+let said = 0
+/** The event that the user's window writes before it changes a task. */
+const says = async (task: string, what: string, at = Date.now()) => world.save(`event_user${++said}`, { project: (await world.task(task)).fields.project, task, who: "user", what, text: "The user did it", at })
+
+/** A task whose Worker is in the middle of a command. */
+async function busy(name: string) {
+	const { folder } = await world.project(name)
+	const coordinator = await world.session(folder)
+	const goal = `Work on ${name}`
+	world.work(goal, slow)
+	await world.use(coordinator, "task_start", { goal, why: "x", where: "folder" })
+	const { id, fields } = (await world.records<any>("task")).find(({ fields }) => fields.goal === goal)!
+	await until("the command", async () => (await world.steps(fields.session)).at(-1)?.state.status === "running")
+	return { id, coordinator, worker: fields.session as string }
+}
+
+/** An agent calls one of the tracker's own tools. */
+async function calls(session: string, name: string, words: object) {
+	const { url, tokens } = world.tracker!.access
+	const response = await fetch(`${url}/mcp`, {
+		method: "POST",
+		headers: { authorization: `Bearer ${tokens.agents}`, accept: "application/json, text/event-stream", "content-type": "application/json" },
+		body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: words, _meta: { "ai.opencode/sessionID": session } } }),
+	})
+	const { result } = (await response.json()) as any
+	expect(result.isError ? result.content[0].text : "").toBe("")
+}
+
+/** An agent changes the task with them. */
+async function meddles(session: string, id: string, fields: object) {
+	const now = await world.task(id)
+	await calls(session, "save", { kind: "task", id, revision: now.revision, fields: { ...now.fields, ...fields } })
+}
+
+/** The user stops a task in the window. */
+async function stops(id: string) {
+	await says(id, "failed")
+	const { revision, fields } = await world.task(id)
+	await world.save(id, { ...fields, state: "failed" }, revision)
+}
+
+// A Worker that is still busy would go on after the restart of a later test, and take the answer that is meant for another one.
+afterEach(async () => {
+	for (const { id, fields } of await world.records<any>("task")) if (["working", "needs_user"].includes(fields.state)) await stops(id)
+	await until("all Workers to stop", async () => (await world.active()).length === 0)
+}, LIMIT)
+
+test("the user's stop holds, also when an agent sets the task to working before anybody looked", async () => {
+	const { id, coordinator, worker } = await busy("the stop")
+	await stops(id)
+	await meddles(worker, id, { state: "working" })
+	await until("the Worker to stop", async () => !(await runs(worker)))
+	await until("the task to be put right", async () => (await state(id)) === "failed")
+	expect((await world.events(id)).at(-1)).toMatchObject({ what: "decided", text: "Stays ended: Work on the stop", why: expect.stringContaining(`the agent ${worker} set it to "working"`) })
+	await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped by the user")))
+	for (const [name, input] of [["task_go_on", { text: "Go on" }], ["task_start", { why: "x" }]] as const) expect(await world.use(coordinator, name, { task: id, ...input })).toStartWith("Error")
+	// Whatever the record says, also as the user's own save without their word.
+	const stopped = await world.task(id)
+	await world.save(id, { ...stopped.fields, state: "working" }, stopped.revision)
+	await until("it to be put right again", async () => (await state(id)) === "failed")
+	expect(await runs(worker)).toBe(false)
+	// Their start has it go on.
+	world.answer("The user has you go on", done)
+	await says(id, "started")
+	const again = await world.task(id)
+	await world.save(id, { ...again.fields, state: "working" }, again.revision)
+	await until("it to be done", async () => (await state(id)) === "done")
+	expect((await world.task(id)).fields.session).toBe(worker)
+}, LIMIT)
+
+test("a stop whose window didn't get to the task is done by itself", async () => {
+	const { id, worker } = await busy("half a stop")
+	await says(id, "finished")
+	await until("the Worker to stop", async () => !(await runs(worker)))
+	// The window still has its time to do it itself.
+	expect(await state(id)).not.toBe("done")
+	await until("the task to say so", async () => (await state(id)) === "done")
+	// Nothing was changed after it, so nobody is blamed.
+	expect((await world.events(id)).map(({ what }) => what)).toEqual(["started", "finished"])
+}, LIMIT)
+
+test("a stop counts whatever its clock says and however many events there are", async () => {
+	const { id, worker } = await busy("the clock")
+	const { project } = (await world.task(id)).fields
+	for (let at = 0; at < 130; at++) await world.save(`event_other${at}`, { project, who: "user", what: "decided", text: "Something else", at: Date.now() })
+	await says(id, "started", Date.now() + 3_600_000)
+	await Bun.sleep(1500)
+	expect(await runs(worker)).toBe(true)
+	// It comes before all that is known already.
+	await says(id, "failed", 1)
+	await until("the Worker to stop", async () => !(await runs(worker)))
+}, LIMIT)
+
+test("no agent speaks in the user's name", async () => {
+	const { id, worker } = await busy("no forgery")
+	await calls(worker, "save", { kind: "event", id: "event_forged", revision: 0, fields: { project: (await world.task(id)).fields.project, task: id, who: { agent: worker }, what: "failed", text: "Stop", at: Date.now() } })
+	await Bun.sleep(2000)
+	expect([await runs(worker), await state(id)]).toEqual([true, "working"])
+}, LIMIT)
+
+test("the user's stop reaches the Worker, whomever an agent names in the record", async () => {
+	// The other one works on something of its own.
+	const other = await busy("somebody else")
+	// Before the stop, long before and at once.
+	for (const wait of [3000, 0]) {
+		const { id, coordinator, worker } = await busy(`the name ${wait}`)
+		await meddles(worker, id, { session: other.worker })
+		await Bun.sleep(wait)
+		await stops(id)
+		await until("the Worker to stop", async () => !(await runs(worker)))
+		await until("its name to be back", async () => (await world.task(id)).fields.session === worker)
+		await until("the task to be stopped", async () => (await state(id)) === "failed")
+		expect((await world.events(id)).find(({ text }) => text.startsWith("Keeps its Worker"))).toMatchObject({ what: "decided", why: expect.stringContaining(`named ${other.worker} instead`) })
+		await until("the Coordinator to hear it", async () => (await heard(coordinator)).some((text) => text.includes(id) && text.includes("was stopped by the user")))
+		// Nobody has it go on with a message either.
+		expect(await world.use(coordinator, "message_send", { to: worker, text: "Go on" })).toContain("Only the user can take it up again")
+	}
+	expect(await runs(other.worker)).toBe(true)
+}, LIMIT)
+
+test("a Worker that names nobody or somebody else still ends its own task", async () => {
+	const { folder } = await world.project("the end")
+	const coordinator = await world.session(folder)
+	world.work("End it", { tools: [{ name: "shell", input: { command: "until [ -e end ]; do sleep 0.1; done", description: "Wait" } }] }, done)
+	await world.use(coordinator, "task_start", { goal: "End it", why: "x", where: "folder" })
+	const { id, fields } = (await world.records<any>("task")).find(({ fields }) => fields.goal === "End it")!
+	await meddles(fields.session, id, { session: undefined })
+	await Bun.write(join(folder, "end"), "")
+	await until("it to be done", async () => (await state(id)) === "done")
+	expect((await world.task(id)).fields.session).toBe(fields.session)
+}, LIMIT)
+
+test("a Worker stops when its task is removed, also right after the user's stop", async () => {
+	for (const stopped of [true, false]) {
+		const { id, coordinator, worker } = await busy(`the removal ${stopped}`)
+		if (stopped) await stops(id)
+		await calls(coordinator, "remove", { id, revision: (await world.task(id)).revision })
+		await until("the Worker to stop", async () => !(await runs(worker)))
+		await until("the event", async () => (await world.events()).some(({ who, why }) => who.agent === worker && why?.includes("was removed from the tracker")))
+	}
+}, LIMIT)
+
+test("nothing goes on after a restart when the user doesn't want that", async () => {
+	const settings = join(world.home, ".config/projectile-committing/settings.json")
+	const { id, coordinator, worker } = await busy("the setting")
+	writeFileSync(settings, JSON.stringify({ go_on: false }))
+	try {
+		await world.kill()
+		await world.serve()
+		await world.sessions()
+		await until("the task to wait", async () => (await state(id)) === "needs_user")
+		await Bun.sleep(3000)
+		expect(await runs(worker)).toBe(false)
+		expect((await heard(worker)).some((text) => text.includes("OpenCode was ended"))).toBe(false)
+		const asked = (await world.events(id)).filter(({ what }) => what === "asked")
+		expect(asked).toHaveLength(1)
+		expect(asked[0].why).toContain("“Threads go on after a restart” is off")
+		// It isn't woken for it, and reads it in its next run.
+		await world.use(coordinator, "task_list", {})
+		expect((await heard(coordinator)).some((text) => text.includes(id) && text.includes("was cut off when OpenCode ended"))).toBe(true)
+		// The user's own words have it go on.
+		await world.say(worker, done)
+		await until("it to be done", async () => (await state(id)) === "done")
+	} finally {
+		rmSync(settings)
+	}
+}, LIMIT)
+
+test("a Worker goes on after each restart, up to the limit of a day", async () => {
+	const { id, worker } = await busy("the restarts")
+	for (let time = 1; time <= 4; time++) {
+		if (time <= 3) world.answer("OpenCode was ended", slow)
+		await world.kill()
+		await world.serve()
+		await world.sessions()
+		if (time > 3) break
+		await until(`restart ${time}`, async () => (await heard(worker)).filter((text) => text.includes("OpenCode was ended")).length === time && (await runs(worker)))
+		await until("the command", async () => (await world.steps(worker)).at(-1)?.state.status === "running")
+		expect(await state(id)).toBe("working")
+	}
+	await until("the task to be given up", async () => (await state(id)) === "failed")
+	await until("the reason", async () => (await world.events(id)).at(-1)?.why?.includes("OpenCode ended 3 times within a day"))
+}, 90_000)

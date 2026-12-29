@@ -160,6 +160,30 @@ pub trait DisplayHost: Host {
         unreachable!("no part draws {}", file.file.1)
     }
 
+    /// Whether another part has an editor for files with this name. It does all there is to do with the file, from reading to
+    /// saving and to saying what goes wrong, so nothing here asks for it. This comes before [`Self::draws`].
+    fn edits(&self, _path: &str) -> bool {
+        false
+    }
+
+    /// The file is on screen, so its editor opens it. Called before each frame, also when it is open already.
+    fn edit(&mut self, file: &Id, _: &mut Tx) {
+        unreachable!("no part edits {}", file.1)
+    }
+
+    /// The editor with the file, on the display of `session`. It calls [`typing`] with each change that the user makes. It
+    /// can be drawn before [`Self::edit`] was called. `over`: it is drawn in the dialog, where the same file can be on a tab
+    /// behind it.
+    fn editor(&self, _session: &str, file: &Id, _over: bool) -> El {
+        unreachable!("no part edits {}", file.1)
+    }
+
+    /// The files in the folder `directory` with something of the user's that isn't saved and that no tab shows, such as deleted
+    /// ones. "+" lists them, and opens them in the dialog.
+    fn left(&self, _directory: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The pages that other parts serve on this computer for their views, as long as each lives. One opens when its file is
     /// first on screen, and is only hidden when the tab closes, so that it can finish. It ends when it is gone from here.
     fn own_pages(&self) -> Vec<OwnPage> {
@@ -354,7 +378,7 @@ fn leads_to_the_web(address: &str) -> bool {
 /// itself can't be told either, and stays.
 #[cfg(not(target_arch = "wasm32"))]
 fn without_secrets(address: &str) -> Option<String> {
-    const NAMES: [&str; 21] = [
+    const NAMES: &[&str] = &[
         "code",
         "token",
         "secret",
@@ -376,6 +400,16 @@ fn without_secrets(address: &str) -> Option<String> {
         "magic",
         "passwd",
         "credential",
+        "credentials",
+        "sessionid",
+        "aspsessionid",
+        "clientsecret",
+        "passcode",
+        "pin",
+        "passphrase",
+        "verifier",
+        "invite",
+        "tokens",
     ];
     /// Longer than a name or a number of something.
     const LONG: usize = 32;
@@ -383,6 +417,11 @@ fn without_secrets(address: &str) -> Option<String> {
         let words = name.split(|letter: char| !letter.is_ascii_alphanumeric());
         words.into_iter().any(|word| NAMES.contains(&word) || word.ends_with("token") || word.ends_with("key"))
     };
+    // A name and a password before the site.
+    let (scheme, rest) = address.split_once("://")?;
+    let (site, rest) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let site = site.rsplit_once('@').map_or(site, |(_, site)| site);
+    let address = &format!("{scheme}://{site}{rest}");
     let mut kept = String::new();
     for part in address.split_inclusive(['?', '#', '&', ';']) {
         let (part, end) = match part.char_indices().next_back() {
@@ -396,7 +435,7 @@ fn without_secrets(address: &str) -> Option<String> {
             return None;
         }
         let value = gate::decoded(value)?;
-        let leads_on = value.contains("://") && value.contains(['?', '#', ';']);
+        let leads_on = value.contains('=') || (value.contains("://") && value.contains(['?', '#', ';']));
         // A question without a name can be one long secret. Behind "#" it is a place on the page.
         let unnamed = !given && kept.ends_with(['?', '&', ';']) && part.len() > LONG;
         if !first && (value.len() > LONG || leads_on || unnamed) {
@@ -550,6 +589,17 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
                 s.display_mut().changes.arrived(&id, changes);
             }
         }
+        Update::AskedChange { request, path, patch } => {
+            let folder = s.store().request(request).and_then(|asks| match &asks.session {
+                Some(session) => s.directory(session),
+                None => asks.directory.clone(),
+            });
+            let state = s.display_mut();
+            let about = Asked::Changes(changes::Id::Asked(request.clone(), path.clone()));
+            // It names itself, and not its ticket.
+            state.asked.retain(|_, asked| *asked != about);
+            state.changes.arrived_asked(request, path, patch, folder.as_deref());
+        }
         // An agent's run may have changed anything.
         Update::Works { works: false, .. } => {
             let state = s.display_mut();
@@ -597,12 +647,22 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     let seen = seen(s);
     for seen in &seen {
         match &seen.item {
+            Item::File { path, .. } if s.edits(path) => s.edit(&(seen.directory.clone(), path.clone()), tx),
             Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
             Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
-            Item::Changes { since } => changes::need(s, &(seen.directory.clone(), *since)),
-            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } | Item::Asked { .. } => {}
+            Item::Changes { since } => changes::need(s, &changes::Id::Since(seen.directory.clone(), *since)),
+            Item::Web { .. } | Item::Terminal { .. } | Item::Chat { .. } => {}
+            Item::Asked { request, path } => changes::need(s, &changes::Id::Asked(request.clone(), path.clone())),
         }
     }
+    let state = s.display_mut();
+    let over = state.over.as_ref().map(|(_, item)| item);
+    let items: Vec<&Item> =
+        state.canvases.all().flat_map(|(_, one)| one.tabs().map(|tab| &tab.item)).chain(over).collect();
+    state.changes.keep_asked(|id| {
+        let is = |item: &&Item| matches!((item, id), (Item::Asked { request, path }, changes::Id::Asked(a, b)) if (request, path) == (a, b));
+        items.iter().any(is)
+    });
     reveal(s, &seen, tx);
     files::save(s, tx);
     left(s);

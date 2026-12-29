@@ -11,6 +11,7 @@ beforeAll(async () => {
 	server = await TestServer.start()
 	mkdirSync(join(server.home, "docs"))
 	for (const file of ["guide", "rooms"]) writeFileSync(join(server.home, `docs/${file}.md`), `# ${file}`)
+	writeFileSync(join(server.home, "docs/map.svg"), "<svg/>")
 }, 40_000)
 afterAll(() => server?.stop())
 

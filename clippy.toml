@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "rune::Cx::system_dark", reason = "the app has its own look, `Host::look`, whatever the desktop prefers" },
+]
