@@ -2051,6 +2051,41 @@ fn a_page_lives_as_long_as_its_file_and_is_shown_by_the_display() {
     assert!(::display::DisplayHost::own_pages(&app).is_empty());
 }
 
+/// While a page presents, it is all that is there: whatever else takes keys must not be under them.
+#[test]
+fn a_page_that_presents_has_the_window_until_it_ends_or_is_closed() {
+    use ::editors::EditorsHost;
+    let file = ("/work".to_owned(), "a.excalidraw".to_owned());
+    for ends in ["the page", "two times Escape", "its tab"] {
+        let (mut app, _) = shows("a.excalidraw");
+        // {"type":"excalidraw","elements":[]}
+        arrives(&mut app, "eyJ0eXBlIjoiZXhjYWxpZHJhdyIsImVsZW1lbnRzIjpbXX0=");
+        let mut tx = Tx::default();
+        let other = rune::KeyEvent { key: rune::Key::Right, mods: Default::default() };
+        let escape = rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() };
+        assert!(!display::presenting(&mut app, &other, &mut tx), "nothing presents yet");
+        assert!(app.present(&file, true, &mut tx));
+        let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+        let all: Vec<_> = drawn.elements().into_iter().map(|one| one.path).collect();
+        assert!(all.iter().any(|path| path.contains("presents")), "{all:?}");
+        assert!(!all.iter().any(|path| path.contains("chat") || path.contains("columns")), "{all:?}");
+        let app = &mut drawn.state;
+        assert!(display::presenting(app, &other, &mut tx), "it gets every key");
+        match ends {
+            "the page" => drop(app.present(&file, false, &mut tx)),
+            // There is no browser here, so the page never answers.
+            "two times Escape" => drop([(); 2].map(|()| display::presenting(app, &escape, &mut tx))),
+            _ => {
+                canvas_event(app, 2, "b.rs");
+                display::forget(app, ROOT);
+                app.poll(0.1, &mut tx);
+            }
+        }
+        assert!(display::presented(app).is_none(), "{ends}");
+        assert!(!display::presenting(app, &other, &mut tx), "{ends}");
+    }
+}
+
 #[test]
 fn a_list_in_json_opens_as_a_table_and_as_text_again() {
     let (app, _) = shows("a.json");
