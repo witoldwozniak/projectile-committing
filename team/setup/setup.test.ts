@@ -209,8 +209,10 @@ test("Proton Pass' program is downloaded, and only the right one is put in place
 		const blind: At = { ...unseen, computer: { ...unseen.computer, exists: () => false } }
 		expect(await click(blind, "pass-cli", {}, nothing, [row])).toContain("is there already")
 		expect([readFileSync(join(folder, "pass-cli"), "utf8"), readdirSync(folder)]).toEqual(["the user's own", ["pass-cli"]])
-		const elsewhere: At = { ...unseen, computer: { ...unseen.computer, exists: (path) => path === "/usr/local/bin/pass-cli" } }
-		expect(await click(elsewhere, "pass-cli", {}, nothing, [row])).toContain("/usr/local/bin/pass-cli is there already")
+		for (const place of ["/usr/local/bin", "/snap/bin", "/nix/var/nix/profiles/default/bin", join(own, ".nix-profile/bin")]) {
+			const elsewhere: At = { ...unseen, computer: { ...unseen.computer, exists: (path) => path === join(place, "pass-cli") } }
+			expect(await click(elsewhere, "pass-cli", {}, nothing, [row])).toContain(`${place}/pass-cli is there already`)
+		}
 		// It is there, so nothing is fetched again.
 		given.status = 500
 		expect(await does()).toBeUndefined()

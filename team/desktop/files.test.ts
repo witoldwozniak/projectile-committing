@@ -2,6 +2,9 @@ import { afterAll, expect, test } from "bun:test"
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { own as agentsOwn } from "../config/setups/secrets.ts"
+import { Shells } from "../config/setups/shells.ts"
+import { refusing } from "../config/setups/shims.ts"
 import { launcher, menuEntry } from "./files.ts"
 
 // A folder name that a shell would take apart.
@@ -39,6 +42,35 @@ test("a program that is only in the user's own folder is found, but takes the pl
 	chmodSync(program, 0o755)
 	const started = Bun.spawn([program], { stdout: "pipe", env: { HOME: home, PATH: `${join(app, "other")}:${process.env.PATH}` } })
 	expect(JSON.parse(await new Response(started.stdout).text())).toEqual([join(home, ".local/bin/mine"), join(app, "other/both")])
+})
+
+test("agents still get the stand-in for Proton Pass' program once the user has that in their own folder", async () => {
+	const home = join(app, "installs")
+	const own = join(home, ".local/bin")
+	mkdirSync(own, { recursive: true })
+	mkdirSync(join(app, "team"), { recursive: true })
+	writeFileSync(join(app, "team/start.ts"), "console.log(process.env.PATH)")
+	const program = join(app, "projectile-committing")
+	writeFileSync(program, launcher(app, process.execPath))
+	chmodSync(program, 0o755)
+	const started = Bun.spawn([program], { stdout: "pipe", env: { HOME: home, PATH: "/nowhere" } })
+	/** Where the app that runs looks for programs. */
+	const path = (await new Response(started.stdout).text()).trim()
+	const shells = new Shells()
+	/** What an agent's command does with it, as the plugin puts its folder in front of each. */
+	const agents = () => Bun.spawnSync(["/bin/sh", "-c", "pass-cli whose"], { env: { PATH: `${refusing(shells, [], path)}:${path}` } })
+	try {
+		expect(agents().exitCode).toBe(127)
+		writeFileSync(join(own, "pass-cli"), '#!/bin/sh\necho "$1 $PROTON_PASS_SESSION_DIR"\n')
+		chmodSync(join(own, "pass-cli"), 0o755)
+		// The app finds the user's own, and the app wasn't started again.
+		expect(Bun.which("pass-cli", { PATH: path })).toBe(join(own, "pass-cli"))
+		const said = agents().stdout.toString()
+		expect(said).toBe(`whose ${agentsOwn().PROTON_PASS_SESSION_DIR}\n`)
+		expect(said).toContain("projectile-committing")
+	} finally {
+		shells.clear()
+	}
 })
 
 test("a missing Bun is said in a window", async () => {

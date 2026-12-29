@@ -68,7 +68,7 @@ export function passCli(pass = PASS): Row {
 /** One that is on this computer, but where programs aren't looked for. */
 function unseen(at: At) {
 	const home = at.computer.home
-	const folders = [folder(at), join(home, "bin"), join(home, ".cargo/bin"), "/usr/local/bin", "/usr/bin", "/home/linuxbrew/.linuxbrew/bin"]
+	const folders = [folder(at), join(home, "bin"), join(home, ".cargo/bin"), "/usr/local/bin", "/usr/bin", "/snap/bin", "/home/linuxbrew/.linuxbrew/bin", join(home, ".nix-profile/bin"), "/nix/var/nix/profiles/default/bin"]
 	return folders.map((folder) => join(folder, "pass-cli")).find((path) => at.computer.exists(path))
 }
 
