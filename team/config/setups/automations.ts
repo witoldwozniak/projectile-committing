@@ -99,6 +99,9 @@ const SETTLES_MS = 10_000
 
 export const NOT_NOW = "This automation didn't run, because it can't be told whether the task that it was made for still allows it. Its next run asks again."
 
+/** A task that its own Worker ended still lets the Worker answer. What it made is a matter of the user from then on. */
+export const forAutomations = (standing: Standing): Standing => (standing.now === "runs" && (standing.state === "done" || standing.state === "failed") ? { ...standing, now: "ended", why: "Its Worker ended the task." } : standing)
+
 export class Automations {
 	constructor(readonly around: Around) {}
 

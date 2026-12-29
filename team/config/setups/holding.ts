@@ -3,7 +3,7 @@
 // whether scripts may run, and a prompt before the agent that it wakes takes its first step.
 
 import type { Plugin } from "@opencode/plugin"
-import { type Automation, Automations, type Held, MESSAGE, type Standing } from "./automations.ts"
+import { type Automation, Automations, forAutomations, type Held, MESSAGE, type Standing } from "./automations.ts"
 import type { Rule } from "./denied.ts"
 import type { Tracker } from "./tracker.ts"
 
@@ -45,8 +45,7 @@ export async function holding(ctx: Plugin.Context, home: string, tracker: Tracke
 		list,
 		standing: async (session) => {
 			const found = await (await tasks())?.standing(session)
-			// One that its own Worker ended still lets the Worker answer. What it made is a matter of the user from then on.
-			return found?.now === "runs" && (found.state === "done" || found.state === "failed") ? { ...found, now: "ended", why: "Its Worker ended the task." } : found
+			return found && forAutomations(found)
 		},
 		rights: async (session) => {
 			const found = (await ctx.session.get({ sessionID: session } as any).catch(() => undefined)) as { agent?: string; permissions?: Rule[] } | undefined

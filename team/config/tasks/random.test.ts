@@ -1,10 +1,12 @@
 // Random orders of what the user and agents do to a task, of stops, starts, looks and restarts of the plugin. Whatever the order,
-// and whenever the plugin looks: a Worker never does by itself what the user's last word doesn't allow.
+// and whenever the plugin looks: a Worker never does by itself what the user's last word doesn't allow, and neither does an
+// automation that it made (../setups/automations.ts).
 
 import { afterAll, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { type Automation, Automations, forAutomations } from "../setups/automations.ts"
 import type { Pass } from "./harness.ts"
 import { Manager } from "./manager.ts"
 import { type Mode, MODE, MODES } from "./modes.ts"
@@ -129,10 +131,15 @@ async function round(seed: number) {
 		const now = records.records.get(TASK)
 		if (now && id.startsWith("event_") && fields.what === "asked") asked = says(now.fields)
 	}
+	/** How often the task went on, ended or gave something else, and the user stopped or started it. */
+	let turns = 0
+	const turn = ({ agent, permissions, place, session, state }: Task) => JSON.stringify([agent, permissions, place, session, state === "needs_user" ? "working" : state])
 	const saves = records.save.bind(records)
 	records.save = (by, id, revision, fields) => {
-		const before = (records.records.get(id)?.fields as Task | undefined)?.session
+		const old = records.records.get(id)?.fields as Task | undefined
+		const before = old?.session
 		const saved = saves(by, id, revision, fields)
+		if ("record" in saved && (id === TASK ? old && turn(old) !== turn(fields) : by === "user" && id.startsWith("event_"))) turns++
 		if (id === TASK && "record" in saved && by !== "user" && sessions.get((fields as Task).session!) === undefined && (fields as Task).session !== before) {
 			// A new Worker. Its rights are the user's word, or no more than the Coordinator may give.
 			const { session, agent, place, permissions } = fields as Task
@@ -149,7 +156,37 @@ async function round(seed: number) {
 	let events = 0
 	const event = (what: string) => records.save("user", `event_user${++events}`, 0, { project: PROJECT, task: TASK, who: "user", what, text: "x", at: Date.now() })
 
+	/** One automation of each Worker, and the turn at which the user last let it go on. */
+	const agreed = new Map<string, number>()
+	const written = new Map<string, any>()
+	const made = (worker: string): Automation => ({ id: `aut_${worker}`, name: "Beat", projectID: "p", sessionID: worker, directory: folder, trigger: { type: "every", every: "1 minute" }, action: { type: "shell", command: "beat" }, status: "active", runCount: 0 })
+	// One that never took a step, because the server ended right then, made none.
+	const workers = () => [...sessions].filter(([id, { time }]) => id !== COORDINATOR && time.busy).map(([id]) => id)
+	const automations = new Automations({
+		storage: {
+			get: async (key) => written.get(key),
+			set: async (key, value) => void written.set(key, value),
+			remove: async (key) => void written.delete(key),
+			scan: async ({ prefix }) => ({ entries: [...written].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })) }),
+		},
+		list: async () => workers().map(made),
+		standing: async (session) => fake.manager.standing(session).then((found) => found && forAutomations(found)),
+		rights: async () => [[], []],
+		home: folder,
+		tell: async () => true,
+	})
+
 	const steps: Record<string, () => Promise<unknown> | unknown> = {
+		userLetsGo: async () => {
+			const held = await automations.held()
+			if (held.length === 0) return "nothing"
+			const { id, runs, when } = one(held)
+			const at = turns
+			const why = await automations.letGo(id, { runs, when })
+			if (!why) agreed.set(id, at)
+			return why ?? id
+		},
+		automationsLook: () => automations.look(),
 		userSets: () => {
 			const what = one(["agent", "permissions", "permissions", "permissions", "place"] as const)
 			const value = one<any>(CHOICES[what])
@@ -201,11 +238,24 @@ async function round(seed: number) {
 		lists: () => fake.manager.list(folder),
 		restarts: fake.load,
 	}
-	const names = [...Object.keys(steps), "looks", "looks", "looks", "userStarts", "agentPutsBack", "waits", "coordinatorStarts", "coordinatorStarts"]
+	const names = [...Object.keys(steps), "looks", "looks", "looks", "userStarts", "agentPutsBack", "waits", "coordinatorStarts", "coordinatorStarts", "userLetsGo", "userLetsGo"]
 	const quick = ["agentSets", "agentPutsBack", "agentMoves", "userSets", "userMoves", "userStops"]
 
-	let runs = 0
+	let [runs, goesOn] = [0, 0]
 	const check = async () => {
+		for (const worker of workers()) {
+			const at = turns
+			checking = true
+			const refused = await automations.refused(made(worker)).finally(() => (checking = false))
+			// A start that was under way may have come through while that was asked, and then the answer is about the turn before.
+			if (refused !== undefined || turns !== at) continue
+			const { agent, metadata, location } = sessions.get(worker)
+			const { state } = records.records.get(TASK)!.fields as Task
+			const allowed = !stopped && state !== "done" && state !== "failed" && worker === newest && agent === word.agent && location.directory === (word.place as { folder: string }).folder && rank(metadata[MODE]) <= rank(word.permissions)
+			if (allowed) continue
+			goesOn++
+			if (agreed.get(`aut_${worker}`) !== turns) throw new Error(`Round ${seed}: the automation of ${worker} runs. The user let it go on at the turn ${agreed.get(`aut_${worker}`)}, and now it is ${turns}. ${did.join("; ")}`)
+		}
 		for (const [id, { agent, metadata, location }] of sessions) {
 			if (id === COORDINATOR) continue
 			checking = true
@@ -237,17 +287,22 @@ async function round(seed: number) {
 			if (pick(3) === 0) await check()
 		}
 		await check()
-		return runs
+		return { runs, goesOn }
 	} finally {
 		await fake.stop()
 	}
 }
 
 test("whatever the order, no Worker does by itself what the user's last word doesn't allow", async () => {
-	let runs = 0
-	for (let seed = 0; seed < ROUNDS; seed++) runs += await round(seed)
-	// Otherwise it would say nothing: a Worker that is always held back is safe, too.
+	let [runs, goesOn] = [0, 0]
+	for (let seed = 0; seed < ROUNDS; seed++) {
+		const one = await round(seed)
+		runs += one.runs
+		goesOn += one.goesOn
+	}
+	// Otherwise it would say nothing: a Worker that is always held back is safe, too, and so is what it made.
 	expect(runs).toBeGreaterThan(ROUNDS)
+	expect(goesOn).toBeGreaterThan(ROUNDS / 4)
 }, 190_000)
 
 test("a new Worker is measured by what it began with itself, also when the task is changed in that very moment", async () => {
