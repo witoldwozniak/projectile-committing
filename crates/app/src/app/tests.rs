@@ -1429,7 +1429,7 @@ fn in_window(app: App, size: (f32, f32)) -> rune::Runtime<App> {
     spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0))
 }
 
-/// While somebody types a key, the services can't be told any more, a request comes, and the conversation behind the page is
+/// While somebody types a key, its service goes, a request comes, and the conversation behind the page is
 /// deleted. The rest of the key goes nowhere, and in no message. A button that goes there leaves Tab where it was.
 #[test]
 fn a_key_goes_nowhere_when_its_field_goes_and_tab_goes_on_there() {
@@ -1495,7 +1495,10 @@ fn a_key_goes_nowhere_when_its_field_goes_and_tab_goes_on_there() {
     changed(&mut drawn, Some(vec![more, service.clone()]));
     assert!(on_key(&drawn), "{:?}", keyboard(&drawn));
     types(&mut drawn, "lamp");
+    // A look that didn't work leaves everything as it is. Then the service is gone.
     changed(&mut drawn, None);
+    assert!(on_key(&drawn), "{:?}", keyboard(&drawn));
+    changed(&mut drawn, Some(Vec::new()));
     assert!(drawn.find("service-key").is_none());
     types(&mut drawn, "-oil");
     drawn.update(|s, _| {
@@ -1629,6 +1632,68 @@ fn the_page_set_up_gives_nobody_the_keyboard_and_tab_stays_on_it() {
     let focused = drawn.elements().into_iter().find(|one| one.focused && !one.exiting).map(|one| one.path.to_string());
     let path = focused.expect("something on the page has it");
     assert!(path.contains("/setup-git/"), "{path}");
+}
+
+/// The page asks for the services again while they type the key, and the server refuses it. All they see are dots, so nobody would
+/// notice that a letter is missing.
+#[test]
+fn a_key_has_no_hole_when_the_services_are_refused_meanwhile() {
+    use types::accounts::{Ask, Service, Told, Way, WayKind};
+    thread_local!(static REFUSES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    let (mut app, _, _folder) = on_setup();
+    exists(&mut app);
+    let mut drawn = in_window(app, (1200.0, 900.0));
+    // As a window does it: the news first, then the keys, then the picture.
+    drawn.poll = Some(|s: &mut App, now, tx: &mut Tx| {
+        let refuses = REFUSES.take();
+        for ticket in (0..200).filter(|_| refuses).map(types::Ticket) {
+            s.hear(&Update::Refused { ticket, why: types::Refusal::Failed("The server refused it.".into()) }, tx);
+        }
+        App::poll(s, now, tx) || refuses
+    });
+    let frames = |drawn: &mut rune::Runtime<App>, count| (0..count).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let types = |drawn: &mut rune::Runtime<App>, letter: &str| {
+        drawn.key(rune::KeyEvent { key: rune::Key::Text(letter.into()), mods: rune::Mods::NONE });
+    };
+    let way = Way { id: None, kind: WayKind::Key, label: "API key".into(), asks: Vec::new() };
+    let service = Service { id: "openai".into(), name: "OpenAI".into(), ways: vec![way], accounts: Vec::new() };
+    let answers = |drawn: &mut rune::Runtime<App>| {
+        drawn.update(|s, tx| {
+            for ticket in (0..200).map(types::Ticket) {
+                s.hear(&Update::Accounts { ticket, told: Told::Services(vec![service.clone()]) }, tx);
+            }
+        });
+        (0..9).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    let looks_again = |drawn: &mut rune::Runtime<App>| {
+        drawn.update(|s, tx| s.hear(&Update::AccountsChanged, tx));
+        (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    frames(&mut drawn, 9);
+    drawn.update(|s, tx| s.go(Place::Accounts(None), tx));
+    frames(&mut drawn, 9);
+    answers(&mut drawn);
+    host::click(&mut drawn, "way-openai-0");
+    frames(&mut drawn, 9);
+    types(&mut drawn, "a");
+    frames(&mut drawn, 1);
+    looks_again(&mut drawn);
+    types(&mut drawn, "b");
+    REFUSES.set(true);
+    frames(&mut drawn, 9);
+    assert!(host::words(&mut drawn).contains("The server refused it."));
+    types(&mut drawn, "c");
+    looks_again(&mut drawn);
+    answers(&mut drawn);
+    assert!(!host::words(&mut drawn).contains("may be outdated"));
+    drawn.state.asked.clear();
+    host::click(&mut drawn, "do-way");
+    frames(&mut drawn, 3);
+    let keys = drawn.state.asked.iter().filter_map(|(_, command)| match command {
+        Command::Accounts(Ask::Save { key, .. }) => Some(key.reveal()),
+        _ => None,
+    });
+    assert_eq!(keys.collect::<Vec<_>>(), ["abc"]);
 }
 
 /// Whoever has the key ready pastes or types it right after the click, and doesn't look first whether the field has the keyboard.
