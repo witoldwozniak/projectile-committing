@@ -13,7 +13,7 @@ use types::{
     Update, UserMessage,
 };
 
-use crate::dictation::Heard;
+use crate::dictation::{self, Heard};
 use crate::draft::Comes;
 use crate::scenes::{HARBOR, Script, Window, model, picture, queue_stopped, window, with};
 use crate::{Attached, Chip, Draft, Picked, State, Written, commands};
