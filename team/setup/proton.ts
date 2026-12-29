@@ -49,6 +49,9 @@ export function names(out: string, of: "vaults" | "items", key: "name" | "title"
 	throw new Problem(`This app doesn't understand how pass-cli lists ${of}, so nothing was changed. Is pass-cli newer than the app?`)
 }
 
+/** The vault for the team's own sign-ins. It is made when it isn't there. */
+export const USUAL = "Agents"
+
 /** Where a token is kept: `pass://vault/item/field`. */
 export interface Place {
 	vault: string
@@ -59,17 +62,21 @@ export interface Place {
 /** Puts it where the start reads it. One that was there keeps its item, under another name. Returns whether there was one. */
 export async function save(at: At, token: string, { vault, item, field }: Place, note: string) {
 	const vaults = names(await passed(at, "Your vaults can't be listed.", ["vault", "list", "--output", "json"]), "vaults", "name")
-	if (!vaults.includes(vault)) await passed(at, `The vault ${vault} can't be made.`, ["vault", "create", "--name", vault])
-	const items = names(await passed(at, `The vault ${vault} can't be read.`, ["item", "list", "--vault-name", vault, "--output", "json"]), "items", "title")
+	if (!vaults.includes(vault)) {
+		// Another one is the user's choice, and it may stand there by its ID.
+		if (vault !== USUAL) throw new Problem(`You have no vault called ${vault} at Proton Pass, where the token is to be saved.`)
+		await passed(at, `The vault ${vault} can't be made.`, ["vault", "create", "--name", vault])
+	}
+	const items = names(await passed(at, `The vault ${vault} can't be read.`, ["item", "list", `--vault-name=${vault}`, "--output", "json"]), "items", "title")
 	const had = items.filter((title) => title === item).length
 	if (had > 1) throw new Problem(`The vault ${vault} has several items called ${item}. Rename all but one in Proton Pass, then try again.`)
 	const rename = (from: string, to: string) =>
-		passed(at, `The old item can't be renamed.`, ["item", "update", "--vault-name", vault, "--item-title", from, "--field", `title=${to}`])
+		passed(at, `The old item can't be renamed.`, ["item", "update", `--vault-name=${vault}`, `--item-title=${from}`, `--field=title=${to}`])
 	const old = `${item}, replaced ${new Date().toISOString().slice(0, 19).replace("T", " ")}`
 	if (had) await rename(item, old)
 	try {
 		const made = { title: item, note, extra_fields: [{ kind: "hidden", title: field, value: token }] }
-		await passed(at, "Proton Pass didn't save the token.", ["item", "create", "note", "--vault-name", vault, "--from-template", "-"], JSON.stringify(made))
+		await passed(at, "Proton Pass didn't save the token.", ["item", "create", "note", `--vault-name=${vault}`, "--from-template", "-"], JSON.stringify(made))
 	} catch (problem) {
 		// The next start would find none.
 		if (had)

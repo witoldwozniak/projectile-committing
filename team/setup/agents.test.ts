@@ -48,7 +48,7 @@ function world({ secrets = [LAMP], agents = {} as Record<string, Agent>, token =
 		const command = args.join(" ")
 		w.ran.push(command)
 		w.envs.push(env)
-		const of = (name: string) => args[args.indexOf(name) + 1]!
+		const of = (name: string) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? args[args.indexOf(name) + 1]!
 		if (w.breaks(command)) return fails(`it broke with ${input} and ${JSON.stringify(env)} and pst_${w.made}secret::KEY`)
 		const session = env?.PROTON_PASS_SESSION_DIR
 		if (session) {
@@ -141,7 +141,7 @@ test("a click makes a sign-in for exactly the items that are named, and its toke
 	expect(JSON.stringify([w.ran, lines, now]) + readFileSync(join(home, OPENS), "utf8")).not.toMatch(/pst_|secret::|lampoil/)
 	// Nothing of the trial is left.
 	expect(readdirSync(home)).toEqual([OPENS])
-	expect(w.ran.some((command) => command.includes("--vault ") || command.includes("Agents --item-title"))).toBe(false)
+	expect(w.ran.some((command) => command.includes("--vault ") || command.includes("grant") && command.includes("Agents"))).toBe(false)
 })
 
 test("an item that comes or goes needs one more click, and the one before is deleted", async () => {
@@ -233,6 +233,25 @@ test("the team's own sign-ins are never opened for agents", async () => {
 		expect(await click()).toContain("agents may not open")
 		expect(w.ran).toEqual([])
 	}
+})
+
+test("an ID in the place of a name isn't taken, and a name that looks like an option is a name", async () => {
+	const { w, click } = world({ secrets: ["pass://aBc123==/dEf456==/token"], token: "pst_byhand::KEY" })
+	expect(await click()).toContain("not with their IDs")
+	expect([w.agents, w.used]).toEqual([{}, "pst_byhand::KEY"])
+	w.vaults["--role"] = ["--item-id", "lamp & horn; $(x)"]
+	w.secrets = ["pass://--role/--item-id/token", "pass://--role/lamp & horn; $(x)/token"]
+	expect(await click()).toBeUndefined()
+	expect(Object.values(w.agents).map(({ items }) => items)).toEqual([["--role/--item-id", "--role/lamp & horn; $(x)"]])
+	expect(w.ran.filter((command) => command.includes("grant")).every((command) => command.includes("--vault-name=--role --item-title="))).toBe(true)
+})
+
+test("no vault is made but the usual one", async () => {
+	const { w, at, click } = world()
+	const { setups } = at
+	at.setups = () => ({ ...setups(), agents_token: "pass://mine/agents/token" })
+	expect(await click()).toContain("You have no vault called mine")
+	expect([Object.keys(w.vaults), w.agents]).toEqual([["work", "Agents"], {}])
 })
 
 test("a sign-in that ends soon is offered anew, and nothing else is done than what was seen", async () => {

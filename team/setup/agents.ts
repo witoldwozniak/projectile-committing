@@ -138,9 +138,9 @@ async function opened(at: At, name: string, items: string[]) {
 	const vaults = names(await passed(at, "Your vaults can't be listed.", ["vault", "list", "--output", "json"]), "vaults", "name")
 	for (const reference of items) {
 		const { vault, item } = placeOf(reference)
-		// A reference can have the IDs in the place of the names.
-		const which = vaults.includes(vault) ? ["--vault-name", vault, "--item-title", item] : ["--share-id", vault, "--item-id", item]
-		await passed(at, `${reference} can't be opened for agents. Look whether it is there.`, ["agent", "access", "grant", name, ...which, "--role", "viewer"])
+		// With IDs in their place nobody could tell which item it is, and that could be a sign-in of the team.
+		if (!vaults.includes(vault)) throw new Problem(`You have no vault called ${vault} at Proton Pass. A secret has to stand on "What agents have to work with" with the names of its vault and item, not with their IDs.`)
+		await passed(at, `${reference} can't be opened for agents. Look whether it is there.`, ["agent", "access", "grant", name, `--vault-name=${vault}`, `--item-title=${item}`, "--role", "viewer"])
 	}
 }
 

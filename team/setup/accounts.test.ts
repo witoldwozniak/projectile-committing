@@ -27,7 +27,7 @@ function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = t
 	const fails = (errors: string) => ({ code: 1, out: "", errors })
 	const pass = (args: string[], input: string | undefined, say?: (line: string) => void) => {
 		const command = args.join(" ")
-		const of = (name: string) => args[args.indexOf(name) + 1]!
+		const of = (name: string) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? args[args.indexOf(name) + 1]!
 		if (args[0] === "login") {
 			for (const line of login.split("\n")) say?.(line)
 			return w.signedIn ? ok() : fails(login)
