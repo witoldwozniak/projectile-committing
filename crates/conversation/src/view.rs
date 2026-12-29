@@ -649,6 +649,7 @@ fn editor<H: ConversationHost>(s: &H, d: &Drawing, id: &str, writing: &Writing) 
     let area = TextArea::new(&writing.edit)
         .read_only(writing.saving)
         .label("What the message says")
+        .pill_colors(look.selected, Some(look.link))
         .auto_grow(1, 12)
         .width(None)
         .on_edit_opt(move |s: &mut H| {
