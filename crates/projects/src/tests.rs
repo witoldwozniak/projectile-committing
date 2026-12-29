@@ -783,6 +783,28 @@ fn a_finger_can_hit_everything_that_can_be_pressed() {
 }
 
 #[test]
+fn projects_next_to_each_other_have_different_colors() {
+    let mut stage = project(Look::dark());
+    // More than there are colors, so some names get the same, and one color that somebody chose.
+    let homes: Vec<String> = (0..40).map(|at| format!("/many/p{at}")).collect();
+    let chosen = homes.iter().enumerate().filter(|(at, _)| at % 7 == 3).map(|(at, home)| types::Project {
+        id: at.to_string(),
+        name: format!("p{at}"),
+        directory: home.clone(),
+        color: Some("pink".into()),
+        picture: None,
+    });
+    stage.store.projects.listed(chosen.collect());
+    stage.store.arrange(&homes);
+    let order = stage.store.projects.order().to_vec();
+    assert!(order.len() >= 40, "{order:?}");
+    let named = |home: &String| stage.look.tint(stage.store.projects.name(home)).fill;
+    assert!(order.windows(2).any(|two| named(&two[0]) == named(&two[1])), "their names alone would do that");
+    let colors: Vec<_> = order.iter().map(|home| icons::color(&stage, home)).collect();
+    assert!(colors.windows(2).all(|two| two[0] != two[1]));
+}
+
+#[test]
 fn a_project_keeps_the_color_that_was_chosen_and_the_picture_it_has() {
     let mut stage = project(Look::dark());
     assert_eq!(icons::color(&stage, &folder("Museum")), stage.look.tints[5].fill, "yellow, in our colors");

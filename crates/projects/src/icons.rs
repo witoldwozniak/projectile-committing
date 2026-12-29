@@ -1,5 +1,5 @@
 //! The icons of projects: the picture that a project has, or the icon in its folder, or letters in a color that someone
-//! chose for it or that its name always gets.
+//! chose for it or that its name gets.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
@@ -124,11 +124,30 @@ pub fn icon<H: ProjectsHost>(s: &H, home: &str, side: f32) -> El {
     el().size(side, side).shrink_by(0.0).center().radius(corner).fill(color(s, home)).child(letter)
 }
 
-/// The color behind a project's letters: the one that someone chose for it, or one that its name always gets.
+/// The color behind a project's letters: the one that someone chose for it, or one that its name gets. Two that stand next
+/// to each other never get the same, because then only the letters would tell them apart.
 pub fn color<H: ProjectsHost>(s: &H, home: &str) -> Color {
     let (look, projects) = (s.look(), &s.store().projects);
-    let chosen = projects.at(home).and_then(|project| project.color.as_deref()).and_then(|name| named(look, name));
-    chosen.unwrap_or_else(|| look.tint(projects.name(home)).fill)
+    let chosen = |home: &String| {
+        projects.at(home).and_then(|project| project.color.as_deref()).and_then(|name| named(look, name))
+    };
+    let order = projects.order();
+    let mut above = None;
+    for (at, one) in order.iter().enumerate() {
+        let below = order.get(at + 1).and_then(chosen);
+        let color = chosen(one).unwrap_or_else(|| {
+            let first = look.tint(projects.name(one)).fill;
+            let from = look.tints.iter().position(|tint| tint.fill == first).expect("it is one of them");
+            let mut others = look.tints.iter().cycle().skip(from).take(look.tints.len()).map(|tint| tint.fill);
+            others.find(|color| above != Some(*color) && below != Some(*color)).expect("there are more than two")
+        });
+        if one == home {
+            return color;
+        }
+        above = Some(color);
+    }
+    // It stands in no list.
+    look.tint(projects.name(home)).fill
 }
 
 /// OpenCode's names for colors, in ours.
