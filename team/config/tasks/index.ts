@@ -300,11 +300,11 @@ const plugin: Plugin.Plugin = {
 				.filter((text, at, all) => text !== "" && all.indexOf(text) === at)
 				.join("\n\n")
 		const told = new Map<string, string>()
-		await ctx.session.hook("prompt", async ({ sessionID, metadata }) => {
+		await ctx.session.hook("prompt", async ({ sessionID, messageID, prompt, metadata }) => {
 			// Not what this plugin or another agent says.
 			const user = metadata?.sessionOrigin === undefined && (metadata?.[BY] === undefined || metadata[BY] === "user")
 			manager.heardFrom(sessionID, user)
-			if (user) await manager.spoke(sessionID).catch((problem) => console.error("tasks: an answer of the user wasn't seen:", words(problem)))
+			if (user) await manager.spoke(sessionID, messageID, prompt.text).catch((problem) => console.error("tasks: an answer of the user wasn't seen:", words(problem)))
 			try {
 				const now = instructions()
 				if (told.get(sessionID) === now) return

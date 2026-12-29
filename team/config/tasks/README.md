@@ -145,7 +145,8 @@ their Coordinator, and has nobody begin or go on in place of a message that is h
 A Worker that wrote to other agents may end its turn: its task stays `working` until every answer has come. When whoever was asked
 stops without one, or after 30 minutes, the Worker is told so. A question to the user (`needs_user`) is answered by the user, in
 the Worker's conversation or through the Coordinator, and not by a message of another Worker. What the Coordinator answers in the
-user's place is in the timeline. While a request for an approval is open, only the user's answer to it has the task go on.
+user's place is in the timeline. The user's own answer has the task go on at once, before the Worker says anything. The timeline
+says `answered`, and the Coordinator reads it later without being started. While a request for an approval is open, only the user's answer to it has the task go on.
 
 What a Worker writes to another one of its project wakes only that one. The Coordinator gets a note that starts nothing, and
 reads it in its next run. Agents of another project are reached through its main channel only. Such a post stands in the timeline

@@ -502,9 +502,17 @@ test("only the user answers a question to the user", async () => {
 	await world.idle(worker)
 	await Bun.sleep(1500)
 	expect(await state(id)).toBe("needs_user")
+	await world.idle(coordinator)
+	const turns = async () => (await world.messages(coordinator)).filter(({ type }) => type === "assistant").length
+	const before = await turns()
 	// Their word alone ends it, before the Worker says how the task went.
-	await world.say(worker, { text: "Red, then." })
+	await world.say(worker, { text: "Red, then.", wait: 4000 })
 	await until("the answer to count", async () => (await state(id)) === "working")
+	expect((await events(id, 3)).at(-1)).toMatchObject({ what: "answered", who: { agent: worker }, leads_to: { session: worker }, text: expect.stringContaining("Answered in the Worker's conversation: Message number") })
+	// The Coordinator reads it when it runs again, and isn't started for it.
+	await until("the Coordinator's note", async () => JSON.stringify(await world.messages(coordinator)).includes("was answered in the conversation of its Worker") || JSON.stringify((await world.call("GET", `session/${coordinator}/inbox`)).data ?? "").includes("was answered in the conversation"))
+	await Bun.sleep(1500)
+	expect(await turns()).toBe(before)
 	await world.say(worker, done("Red it is."))
 	await until("the answer to end it", async () => (await state(id)) === "done")
 	// What the Coordinator answers in the user's place can be read later.

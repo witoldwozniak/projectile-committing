@@ -119,6 +119,10 @@ export function happened(record: Kept<Task>, what: string, why: string): string 
 }
 
 /** The task of a Worker was removed, so there is no record to name any more. */
+/** For the Coordinator, when the user answers a Worker's question where it was asked. */
+export const answered = (record: Kept<Task>, text: string) =>
+	`${FROM}\nThe question of the task ${record.id} was answered in the conversation of its Worker ${record.fields.session}, where the user writes. The Worker goes on. The answer:\n${quoted(line(text, 2000))}\n${QUIET}`
+
 export const removed = (id: string, session: string, goal: string, why: string) =>
 	`${FROM}\nThe Worker ${session} of the task ${id} was stopped. The task was called:\n${quoted(line(goal, 300))}\nThe reason:\n${quoted(why)}\n${QUIET}`
 

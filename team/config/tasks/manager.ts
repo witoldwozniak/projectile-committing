@@ -19,7 +19,7 @@ import { configFolder } from "../setups/setup.ts"
 import { refused } from "../setups/threads.ts"
 import { type Author, Conflict, idOf, isUser, type Kept, Later, newId, type Project, Refused, type State, type Task, Tracker, Unreachable } from "./tracker.ts"
 import { look as lookAtUndo, type Look, madeIn, undo } from "./undo.ts"
-import { abroad, added, brief, changed, crossed, goesOn, happened, held, interrupted, line, noticed, nudge, prepared, question, removed, report, result, settled, unanswered, undoing } from "./words.ts"
+import { abroad, added, answered, brief, changed, crossed, goesOn, happened, held, interrupted, line, noticed, nudge, prepared, question, removed, report, result, settled, unanswered, undoing } from "./words.ts"
 
 /** How long GitHub may take for an answer. */
 const GITHUB_MS = 30_000
@@ -41,7 +41,7 @@ const TRACKER_MS = 5000
 const USED_UP = ["provider.quota", "provider.chatgpt-limit", "provider.chatgpt-workspace-limit", "provider.go-limit", "provider.budget-limit", "provider.model-budget-limit", "provider.free-limit", "provider.go-active"]
 const USED_UP_WORDS = /usage limit|usage_limit_reached|subscription limit reached|"ratelimittype"/i
 
-type What = "started" | "finished" | "failed" | "merged" | "undone" | "decided" | "wrote" | "asked"
+type What = "started" | "finished" | "failed" | "merged" | "undone" | "decided" | "wrote" | "asked" | "answered"
 type LeadsTo = { session: string } | { commit: string } | { pull_request: string }
 
 /** What a task said at one revision (`saying`). */
@@ -1137,7 +1137,8 @@ export class Manager {
 		if (await this.#storage.get(`start:${record.id}`)) return
 		// The turn before may end just then. When the message came into that turn, `#check` looks after the Worker later.
 		const sent = Number((await this.#storage.get(`sent:${record.id}`)) ?? 0)
-		if (Date.now() - sent < ARRIVES_MS && ((await this.harness.session(session))?.time.busy ?? 0) <= sent) return
+		// The clock may have been set back.
+		if (Math.abs(Date.now() - sent) < ARRIVES_MS && ((await this.harness.session(session))?.time.busy ?? 0) <= sent) return
 		const awaits = await this.#awaits(session)
 		if (awaits.length > 0) {
 			const over: Waiting[] = []
@@ -1212,12 +1213,19 @@ export class Manager {
 	}
 
 	/** The user wrote to a Worker, which answers its question. */
-	async spoke(session: string) {
+	async spoke(session: string, id: string, text: string) {
 		if (!this.tracker.runs) return
 		const record = await this.taskOf(session)
 		if (!record || !(await this.#storage.get(`question:${record.id}`))) return
+		const parent = await this.#parentOf(record)
 		await this.#change(record.id, async (now) => ({
-			steps: now.fields.state === "needs_user" && !(await this.#ended(now)) ? [{ keep: { key: `question:${now.id}`, value: "" } }, { change: { as: session, task: now.id, session, set: { state: "working" } } }] : [],
+			steps: now.fields.state !== "needs_user" || (await this.#ended(now)) ? [] : [
+				{ keep: { key: `question:${now.id}`, value: "" } },
+				{ change: { as: session, task: now.id, session, set: { state: "working" } } },
+				// Not by whom: an agent with a shell can write there too.
+				event(session, { project: now.fields.project, task: now.id, who: session, what: "answered", text: `Answered in the Worker's conversation: ${line(text, 300)}`, leads_to: { session } }, id, "answered"),
+				...(parent ? [{ tell: { session: parent, id: message(Date.now(), id, "answered"), text: answered(now, text), label: "A question was answered", wake: false } }] : []),
+			],
 			answer: undefined,
 		}))
 	}
