@@ -149,6 +149,10 @@ pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
     voice_view::hear(s, update, tx);
 }
 
+pub fn shows_itself(s: &App, update: &Update) -> bool {
+    voice_view::shows_itself(s, update)
+}
+
 pub fn hear_tracker(s: &mut App, update: &types::tracker::Update, tx: &mut Tx) {
     voice_view::hear_tracker(s, update, tx);
 }
