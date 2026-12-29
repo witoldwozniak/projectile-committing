@@ -3,7 +3,7 @@
 use approvals::{ApprovalsHost, OnScreen, Polled, State};
 use host::Host as _;
 use opencode_ui::popup;
-use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx};
+use rune::{El, Key, KeyEvent, Mods, Tx};
 use types::{Ask, Questions, Request, Update, tracker};
 
 use crate::app::App;
@@ -27,12 +27,11 @@ impl ApprovalsHost for App {
         beside(self, session, request).is_some()
     }
     fn typed(&mut self, session: &str, ev: &KeyEvent) -> bool {
-        let new_line = ev.key == Key::Enter && ev.mods == Mods { shift: true, ..Mods::NONE };
-        if !new_line && !types_words(ev) {
+        // A thread that has no text box has no message either.
+        if !self.writes_in(session) {
             return false;
         }
-        let writes =
-            goes_on(self, session, |edit| if new_line { edit.insert_user("\n") } else { drop(edit.key(ev, None)) });
+        let writes = writes_on(self, session, ev);
         if writes {
             self.keyboard.writes_in_chat();
         }
@@ -40,10 +39,16 @@ impl ApprovalsHost for App {
     }
 }
 
-/// Lets `write` go on in the message of `session` that a card stands for. A thread that has no text box has none.
-fn goes_on(s: &mut App, session: &str, write: impl FnOnce(&mut TextEdit)) -> bool {
-    let draft = if s.writes_in(session) { s.text_box.state.draft_mut(session) } else { None };
-    draft.map(|draft| write(&mut draft.edit)).is_some()
+/// Lets the key go on in the message of `session`, if it writes something.
+pub fn writes_on(s: &mut App, session: &str, ev: &KeyEvent) -> bool {
+    let new_line = ev.key == Key::Enter && ev.mods == Mods { shift: true, ..Mods::NONE };
+    let Some(draft) = s.text_box.state.draft_mut(session).filter(|_| new_line || types_words(ev)) else { return false };
+    if new_line {
+        draft.edit.insert_user("\n")
+    } else {
+        drop(draft.edit.key(ev, None))
+    }
+    true
 }
 
 /// Something was pasted while no text field had the keyboard.
@@ -51,7 +56,11 @@ pub fn paste(s: &mut App, words: &str, tx: &Tx) {
     let session = s.talks_in().to_owned();
     let card = card(s, &session);
     let on_card = card.is_some() && tx.focused() == card.as_deref();
-    if on_card && goes_on(s, &session, |edit| edit.insert_user(&words.replace("\r\n", "\n"))) {
+    if !on_card || !s.writes_in(&session) {
+        return;
+    }
+    if let Some(draft) = s.text_box.state.draft_mut(&session) {
+        draft.edit.insert_user(&words.replace("\r\n", "\n"));
         s.keyboard.writes_in_chat();
     }
 }

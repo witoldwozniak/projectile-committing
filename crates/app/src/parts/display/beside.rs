@@ -1295,3 +1295,79 @@ fn agents_hear_in_which_tab_somebody_types() {
     write(&mut drawn, "And");
     assert_eq!(told(&mut drawn), [(true, false)]);
 }
+
+/// The conversation was deleted while the window had room for the display only.
+#[test]
+fn a_wider_window_leaves_the_keyboard_on_the_display() {
+    let mut drawn = as_it_runs(THERE);
+    drawn.set_viewport((700.0, 800.0), 1.0);
+    frames(&mut drawn);
+    drawn.state.projects.canvas_first = true;
+    frames(&mut drawn);
+    let canvas = json!({"revision": 5, "next": 3, "front": 0, "ratio": 0.5, "sides": []});
+    hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    hears(&mut drawn, HERE, "session.deleted", json!({}));
+    let new = drawn.state.here().to_owned();
+    hears(&mut drawn, &new, "rpc.command-center.canvas.changed", json!({"session": new, "canvas": canvas}));
+    drawn.state.projects.canvas_first = true;
+    frames(&mut drawn);
+    clicks(&mut drawn, "display-address");
+    types(&mut drawn, "har");
+    drawn.set_viewport((1400.0, 900.0), 1.0);
+    frames(&mut drawn);
+    types(&mut drawn, "bor");
+    assert_eq!(text(&drawn, &new), "");
+    let tree = drawn.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_, node)| node.value() == Some("harbor")));
+}
+
+/// The thread goes on, so its text box goes, right after a letter was typed there.
+#[test]
+fn the_last_letter_is_not_lost_when_the_text_box_of_a_thread_goes() {
+    use types::tracker::{Author, Content, Project, ProjectState, Task, Update, sample};
+    let mut drawn = as_it_runs(THREAD);
+    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
+        "place": {"folder": "/work"}, "check": "", "state": "needs_user", "session": THREAD, "position": 1.0}))
+    .unwrap();
+    let project = sample("project_work", Author::User, 1, Content::Project(is));
+    let task = sample("task_lamp", Author::User, 1, Content::Task(Box::new(task)));
+    drawn.state.store.records.apply(Update::All(vec![project, task]));
+    frames(&mut drawn);
+    clicks(&mut drawn, &in_text_box(THREAD));
+    types(&mut drawn, "Re");
+    drawn.key(KeyEvent { key: Key::Text("d".into()), mods: Mods::NONE });
+    hears(&mut drawn, THREAD, "session.execution.started", json!({}));
+    assert_eq!(text(&drawn, THREAD), "Red");
+}
+
+/// An agent shows the thread that asked, so its question goes there while somebody writes the answer.
+#[test]
+fn an_answer_goes_on_when_its_question_moves_to_the_display() {
+    let mut drawn = as_it_runs(THERE);
+    hears(&mut drawn, THREAD, "form.created", question());
+    clicks(&mut drawn, "own-frm_1-k");
+    types(&mut drawn, "on the ");
+    show_chat(&mut drawn, THREAD);
+    frames(&mut drawn);
+    types(&mut drawn, "roof");
+    assert_eq!(text(&drawn, HERE), "");
+}
+
+/// The same with a permission, while somebody writes their message over its card.
+#[test]
+fn no_letter_is_lost_when_a_card_moves_to_the_display() {
+    let mut drawn = as_it_runs(THERE);
+    hears(&mut drawn, THREAD, "permission.asked", approval(THREAD));
+    types(&mut drawn, "a");
+    let tab = json!({"id": "1", "item": {"kind": "chat", "session": THREAD}, "by": "agent", "shown": 3});
+    let sides = json!([{"open": "1", "tabs": [tab]}]);
+    let canvas = json!({"revision": 3, "next": 2, "sides": sides, "front": 0, "ratio": 0.5});
+    says(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    for letter in ["b", "c", "d", "e"] {
+        drawn.key(KeyEvent { key: Key::Text(letter.into()), mods: Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+    }
+    frames(&mut drawn);
+    assert_eq!(text(&drawn, HERE), "abcde");
+}

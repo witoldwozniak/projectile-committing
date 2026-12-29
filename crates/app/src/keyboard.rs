@@ -9,12 +9,16 @@
 //! where it was.
 
 use std::cell::Cell;
+use std::time::Duration;
 
-use rune::{El, Key, Tx};
+use rune::{El, Key, KeyEvent, Tx};
 
 use crate::app::{App, Page};
 use crate::parts::approvals;
 use crate::view::foot_key;
+
+/// A question that moves to another chat is drawn there within so many frames.
+const MOVES: u8 = 6;
 
 #[derive(Default)]
 pub struct Keyboard {
@@ -24,6 +28,8 @@ pub struct Keyboard {
     given_back: Option<String>,
     /// What had the keyboard is gone, and nothing has it.
     lost: bool,
+    /// So many frames the field of an answer was looked for since then.
+    looked: u8,
     /// The person pressed something since the window was drawn last. When nothing has the keyboard then, they let go of it,
     /// with Escape or a click on nothing. What goes by itself goes while the window is drawn.
     acts: Cell<bool>,
@@ -86,6 +92,7 @@ pub fn covered(s: &App) -> bool {
 /// Runs before each frame. In the chats `swapped` something came or went that stands in the text box's place.
 /// Returns whether the keyboard goes somewhere.
 pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
+    unseen(s, tx);
     follow(s, tx);
     hold(s, tx);
     let lost = std::mem::take(&mut s.keyboard.lost) && tx.focused_path().is_none();
@@ -101,6 +108,36 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     let goes = chat.is_some();
     chat.into_iter().for_each(|chat| hand_over(s, chat, tx));
     goes
+}
+
+/// A key that nothing took. Of what is gone since the last look here, a word may still be on its way: it goes on in the
+/// message that it was meant for.
+pub fn key(s: &mut App, ev: &KeyEvent) -> bool {
+    if !s.keyboard.lost || s.page != Page::Talk || covered(s) {
+        return false;
+    }
+    let chat = match &s.keyboard.place {
+        // Of a thread that has no text box any more, too: its words are kept.
+        Some(place) if !place.answers => s.text_box.state.drafts().map(|draft| draft.session.clone()).find(|chat| {
+            let foot = foot_key(chat);
+            !::approvals::is_card(&place.path) && place.path.split('/').any(|part| part == foot)
+        }),
+        _ => Some(s.talks_in().to_owned()).filter(|chat| s.writes_in(chat)),
+    };
+    chat.is_some_and(|chat| approvals::writes_on(s, &chat, ev))
+}
+
+/// A chat that isn't drawn gets no keyboard while something else has it. It would take it as soon as it is drawn.
+fn unseen(s: &mut App, tx: &Tx) {
+    if tx.focused_path().is_none() || covered(s) {
+        return;
+    }
+    let chats = s.chats();
+    let drafts = s.text_box.state.drafts().filter(|draft| draft.edit.focused && !chats.contains(&draft.session));
+    let gone: Vec<String> = drafts.map(|draft| draft.session.clone()).collect();
+    for chat in gone {
+        s.text_box.state.draft_mut(&chat).expect("it has a draft").edit.focused = false;
+    }
 }
 
 /// Agents leave alone what the person types in on the display.
@@ -135,6 +172,9 @@ fn is_place(path: &str, tx: &Tx) -> bool {
 /// Gives the keyboard to what waits in `chat`, or else to where the person typed or read before they answered, or else to
 /// the text box.
 fn hand_over(s: &mut App, chat: String, tx: &mut Tx) {
+    if to_answer(s, tx) {
+        return;
+    }
     if to_card(s, &chat, tx) {
         return;
     }
@@ -145,6 +185,24 @@ fn hand_over(s: &mut App, chat: String, tx: &mut Tx) {
         }
         None => to_text_box(s, &chat, tx),
     }
+}
+
+/// The question that the person was answering in their own words may stand in another chat now. Their words went along, so
+/// they go on there.
+fn to_answer(s: &mut App, tx: &mut Tx) -> bool {
+    let Some(place) = s.keyboard.place.as_ref().filter(|place| !place.answers) else { return false };
+    let Some(field) = ::approvals::answer_field(&place.path) else { return false };
+    let asks =
+        |chat: &String| approvals::card(s, chat).is_some_and(|card| place.path.split('/').any(|part| part == card));
+    // For a frame it counts for both chats.
+    let Some(chat) = s.chats().into_iter().find(asks) else { return false };
+    if s.keyboard.looked == MOVES {
+        return false;
+    }
+    tx.focus_in(foot_key(&chat), field, false);
+    tx.wake_after(Duration::from_millis(16));
+    (s.keyboard.lost, s.keyboard.looked) = (true, s.keyboard.looked + 1);
+    true
 }
 
 /// The text box takes the keyboard back, and a thread has none.
@@ -170,6 +228,9 @@ fn follow(s: &mut App, tx: &mut Tx) {
         && tx.focused_path().is_none()
     {
         to_text_box(s, &chat, tx);
+    }
+    if tx.focused_path().is_some() {
+        s.keyboard.looked = 0;
     }
     let Some(path) = tx.focused_path() else {
         // A quick click on an answer isn't seen on the card: all that shows is that nothing has the keyboard.

@@ -267,6 +267,12 @@ pub fn is_card(path: &str) -> bool {
     card::leads_here(path)
 }
 
+/// The key of the field for an answer in one's own words that Rune's path `path` leads into. It is the same in whichever
+/// chat the question stands.
+pub fn answer_field(path: &str) -> Option<String> {
+    question::field_at(path)
+}
+
 /// The key of the card that stands there, to give it the keyboard.
 pub fn card<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<String> {
     let first = waiting(s, session, directory).first().map(|request| request.id.clone());
