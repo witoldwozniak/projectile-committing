@@ -414,6 +414,30 @@ fn an_unknown_session_is_asked_about_until_it_is_known() {
     assert!(asked.has(&code, "lookup ses_new"));
 }
 
+/// OpenCode's client makes a session without an id of an answer that has none in it.
+#[test]
+fn an_answer_without_a_session_is_none_and_the_question_stays_open() {
+    let (mut code, asked) = asking();
+    let mut window = Window::default();
+    code.hear_lists(Vec::new());
+    window.hear(&mut code);
+    asked.take(&code);
+    code.send(Command::LookUp { session: ROOT.into() });
+    assert!(asked.has(&code, "lookup ses_root"));
+    code.hear(Incoming::Info(theirs::parse_session(&Value::Null)));
+    window.hear(&mut code);
+    assert!(window.0.session("").is_none());
+    code.questions_grow_old();
+    code.alarm_rings();
+    let again = asked.take(&code);
+    assert!(again.contains(&"lookup ses_root".to_owned()) && !again.contains(&"lookup ".to_owned()), "{again:?}");
+    // Nor when everything is read again after a lost connection.
+    code.hear(Incoming::Reconnected);
+    code.hear_lists(Vec::new());
+    let again = asked.take(&code);
+    assert!(!again.iter().any(|asked| asked.ends_with(' ')), "{again:?}");
+}
+
 #[test]
 fn a_session_that_changes_while_it_is_asked_about_is_asked_about_once_more() {
     let (mut code, asked) = asking();
