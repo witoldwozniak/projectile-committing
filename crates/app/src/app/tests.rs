@@ -2154,6 +2154,45 @@ fn a_pdf_on_the_display_is_opened_by_its_part() {
     assert!(app.pdf(&key("/two")).is_some() && app.pdf(&key("/work")).is_some());
 }
 
+/// The overview is asked for while the window shows Home, kept in `window.json`, and says by itself what went wrong.
+#[test]
+fn the_overview_is_written_while_the_user_looks_at_home() {
+    use types::tracker::{Author, Content, Project, ProjectState, Report, Update as Tracked, sample};
+    let (mut app, asked) = asking_in("/work", true);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    app.store.apply(Update::Limits(Vec::new()));
+    let project = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let report = Report {
+        project: "project_1".into(),
+        now: "The lamp turns.".into(),
+        waits: String::new(),
+        next: String::new(),
+    };
+    let records = vec![
+        sample("project_1", Author::User, 1, Content::Project(project)),
+        sample("report_1", Author::Agent(ROOT.into()), 2, Content::Report(report)),
+    ];
+    app.store.records.apply(Tracked::All(records.clone()));
+    overview::hear_tracker(&mut app, &Tracked::All(records), &mut Tx::default());
+
+    app.poll(0.0, &mut Tx::default());
+    asked.take(&app.agents);
+    app.poll(5.0, &mut Tx::default());
+    assert!(asked.has(&app.agents, "other call"));
+    let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Failed("Usage limit reached".into()) };
+    let waits = |app: &App| (0..1000).map(Ticket).find(|ticket| overview::shows_itself(app, &refused(*ticket)));
+    let model = ModelChoice { provider: "standin".into(), id: "standin".into(), effort: None };
+    let spent = vec![types::Spent { model, ..types::Spent::default() }];
+    let ticket = waits(&app).expect("the window asked with which model the report was written");
+    app.hear(&Update::Usage { ticket, spent }, &mut Tx::default());
+    app.poll(6.0, &mut Tx::default());
+    let ticket = waits(&app);
+    app.hear(&refused(ticket.expect("a model was asked")), &mut Tx::default());
+    assert_eq!(app.problem, None, "it stands in the overview");
+    let kept = Kept::read(app.kept.folder().to_owned()).unwrap();
+    assert_eq!(kept.part(::overview::PART).unwrap()["failed"]["project_1"]["why"], "Usage limit reached");
+}
+
 /// A killed team takes its server along, and the next one has another password.
 #[test]
 fn a_window_whose_team_ended_says_so_and_whether_there_is_another_one() {
