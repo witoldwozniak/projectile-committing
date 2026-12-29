@@ -1112,6 +1112,19 @@ fn whoever_closes_something_with_a_key_goes_on_in_the_text_box() {
     assert_eq!(text(&drawn, HERE), "here and on");
 }
 
+/// Another line above it, such as that the server is away, doesn't take the keyboard from its button.
+#[test]
+fn whoever_is_on_the_button_of_a_message_stays_there_when_another_comes_above_it() {
+    let mut drawn = as_it_runs(THERE);
+    drawn.update(|s, _| s.problem = Some("Something is wrong.".into()));
+    frames(&mut drawn);
+    drawn.update(|s, _| (s.store.offline, s.store.trouble) = (None, Vec::new()));
+    goes_to(&mut drawn, "close-problem");
+    drawn.update(|s, _| s.store.trouble = vec!["The server is slow.".into()]);
+    frames(&mut drawn);
+    assert!(has_keyboard(&drawn).is_some_and(|(path, _)| path.ends_with("close-problem")));
+}
+
 /// They let go of the keyboard, and it stays so. No key presses anything then.
 #[test]
 fn a_click_on_nothing_leaves_the_keyboard_nowhere() {

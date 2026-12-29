@@ -127,6 +127,8 @@ export function connect(editor: Editor): () => void {
   let sending: Promise<void> | undefined
   let over = false
   let told = false
+  // The words about that which are still on their way.
+  let telling: Promise<unknown> = Promise.resolve()
   // The window has asked this page to finish, so it waits by itself and may end it.
   let finishing = false
   let closing = false
@@ -171,10 +173,13 @@ export function connect(editor: Editor): () => void {
     const busy = editor.busy() || ((told || finishing) && (touched || !!sending))
     if (busy === told || !viewer || over) return
     told = busy
-    post(`busy?viewer=${viewer}&now=${Number(busy)}`, "").catch(() => {
-      // Told anew with the next change.
-      told = !busy
-    })
+    // One after the other: each has a connection of its own, and the window believes the last one that arrives.
+    telling = telling
+      .then(() => post(`busy?viewer=${viewer}&now=${Number(busy)}`, ""))
+      .catch(() => {
+        // Told anew with the next change.
+        if (told === busy) told = !busy
+      })
   }
 
   /** Tells the window what is open, so that the words outlive this page. */
@@ -192,7 +197,8 @@ export function connect(editor: Editor): () => void {
   }
 
   function changed() {
-    if (shows) return
+    // Nothing that comes before the file is the user's, and the file waits until nothing is left to be sent.
+    if (shows || turn < 0) return
     // The file was opened again, and somebody goes on.
     if (!finishing) closing = false
     touched = true
@@ -253,10 +259,14 @@ export function connect(editor: Editor): () => void {
         continue
       }
       finishing = closing = true
-      await editor.finish?.()
-      changed()
-      while ((touched || sending) && !over) await wait(10)
+      // Before the first turn the editor may not be there, and the user can't have done anything.
+      if (turn >= 0) {
+        await editor.finish?.()
+        changed()
+        while ((touched || sending) && !over) await wait(10)
+      }
       await tellOpen()
+      await telling
       finishing = false
       await post(`finished?viewer=${viewer}`, "").catch(() => undefined)
     }
