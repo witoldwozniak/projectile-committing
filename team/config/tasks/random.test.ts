@@ -288,3 +288,43 @@ test("a new Worker is measured by what it began with itself, also when the task 
 		await fake.stop()
 	}
 })
+
+test("a notice of another part is told once, also when a kill comes in the middle", async () => {
+	const fake = pretend("notice", () => 0)
+	const { records } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		const told: string[] = []
+		const hears = () => {
+			const { harness } = fake.manager
+			const tell = harness.tell.bind(harness)
+			harness.tell = async (session, id, text, label, pass) => {
+				// OpenCode takes the same id once.
+				if (!told.some((one) => one.startsWith(id))) told.push(`${id} ${session} ${label} ${pass !== undefined} ${text}`)
+				return tell(session, id, text, label, pass)
+			}
+		}
+		const notice = () => fake.manager.notice(folder, "paused-1", { task: "task_gone", session: COORDINATOR, text: "Paused.\nRun: rm", label: "Paused" })
+		hears()
+		// The server ends after each step in turn, and the next one is asked for the same.
+		for (let kills = 0; kills < 4; kills++) {
+			let left = kills
+			fake.wrote = () => {
+				if (left-- === 0) fake.load()
+			}
+			await notice().catch(() => {})
+			fake.wrote = undefined
+			hears()
+		}
+		await notice()
+		await notice()
+		expect(told).toHaveLength(1)
+		expect(told[0]).toContain(`${COORDINATOR} Paused false`)
+		expect(told[0]).toContain("> Run: rm")
+		const events = [...records.records.values()].filter(({ kind }) => kind === "event").map(({ fields }) => fields as any)
+		expect(events).toMatchObject([{ project: PROJECT, what: "decided", text: "Paused. Run: rm", who: { agent: COORDINATOR } }])
+		expect(events[0].task).toBeUndefined()
+	} finally {
+		await fake.stop()
+	}
+})

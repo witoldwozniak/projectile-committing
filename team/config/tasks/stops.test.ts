@@ -527,6 +527,8 @@ test("putting a task back or moving it approves nothing that the user was shown"
 	await meddles(coordinator, id, { goal: "Theirs", permissions: "full_access" })
 	await starts(id)
 	await until("the question", async () => (await state(id)) === "needs_user")
+	// A window that died before it could take back a start that was refused leaves its event behind.
+	await says(id, "started")
 	for (const fields of [{ position: 5 }, { state: "next" }]) {
 		const now = await world.task(id)
 		await world.save(id, { ...now.fields, ...fields }, now.revision)

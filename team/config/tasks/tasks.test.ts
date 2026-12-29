@@ -110,11 +110,15 @@ test("what a task names has to be there, and nothing is left behind otherwise", 
 test("a task ends as failed, or as waiting for the user, and the Coordinator can have the Worker go on", async () => {
 	const { folder } = await world.project("ends")
 	const coordinator = await world.session(folder)
-	world.work("Find the key", end("needs_user", "Which door is it for?"))
+	// With a check too, which mustn't take the question's place in the window.
+	const question = `Which door is it for?\n${"- One of many doors, with all that is known about it.\n".repeat(20)}Say its color.`
+	world.work("Find the key", { tools: [{ name: "task_end", input: { state: "needs_user", summary: question, check: "I looked at all doors." } }] })
 	const id = await started(coordinator, { goal: "Find the key" })
 	const worker = await sessionOf(id)
 	await until("the question", async () => (await heard(coordinator)).some((text) => text.includes("> Which door is it for?")))
 	expect(await state(id)).toBe("needs_user")
+	const asked = (await events(id, 2)).at(-1)
+	expect([asked.what, asked.text, asked.why]).toEqual(["asked", `Find the key: ${question}`, undefined])
 	world.answer("It is the red door", end("failed", "There is no key."))
 	await world.use(coordinator, "task_go_on", { task: id, text: "It is the red door" })
 	await until("the task to fail", async () => (await state(id)) === "failed")
