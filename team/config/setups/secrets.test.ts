@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { type Token, TOKEN, Secrets } from "./secrets.ts"
+import { AGENTS, type Token, TOKEN, Secrets } from "./secrets.ts"
 import { AGENTS_TOKEN } from "./setup.ts"
 import { PASS_TOKEN, PROGRAMS, SECRET } from "./stand-ins.ts"
 
@@ -14,11 +14,18 @@ let home: string
 let shared: Token
 const file = (name: string) => join(home, name)
 const day = (from: number) => new Date(Date.now() + from * 86_400_000).toISOString().slice(0, 10)
-const secrets = (token?: string) => new Secrets(() => ({ PATH: `${home}:${process.env.PATH}`, STANDINS: home, HOME: home, [TOKEN]: token }), join(home, "data/proton-pass"), () => AGENTS_TOKEN, shared)
+/** As after a start of the app, which found this. */
+const secrets = (token?: string, listed?: string) => new Secrets(() => ({ PATH: `${home}:${process.env.PATH}`, STANDINS: home, HOME: home, [TOKEN]: token, [AGENTS]: listed }), join(home, "data/proton-pass"), () => AGENTS_TOKEN, shared)
 const saves = (text: string) => writeFileSync(file("pass-saved"), `${text}\n`)
 const calls = () => (existsSync(file("log")) ? readFileSync(file("log"), "utf8").trim().split("\n") : [])
 /** Until when the stand-in's account has the agents. */
-const agents = (...all: [string, string][]) => writeFileSync(file("pass-agents"), all.map(([name, ends], at) => `- [pat_${at}]: ${name} (expires: ${ends})\n`).join(""))
+const agents = (...all: [string, string][]) => {
+	const text = all.map(([name, ends], at) => `- [pat_${at}]: ${name} (expires: ${ends})\n`).join("")
+	writeFileSync(file("pass-agents"), text)
+	return text
+}
+/** What was asked of the user's own sign-in. */
+const asked = () => calls().filter((call) => /^agent |projectile-committing-agents/.test(call))
 const problem = async (of: Promise<unknown>) => of.then(() => expect.unreachable("it worked"), (error: Error) => error.message)
 
 beforeEach(() => {
@@ -32,24 +39,37 @@ afterEach(() => rmSync(home, { recursive: true, force: true }))
 
 test("without a token the message names the secret, what it stops, and the one place that helps", async () => {
 	const said = await problem(secrets().read(LAMP))
-	expect(said).toBe(`No command of an agent runs in this project now, because the secret for LAMP_TOKEN can't be read. Agents aren't signed in to Proton Pass, because their token isn't at ${AGENTS_TOKEN}. The page "What agents have to work with" of this project says under "Secrets" what to do.`)
-	expect(await secrets().signIn()).toEqual({ state: "missing", why: expect.stringContaining("isn't at") })
+	expect(said).toBe(`No command of an agent runs in this project now, because the secret for LAMP_TOKEN can't be read. Agents aren't signed in to Proton Pass. The app found no token for them at ${AGENTS_TOKEN} when it started, or when you last pressed "Check". The page "What agents have to work with" of this project says under "Secrets" what to do.`)
+	expect(await secrets().signIn()).toEqual({ state: "missing", why: expect.stringContaining("found no token") })
 })
 
-test("a token that is saved while the team runs is used without a new start, by the next thread or a click", async () => {
-	const one = secrets()
-	await problem(one.read(LAMP))
+test("the user's own sign-in is used at their click and never by itself", async () => {
 	saves(`PROTON_PASS_PERSONAL_ACCESS_TOKEN=${PASS_TOKEN}`)
-	// Not by each command that fails: the user's sign-in is asked once in a thread.
-	const asked = calls().length
+	agents(["lamps", day(3)])
+	// Without a token, with one that is refused, and with one that works: new threads, commands, the page and the notice.
+	for (const token of [undefined, "pst_ended::KEY", PASS_TOKEN]) {
+		const one = secrets(token, token && agents(["lamps", day(3)]))
+		for (let thread = 0; thread < 3; thread++) {
+			one.forget()
+			await one.read(LAMP).catch(() => {})
+			await one.signIn()
+			one.endsSoon()
+		}
+		expect([token, asked()]).toEqual([token, []])
+		rmSync(file("data/proton-pass"), { recursive: true, force: true })
+	}
+	await secrets().check()
+	expect(asked()).toEqual([`item view ${AGENTS_TOKEN}`, "agent list --output human"])
+})
+
+test("a token that is saved while the app runs counts from the click on, in every folder and thread", async () => {
+	const [one, other] = [secrets(), secrets()]
 	await problem(one.read(LAMP))
-	expect(calls().slice(asked).filter((call) => call.includes("projectile-committing-agents"))).toEqual([])
-	one.forget()
+	saves(PASS_TOKEN)
+	await problem(one.read(LAMP))
+	expect(await one.check()).toMatchObject({ state: "works" })
 	expect(await one.read(LAMP)).toEqual({ LAMP_TOKEN: SECRET })
-	// The other folders of the server have it too, and hide it.
-	const other = secrets()
 	rmSync(file("data/proton-pass/in"))
-	rmSync(file("pass-saved"))
 	expect(await other.read(LAMP)).toEqual({ LAMP_TOKEN: SECRET })
 	expect(other.values).toContain(PASS_TOKEN)
 })
@@ -85,42 +105,31 @@ test("a renewed token takes the place of the one before, also while that one's s
 
 test("the user hears a week before that the token ends, and afterwards that it has ended", async () => {
 	for (const [left, soon] of [[90, false], [8, false], [7, true], [0, true]] as const) {
-		agents(["lamps", day(left)])
-		shared.asked = undefined
-		const one = secrets(PASS_TOKEN)
+		shared = { all: new Set() }
+		const one = secrets(PASS_TOKEN, agents(["lamps", day(left)]))
 		expect(await one.signIn()).toEqual({ state: "works", ends: day(left) })
 		expect([left, one.endsSoon()]).toEqual([left, soon ? day(left) : undefined])
 	}
-	agents(["lamps", day(-1)])
-	shared.asked = undefined
-	await secrets(PASS_TOKEN).signIn()
-	// It isn't taken any more, also after a new start.
+	shared = { all: new Set() }
+	await secrets(PASS_TOKEN, agents(["lamps", day(-1)])).signIn()
+	// It isn't taken any more, also after a new start that couldn't ask for the day.
 	writeFileSync(file("pass-good"), `${RENEWED}\n`)
 	shared = { all: new Set() }
 	const ended = secrets(PASS_TOKEN)
 	expect(await ended.signIn()).toEqual({ state: "ended", ends: day(-1), why: `The agents' token for Proton Pass ended on ${day(-1)}.` })
 	expect(await problem(ended.read(LAMP))).toContain(`the secret for LAMP_TOKEN can't be read. The agents' token for Proton Pass ended on ${day(-1)}. The page`)
 	expect(ended.endsSoon()).toBeUndefined()
+	// The day was that of another token.
+	shared = { all: new Set() }
+	expect(await secrets(RENEWED).signIn()).toEqual({ state: "works" })
 })
 
-test("an unknown end stays unknown, and holds nothing up", async () => {
-	for (const lists of ["", "something else\n", `- [pat_1]: lamps (expires: never)\n`]) {
-		writeFileSync(file("pass-agents"), lists)
-		shared.asked = undefined
-		expect(await secrets(PASS_TOKEN).signIn()).toEqual({ state: "works" })
+test("a day that can't be told stays unknown", async () => {
+	for (const listed of [undefined, "", "something else\n", "- [pat_1]: lamps (expires: never)\n", agents(["other", day(9)])]) {
+		shared = { all: new Set() }
+		expect([listed, await secrets(PASS_TOKEN, listed).signIn()]).toEqual([listed, { state: "works" }])
 	}
 	// Of two with one name, the first that ends.
-	agents(["lamps", day(50)], ["lamps", day(20)])
-	shared.asked = undefined
-	expect((await secrets(PASS_TOKEN).signIn()).ends).toBe(day(20))
-	// Asked once a day.
-	const asked = calls().filter((call) => call.startsWith("agent list")).length
-	await secrets(PASS_TOKEN).signIn()
-	expect(calls().filter((call) => call.startsWith("agent list")).length).toBe(asked)
-	const slow = readFileSync(file("pass-cli"), "utf8").replace('"agent list --output human")', '"agent list --output human") sleep 3;')
-	writeFileSync(file("pass-cli"), slow)
-	shared.asked = undefined
-	const start = Date.now()
-	expect(await secrets(PASS_TOKEN).read(LAMP)).toEqual({ LAMP_TOKEN: SECRET })
-	expect(Date.now() - start).toBeLessThan(2000)
+	shared = { all: new Set() }
+	expect((await secrets(PASS_TOKEN, agents(["lamps", day(50)], ["lamps", day(20)])).signIn()).ends).toBe(day(20))
 })

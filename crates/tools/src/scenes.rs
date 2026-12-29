@@ -223,8 +223,7 @@ pub(crate) fn without_pass(look: Look, state: PassState, why: &str) -> Window {
     stage
 }
 
-pub(crate) const MISSING: &str =
-    "Agents aren't signed in to Proton Pass, because their token isn't at pass://agents/lighthouse/token.";
+pub(crate) const MISSING: &str = "Agents aren't signed in to Proton Pass. The app found no token for them at pass://agents/lighthouse/token when it started, or when you last pressed \"Check\".";
 
 fn secrets_alone(s: &Window, _: &mut Cx<Window>) -> El {
     let list = crate::page::secrets_of(s, Some(LIGHTHOUSE));

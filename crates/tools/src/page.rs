@@ -543,8 +543,13 @@ impl<H: ToolsHost> Page<'_, H> {
                 decide(s, &home, "check_sign_in", json!({}));
             }
         });
-        let last = "Looks whether the token is there and works. It isn't shown, and nothing has to be started again.";
-        let last = row().w_full().items_center().gap(space::S).child(check).child(small(last.into(), look.muted));
+        let last = "Saved it? Press Check. It looks with your own sign-in at Proton Pass whether the token is there and works, and until when, and doesn't show it. Without that, the token counts from the next start of the app.";
+        let last = row()
+            .w_full()
+            .items_center()
+            .gap(space::S)
+            .child(check)
+            .child(words(last.into(), text::SMALL, look.muted).grow(1.0).min_w(0.0).wrap());
         let warns = words(format!("{head} {stops}"), text::BODY, look.waits).w_full().wrap_anywhere();
         Some(
             col()

@@ -34,6 +34,7 @@ sed -n 's/^export \\([A-Z_]*\\)=\\(.*\\)$/"\\1": "\\2",/p' .envrc | tr -d '\\n' 
 	// With the user's own sign-in it only shows what is in these files, and nothing else may be asked of it.
 	"pass-cli": `[ "$1" = --version ] && { echo "pass-cli 2.1.0"; exit; }
 if [ -z "$PROTON_PASS_SESSION_DIR" ]; then
+	echo "$*" >> "$STANDINS/users-own"
 	case "$*" in
 	"item view pass://Agents/projectile-committing-agents/token") cat "$STANDINS/pass-saved" 2>/dev/null || { echo "no such item" >&2; exit 1; };;
 	"agent list --output human") cat "$STANDINS/pass-agents" 2>/dev/null;;

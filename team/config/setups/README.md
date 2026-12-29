@@ -81,21 +81,29 @@ pass-cli agent create projectile-committing --expiration 3m --vault Agents
 It prints a token once. Save it in Proton Pass, in the vault `Agents`, as an item `projectile-committing-agents` with a field
 `token`, or elsewhere, and name the place on the page for all projects.
 
-`team/start.ts` reads it from there at each start, doesn't write it down, and hands it to the server in the variable
-`PROJECTILE_COMMITTING_PASS_TOKEN`, which reaches no command of an agent. When that token is missing or isn't taken, the plugin
-looks at the place itself: once in each new thread, and when the user clicks "Check". So nothing has to be started again. The plugin
-signs in with it in a folder of its own (`~/.local/share/projectile-committing/proton-pass`), and every `pass-cli` that an
-agent runs uses that sign-in too.
+Then press "Check" on the page, and it counts at once. Without that it counts from the next start of the app.
+
+**Your own sign-in is used at two moments only: when the app starts, and when you press "Check".** At both, two commands run with
+it, and both only look:
+
+- `pass-cli item view` with the token's place, `pass://Agents/projectile-committing-agents/token` or the one that you named.
+- `pass-cli agent list --output human`, which tells the day on which the token ends. The agents' sign-in can't ask for that.
+
+It is never used by itself, by a timer, for a new thread or because of an agent, and no secret of a project is read with it. No
+agent can bring about the click: the plugin's calls need the server's password, and no tool leads to them. What makes, changes or
+deletes something in Proton Pass is a command that you copy and run yourself.
+
+`team/start.ts` doesn't write the token down. It hands it to the server in the variable `PROJECTILE_COMMITTING_PASS_TOKEN`, and
+that list in `PROJECTILE_COMMITTING_PASS_AGENTS`. Neither reaches a command of an agent. The plugin signs in with the token in a
+folder of its own (`~/.local/share/projectile-committing/proton-pass`), and every `pass-cli` that an agent runs uses that sign-in
+too.
 
 **While a secret can't be read, no command of an agent runs in a project that has one.** The message names the secret and the page.
 
 **The token ends**, with the command above after 3 months. Then those commands stop until there is a new one:
 `pass-cli agent renew projectile-committing --expiration 3m`, saved in the place of the old one. The page shows the day, and the
-project's timeline says it a week before. The day comes from `pass-cli agent list`, which only your own sign-in can ask. When you
-aren't signed in yourself, or it answers something else than its documentation says, the page says that the day isn't known.
-
-Your own sign-in is used for these two things only, both of which only look: `pass-cli item view` of the token's place, and
-`pass-cli agent list`. What makes, changes or deletes something in Proton Pass is a command that you copy and run yourself.
+project's timeline says it a week before, both from the last start or "Check". When the list looks different from what the
+documentation of `pass-cli` says, the page says that the day isn't known.
 
 ## Try it
 

@@ -120,7 +120,7 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	need("gh", "Install it with `sudo dnf install gh`.")
 	const password = crypto.randomUUID()
 	const env = await environment(await token(signal), password)
-	const { found: agentsPass, says } = await passToken(signal)
+	const { found: agentsPass, agents, says } = await passToken(signal)
 	if (!existsSync(project)) {
 		console.log(`Getting a working copy of ${REPOSITORY} for the team`)
 		// Under its own name only when it's complete.
@@ -132,7 +132,7 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	await free(signal)
 	await before?.(password)
 	// Only the server gets it, and none of the other programs.
-	return { server: serve({ ...env, PROJECTILE_COMMITTING_PASS_TOKEN: agentsPass }), env, password, says }
+	return { server: serve({ ...env, PROJECTILE_COMMITTING_PASS_TOKEN: agentsPass, PROJECTILE_COMMITTING_PASS_AGENTS: agents }), env, password, says }
 }
 
 /** Opens a window of the team that runs already, or starts the team and stays until it's stopped. */
@@ -464,8 +464,10 @@ async function token(signal?: AbortSignal) {
 }
 
 /** The agents' own token for Proton Pass, with which they read the secrets of projects and only those. It is for the plugin in config/setups, which keeps it from every command. Without one
- * the team works, and a project with secrets says what is missing (config/setups/secrets.ts). */
-async function passToken(signal?: AbortSignal): Promise<{ found?: string; says?: string }> {
+ * the team works, and a project with secrets says what is missing (config/setups/secrets.ts). `agents` is what Proton Pass lists of
+ * all agents, with the days on which their tokens end: only the user's own sign-in can ask for that, and it is used for nothing
+ * else than what stands here and in `Secrets.check`. */
+async function passToken(signal?: AbortSignal): Promise<{ found?: string; agents?: string; says?: string }> {
 	const given = process.env.PROJECTILE_COMMITTING_PASS_TOKEN
 	if (given) return { found: given }
 	if (!Bun.which("pass-cli")) return {}
@@ -481,7 +483,14 @@ async function passToken(signal?: AbortSignal): Promise<{ found?: string; says?:
 		needed = [general, ...Object.values(projects)].some(({ secrets }) => Object.keys(secrets).length > 0)
 		// The page for all projects says where it is.
 		const found = (await run(["pass-cli", "item", "view", place], { capture: true, limit: desktop ? PASS_MS : undefined, signal })).trim()
-		if (/^(PROTON_PASS_PERSONAL_ACCESS_TOKEN=)?pst_\S+$/.test(found)) return { found }
+		if (/^(PROTON_PASS_PERSONAL_ACCESS_TOKEN=)?pst_\S+$/.test(found)) {
+			const agents = await run(["pass-cli", "agent", "list", "--output", "human"], { capture: true, limit: PASS_MS, signal }).catch((problem) => {
+				if (signal?.aborted) throw problem
+				// Only the page needs it, and says when the day isn't known.
+				return undefined
+			})
+			return { found, agents }
+		}
 		return without(`${place} doesn't hold a token of \`pass-cli agent create\`.`)
 	} catch (problem) {
 		if (!(problem instanceof Problem || problem instanceof SetupProblem) || signal?.aborted) throw problem

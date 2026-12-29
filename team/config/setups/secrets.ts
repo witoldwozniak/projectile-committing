@@ -2,9 +2,11 @@
 // there (https://protonpass.github.io/pass-cli/commands/agent/), and a project's secrets are read with nothing else. A value is
 // never an argument of a program, because every user of the computer can read those.
 //
-// The user's own sign-in is used for two things that only it can tell, and only to look: the agents' token at the place where the
-// user saved it, as team/start.ts does, and the day on which that token ends.
+// The user's own sign-in is used at two moments only: at the start of the app (team/start.ts), and when the user clicks "Check" on
+// the page (`check`). Never by itself, and never because an agent did something. Then it only looks, at what nothing else can tell:
+// the agents' token at the place where the user saved it, and the days on which the tokens of agents end.
 
+import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
@@ -13,6 +15,8 @@ import { AGENTS_TOKEN, dataFolder, Problem } from "./setup.ts"
 
 /** Holds the token that `pass-cli agent create` prints, in the surroundings of the server. No command of an agent gets it. */
 export const TOKEN = "PROJECTILE_COMMITTING_PASS_TOKEN"
+/** Holds what `pass-cli agent list` said at the start. No command of an agent gets that either. */
+export const AGENTS = "PROJECTILE_COMMITTING_PASS_AGENTS"
 /** What Proton Pass writes into the log of the agent's reads. */
 const REASON = "Projectile Committing starts a thread that needs it"
 const LIMIT = 30_000
@@ -32,8 +36,10 @@ export interface Token {
 	value?: string
 	/** Every one that was read, to hide them. */
 	all: Set<string>
-	/** The day on which the user's sign-in was last asked for the end. */
-	asked?: string
+	/** What `pass-cli agent list` said at the user's last click. */
+	agents?: string
+	/** Whether the day was looked up in that. */
+	learned?: boolean
 }
 const SHARED: Token = { all: new Set() }
 
@@ -80,17 +86,12 @@ export class Secrets {
 	/** Reads them again when they are needed next: a new thread begins, and they may have changed. */
 	forget() {
 		this.#known.clear()
-		this.#mayLook = true
 	}
-
-	/** The user may have saved a token since the last look. It is looked for once in each new thread, and when they click. */
-	#mayLook = true
 
 	/** How it is with the agents' sign-in. */
 	async signIn(): Promise<SignIn> {
 		try {
 			await this.#signedIn()
-			await this.#learning
 			const ends = this.#ends()
 			return { state: "works", ...(ends && { ends }) }
 		} catch (problem) {
@@ -100,7 +101,8 @@ export class Secrets {
 		}
 	}
 
-	/** The user says that they saved a token. Takes the one that is there now, whatever was used before. */
+	/** The user clicked: they saved a token. Takes the one that is there now, whatever was used before. Nothing else may call this,
+	 * because it uses their own sign-in. */
 	async check(): Promise<SignIn> {
 		await this.#signingIn?.catch(() => {})
 		this.#program()
@@ -108,9 +110,9 @@ export class Secrets {
 		if (!token) throw new Problem(why!)
 		if (token !== this.#current()) await this.#pass(["logout"])
 		this.token.value = token
-		this.token.asked = undefined
+		this.token.agents = (await this.#asUser(["agent", "list", "--output", "human"])).out
+		this.token.learned = false
 		this.forget()
-		this.#mayLook = false
 		return this.signIn()
 	}
 
@@ -164,19 +166,11 @@ export class Secrets {
 
 	async #signIn() {
 		this.#program()
-		if ((await this.#pass(["info"])).exit === 0) return this.#learns()
+		if ((await this.#pass(["info"])).exit === 0) return this.#learn()
 		const token = this.#current()
 		const refused = token === undefined ? undefined : await this.#login(token)
-		if (token !== undefined && refused === undefined) return this.#learns()
-		if (this.#mayLook) {
-			this.#mayLook = false
-			const { token: saved } = await this.#saved()
-			if (saved && saved !== token && (await this.#login(saved)) === undefined) {
-				this.token.value = saved
-				return this.#learns()
-			}
-		}
-		if (refused === undefined) throw new NoSignIn("missing", `Agents aren't signed in to Proton Pass, because their token isn't at ${this.kept()}.`)
+		if (token !== undefined && refused === undefined) return this.#learn()
+		if (refused === undefined) throw new NoSignIn("missing", `Agents aren't signed in to Proton Pass. The app found no token for them at ${this.kept()} when it started, or when you last pressed "Check".`)
 		const ends = this.#ends()
 		if (ends !== undefined && ends <= today()) throw new NoSignIn("ended", `The agents' token for Proton Pass ended on ${ends}.`)
 		throw new NoSignIn("refused", `Proton Pass doesn't take the agents' token.${ends === undefined ? " It may have ended: each counts only for the time that it was made for." : ""}${refused}`)
@@ -202,21 +196,13 @@ export class Secrets {
 		return { token }
 	}
 
-	#learning: Promise<void> | undefined
-
-	/** No secret waits for it: the user's sign-in may take its time, or ask them something. */
-	#learns() {
-		this.#learning = this.#learn().catch((problem) => console.error("setups: the end of the agents' token isn't known:", problem instanceof Error ? problem.message : problem))
-	}
-
-	/** Asks once a day until when the token counts. Nothing depends on it, so what goes wrong here leaves the day unknown. */
+	/** Finds the day on which the token ends, in what was listed at the start or at the click. */
 	async #learn() {
-		if (this.token.asked === today()) return
-		this.token.asked = today()
+		const listed = this.token.agents ?? this.env()[AGENTS]
+		if (this.token.learned || !listed) return
+		this.token.learned = true
 		const name = /Personal Access Token: *(.+)/i.exec((await this.#pass(["info"])).out)?.[1]?.trim()
-		if (!name) return this.#keepEnd(undefined)
-		const { out } = await this.#asUser(["agent", "list", "--output", "human"])
-		const days = out.split("\n").flatMap((line) => {
+		const days = listed.split("\n").flatMap((line) => {
 			const [, one, ends] = /^\s*- \[[^\]]*\]: (.+) \(expires: (\d{4}-\d\d-\d\d)\b[^)]*\)\s*$/.exec(line) ?? []
 			return one === name ? [ends!] : []
 		})
@@ -228,14 +214,19 @@ export class Secrets {
 		return join(dirname(this.folder), "proton-pass-ends")
 	}
 
-	/** Kept over a restart: when the token has ended, nobody can ask for its name any more. */
+	/** Kept over a restart, with a mark of the token that it is about. */
 	#keepEnd(ends: string | undefined) {
-		writeFileSync(this.#endFile, ends ?? "", { mode: 0o600 })
+		writeFileSync(this.#endFile, `${this.#mark()} ${ends ?? ""}`, { mode: 0o600 })
+	}
+
+	#mark() {
+		return createHash("sha256").update(this.#current() ?? "").digest("hex")
 	}
 
 	#ends(): string | undefined {
 		try {
-			return /^\d{4}-\d\d-\d\d$/.exec(readFileSync(this.#endFile, "utf8"))?.[0]
+			const [mark, ends] = readFileSync(this.#endFile, "utf8").split(" ")
+			return mark === this.#mark() && /^\d{4}-\d\d-\d\d$/.test(ends ?? "") ? ends : undefined
 		} catch (problem) {
 			if ((problem as NodeJS.ErrnoException).code === "ENOENT") return undefined
 			throw problem
@@ -243,12 +234,12 @@ export class Secrets {
 	}
 
 	#asUser(words: string[]) {
-		const { [TOKEN]: _, ...env } = this.env()
+		const { [TOKEN]: _, [AGENTS]: __, ...env } = this.env()
 		return run(["pass-cli", ...words], { cwd: homedir(), env: { ...env, PROTON_PASS_SESSION_DIR: undefined, PROTON_PASS_PERSONAL_ACCESS_TOKEN: undefined }, limit: LIMIT })
 	}
 
 	#pass(words: string[], more: Env = {}) {
-		const { [TOKEN]: _, ...env } = this.env()
+		const { [TOKEN]: _, [AGENTS]: __, ...env } = this.env()
 		return run(["pass-cli", ...words], { cwd: this.folder, env: { ...env, ...own(this.folder), PROTON_PASS_AGENT_REASON: REASON, ...more }, limit: LIMIT })
 	}
 

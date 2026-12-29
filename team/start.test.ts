@@ -281,6 +281,8 @@ test("agents get their own sign-in for Proton Pass, and nothing else does", asyn
 		*command-center-github*) echo ghp_test;;
 		*pass://Other/lamps/token) echo pst_agents::KEY;;
 		login) echo "$PROTON_PASS_PERSONAL_ACCESS_TOKEN" > "$HOME/signed-in";;
+		info) [ -e "$HOME/signed-in" ] && echo "- Personal Access Token: lamps";;
+		"agent list --output human") [ -z "$PROTON_PASS_SESSION_DIR" ] && echo x >> "$HOME/listed"; echo "- [pat_1]: lamps (expires: 2099-01-02)";;
 		*pass://work/lamp/token) echo lamp-oil-4711;;
 		*) exit 1;; esac`,
 	)
@@ -289,6 +291,8 @@ test("agents get their own sign-in for Proton Pass, and nothing else does", asyn
 	await until("the window", () => windows().length === 1)
 	await build()
 	expect(written("signed-in")).toBe("pst_agents::KEY\n")
+	// The day on which it ends was asked for at the start, once.
+	expect([written("listed"), written(".local/share/projectile-committing/proton-pass-ends")]).toEqual(["x\n", expect.stringMatching(/^\w{64} 2099-01-02$/)])
 	expect(written("window-token")).toBe("\n")
 	expect(written("problems")).toBe("")
 })
