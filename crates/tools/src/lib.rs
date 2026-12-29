@@ -232,6 +232,9 @@ pub fn poll<H: ToolsHost>(s: &mut H, tx: &mut Tx) -> bool {
     if state.open != directory {
         state.open.clone_from(&directory);
         state.deleting = None;
+        // The page opens with the keyboard in no field, so nothing that was meant for elsewhere lands in one.
+        let rewritten = state.rewriting.iter_mut().map(|(_, words)| words);
+        state.fields.0.values_mut().chain(rewritten).for_each(|edit| edit.focused = false);
         directory.iter().for_each(|directory| _ = state.asked.remove(directory));
     }
     let Some(directory) = directory else { return changed };
@@ -283,6 +286,38 @@ mod tests {
         hear(&mut drawn.state, &Update::PluginsChanged, tx);
         poll(&mut drawn.state, tx);
         assert_eq!(count(&drawn.state), 3);
+    }
+
+    /// Somebody who left while they wrote there comes back, and begins to type before they saw where the cursor is.
+    #[test]
+    fn a_page_that_opens_again_gives_no_field_the_keyboard() {
+        for field in ["field-secret-place", "words-rule_new"] {
+            let shows = |s: &Window, cx: &mut rune::Cx<Window>| match s.place {
+                Place::Setup(_) => project(s, cx),
+                _ => rune::el(),
+            };
+            let mut stage = stage(Look::dark());
+            stage.place = Place::Setup(Some(HOME.into()));
+            let mut drawn = draw(stage, SIZE, shows);
+            let goes = |drawn: &mut Runtime<Window>, place: Place| {
+                drawn.update(|s, tx| {
+                    s.place = place;
+                    poll(s, tx);
+                });
+                (0..9).for_each(|_| _ = drawn.frame(0.1));
+            };
+            let on = |drawn: &Runtime<Window>| drawn.elements().iter().any(|one| one.focused && !one.exiting);
+            goes(&mut drawn, Place::Setup(Some(HOME.into())));
+            if field.starts_with("words") {
+                click(&mut drawn, "rewrite-rule_new");
+            }
+            click(&mut drawn, field);
+            drawn.frame(0.1);
+            assert!(on(&drawn), "{field}");
+            goes(&mut drawn, Place::Home);
+            goes(&mut drawn, Place::Setup(Some(HOME.into())));
+            assert!(drawn.find(field).is_some() && !on(&drawn), "{field}");
+        }
     }
 
     #[test]
