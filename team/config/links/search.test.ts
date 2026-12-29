@@ -1,11 +1,11 @@
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { World } from "../tasks/stand-ins.ts"
 import { files, search } from "./search.ts"
 
 const folder = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-search-")))
-afterAll(() => rmSync(folder, { recursive: true, force: true }))
 const ODD = ["a*.env", "a[b].env", "{x,y}.env", "what?.env", "back\\slash.env", "!not.env", " space .env", "-dash.env", "new\nline.env", "ż.env", "#hash.env"]
 const put = (path: string, text: string) => {
 	mkdirSync(dirname(join(folder, path)), { recursive: true })
@@ -17,7 +17,24 @@ const NEAR = ["ab.env", "x.env", "whatx.env", "deep/a.env", "deep/y.env"]
 for (const name of [...NEAR, "notes", ".hidden", ".git/kept", "deep/more/file"]) put(name, "lamp\n")
 
 const found = async (without: string[], wanted: object = {}, most = 1000) => (await search(folder, { pattern: "lamp", ...wanted }, without, most)).map(({ entry }) => entry.path).sort()
-const all = (await files(folder, undefined)).sort()
+let all: string[]
+let world: World
+const before = process.env.XDG_CACHE_HOME
+beforeAll(async () => {
+	// Where the computer has no such program, OpenCode unpacks its own at the first search.
+	world = await World.start()
+	world.quiet()
+	const { folder: project } = await world.project("search")
+	await world.use(await world.session(project, "builder"), "grep", { pattern: "lamp" })
+	process.env.XDG_CACHE_HOME = join(world.home, ".cache")
+	all = (await files(folder, undefined)).sort()
+}, 90_000)
+afterAll(async () => {
+	if (before === undefined) delete process.env.XDG_CACHE_HOME
+	else process.env.XDG_CACHE_HOME = before
+	rmSync(folder, { recursive: true, force: true })
+	await world?.stop()
+})
 
 test("it knows every file that it would open", async () => {
 	expect(all).toContain(".hidden")
