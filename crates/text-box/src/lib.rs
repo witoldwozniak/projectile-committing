@@ -10,6 +10,7 @@
 //! | `commands.rs` | What a `/` offers. The command palette can use [`commands::all`] and [`commands::run`] |
 //! | `choice.rs` | Agent, provider, model, effort and permission mode |
 //! | `queue.rs` | The messages that wait for the agent, and those that didn't get to it |
+//! | `provider.rs` | What to do when no model can answer |
 //! | `files.rs`, `dictation.rs`, `markdown.rs` | Files, Hex, and how Markdown is drawn |
 
 use std::collections::HashMap;
@@ -34,6 +35,7 @@ mod keyboard;
 mod lost;
 mod markdown;
 mod menu;
+mod provider;
 mod queue;
 mod scenes;
 mod submit;
@@ -46,6 +48,7 @@ pub use choice::now as choice;
 pub use draft::{Draft, Picked, Unsent};
 pub use keep::{Broken, restore, save};
 pub use menu::{Kind, open};
+pub use provider::Connects;
 pub use scenes::scenes;
 pub use submit::send;
 pub use written::{Attached, Chip, Written};
@@ -80,6 +83,8 @@ pub struct State {
     deaf: Option<(String, String)>,
     /// A copy of a conversation that is ready, while the user looks at another one.
     copy: Option<String>,
+    /// The command that connects a provider was copied.
+    copied: bool,
     keeping: keep::Keeping,
 }
 
@@ -110,6 +115,7 @@ impl State {
             listening: None,
             deaf: None,
             copy: None,
+            copied: false,
             keeping: keep::Keeping::default(),
         }
     }
@@ -199,6 +205,9 @@ pub trait TextBoxHost: Host {
         change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
     ) -> Result<T, String>;
 
+    /// What connects a model provider to the harness of this window.
+    fn connects(&self) -> Connects;
+
     /// The message `message` of `session` went out. `from_field`: it left the text box just now, whose key is `text-box-` and
     /// the session. Others waited above it, and can go out by themselves, also in a conversation that isn't on screen.
     fn sent(&mut self, _session: &str, _message: &str, _from_field: bool, _tx: &mut Tx) {}
@@ -276,6 +285,7 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .children(copy(s, session))
         .children(queue::unsent(s, session))
         .children(queue::view(s, session))
+        .children(provider::view(s, session))
         .children(menu)
         .child(field)
         .children(below(s, draft))

@@ -6,6 +6,8 @@
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
+use ::text_box::Connects;
+
 /// How many seconds pass between two looks at whether there is another team.
 pub const LOOK: f64 = 2.0;
 
@@ -16,6 +18,16 @@ const AGAIN: &str =
 /// What went wrong while the team started, in words for the person.
 pub fn says() -> Option<String> {
     std::env::var("PROJECTILE_COMMITTING_SAYS").ok().filter(|says| !says.is_empty())
+}
+
+/// What connects a model provider: the team's own command, or OpenCode's for a server that somebody else started.
+pub fn connects() -> Connects {
+    let named = |name| std::env::var(name).ok().filter(|value: &String| !value.is_empty());
+    if let Some(command) = named("PROJECTILE_COMMITTING_CONNECT") {
+        return Connects { command, reopens: true };
+    }
+    let server = named("OPENCODE_SERVER_URL").map_or(String::new(), |url| format!(" --server {url}"));
+    Connects { command: format!("opencode auth login{server}"), reopens: false }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

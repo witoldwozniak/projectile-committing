@@ -2473,13 +2473,53 @@ fn one_model_can_be_picked_through_either_provider() {
     assert!(words(&mut drawn).contains("Large, Harbor Max"), "the button says through whom");
     click(&mut drawn, "model-ses_lighthouse");
     let shown = words(&mut drawn);
-    assert!(shown.contains("Orchard · signed out"), "{shown}");
+    assert!(!shown.contains("signed out") && shown.contains("Connect one"), "{shown}");
+    let searched = |drawn: &mut Drawn, name: &str| {
+        let name = name.to_owned();
+        drawn.update(move |s, _| s.part.menu.as_mut().unwrap().search = TextEdit::new(&name));
+        drawn.frame(0.1);
+        words(drawn)
+    };
+    assert!(searched(&mut drawn, "orch").contains("Orchard · signed out"));
+    searched(&mut drawn, "");
     pick(&mut drawn, "all:garden/large");
     assert!(words(&mut drawn).contains("Large, Garden API"));
     click(&mut drawn, "text-box-ses_lighthouse/prompt");
     press(&mut drawn, Key::Enter);
     let high = ModelChoice { effort: Some("high".into()), ..model("garden", "large") };
     assert_eq!(sent(&drawn).0.model, Some(high), "the effort stays when the model has it");
+}
+
+#[test]
+fn without_a_provider_the_message_stays_and_what_to_do_stands_above_it() {
+    let mut stage = with(Look::dark(), SESSION, "Light the harbor.");
+    let known = stage.store.catalog("/work/lighthouse").unwrap().clone().unwrap();
+    let hear = |stage: &mut Window, models: Vec<types::Model>| {
+        let catalog = Ok(types::Catalog { models, ..known.clone() });
+        stage.hear(Update::Catalog { directory: "/work/lighthouse".into(), catalog });
+    };
+    hear(&mut stage, Vec::new());
+    let mut drawn = on(stage);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("no model provider is connected") && shown.contains("start.ts connect"), "{shown}");
+    press(&mut drawn, Key::Enter);
+    assert_eq!(draft(&drawn).edit.text, "Light the harbor.");
+    assert!(
+        matches!(last(&drawn), Done::Sent(Ask::Catalog { .. })),
+        "somebody may have connected one: {:?}",
+        last(&drawn)
+    );
+    click(&mut drawn, "copy-connect-ses_lighthouse");
+    assert_eq!(drawn.take_copy_request().unwrap().to_string(), "bun /home/me/team/start.ts connect");
+    drawn.frame(0.1);
+    assert!(words(&mut drawn).contains("Copied"));
+
+    drawn.update(|s, _| hear(s, known.models.clone()));
+    drawn.frame(0.1);
+    assert!(!words(&mut drawn).contains("no model provider"));
+    click(&mut drawn, "text-box-ses_lighthouse/prompt");
+    press(&mut drawn, Key::Enter);
+    assert_eq!(sent(&drawn).0.text, "Light the harbor.");
 }
 
 #[test]
