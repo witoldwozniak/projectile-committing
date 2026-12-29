@@ -116,6 +116,7 @@ export function slides(root, port) {
   function turn() {
     const count = list.children.length;
     find(".where").textContent = count ? `${now + 1} of ${count}` : "";
+    frame.dataset.where = `a text on slide ${now + 1}`;
     button("back").disabled = now === 0;
     button("on").disabled = now >= count - 1;
     [...list.children].forEach((row, at) => row.firstChild.toggleAttribute("aria-current", at === now));

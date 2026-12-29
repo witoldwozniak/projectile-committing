@@ -3,11 +3,10 @@
 use host::Host as _;
 use look::{Look, corner};
 use opencode_ui::focus::FocusExt as _;
-use opencode_ui::palette::{Pal, kit, pal};
+use opencode_ui::palette::{Pal, pal};
+use opencode_ui::popup;
 use opencode_ui::style::UI;
-use opencode_ui::{popup, widgets};
 use rune::{Cx, El, HelpLook, Icon, Tx, el, icon, row, text};
-use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
@@ -42,7 +41,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             .children(closing::layer(s))
             .children(voice::sign(s, false, true));
     }
-    let room = cx.window_size().0 - projects::BAR;
+    let room = ::projects::beside(s, cx.window_size().0);
     let page = match s.page {
         Page::Start => {
             let places = ::projects::Places { overview: overview::view(s), ..::projects::Places::default() };
@@ -157,10 +156,6 @@ pub fn icon_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon) -> El 
         .child(icon(glyph, 16.0).color(p.icon_muted))
 }
 
-pub fn button(p: &Pal, key: &str, label: &str, press: impl Fn(&mut App, &mut Tx) + 'static) -> El {
-    widgets::button(label, ButtonVariant::Neutral).build(&kit(p)).key(key.to_owned()).on_press(press)
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -174,6 +169,10 @@ mod tests {
 
     /// The window on `page`, on a desktop that prefers dark windows or light ones.
     fn drawn(page: Page, colors: Colors, dark: bool) -> Runtime<App> {
+        drawn_in((1200.0, 700.0), page, colors, dark)
+    }
+
+    fn drawn_in(size: (f32, f32), page: Page, colors: Colors, dark: bool) -> Runtime<App> {
         let (agents, _) = opencode::testing::opencode();
         let mut app = App::new(Launch {
             agents,
@@ -190,7 +189,6 @@ mod tests {
         app.problem = Some("Something is wrong".into());
         // The dialog of a window that waits to close.
         app.closing = Instant::now().checked_sub(Duration::from_secs(5));
-        let size = (1200.0, 700.0);
         let spec = AppSpec {
             fonts: look::FONTS,
             families: look::FAMILIES,
@@ -211,6 +209,29 @@ mod tests {
     fn colors_of(drawn: &Runtime<App>) -> Vec<(String, [Option<Color>; 4])> {
         let elements = drawn.elements().into_iter();
         elements.map(|e| (e.path, [Some(e.fill), e.effective_fill, e.border_color, e.text_color])).collect()
+    }
+
+    #[test]
+    fn a_window_with_room_for_one_leads_from_the_display_back_to_the_chat() {
+        let mut drawn = drawn_in((700.0, 700.0), Page::Talk, Colors::Dark, true);
+        drawn.update(|s, _| {
+            s.closing = None;
+            s.projects.canvas_first = true;
+        });
+        settle(&mut drawn);
+        assert!(drawn.find("chat").is_none() && drawn.find("show-channels").is_some());
+        host::click(&mut drawn, "show-chat");
+        settle(&mut drawn);
+        assert!(drawn.find("chat").is_some() && drawn.find("show-chat").is_none());
+        assert!(drawn.find("show-display").is_some());
+        // So does the list, also with the conversation that is open.
+        host::click(&mut drawn, "show-display");
+        settle(&mut drawn);
+        host::click(&mut drawn, "show-channels");
+        settle(&mut drawn);
+        host::click(&mut drawn, "channel-ses_new");
+        settle(&mut drawn);
+        assert!(drawn.find("chat").is_some() && drawn.find("show-chat").is_none());
     }
 
     #[test]

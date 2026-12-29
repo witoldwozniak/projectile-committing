@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import type { Kept, Task } from "./tracker.ts"
-import { added, brief, happened, line, settled } from "./words.ts"
+import { added, brief, happened, line, question, settled } from "./words.ts"
 
 const ENDS = ["\n", "\r", "\r\n", "\u000b", "\u000c", "\u0085", "\u2028", "\u2029", "\u0000", "\u202e"]
 
@@ -21,4 +21,14 @@ test("no line of what somebody else wrote stands without its mark", () => {
 
 test("a line is cut between characters", () => {
 	expect([line("żółw i kot", 5), line("👍👍👍", 2), line("ok", 2)]).toEqual(["żółw…", "👍👍…", "ok"])
+})
+
+test("a question to the user stays whole, and says so when it can't", () => {
+	const long = `Which one?\n${"1. This one, for a reason.\n".repeat(200)}Say the number.`
+	expect(question(`  ${long}\n`)).toBe(long)
+	expect(question("Yes\u202eon ro")).toBe("Yes\non ro")
+	const cut = question("ż".repeat(8001))
+	expect(cut).toStartWith(`${"ż".repeat(8000)}…`)
+	expect(cut).toEndWith("The whole question is in the Worker's conversation.)")
+	expect(question("ż".repeat(8000))).toBe("ż".repeat(8000))
 })
