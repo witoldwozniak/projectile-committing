@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { setTimeout as sleep } from "node:timers/promises"
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Browser, type Page, chromium } from "@playwright/test"
@@ -93,7 +93,11 @@ export async function open(name: string, text?: string, clipboard?: string) {
     text: () => readFileSync(path, "utf8"),
     json: () => JSON.parse(readFileSync(path, "utf8")),
     /** Somebody else writes the file. */
-    write: (text: string) => writeFileSync(path, text),
+    write(text: string) {
+      // In one step, so that nobody reads half of it.
+      writeFileSync(`${path}.half`, text)
+      renameSync(`${path}.half`, path)
+    },
     say(line: string) {
       child.stdin.write(`${line}\n`)
     },
