@@ -140,6 +140,8 @@ The same task for several models, which the user compares without knowing whose 
   the commits of every attempt that didn't win.
 - **After the choice** the winner goes on as a task of the Coordinator. Whoever else still works is stopped. The option `duel` says
   for how many days (`keep_days`) the other worktrees stay, and how many models can take part (`most`).
+- **None holds up the others.** An attempt that works, but whose conversation and subagents took no step for `quiet_minutes`, is
+  ended as failed. One that waits for the user or for a limit isn't, and time in which the computer slept doesn't count.
 
 What stays open: all worktrees share one Git repository. Commands are judged by their text, as in [../setups](../setups/README.md), so a script
 that lists the branches or reads the folders beside its own finds the others. A command that names a commit of another attempt

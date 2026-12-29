@@ -9,7 +9,7 @@ const LIMIT = 90_000
 let world: World
 beforeAll(async () => {
 	// Their week is over after some seconds.
-	world = await World.start({ check_every_seconds: 1, look_every_seconds: 0.3, duel: { most: 6, keep_days: 3 / 86_400 } })
+	world = await World.start({ check_every_seconds: 1, look_every_seconds: 0.3, duel: { most: 6, keep_days: 3 / 86_400, quiet_minutes: 30 } })
 	world.quiet()
 }, 90_000)
 afterAll(() => world?.stop())
@@ -92,4 +92,37 @@ test("one that the user stops, one that runs into a limit and one that waits for
 	await until("the duel to be over", async () => (await state(task)) === "failed")
 	await world.say(coordinator)
 	rmSync(join(folder, "lamp"), { force: true })
+}, LIMIT)
+
+test("one from which nothing comes any more ends by itself, and one that works on or waits for the user doesn't", async () => {
+	const other = await World.start({ check_every_seconds: 1, look_every_seconds: 0.3, duel: { most: 6, keep_days: 7, quiet_minutes: 6 / 60 } })
+	try {
+		other.quiet()
+		const { id: project, folder } = await other.project("hangs")
+		await other.session(folder)
+		const goal = "Say something"
+		const does = (model: string, ...turns: any[]) => other.answers.unshift({ model, said: `What to do:\n> ${goal}`, turns })
+		does("heron-2", { text: "Never", wait: 600_000 })
+		// Longer than the limit in all, but never so long without a sign.
+		does("wagtail-3", ...Array.from({ length: 5 }, (_, at) => shell(`sleep 2; echo ${at}`)), end("It is lit."), { text: "(quiet)" })
+		does("reed-4", { tools: [{ name: "task_end", input: { state: "needs_user", summary: "Red or blue?" } }] }, { text: "(quiet)" })
+		const { task, attempts } = await other.duel(project, folder, goal, [HERON, WAGTAIL, REED])
+		const states = async () => Promise.all(attempts.map(async (id) => (await other.task(id)).fields.state))
+		await until("the first to be ended and the second to be done", async () => (await states()).slice(0, 2).join() === "failed,done", 40_000).catch(async (problem) => {
+			throw new Error(`${problem.message}: ${JSON.stringify(await states())}`)
+		})
+		const session = (await other.task(attempts[0]!)).fields.session!
+		await until("its run to end", async () => !(await other.active()).includes(session))
+		// The one that asks has waited longer than that, and goes on doing so. Nobody is told yet who it was that stopped.
+		await Bun.sleep(2000)
+		expect((await states())[2]).toBe("needs_user")
+		expect(await other.events(attempts[0]!)).toEqual([])
+		other.answers.unshift({ said: "Red.", turns: [end("Red it is."), { text: "(quiet)" }] })
+		await other.call("POST", `session/${(await other.task(attempts[2]!)).fields.session}/prompt`, { text: "Red.", metadata: { "projectile-committing-by": "user" } })
+		await until("the results", async () => (await other.events(attempts[0]!)).length > 0)
+		expect((await other.events(attempts[0]!)).map(({ what, text, why }) => [what, text, why])).toEqual([["failed", "It stopped answering.", expect.stringContaining("Nothing came from it for")]])
+		expect((await other.task(task)).fields.state).toBe("needs_user")
+	} finally {
+		await other.stop()
+	}
 }, LIMIT)

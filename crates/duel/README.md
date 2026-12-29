@@ -22,7 +22,8 @@ none. The choices add up to a table.
 3. **The plugin begins** when all of them are there. It keeps the models to itself and takes them out of the records, because
    every agent can read those. All attempts begin with the same commit, each in a worktree of its own, and get the same rights.
 4. **When all are through,** the results come at the same moment. Until then every attempt "works", so nobody sees which
-   one is the fastest. One that needs the user is shown as "Attempt B" with what it needs.
+   one is the fastest. One that needs the user is shown as "Attempt B" with what it needs. One from which nothing came for
+   30 minutes is ended ("It stopped answering"), so that it can't hold up the choice.
 5. **The user chooses,** with a second click, because it can't be changed afterwards. Then the names, times and costs are shown. The
    winner pushes its work and opens a pull request, which is reviewed and merged like any other. A tie and none end the
    duel. A duel can be given up earlier, which counts as none. What each attempt took and

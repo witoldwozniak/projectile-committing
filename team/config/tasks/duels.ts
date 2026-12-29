@@ -17,9 +17,12 @@ import { FROM, line, quoted } from "./words.ts"
 export const SESSION = "ses_duel"
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 const DAY = 86_400_000
+const QUIET = "It stopped answering."
 /** So much of what an attempt says comes into the timeline. */
 const MOST = 6000
 const GIT_MS = 60_000
+/** So much time counts between two looks at most. The rest is a computer that slept, and nothing could come from an attempt. */
+const LOOK_MS = 60_000
 
 export interface Duel {
 	project: string
@@ -95,6 +98,8 @@ export const isAttempt = (session: string) => session.startsWith(SESSION)
 
 export class Duels {
 	#known: Map<string, Known> | undefined
+	/** How long nothing came from an attempt that works, by its task. */
+	readonly #quiet = new Map<string, { last: string; looked: number; quiet: number }>()
 
 	constructor(readonly around: Around) {}
 
@@ -218,6 +223,8 @@ export class Duels {
 		const as = await this.#as(fields.project)
 		const goal = line(given.fields.goal)
 		const starting = await Promise.all(known.attempts.map((task) => storage.get(`start:${task}`)))
+		// A new worktree has a limit of its own.
+		for (const [nth, task] of tasks.entries()) if (task && !starting[nth]) await this.#endWhenQuiet(task)
 		const isOver = (at: number) => !starting[at] && (!tasks[at] || ["done", "failed"].includes(tasks[at]!.fields.state))
 		if (known.stage === "waits") return
 		if (known.attempts.every((_, at) => isOver(at))) {
@@ -254,6 +261,33 @@ export class Duels {
 		const state = needs.length > 0 ? "needs_user" : "working"
 		if (given.fields.state !== state) await this.around.one(`task:${known.task}`, () => this.around.do(known.task, [{ change: { as, task: known.task, set: { state } } }]))
 		if ((known.asked ?? "") !== asked) await this.#keep({ ...known, asked })
+	}
+
+	/** Ends an attempt from which nothing comes any more. Otherwise it would hold up the choice for ever. The next look sees that
+	 * it is over. */
+	async #endWhenQuiet(task: Kept<Task>) {
+		const { harness, policy, storage } = this.around
+		const { session, state } = task.fields
+		// One that waits for the user, also because of a limit, is shown to them.
+		if (state !== "working" || !session) return void this.#quiet.delete(task.id)
+		const worker = await harness.session(session)
+		if (!worker) return
+		const helpers = await harness.sessionsIn(worker.location.directory)
+		const last = JSON.stringify([worker, ...helpers].map(({ id, time }) => [id, time.updated, time.busy, time.idle]))
+		const now = Date.now()
+		const before = this.#quiet.get(task.id)
+		const quiet = before?.last === last ? before.quiet + Math.min(now - before.looked, LOOK_MS) : 0
+		this.#quiet.set(task.id, { last, looked: now, quiet })
+		const { quiet_minutes } = policy.duel
+		if (quiet < quiet_minutes * 60_000) return
+		await this.around.one(`task:${task.id}`, async () => {
+			if ((await this.around.task(task.id))?.fields.state !== "working") return
+			await storage.set(`said:${task.id}`, { what: "failed", text: QUIET, why: `Nothing came from it for ${quiet_minutes} minutes, so it was ended.` } satisfies Said)
+			// First, because whoever is stopped while the task still works counts as stopped by the user.
+			await this.around.do(task.id, [{ change: { as: session, task: task.id, session, set: { state: "failed" } } }])
+			this.#quiet.delete(task.id)
+			await harness.stop(session)
+		})
 	}
 
 	async #tell(as: string, id: string, fields: object) {
@@ -443,6 +477,7 @@ function ended(said: Said | undefined, words: { summary: string; check?: string 
 	const why = said?.why ?? ""
 	// The reason may name all the others, and then the one that is missing is known.
 	if (!said || said.text === "" || said.text.startsWith("Couldn't start")) return ["It couldn't be started.", hide(why, names) === why ? why : "The reason could tell which model it was to be."]
+	if (said.text === QUIET) return [said.text, why]
 	// The words of a provider tell which one it is.
 	if (said.text.endsWith("stopped with an error")) return ["It stopped with an error.", "What the error says could tell which model it was. It stands in its conversation once you have chosen."]
 	return [hide(`It ${said.text.split(": ").at(-1)}.`, names), hide(why, names)]
