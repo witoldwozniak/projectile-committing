@@ -830,6 +830,35 @@ mod tests {
     }
 
     #[test]
+    fn a_message_that_is_being_changed_was_not_read_though_it_does_not_wait() {
+        let mut s = on(Look::dark());
+        let (here, id) = (session(&s), first(&mut s));
+        // The adapter shows it in the conversation whenever it isn't in the list.
+        let stands = |s: &mut Window, text: &str| {
+            let message = types::UserMessage { id: id.clone(), text: text.into(), ..Default::default() };
+            s.hear(Update::Message { session: here.clone(), message: Box::new(Message::User(message)) });
+        };
+        waits(&mut s, &here, &[(&id, "Do not delete the branch.")]);
+        crate::hear(&mut s, &Update::Sent { session: here.clone(), message: id.clone() }, &mut Tx::default());
+        says(&mut s, HALF, true);
+        says(&mut s, "Thanks.", true);
+        waits(&mut s, &here, &[]);
+        stands(&mut s, "Do not delete the branch.");
+        answers(&mut s, &here, None);
+        poll(&mut s);
+        assert_eq!((sent(&s), changes(&s).len()), (vec![], 1), "it comes back with the new text");
+        waits(&mut s, &here, &[(&id, WHOLE)]);
+        poll(&mut s);
+        assert_eq!((sent(&s), changes(&s)[1..].to_vec()), (vec![], vec![&*format!("{WHOLE} Thanks.")]));
+        // Once it is there with the new text, the agent has read it.
+        answers(&mut s, &here, None);
+        waits(&mut s, &here, &[]);
+        stands(&mut s, &format!("{WHOLE} Thanks."));
+        says(&mut s, "Really.", true);
+        assert_eq!(sent(&s), [(&*here, "Really.")]);
+    }
+
+    #[test]
     fn a_key_that_is_stuck_opens_nothing_until_it_was_let_go() {
         let mut drawn = drawn(holding(Look::dark()));
         let holds = |drawn: &Runtime<Window>| {

@@ -406,7 +406,7 @@ fn a_thread_that_asks_is_answered_in_its_chat_on_the_display() {
     frame(&mut drawn);
     gone(&mut drawn);
     assert_eq!(text(&drawn, THREAD), "Red.");
-    assert!(host::words(&mut drawn).contains("Not sent. It is back in the text box when this thread asks"));
+    assert!(host::words(&mut drawn).contains("It is back in the text box when this thread asks"));
 
     // It asks again, and gets that. With the answer it works, so the text box goes.
     drawn.state.store.records.apply(Update::Record(Box::new(task(TaskState::NeedsUser, 4))));

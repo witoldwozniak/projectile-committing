@@ -948,7 +948,7 @@ async fn create(server: &Server, shared: &Shared, new: New) -> Result<(theirs::S
     // OpenCode takes its default agent for a session without one, and never says which that is. The window has to know it. A
     // thread isn't the person's to talk in, so that agent isn't meant for it.
     if prompt.agent.is_none() && parent.is_none() && guard::loaded(server, shared, &directory, &id).await? {
-        prompt.agent = guard::default_agent(server, shared, &directory, Instant::now() + guard::QUICK).await;
+        prompt.agent = guard::default_agent(server, &directory, Instant::now() + guard::QUICK).await;
     }
     if let Some(agent) = prompt.agent.take() {
         body["agent"] = agent.into();
@@ -1019,7 +1019,7 @@ async fn send(
     }
     may_be_sent(server, shared, session, id).await?;
     if unnamed && prompt.agent.is_none() {
-        name_agent(server, shared, session).await;
+        name_agent(server, session).await;
         if shared.is_stopped(id) {
             return Err(Stopped::ByPerson);
         }
@@ -1030,7 +1030,7 @@ async fn send(
 
 /// Gives `session` the agent that OpenCode takes for it anyway, when it is a conversation of the person that has none. When
 /// that can't be told in a moment, it stays as it is until the next message.
-async fn name_agent(server: &Server, shared: &Shared, session: &str) {
+async fn name_agent(server: &Server, session: &str) {
     let end = Instant::now() + guard::QUICK;
     let Some(info) = guard::quick(server, "GET", &at(session, ""), None, end).await else { return };
     let info = &info["data"];
@@ -1045,7 +1045,7 @@ async fn name_agent(server: &Server, shared: &Shared, session: &str) {
     if matches!(authors::named(&first["data"][0]["metadata"]), Author::Agent(_) | Author::Program(_)) {
         return;
     }
-    if let Some(agent) = guard::default_agent(server, shared, directory, end).await {
+    if let Some(agent) = guard::default_agent(server, directory, end).await {
         guard::quick(server, "POST", &at(session, "/agent"), Some(json!({"agent": agent})), end).await;
     }
 }
@@ -1646,6 +1646,7 @@ pub(crate) mod tests {
             (None, Some("p"), false),
             (Some(("/api/agent", Some((HANGS, Value::Null)))), None, false),
             (Some(("/api/config", Some((HANGS, Value::Null)))), None, false),
+            (Some(("/api/fs/list", Some((HANGS, Value::Null)))), None, false),
             (Some(("/api/plugin", Some((HANGS, Value::Null)))), None, false),
             (Some(("/api/agent", None)), None, false),
             (Some(("/api/agent", Some((500, Value::Null)))), None, false),
