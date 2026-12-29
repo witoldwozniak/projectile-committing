@@ -18,7 +18,9 @@ use types::{Agents, Colors, Command, Item, Request, Session, Settings, State, St
 use crate::closing;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
-use crate::parts::{approvals, conversation, display, pointing, projects, text_box as text_box_part, tools, voice};
+use crate::parts::{
+    approvals, conversation, display, overview, pointing, projects, text_box as text_box_part, tools, voice,
+};
 use crate::team::{self, Team};
 use crate::unsaved::{self, Answered, Unsaved};
 
@@ -78,6 +80,7 @@ pub struct App {
     pub text_box: text_box_part::Part,
     pub approvals: approvals::Part,
     pub projects: projects::Part,
+    pub overview: ::overview::State,
     pub display: display::Part,
     pub pointing: pointing::Part,
     pub tools: tools::Part,
@@ -150,6 +153,7 @@ impl App {
             text_box: text_box_part::Part::default(),
             approvals: approvals::Part::default(),
             projects: projects::Part::default(),
+            overview: ::overview::State::default(),
             display: display::Part::default(),
             pointing: pointing::Part::default(),
             voice: voice::Part::default(),
@@ -305,7 +309,7 @@ impl App {
         self.clock = now;
         let mut changed = self.listen(tx);
         changed |= self.miss_tracker(tx) | self.miss_team(tx);
-        changed |= projects::poll(self, tx);
+        changed |= projects::poll(self, tx) | overview::poll(self, tx);
         self.leave_deleted(tx);
         changed |= display::poll(self, tx) | tools::poll(self, tx);
         changed |= pointing::poll(self, tx);
@@ -347,6 +351,7 @@ impl App {
             text_box_part::hear_tracker(self, &update, tx);
             approvals::hear_tracker(self, &update, tx);
             projects::hear_tracker(self, &update, tx);
+            overview::hear_tracker(self, &update, tx);
             display::hear_tracker(self, &update, tx);
             voice::hear_tracker(self, &update, tx);
             ::tools::hear_tracker(self, &update, tx);
@@ -415,6 +420,7 @@ impl App {
             // What a part shows in its place isn't said twice, and doesn't push out what is said already.
             Update::Refused { .. }
                 if projects::shows_itself(self, update)
+                    || overview::shows_itself(self, update)
                     || conversation::shows_itself(self, update)
                     || approvals::shows_itself(self, update)
                     || display::shows_itself(self, update)
@@ -438,6 +444,7 @@ impl App {
         text_box_part::hear(self, update, tx);
         approvals::hear(self, update, tx);
         projects::hear(self, update, tx);
+        overview::hear(self, update, tx);
         display::hear(self, update, tx);
         tools::hear(self, update, tx);
         voice::hear(self, update, tx);

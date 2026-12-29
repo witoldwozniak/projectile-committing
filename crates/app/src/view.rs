@@ -12,7 +12,7 @@ use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
 use crate::closing;
-use crate::parts::{approvals, conversation, display, pointing, projects, text_box, tools, voice};
+use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box, tools, voice};
 use crate::right_click;
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
@@ -31,8 +31,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     s.display.hidden.set(true);
     let room = cx.window_size().0 - projects::BAR;
     let page = match s.page {
-        // Nobody fills a place on the start screen yet.
-        Page::Start => projects::home(s, p, ::projects::Places::default()),
+        Page::Start => {
+            let places = ::projects::Places { overview: overview::view(s), ..::projects::Places::default() };
+            projects::home(s, p, places)
+        }
         Page::Setup => {
             let said = troubles(s, p, s.trouble());
             rune::col().key("setup").child(tools::view(s).grow(1.0).min_h(0.0)).children(said)
