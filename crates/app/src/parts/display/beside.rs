@@ -188,6 +188,20 @@ fn a_request_leaves_the_keyboard_to_whoever_types_on_the_display() {
     }
 }
 
+#[test]
+fn a_request_leaves_the_keyboard_to_whoever_searches() {
+    let (mut drawn, _) = window(THERE, "/work");
+    press_with(&mut drawn, Key::Command('k'), Mods { ctrl: true, ..Mods::default() });
+    write(&mut drawn, "har");
+    event(&mut drawn, HERE, "permission.asked", approval(HERE));
+    write(&mut drawn, "bor");
+    event(&mut drawn, HERE, "permission.replied", json!({"requestID": format!("per_{HERE}")}));
+    write(&mut drawn, " lamp");
+    let tree = drawn.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_, node)| node.value() == Some("harbor lamp")));
+    assert_eq!(text(&drawn, HERE), "");
+}
+
 /// An agent can show it again at any moment, such as while somebody writes a comment.
 #[test]
 fn a_chat_that_comes_back_takes_the_keyboard_from_nobody() {
