@@ -1268,8 +1268,7 @@ fn full_access_says_when_nothing_holds_what_is_denied_without_a_window() {
     let says = |live: &Live| live.store.trouble.iter().any(|why| why.contains("full access"));
     let session = begin(&mut live, types::agents::PermissionMode::AcceptEdits, "Hello");
     until_said(&mut live, &session, "Yes.");
-    std::thread::sleep(std::time::Duration::from_secs(4));
-    live.listen();
+    listen_on(&mut live);
     assert!(!says(&live));
     let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello there");
     live.until("the warning", says);
@@ -1652,6 +1651,215 @@ fn what_a_restart_cut_off_goes_on_or_waits_as_the_person_chose() {
             live.until("no halt", |live| halted(live).is_none());
         }
     }
+}
+
+/// Puts a message into the inbox as it lies there when OpenCode is killed before the run that reads it begins.
+fn leave(live: &Live, session: &str, kind: &str, body: Value) {
+    let mut body = body;
+    body["resume"] = false.into();
+    live.ask("POST", &format!("/api/session/{session}/{kind}"), &body);
+}
+
+/// Long enough for what shouldn't happen. The window only gets on while it listens.
+fn listen_on(live: &mut Live) {
+    let start = std::time::Instant::now();
+    live.until("the end of the wait", |_| start.elapsed() > std::time::Duration::from_secs(4));
+}
+
+fn unread(live: &Live, session: &str) -> usize {
+    live.ask("GET", &format!("/api/session/{session}/inbox"), &Value::Null)["data"].as_array().unwrap().len()
+}
+
+/// OpenCode says that it has a message, and only then begins the run that reads it.
+#[test]
+fn a_message_that_was_left_unread_when_the_server_ended_is_read_once() {
+    let mut live = start(&answers(&[("Hello", json!({"text": "Heard."})), ("Do it", json!({"text": "Done."}))]));
+    live.carry_out(Command::GoOnAfterRestart(true));
+    let user = json!({"text": "Do it", "metadata": {"projectile-committing-by": "user"}});
+    let program = json!({"text": "Do it", "metadata": {"projectile-committing-by": {"program": "tasks"}}});
+    let letter = json!({"text": "Do it", "metadata": {"projectile-committing-wakes": true}});
+    let queued = json!({"text": "Do it", "delivery": "queue"});
+    let bare = json!({"text": "Do it"});
+    // Whether it wakes the agent.
+    let cases = [
+        ("prompt", &user, true),
+        ("prompt", &bare, true),
+        ("prompt", &queued, true),
+        ("synthetic", &letter, true),
+        ("prompt", &program, false),
+        ("synthetic", &bare, false),
+    ];
+    let mut sessions: Vec<(String, bool, String)> = Vec::new();
+    for (nth, (kind, body, wakes)) in cases.into_iter().enumerate() {
+        let session = live.say_first(&format!("Hello {nth}"));
+        live.until_quiet(&session);
+        let mut body = body.clone();
+        body["text"] = format!("Do it {nth}").into();
+        leave(&live, &session, kind, body.clone());
+        sessions.push((session, wakes, format!("{kind} {body}")));
+    }
+    let more = ["stopped", "rewound", "deleted"].map(|what| {
+        let session = live.say_first(&format!("Hello, to be {what}"));
+        live.until_quiet(&session);
+        leave(&live, &session, "prompt", user.clone());
+        match what {
+            "stopped" => live.carry_out(Command::Stop { session: session.clone() }),
+            "rewound" => {
+                let all = live.ask("GET", &format!("/api/session/{session}/message"), &Value::Null);
+                let first = all["data"].as_array().unwrap().iter().find(|row| row["type"] == "user").unwrap();
+                let body = json!({"messageID": first["id"]});
+                live.ask("POST", &format!("/api/session/{session}/revert/stage"), &body);
+            }
+            _ => drop(live.ask("DELETE", &format!("/api/session/{session}"), &Value::Null)),
+        }
+        (session, what)
+    });
+    // A window that comes, without a new start of the server, wakes nobody.
+    live.new_window();
+    live.carry_out(Command::GoOnAfterRestart(true));
+    listen_on(&mut live);
+    for (session, _, says) in &sessions {
+        assert_eq!(unread(&live, session), 1, "{says}, before the restart");
+    }
+    live.stop_server();
+    live.until("the loss", |live| live.store.offline.is_some());
+    // Another window sees the same at the same time.
+    let mut other = live.another_window();
+    other.send(Command::GoOnAfterRestart(true));
+    live.start_server();
+    let asked = std::cell::RefCell::new(&mut other);
+    live.until("the connection", |live| live.store.offline.is_none());
+    live.until("those to be read that should be", |live| {
+        asked.borrow_mut().poll();
+        sessions
+            .iter()
+            .filter(|(_, wakes, _)| *wakes)
+            .all(|(session, ..)| unread(live, session) == 0 && !live.store.works(session))
+    });
+    listen_on(&mut live);
+    let replies = |session: &str| {
+        let all = live.ask("GET", &format!("/api/session/{session}/message"), &Value::Null);
+        let count = |kind: &str| all["data"].as_array().unwrap().iter().filter(|row| row["type"] == *kind).count();
+        (count("assistant"), count("user") + count("synthetic"))
+    };
+    for (session, wakes, says) in &sessions {
+        // The message was read once, and nothing else was sent.
+        assert_eq!(
+            (replies(session), unread(&live, session)),
+            if *wakes { ((2, 2), 0) } else { ((1, 1), 1) },
+            "{says}"
+        );
+        assert_eq!(live.store.session(session).unwrap().halted, None, "{says}");
+    }
+    for (session, what) in &more[..2] {
+        assert_eq!(replies(session).0, 1, "{what}");
+    }
+    assert!(live.store.session(&more[2].0).is_none(), "deleted");
+}
+
+/// The agent waits for the person, and what lies behind that waits with it.
+#[test]
+fn a_message_behind_an_open_question_or_approval_stays_there() {
+    use types::agents::{PermissionMode, Place};
+    let question = json!({"name": "question", "input": {"questions": [{"header": "Color", "question": "Which color?",
+        "options": [{"label": "Blue", "description": "Like the sea"}]}]}});
+    let shell = json!({"name": "shell", "input": {"command": "ls", "description": "List"}});
+    let rules = [
+        ("Ask", json!({"tools": [question]})),
+        ("List", json!({"tools": [shell]})),
+        // One for each: the stand-in takes the same words for the same call.
+        ("interrupted", json!({"tools": [question]})),
+        ("interrupted", json!({"tools": [question]})),
+        ("Later", json!({"text": "Too early."})),
+    ];
+    for go_on in [true, false] {
+        let mut live = start(&answers(&rules));
+        live.carry_out(Command::GoOnAfterRestart(go_on));
+        let asks = |live: &Live, session: &String| {
+            live.store.requests().iter().any(|request| request.session.as_ref() == Some(session))
+        };
+        let sessions = ["Ask", "List"].map(|text| {
+            let (place, prompt) = (Place::Folder(live.folder()), live.prompt(text));
+            let session = live.begin(place, None, Some(PermissionMode::AskFirst), prompt);
+            live.until("what it asks", |live| asks(live, &session));
+            live.say(&session, "Later", When::Queued);
+            session
+        });
+        live.new_window();
+        live.carry_out(Command::GoOnAfterRestart(go_on));
+        listen_on(&mut live);
+        for session in &sessions {
+            assert_eq!((unread(&live, session), asks(&live, session)), (1, true), "a new window");
+        }
+        live.stop_server();
+        live.until("the loss", |live| live.store.offline.is_some());
+        live.start_server();
+        live.until("the connection", |live| live.store.offline.is_none());
+        listen_on(&mut live);
+        // What it asked went with the server. An agent that goes on asks again, and otherwise the person is waited for.
+        let halted = (!go_on).then_some(types::Halt::Restart);
+        for session in &sessions {
+            assert_eq!((unread(&live, session), asks(&live, session)), (1, go_on), "a restart, goes on: {go_on}");
+            let now = live.store.session(session).unwrap().halted.clone().map(|halted| halted.why);
+            assert_eq!((now, live.store.works(session)), (halted.clone(), go_on));
+        }
+    }
+}
+
+/// The program that wakes an agent can end between the two steps of that.
+#[test]
+fn a_wake_up_that_was_cut_off_halfway_is_done_at_the_next_start() {
+    for restart in [false, true] {
+        let mut live = start(&answers(&[("Hello", json!({"text": "Heard."})), ("Do it", json!({"text": "Done."}))]));
+        live.carry_out(Command::GoOnAfterRestart(true));
+        let session = live.say_first("Hello");
+        live.until_quiet(&session);
+        leave(&live, &session, "prompt", json!({"text": "Do it"}));
+        // The first step alone: this window leaves the rest to the person.
+        live.carry_out(Command::GoOnAfterRestart(false));
+        live.stop_server();
+        live.until("the loss", |live| live.store.offline.is_some());
+        live.start_server();
+        live.until("the connection", |live| live.store.offline.is_none());
+        let inbox = format!("/api/session/{session}/inbox");
+        let message = live.ask("GET", &inbox, &Value::Null)["data"][0]["id"].as_str().unwrap().to_owned();
+        live.ask("PATCH", &format!("{inbox}/{message}"), &json!({"delivery": "queue"}));
+        assert_eq!(live.ask("GET", &inbox, &Value::Null)["data"][0]["delivery"], "queue");
+        if restart {
+            live.stop_server();
+            live.until("the loss", |live| live.store.offline.is_some());
+            live.start_server();
+            live.until("the connection", |live| live.store.offline.is_none());
+        }
+        live.new_window();
+        live.carry_out(Command::GoOnAfterRestart(true));
+        live.until("the conversation", |live| live.store.session(&session).is_some());
+        live.until("the message to be read", |live| unread(live, &session) == 0 && !live.store.works(&session));
+        listen_on(&mut live);
+        let all = live.ask("GET", &format!("/api/session/{session}/message"), &Value::Null);
+        let count = |kind: &str| all["data"].as_array().unwrap().iter().filter(|row| row["type"] == *kind).count();
+        assert_eq!((count("user"), count("assistant")), (2, 2), "restart: {restart}");
+    }
+}
+
+#[test]
+fn a_message_that_was_left_unread_waits_when_the_person_wants_that() {
+    let mut live = start(&answers(&[("Hello", json!({"text": "Heard."})), ("Do it", json!({"text": "Done."}))]));
+    live.carry_out(Command::GoOnAfterRestart(false));
+    let session = live.say_first("Hello");
+    live.until_quiet(&session);
+    leave(&live, &session, "prompt", json!({"text": "Do it"}));
+    live.stop_server();
+    live.until("the loss", |live| live.store.offline.is_some());
+    live.start_server();
+    let halted = |live: &Live| live.store.session(&session).unwrap().halted.clone().map(|halted| halted.why);
+    live.until("the wait for the person", |live| halted(live) == Some(types::Halt::Restart));
+    listen_on(&mut live);
+    assert_eq!((unread(&live, &session), live.store.works(&session)), (1, false));
+    live.carry_out(Command::GoOn { session: session.clone(), model: None, at: None });
+    live.until("the answer", |live| said(live, &session).len() == 4 && !live.store.works(&session));
+    assert_eq!(said(&live, &session), ["Hello", "Heard.", "Do it", "Done."]);
+    assert_eq!(halted(&live), None);
 }
 
 #[test]
@@ -2747,7 +2955,12 @@ fn a_new_worktree_has_the_agents_of_its_branch_and_goes_when_its_agent_is_missin
     git(&live, &["add", "."]);
     git(&live, &["commit", "-q", "-m", "Lamps"]);
     git(&live, &["checkout", "-q", "-"]);
-    let trees = |live: &Live| git(live, &["worktree", "list"]).lines().count();
+    // Git fails while the folder goes in which it keeps them, so that counts as none.
+    let trees = |live: &Live| {
+        let listed = std::process::Command::new("git").args(["worktree", "list"]).current_dir(&live.project).output();
+        let listed = listed.unwrap();
+        if listed.status.success() { String::from_utf8(listed.stdout).unwrap().lines().count() } else { 0 }
+    };
     let begin = |live: &mut Live, agent: &str| {
         let place = Place::NewWorktree { of: live.folder(), branch: Some("lamps".into()) };
         let prompt = Prompt { agent: Some(agent.into()), ..live.prompt("Hello") };

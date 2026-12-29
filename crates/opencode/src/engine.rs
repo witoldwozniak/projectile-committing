@@ -493,7 +493,13 @@ impl Opencode {
             Command::Rewrite { session, message, text } => {
                 self.requeue(ticket, session, Requeue::Text { message, text });
             }
-            Command::Withdraw { session, message } => self.call(Some(ticket), What::Withdraw { session, message }),
+            Command::Withdraw { session, message } => {
+                if self.halts.unread.get(&session) == Some(&message) {
+                    self.halts.unread.remove(&session);
+                    self.tell_session(&session);
+                }
+                self.call(Some(ticket), What::Withdraw { session, message })
+            }
             Command::Stop { session } => {
                 let is_known = self.halts.details.contains_key(&session);
                 self.forget_later(&session);
@@ -1370,6 +1376,7 @@ impl Opencode {
                     self.rests.insert(id, rest);
                 }
             }
+            Heard::Unread { left } => self.learn_unread(left),
             Heard::Failure { session, provider, failure } => self.learn_failure(&session, provider, failure),
             Heard::Resumed { session } => self.resumed(&session),
             Heard::WentOn { session, id, failed, asked_for } => self.went_on(&session, &id, failed, asked_for),

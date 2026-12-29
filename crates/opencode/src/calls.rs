@@ -31,7 +31,7 @@ use crate::engine::{PAGE, now};
 use crate::files;
 use crate::going_back::{self, Lost};
 use crate::guard::{self, Answers, Loading, Looked, Shared, Stopped, guard};
-use crate::halts::{Details, Note};
+use crate::halts::{self, Details, Note};
 use crate::outdated;
 use crate::permissions;
 use crate::reasons::{self, plain, plain_text};
@@ -97,6 +97,12 @@ pub(crate) enum What {
     /// The newest sessions, threads too, with their details.
     AllDetails {
         asked: u64,
+    },
+    /// Which of these sessions have a message that they should have gone to work on before the server started anew. It came
+    /// after `since`.
+    Unread {
+        sessions: Vec<String>,
+        since: Time,
     },
     /// Why the last run of a session failed.
     Failure {
@@ -376,6 +382,10 @@ pub(crate) enum Heard {
         look: u64,
         sessions: Result<Vec<Value>, WireError>,
     },
+    /// The sessions, each with that message.
+    Unread {
+        left: Vec<(String, String)>,
+    },
     Approval {
         id: String,
         rest: Rest,
@@ -553,6 +563,14 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             let look = shared.look();
             vec![Heard::AllDetails { asked, look, sessions: all_details(server).await }]
         }
+        What::Unread { sessions, since } => match left_unread(server, computer, sessions, since).await {
+            Ok(left) => vec![Heard::Unread { left }],
+            Err(error) => {
+                let why =
+                    format!("Whether messages were left unread when OpenCode ended isn't known: {}", plain(&error));
+                vec![Heard::Update(Update::Problem(why))]
+            }
+        },
         What::Failure { session } => {
             let last = server.get(&at(&session, &format!("/message?order=desc&limit={RECENT}"))).await;
             // It's asked about again with the next connection.
@@ -709,7 +727,10 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             if let Err(stopped) = guard(server, shared, &session, None, None, Instant::now(), Some(&id)).await {
                 return vec![refused(ticket, stopped.why())];
             }
-            let body = json!({"id": id, "text": text, "resume": wake});
+            let mut body = json!({"id": id, "text": text, "resume": wake});
+            if wake {
+                body["metadata"] = json!({halts::WAKES: true});
+            }
             done(ticket, server.write("POST", &at(&session, "/synthetic"), Some(labelled(body, label))).await)
         }
         What::Stop { session, on_way, going, mark } => {
@@ -931,6 +952,36 @@ async fn all_details(server: &Server) -> Result<Vec<Value>, WireError> {
         all.extend(rows.into_iter().filter(|row| row["id"].as_str().is_some_and(|id| !known.contains(id))));
     }
     Ok(all)
+}
+
+/// How long another window may take to wake a session.
+const AGAIN: Duration = Duration::from_secs(1);
+
+async fn left_unread(
+    server: &Server,
+    computer: Option<&dyn Computer>,
+    sessions: Vec<String>,
+    since: Time,
+) -> Result<Vec<(String, String)>, WireError> {
+    let info = server.get("/api/info").await?;
+    let pid = info["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
+    let host = info["hostname"].as_str().unwrap_or_default();
+    // Without that moment, a message that came just now can't be told from one that was left.
+    let Some(started) = computer.zip(pid).and_then(|(computer, pid)| computer.started(pid, host)) else {
+        return Ok(Vec::new());
+    };
+    let mut left = Vec::new();
+    for session in sessions {
+        let rows = inbox(server, &session).await?;
+        if rows.is_empty() {
+            continue;
+        }
+        let info = server.get(&at(&session, "")).await?;
+        if let Some(message) = halts::left_unread(&info["data"], &rows, started, since) {
+            left.push((session, message));
+        }
+    }
+    Ok(left)
 }
 
 async fn details(server: &Server, shared: &Shared, session: String) -> Option<Heard> {
@@ -1403,7 +1454,7 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
         return Err(Stopped::ByPerson);
     }
     match waiting {
-        Some(first) => server.set_delivery(session, first, Delivery::Steer).await?,
+        Some(first) => wake(server, session, first).await?,
         None => {
             let words = match failed {
                 0 => GOES_ON.to_owned(),
@@ -1415,6 +1466,29 @@ async fn go_on(server: &Server, shared: &Shared, go_on: &GoOn) -> Result<(), Sto
         }
     }
     Ok(())
+}
+
+/// Has `session` go to work on a `message` that lies unread in its inbox. OpenCode does that when such a message comes to the
+/// running turn out of the queue, so one that isn't there goes there first. To interrupt the session and let it go on would
+/// do it too, but also end what another window has just woken.
+async fn wake(server: &Server, session: &str, message: &str) -> Result<(), WireError> {
+    let rows = inbox(server, session).await?;
+    let Some(row) = rows.iter().find(|row| row["id"] == *message) else { return Ok(()) };
+    let mut done = Ok(());
+    if row["delivery"] == "steer" {
+        done = server.set_delivery(session, message, Delivery::Queue).await;
+    }
+    // Another window can do the same at the same time, and then one of these is refused. What counts is that it is read.
+    done = done.and(server.set_delivery(session, message, Delivery::Steer).await);
+    match done {
+        Err(error) if inbox(server, session).await?.iter().any(|row| row["id"] == *message) => {
+            // The other one may be between the two.
+            sleep_async(AGAIN).await;
+            let is_there = inbox(server, session).await?.iter().any(|row| row["id"] == *message);
+            if is_there { Err(error) } else { Ok(()) }
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Waits until the server can work on the person's `message`. When it has no model although it has loaded the folder, the

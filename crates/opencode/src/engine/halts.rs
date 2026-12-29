@@ -44,6 +44,8 @@ pub(crate) struct Halts {
     suspects: HashMap<String, Time>,
     pub suspected: Option<Instant>,
     cut_off: HashSet<String>,
+    /// Sessions that should have gone to work on a message when the server ended, with that message.
+    pub unread: HashMap<String, String>,
     /// What was read since the connection was made.
     read: HashSet<List>,
     looked: bool,
@@ -107,7 +109,9 @@ impl Opencode {
         if let Some(limit) = self.halts.used_up.get(id).or(note.and_then(|note| note.limit.as_ref())) {
             return Some(Halted { why: Halt::UsedUp(limit.clone()), until });
         }
-        let cut_off = self.halts.cut_off.contains(id) || note.is_some_and(|note| note.restart);
+        let cut_off = self.halts.cut_off.contains(id)
+            || self.halts.unread.contains_key(id)
+            || note.is_some_and(|note| note.restart);
         (cut_off && !self.runs.on(id)).then_some(Halted { why: Halt::Restart, until })
     }
 
@@ -200,6 +204,7 @@ impl Opencode {
         self.halts.suspects.clear();
         self.halts.suspected = None;
         self.halts.cut_off.clear();
+        self.halts.unread.clear();
         self.call(None, What::AllDetails { asked: self.sessions.now() });
     }
 
@@ -232,6 +237,7 @@ impl Opencode {
             self.halts.suspects = left.collect();
             self.halts.suspected = (!self.halts.suspects.is_empty()).then(Instant::now);
             self.ask_whether_resumed();
+            self.look_for_unread();
         } else if list == List::Running && self.halts.suspected.is_some_and(|since| since.elapsed() >= ASK_AGAIN) {
             self.halts.suspected = None;
             for (session, busy) in std::mem::take(&mut self.halts.suspects) {
@@ -243,6 +249,35 @@ impl Opencode {
             }
             self.go_on_with_cut_off();
         }
+    }
+
+    /// A session in which something happened after its last run can have a message that it should have gone to work on.
+    fn look_for_unread(&mut self) {
+        let since = now() - RECENT;
+        let sessions: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|info| self.rests(info) && info.updated > since.max(info.idle.get().unwrap_or(0)))
+            .map(|info| info.id.to_string())
+            .collect();
+        if self.computer.is_some() && !sessions.is_empty() {
+            self.call(None, What::Unread { sessions, since });
+        }
+    }
+
+    /// Whether nobody works in `info`, and its last run came to its end.
+    fn rests(&self, info: &SessionInfo) -> bool {
+        !self.runs.on(&info.id) && !info.is_archived() && self.left_at(info).is_none()
+    }
+
+    pub(super) fn learn_unread(&mut self, left: Vec<(String, String)>) {
+        for (session, message) in left {
+            if self.sessions.get(&session).is_some_and(|info| self.rests(info)) {
+                self.halts.unread.insert(session.clone(), message);
+                self.tell_session(&session);
+            }
+        }
+        self.go_on_with_cut_off();
     }
 
     /// When the run of `info` began that never ended, though the server doesn't work on it.
@@ -297,17 +332,10 @@ impl Opencode {
             }
             let note = Note { made: Self::moment(info), restart: true, restarts, ..Note::default() };
             let id = after_restart(&session, info.busy.get().unwrap_or(0));
+            let waiting = self.halts.unread.get(&session).cloned();
             self.tell_to_go_on(
                 None,
-                GoOn {
-                    session,
-                    stop: false,
-                    id,
-                    model: None,
-                    waiting: None,
-                    why: Why::Restart(note.into()),
-                    failed: 0,
-                },
+                GoOn { session, stop: false, id, model: None, waiting, why: Why::Restart(note.into()), failed: 0 },
             );
         }
     }
@@ -335,6 +363,7 @@ impl Opencode {
             }
             "session.execution.started" => {
                 self.halts.cut_off.remove(session);
+                self.halts.unread.remove(session);
                 self.halts.suspects.remove(session);
                 self.halts.told.remove(session);
                 self.halts.failed.remove(session);
@@ -380,6 +409,8 @@ impl Opencode {
             let queued = self.talks.get(&session).and_then(|talk| talk.queue(&self.runs).into_iter().next());
             // After a stop the queue is what waits. Work in the middle comes before it.
             let waiting = queued.filter(|_| halted.is_none()).map(|waiting| waiting.message.id);
+            let unread = self.halts.unread.get(&session).cloned();
+            let waiting = unread.or(waiting);
             let model = model.as_ref().map(translate::their_model);
             let over = self.halts.stops(&session);
             let go_on = GoOn {
