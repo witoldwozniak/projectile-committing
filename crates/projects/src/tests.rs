@@ -454,6 +454,38 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     let all = [(false, false), (true, false), (false, true), (true, true)].map(|(one, other)| place(one, other));
     assert!(all.iter().all(|one| *one == all[0]), "{all:?}");
 
+    // Only a mouse does something at the press, and only here. A finger may be about to scroll, and later a card is as ever.
+    let middle = |drawn: &Runtime<Window>, key: &str| {
+        let [x, y, w, h] = drawn.presented(key).unwrap().0;
+        (x + w / 2.0, y + h / 2.0)
+    };
+    for (key, first) in [("first-conversation", true), ("open-/work/lamp", true), ("open-/work/lighthouse", false)] {
+        let made = || {
+            let mut stage = if first { begin() } else { start(Look::dark()) };
+            if first {
+                stage.store.arrange(&["/work/lamp".into()]);
+            }
+            stage.done.clear();
+            self::drawn(stage)
+        };
+        let went = |drawn: &Runtime<Window>| drawn.state.done.iter().any(|done| matches!(done, Done::Went(_)));
+        let mut drawn = made();
+        let (x, y) = middle(&drawn, key);
+        drawn.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+        drawn.frame(1.0 / 60.0);
+        for at in 1..=10_u8 {
+            drawn.touch(1, rune::TouchPhase::Moved, x, y - 6.0 * f32::from(at), 0.02 * f64::from(at));
+            drawn.frame(1.0 / 60.0);
+        }
+        drawn.touch(1, rune::TouchPhase::Ended, x, y - 60.0, 0.3);
+        drawn.frame(1.0 / 60.0);
+        assert!(!went(&drawn), "a finger that scrolls: {key}");
+        let mut drawn = made();
+        drawn.pointer_down(x, y);
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(went(&drawn), first, "a mouse: {key}");
+    }
+
     // Without the tracker a task may wait, which nobody knows. That is no reason to keep the steps from a new user.
     let mut stage = begin();
     stage.store.records.offline = Some("It isn't running.".into());
