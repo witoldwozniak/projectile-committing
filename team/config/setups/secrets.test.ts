@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { AGENTS, type Token, TOKEN, Secrets } from "./secrets.ts"
+import { type Token, TOKEN, Secrets } from "./secrets.ts"
 import { AGENTS_TOKEN } from "./setup.ts"
 import { PASS_TOKEN, PROGRAMS, SECRET } from "./stand-ins.ts"
 
@@ -14,8 +14,12 @@ let home: string
 let shared: Token
 const file = (name: string) => join(home, name)
 const day = (from: number) => new Date(Date.now() + from * 86_400_000).toISOString().slice(0, 10)
-/** As after a start of the app, which found this. */
-const secrets = (token?: string, listed?: string) => new Secrets(() => ({ PATH: `${home}:${process.env.PATH}`, STANDINS: home, HOME: home, [TOKEN]: token, [AGENTS]: listed }), join(home, "data/proton-pass"), () => AGENTS_TOKEN, shared)
+/** As after a start of the app, which found this and handed it over. */
+const secrets = (token?: string, listed?: string) => {
+	const one = new Secrets(() => ({ PATH: `${home}:${process.env.PATH}`, STANDINS: home, HOME: home }), join(home, "data/proton-pass"), () => AGENTS_TOKEN, shared)
+	if (token) one.take(token, listed)
+	return one
+}
 const saves = (text: string) => writeFileSync(file("pass-saved"), `${text}\n`)
 const calls = () => (existsSync(file("log")) ? readFileSync(file("log"), "utf8").trim().split("\n") : [])
 /** Until when the stand-in's account has the agents. */
@@ -135,7 +139,7 @@ test("a day that can't be told stays unknown", async () => {
 })
 
 test("a check never costs a sign-in that works, whatever the new token is", async () => {
-	const [one, other] = [secrets(PASS_TOKEN, agents(["lamps", day(90)])), secrets(PASS_TOKEN)]
+	const [other, one] = [secrets(PASS_TOKEN), secrets(PASS_TOKEN, agents(["lamps", day(90)]))]
 	await one.read(LAMP)
 	for (const saved of ["pst_mistyped::KEY", "hunter2", undefined]) {
 		if (saved) saves(saved)
@@ -183,4 +187,10 @@ test("on its last day, a token that isn't taken isn't said to have ended", async
 	writeFileSync(file("pass-good"), `${RENEWED}\n`)
 	const { state, why } = await secrets(PASS_TOKEN).signIn()
 	expect([state, why]).toEqual(["refused", "Proton Pass doesn't take the agents' token. Today is its last day, so it may have ended. It says: invalid token"])
+})
+
+test("a server that somebody starts by themselves can have the token in its variables", async () => {
+	const one = new Secrets(() => ({ PATH: `${home}:${process.env.PATH}`, STANDINS: home, HOME: home, [TOKEN]: `PROTON_PASS_PERSONAL_ACCESS_TOKEN=${PASS_TOKEN}` }), join(home, "data/proton-pass"), () => AGENTS_TOKEN, shared)
+	expect(await one.read(LAMP)).toEqual({ LAMP_TOKEN: SECRET })
+	expect(one.values).toContain(PASS_TOKEN)
 })

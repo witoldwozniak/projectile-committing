@@ -143,8 +143,8 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	}
 	await free(signal)
 	await before?.(password)
-	// Only the server gets it, and none of the other programs.
-	return { server: serve({ ...env, PROJECTILE_COMMITTING_PASS_TOKEN: agentsPass, PROJECTILE_COMMITTING_PASS_AGENTS: agents }), env, password, says }
+	const pass = agentsPass === undefined ? undefined : { token: agentsPass, ...(agents !== undefined && { agents }) }
+	return { server: serve(env), env, password, says, pass }
 }
 
 /** Opens a window of the team that runs already, or starts the team and stays until it's stopped. */
@@ -230,7 +230,7 @@ class Team {
 	}
 
 	async #start(signal: AbortSignal) {
-		const { server, password, says } = await start(signal, async (password) => {
+		const { server, password, says, pass } = await start(signal, async (password) => {
 			void this.#keep(["projectile-committing-delivery"], deliveryLog, password, true).catch(this.#end.reject)
 			if (!(await tracked(signal))) console.error(NO_TRACKER)
 		})
@@ -239,6 +239,7 @@ class Team {
 		void server.exited.then(() => this.#end.reject(stopped(ran)))
 		await ready(server, password, signal)
 		ran = true
+		if (pass) await handOver(pass, password, signal)
 		this.#says = says
 		// After the server, because it looks for that at once. The system ends it when this process is killed.
 		if (existsSync(PHONE)) {
@@ -704,6 +705,19 @@ async function ask<T>(path: string, password: string, signal?: AbortSignal): Pro
 	})
 	if (!response.ok) throw new Error(`The server answered ${response.status} to ${path}: ${await response.text()}`)
 	return ((await response.json()) as { data: T }).data
+}
+
+/** Gives the plugin for setups the agents' token for Proton Pass. Not in the server's surroundings, which every MCP server gets
+ * too, and in no file. The plugin keeps it in memory. */
+async function handOver(input: { token: string; agents?: string }, password: string, signal: AbortSignal) {
+	const query = new URLSearchParams({ "location[directory]": project })
+	const response = await fetch(`${url}/api/rpc/projectile-committing.setups/take_sign_in?${query}`, {
+		method: "POST",
+		signal: AbortSignal.any([AbortSignal.timeout(ANSWER_MS), signal]),
+		headers: { authorization: `Basic ${btoa(`opencode:${password}`)}`, "content-type": "application/json" },
+		body: JSON.stringify({ input }),
+	})
+	if (!response.ok) throw new Problem(`The server didn't take the agents' token for Proton Pass. It answered ${response.status}. Its log is in ${log}`)
 }
 
 /** Waits for the server, and makes sure that it has the roles and their tools. OpenCode itself starts without them. */

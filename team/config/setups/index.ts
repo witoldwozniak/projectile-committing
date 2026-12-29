@@ -15,7 +15,7 @@ import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
 import { loses } from "./made.ts"
 import { type Env, hidden, run } from "./run.ts"
-import { AGENTS, own as ownPass, Secrets, TOKEN } from "./secrets.ts"
+import { own as ownPass, Secrets, TOKEN } from "./secrets.ts"
 import { Problem, SetupFile } from "./setup.ts"
 import { Settings } from "./settings.ts"
 import { shells as sharedShells } from "./shells.ts"
@@ -31,7 +31,7 @@ const ID = "projectile-committing.setups"
 const VERSION = 1
 
 /** What the server knows and no command of an agent gets. */
-const SERVER_ONLY = ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD", TOKEN, AGENTS]
+const SERVER_ONLY = ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD", TOKEN]
 /** One that is shorter than this is no real sign-in, and hiding it would tear holes into every text. */
 const SHORTEST = 8
 /** How long a call waits for the plugin to start. */
@@ -59,6 +59,7 @@ const RPC = {
 	methods: {
 		let_go: { input: { type: "object", properties: { id: text, runs: text, to: maybe, when: text, why: text, mark: maybe }, required: ["id", "runs", "to", "when", "why", "mark"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		delete_automation: { input: { type: "object", properties: { id: text }, required: ["id"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		take_sign_in: { input: { type: "object", properties: { token: text, agents: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		 look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
 	events: {},
@@ -127,6 +128,11 @@ const plugin: Plugin.Plugin = {
 				await automations.look()
 				return {}
 			},
+			take_sign_in: async (input) => {
+				const { token, agents } = input as unknown as { token: string; agents?: string }
+				secrets.take(token, agents)
+				return {}
+			},
 			check_sign_in: async (_, { error }) => {
 				try {
 					return (await secrets.check()) as any
@@ -147,7 +153,7 @@ const plugin: Plugin.Plugin = {
 			},
 		})
 		/** Everything that no output may show: the project's secrets, and the sign-ins of the server and the tracker. */
-		const hiding = () => [...secrets.values, ...[...SERVER_ONLY.filter((name) => name !== AGENTS), "GH_TOKEN"].map((name) => (process.env[name] ?? "").replace(/^PROTON_PASS_PERSONAL_ACCESS_TOKEN=/, "")), ...tracker.tokens()].filter((value) => value.length >= SHORTEST || secrets.values.includes(value))
+		const hiding = () => [...secrets.values, ...[...SERVER_ONLY, "GH_TOKEN"].map((name) => (process.env[name] ?? "").replace(/^PROTON_PASS_PERSONAL_ACCESS_TOKEN=/, "")), ...tracker.tokens()].filter((value) => value.length >= SHORTEST || secrets.values.includes(value))
 
 		const start = async (keep: (registration: Registration) => void) => {
 			await settings.remember()

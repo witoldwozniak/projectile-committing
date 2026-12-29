@@ -290,7 +290,9 @@ test("agents get their own sign-in for Proton Pass, and nothing else does", asyn
 		*) exit 1;; esac`,
 	)
 	program("projectile-committing", `echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"; echo "$PROJECTILE_COMMITTING_PASS_TOKEN" > "$HOME/window-token"; echo "$*" >> "$HOME/windows"; exec sleep 60`)
-	start({ PROJECTILE_COMMITTING_PASS_TOKEN: "" }, "--desktop")
+	program("looks-around", `env > "$HOME/mcp-env"; exec sleep 60`)
+	const servers = { looks: { type: "local", command: [join(home, "bin/looks-around")] } }
+	start({ PROJECTILE_COMMITTING_PASS_TOKEN: "", OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, mcp: { servers } }) }, "--desktop")
 	await until("the window", () => windows().length === 1)
 	await build()
 	expect(written("signed-in")).toBe("pst_agents::KEY\n")
@@ -298,6 +300,14 @@ test("agents get their own sign-in for Proton Pass, and nothing else does", asyn
 	expect([written("listed"), written(".local/share/projectile-committing/proton-pass-ends")]).toEqual(["x\n", expect.stringMatching(/^\w{64} 2099-01-02$/)])
 	expect(written("window-token")).toBe("\n")
 	expect(written("problems")).toBe("")
+	// An MCP server gets what the server has around it, so neither the token nor the list of agents is there. Nor are they in a file.
+	await until("the MCP server", () => written("mcp-env") !== "")
+	expect(written("mcp-env")).toContain("HOME=")
+	expect(written("mcp-env")).not.toMatch(/pst_agents|pat_1|PASS_TOKEN|PASS_AGENTS/)
+	const [server] = running("opencode", `--port\0${port}\0`)
+	expect(readFileSync(`/proc/${server}/environ`, "utf8")).not.toMatch(/pst_agents|pat_1/)
+	const files = readdirSync(home, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.parentPath !== join(home, "bin")).map((entry) => join(entry.parentPath, entry.name))
+	expect(files.filter((path) => /pst_agents|pat_1/.test(readFileSync(path, "latin1")) && path !== join(home, "signed-in"))).toEqual([])
 })
 
 test("a team without a sign-in for Proton Pass starts as before", async () => {

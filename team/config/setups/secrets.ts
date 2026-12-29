@@ -13,10 +13,9 @@ import { dirname, join } from "node:path"
 import { type Env, hidden, run } from "./run.ts"
 import { AGENTS_TOKEN, dataFolder, Problem } from "./setup.ts"
 
-/** Holds the token that `pass-cli agent create` prints, in the surroundings of the server. No command of an agent gets it. */
+/** Can hold the token that `pass-cli agent create` prints, in the surroundings of a server that somebody starts by themselves. No
+ * command of an agent gets it, but every MCP server does. So team/start.ts hands it over in a call instead (`take`). */
 export const TOKEN = "PROJECTILE_COMMITTING_PASS_TOKEN"
-/** Holds what `pass-cli agent list` said at the start. No command of an agent gets that either. */
-export const AGENTS = "PROJECTILE_COMMITTING_PASS_AGENTS"
 /** What Proton Pass writes into the log of the agent's reads. */
 const REASON = "Projectile Committing starts a thread that needs it"
 const LIMIT = 30_000
@@ -36,7 +35,7 @@ export interface Token {
 	value?: string
 	/** Every one that was read, to hide them. */
 	all: Set<string>
-	/** What `pass-cli agent list` said at the user's last click. */
+	/** What `pass-cli agent list` said at the start of the app, or at the user's last click. */
 	agents?: string
 	/** Whether the day was looked up in that. */
 	learned?: boolean
@@ -102,6 +101,15 @@ export class Secrets {
 			const ends = this.#ends()
 			return { state: problem.state, why: problem.message, ...(ends && { ends }) }
 		}
+	}
+
+	/** Takes what team/start.ts read with the user's own sign-in. It is kept in memory only, for all folders of the server. */
+	take(token: string, agents: string | undefined) {
+		this.token.value = bare(token)
+		this.token.all.add(this.token.value!)
+		this.token.agents = agents
+		this.token.learned = false
+		this.forget()
 	}
 
 	/** The user clicked: they saved a token. Takes the one that is there now, whatever was used before. Nothing else may call this,
@@ -243,7 +251,7 @@ export class Secrets {
 
 	/** Finds the day on which the token ends, in what was listed at the start or at the click. */
 	async #learn() {
-		const listed = this.token.agents ?? this.env()[AGENTS]
+		const listed = this.token.agents
 		if (this.token.learned || !listed) return
 		this.token.learned = true
 		const name = /Personal Access Token: *(.+)/i.exec((await this.#pass(["info"])).out)?.[1]?.trim()
@@ -279,12 +287,12 @@ export class Secrets {
 	}
 
 	#asUser(words: string[]) {
-		const { [TOKEN]: _, [AGENTS]: __, ...env } = this.env()
+		const { [TOKEN]: _, ...env } = this.env()
 		return run(["pass-cli", ...words], { cwd: homedir(), env: { ...env, PROTON_PASS_SESSION_DIR: undefined, PROTON_PASS_PERSONAL_ACCESS_TOKEN: undefined }, limit: LIMIT })
 	}
 
 	#pass(words: string[], more: Env = {}, folder = this.folder) {
-		const { [TOKEN]: _, [AGENTS]: __, ...env } = this.env()
+		const { [TOKEN]: _, ...env } = this.env()
 		return run(["pass-cli", ...words], { cwd: folder, env: { ...env, ...own(folder), PROTON_PASS_AGENT_REASON: REASON, ...more }, limit: LIMIT })
 	}
 

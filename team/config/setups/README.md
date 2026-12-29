@@ -94,10 +94,13 @@ It is never used by itself, by a timer, for a new thread or because of an agent,
 agent can bring about the click: the plugin's calls need the server's password, and no tool leads to them. What makes, changes or
 deletes something in Proton Pass is a command that you copy and run yourself.
 
-`team/start.ts` doesn't write the token down. It hands it to the server in the variable `PROJECTILE_COMMITTING_PASS_TOKEN`, and
-that list in `PROJECTILE_COMMITTING_PASS_AGENTS`. Neither reaches a command of an agent. The plugin signs in with the token in a
-folder of its own (`~/.local/share/projectile-committing/proton-pass`), and every `pass-cli` that an agent runs uses that sign-in
-too.
+`team/start.ts` hands the token and that list to the plugin in a call that needs the server's password, once the server is ready.
+The plugin keeps them in memory. They are in no file and not among the server's variables, because each MCP server gets those too.
+The plugin signs in with the token in a folder of its own (`~/.local/share/projectile-committing/proton-pass`), and every
+`pass-cli` that an agent runs uses that sign-in too. Only the day is written down, in `proton-pass-ends` beside it.
+
+A server that you start by yourself can have the token in the variable `PROJECTILE_COMMITTING_PASS_TOKEN`. No command of an agent
+gets it, but every MCP server of that OpenCode does.
 
 **While a secret can't be read, no command of an agent runs in a project that has one.** The message names the secret and the page.
 
