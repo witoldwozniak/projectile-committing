@@ -19,7 +19,7 @@ mod records;
 
 use host::Host as _;
 
-use crate::app::App;
+use crate::app::{App, Page};
 use crate::view::troubles;
 
 #[cfg(test)]
