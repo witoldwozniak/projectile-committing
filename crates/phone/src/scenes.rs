@@ -473,4 +473,56 @@ mod tests {
         app.poll(0.0, &mut tx);
         assert_eq!(app.problem.as_deref(), Some("This conversation isn't there any more."));
     }
+
+    /// The window's test of the same is `nothing_in_the_window_names_the_model_of_an_attempt`.
+    #[test]
+    fn nothing_on_the_phone_names_the_model_of_an_attempt() {
+        let project = recordings::lighthouse().into_iter().find_map(|told| match told.update {
+            Update::Session(session) if session.id == LIGHTHOUSE_COORDINATOR => {
+                Some((session.project, session.directory))
+            }
+            _ => None,
+        });
+        let (project, directory) = project.expect("the recording has a coordinator");
+        let model = types::ModelChoice { provider: "marsh".into(), id: "bittern-9".into(), effort: None };
+        let attempt = types::Session {
+            id: "ses_duel_a".into(),
+            title: "Attempt A: Light it".into(),
+            project,
+            directory: directory.clone(),
+            model: Some(model),
+            cost: 7.77,
+            created: 1,
+            idle: Some(9),
+            outcome: Some(types::Outcome::Succeeded),
+            ..types::Session::default()
+        };
+        let mut harness = recorded();
+        harness.says.push_back(Update::Session(Box::new(attempt)));
+        let approval = types::Approval {
+            action: "shell".into(),
+            resources: vec!["echo by bittern-9 > lamp".into()],
+            ..types::Approval::default()
+        };
+        let ask = types::Ask::Approval(approval);
+        let request = types::Request { id: "per_a".into(), session: Some("ses_duel_a".into()), directory: None, ask };
+        harness.says.push_back(Update::Asked(request));
+        // The filter asks for it by itself, because a name in it would have to be hidden too.
+        harness.says.push_back(Update::Catalog { directory, catalog: Ok(types::Catalog::default()) });
+        let records = Box::new(tracker::Nowhere::default());
+        let mut app = App::new(Box::new(harness), records, Settings::default(), Box::new(Memory::default()));
+        let mut tx = Tx::default();
+        app.poll(0.0, &mut tx);
+        let known = app.store().session("ses_duel_a").expect("it is in the store");
+        assert_eq!((&known.model, known.cost, known.idle), (&None, 0.0, None));
+        let mut shown = String::new();
+        for place in [Place::Home, Place::Session("ses_duel_a".into())] {
+            app.go(place, &mut tx);
+            let mut drawn = drawn(app, (390.0, 4000.0));
+            shown += &host::words(&mut drawn);
+            app = drawn.state;
+        }
+        assert!(shown.contains("echo by [hidden] > lamp"), "{shown}");
+        assert!(!shown.contains("bittern") && !shown.contains("marsh") && !shown.contains("7.77"), "{shown}");
+    }
 }

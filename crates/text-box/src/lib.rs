@@ -86,6 +86,8 @@ pub struct State {
     copy: Option<String>,
     /// When the command that connects a provider was copied, on the window's clock.
     copied: Option<f64>,
+    /// The folders whose list of models is empty.
+    lacks: HashMap<String, provider::Lack>,
     keeping: keep::Keeping,
 }
 
@@ -117,6 +119,7 @@ impl State {
             deaf: None,
             copy: None,
             copied: None,
+            lacks: HashMap::new(),
             keeping: keep::Keeping::default(),
         }
     }
@@ -194,6 +197,11 @@ impl Found {
 pub trait TextBoxHost: Host {
     fn text_box(&self) -> &State;
     fn text_box_mut(&mut self) -> &mut State;
+
+    /// How the model did in duels, in a few words, for its row in the list of models.
+    fn duels(&self, _model: &types::ModelChoice) -> Option<String> {
+        None
+    }
 
     /// Wakes the window from any thread, so that [`poll`] runs.
     fn waker(&self) -> Waker;
@@ -906,7 +914,7 @@ pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
         | keep::poll(s, tx)
         | submit::send_what_waited(s, tx)
         | tick(s, tx)
-        | provider::poll(s)
+        | provider::poll(s, tx)
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

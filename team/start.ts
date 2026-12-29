@@ -2,12 +2,14 @@
 // How to set it up and use it is in README.md.
 
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { createServer } from "node:net"
 import { join } from "node:path"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, ended, send, works, type Request, type Work } from "./control.ts"
 import { HOME as home, moveOldHome, OLD_HOME } from "./home.ts"
 import { Problem } from "./problem.ts"
 import { REPOSITORY } from "./repository.ts"
+import { inTerminals } from "./terminals.ts"
 
 /** Where Proton Pass keeps the GitHub token of the team. The item has the program's old name, because whoever set the
  * team up made it. */
@@ -47,8 +49,16 @@ const QUIET_MS = Number(process.env.PROJECTILE_COMMITTING_QUIET_MS ?? 15_000)
 const SILENT_MS = Number(process.env.PROJECTILE_COMMITTING_SILENT_MS ?? 60_000)
 /** A window that closes is gone after this long. It may still save something (`crates/app/src/closing.rs`). */
 const LEAVES_MS = 15_000
+/** How the window that asks whether to stop ends when the user says yes (`crates/app/src/stopping.rs`). Closing it is 0. */
+const STOPS = 10
+/** How long the user has to stop the team without a question, when that can't be asked. */
+const SURE_MS = 60_000
+/** How long the server may take to say what is at work, before the question comes without that. */
+const TELLS_MS = 3000
 /** How long Proton Pass may take from the app menu, where nobody sees it wait. It may ask to unlock the wallet. */
 const PASS_MS = 120_000
+/** How long the start waits for the day on which the agents' token ends. Only the page needs it. */
+const DAY_MS = 5000
 /** How long the server may take for an answer while it starts. */
 const ANSWER_MS = 10_000
 /** How long a program may take to end when it is asked to. The program that delivers gives the tracker five seconds. */
@@ -67,7 +77,9 @@ async function main(args: string[]) {
 	if (rest.length > 0 || (command !== undefined && !["--new", "stop", "connect"].includes(command))) throw new Problem(USAGE)
 	if (command === "stop") {
 		// The second is a team from before the program got its name.
-		if ((await send(control, { kind: "stop" })) || (await send(join(OLD_HOME, "control.sock"), { kind: "stop" }))) return
+		// In a terminal, somebody types the word themselves, and it always stops the team at once.
+		const asked = { kind: "stop", asks: desktop, token: process.env.XDG_ACTIVATION_TOKEN } as const
+		if ((await send(control, asked)) || (await send(join(OLD_HOME, "control.sock"), { kind: "stop" }))) return
 		throw new Problem((await busy(control)) ? "The team is already stopping." : "The team isn't running.")
 	}
 	await moveOldHome()
@@ -120,7 +132,7 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	need("gh", "Install it with `sudo dnf install gh`.")
 	const password = crypto.randomUUID()
 	const env = await environment(await token(signal), password)
-	const { found: agentsPass, says } = await passToken(signal)
+	const { found: agentsPass, agents, says } = await passToken(signal)
 	if (!existsSync(project)) {
 		console.log(`Getting a working copy of ${REPOSITORY} for the team`)
 		// Under its own name only when it's complete.
@@ -131,8 +143,8 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	}
 	await free(signal)
 	await before?.(password)
-	// Only the server gets it, and none of the other programs.
-	return { server: serve({ ...env, PROJECTILE_COMMITTING_PASS_TOKEN: agentsPass }), env, password, says }
+	const pass = agentsPass === undefined ? undefined : { token: agentsPass, ...(agents !== undefined && { agents }) }
+	return { server: serve(env), env, password, says, pass }
 }
 
 /** Opens a window of the team that runs already, or starts the team and stays until it's stopped. */
@@ -174,6 +186,10 @@ class Team {
 	/** That there is no place for the windows' logs was said. */
 	#logless = false
 	#ending = false
+	/** The window that asks whether the team may stop. */
+	#question: Bun.Subprocess | undefined
+	/** Until then, a stop doesn't ask: that didn't work. */
+	#stopsUntil = 0
 	/** Nobody can type Enter anymore. */
 	#inputEnded = false
 
@@ -182,7 +198,10 @@ class Team {
 	}
 
 	take(request: Request) {
-		if (request.kind === "stop") this.stop()
+		if (request.kind === "stop") {
+			if (request.asks) void this.#asksToStop(request.token)
+			else this.stop()
+		}
 		else if (this.#password === undefined) this.#early.push(request)
 		else this.#window(request, this.#password).catch(this.#end.reject)
 	}
@@ -203,6 +222,7 @@ class Team {
 			const open = [...this.#windows]
 			this.#windows.clear()
 			for (const window of open) window.kill()
+			this.#question?.kill()
 			// The end of the one that delivers is the tracker's end too, so it comes after the last window's.
 			this.#ending = true
 			await Promise.all([end(this.#server), ...[...this.#beside.values()].map(end)])
@@ -210,13 +230,16 @@ class Team {
 	}
 
 	async #start(signal: AbortSignal) {
-		const { server, password, says } = await start(signal, async (password) => {
+		const { server, password, says, pass } = await start(signal, async (password) => {
 			void this.#keep(["projectile-committing-delivery"], deliveryLog, password, true).catch(this.#end.reject)
 			if (!(await tracked(signal))) console.error(NO_TRACKER)
 		})
 		this.#server = server
-		void server.exited.then(() => this.#end.reject(new Problem(`The server stopped. Its log is in ${log}`)))
+		let ran = false
+		void server.exited.then(() => this.#end.reject(stopped(ran)))
 		await ready(server, password, signal)
+		ran = true
+		if (pass) await handOver(pass, password, signal)
 		this.#says = says
 		// After the server, because it looks for that at once. The system ends it when this process is killed.
 		if (existsSync(PHONE)) {
@@ -381,6 +404,43 @@ class Team {
 		}
 	}
 
+	/** Stops the team, unless something is at work and the user wants it to go on. */
+	async #asksToStop(token?: string) {
+		const password = this.#password
+		// The server isn't ready, so nobody can have begun.
+		if (password === undefined || Date.now() < this.#stopsUntil) return this.stop()
+		let works: string[]
+		try {
+			works = await atWork(password)
+		} catch (problem) {
+			console.error(`What is at work can't be read: ${(problem as Error).message}`)
+			works = ["Something may be at work, but the server doesn't say what"]
+		}
+		if (works.length === 0) return this.stop()
+		// One that is open already may be behind other windows.
+		this.#question?.kill()
+		let question: Bun.Subprocess
+		let code: number | string
+		try {
+			question = Bun.spawn(["projectile-committing", "--stop", ...works], {
+				env: { ...process.env, PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined, PROJECTILE_COMMITTING_PASS_TOKEN: undefined, XDG_ACTIVATION_TOKEN: token },
+				stdio: ["ignore", "ignore", "inherit"],
+			})
+			this.#question = question
+			code = await question.exited
+			// Another one asks now, or the team ends.
+			if (this.#question !== question || this.#ending) return
+			this.#question = undefined
+		} catch (problem) {
+			code = (problem as Error).message
+		}
+		if (code === STOPS) return this.stop()
+		if (code === 0) return
+		console.error(`The question whether to stop ended with ${code}.`)
+		this.#stopsUntil = Date.now() + SURE_MS
+		await notify("The team keeps working", `Something is at work, and the window that asks about it doesn't open. To stop the team all the same, choose "Stop the team" again within a minute.`, "--urgency=critical")
+	}
+
 	/** Whether the team ends some time after the window with the process `asks` is closed. When it doesn't, that window closes
 	 * now. Another one that is closed at the same moment is the last one then, although the first is still there. */
 	endsWith(asks: number) {
@@ -464,15 +524,17 @@ async function token(signal?: AbortSignal) {
 }
 
 /** The agents' own token for Proton Pass, with which they read the secrets of projects and only those. It is for the plugin in config/setups, which keeps it from every command. Without one
- * the team works, and a project with secrets says what is missing (config/setups/secrets.ts). */
-async function passToken(signal?: AbortSignal): Promise<{ found?: string; says?: string }> {
+ * the team works, and a project with secrets says what is missing (config/setups/secrets.ts). `agents` is what Proton Pass lists of
+ * all agents, with the days on which their tokens end: only the user's own sign-in can ask for that, and it is used for nothing
+ * else than what stands here and in `Secrets.check`. */
+async function passToken(signal?: AbortSignal): Promise<{ found?: string; agents?: string; says?: string }> {
 	const given = process.env.PROJECTILE_COMMITTING_PASS_TOKEN
 	if (given) return { found: given }
 	if (!Bun.which("pass-cli")) return {}
 	let needed = true
 	/** Says it in the window too, but only when a project has secrets: without any, nothing is missing. */
 	const without = (why: string) => {
-		const says = `Projects can't use secrets: ${why} team/config/setups/README.md says how to set it up.`
+		const says = `Projects can't use secrets: ${why} The page "What agents have to work with" says under "Secrets" what to do.`
 		console.error(says)
 		return needed ? { says } : {}
 	}
@@ -481,7 +543,14 @@ async function passToken(signal?: AbortSignal): Promise<{ found?: string; says?:
 		needed = [general, ...Object.values(projects)].some(({ secrets }) => Object.keys(secrets).length > 0)
 		// The page for all projects says where it is.
 		const found = (await run(["pass-cli", "item", "view", place], { capture: true, limit: desktop ? PASS_MS : undefined, signal })).trim()
-		if (/^(PROTON_PASS_PERSONAL_ACCESS_TOKEN=)?pst_\S+$/.test(found)) return { found }
+		if (/^(PROTON_PASS_PERSONAL_ACCESS_TOKEN=)?pst_\S+$/.test(found)) {
+			const agents = await run(["pass-cli", "agent", "list", "--output", "human"], { capture: true, limit: DAY_MS, signal }).catch((problem) => {
+				if (signal?.aborted) throw problem
+				// Only the page needs it, and says when the day isn't known.
+				return undefined
+			})
+			return { found, agents }
+		}
 		return without(`${place} doesn't hold a token of \`pass-cli agent create\`.`)
 	} catch (problem) {
 		if (!(problem instanceof Problem || problem instanceof SetupProblem) || signal?.aborted) throw problem
@@ -528,14 +597,37 @@ async function environment(token: string, password: string): Promise<Env> {
 	}
 }
 
-/** Makes sure that no other server is at the address. */
+const TAKEN = `Something already runs on ${url}. If a team or \`bun start connect\` is open in a terminal, end it there with Ctrl+C. After a crash, \`fuser -k ${PORT}/tcp\` ends the server that it left behind.`
+
+/** Why the server ended by itself. `ran`: it had been ready. Before that, somebody can have taken the port right before it did. */
+function stopped(ran: boolean) {
+	let said = ""
+	try {
+		if (!ran) said = readFileSync(log, "utf8")
+	} catch {
+		// Whoever takes the log away still has to hear that the server stopped.
+	}
+	return new Problem(said.includes(`Is port ${PORT} in use?`) ? TAKEN : `The server stopped. Its log is in ${log}`)
+}
+
+/** How long the server of a team that was just killed may take to end. */
+const PORT_MS = 5000
+
+/** Makes sure that no other program has the port. It isn't asked anything, because it may never answer. */
 async function free(signal?: AbortSignal) {
-	const taken = await fetch(url, { signal }).then(
-		() => true,
-		() => false,
-	)
-	if (taken) throw new Problem(`Something already runs on ${url}. If a team or \`bun start connect\` is open in a terminal, end it there with Ctrl+C. After a crash, \`fuser -k ${PORT}/tcp\` ends the server that it left behind.`)
+	for (const end = Date.now() + PORT_MS; !(await isFree()); await Bun.sleep(100)) {
+		signal?.throwIfAborted()
+		if (Date.now() > end) throw new Problem(TAKEN)
+	}
 	signal?.throwIfAborted()
+}
+
+function isFree(): Promise<boolean> {
+	return new Promise((resolve, reject) => {
+		const server = createServer()
+		server.on("error", (problem: NodeJS.ErrnoException) => (problem.code === "EADDRINUSE" ? resolve(false) : reject(problem)))
+		server.listen(PORT, "127.0.0.1", () => server.close(() => resolve(true)))
+	})
 }
 
 /** Waits a moment for the tracker, so that agents have its tools from their first message on. Whether it came. Without it the
@@ -581,6 +673,30 @@ function serve(env: Env) {
 	})
 }
 
+/** What a stop would cut off, in words for the user: where agents work, where they left commands running, and what the user
+ * runs in terminals. No command stands there whole, because it can hold a password. */
+async function atWork(password: string) {
+	const patience = AbortSignal.timeout(TELLS_MS)
+	const commands = await ask<{ metadata: { sessionID?: string } }[]>("shell", password, patience)
+	const active = Object.keys(await ask<Record<string, unknown>>("session/active", password, patience))
+	const of = async (words: string, session?: string) => (session === undefined ? words : `${words}, in #${await nameOf(session, password, patience)}`)
+	const lines = await Promise.all([
+		...active.map((session) => of("An agent", session)),
+		...commands.map(({ metadata }) => of("A command that an agent left running", metadata.sessionID)),
+	])
+	// The threads of a conversation have its name.
+	return [...new Set(lines), ...inTerminals(home).map((program) => `${program}, in a terminal`)]
+}
+
+/** The name of the conversation that `session` belongs to: a thread has it from the one that started it. */
+async function nameOf(session: string, password: string, signal: AbortSignal) {
+	let info: { title: string; parentID?: string }
+	do info = await ask(`session/${session}`, password, signal)
+	while (info.parentID !== undefined && (session = info.parentID))
+	// More than this no window shows, and a program takes only so much.
+	return info.title.trim().slice(0, 200) || "New conversation"
+}
+
 async function ask<T>(path: string, password: string, signal?: AbortSignal): Promise<T> {
 	const query = new URLSearchParams({ "location[directory]": project })
 	const response = await fetch(`${url}/api/${path}?${query}`, {
@@ -591,6 +707,19 @@ async function ask<T>(path: string, password: string, signal?: AbortSignal): Pro
 	return ((await response.json()) as { data: T }).data
 }
 
+/** Gives the plugin for setups the agents' token for Proton Pass. Not in the server's surroundings, which every MCP server gets
+ * too, and in no file. The plugin keeps it in memory. */
+async function handOver(input: { token: string; agents?: string }, password: string, signal: AbortSignal) {
+	const query = new URLSearchParams({ "location[directory]": project })
+	const response = await fetch(`${url}/api/rpc/projectile-committing.setups/take_sign_in?${query}`, {
+		method: "POST",
+		signal: AbortSignal.any([AbortSignal.timeout(ANSWER_MS), signal]),
+		headers: { authorization: `Basic ${btoa(`opencode:${password}`)}`, "content-type": "application/json" },
+		body: JSON.stringify({ input }),
+	})
+	if (!response.ok) throw new Problem(`The server didn't take the agents' token for Proton Pass. It answered ${response.status}. Its log is in ${log}`)
+}
+
 /** Waits for the server, and makes sure that it has the roles and their tools. OpenCode itself starts without them. */
 async function ready(server: Bun.Subprocess, password: string, signal?: AbortSignal) {
 	const end = Date.now() + 60_000
@@ -598,7 +727,7 @@ async function ready(server: Bun.Subprocess, password: string, signal?: AbortSig
 	while (Date.now() < end) {
 		signal?.throwIfAborted()
 		const patience = AbortSignal.any([AbortSignal.timeout(ANSWER_MS), ...(signal ? [signal] : [])])
-		if (server.exitCode !== null) throw new Problem(`The server stopped. Its log is in ${log}`)
+		if (server.exitCode !== null) throw stopped(false)
 		try {
 			const agents = await ask<{ id: string }[]>("agent", password, patience)
 			const roles = ROLES.filter((role) => !agents.some((agent) => agent.id === role))

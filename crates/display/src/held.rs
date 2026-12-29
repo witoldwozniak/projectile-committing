@@ -1,0 +1,90 @@
+//! The tab that the user types in, when it shows no file: a chat, a terminal or a web page. Agents don't cover it or close
+//! it meanwhile (`team/config/canvas/typing.ts`), and what they show waits behind it with a mark. A file is held by its path.
+
+use std::time::Duration;
+
+use rune::Tx;
+use types::{Item, Time};
+
+use crate::canvas::Ask;
+use crate::{DisplayHost, frame};
+
+/// So long after the last letter agents leave the tab alone.
+const QUIET: Time = 30_000;
+/// The plugin is told again while it goes on. A window that crashed holds a tab no longer than this and [`QUIET`].
+const AGAIN: Time = 60_000;
+
+pub struct Held {
+    session: String,
+    tab: String,
+    /// The chat in it.
+    chat: Option<String>,
+    /// When the user typed last, and when the plugin was told.
+    typed: Time,
+    told: Time,
+    /// Words that weren't sent stood there.
+    unsent: bool,
+}
+
+/// The tab in which the element at Rune's path `path` stands, on the display that is on screen, and the chat in it. `None`:
+/// it is elsewhere, or a file, which is held by its path.
+fn tab_at<H: DisplayHost>(s: &H, path: &str) -> Option<(String, String, Option<String>)> {
+    let session = s.here()?;
+    path.split('/').any(|part| part == frame::key(&session)).then_some(())?;
+    let canvas = s.display().canvases.get(&session)?;
+    let fronts = frame::fronts(s.display(), canvas, &session);
+    let tab = fronts.get(usize::from(path.split('/').any(|part| part == "side-1")))?;
+    let chat = match &tab.item {
+        Item::File { .. } => return None,
+        Item::Chat { session } => Some(session.clone()),
+        _ => None,
+    };
+    Some((session, tab.id.clone(), chat))
+}
+
+/// Runs before each frame. `path` leads to what has the keyboard, `types`: the user typed there since the last frame, and
+/// `unsent` says whether words stand in a chat that weren't sent.
+pub fn poll<H: DisplayHost>(
+    s: &mut H,
+    path: Option<&str>,
+    types: bool,
+    unsent: impl Fn(&H, &str) -> bool,
+    tx: &mut Tx,
+) {
+    let now = s.now();
+    let at = path.and_then(|path| tab_at(s, path));
+    let before = s.display_mut().held.take();
+    let is = |held: &Held| at.as_ref().is_some_and(|(session, tab, _)| (&held.session, &held.tab) == (session, tab));
+    let mut held = match (before, &at) {
+        (Some(held), _) if !types || is(&held) || at.is_none() => held,
+        (before, Some((session, tab, chat))) if types => {
+            before.into_iter().for_each(|held| tell(s, &held, 0));
+            let (session, tab, chat) = (session.clone(), tab.clone(), chat.clone());
+            // As if it were told long ago.
+            Held { session, tab, chat, typed: now, told: now - AGAIN, unsent: false }
+        }
+        _ => return,
+    };
+    let there = is(&held);
+    if types && there {
+        held.typed = now;
+    }
+    let unsent = held.chat.as_ref().is_some_and(|chat| unsent(s, chat));
+    let sent = std::mem::replace(&mut held.unsent, unsent) && !unsent;
+    // Nothing goes away under the user's hands.
+    let goes_on = now < held.typed + QUIET || there && unsent;
+    if sent || !goes_on {
+        return tell(s, &held, 0);
+    }
+    if now >= held.told + AGAIN {
+        held.told = now;
+        tell(s, &held, now + AGAIN + QUIET);
+    }
+    let next = if there && unsent { held.told + AGAIN } else { (held.told + AGAIN).min(held.typed + QUIET) };
+    tx.wake_after(Duration::from_millis(u64::try_from(next - now).unwrap_or(0)));
+    s.display_mut().held = Some(held);
+}
+
+fn tell<H: DisplayHost>(s: &mut H, held: &Held, until: Time) {
+    crate::ask(s, &held.session, Ask::TypingIn { tab: held.tab.clone(), until });
+}

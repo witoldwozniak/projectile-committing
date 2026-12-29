@@ -404,6 +404,15 @@ fn a_folder_becomes_a_project_by_its_whole_path() {
     assert_eq!(done, [Done::Went(Place::New(format!("{here}/src")))]);
 }
 
+fn with_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
+    view_page(s, Places::default()).w_full().h_full()
+}
+
+fn without_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
+    let connects = rune::el().key("connects").w_full().h(120.0);
+    view_page(s, Places { provider: Some(connects), ..Places::default() }).w_full().h_full()
+}
+
 #[test]
 fn home_shows_the_first_steps_until_somebody_wrote() {
     let begin = || {
@@ -425,6 +434,57 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     assert!(drawn.find("first-folder").is_none() && words(&mut drawn).contains("Projects"));
     click(&mut drawn, "first-conversation");
     assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New("/work/lamp".into()))));
+
+    // Whatever is heard in the first seconds, that button stays where it is, and nothing slips away between its press and
+    // the release.
+    let place = |provider: bool, offline: bool| {
+        let mut stage = begin();
+        stage.store.arrange(&["/work/lamp".into()]);
+        stage.store.records.offline = offline.then(|| "It isn't running.".into());
+        let mut drawn = host::draw(stage, (1300.0, 900.0), if provider { without_provider } else { with_provider });
+        assert_eq!(drawn.presented("connects").is_some(), provider);
+        let place = drawn.presented("first-conversation").unwrap().0;
+        let card = drawn.presented("open-/work/lamp").is_some();
+        let [x, y, w, h] = place;
+        drawn.pointer_down(x + w / 2.0, y + h / 2.0);
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New("/work/lamp".into()))));
+        (place, card)
+    };
+    let all = [(false, false), (true, false), (false, true), (true, true)].map(|(one, other)| place(one, other));
+    assert!(all.iter().all(|one| *one == all[0]), "{all:?}");
+
+    // Only a mouse does something at the press, and only here. A finger may be about to scroll, and later a card is as ever.
+    let middle = |drawn: &Runtime<Window>, key: &str| {
+        let [x, y, w, h] = drawn.presented(key).unwrap().0;
+        (x + w / 2.0, y + h / 2.0)
+    };
+    for (key, first) in [("first-conversation", true), ("open-/work/lamp", true), ("open-/work/lighthouse", false)] {
+        let made = || {
+            let mut stage = if first { begin() } else { start(Look::dark()) };
+            if first {
+                stage.store.arrange(&["/work/lamp".into()]);
+            }
+            stage.done.clear();
+            self::drawn(stage)
+        };
+        let went = |drawn: &Runtime<Window>| drawn.state.done.iter().any(|done| matches!(done, Done::Went(_)));
+        let mut drawn = made();
+        let (x, y) = middle(&drawn, key);
+        drawn.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+        drawn.frame(1.0 / 60.0);
+        for at in 1..=10_u8 {
+            drawn.touch(1, rune::TouchPhase::Moved, x, y - 6.0 * f32::from(at), 0.02 * f64::from(at));
+            drawn.frame(1.0 / 60.0);
+        }
+        drawn.touch(1, rune::TouchPhase::Ended, x, y - 60.0, 0.3);
+        drawn.frame(1.0 / 60.0);
+        assert!(!went(&drawn), "a finger that scrolls: {key}");
+        let mut drawn = made();
+        drawn.pointer_down(x, y);
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(went(&drawn), first, "a mouse: {key}");
+    }
 
     // Without the tracker a task may wait, which nobody knows. That is no reason to keep the steps from a new user.
     let mut stage = begin();
@@ -994,6 +1054,28 @@ fn the_limits_are_read_at_the_start_and_again_while_the_window_is_in_use() {
     stage.place = Place::Usage;
     stage.part.page = Page::Usage;
     assert!(words(&mut drawn(stage)).contains("Unknown: Not yet."));
+}
+
+#[test]
+fn a_duel_that_runs_stands_above_the_projects_and_the_table_of_old_ones_below() {
+    for (choice, above) in [(None, true), (Some(tracker::Verdict::Tie), false)] {
+        let mut stage = start(Look::dark());
+        let duel = tracker::Duel {
+            project: "project_lighthouse".into(),
+            task: "task_none".into(),
+            attempts: Vec::new(),
+            kind_of_work: "tests".into(),
+            choice,
+        };
+        let duel = tracker::sample("duel_1", tracker::Author::User, 900, tracker::Content::Duel(duel));
+        stage.hear_tracker(tracker::Update::Record(Box::new(duel)));
+        let page = |s: &Window, _: &mut rune::Cx<Window>| {
+            view_page(s, Places { duels: Some(rune::text("All the duels")), ..Places::default() })
+        };
+        let shown = words(&mut host::draw(stage, (900.0, 4000.0), page));
+        let at = |words: &str| shown.find(words).unwrap_or_else(|| panic!("no {words} in {shown}"));
+        assert_eq!(at("All the duels") < at("Projects"), above, "{shown}");
+    }
 }
 
 #[test]
@@ -2954,6 +3036,16 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
         started
     };
     let hears = |s: &mut Window, record: Record| s.hear_tracker(Tracked::Record(Box::new(record)));
+    let duel = |attempts: &[&str]| {
+        let duel = tracker::Duel {
+            project: "project_lighthouse".into(),
+            task: "task_none".into(),
+            attempts: attempts.iter().map(|id| (*id).to_owned()).collect(),
+            kind_of_work: "tests".into(),
+            choice: None,
+        };
+        tracker::sample("duel_1", tracker::Author::User, 900, tracker::Content::Duel(duel))
+    };
     type Change<'a> = Box<dyn Fn(&mut Window) + 'a>;
     let kinds: Vec<(&str, Change, usize, &str)> = vec![
         ("nothing", Box::new(|_| {}), 0, "Nothing."),
@@ -2984,6 +3076,24 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
             }),
             1,
             "Which lamp shall it be?",
+        ),
+        (
+            "a task in a duel, an attempt that asked",
+            Box::new(|s| {
+                task(s, TaskState::NeedsUser, Some("ses_duel_1"));
+                hears(s, duel(&["task_next_0", "task_next_2"]));
+            }),
+            1,
+            "Attempt A needs you",
+        ),
+        (
+            "a task in a duel that waits for the choice",
+            Box::new(|s| {
+                task(s, TaskState::Failed, Some("ses_duel_1"));
+                hears(s, duel(&["task_next_0"]));
+            }),
+            1,
+            "All attempts are through. Choose the best one",
         ),
         (
             "the same with a request, which is one question",
@@ -3648,4 +3758,62 @@ fn a_report_is_asked_for_and_waited_for() {
         assert_eq!(words(&mut drawn).contains("Asked for a report"), waits, "{id}");
     }
     assert!(words(&mut drawn).contains("The ropes, report_new.") && drawn.find(&key).is_some());
+}
+
+/// Any agent can write a duel, and name any task in it.
+#[test]
+fn an_agents_duel_hides_no_task_of_the_user_and_the_users_own_counts_what_waits() {
+    let with = |by: tracker::Author, session: Option<&str>| {
+        let duel = tracker::Duel {
+            project: "project_1".into(),
+            task: "task_none".into(),
+            attempts: vec!["task_next_0".into()],
+            kind_of_work: "tests".into(),
+            choice: None,
+        };
+        let duel = tracker::sample("duel_1", by, 1, tracker::Content::Duel(duel));
+        let change = |task: &mut tracker::Task| {
+            (task.state, task.session) = (tracker::TaskState::NeedsUser, session.map(str::to_owned));
+        };
+        let mut stage = waiting_task(change, vec![duel]);
+        let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+        asked.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+        stage.hear(Update::Waits(types::Waits::Known));
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        (says(&drawn, "Home").concat(), drawn.find("start-task_next_0").is_some())
+    };
+    let one = "Home: 1 waits for you".to_owned();
+    assert_eq!(with(tracker::Author::Agent("ses_any".into()), None), (one.clone(), true), "it is still there to start");
+    // What an attempt needs is said under "Duels", and counts all the same.
+    assert_eq!(with(tracker::Author::User, Some("ses_duel_1")), (one, false));
+}
+
+/// Under "Tasks", a failed one would stand there with its model, and starting or stopping it goes past the duel.
+#[test]
+fn an_attempt_has_no_row_no_stop_and_no_new_start_among_the_tasks() {
+    use tracker::{TaskState, Verdict};
+    let with = |by: tracker::Author, choice: Option<Verdict>, state: TaskState| {
+        let duel = tracker::Duel {
+            project: "project_1".into(),
+            task: "task_none".into(),
+            attempts: vec!["task_next_0".into()],
+            kind_of_work: "tests".into(),
+            choice,
+        };
+        let duel = tracker::sample("duel_1", by, 1, tracker::Content::Duel(duel));
+        let change = |task: &mut tracker::Task| (task.state, task.session) = (state, Some("ses_duel_1".to_owned()));
+        let mut drawn = drawn_in(waiting_task(change, vec![duel]), (1300.0, 3000.0));
+        settle(&mut drawn);
+        ["task", "stop", "start"].map(|what| drawn.find(&format!("{what}-task_next_0")).is_some())
+    };
+    let user = || tracker::Author::User;
+    for state in [TaskState::Working, TaskState::NeedsUser, TaskState::Failed] {
+        let bare = with(tracker::Author::Agent("ses_any".into()), None, state);
+        assert!(bare.contains(&true), "an agent's duel hides nothing of the user's: {state:?} {bare:?}");
+        assert_eq!(with(user(), None, state), [false; 3], "{state:?}");
+        assert_eq!(with(user(), Some(Verdict::Tie), state), [false; 3], "it lost: {state:?}");
+        let winner = Some(Verdict::Winner("task_next_0".into()));
+        assert_eq!(with(user(), winner, state), bare, "the winner is a task like any other: {state:?}");
+    }
 }

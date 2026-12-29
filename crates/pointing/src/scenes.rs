@@ -67,6 +67,7 @@ pub(crate) mod here {
         let words = include_str!("../captures/lamp.rs.txt").into();
         let code = What::Lines { path: "src/lamp.rs".into(), version: 1, rows: (1..=26).map(row).collect(), words };
         Shown {
+            larger: 1.0,
             at,
             window: [1240.0, 760.0],
             directory: "/work/lighthouse".into(),

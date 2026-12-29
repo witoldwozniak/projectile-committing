@@ -916,6 +916,35 @@ fn a_question_that_cannot_be_shown_can_be_dismissed() {
 }
 
 #[test]
+fn a_request_that_a_duel_holds_back_can_only_be_refused_and_only_when_that_lasts() {
+    let mut drawn = drawn(held(Look::dark()));
+    let request = first(&drawn.state);
+    let shown = host::words(&mut drawn);
+    assert!(shown.contains("It is shown by itself") && !shown.contains("OpenCode"), "{shown}");
+    let refuse = format!("refuse-{request}");
+    for button in ["dismiss", "send", "once", "reject", "refuse"] {
+        assert!(drawn.presented(&format!("{button}-{request}")).is_none(), "{button}");
+    }
+    drawn.state.part.shown_for(Duration::ZERO);
+    let wait = |drawn: &mut Runtime<Window>, time| {
+        drawn.state.part.pass(Duration::from_millis(time));
+        drawn.update(|s, tx| _ = poll(s, tx));
+        drawn.frame(FRAME);
+    };
+    wait(&mut drawn, 9000);
+    assert!(drawn.presented(&refuse).is_none());
+    wait(&mut drawn, 1000);
+    let shown = host::words(&mut drawn);
+    assert!(shown.contains("longer than it should") && !shown.contains("OpenCode"), "{shown}");
+    host::click(&mut drawn, &refuse);
+    assert_eq!(answered(&drawn), [], "it came under the pointer just now");
+    present(&mut drawn);
+    drawn.state.part.pass(TOO_SOON);
+    host::click(&mut drawn, &refuse);
+    assert_eq!(answered(&drawn), [(request, Answer::Reject)]);
+}
+
+#[test]
 fn all_that_a_finger_touches_is_tall_enough() {
     let keys = |make: fn(Look) -> Window, keys: &[&str]| {
         let drawn = drawn(make(Look::dark().for_touch()));

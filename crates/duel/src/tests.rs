@@ -1,0 +1,614 @@
+use host::{Done, click, draw, words};
+use look::Look;
+use types::tracker::{self, Author, Change, Content, Duel, Happened, TaskState, Verdict};
+use types::{Command, Refusal, Ticket, Update};
+
+use crate::scenes::{
+    self, NAMES, Window, answer, attempt, begin, choice, decide, decided, empty, hear, home, one, page, record, runs,
+    session, state, suggest, through, waits,
+};
+use crate::table::{Score, scores};
+use crate::{DuelHost, start};
+
+const SIZE: (f32, f32) = (1240.0, 900.0);
+
+fn no_name(shown: &str) {
+    for name in NAMES {
+        let first = name.split(' ').next().unwrap().to_lowercase();
+        // The one line that says who takes part names them in the order of the alphabet.
+        let rest: Vec<&str> = shown.lines().filter(|line| !line.starts_with("A duel between")).collect();
+        assert!(!rest.join("\n").to_lowercase().contains(&first), "{first} stands in {rest:?}");
+    }
+}
+
+/// Draws what was changed from outside, which Rune doesn't notice by itself.
+fn look(drawn: &mut rune::Runtime<Window>) {
+    for _ in 0..2 {
+        drawn.update(crate::poll);
+        drawn.frame(1.0 / 60.0);
+    }
+}
+
+/// The user looks at what is there for long enough to have read it.
+fn read(drawn: &mut rune::Runtime<Window>) {
+    look(drawn);
+    drawn.state.clock += 0.6;
+}
+
+fn saved(window: &Window) -> Vec<(String, Content, u64)> {
+    let saved = window.done.iter().filter_map(|done| match done {
+        Done::Saved(Change::Save { id, content, revision }) => Some((id.clone(), content.clone(), *revision)),
+        _ => None,
+    });
+    saved.collect()
+}
+
+fn removed(window: &Window) -> Vec<String> {
+    let removed = window.done.iter().filter_map(|done| match done {
+        Done::Saved(Change::Remove { id, .. }) => Some(id.clone()),
+        _ => None,
+    });
+    removed.collect()
+}
+
+fn choices(window: &Window) -> Vec<Verdict> {
+    let duels = saved(window).into_iter().filter_map(|(_, content, _)| match content {
+        Content::Duel(duel) => duel.choice,
+        _ => None,
+    });
+    duels.collect()
+}
+
+#[test]
+fn before_the_choice_no_view_names_a_model_and_after_it_all_do() {
+    for scene in [runs, waits] {
+        let mut drawn = draw(scene(Look::dark()), SIZE, one);
+        let shown = words(&mut drawn);
+        no_name(&shown);
+        assert!(shown.contains("hidden until you choose"), "{shown}");
+        for hidden in ["$", "took", "min"] {
+            assert!(!shown.lines().any(|line| line.contains(hidden) && !line.contains("minutes")), "{hidden}: {shown}");
+        }
+        let mut drawn = draw(scene(Look::dark()), SIZE, page);
+        no_name(&words(&mut drawn));
+    }
+    let shown = words(&mut draw(decided(Look::dark()), SIZE, one));
+    for (name, time, cost) in [("Heron 2", "took 7 min", "$0.40"), ("Reed 4", "took 25 min", "$2.40")] {
+        assert!(shown.contains(name) && shown.contains(time) && shown.contains(cost), "{name}: {shown}");
+    }
+}
+
+#[test]
+fn a_name_in_a_change_is_hidden_until_the_choice() {
+    let window = waits(Look::dark());
+    let crate::Changes::Here(state, _) = &window.part.state.changes[&attempt("lamp", 0)] else { panic!("not here") };
+    let text = format!("{:?}", state.files());
+    assert!(text.contains("Written by [hidden]") && !text.contains("Heron"), "{text}");
+}
+
+#[test]
+fn after_the_choice_the_changes_are_read_again_with_all_names() {
+    let mut drawn = draw(waits(Look::dark()), SIZE, one);
+    decide(&mut drawn.state, "lamp", [1, 2, 0], Verdict::Tie);
+    look(&mut drawn);
+    answer(&mut drawn.state);
+    let crate::Changes::Here(state, _) = &drawn.state.part.state.changes[&attempt("lamp", 0)] else {
+        panic!("not here")
+    };
+    assert!(format!("{:?}", state.files()).contains("Written by Heron 2"));
+    look(&mut drawn);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Written by Heron 2") && !shown.contains("Written by [hidden]"), "{shown}");
+}
+
+#[test]
+fn what_one_attempt_did_is_shown_only_when_all_are_through() {
+    let mut window = empty(Look::dark());
+    begin(&mut window, "lamp", "Turn it", "bug", [0, 1, 2]);
+    state(&mut window, "lamp", 1, "Turn it", TaskState::Done);
+    window.part.state.seen.insert("duel_lamp".into());
+    crate::poll(&mut window, &mut rune::Tx::default());
+    assert_eq!(window.done, [], "asking for its changes would show that it is through");
+    let mut drawn = draw(window, SIZE, one);
+    let shown = words(&mut drawn);
+    assert_eq!(shown.lines().filter(|line| *line == "works").count(), 3, "{shown}");
+    assert!(drawn.find("duel-best-B").is_none() && drawn.find("duel-tie").is_none());
+    through(&mut drawn.state, "lamp", "Turn it");
+    look(&mut drawn);
+    let asked = drawn.state.done.iter().filter(|done| matches!(done, Done::Sent(Command::Changes { .. }))).count();
+    assert_eq!(asked, 3);
+    answer(&mut drawn.state);
+    look(&mut drawn);
+    assert!(drawn.find("duel-best-A").is_some() && drawn.find("duel-best-C").is_some());
+    assert!(drawn.find("duel-best-B").is_none(), "one that didn't finish can't win");
+}
+
+#[test]
+fn a_choice_takes_two_clicks_that_were_meant_and_is_made_once() {
+    let mut drawn = draw(waits(Look::dark()), SIZE, one);
+    click(&mut drawn, "duel-best-A");
+    look(&mut drawn);
+    assert!(drawn.find("duel-sure").is_none(), "it had just appeared");
+    read(&mut drawn);
+    click(&mut drawn, "duel-best-A");
+    look(&mut drawn);
+    click(&mut drawn, "duel-sure");
+    assert_eq!(choices(&drawn.state), [], "the question had just appeared");
+    click(&mut drawn, "duel-back");
+    look(&mut drawn);
+    read(&mut drawn);
+    click(&mut drawn, "duel-best-C");
+    look(&mut drawn);
+    read(&mut drawn);
+    click(&mut drawn, "duel-sure");
+    let winner = Verdict::Winner(attempt("lamp", 2));
+    assert_eq!(choices(&drawn.state), std::slice::from_ref(&winner));
+    let revision = drawn.state.store.records.get("duel_lamp").unwrap().revision;
+    // Another click is made from the same revision with the same words, which the tracker takes once.
+    click(&mut drawn, "duel-sure");
+    assert!(saved(&drawn.state).iter().all(|(id, _, from)| id == "duel_lamp" && *from == revision));
+    // The other window chose first.
+    decide(&mut drawn.state, "lamp", [1, 2, 0], Verdict::Tie);
+    let before = drawn.state.done.len();
+    crate::choose(&mut drawn.state, "duel_lamp", winner);
+    assert_eq!(drawn.state.done.len(), before, "a changed mind isn't offered after the names were shown");
+    look(&mut drawn);
+    for key in ["duel-sure", "duel-tie", "duel-best-A"] {
+        assert!(drawn.find(key).is_none(), "{key}");
+    }
+}
+
+#[test]
+fn a_tie_and_none_are_choices_too() {
+    for (key, verdict) in [("duel-tie", Verdict::Tie), ("duel-none", Verdict::None)] {
+        let mut drawn = draw(waits(Look::dark()), SIZE, one);
+        read(&mut drawn);
+        click(&mut drawn, key);
+        look(&mut drawn);
+        read(&mut drawn);
+        click(&mut drawn, "duel-sure");
+        assert_eq!(choices(&drawn.state), [verdict]);
+    }
+    let mut drawn = draw(runs(Look::dark()), SIZE, one);
+    read(&mut drawn);
+    click(&mut drawn, "duel-give-up");
+    look(&mut drawn);
+    assert!(words(&mut drawn).contains("Whoever still works is stopped"));
+}
+
+#[test]
+fn an_attempt_that_needs_the_user_says_what_it_needs() {
+    let mut drawn = draw(runs(Look::dark()), SIZE, one);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("cargo add gears") && shown.contains("Should the lamp also stop"), "{shown}");
+    click(&mut drawn, "duel-request-per_1");
+    assert_eq!(drawn.state.done.last(), Some(&Done::Went(host::Place::Request("per_1".into()))));
+    // The answer goes to the agent as it was written, and names no model.
+    let id = attempt("lamp", 2);
+    drawn.state.part.state.answers.insert(id.clone(), rune::TextEdit::new("Yes, also then."));
+    look(&mut drawn);
+    click(&mut drawn, &format!("duel-send-{id}"));
+    let Some(Done::Sent(Command::Send { session: to, prompt, .. })) = drawn.state.done.last() else { panic!() };
+    assert_eq!((to, &*prompt.text, &prompt.model), (&session("lamp", 2), "Yes, also then.", &None));
+    // It comes back when it didn't get there.
+    let why = Refusal::Failed("The server is gone.".into());
+    let lost = Update::NotSent {
+        session: session("lamp", 2),
+        message: prompt.id.clone(),
+        text: prompt.text.clone(),
+        files: Vec::new(),
+        why,
+    };
+    hear(&mut drawn.state, lost);
+    look(&mut drawn);
+    assert_eq!(drawn.state.part.state.answers[&id].text, "Yes, also then.");
+    assert!(words(&mut drawn).contains("It didn't work. The reason is hidden until you have chosen"));
+}
+
+#[test]
+fn a_used_up_limit_is_said_without_which_one_it_is() {
+    let mut window = runs(Look::dark());
+    let used_up = types::UsedUp { provider: "meadow".into(), limit: Some("Week".into()), renews: Some(9) };
+    let halted = Some(types::Halted { why: types::Halt::UsedUp(used_up), until: None });
+    let raw = types::Session {
+        id: session("lamp", 2),
+        directory: "/trees/lamp/2".into(),
+        model: Some(choice(2)),
+        halted,
+        ..types::Session::default()
+    };
+    hear(&mut window, Update::Session(Box::new(raw)));
+    let mut drawn = draw(window, SIZE, one);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("refuses to go on now") && !shown.to_lowercase().contains("meadow"), "{shown}");
+    read(&mut drawn);
+    click(&mut drawn, &format!("duel-again-{}", attempt("lamp", 2)));
+    let go_on = Command::GoOn { session: session("lamp", 2), model: None, at: None };
+    assert_eq!(drawn.state.done.last(), Some(&Done::Sent(go_on)));
+    let ticket = Ticket(drawn.state.done.len() as u64);
+    let go_on = Command::GoOn { session: session("lamp", 2), model: None, at: None };
+    drawn.state.part.blind.asked(ticket, &go_on);
+    hear(&mut drawn.state, Update::Refused { ticket, why: Refusal::Failed("Not now.".into()) });
+    look(&mut drawn);
+    assert!(words(&mut drawn).contains("It didn't work. The reason is hidden until you have chosen"));
+    click(&mut drawn, &format!("duel-stop-{}", attempt("lamp", 2)));
+    let [.., (_, Content::Event(event), 0), (id, Content::Task(task), _)] = &saved(&drawn.state)[..] else { panic!() };
+    assert_eq!((&event.who, event.what), (&Author::User, Happened::Failed), "the user's word comes first");
+    assert_eq!((id, task.state), (&attempt("lamp", 2), TaskState::Failed));
+    assert!(task.session.is_some());
+}
+
+#[test]
+fn a_duel_starts_only_with_its_button_which_says_what_it_uses_up() {
+    let mut window = empty(Look::dark());
+    suggest(&mut window);
+    let mut drawn = draw(window, SIZE, page);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Nothing has started"), "{shown}");
+    click(&mut drawn, "duel-see-duel_bell");
+    look(&mut drawn);
+    assert_eq!(saved(&drawn.state), []);
+    let shown = words(&mut drawn);
+    for part in
+        ["2 times", "The Pond for Heron 2 and Wagtail 3", "38% of \"5 hours\" is left and 69% of \"Week\" is left"]
+    {
+        assert!(shown.contains(part), "{part}: {shown}");
+    }
+    click(&mut drawn, "duel-model-meadow/reed-4");
+    look(&mut drawn);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("3 times") && shown.contains("Meadow for Reed 4: paid by use"), "{shown}");
+    click(&mut drawn, "duel-begin");
+    assert_eq!(saved(&drawn.state), [], "the dialog had just appeared");
+    read(&mut drawn);
+    click(&mut drawn, "duel-begin");
+    assert_eq!(saved(&drawn.state).len(), 1, "its tasks wait until the tracker has taken the duel");
+    click(&mut drawn, "duel-begin");
+    assert_eq!(saved(&drawn.state).len(), 1);
+    assert_eq!(removed(&drawn.state), [""; 0]);
+    drawn.update(|s, tx| {
+        let ticket = last(s);
+        crate::hear_tracker(s, &tracker::Update::Done(ticket));
+        crate::poll(s, tx);
+    });
+    let saved = saved(&drawn.state);
+    let [
+        (duel_id, Content::Duel(duel), 0),
+        (given_id, Content::Task(given), 0),
+        attempts @ ..,
+        (_, Content::Event(event), 0),
+    ] = &saved[..]
+    else {
+        panic!("{saved:?}")
+    };
+    assert_eq!((given_id, &event.who, &event.task), (&duel.task, &Author::User, &Some(duel.task.clone())));
+    assert_eq!((duel.choice.as_ref(), given.model.as_ref()), (None, None));
+    assert_eq!(attempts.iter().map(|(id, ..)| id).collect::<Vec<_>>(), duel.attempts.iter().collect::<Vec<_>>());
+    let mut models = Vec::new();
+    for (id, content, _) in attempts {
+        let Content::Task(task) = content else { panic!() };
+        // Each gets exactly what was given, with the rights that the user saw.
+        let same = types::tracker::Task { model: None, ..(**task).clone() };
+        assert_eq!(same, **given);
+        // The suggestion asks to change files freely, and nobody knows that the project's Coordinator may.
+        assert_eq!(task.permissions, None);
+        let model = task.model.clone().unwrap();
+        assert!(!id.contains(&model.id));
+        models.push(model.id);
+    }
+    models.sort();
+    assert_eq!(models, ["heron-2", "reed-4", "wagtail-3"]);
+    assert_eq!(removed(&drawn.state), ["task_bell_0", "task_bell_1", "task_bell", "duel_bell"]);
+    assert_eq!(drawn.state.part.opened, std::slice::from_ref(duel_id));
+}
+
+/// The ticket of what was sent last.
+fn last(window: &Window) -> types::Ticket {
+    types::Ticket(window.done.len() as u64)
+}
+
+/// A window of its own in which the suggestion was just started, also with Reed 4 when it is `more`.
+fn started(more: bool) -> rune::Runtime<Window> {
+    let mut window = empty(Look::dark());
+    suggest(&mut window);
+    start::from_suggestion(&mut window, "duel_bell");
+    let mut drawn = draw(window, SIZE, page);
+    if more {
+        click(&mut drawn, "duel-model-meadow/reed-4");
+    }
+    read(&mut drawn);
+    click(&mut drawn, "duel-begin");
+    drawn
+}
+
+#[test]
+fn two_windows_that_start_the_same_suggestion_make_one_duel() {
+    let first = started(false);
+    let mut other = started(true);
+    let ids = |drawn: &rune::Runtime<Window>| saved(&drawn.state).into_iter().map(|(id, ..)| id).collect::<Vec<_>>();
+    assert_eq!(ids(&other), ids(&first), "the tracker takes each id once");
+    assert_eq!(ids(&other).len(), 1);
+    other.update(|s, _| {
+        let ticket = last(s);
+        let (_, content, _) = saved(s).remove(0);
+        record(s, &ids_of(s)[0], Author::User, content);
+        let why = types::Refusal::Failed("It was changed since.".into());
+        crate::hear_tracker(s, &tracker::Update::Refused { ticket, why });
+    });
+    look(&mut other);
+    // Neither a task that would run by itself, nor a word that something began.
+    assert_eq!((ids(&other).len(), removed(&other.state)), (1, Vec::new()));
+    let shown = words(&mut other);
+    assert!(shown.contains("It was started already, maybe in another window. Nothing more was started."), "{shown}");
+    assert_eq!(other.state.part.opened, [""; 0]);
+}
+
+fn ids_of(window: &Window) -> Vec<String> {
+    saved(window).into_iter().map(|(id, ..)| id).collect()
+}
+
+#[test]
+fn a_duel_that_the_tracker_refuses_starts_nothing_and_can_be_tried_again() {
+    let mut drawn = started(false);
+    drawn.update(|s, _| {
+        let ticket = last(s);
+        let why = types::Refusal::Failed("Its disk is full.".into());
+        crate::hear_tracker(s, &tracker::Update::Refused { ticket, why });
+    });
+    look(&mut drawn);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("so nothing was started. Its disk is full."), "{shown}");
+    click(&mut drawn, "duel-begin");
+    assert_eq!(saved(&drawn.state).len(), 2, "the duel's record alone, twice");
+}
+
+#[test]
+fn nobody_can_work_out_whose_an_attempt_is_from_the_ids() {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut lots = std::collections::BTreeSet::new();
+    for _ in 0..40 {
+        let mut drawn = started(false);
+        drawn.update(|s, _| {
+            let ticket = last(s);
+            crate::hear_tracker(s, &tracker::Update::Done(ticket));
+        });
+        let all = saved(&drawn.state);
+        let Content::Duel(duel) = &all[0].1 else { panic!() };
+        for id in duel.attempts.iter().chain([&duel.task]) {
+            assert!(seen.insert(id.clone()), "each start draws new ids");
+        }
+        let of = |id: &String| match &all.iter().find(|(other, ..)| other == id).unwrap().1 {
+            Content::Task(task) => task.model.clone().unwrap().id,
+            _ => panic!(),
+        };
+        lots.insert(duel.attempts.iter().map(of).collect::<Vec<_>>());
+    }
+    assert_eq!(lots.len(), 2, "either one can be A");
+}
+
+#[test]
+fn rights_stand_above_the_button_and_an_agent_presets_no_more_than_the_coordinator_has() {
+    use types::agents::PermissionMode::{self, *};
+    let opens = |asked: PermissionMode, has: Option<PermissionMode>| {
+        let mut window = empty(Look::dark());
+        let talk = types::Session {
+            id: "ses_coordinator".into(),
+            project: Some("p".into()),
+            directory: crate::scenes::HOME.into(),
+            agent: Some("coordinator".into()),
+            permissions: has,
+            ..types::Session::default()
+        };
+        crate::scenes::hear(&mut window, Update::Session(Box::new(talk)));
+        suggest(&mut window);
+        for id in ["task_bell", "task_bell_0", "task_bell_1"] {
+            let Some(Content::Task(task)) = window.store.records.get(id).map(|record| record.content.clone()) else {
+                panic!()
+            };
+            let task = types::tracker::Task { permissions: Some(asked), ..*task };
+            record(&mut window, id, Author::Agent("ses_coordinator".into()), Content::Task(Box::new(task)));
+        }
+        start::from_suggestion(&mut window, "duel_bell");
+        // As small as a window gets, where the rest of the form has to be scrolled to.
+        draw(window, (1280.0, 720.0), page)
+    };
+    for (asked, has, set) in [
+        (FullAccess, Some(AskFirst), None),
+        (FullAccess, Some(AcceptEdits), None),
+        (FullAccess, None, None),
+        (AcceptEdits, Some(AcceptEdits), Some(AcceptEdits)),
+        (FullAccess, Some(FullAccess), Some(FullAccess)),
+        (AskFirst, None, Some(AskFirst)),
+    ] {
+        let mut drawn = opens(asked, has);
+        read(&mut drawn);
+        let rect = |key: &str| {
+            let is = |element: &rune::ElementInfo| element.key.as_deref() == Some(key);
+            drawn.elements().into_iter().find(is).unwrap_or_else(|| panic!("{key} isn't drawn")).rect
+        };
+        let ([_, may, _, high], [_, button, _, low]) = (rect("duel-may"), rect("duel-begin"));
+        assert!(may > 0.0 && may + high <= button && button + low <= 720.0, "{may} {high} {button} {low}");
+        let shown = words(&mut drawn);
+        assert_eq!(shown.contains("so it isn't set"), set.is_none(), "{asked:?} {has:?}: {shown}");
+        click(&mut drawn, "duel-begin");
+        drawn.update(|s, _| {
+            let ticket = last(s);
+            crate::hear_tracker(s, &tracker::Update::Done(ticket));
+        });
+        let Content::Task(task) = saved(&drawn.state).remove(1).1 else { panic!() };
+        assert_eq!(task.permissions, set, "{asked:?} {has:?}");
+    }
+}
+
+#[test]
+fn nobody_speaks_for_an_attempt() {
+    let mut window = waits(Look::dark());
+    let forged = types::tracker::Event {
+        project: "project_lighthouse".into(),
+        task: Some(attempt("lamp", 0)),
+        who: Author::Agent(crate::scenes::session("lamp", 0)),
+        what: types::tracker::Happened::Finished,
+        text: "Forged.".into(),
+        why: None,
+        asks: None,
+        leads_to: None,
+        at: 1,
+    };
+    record(&mut window, "event_forged", Author::Agent("ses_stranger".into()), Content::Event(forged));
+    let shown = words(&mut draw(window, SIZE, one));
+    assert!(!shown.contains("Forged") && shown.contains("The lamp turns once every ten seconds."), "{shown}");
+}
+
+#[test]
+fn a_duel_that_is_only_partly_there_says_so_and_can_be_taken_away() {
+    let mut window = empty(Look::dark());
+    let duel = Duel {
+        project: "project_lighthouse".into(),
+        task: "task_gone".into(),
+        attempts: vec!["task_gone_0".into(), "task_gone_1".into()],
+        kind_of_work: "bug".into(),
+        choice: None,
+    };
+    record(&mut window, "duel_gone", Author::User, Content::Duel(duel));
+    let mut drawn = draw(window, SIZE, page);
+    look(&mut drawn);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("A duel that isn't whole"), "{shown}");
+    read(&mut drawn);
+    click(&mut drawn, "duel-away-duel_gone");
+    assert_eq!(removed(&drawn.state), ["duel_gone"]);
+}
+
+#[test]
+fn a_suggestion_can_be_waved_away() {
+    let mut window = empty(Look::dark());
+    suggest(&mut window);
+    let mut drawn = draw(window, SIZE, page);
+    click(&mut drawn, "duel-no-duel_bell");
+    assert_eq!(removed(&drawn.state), [""; 0], "it had just appeared");
+    read(&mut drawn);
+    click(&mut drawn, "duel-no-duel_bell");
+    assert_eq!(removed(&drawn.state).len(), 4);
+}
+
+#[test]
+fn the_table_counts_wins_ties_and_none_and_says_when_that_means_little() {
+    let window = home(Look::dark());
+    let (all, unknown) = scores(&window, None);
+    let score = |won, tied, lost, none| Score { duels: won + tied + lost + none, won, tied, lost, none };
+    assert_eq!(unknown, 0);
+    let wanted = [(0, score(2, 1, 1, 1)), (2, score(0, 1, 3, 1)), (1, score(1, 1, 2, 1))];
+    assert_eq!(all, wanted.map(|(at, score)| (choice(at), score)), "by their names, whoever won most");
+    let (bugs, _) = scores(&window, Some("bug"));
+    assert_eq!(bugs[0], (choice(0), score(2, 0, 0, 0)));
+    assert_eq!(crate::won(&window, &choice(0)).as_deref(), Some("won 2 of 5 duels, which says little"));
+    assert_eq!(crate::won(&window, &types::ModelChoice::default()), None);
+    let shown = words(&mut draw(window, SIZE, page));
+    assert!(shown.contains("Only 5 duels stand behind this, which says little."), "{shown}");
+    for word in ["best", "winner", "recommend"] {
+        assert!(!shown.to_lowercase().contains(word), "{word}: {shown}");
+    }
+}
+
+#[test]
+fn a_duel_whose_models_nobody_knows_and_one_that_an_agent_decided_are_not_counted() {
+    let mut window = empty(Look::dark());
+    begin(&mut window, "lamp", "Turn it", "bug", [0, 1, 2]);
+    let Some(Content::Duel(duel)) = window.store.records.get("duel_lamp").map(|record| record.content.clone()) else {
+        panic!()
+    };
+    let choice = Some(Verdict::Tie);
+    let lost = types::tracker::Duel { choice: choice.clone(), ..duel.clone() };
+    scenes::record(&mut window, "duel_lamp", Author::User, Content::Duel(lost));
+    let forged = types::tracker::Duel { choice, ..duel };
+    scenes::record(&mut window, "duel_forged", Author::Agent("ses_x".into()), Content::Duel(forged));
+    assert_eq!(scores(&window, None), (Vec::new(), 1));
+    assert!(!window.duels().table);
+}
+
+#[test]
+fn an_agents_duel_that_names_a_strangers_task_takes_nothing_away() {
+    let mut window = empty(Look::dark());
+    suggest(&mut window);
+    // The user's own task, which waits for them.
+    let Some(Content::Task(task)) = window.store.records.get("task_bell").map(|record| record.content.clone()) else {
+        panic!()
+    };
+    let task = types::tracker::Task { state: TaskState::NeedsUser, ..*task };
+    scenes::record(&mut window, "task_users", Author::User, Content::Task(Box::new(task)));
+    let Some(Content::Duel(duel)) = window.store.records.get("duel_bell").map(|record| record.content.clone()) else {
+        panic!()
+    };
+    let duel = types::tracker::Duel { attempts: vec!["task_bell_0".into(), "task_users".into()], ..duel };
+    scenes::record(&mut window, "duel_bell", Author::Agent("ses_coordinator".into()), Content::Duel(duel));
+    assert!(!types::blind::parts(&window.store.records).contains_key("task_users"));
+    assert_eq!(window.part.blind.role("task_users"), None);
+    let mut drawn = draw(window, SIZE, page);
+    assert!(!words(&mut drawn).contains("suggests"), "it isn't a whole suggestion");
+    crate::list::remove(&mut drawn.state, "duel_bell");
+    assert_eq!(removed(&drawn.state), ["task_bell_0", "task_bell", "duel_bell"], "the user's task stays");
+}
+
+#[test]
+fn cancel_takes_a_start_back_that_is_on_its_way() {
+    for escape in [false, true] {
+        let mut drawn = started(false);
+        if escape {
+            drawn.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+            drawn.frame(1.0 / 60.0);
+        } else {
+            click(&mut drawn, "duel-cancel");
+        }
+        let ticket = last(&drawn.state);
+        // The dialog is open again when the answer comes, and stays.
+        drawn.update(|s, tx| {
+            start::from_suggestion(s, "duel_bell");
+            let (id, content, _) = saved(s).remove(0);
+            record(s, &id, Author::User, content);
+            crate::hear_tracker(s, &tracker::Update::Done(ticket));
+            crate::poll(s, tx);
+        });
+        let id = ids_of(&drawn.state).remove(0);
+        assert_eq!((saved(&drawn.state).len(), removed(&drawn.state)), (1, vec![id.clone()]), "{escape}");
+        assert_eq!(drawn.state.part.opened, [""; 0]);
+        // And it can be started after all, on top of the removal.
+        drawn.update(|s, _| {
+            let gone = tracker::Update::Removed { id: id.clone(), revision: 900 };
+            s.store.records.apply(gone);
+        });
+        read(&mut drawn);
+        click(&mut drawn, "duel-begin");
+        let (again, _, revision) = saved(&drawn.state).pop().unwrap();
+        assert_eq!((again, revision), (id, 900));
+    }
+}
+
+#[test]
+fn a_refusal_that_comes_before_the_other_windows_record_says_the_same() {
+    let mut drawn = started(false);
+    drawn.update(|s, _| {
+        let (ticket, why) = (last(s), Refusal::Changed("It was changed since.".into()));
+        crate::hear_tracker(s, &tracker::Update::Refused { ticket, why });
+    });
+    look(&mut drawn);
+    assert!(words(&mut drawn).contains("It was started already, maybe in another window."));
+}
+
+#[test]
+fn a_second_press_before_the_next_frame_finds_nothing_and_ends_nothing() {
+    for key in ["duel-model-meadow/reed-4", "duel-mode-1", "duel-kind-tests", "duel-begin", "duel-goal"] {
+        let mut window = empty(Look::dark());
+        suggest(&mut window);
+        start::from_suggestion(&mut window, "duel_bell");
+        let mut drawn = draw(window, SIZE, page);
+        read(&mut drawn);
+        for key in ["duel-cancel", key] {
+            let (x, y) = drawn.find(key).unwrap_or_else(|| panic!("{key} is drawn"));
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+        }
+        drawn.key(rune::KeyEvent { key: rune::Key::Text("x".into()), mods: rune::Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(saved(&drawn.state), [], "{key}");
+    }
+}

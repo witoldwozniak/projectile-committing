@@ -512,7 +512,10 @@ pub fn waiting<H: ProjectsHost>(s: &H) -> Vec<(&Record, &Task, Waits)> {
         };
         Some((record, task, waits))
     });
-    waits.filter(|(record, task, _)| !starting(s, record) && !stopping(s, record, task)).collect()
+    // What a duel needs stands in `waits::duels`.
+    let duels = types::blind::parts(&s.store().records);
+    let free = |record: &Record, task: &Task| !starting(s, record) && !stopping(s, record, task);
+    waits.filter(|(record, task, _)| free(record, task) && !duels.contains_key(&*record.id)).collect()
 }
 
 /// The task was started long ago, and nobody took it.
@@ -540,7 +543,13 @@ pub fn can_start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     // One without a session waits for the user's word.
     let word = task.state == TaskState::NeedsUser && (task.session.is_none() || goes_on(s, record, task));
     let fits = task.state == TaskState::Next || word || left(s, record, task) || ended(s, record, task);
-    fits && !starting(s, record) && !stopping(s, record, task)
+    fits && !starting(s, record) && !stopping(s, record, task) && !in_duel(s, record)
+}
+
+/// The task belongs to a duel, which stands under "Duels" with all that it needs. That goes for the losers after the choice too. A duel that an agent
+/// wrote takes in nobody else's task.
+fn in_duel<H: ProjectsHost>(s: &H, record: &Record) -> bool {
+    types::blind::parts(&s.store().records).contains_key(&*record.id)
 }
 
 pub fn runs(task: &Task) -> bool {
@@ -628,7 +637,7 @@ fn save_stopped<H: ProjectsHost>(s: &mut H, record: &Record, task: &Task, word: 
 }
 
 pub fn can_stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
-    runs(task) && !stopping(s, record, task) && !starting(s, record)
+    runs(task) && !stopping(s, record, task) && !starting(s, record) && !in_duel(s, record)
 }
 
 /// The button that stops the task `record`.

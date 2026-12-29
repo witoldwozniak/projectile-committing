@@ -6,7 +6,9 @@ import { Problem } from "./problem.ts"
 
 export type Request =
 	/** `token` lets the desktop bring the new window to the front. */
-	{ kind: "open"; fresh: boolean; token?: string } | { kind: "stop" }
+	{ kind: "open"; fresh: boolean; token?: string }
+	/** `asks`: not before the user says yes, when something is at work. */
+	| { kind: "stop"; asks?: boolean; token?: string }
 
 /** Asks for the {@link Work}. */
 const WORKS = { kind: "works" } as const
@@ -120,12 +122,13 @@ function listen(server: Server, name: string): Promise<Server> {
 
 /** Throws when it is something else. */
 function read(text: string): Request | Question {
-	const given = JSON.parse(text) as Partial<Record<"kind" | "fresh" | "token" | "window", unknown>> | null
-	if (given?.kind === "stop") return { kind: "stop" }
+	const given = JSON.parse(text) as Partial<Record<"kind" | "fresh" | "token" | "window" | "asks", unknown>> | null
 	if (given?.kind === "works") return WORKS
-	const { kind, fresh, token, window } = given ?? {}
+	const { kind, fresh, token, window, asks } = given ?? {}
+	const isToken = token === undefined || typeof token === "string"
+	if (kind === "stop" && isToken && (asks === undefined || typeof asks === "boolean")) return { kind, asks, token }
 	if (kind === "ends" && typeof window === "number") return { kind, window }
-	if (kind === "open" && typeof fresh === "boolean" && (token === undefined || typeof token === "string")) return { kind, fresh, token }
+	if (kind === "open" && typeof fresh === "boolean" && isToken) return { kind, fresh, token }
 	throw new Error("it asks neither for a window, nor for a stop, nor for whether there is work, nor for whether it ends")
 }
 
