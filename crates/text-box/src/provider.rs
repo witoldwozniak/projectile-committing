@@ -13,6 +13,17 @@ pub struct Connects {
     pub command: String,
     /// It ends the server of this window, so the app has to be opened again after it.
     pub reopens: bool,
+    /// The server has a password, which the command needs and doesn't show.
+    pub password: bool,
+}
+
+/// How long the button says that it copied, in seconds.
+const COPIED: f64 = 2.0;
+
+/// Whether the button is "Copy" again.
+pub(crate) fn poll<H: TextBoxHost>(s: &mut H) -> bool {
+    let now = s.clock();
+    s.text_box_mut().copied.take_if(|at| now - *at >= COPIED).is_some()
 }
 
 /// Whether nobody can answer in `session`. Until the harness said which models there are, nobody knows.
@@ -25,20 +36,23 @@ pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
         return None;
     }
     let look = s.look();
-    let Connects { command, reopens } = s.connects();
+    let Connects { command, reopens, password } = s.connects();
     let then = if reopens { "Then open the app again." } else { "Then write here." };
+    let first = if password { " This server has a password: set OPENCODE_PASSWORD to it there first." } else { "" };
     let says = format!(
         "No model can answer yet, because no model provider is connected. Run this in a terminal, and pick yours from the \
-         list, such as OpenCode Console or Claude Agent. {then}"
+         list, such as OpenCode Console or Claude Agent.{first} {then}"
     );
     let copies = command.clone();
-    let words = if s.text_box().copied { "Copied" } else { "Copy" };
+    let words = if s.text_box().copied.is_some() { "Copied" } else { "Copy" };
     let copy = small_button(look, &format!("copy-connect-{session}"), words)
         .shrink_by(0.0)
         .fill(look.selected)
         .on_press(move |s: &mut H, tx: &mut Tx| {
             tx.copy(copies.clone());
-            s.text_box_mut().copied = true;
+            let now = s.clock();
+            s.text_box_mut().copied = Some(now);
+            tx.wake_after(std::time::Duration::from_secs_f64(COPIED + 0.05));
         });
     let line = row()
         .w_full()
