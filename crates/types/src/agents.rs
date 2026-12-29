@@ -189,6 +189,14 @@ pub enum Command {
         answer: Answer,
     },
 
+    /// Has a model write one text from `prompt` alone: without a session, without anything that was said before, and without
+    /// tools. Nothing of it is stored. Answered by [`Update::Composed`].
+    Compose {
+        prompt: String,
+        /// `None`: the one that the harness takes by itself.
+        model: Option<ModelChoice>,
+    },
+
     // Changing sessions
     /// Makes a copy of the conversation as it was before `before`, or as it is now. Answered by [`Update::Forked`].
     Fork {
@@ -497,6 +505,12 @@ pub enum Update {
         context: Context,
     },
 
+    /// What the model wrote for the command `ticket`.
+    Composed {
+        ticket: Ticket,
+        text: String,
+    },
+
     // Requests
     Asked(Request),
     /// An answer is on its way, or `false`: it didn't get through and can be given again.
@@ -518,7 +532,7 @@ pub enum Update {
     /// Every subscription, in place of those before.
     Limits(Vec<Plan>),
     Versions(Versions),
-    /// One entry for each model.
+    /// One entry for each model. For a session, the one that it ran with last in that time comes first.
     Usage {
         ticket: Ticket,
         spent: Vec<Spent>,

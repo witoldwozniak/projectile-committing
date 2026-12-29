@@ -18,7 +18,7 @@ use types::{Agents, Blind, Colors, Command, Item, Request, Session, Settings, St
 use crate::closing;
 use crate::kept::Kept;
 use crate::launch::{Conversation, Launch};
-use crate::parts::{approvals, conversation, display, pointing, projects, text_box as text_box_part, tools};
+use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box as text_box_part, tools};
 use crate::team::{self, Team};
 use crate::unsaved::{self, Answered, Unsaved};
 
@@ -31,8 +31,8 @@ const LAST_WAIT: Duration = Duration::from_secs(2);
 const UNSAVED: &str = "tracker";
 /// How many seconds the tracker may be away before the person is told. After a crash it is back sooner.
 const TRACKER_AWAY: f64 = 3.0;
-/// What the person has to know while the tracker isn't there. The reason follows.
-const NO_TRACKER: &str = "The work tracker isn't running. Until it is, reactions, replies, tasks, reminders and messages \
+/// What the person has to know while the tracker isn't there. The reason comes before it.
+const NO_TRACKER: &str = "Until the work tracker is back, reactions, replies, tasks, reminders and messages \
                           between agents don't work. It is tried again by itself. The logs are delivery.log and tracker.log in \
                           ~/.local/share/projectile-committing.";
 
@@ -80,6 +80,7 @@ pub struct App {
     pub text_box: text_box_part::Part,
     pub approvals: approvals::Part,
     pub projects: projects::Part,
+    pub overview: ::overview::State,
     pub display: display::Part,
     pub pointing: pointing::Part,
     pub tools: tools::Part,
@@ -155,6 +156,7 @@ impl App {
             text_box: text_box_part::Part::default(),
             approvals: approvals::Part::default(),
             projects: projects::Part::default(),
+            overview: ::overview::State::default(),
             display: display::Part::default(),
             duels: ::duel::State::default(),
             pointing: pointing::Part::default(),
@@ -308,7 +310,7 @@ impl App {
         self.clock = now;
         let mut changed = self.listen(tx);
         changed |= self.miss_tracker(tx) | self.miss_team(tx);
-        changed |= projects::poll(self, tx);
+        changed |= projects::poll(self, tx) | overview::poll(self, tx);
         self.leave_deleted(tx);
         changed |= display::poll(self, tx) | tools::poll(self, tx);
         ::duel::poll(self, tx);
@@ -356,6 +358,7 @@ impl App {
             text_box_part::hear_tracker(self, &update, tx);
             approvals::hear_tracker(self, &update, tx);
             projects::hear_tracker(self, &update, tx);
+            overview::hear_tracker(self, &update, tx);
             display::hear_tracker(self, &update, tx);
             ::tools::hear_tracker(self, &update, tx);
             ::duel::hear_tracker(self, &update);
@@ -427,6 +430,7 @@ impl App {
             // What a part shows in its place isn't said twice, and doesn't push out what is said already.
             Update::Refused { .. }
                 if projects::shows_itself(self, update)
+                    || overview::shows_itself(self, update)
                     || conversation::shows_itself(self, update)
                     || ::duel::shows_itself(self, update)
                     || approvals::shows_itself(self, update)
@@ -450,6 +454,7 @@ impl App {
         text_box_part::hear(self, update, tx);
         approvals::hear(self, update, tx);
         projects::hear(self, update, tx);
+        overview::hear(self, update, tx);
         display::hear(self, update, tx);
         tools::hear(self, update, tx);
         ::duel::hear(self, update);
@@ -736,7 +741,7 @@ impl App {
             return vec![ended.into()];
         }
         let missed = self.tracker_there == Tracked::Missed;
-        let tracker = self.store.records.offline.as_ref().filter(|_| missed).map(|why| format!("{NO_TRACKER} {why}"));
+        let tracker = self.store.records.offline.as_ref().filter(|_| missed).map(|why| format!("{why} {NO_TRACKER}"));
         let delivery = projects::delivery::trouble(self, tracker.is_some());
         let harness = self.store.offline.iter().chain(&self.store.trouble).cloned();
         harness.chain(tracker).chain(delivery).chain(self.tools.trouble()).collect()

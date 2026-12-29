@@ -446,6 +446,18 @@ mod tests {
     use super::*;
     use crate::testing::live::Recorded;
 
+    /// The overview takes the first one for the model that wrote a report.
+    #[test]
+    fn the_model_that_a_session_ran_with_last_comes_first() {
+        let reply = |model: &str, at: Time| json!({"model": {"providerID": model, "id": "m"}, "time": {"created": at}});
+        // As the server gives them, the newest first. The second page goes on where the first one ends.
+        let mut all = Vec::new();
+        add_up(&mut all, &[reply("later", 9), reply("last", 7), reply("first", 5)], 0, 8);
+        add_up(&mut all, &[reply("last", 4), reply("first", 3)], 0, 8);
+        let models: Vec<&str> = all.iter().map(|spent| &*spent.model.provider).collect();
+        assert_eq!(models, ["last", "first"]);
+    }
+
     /// Notes how it was asked, and has no such program.
     struct Asked(std::sync::Mutex<Vec<String>>);
 

@@ -4,7 +4,10 @@
 use opencode::testing::live::Live;
 use serde_json::{Value, json};
 use types::agents::{DisplayRefusal, When};
-use types::{Agents, Answer, Ask, Command, Message, Outcome, Prompt, QuestionKind, Refusal, Reply, StepState, Update};
+use types::{
+    Agents, Answer, Ask, Command, Message, ModelChoice, Outcome, Prompt, QuestionKind, Refusal, Reply, StepState,
+    Update,
+};
 
 fn turns(said: &str, turns: Value) -> Value {
     json!({"title": "A chat", "rules": [{"said": said, "turns": turns}]})
@@ -2333,4 +2336,34 @@ fn a_new_file_is_only_made_where_there_is_none() {
     let again = live.send(write("gone", "notes.md"));
     assert!(matches!(live.answer(again), Update::Refused { why: Refusal::Changed(_), .. }));
     assert_eq!(std::fs::read_to_string(format!("{directory}/AGENTS.md")).unwrap(), "## Rules\n");
+}
+
+#[test]
+fn a_text_is_written_without_a_session_and_without_tools() {
+    let hacked = json!([{"name": "shell", "input": {"command": "touch made-by-a-model"}}]);
+    let script = json!({"title": "A chat", "rules": [
+        {"model": "other", "said": "Sum up", "turns": [{"think": "What?", "text": "The other one."}]},
+        {"said": "Sum up", "turns": [{"text": "All is well."}]},
+        {"said": "Do it", "turns": [{"text": "I do it.", "tools": hacked}]},
+        {"said": "Too much", "turns": [{"fail": {"status": 429, "message": "Usage limit reached"}}]},
+    ]});
+    let mut live = start(&script);
+    let mut write = |prompt: &str, model: Option<ModelChoice>| {
+        let ticket = live.send(Command::Compose { prompt: prompt.into(), model });
+        match live.answer(ticket) {
+            Update::Composed { text, .. } => Ok(text),
+            Update::Refused { why, .. } => Err(why),
+            other => panic!("{other:?}"),
+        }
+    };
+    let model = |id: &str| Some(ModelChoice { provider: "standin".into(), id: id.into(), effort: None });
+    // The first call of all: the server hasn't loaded its settings yet.
+    assert_eq!(write("Sum up", model("other")), Ok("The other one.".into()));
+    assert_eq!(write("Sum up", None), Ok("All is well.".into()));
+    assert_eq!(write("Do it", model("standin")), Ok("I do it.".into()));
+    assert_eq!(write("Too much", model("standin")), Err(Refusal::Failed("Usage limit reached".into())));
+    assert!(matches!(write("Sum up", model("nobody")), Err(Refusal::Failed(why)) if why.contains("nobody")));
+    assert!(!live.project.join("made-by-a-model").exists());
+    assert_eq!(live.ask("GET", "/api/session?limit=10", &Value::Null)["data"], json!([]), "nothing is kept");
+    assert_eq!(live.store.requests(), []);
 }

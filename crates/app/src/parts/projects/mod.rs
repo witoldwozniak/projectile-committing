@@ -62,6 +62,9 @@ impl ProjectsHost for App {
     fn focused(&self) -> bool {
         self.focused
     }
+    fn same_folders(&self) -> bool {
+        self.agents.is_here()
+    }
     fn written_in(&self, home: &str) -> Vec<&str> {
         self.drafts_in(home).into_iter().map(|draft| &*draft.session).collect()
     }

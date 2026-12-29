@@ -1,0 +1,26 @@
+[package]
+name = "overview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+host.workspace = true
+look.workspace = true
+rune.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+types.workspace = true
+
+[features]
+# Runs the test against a real OpenCode server and the real tracker (tests/live.rs).
+live = ["opencode/live"]
+
+[dev-dependencies]
+opencode = { workspace = true, features = ["testing"] }
+tracker.workspace = true
+
+[[test]]
+name = "live"
+required-features = ["live"]

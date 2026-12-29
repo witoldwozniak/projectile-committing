@@ -12,7 +12,7 @@ use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
 use crate::closing;
-use crate::parts::{approvals, conversation, display, pointing, projects, text_box, tools};
+use crate::parts::{approvals, conversation, display, overview, pointing, projects, text_box, tools};
 use crate::right_click;
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
@@ -30,8 +30,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // Until it is drawn: a narrow window shows only the chat.
     s.display.hidden.set(true);
     let page = match s.page {
-        // Nobody else fills a place on the start screen yet.
-        Page::Start => projects::home(s, p, ::projects::Places { duels: ::duel::list(s), ..Default::default() }),
+        Page::Start => {
+            let places =
+                ::projects::Places { overview: overview::view(s), duels: ::duel::list(s), ..Default::default() };
+            projects::home(s, p, places)
+        }
         Page::Setup => {
             let said = troubles(s, p, s.trouble());
             rune::col().key("setup").child(tools::view(s).grow(1.0).min_h(0.0)).children(said)
@@ -62,6 +65,12 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .children(::duel::layer(s))
         .children(popup)
         .children(closing)
+        .child(
+            el().key(::projects::LAYER)
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .overlay_target(::projects::LAYER),
+        )
+        // Last, because a text field on that layer has such a menu too.
         .children(right_click::layer(s))
 }
 
