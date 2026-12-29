@@ -119,7 +119,7 @@ async function start(display: string) {
 				name: "Stand-in",
 				package: "@opencode/ai/providers/openai-compatible",
 				settings: { baseURL: model.url, apiKey: "none" },
-				models: { standin: { name: "Stand-in" } },
+				models: { standin: { name: "Stand-in" }, ...Object.fromEntries(Object.entries(RIVALS).map(([id, name]) => [id, { name }])) },
 			},
 		},
 		// So that the user is asked once.
@@ -206,14 +206,14 @@ async function run() {
 	coordinator(task)
 	await step("The task starts from Home", async () => {
 		await window.click({ key: "to-home" })
-		await window.click({ key: `start-${task}` })
+		await window.answer({ key: `start-${task}` })
 		await window.see({ text: "works", within: `task-${task}` })
 	})
 	await step("An approval", async () => {
 		await window.see({ text: "gh pr create" })
 		await window.click({ key: `task-${task}` })
 		await window.see({ label: "Allow once" })
-		await window.click({ label: "Allow once" })
+		await window.answer({ label: "Allow once" })
 		await until("the pull request", async () => github.pulls.has(1))
 	})
 	await step("A comment on a changed line", async () => {
@@ -234,13 +234,13 @@ async function run() {
 	await step("A question, answered in the user's own words", async () => {
 		await window.click({ label: "Or your own answer" })
 		await window.type(ANSWER)
-		await window.click({ label: "Send answer" })
+		await window.answer({ label: "Send answer" })
 		await until("the answer at the Coordinator", async () => model.calls.some(({ messages }) => messages.some(({ role, text }) => role === "tool" && text.includes(ANSWER))))
 		await until("the second commit", async () => git(server, "log", "--format=%s", branch).includes("Brighter still"))
 		if ((await window.all({ text: "The question is gone" })).length > 0) throw new Error("the window says that the question is gone, but it was answered")
 	})
 	await step("The same approval again, because it was allowed once", async () => {
-		await window.click({ label: "Allow once" })
+		await window.answer({ label: "Allow once" })
 		// The text box is back, and the answer isn't in it to be sent again.
 		await window.see({ key: "prompt" })
 		if ((await window.all({ text: ANSWER, within: "prompt" })).length > 0) throw new Error("the answer to the question is in the text box")
@@ -264,8 +264,52 @@ async function run() {
 		const states = tasks.map((task) => `${task.fields.goal}: ${task.fields.state}`)
 		if (tasks.length !== 2 || tasks.some((task) => task.fields.state !== "done")) throw new Error(states.join(", "))
 	})
+	for (const [id, name] of Object.entries(RIVALS)) rival(id, name)
+	await step("A duel starts", async () => {
+		await window.click({ key: `project-${project}` })
+		await window.click({ key: "open-duel" })
+		await window.click({ key: "duel-goal" })
+		await window.type(DUEL)
+		for (const id of Object.keys(RIVALS)) await window.click({ key: `duel-model-standin/${id}` })
+		await window.click({ key: "duel-kind-new feature" })
+		await window.click({ label: "Start 2 attempts" })
+		await window.gone({ key: "duel-dialog" })
+	})
+	await step("A choice without knowing whose the attempts are", async () => {
+		await window.see({ label: "A is the best" })
+		for (const letter of ["A", "B"]) {
+			await window.see({ text: "I lit it.", within: `duel-attempt-${letter}` })
+			await window.see({ text: "I looked.", within: `duel-attempt-${letter}` })
+		}
+		for (const name of Object.values(RIVALS)) {
+			const found = [...(await window.all({ text: name })), ...(await window.all({ label: name }))]
+			// Who takes part is said, with both names in one sentence.
+			const alone = found.filter(({ text, label }) => !Object.values(RIVALS).every((one) => `${text} ${label}`.includes(one)))
+			if (alone.length > 0) throw new Error(`the window says ${name} before the choice, at ${alone.map(({ path }) => path).join(", ")}`)
+		}
+		await window.answer({ label: "A is the best" })
+		await window.answer({ key: "duel-sure" })
+	})
+	await step("The names after the choice", async () => {
+		await window.see({ text: "You chose A." })
+		await window.see({ text: "CHOSEN", within: "duel-attempt-A" })
+		const [duel] = await records("duel")
+		const { choice, attempts } = duel.fields
+		if (choice?.winner !== attempts[0]) throw new Error(`the user chose A, ${attempts[0]}, and the tracker has ${JSON.stringify(choice)}`)
+		// The program for tasks writes them down a moment after the choice.
+		const models: (keyof typeof RIVALS)[] = await until("the models of both attempts", async () => {
+			const tasks = await records("task")
+			const all = attempts.map((id: string) => tasks.find((task) => task.id === id)?.fields.model?.id)
+			return all.every(Boolean) && all
+		})
+		if (new Set(models).size !== 2) throw new Error(`both attempts were ${models[0]}`)
+		for (const [at, id] of models.entries()) await window.see({ text: RIVALS[id], within: `duel-attempt-${"AB"[at]}` })
+	})
 }
 
+/** The models of the duel, by their ids. */
+const RIVALS = { heron: "Heron", wagtail: "Wagtail" }
+const DUEL = "Light the harbor"
 const GOAL = "Make the lamp brighter"
 /** The changed line, as an agent reads it. */
 const PLACE = "lamp.txt:3-3"
@@ -296,6 +340,19 @@ function builder(task: string) {
 			return [{ name: "review_pull", input: { pull: 1, commit: git(server, "rev-parse", branch), verdict: "approved", summary: "It does what it says." } }]
 		},
 	}, use("task_end", { state: "done", summary: "Approved.", check: "The review is on the pull request." }), { text: "Done." })
+}
+
+/** What one of the models in the duel does. It says its own name, which nobody may read before the choice. */
+function rival(id: string, name: string) {
+	rules.unshift({
+		model: id,
+		said: `What to do:\n> ${DUEL}`,
+		turns: [
+			use("shell", { command: `echo "It is lit." > lit-${id.length}.txt && git add -A && git commit -qm "Light it" --trailer "Role: builder" --trailer "Session: $OPENCODE_SESSION_ID"`, description: "Light it" }),
+			use("task_end", { state: "done", summary: `I lit it. ${name} was here.`, check: `I looked. ${name} looked too.` }),
+			{ text: "Done." },
+		],
+	})
 }
 
 /** What the Coordinator does with each result. */
