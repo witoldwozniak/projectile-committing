@@ -1,6 +1,8 @@
 //! Somebody who writes, while agents ask, conversations are deleted and the window changes its size. Every letter is another
 //! one, so it is always known where each of them has to be. `dev/README.md` lists the rules, and what they leave out.
 
+use std::cell::RefCell;
+
 use opencode::testing::Incoming;
 
 use super::*;
@@ -14,15 +16,17 @@ const TWO_SIDES: f32 = 2.0 * look::size::BESIDE + look::size::LINE;
 const WORD: usize = 5;
 
 /// Faults that are known and not mended yet. Whoever writes keeps away from what brings each of them out, so that the test
-/// finds others. No rule makes an exception for one. Each waits for the test of this name in `display/beside.rs`: take it
+/// finds others. No rule makes an exception for one. Each waits for the test of this name, in `display/beside.rs` unless it says where: take it
 /// out here when that is there and passes.
 #[derive(Clone, Copy, PartialEq)]
 enum Known {
     /// `whoever_typed_under_a_card_that_came_goes_back_there`: they stay in the other chat.
     CardCameOverThem,
+    /// `a_key_has_no_hole_when_the_services_are_refused_meanwhile`, in `app/tests.rs`: its last letters go with the list.
+    KeyGoesWithTheList,
 }
 
-const KNOWN: &[Known] = &[Known::CardCameOverThem];
+const KNOWN: &[Known] = &[Known::CardCameOverThem, Known::KeyGoesWithTheList];
 
 /// Whether `fault` isn't mended yet.
 fn waits(fault: Known) -> bool {
@@ -170,7 +174,8 @@ fn write_in_a_window(seed: u64) -> Did {
         did: Did::default(),
     };
     // The order of news, keys and what is drawn has to be the one of the window: `frame` does all three.
-    writer.used.drawn.poll = Some(App::poll);
+    writer.used.drawn.poll = Some(poll);
+    NEWS.take();
     writer.settle();
     writer.writes = writer.keyboard();
     for _ in 0..LONG {
@@ -182,6 +187,22 @@ fn write_in_a_window(seed: u64) -> Did {
     drop(writer);
     std::fs::remove_dir_all(home).unwrap();
     did
+}
+
+thread_local! {
+    /// What the server says next, besides what goes through the adapter.
+    static NEWS: RefCell<Vec<Update>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Hears the news as a window does: before the keys that came since the last picture, and with a picture after that.
+fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
+    let news = NEWS.take();
+    let has_news = !news.is_empty();
+    for update in news {
+        app.store.apply(update.clone());
+        app.hear(&update, tx);
+    }
+    App::poll(app, now, tx) || has_news
 }
 
 /// The request that a card or something on it is about.
@@ -238,6 +259,11 @@ impl Writer {
             self.say(format!("BROKEN: {broken}"));
             panic!("{broken}");
         }
+    }
+
+    fn hears(&mut self, update: Update) {
+        self.say(format!("hears {}", format!("{update:?}").chars().take(140).collect::<String>()));
+        NEWS.with_borrow_mut(|news| news.push(update));
     }
 
     /// Something happens elsewhere. The window hears of it before the next frame.
@@ -297,8 +323,6 @@ impl Writer {
 
     fn settle(&mut self) {
         (0..15).for_each(|_| self.frame());
-        // News that the test puts right into the window doesn't ask for a picture, as it does when the server sends it.
-        self.used.drawn.update(|_, _| {});
         self.look_at_what_was_asked();
         (0..12).for_each(|_| self.frame());
         self.old.retain(|id| self.used.drawn.find(&format!("request-{id}")).is_some());
@@ -601,7 +625,7 @@ impl Writer {
     fn is_answered(&mut self, nth: usize, here: bool) {
         let Waits { id, session, asks } = self.requests.remove(nth);
         if here {
-            self.used.hear(Update::Answered(id.clone()));
+            self.hears(Update::Answered(id.clone()));
         } else {
             let ty = if asks { "form.replied" } else { "permission.replied" };
             self.event(&session, ty, json!({"id": id, "requestID": id}));
@@ -795,7 +819,7 @@ impl Writer {
         let covers = before.is_empty() || typed_in.is_some_and(covers);
         let answer = Ok(display.told());
         let (here, main) = (At::Draft(session.clone()), self.app().talks_in() == session);
-        self.used.hear(Update::Display { ticket: None, session, answer });
+        self.hears(Update::Display { ticket: None, session, answer });
         // The search lies over everything, the main chat isn't on the display, and an address that somebody types stays there.
         let stays = !covers
             || self.on_the_accounts()
@@ -894,13 +918,14 @@ impl Writer {
                     self.did.answered += 1;
                     let nth = self.requests.iter().position(|waits| waits.id == request).expect("it waits");
                     // That it got through comes first, and that the request is over after that.
-                    self.used.hear(Update::Done(ticket));
+                    self.hears(Update::Done(ticket));
                     self.is_answered(nth, true);
                 }
                 Command::Accounts(ask) => self.accounts_are_asked(ticket, ask),
                 Command::Display { .. } => {
                     self.used.waiting.push_front((ticket, command));
                     self.used.answer();
+                    self.used.drawn.update(|_, _| {});
                 }
                 // Nobody asked for these. A space can press a button.
                 Command::Stop { .. } | Command::Move { .. } | Command::Order { .. } => {
