@@ -98,8 +98,8 @@ export class Trash {
 	sweep(now = Date.now()): Promise<void> {
 		return this.#inTurn(async () => {
 			for (const { id, about } of await this.#thrown())
-				// A conversation that goes on after all has its files again.
-				if (about.directory === this.directory && (await this.world.stands(about.session)) === "goes on") await this.#return(id, about, about.session)
+				// A conversation that goes on after all has its files again, whichever folder is in use now.
+				if ((await this.world.stands(about.session)) === "goes on") await this.#return(id, about, about.session, about.directory)
 				else if (about.told !== undefined && about.told + this.days * DAY <= now) await rm(join(this.home, TRASH, id), { recursive: true, force: true })
 			for (const [key, made] of await this.#all()) {
 				const file = join(made.directory, made.path)
@@ -180,7 +180,9 @@ export class Trash {
 		return this.#inTurn(async () => {
 			const thrown = (await this.#thrown()).find((one) => one.id === id)
 			if (!thrown) throw new Refusal("That file isn't in the trash any more.")
-			return this.#return(id, thrown.about, session)
+			const path = await this.#return(id, thrown.about, session, this.directory)
+			if (path === undefined) throw new Refusal("That file isn't in the trash any more.")
+			return path
 		})
 	}
 
@@ -191,6 +193,7 @@ export class Trash {
 			if (!isNew(from)) throw new Refusal(`${JSON.stringify(path)} is in the project already. Only what is in ${FOLDER} is temporary.`)
 			const target = as === undefined ? basename(from) : relative(this.directory, resolve(this.directory, as))
 			const parts = target.split(sep)
+			if (/\p{Cc}/u.test(target)) throw new Refusal(`${JSON.stringify(as ?? path)} has a character in it that can't be read. Name another place.`)
 			if (!isIn(this.directory, join(this.directory, target))) throw new Refusal(`${JSON.stringify(as)} is outside the project ${this.directory}.`)
 			// Programs keep their own files there, and agents their instructions. An agent that may not write those can't this way.
 			if (parts.some((part) => part.startsWith("."))) throw new Refusal(`Nothing is kept under a name that begins with a dot, as in ${JSON.stringify(target)}.`)
@@ -208,9 +211,9 @@ export class Trash {
 		return `${MADE}${JSON.stringify([directory, path])}`
 	}
 
-	async #belongs(session: string, path: string) {
+	async #belongs(session: string, path: string, directory = this.directory) {
 		const began = (await this.world.stands(session)) !== "unknown"
-		await this.storage.set(this.#key(path), { directory: this.directory, home: this.home, path, session, began } satisfies Made)
+		await this.storage.set(this.#key(path, directory), { directory, home: this.home, path, session, began } satisfies Made)
 	}
 
 	async #all(): Promise<[string, Made][]> {
@@ -226,11 +229,11 @@ export class Trash {
 	}
 
 	/** `folder` in the project, made when it isn't there. No link may lead out of the project on the way. */
-	async #folder(folder: string): Promise<string> {
+	async #folder(folder: string, directory = this.directory): Promise<string> {
 		let there = folder
 		while (!(await isThere(there))) there = dirname(there)
-		const [root, real] = await Promise.all([realpath(this.directory), realpath(there)])
-		if (real !== root && !isIn(root, real)) throw new Refusal(`${JSON.stringify(folder)} is outside the project ${this.directory}.`)
+		const [root, real] = await Promise.all([realpath(directory), realpath(there)])
+		if (real !== root && !isIn(root, real)) throw new Refusal(`${JSON.stringify(folder)} is outside the project ${directory}.`)
 		await mkdir(folder, { recursive: true }).catch((problem: NodeJS.ErrnoException) => {
 			if (problem.code === "EEXIST" || problem.code === "ENOTDIR") throw new Refusal(`${JSON.stringify(there)} is no folder.`)
 			throw problem
@@ -259,14 +262,25 @@ export class Trash {
 		return true
 	}
 
-	async #return(id: string, about: About, session: string): Promise<string> {
-		const [from, to] = [join(this.home, TRASH, id), join(this.directory, FOLDER)]
-		await this.#folder(to)
-		await hide(to)
-		const name = await place(join(from, "file"), to, basename(about.path), true)
+	/** Back to the new files of `to`, or to those of the main folder when `to` is gone, such as a worktree. Returns its path
+	 * there, or nothing when another plugin was faster. */
+	async #return(id: string, about: About, session: string, to: string): Promise<string | undefined> {
+		const directory = (await isThere(to)) ? to : this.home
+		const folder = join(directory, FOLDER)
+		await this.#folder(folder, directory)
+		await hide(folder)
+		// Only one can take it, under a name of its own. If it ends here, that one is in the trash like any other.
+		const from = join(this.home, TRASH, `${id}-${randomBytes(3).toString("hex")}`)
+		try {
+			await rename(join(this.home, TRASH, id), from)
+		} catch (problem) {
+			if ((problem as NodeJS.ErrnoException).code === "ENOENT") return undefined
+			throw problem
+		}
+		const name = await place(join(from, "file"), folder, basename(about.path), true)
 		const path = `${FOLDER}/${name}`
-		await this.#belongs(session, path)
-		await rm(from, { recursive: true })
+		await this.#belongs(session, path, directory)
+		await rm(from, { recursive: true, force: true })
 		return path
 	}
 
@@ -345,17 +359,23 @@ async function move(from: string, to: string) {
 /** Moves a file into `folder` as `name`, and never over another one: with `next`, as "Name 2" then. Returns its name there. */
 async function place(from: string, folder: string, name: string, next: boolean): Promise<string> {
 	// An ending can have two parts, such as `.sheet.json`.
-	const [, stem, ending] = /^(.+?)(\.[^ ]*)?$/.exec(name)!
-	const plain = next ? stem!.replace(/ \d+$/, "") : stem!
-	for (let number = Number(/ (\d+)$/.exec(stem!)?.[1] ?? 1); ; number++) {
-		const free = next && number > 1 ? `${plain} ${number}${ending ?? ""}` : name
+	const [, stem, ending] = /^(.+?)(\.[^ ]*)?$/s.exec(name)!
+	// The app counts its own names, such as "Document 2". A number in another one says something else, such as a year.
+	const [, own, counted] = /^(.+) (\d+)$/s.exec(stem!) ?? []
+	const isOwn = own !== undefined && kinds.some((kind) => kind.name.toLowerCase() === own.toLowerCase())
+	const [plain, first] = isOwn ? [own, Number(counted)] : [stem!, 1]
+	for (let number = first; ; number++) {
+		const free = next && number > first ? `${plain} ${number}${ending ?? ""}` : name
 		try {
 			// Unlike a rename, both refuse a name that is taken.
 			await link(from, join(folder, free)).catch((problem: NodeJS.ErrnoException) => {
 				if (!["EXDEV", "EPERM", "ENOTSUP", "EOPNOTSUPP"].includes(problem.code ?? "")) throw problem
 				return copyFile(from, join(folder, free), constants.COPYFILE_EXCL)
 			})
-			await unlink(from)
+			// Gone already: the trash of another plugin took it at the same moment. It is here all the same.
+			await unlink(from).catch((problem: NodeJS.ErrnoException) => {
+				if (problem.code !== "ENOENT") throw problem
+			})
 			return free
 		} catch (problem) {
 			if ((problem as NodeJS.ErrnoException).code !== "EEXIST") throw problem

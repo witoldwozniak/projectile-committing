@@ -39,7 +39,8 @@ worktree it moves, to the same place in the project's main folder, because workt
 conversation has a display before its first message, and OpenCode doesn't know of it until then. Such a file goes when nobody
 has changed it for a week.
 
-"Keep" above the editor moves the file into the project's folder, once its page has finished and all is saved, and
+"Keep" above the editor moves the file into the project's folder, once its page has finished and all is saved. Its editor
+is out of sight from the click until the file is there, because what is typed meanwhile would miss it. And
 `canvas_keep` does it for an agent. The file opens anew in its new place, so what was done before can't be undone there any
 more. "Temporary files" under "+" lists the new files of the folder, which no search finds, and what
 is in the trash. A click opens one, or takes it back. The display's plugin does all of this

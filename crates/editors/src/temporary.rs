@@ -14,7 +14,7 @@ use types::agents::DisplayRefusal;
 use types::{Command, Ticket, Time, Update};
 
 use crate::new::FOLDER;
-use crate::{EditorsHost, State};
+use crate::{EditorsHost, Stands, State};
 
 /// How long a file may take to be saved before it is kept, in seconds.
 const SAVES: f64 = 10.0;
@@ -33,6 +33,8 @@ pub struct Temporary {
     asked: BTreeMap<Ticket, Asked>,
     /// The files that are kept as soon as they are saved, on whose display, and until when that may take.
     waits: BTreeMap<At, (String, f64)>,
+    /// The files that were moved, and how long their tabs may take to follow.
+    moved: BTreeMap<At, f64>,
     /// The trash of each folder, as it was last asked for.
     trash: BTreeMap<String, Trash>,
     /// The session that has it open under "+".
@@ -93,6 +95,15 @@ fn ask<H: EditorsHost>(s: &mut H, session: &str, directory: &str, method: &str, 
     s.editors_mut().temporary.asked.insert(ticket, asked);
 }
 
+/// Whether the file is on its way into the project. Its editor isn't drawn then: what somebody typed now would go into the
+/// old file.
+pub fn is_moving(state: &State, place: &At) -> bool {
+    let Temporary { waits, moved, asked, .. } = &state.temporary;
+    waits.contains_key(place)
+        || moved.contains_key(place)
+        || asked.values().any(|one| matches!(one, Asked::Keep(of) if of == place))
+}
+
 /// Moves the file into the project once all that the user did is in it. Its page finishes what is open, such as a cell.
 fn keep<H: EditorsHost>(s: &mut H, session: &str, place: &At, tx: &mut Tx) {
     let until = s.clock() + SAVES;
@@ -140,10 +151,21 @@ fn look<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
     ask(s, &session, &directory, "trash", json!({}), Asked::Trash { directory: directory.clone(), wanted: false });
 }
 
+/// Whether it can't be saved without the user, who has to see its editor for that.
+fn needs_the_user(state: &State, place: &At) -> bool {
+    let stands = state.files.get(place).map(|file| file.stands());
+    matches!(stands, Some(Stands::Unsaved(_) | Stands::Torn { .. } | Stands::Shut(_)))
+}
+
 /// Keeps what is saved by now.
 pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
     look(s, tx);
     let now = s.clock();
+    let state = s.editors_mut();
+    let mut moved = std::mem::take(&mut state.temporary.moved);
+    moved.retain(|(directory, path), until| now < *until && state.is_open(directory, path));
+    moved.values().for_each(|until| tx.wake_after(Duration::from_secs_f64(until - now)));
+    state.temporary.moved = moved;
     for (place, (session, until)) in s.editors().temporary.waits.clone() {
         let (directory, path) = &place;
         if !s.editors().is_open(directory, path) {
@@ -151,7 +173,7 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
         } else if is_done(s.editors(), &place) {
             s.editors_mut().temporary.waits.remove(&place);
             ask(s, &session, directory, "keep", json!({"session": session, "path": path}), Asked::Keep(place.clone()));
-        } else if now >= until {
+        } else if now >= until || needs_the_user(s.editors(), &place) {
             s.editors_mut().temporary.waits.remove(&place);
             finish(s.editors(), &place, false);
             s.say(format!("{} isn't kept yet, because not all of it is saved. Try again once it is.", name(path)));
@@ -195,8 +217,8 @@ pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     });
     let odd = |answer: &Value| format!("The display's plugin gave an answer that this window doesn't know: {answer}");
     match (asked, answer) {
-        // Its tab has the new name by itself.
-        (Asked::Keep(_), Ok(_)) => {}
+        // Its tab gets the new name by itself.
+        (Asked::Keep(place), Ok(_)) => drop(s.editors_mut().temporary.moved.insert(place, now + SAVES)),
         (Asked::Keep(place), Err(why)) => {
             finish(s.editors(), &place, false);
             s.say(format!("{} isn't kept: {why}", name(&place.1)));
@@ -227,9 +249,7 @@ pub fn bar<H: EditorsHost>(s: &H, session: &str, directory: &str, path: &str) ->
     let words = "Temporary: it goes to the trash when this conversation ends.";
     let words = rune::text(words).font(text::SMALL).color(look.muted).grow(1.0).min_w(0.0);
     let place = (directory.to_owned(), path.to_owned());
-    let temporary = &s.editors().temporary;
-    let is_on_its_way = temporary.waits.contains_key(&place)
-        || temporary.asked.values().any(|one| matches!(one, Asked::Keep(of) if *of == place));
+    let is_on_its_way = is_moving(s.editors(), &place);
     let (key, session) = (format!("keep-{directory}/{path}"), session.to_owned());
     let button = if is_on_its_way {
         // As high as the button, so that nothing below it moves.

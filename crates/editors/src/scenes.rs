@@ -708,6 +708,38 @@ mod tests {
     }
 
     #[test]
+    fn nobody_types_in_a_file_that_is_on_its_way() {
+        let mut drawn = host::draw(fresh(Look::dark()), SIZE, new_doc);
+        let is_typed_in = |drawn: Runtime<Window>| {
+            let mut drawn = host::draw(drawn.state, SIZE, new_doc);
+            let is = drawn.find(&format!("doc-text-{FOLDER}/{NEW}")).is_some();
+            assert_eq!(host::words(&mut drawn).contains("Moving the file into the project"), !is);
+            (is, drawn)
+        };
+        host::click(&mut drawn, &format!("doc-text-{FOLDER}/{NEW}"));
+        host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
+        let (is, mut drawn) = is_typed_in(drawn);
+        assert!(!is, "it was asked for");
+        press(&mut drawn, Key::Text(" TWO".into()), false);
+        assert!(!drawn.state.part.file(FOLDER, NEW).unwrap().text().contains("TWO"));
+        answers(&mut drawn.state, Ok(json!({"path": "Document.md"})));
+        let (is, mut drawn) = is_typed_in(drawn);
+        assert!(!is, "its tab hasn't followed yet");
+        drawn.state.clock += 60.0;
+        poll(&mut drawn.state, &mut Tx::default());
+        assert!(is_typed_in(drawn).0, "a tab that never follows doesn't hide it for good");
+
+        // What can't be saved shows its question at once.
+        let mut stage = fresh(Look::dark());
+        stage.part.file_mut(FOLDER, NEW).unwrap().change("typed\n".into(), 1, 0.0);
+        let mut drawn = host::draw(stage, SIZE, new_doc);
+        host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));
+        taken(&mut drawn.state, Err(types::Refusal::Failed("the disk is full".into())));
+        poll(&mut drawn.state, &mut Tx::default());
+        assert!(is_typed_in(drawn).0);
+    }
+
+    #[test]
     fn a_file_that_can_t_be_saved_or_kept_says_so() {
         let mut stage = fresh(Look::dark());
         stage.part.file_mut(FOLDER, NEW).unwrap().change("typed\n".into(), 1, 0.0);

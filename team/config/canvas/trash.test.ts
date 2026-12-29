@@ -295,3 +295,35 @@ test("nothing goes with a worktree that is removed by force", async () => {
 	expect([read(home, PLAN), read(home, ".projectile/new/Document 2.md")]).toEqual(["another", "words"])
 	expect(existsSync(join(tree, PLAN))).toBe(false)
 })
+
+test("a file of a conversation that goes on is never deleted, wherever it came from", async () => {
+	for (const gone of [false, true]) {
+		mkdirSync(tree, { recursive: true })
+		write(tree, PLAN, "words")
+		await trash(tree).made("ses_a", PLAN)
+		ended.add("ses_a")
+		await trash(home).sweep()
+		const { files } = await trash(home).list()
+		await trash(home).told(files.map(({ id }) => id), DAY)
+		ended.clear()
+		if (gone) rmSync(tree, { recursive: true })
+		// Nobody has opened the worktree since, so only the main folder's plugin looks.
+		await Promise.all([trash(home).sweep(100 * DAY), trash(home).sweep(100 * DAY)])
+		expect(read(gone ? home : tree, PLAN)).toBe("words")
+		expect((await trash(home).list()).files).toEqual([])
+	}
+	// It is still that conversation's.
+	ended.add("ses_a")
+	await trash(home).sweep()
+	expect((await trash(home).list()).files).toHaveLength(1)
+})
+
+test("only the numbers of the app's own names are counted on", async () => {
+	for (const [name, next] of [["Budget 2026.md", "Budget 2026 2.md"], ["Sheet 2.sheet.json", "Sheet 3.sheet.json"], ["3D build.blend", "3D build 2.blend"]]) {
+		write(home, name!)
+		write(home, `.projectile/new/${name}`)
+		expect(await trash().keep(`.projectile/new/${name}`)).toBe(next!)
+	}
+	write(home, PLAN)
+	await expect(trash().keep(PLAN, "docs/a\nb.md")).rejects.toThrow("can't be read")
+})

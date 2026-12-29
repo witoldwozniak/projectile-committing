@@ -416,7 +416,12 @@ pub fn close<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx
 /// The editor with the file, which [`open`] was called for. `session` is whose display it is on.
 pub fn view<H: EditorsHost>(s: &H, session: &str, directory: &str, path: &str) -> El {
     s.editors().shown.borrow_mut().insert((directory.to_owned(), path.to_owned()), session.to_owned());
-    let editor = editor_of(s, session, directory, path);
+    let editor = if temporary::is_moving(s.editors(), &(directory.to_owned(), path.to_owned())) {
+        let words = rune::text("Moving the file into the project…").font(look::text::BODY).color(s.look().muted);
+        rune::col().w_full().h_full().center().child(words)
+    } else {
+        editor_of(s, session, directory, path)
+    };
     // One that was deleted has nothing to keep, and says so itself.
     if !temporary::is_new(path) || s.editors().file(directory, path).is_some_and(|file| file.is_gone()) {
         return editor;
