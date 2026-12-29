@@ -167,6 +167,8 @@ pub struct Opencode {
     pub(crate) runs: Runs,
     /// Why nothing arrives from the server right now.
     pub(crate) offline: bool,
+    /// What was last said about that. Each try to connect again fails in the same words, several times a second.
+    offline_said: Option<String>,
     /// Why an approval or a question may be missing. It's asked for again until the server answers.
     read_problem: Option<String>,
     /// The lists that were read at least once.
@@ -316,6 +318,7 @@ impl Opencode {
             sessions: Sessions::default(),
             runs: Runs::default(),
             offline: false,
+            offline_said: None,
             read_problem: None,
             read: HashSet::new(),
             unlisted: HashMap::new(),
@@ -354,6 +357,11 @@ impl Opencode {
             told: Told::default(),
             touched: HashMap::new(),
         }
+    }
+
+    /// Whether the server runs on the computer of the window, so that both see the same folders.
+    pub fn is_here(&self) -> bool {
+        self.computer.is_some()
     }
 
     /// Asks `computer` for what only a computer can tell.
@@ -496,6 +504,7 @@ impl Opencode {
             }
             Command::Usage { of, from, to } => self.call(Some(ticket), What::Usage { of, from, to }),
             Command::Compose { prompt, model } => self.call(Some(ticket), What::Compose { prompt, model }),
+            Command::RanWith { session, at } => self.call(Some(ticket), What::RanWith { session, at }),
             Command::Limits => self.call(Some(ticket), What::Limits),
             Command::Versions => self.call(Some(ticket), What::Versions),
             Command::Find { directory, words } => self.file(ticket, files::What::Find { directory, words }),
@@ -1006,6 +1015,7 @@ impl Opencode {
             }
             Incoming::Opened | Incoming::Reconnected => {
                 self.offline = false;
+                self.offline_said = None;
                 self.holds_asked.clear();
                 self.news.push(Update::Connected);
                 self.catch_up();
@@ -1015,10 +1025,14 @@ impl Opencode {
                 self.offline = true;
                 self.missed.extend(self.requests.iter().map(|request| request.id().to_owned()));
                 let place = address(&self.server);
-                self.news.push(Update::Offline(match e.status() {
+                let why = match e.status() {
                     Some(401) => format!("Not connected to {place}, because it was started with another password."),
                     _ => format!("Not connected to {place}: {}", plain(&e)),
-                }));
+                };
+                if self.offline_said.as_ref() != Some(&why) {
+                    self.offline_said = Some(why.clone());
+                    self.news.push(Update::Offline(why));
+                }
             }
             Incoming::Failed(e) => self.failed(&e),
             // Parts of OpenCode this app doesn't show.

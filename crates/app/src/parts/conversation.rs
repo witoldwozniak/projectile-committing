@@ -127,6 +127,7 @@ impl TimelineHost for App {
 
 #[cfg(test)]
 mod tests {
+    use host::Host as _;
     use opencode::testing::{Asked, Incoming, session};
     use rune::{AppSpec, Env, Runtime, TextEdit};
     use serde_json::json;
@@ -168,6 +169,7 @@ mod tests {
             fonts: rune_theme_opencode::FONTS,
             families: rune_theme_opencode::FAMILIES,
             poll: Some(App::poll),
+            on_key: Some(App::key),
             ..AppSpec::new("test", size, || unreachable!("the state is made above"), crate::view::view)
         };
         let mut drawn = spec.with_state(app).headless_runtime(size, Env::new(true, 1.0));
@@ -193,6 +195,50 @@ mod tests {
 
     fn field(drawn: &Runtime<App>) -> f32 {
         top(drawn, &format!("text-box-{HERE}/prompt")).expect("there is a text box")
+    }
+
+    /// The cursor stays in the text box, where Escape stops the agent.
+    #[test]
+    fn escape_closes_the_menu_of_a_message_and_leaves_the_agent_at_work() {
+        let (mut drawn, asked) = window(2, false);
+        host::click(&mut drawn, &format!("send-{HERE}"));
+        drawn.update(|s, _| {
+            s.agents.hear_event("session.execution.started", &json!({ "sessionID": HERE }));
+        });
+        run(&mut drawn, 60);
+        assert!(drawn.state.store.works(HERE) && drawn.state.writing().edit.focused);
+        asked.take(&drawn.state.agents);
+        let ([x, y, _, h], _) = drawn.presented("message-msg_001").expect("the message is drawn");
+        drawn.secondary_down(x + 8.0, y + h / 2.0);
+        drawn.secondary_up(x + 8.0, y + h / 2.0);
+        run(&mut drawn, 60);
+        let menu = format!("menu-{HERE}");
+        let open = |drawn: &Runtime<App>| {
+            drawn.elements().iter().any(|element| !element.exiting && element.key.as_deref() == Some(&menu))
+        };
+        assert!(open(&drawn));
+        drawn.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+        run(&mut drawn, 60);
+        assert!(!open(&drawn), "it is closed");
+        assert_eq!(asked.take(&drawn.state.agents), [] as [String; 0], "nobody asked to stop");
+        assert!(drawn.state.writing().edit.focused, "the cursor is back in the text box");
+    }
+
+    /// What Rune warns about can be a defect that nobody sees, such as a view that stays as it was.
+    #[test]
+    fn the_pointer_on_its_way_through_the_window_makes_no_warnings() {
+        let (mut drawn, _asked) = window(4, false);
+        drawn.enable_key_warnings();
+        let mut warnings = Vec::new();
+        for (x, y) in (0..80).map(|at| at as f32 * 10.0).flat_map(|y| [(500.0, y), (900.0, y), (30.0, y)]) {
+            drawn.pointer_move(x, y);
+            run(&mut drawn, 20);
+            warnings.extend(drawn.portal_warnings().iter().chain(drawn.key_warnings().unwrap()).cloned());
+        }
+        warnings.extend(drawn.live_only_warnings().iter().cloned());
+        warnings.sort();
+        warnings.dedup();
+        assert!(warnings.is_empty(), "{warnings:#?}");
     }
 
     #[test]
@@ -366,5 +412,262 @@ mod tests {
         assert!(drawn.state.writing().edit.text.is_empty(), "the click reached the button");
         let went = asked.take(&drawn.state.agents);
         assert_eq!(went.iter().filter(|asked| asked.starts_with("send")).count(), 2, "{went:?}");
+    }
+
+    fn enter(drawn: &mut Runtime<App>, ctrl: bool) {
+        let mods = if ctrl { rune::Mods { cmd: true, ctrl: true, ..rune::Mods::NONE } } else { rune::Mods::NONE };
+        drawn.key(KeyEvent { key: rune::Key::Enter, mods });
+        run(drawn, 3);
+    }
+
+    fn write(drawn: &mut Runtime<App>, words: &str) {
+        drawn.update(|s, _| {
+            s.writing_mut().edit = TextEdit::default();
+            s.writing_mut().edit.focused = true;
+        });
+        drawn.frame(FRAME);
+        drawn.key(KeyEvent { key: rune::Key::Text(words.into()), mods: rune::Mods::NONE });
+        run(drawn, 3);
+    }
+
+    /// Enter presses the button with the keyboard, in the whole window. The text box and the lists have their own Enter.
+    #[test]
+    fn enter_in_the_text_box_does_what_the_setting_says() {
+        for (setting, queued) in [(When::Now, false), (When::Queued, true)] {
+            let (mut drawn, asked) = window(2, false);
+            drawn.update(|s, _| {
+                let settings = types::Settings { enter: setting, ..s.settings().clone() };
+                s.change_settings(settings);
+                s.agents.hear_event("session.execution.started", &json!({ "sessionID": HERE }));
+            });
+            run(&mut drawn, 30);
+            write(&mut drawn, "One.");
+            enter(&mut drawn, false);
+            write(&mut drawn, "Two.");
+            enter(&mut drawn, true);
+            assert!(drawn.state.writing().edit.text.is_empty());
+            let went = asked.take(&drawn.state.agents);
+            assert_eq!(went.iter().filter(|asked| asked.starts_with("send")).count(), 2, "{went:?}");
+            let waiting = &drawn.state.store.talk(HERE).unwrap().waiting;
+            let when = |text: &str| waiting.iter().find(|one| one.message.text == text).map(|one| one.when);
+            let (first, second) = if queued { ("One.", "Two.") } else { ("Two.", "One.") };
+            assert_eq!(when(first), Some(When::Queued), "{setting:?}");
+            assert_ne!(when(second), Some(When::Queued), "{setting:?}");
+        }
+    }
+
+    #[test]
+    fn enter_in_a_list_picks_what_is_marked() {
+        let (mut drawn, asked) = window(2, false);
+        // What a `/` offers.
+        write(&mut drawn, "/cle");
+        assert!(drawn.find(&format!("pick-{HERE}-app:clear")).is_some(), "the list is there");
+        enter(&mut drawn, false);
+        assert_ne!(drawn.state.here(), HERE, "it opened a new conversation");
+        assert!(!asked.take(&drawn.state.agents).iter().any(|asked| asked.starts_with("send")));
+        // The palette.
+        let ctrl = rune::Mods { cmd: true, ctrl: true, ..rune::Mods::NONE };
+        drawn.key(KeyEvent { key: rune::Key::Command('k'), mods: ctrl });
+        run(&mut drawn, 30);
+        assert!(drawn.find("finder").is_some());
+        drawn.key(KeyEvent { key: rune::Key::Text("home".into()), mods: rune::Mods::NONE });
+        run(&mut drawn, 3);
+        enter(&mut drawn, false);
+        assert_eq!((drawn.find("finder"), drawn.state.page), (None, Page::Start));
+    }
+
+    #[test]
+    fn enter_presses_the_button_that_has_the_keyboard() {
+        let (mut drawn, _asked) = window(60, false);
+        let list = format!("messages-{HERE}");
+        drawn.update(move |_, tx| tx.scroll_to_y(list, 0.0));
+        run(&mut drawn, 60);
+        drawn.update(|_, tx| tx.focus(format!("to-the-end-{HERE}"), true));
+        run(&mut drawn, 3);
+        enter(&mut drawn, false);
+        run(&mut drawn, 120);
+        assert!(drawn.find(&format!("to-the-end-{HERE}")).is_none(), "the newest messages show");
+    }
+
+    /// Something that can be open over the conversation: its key, and how it opens.
+    type Opens = (&'static str, fn(&mut Runtime<App>));
+
+    fn right_click(drawn: &mut Runtime<App>, key: &str, at: (f32, f32)) {
+        let ([x, y, ..], _) = drawn.presented(key).unwrap_or_else(|| panic!("nothing has the key {key}"));
+        drawn.pointer_move(x + at.0, y + at.1);
+        drawn.secondary_down(x + at.0, y + at.1);
+        drawn.secondary_up(x + at.0, y + at.1);
+        run(drawn, 30);
+    }
+
+    fn message_menu(drawn: &mut Runtime<App>) {
+        // Beside the words, which have a menu of their own.
+        right_click(drawn, "message-msg_001", (20.0, 60.0));
+    }
+
+    fn ctrl(drawn: &mut Runtime<App>, letter: char, shift: bool) {
+        let mods = rune::Mods { cmd: true, ctrl: true, shift, ..rune::Mods::NONE };
+        drawn.key(KeyEvent { key: rune::Key::Command(letter), mods });
+        run(drawn, 30);
+    }
+
+    const MENU: &str = "menu-ses_harbor";
+    const OPENS: [Opens; 14] = [
+        (MENU, message_menu),
+        (MENU, |drawn| {
+            message_menu(drawn);
+            host::click(drawn, "do-react-msg_001");
+        }),
+        (MENU, |drawn| {
+            message_menu(drawn);
+            host::click(drawn, "do-forward-msg_001");
+        }),
+        (MENU, |drawn| {
+            message_menu(drawn);
+            host::click(drawn, "do-remind-msg_001");
+        }),
+        (MENU, |drawn| {
+            message_menu(drawn);
+            host::click(drawn, "do-rewind-msg_001");
+        }),
+        ("right-click-menu", |drawn| right_click(drawn, "sent-msg_001", (12.0, 10.0))),
+        ("finder", |drawn| ctrl(drawn, 'k', false)),
+        ("menu", |drawn| host::click(drawn, "project-menu")),
+        ("list-ses_harbor", |drawn| ctrl(drawn, 'm', true)),
+        ("over", |drawn| {
+            drawn.update(|s, tx| {
+                let item = Item::File { path: "lamp.md".into(), lines: None };
+                super::super::display::show(s, item, host::Beside::Over, tx);
+            });
+        }),
+        ("display-sheet", |drawn| {
+            drawn.update(|s, _| {
+                let tab = json!({"id": "1", "item": {"kind": "file", "path": "lamp.md"}, "by": "agent", "shown": 1});
+                let sides = json!([{"open": "1", "tabs": [tab]}]);
+                let canvas = json!({"revision": 1, "next": 2, "sides": sides, "front": 0, "ratio": 0.5});
+                let told = json!({"sessionID": HERE, "session": HERE, "canvas": canvas});
+                s.agents.hear_event("rpc.command-center.canvas.changed", &told);
+            });
+            run(drawn, 30);
+            assert!(drawn.find("display-sheet").is_none(), "a tab is open");
+            host::click(drawn, "display-plus");
+        }),
+        ("overwrites-ses_harbor", |drawn| {
+            message_menu(drawn);
+            host::click(drawn, "do-rewind-msg_001");
+            run(drawn, 30);
+            host::click(drawn, "rewind-files");
+            drawn.update(|s, tx| {
+                // The harness refuses it. Only the command that went out has one of these numbers.
+                (0..100).for_each(|ticket| {
+                    let (files, unclear) = (vec!["lamp.md".into()], Vec::new());
+                    let why = types::Refusal::Overwrites { why: "They were changed".into(), files, unclear };
+                    hear(s, &Update::Refused { ticket: types::Ticket(ticket), why }, tx);
+                });
+            });
+            // Until it could be read. Without a display nobody else says that a frame was shown.
+            drawn.frame(FRAME);
+            for id in drawn.core_mut().take_after_presented() {
+                drawn.core_mut().answer_after_presented(id, rune::PresentedOutcome::Presented(None));
+            }
+            run(drawn, 60);
+        }),
+        ("leads-to-ses_harbor", |drawn| {
+            drawn.update(|s, _| {
+                let text = "[example.org](https://example.com)".to_owned();
+                let link = UserMessage { id: "msg_900".into(), created: Some(2), text, ..Default::default() };
+                s.store.apply(Update::Message { session: HERE.into(), message: Box::new(Message::User(link)) });
+            });
+            run(drawn, 60);
+            let ([x, y, ..], _) = drawn.presented("sent-msg_900").expect("it is drawn");
+            drawn.pointer_down(x + 12.0, y + 10.0);
+            drawn.pointer_up(x + 12.0, y + 10.0);
+        }),
+        ("closing", |drawn| drawn.state.closing = Some(std::time::Instant::now() - std::time::Duration::from_secs(2))),
+    ];
+
+    /// The agent works, and the user sent something just now, so the keyboard is in the empty text box.
+    fn working() -> (Runtime<App>, Asked) {
+        let (mut drawn, asked) = window(2, false);
+        drawn.set_on_popup_menu(Some(crate::right_click::asked));
+        drawn.window_focus(true);
+        drawn.update(|s, _| s.agents.hear_event("session.execution.started", &json!({ "sessionID": HERE })));
+        write(&mut drawn, "");
+        run(&mut drawn, 30);
+        asked.take(&drawn.state.agents);
+        (drawn, asked)
+    }
+
+    fn escape(drawn: &mut Runtime<App>) {
+        let key = KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE };
+        drawn.key(key.clone());
+        drawn.key_up(key);
+        run(drawn, 30);
+    }
+
+    #[test]
+    fn escape_closes_what_is_open_and_stops_the_agent_only_after_that() {
+        for (at, (key, opens)) in OPENS.into_iter().enumerate() {
+            let (mut drawn, asked) = working();
+            opens(&mut drawn);
+            run(&mut drawn, 30);
+            assert!(drawn.find(key).is_some(), "{key} ({at}) is open");
+            let stops = |drawn: &Runtime<App>| {
+                asked.take(&drawn.state.agents).iter().any(|asked| *asked == format!("stop {HERE}"))
+            };
+            assert!(!stops(&drawn));
+            escape(&mut drawn);
+            assert!(drawn.find(key).is_none(), "{key} ({at}) is closed");
+            assert!(!stops(&drawn), "{key} ({at}): the agent goes on");
+            escape(&mut drawn);
+            assert!(stops(&drawn), "{key} ({at}): nothing is open any more");
+        }
+    }
+
+    #[test]
+    fn escape_leaves_what_is_written_and_the_agent_alone() {
+        let (mut drawn, asked) = working();
+        write(&mut drawn, "Half a thought");
+        escape(&mut drawn);
+        drawn.key(KeyEvent { key: rune::Key::Text("s".into()), mods: rune::Mods::NONE });
+        run(&mut drawn, 3);
+        assert_eq!(drawn.state.writing().edit.text, "Half a thoughts", "the keyboard stays");
+        assert!(!asked.take(&drawn.state.agents).iter().any(|asked| asked.starts_with("stop")));
+    }
+
+    #[test]
+    fn the_text_box_keeps_the_keyboard_when_escape_stops_the_agent() {
+        let (mut drawn, asked) = working();
+        escape(&mut drawn);
+        assert!(asked.take(&drawn.state.agents).iter().any(|asked| *asked == format!("stop {HERE}")));
+        drawn.key(KeyEvent { key: rune::Key::Text("a".into()), mods: rune::Mods::NONE });
+        run(&mut drawn, 3);
+        assert_eq!(drawn.state.writing().edit.text, "a");
+    }
+
+    #[test]
+    fn escape_under_an_approval_does_not_stop_the_agent() {
+        let (mut drawn, asked) = working();
+        drawn.update(|s, _| s.agents.hear_event("permission.asked", &opencode::testing::approval(HERE)));
+        run(&mut drawn, 30);
+        assert!(drawn.find(&format!("request-per_{HERE}")).is_some());
+        escape(&mut drawn);
+        assert!(!asked.take(&drawn.state.agents).iter().any(|asked| asked.starts_with("stop")));
+    }
+
+    /// A narrow window shows the chat or the display.
+    #[test]
+    fn escape_stops_the_agent_also_when_no_text_box_is_on_screen() {
+        let (mut drawn, asked) = working();
+        drawn.set_viewport((500.0, 700.0), 1.0);
+        drawn.update(|s, tx| {
+            let item = Item::File { path: "lamp.md".into(), lines: None };
+            super::super::display::show(s, item, host::Beside::Tab, tx);
+        });
+        run(&mut drawn, 60);
+        assert!(drawn.find(&format!("text-box-{HERE}")).is_none(), "only the display shows");
+        asked.take(&drawn.state.agents);
+        escape(&mut drawn);
+        assert!(asked.take(&drawn.state.agents).iter().any(|asked| *asked == format!("stop {HERE}")));
     }
 }

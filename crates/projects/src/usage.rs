@@ -81,6 +81,11 @@ impl State {
         self.entering.as_mut().expect("a reset is entered").1 = TextEdit::new(date);
     }
 
+    #[cfg(test)]
+    pub(crate) fn date(&self) -> Option<&str> {
+        self.entering.as_ref().map(|(_, date)| &*date.text)
+    }
+
     /// The questions that weren't answered yet.
     pub fn waiting(&self) -> Vec<Ticket> {
         self.asked.keys().copied().collect()
@@ -356,6 +361,7 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
         let wrong = state.wrong_date.then(|| {
             rune::text("Write the last day as 2027-01-31.").font(text::SMALL).color(look.failed).role("alert")
         });
+        let edits = plan.provider.clone();
         let field = rune::text_input(date, text::SMALL)
             .key("reset-date")
             .label("The last day of the reset, such as 2027-01-31")
@@ -369,10 +375,11 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
             .radius(corner::ROW)
             .fill(look.sunken)
             .border(size::LINE, look.line)
-            .on_edit(|s: &mut H| {
+            .on_edit_opt(move |s: &mut H| {
+                // A letter can be on its way while the field goes.
                 let usage = &mut s.projects_mut().usage;
                 usage.wrong_date = false;
-                &mut usage.entering.as_mut().expect("the field is there").1
+                usage.entering.as_mut().filter(|(provider, _)| *provider == edits).map(|(_, date)| date)
             })
             .on_submit(|s: &mut H, _: &mut Tx| enter(s));
         let save = look::button(look, "save-reset", "Save")

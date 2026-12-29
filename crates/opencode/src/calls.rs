@@ -141,6 +141,11 @@ pub(crate) enum What {
         prompt: String,
         model: Option<ModelChoice>,
     },
+    /// The model of the last reply that began no later than `at`.
+    RanWith {
+        session: String,
+        at: Time,
+    },
 
     // Changing
     /// The person's answer to `request`. `directory` is where a question of no session was asked.
@@ -566,6 +571,10 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         What::Versions => vec![match usage::versions(server, computer).await {
             Ok(versions) => Heard::Update(Update::Versions(versions)),
             Err(why) => refused(ticket, Refusal::Failed(why)),
+        }],
+        What::RanWith { session, at } => vec![match usage::ran_with(server, &session, at).await {
+            Ok(model) => Heard::Update(Update::RanWith { ticket: asked_by(), model }),
+            Err(error) => refused(ticket, refusal(&error)),
         }],
         What::Compose { prompt, model } => vec![match compose(server, &prompt, model.as_ref()).await {
             Ok(text) => Heard::Update(Update::Composed { ticket: asked_by(), text }),

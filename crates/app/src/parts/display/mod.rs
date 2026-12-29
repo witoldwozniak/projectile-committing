@@ -15,7 +15,7 @@ use crate::crash;
 mod editors;
 
 pub use display::{follow, forget, hear_tracker, ime, key, layer, read, record, trouble};
-pub use editors::shows_itself;
+pub use editors::{presented, presenting, shows_itself};
 
 #[derive(Default)]
 pub struct Part {

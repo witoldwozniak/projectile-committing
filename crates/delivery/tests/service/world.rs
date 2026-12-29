@@ -49,6 +49,9 @@ struct Shared {
     /// Whether the test answers itself when the service looks a conversation up. Otherwise the harness has none.
     looks_up: bool,
     answered: bool,
+    /// Where the service keeps what it knows, and what was in it when the program for phones was asked the last time.
+    file: PathBuf,
+    written: String,
 }
 
 #[derive(Clone, Default)]
@@ -125,6 +128,8 @@ impl Windows for Outer {
 
 impl Phones for Outer {
     fn ask(&mut self, what: Asked) {
+        let written = std::fs::read_to_string(&self.0.borrow().file).unwrap_or_default();
+        self.0.borrow_mut().written = written;
         self.did(Did::Phones(what));
     }
 }
@@ -196,6 +201,11 @@ impl World {
     pub fn hear(&mut self, heard: Heard) {
         self.service.hear(heard, self.clocks());
         self.hear_answers();
+    }
+
+    /// What was in the file of the service when the program for phones was asked the last time.
+    pub fn written_when_asked(&self) -> String {
+        self.outer.0.borrow().written.clone()
     }
 
     /// How many signs of life the windows got since the last call.
@@ -317,6 +327,7 @@ fn clocks(now: Time, off: Time) -> Now {
 }
 
 fn start(outer: &Outer, file: PathBuf, settings: &Settings, now: Now) -> Service {
+    outer.0.borrow_mut().file.clone_from(&file);
     let outside = Outside {
         agents: Box::new(outer.clone()),
         tracker: Box::new(outer.clone()),

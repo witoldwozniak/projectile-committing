@@ -145,6 +145,12 @@ fn what_plus_opens_goes_to_its_own_side() {
     assert_eq!(asked(&both.state).last().unwrap().0, "open");
     click(&mut both, "display-plus");
     assert_eq!(words(&mut both).matches("New terminal").count(), 0);
+    click(&mut both, "display-plus");
+    both.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+    for _ in 0..60 {
+        both.frame(1.0 / 60.0);
+    }
+    assert_eq!(words(&mut both).matches("New terminal").count(), 0, "Escape closes it too");
 }
 
 #[test]
@@ -1005,6 +1011,25 @@ fn a_view_of_another_part_knows_which_project_its_file_is_of() {
     drawn.update(|s, tx| show(s, ROOT, a("a.tide"), Beside::Over, tx));
     drawn.frame(1.0 / 60.0);
     assert!(drawn.find("file-over-a.tide-view-/work/lighthouse").is_some());
+}
+
+/// The keyboard may still be in the text box.
+#[test]
+fn escape_closes_a_comment_wherever_the_keyboard_is() {
+    for inside in [true, false] {
+        let mut drawn = drawn(one(Look::dark(), a("src/lamp.rs")), LONE);
+        drawn.update(|s, tx| comment::begin(s, ROOT, "src/lamp.rs", (6, 6), tx));
+        drawn.frame(1.0 / 60.0);
+        if inside {
+            click(&mut drawn, "comment-words");
+        } else {
+            drawn.update(|_, tx| tx.blur());
+        }
+        drawn.frame(1.0 / 60.0);
+        drawn.key(KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+        assert!(drawn.state.part.comments.is_empty(), "{inside}");
+    }
 }
 
 #[test]

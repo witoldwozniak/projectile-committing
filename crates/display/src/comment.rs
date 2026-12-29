@@ -2,7 +2,7 @@
 
 use host::Insert;
 use look::{Look, size, space, text};
-use rune::{El, KeyEvent, TextEdit, Tx, row};
+use rune::{El, TextEdit, Tx, row};
 use rune_kit::TextArea;
 use serde::{Deserialize, Serialize};
 
@@ -115,9 +115,6 @@ pub fn bar<H: DisplayHost>(s: &H, session: &str, path: Option<&str>) -> Option<E
         .placeholder("Comment for the agent")
         .on_edit_opt(move |s: &mut H| s.display_mut().comments.of_mut(&edits).map(|comment| &mut comment.words))
         .on_submit(move |s: &mut H, tx: &mut Tx| add(s, &submits, tx))
-        .on_key(move |s: &mut H, ev: &KeyEvent, _: &mut Tx| {
-            ev.key == rune::Key::Escape && s.display_mut().comments.take(&escapes).is_some()
-        })
         .build(&look.kit())
         .key("comment-words")
         .w_full();
@@ -134,5 +131,5 @@ pub fn bar<H: DisplayHost>(s: &H, session: &str, path: Option<&str>) -> Option<E
         .child(button.on_press(move |s: &mut H, tx: &mut Tx| add(s, &adds, tx)));
     let bar = rune::col().w_full().shrink_by(0.0).padding(space::S).gap(space::S).fill(look.side);
     let bar = bar.border(size::LINE, look.line).child(buttons).child(words);
-    Some(bar.key("comment"))
+    Some(bar.key("comment").on_escape(move |s: &mut H, _: &mut Tx| _ = s.display_mut().comments.take(&escapes)))
 }

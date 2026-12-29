@@ -7,6 +7,8 @@ import { draw } from "./chart.js";
 const ROW = 28;
 const BLOCK = 100;
 const BLOCKS = 40;
+/** After this many milliseconds, whoever waits hears that something happens. */
+const SLOW = 300;
 /** Browsers stop at about twice this height. Beyond it, the scroll bar moves by more than one row at a time. */
 const TALLEST = 8_000_000;
 
@@ -71,10 +73,16 @@ export function data(root, port) {
   async function loadNow(name) {
     const mine = ++turn;
     let answer;
+    const where = find(".where");
+    const was = where.textContent;
+    const slow = setTimeout(() => (where.textContent = "Reading…"), SLOW);
     try {
       answer = await port.ask({ ask: "open", table: name || null });
     } catch (problem) {
+      where.textContent = was;
       return port.say(problem.message);
+    } finally {
+      clearTimeout(slow);
     }
     // A newer one is on its way, and whoever waits wants that.
     if (mine !== turn) return loading;
@@ -88,7 +96,10 @@ export function data(root, port) {
     if (mine !== turn) return loading;
     open = answer;
     blocks = next;
-    if (!same) widths = [];
+    if (!same) {
+      widths = [];
+      held.clear();
+    }
     const tables = button("table");
     tables.hidden = open.tables.length < 2;
     tables.replaceChildren(...open.tables.map((one) => new Option(one, one, false, one === open.table)));
@@ -96,6 +107,7 @@ export function data(root, port) {
     for (const what of ["row", "column"]) button(what).hidden = !open.changes;
     button("remove").hidden = !open.changes;
     measure();
+    for (const { rows } of blocks.values()) if (rows) grow(rows);
     place();
     fillControls();
     if (!find(".chart").hidden) chart();
@@ -103,10 +115,29 @@ export function data(root, port) {
     if ([...blocks.values()].some(({ stamp }) => stamp && stamp !== open.stamp)) return load();
   }
 
-  function measure() {
-    const pen = document.createElement("canvas").getContext("2d");
+  const pen = document.createElement("canvas").getContext("2d");
+  function wide(text) {
     pen.font = getComputedStyle(root).font;
-    const wide = (text) => pen.measureText(text.slice(0, 60)).width + 22;
+    // The digits of a table are all as wide as a 0.
+    return pen.measureText(text.slice(0, 60).replace(/\d/g, "0")).width + 25;
+  }
+  /** The columns that the person gave a width. */
+  const held = new Set();
+
+  /** Makes room for longer numbers further down: half of one says something wrong. Returns whether a column grew. */
+  function grow(rows) {
+    let grew = false;
+    open.columns.forEach((_, at) => {
+      if (held.has(at)) return;
+      const long = rows.map((row) => row[at]).filter((cell) => kindOf(cell) === "number").map(wordsOf);
+      const longest = long.reduce((one, other) => (other.length > one.length ? other : one), "");
+      const width = Math.round(Math.min(320, longest ? wide(longest) : 0));
+      if (width > widths[at]) [widths[at], grew] = [width, true];
+    });
+    return grew;
+  }
+
+  function measure() {
     const first = blocks.get(0)?.rows ?? [];
     open.columns.forEach((column, at) => {
       const cells = first.slice(0, 50).map((row) => wide(wordsOf(row[at])));
@@ -130,7 +161,7 @@ export function data(root, port) {
       (answer) => {
         entry.rows = answer.rows;
         entry.stamp = answer.stamp;
-        if (from === blocks) paint();
+        if (from === blocks) (grow(answer.rows) ? place : paint)();
         // The file has changed since it was opened, and nobody said so yet.
         if (from === blocks && answer.stamp !== open.stamp) load();
       },
@@ -234,6 +265,11 @@ export function data(root, port) {
       column: Math.max(0, Math.min(open.columns.length - 1, column)),
     };
     sendComment();
+    bring();
+  }
+
+  /** Scrolls to the picked cell when it isn't on the screen. */
+  function bring() {
     if (picked.row >= 0) {
       const [start, room] = [first(), visible() / ROW];
       const to = picked.row < start ? picked.row : picked.row + 1 > start + room ? picked.row + 1 - room : start;
@@ -249,19 +285,67 @@ export function data(root, port) {
     paint();
   }
 
+  /** Opens the picked cell as [edit] does, wherever the table was scrolled to since. */
+  function begin(typed) {
+    if (!shownAt(picked)) bring();
+    edit(typed);
+  }
+
+  /** The picked cell, as what the person sees now: what is in it, and in which version of the file. */
+  function here() {
+    const { row, column } = picked;
+    const names = columnNames();
+    if (row < 0) return { row, column, stamp: open.stamp, cell: { text: names[column] }, seen: { names } };
+    const block = Math.floor(row / BLOCK);
+    rowsAt(block);
+    // These are the rows that were asked for now. Others can take their place on the screen before they are here.
+    const entry = blocks.get(block);
+    const cells = entry.rows?.[row % BLOCK];
+    return { row, column, stamp: (cells && entry.stamp) || open.stamp, cell: cells?.[column], seen: { names, row: cells }, entry };
+  }
+
+  /** Waits for the row of `at`, which wasn't here when somebody began to type in it. */
+  async function arrive(at) {
+    if (at.cell !== undefined) return;
+    await at.entry.wait;
+    if (!at.entry.rows) throw new Error("This row can't be read.");
+    const there = along(at.stamp, at.row, at.entry.stamp);
+    const cells = there.stamp === at.entry.stamp && at.entry.rows[there.row - Math.floor(at.row / BLOCK) * BLOCK];
+    // Nobody has seen what is in it, so nothing says that it is still the same row.
+    if (!cells) throw new Error("The rows changed, so this has no clear place any more.");
+    at.cell = cells[at.column];
+    at.seen.row = cells;
+  }
+
+  /** Writes `to` into the cell `at`, once its row is here. `comes`: what is refused comes back into its field. */
+  function put(at, to, comes = true) {
+    const make = () => ({ set: { row: at.row < 0 ? null : at.row, column: at.column, was: at.cell, to } });
+    if (at.cell !== undefined) return change(make(), at.stamp, comes && at.seen);
+    return change(async () => {
+      try {
+        await arrive(at);
+        if (kindOf(at.cell) === "odd") throw new Error("This cell can't be changed here. Ask the agent.");
+      } catch (problem) {
+        port.say(to === "" ? problem.message : `${problem.message} You wrote: ${to}`);
+        return undefined;
+      }
+      return make();
+    }, at.stamp, comes && at.seen);
+  }
+
   /**
    * Opens a field over the cell that is picked. `typed` replaces what is in it. `refused`: it couldn't be saved, so it
-   * stays there until it is sent again with Enter, or forgotten with Escape.
+   * stays there until it is sent again with Enter, or forgotten with Escape. It opens at once, also when the row isn't here
+   * yet: what is typed belongs to this cell, and only saving waits.
    */
   function edit(typed, refused = false) {
-    const cell = picked.row < 0 ? { text: open.columns[picked.column].name } : cellAt(picked.row, picked.column);
-    if (!open.changes || cell === undefined) return;
-    if (kindOf(cell) === "odd") return port.say("This cell can't be changed here. Ask the agent.");
+    if (!open.changes) return;
+    const at = here();
+    if (at.cell !== undefined && kindOf(at.cell) === "odd") return port.say("This cell can't be changed here. Ask the agent.");
     const spot = shownAt(picked);
     if (!spot) return;
-    const before = wordsOf(cell);
     field = make("textarea");
-    field.value = typed ?? before;
+    field.value = typed ?? (at.cell === undefined ? "" : wordsOf(at.cell));
     field.setAttribute("aria-label", "Cell");
     spot.append(field);
     spot.classList.add("typed");
@@ -269,9 +353,17 @@ export function data(root, port) {
     if (typed === undefined) field.select();
     port.typing?.(true);
     const now = field;
-    // What the person saw around the cell, to find it again if somebody else changes the file first.
-    const row = picked.row < 0 ? undefined : rowAt(picked.row);
-    const at = { ...picked, stamp: open.stamp, seen: { names: columnNames(), row } };
+    let touched = typed !== undefined;
+    now.addEventListener("input", () => (touched = true));
+    if (at.cell === undefined) {
+      const shows = () => {
+        if (field !== now || touched) return;
+        now.value = wordsOf(at.cell);
+        now.select();
+      };
+      // What went wrong is said when something is to be saved.
+      arrive(at).then(shows, () => {});
+    }
     const done = (keep) => {
       if (field !== now) return;
       field = undefined;
@@ -280,9 +372,8 @@ export function data(root, port) {
       spot.classList.remove("typed");
       port.typing?.(false);
       table.focus({ preventScroll: true });
-      if (keep && text !== before) {
-        change({ set: { row: at.row < 0 ? null : at.row, column: at.column, was: cell, to: text } }, at.stamp, at.seen);
-      }
+      // Whether it differs from what is there can only be said once the changes before it are done.
+      if (keep && touched) put(at, text);
       if (late) place();
       else paint();
     };
@@ -293,6 +384,8 @@ export function data(root, port) {
     now.addEventListener("keydown", (event) => {
       event.stopPropagation();
       if (event.isComposing) return;
+      // Whoever empties a field before its words are here means those too.
+      if (event.key === "Backspace" || event.key === "Delete") touched = true;
       if (event.key === "Escape") done(false);
       else if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
         event.preventDefault();
@@ -306,23 +399,68 @@ export function data(root, port) {
   let last = Promise.resolve();
   /** What the file was before a change of ours, and what it is since. */
   const ours = new Map();
-  /** One change after the other. Each is made from the file as the one before it left it. */
-  function change(what, stamp = open.stamp, seen = undefined) {
+  /**
+   * Where the row `row` of the version `from` is after our own changes, up to the version `until`. `undefined`: we removed
+   * it. `rewrote`: what we wrote into its cell in `column` since.
+   */
+  function along(from, row, until, column) {
+    let stamp = from;
+    let rewrote;
+    while (stamp !== until && ours.has(stamp)) {
+      const { to, gone, set } = ours.get(stamp);
+      if (set && set.row === row && set.column === column) rewrote = set.to;
+      if (gone !== undefined && typeof row === "number") row = row === gone ? undefined : row - Number(row > gone);
+      stamp = to;
+    }
+    return { stamp, row, rewrote };
+  }
+
+  /**
+   * One change after the other. Each is made from the file as the one before it left it. `asked` can also be a function that
+   * makes the change when its turn comes, or `undefined` when there is none.
+   */
+  function change(asked, stamp = open.stamp, seen = undefined) {
     last = last.then(async () => {
-      let from = stamp;
+      const what = typeof asked === "function" ? await asked() : asked;
+      if (!what) return;
       let refused = false;
-      while (ours.has(from)) from = ours.get(from);
+      let told = false;
+      const wanted = what.set?.row ?? what.remove_row?.row;
+      const { stamp: from, row: now, rewrote } = along(stamp, wanted, undefined, what.set?.column);
+      const place = what.remove_row ?? (what.set?.row === null ? undefined : what.set);
+      if (place && now === undefined) {
+        // Whoever removes a row twice means it once.
+        if (what.set) port.say(`The row was removed. You wrote: ${what.set.to}`);
+        return;
+      }
+      if (place) place.row = now;
       try {
+        if (rewrote !== undefined && !place) what.set.was = { text: rewrote };
+        else if (rewrote !== undefined) {
+          // The person may not have seen their own last words there yet. What is in it now is theirs all the same.
+          const there = await port.ask({ ask: "rows", table: open.table, first: now, count: 1 });
+          // When somebody else saved the file since, the window refuses this, and that is said.
+          what.set.was = there.stamp === from ? there.rows[0][what.set.column] : { text: rewrote };
+        }
+        if (what.set && wordsOf(what.set.was) === what.set.to) return;
         const answer = await port.ask({ ask: "change", change: what, stamp: from });
-        if (answer.stamp !== from) ours.set(from, answer.stamp);
+        if (answer.stamp !== from) ours.set(from, { to: answer.stamp, gone: what.remove_row?.row, set: what.set });
       } catch (problem) {
         refused = true;
         // Somebody who is typing in another cell by now isn't taken out of it.
-        port.say((field || ends) && what.set ? `${problem.message} You wrote: ${what.set.to}` : problem.message);
+        told = !!(field || ends);
+        port.say(told && what.set ? `${problem.message} You wrote: ${what.set.to}` : problem.message);
       }
       await load();
       // Emptying a cell with Delete can simply be done again.
-      if (!refused || !seen || field || ends) return;
+      if (!refused || !seen) return;
+      // They can begin to type, or the file can close, at any moment until it is back in its field.
+      const away = () => {
+        if (!field && !ends) return false;
+        if (!told) port.say(`This wasn't saved. You wrote: ${what.set.to}`);
+        return true;
+      };
+      if (away()) return;
       let row = -1;
       for (let from; what.set.row !== null && from !== blocks; ) {
         // Again, when the file changed once more meanwhile.
@@ -330,7 +468,7 @@ export function data(root, port) {
         from = blocks;
         row = await findRow(seen.row, what.set.row);
       }
-      if (field) return;
+      if (away()) return;
       if (row === undefined || seen.names[what.set.column] !== columnNames()[what.set.column]) {
         // Writing it into a cell that only stands in the same place would be worse than typing it again.
         return port.say(`What you wrote has no clear place any more, because the rows changed: ${what.set.to}`);
@@ -362,6 +500,7 @@ export function data(root, port) {
     event.preventDefault();
     event.stopPropagation();
     const [start, width] = [event.clientX, widths[at]];
+    held.add(at);
     const grip = event.target;
     grip.setPointerCapture(event.pointerId);
     grip.onpointermove = (event) => {
@@ -528,18 +667,21 @@ export function data(root, port) {
       pick(picked.row + step[0], picked.column + step[1]);
     } else if (control && event.key === "Home") pick(0, 0);
     else if (control && event.key === "End") pick(open.count - 1, picked.column);
+    else if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      pick(picked.row, event.key === "Home" ? 0 : open.columns.length - 1);
+    }
     else if (control && event.key.toLowerCase() === "c") navigator.clipboard?.writeText(shownText());
     else if (event.key === "Enter" || event.key === "F2") {
       event.preventDefault();
-      edit();
+      begin();
     } else if (event.key === "Delete" || event.key === "Backspace") {
-      const cell = picked.row >= 0 && cellAt(picked.row, picked.column);
-      if (cell && open.changes && wordsOf(cell) !== "" && kindOf(cell) !== "odd") {
-        change({ set: { row: picked.row, column: picked.column, was: cell, to: "" } });
-      }
+      if (!open.changes || picked.row < 0) return;
+      const at = here();
+      if (at.cell === undefined || kindOf(at.cell) !== "odd") put(at, "", false);
     } else if (event.key.length === 1 && !control && !event.altKey) {
       event.preventDefault();
-      edit(event.key);
+      begin(event.key);
     }
   });
   const shownText = () =>
