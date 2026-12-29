@@ -5,7 +5,8 @@ use rune::{Cx, spacer};
 use serde_json::{Value, json};
 use types::recordings::{self, LIGHTHOUSE_COORDINATOR, Told};
 use types::{
-    Approval, Automation, Catalog, Change, ChangeKind, Model, Provider, QuestionKind, Questions, Runs, Session, Step,
+    Approval, Automation, Catalog, Change, ChangeKind, Model, Moved, Provider, QuestionKind, Questions, Runs, Session,
+    Step,
 };
 
 type Window = Stage<State>;
@@ -27,6 +28,7 @@ impl ApprovalsHost for Window {
 
 pub fn scenes() -> Vec<Scene> {
     let scene = |name, about, size, make| Scene::new(name, about, size, make, draw);
+    let large = |name, about, size, make| Scene::new(name, about, size, make, draw_large);
     vec![
         scene("approvals/approval", "A tool that asks before it runs", (760.0, 360.0), approval),
         scene("approvals/approval-narrow", "The same in a narrow column", (320.0, 470.0), approval),
@@ -39,6 +41,13 @@ pub fn scenes() -> Vec<Scene> {
         scene("approvals/approval-file", "What a file would become", (760.0, 420.0), file),
         scene("approvals/approval-cut", "A change so large that only its beginning is there", (760.0, 520.0), cut),
         scene("approvals/approval-cut-narrow", "The same in a narrow column", (320.0, 620.0), cut),
+        scene("approvals/approval-moved", "A file moves over another, and only blanks change", (760.0, 500.0), moved),
+        scene("approvals/approval-outdated", "A file was changed after the agent asked", (760.0, 520.0), outdated),
+        scene("approvals/approval-outdated-narrow", "The same in a narrow column", (320.0, 640.0), outdated),
+        large("approvals/approval-long-large", "On a phone, with letters 1.6 times as large", (375.0, 900.0), long),
+        large("approvals/approval-cut-large", "The same for a change that is there in part", (375.0, 1100.0), cut),
+        large("approvals/automation-large", "The same for something that runs by itself", (375.0, 1100.0), automation),
+        large("approvals/used-up-large", "The same for a used-up limit", (375.0, 1300.0), used_up_each),
         scene("approvals/automation", "Something that runs by itself from then on", (760.0, 340.0), automation),
         scene("approvals/approval-low", "In a low window what is above the buttons scrolls", (760.0, 240.0), low),
         scene("approvals/approval-lowest", "Or all of it, and the buttons come last", (320.0, 160.0), lowest),
@@ -187,6 +196,48 @@ fn file(look: Look) -> Window {
             step: Some(Box::new(step)),
             ..Approval::default()
         };
+    })
+}
+
+/// The person allowed it, and the harness found that somebody had changed the file.
+fn outdated(look: Look) -> Window {
+    let mut stage = file(look);
+    refuse(&mut stage, &["docs/guide.md"]);
+    stage
+}
+
+/// The answer to the first request comes back, because `files` were changed.
+fn refuse(stage: &mut Window, files: &[&str]) {
+    let request = stage.store.requests()[0].id.clone();
+    let files = files.iter().map(|file| (*file).to_owned()).collect();
+    let (why, ticket) = ("docs/guide.md was changed since the agent asked.".into(), Ticket(u64::MAX));
+    // It says first that no answer got through.
+    crate::hear(stage, &Update::Answering { request: request.clone(), sent: false }, &mut Tx::default());
+    stage.part.sent.insert(ticket, Sent { request, typed: None, failed: true });
+    crate::hear(stage, &Update::Refused { ticket, why: Refusal::Outdated { why, files } }, &mut Tx::default());
+    poll(stage, &mut Tx::default());
+    stage.part.shown_for(TOO_SOON);
+}
+
+/// OpenCode's `patch` names only the new path, and leaves out the indentation that all lines share.
+fn moved(look: Look) -> Window {
+    approval_as(look, |approval| {
+        let old = "/work/lighthouse/docs/guide.py";
+        let change = Change {
+            path: "docs/rooms/guide.py".into(),
+            change: ChangeKind::Modified,
+            added: 1,
+            removed: 1,
+            patch: Some(format!("--- {old}\n+++ {old}\n@@ -7,2 +7,2 @@\n if lamp:\n-    light()\n+    light()  \n")),
+        };
+        let written = "*** Begin Patch\n*** Update File: docs/guide.py\n*** Move to: docs/rooms/guide.py\n@@\n     if lamp:\n-        light()\n+        light()  \n*** End Patch";
+        approval.action = "edit".into();
+        approval.resources = vec!["docs/guide.py".into(), "docs/rooms/guide.py".into()];
+        approval.always = vec!["*".into()];
+        approval.moves = vec![Moved { from: "docs/guide.py".into(), to: "docs/rooms/guide.py".into() }];
+        approval.replaces = vec!["docs/rooms/guide.py".into()];
+        let input = json!({"patchText": written});
+        approval.step = Some(Box::new(Step { tool: "patch".into(), input, changes: vec![change], ..Step::default() }));
     })
 }
 
@@ -359,6 +410,12 @@ fn draw(s: &Window, _: &mut Cx<Window>) -> El {
     let Place::Session(session) = &s.place else { unreachable!("the scenes open one") };
     let foot = view(s, session, FOLDER);
     col().w_full().h_full().fill(s.look.chat).child(spacer()).children(foot)
+}
+
+/// As the phone's app draws it for somebody who reads large letters: all of it is larger.
+fn draw_large(s: &Window, cx: &mut Cx<Window>) -> El {
+    cx.zoom(1.6);
+    draw(s, cx)
 }
 
 /// Nothing waits yet.
