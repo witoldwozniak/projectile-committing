@@ -21,7 +21,7 @@ export function kept(key) { try { return localStorage.getItem(name(key)) ?? unde
 // `start.ts` says so when the phone was removed: what it knew is gone then, and must not come back.
 export function keep(key, text) { if (globalThis.phoneRemoved) return true; try { localStorage.setItem(name(key), text); return true; } catch { return false; } }
 export function shows(address) { if (location.hash !== address) history.replaceState(null, '', address); }
-export function waits(ids) { window.dispatchEvent(new CustomEvent('waits', { detail: JSON.parse(ids) })); }
+export function waits(all) { window.dispatchEvent(new CustomEvent('waits', { detail: JSON.parse(all) })); }
 export function address() { return location.hash; }
 // Lists the tracker's records and then hears each change, again after every break. `tell(what, status, text)`.
 export async function listen(tell) {
@@ -83,7 +83,7 @@ extern "C" {
     fn kept(key: &str) -> Option<String>;
     fn keep(key: &str, text: &str) -> bool;
     fn shows(address: &str);
-    fn waits(ids: &str);
+    fn waits(all: &str);
     fn address() -> String;
     fn base() -> String;
     fn page_name() -> String;
@@ -224,7 +224,7 @@ thread_local! {
 /// What the page was told last.
 struct Told {
     address: String,
-    waiting: Option<Vec<String>>,
+    waiting: Option<crate::app::Waiting>,
 }
 
 pub fn ready() {}

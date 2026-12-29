@@ -135,7 +135,7 @@ fn home(s: &App) -> El {
     if s.has_no_projects() {
         return empty(s, NO_PROJECTS).fill(s.look.chat);
     }
-    projects::view_page(s, Places::default()).fill(s.look.chat)
+    projects::view_page(s, Places { duels: duel::glance(s), ..Places::default() }).fill(s.look.chat)
 }
 
 /// The strip of projects, and beside it the channels of one.
