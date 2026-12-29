@@ -15,7 +15,7 @@ use look::Mark;
 use projects::{Choice, Note};
 use rune::{Tx, Waker};
 
-use crate::app::{App, Page};
+use crate::app::App;
 
 /// How long to wait before the next try, when that program isn't there.
 const AGAIN: Duration = Duration::from_secs(2);
@@ -221,15 +221,12 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
-/// The sessions that the user sees: the open one, and those whose requests stand in it.
+/// The sessions that the user sees: those whose chats are on screen, and those whose requests stand in them.
 fn on_screen(s: &App) -> Vec<String> {
-    if s.page != Page::Talk {
-        return Vec::new();
-    }
-    let here = s.here();
+    let chats = s.chats();
     let asked = s.store.requests().iter().filter_map(|request| request.session.as_deref());
-    let asked = asked.filter(|session| s.store.family.descends(session, here));
-    let all: BTreeSet<&str> = asked.chain([here]).collect();
+    let asked = asked.filter(|session| chats.iter().any(|chat| s.store.family.descends(session, chat)));
+    let all: BTreeSet<&str> = asked.chain(chats.iter().map(String::as_str)).collect();
     all.into_iter().map(str::to_owned).collect()
 }
 

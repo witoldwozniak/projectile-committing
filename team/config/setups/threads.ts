@@ -132,7 +132,7 @@ const isReal = ({ action }: Rule) => action !== "projectile-committing"
 
 /** What one side may do that the other may not. Each side is the rules of the agent and those of its thread. What an agent's
  * own rules deny stays denied whatever its thread allows (denied.ts), so they are compared alone too. */
-function wider([its, inIts]: [readonly Rule[], readonly Rule[]], [own, inOwn]: [readonly Rule[], readonly Rule[]]) {
+export function wider([its, inIts]: [readonly Rule[], readonly Rule[]], [own, inOwn]: [readonly Rule[], readonly Rule[]]) {
 	const denials = (rules: readonly Rule[]) => rules.map((rule) => (rule.effect === "deny" ? rule : { ...rule, effect: "allow" as const }))
 	if (allowsMore(denials(its), denials(own), "allow")) return "may do things that are denied to you"
 	return allowsMore([...its, ...inIts].filter(isReal), [...own, ...inOwn].filter(isReal), "ask") ? MORE : undefined
