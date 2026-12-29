@@ -212,3 +212,19 @@ test("a stranger where the tracker was gets no token", async () => {
 		await stranger.stop(true)
 	}
 }, LIMIT)
+
+test("a server whose port somebody took while it was gone starts on another one", async () => {
+	const { folder } = await world.project("moved")
+	const session = await world.session(folder)
+	await world.kill()
+	const thief = Bun.serve({ hostname: "127.0.0.1", port: world.port, fetch: () => new Response("no") })
+	try {
+		const start = Date.now()
+		await world.serve()
+		expect(Date.now() - start).toBeLessThan(20_000)
+		expect(world.port).not.toBe(thief.port)
+		expect((await world.sessions()).map(({ id }) => id)).toContain(session)
+	} finally {
+		await thief.stop(true)
+	}
+}, LIMIT)

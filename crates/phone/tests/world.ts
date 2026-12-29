@@ -50,12 +50,15 @@ class PushService {
 	readonly got: { headers: Headers; body: Uint8Array<ArrayBuffer>; path: string }[] = []
 	/** What it answers, one after the other, and then 201. */
 	readonly answers: number[] = []
+	/** How long after it got a message it answers, in milliseconds. */
+	late = 0
 	private readonly server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		fetch: async (request) => {
 			const status = this.answers.shift() ?? 201
 			if (status === 201) this.got.push({ headers: request.headers, body: await request.bytes(), path: new URL(request.url).pathname })
+			await Bun.sleep(this.late)
 			return new Response(null, { status })
 		},
 	})

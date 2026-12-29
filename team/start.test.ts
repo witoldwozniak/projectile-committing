@@ -1,8 +1,8 @@
 // The start script with a real OpenCode server, and stand-ins for the window, the model, Proton Pass and the desktop.
 
 import { afterAll, afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, statSync } from "node:fs"
-import { connect as reach } from "node:net"
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync, statSync } from "node:fs"
+import { connect as reach, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { send } from "./control.ts"
@@ -748,6 +748,52 @@ test("a stop during the start ends what the start is doing", async () => {
 	// Half a clone isn't taken for the team's working copy.
 	expect(existsSync(project())).toBe(false)
 	expect(written("problems")).toBe("")
+})
+
+test("a port that another program has is said in words, whatever that one answers", async () => {
+	const silent = createServer()
+	const deaf = createServer((connection) => connection.destroy())
+	for (const other of [silent, deaf]) {
+		await new Promise<void>((ready) => other.listen(port, "127.0.0.1", ready))
+		const team = start("--desktop")
+		expect(await Promise.race([team.exited, Bun.sleep(10_000)])).toBe(1)
+		expect(written("problems")).toContain(`Something already runs on http://127.0.0.1:${port}.`)
+		rmSync(join(home, "problems"))
+		await new Promise((done) => other.close(done))
+	}
+	// Somebody takes it between the look and the start.
+	standIn(`console.error("Error: Failed to start server. Is port ${port} in use?"); process.exit(1)`)
+	expect(await Promise.race([start("--desktop").exited, Bun.sleep(10_000)])).toBe(1)
+	expect(written("problems")).toContain(`Something already runs on http://127.0.0.1:${port}.`)
+}, 40_000)
+
+test("a server that dies later is said as that, whatever its log holds or whether it is there", async () => {
+	const log = join(home, ".local/share/projectile-committing/server.log")
+	for (const does of [() => rmSync(log), () => appendFileSync(log, `Is port ${port} in use?\n`)]) {
+		const before = windows().length
+		const team = start("--desktop")
+		await until("the window", () => windows().length === before + 1)
+		does()
+		process.kill(Number(running("opencode", `--port\0${port}\0`)[0]), "SIGKILL")
+		await until("the message", () => written("problems") !== "")
+		expect(written("problems")).toContain("The server stopped. Its log is in")
+		expect(await Promise.race([team.exited, Bun.sleep(10_000)])).toBe(1)
+		rmSync(join(home, "problems"))
+	}
+}, 60_000)
+
+test("a stop while the port of another program is waited for is through at once", async () => {
+	const other = createServer()
+	await new Promise<void>((ready) => other.listen(port, "127.0.0.1", ready))
+	const team = start("--desktop")
+	await Bun.sleep(1500)
+	expect(team.exitCode).toBeNull()
+	const asked = Date.now()
+	expect(await start("stop").exited).toBe(0)
+	expect(await team.exited).toBe(0)
+	expect(Date.now() - asked).toBeLessThan(2000)
+	expect(written("problems")).toBe("")
+	await new Promise((done) => other.close(done))
 })
 
 test("a stop during the start doesn't wait for a server that never answers", async () => {

@@ -138,6 +138,9 @@ fn serve(options: Option<Options>) -> Result<(), String> {
         }
     };
     std::fs::create_dir_all(&folder).map_err(|problem| format!("{}: {problem}", folder.display()))?;
+    let sending = Arc::new(harness::Sending::default());
+    // Before any other thread starts, because each takes over which signals it hears.
+    stop_on_signals(sending.clone());
     let settings = files::settings()?;
     let page = page::Page::read(&options.page)?;
     let addresses = {
@@ -156,11 +159,35 @@ fn serve(options: Option<Options>) -> Result<(), String> {
     let records = ::tracker::Connection::new(tracker.clone());
     let (notes, chosen) = (notes::Notes::read(&folder)?, Chosen::read(&settings)?);
     delivery::start(folder.clone(), phones.clone(), turn);
-    let harness = Harness::start(phones.clone(), sender.clone(), notes, chosen, records)?;
+    let harness = Harness::start(phones.clone(), sender.clone(), notes, chosen, records, sending)?;
     println!("The phone opens {first}");
     let server = server::Server { addresses, page, phones, harness, sender, tracker, settings };
     runtime.block_on(Arc::new(server).run(listener));
     Ok(())
+}
+
+/// SIGTERM, Ctrl+C and signing out end this program in order: what it is sending is written down first. That can take as long
+/// as the push service takes to answer. Whoever can't wait kills it.
+fn stop_on_signals(sending: Arc<harness::Sending>) {
+    // SAFETY: the set is filled in before it is read, and all of these only read or write that set and a number.
+    let signals = unsafe {
+        let mut signals = std::mem::zeroed::<libc::sigset_t>();
+        libc::sigemptyset(&raw mut signals);
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaddset(&raw mut signals, signal);
+        }
+        assert_eq!(libc::pthread_sigmask(libc::SIG_BLOCK, &raw const signals, std::ptr::null_mut()), 0);
+        signals
+    };
+    std::thread::spawn(move || {
+        let mut signal = 0;
+        // SAFETY: as above.
+        let waited = unsafe { libc::sigwait(&raw const signals, &raw mut signal) };
+        assert_eq!(waited, 0, "these are signals");
+        // Nothing is being sent now, and nothing will be: `end` came back only after the last one.
+        sending.end();
+        std::process::exit(0);
+    });
 }
 
 /// Whether an agent runs this. One that hides these variables isn't noticed, so it stops an agent that takes the short way
