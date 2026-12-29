@@ -136,7 +136,8 @@ pub fn over<H: ProjectsHost>(s: &H) -> Option<El> {
     let close = |s: &mut H| s.projects_mut().channels_over = None;
     crate::channels_over(s).then(|| {
         let list = view(s).transition(motion::arrive()).focus_return("show-channels").modal(true, close);
-        let behind = row().key("channels-behind").pin(Some(crate::STRIP), Some(0.0), Some(0.0), Some(0.0));
+        // Over the strip too, because a click there only closes this.
+        let behind = row().key("channels-behind").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).pl(crate::STRIP);
         behind.fill(rune::Color::BLACK.alpha(0.5)).child(list).child(look::line_down(s.look()))
     })
 }

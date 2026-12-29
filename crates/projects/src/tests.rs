@@ -7,7 +7,7 @@ use types::Command;
 use types::recordings::LIGHTHOUSE_COORDINATOR;
 
 use super::*;
-use crate::kept::{Dragged, Item};
+use crate::kept::{Dragged, Item, Target};
 use crate::sample::{self, folder};
 use crate::scenes::{Window, draw, project, start, usage};
 
@@ -838,11 +838,18 @@ fn a_narrow_window_folds_the_channels_behind_a_button() {
     }
 }
 
+/// The projects of the strip from top to bottom, with their colors.
+fn strip_colors(s: &Window) -> Vec<(String, rune::Color)> {
+    let shown = s.part.kept().shown(s.store.projects.order());
+    let homes = shown.into_iter().flat_map(Item::projects);
+    homes.map(|home| (home.clone(), icons::color(s, &home))).collect()
+}
+
 #[test]
-fn projects_next_to_each_other_have_different_colors() {
+fn a_project_gets_a_color_that_its_neighbors_do_not_have_and_keeps_it() {
     let mut stage = project(Look::dark());
     // More than there are colors, so some names get the same, and one color that somebody chose.
-    let homes: Vec<String> = (0..40).map(|at| format!("/many/p{at}")).collect();
+    let mut homes: Vec<String> = (0..40).map(|at| format!("/many/p{at}")).collect();
     let chosen = homes.iter().enumerate().filter(|(at, _)| at % 7 == 3).map(|(at, home)| types::Project {
         id: at.to_string(),
         name: format!("p{at}"),
@@ -852,12 +859,50 @@ fn projects_next_to_each_other_have_different_colors() {
     });
     stage.store.projects.listed(chosen.collect());
     stage.store.arrange(&homes);
-    let order = stage.store.projects.order().to_vec();
-    assert!(order.len() >= 40, "{order:?}");
-    let named = |home: &String| stage.look.tint(stage.store.projects.name(home)).fill;
-    assert!(order.windows(2).any(|two| named(&two[0]) == named(&two[1])), "their names alone would do that");
-    let colors: Vec<_> = order.iter().map(|home| icons::color(&stage, home)).collect();
-    assert!(colors.windows(2).all(|two| two[0] != two[1]));
+    let twice = |stage: &Window, colors: &[(String, rune::Color)]| {
+        let named = |home: &str| stage.look.tint(stage.store.projects.name(home)).fill;
+        let same = colors.windows(2).filter(|two| two[0].1 == two[1].1).count();
+        (same, colors.windows(2).any(|two| named(&two[0].0) == named(&two[1].0)))
+    };
+    // As in the first window of a new user.
+    keep(&mut stage, |kept| (kept.colors, kept.colored) = (Default::default(), true));
+    icons::give_colors(&mut stage);
+    let before = strip_colors(&stage);
+    assert_eq!(twice(&stage, &before), (0, true), "their names alone would do that");
+
+    // Moved by the user, or put in another order by the server, with a new one among them.
+    let known = stage.store.projects.order().to_vec();
+    let to = Target::between(&stage.part.kept().shown(&known), 1);
+    strip::land(&mut stage, &Dragged::Project("/many/p20".into()), &to);
+    homes.reverse();
+    homes.insert(7, "/many/new".into());
+    stage.store.projects = types::Projects::default();
+    stage.store.projects.listed(Vec::new());
+    stage.store.arrange(&homes);
+    icons::give_colors(&mut stage);
+    let after = strip_colors(&stage);
+    // Without the ones that somebody had chosen a color for, which the server doesn't say any more.
+    for (home, color) in before.iter().filter(|(_, color)| *color != stage.look.tints[2].fill) {
+        assert!(after.contains(&(home.clone(), *color)), "{home}");
+    }
+    let new = after.iter().position(|(home, _)| home == "/many/new").unwrap();
+    let beside = [new.checked_sub(1).map(|at| after[at].1), after.get(new + 1).map(|one| one.1)];
+    assert!(!beside.contains(&Some(after[new].1)));
+}
+
+#[test]
+fn projects_from_before_colors_were_kept_keep_theirs() {
+    let mut stage = project(Look::dark());
+    let homes: Vec<String> = (0..40).map(|at| format!("/many/p{at}")).collect();
+    stage.store.arrange(&homes);
+    // What an earlier version kept.
+    keep(&mut stage, |kept| (kept.colors, kept.colored) = Default::default());
+    icons::give_colors(&mut stage);
+    for home in stage.store.projects.order() {
+        let named = stage.look.tint(stage.store.projects.name(home)).fill;
+        let has = stage.store.projects.at(home).is_some_and(|project| project.color.is_some());
+        assert!(has || icons::color(&stage, home) == named, "{home}");
+    }
 }
 
 #[test]

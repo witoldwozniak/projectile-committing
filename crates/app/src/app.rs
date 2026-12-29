@@ -899,6 +899,8 @@ impl Host for App {
         self.agents.message_id()
     }
     fn go(&mut self, place: Place, tx: &mut Tx) {
+        // Whoever goes to a conversation wants to see it, also in a window with room for the chat or the display only.
+        self.projects.canvas_first = false;
         match place {
             Place::Home | Place::Usage | Place::Settings => {
                 projects::turn_to(self, place);

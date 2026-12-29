@@ -385,6 +385,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
         changed = true;
         read(s);
     }
+    changed |= icons::give_colors(s);
     changed |= icons::poll(s);
     changed |= timeline::poll(s, tx);
     changed |= columns::poll(s, tx);
@@ -418,6 +419,7 @@ fn read<H: ProjectsHost>(s: &mut H) {
     if first {
         keep(s, |kept| {
             kept.since = now;
+            kept.colored = true;
             (kept.timeline.last, kept.timeline.line) = (now, now);
         });
     }

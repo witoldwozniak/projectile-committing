@@ -224,6 +224,14 @@ mod tests {
         settle(&mut drawn);
         assert!(drawn.find("chat").is_some() && drawn.find("show-chat").is_none());
         assert!(drawn.find("show-display").is_some());
+        // So does the list, also with the conversation that is open.
+        host::click(&mut drawn, "show-display");
+        settle(&mut drawn);
+        host::click(&mut drawn, "show-channels");
+        settle(&mut drawn);
+        host::click(&mut drawn, "channel-ses_new");
+        settle(&mut drawn);
+        assert!(drawn.find("chat").is_some() && drawn.find("show-chat").is_none());
     }
 
     #[test]
