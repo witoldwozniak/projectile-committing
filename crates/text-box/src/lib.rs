@@ -45,7 +45,7 @@ mod window;
 mod written;
 
 pub use choice::now as choice;
-pub use draft::{Draft, Picked, Unsent};
+pub use draft::{Draft, Known, Picked, Unsent};
 pub use keep::{Broken, restore, save};
 pub use menu::{Kind, open};
 pub use provider::{Connects, view as without_provider};
@@ -347,6 +347,7 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .chain(queue::view(s, session))
         .chain(provider::view(s, session))
         .chain(s.answers_to(session))
+        .chain(was_in(s, draft))
         .collect();
     // In a low window it scrolls, and what is written stays in sight. What stands nearest to it is seen first.
     let above = (!above.is_empty()).then(|| {
@@ -367,6 +368,23 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .children(menu)
         .child(field.shrink_by(0.0))
         .children(below(s, draft).map(|below| below.shrink_by(0.0)))
+}
+
+/// Where the words come from, when their conversation was deleted.
+fn was_in<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
+    let (look, session) = (s.look(), draft.session.clone());
+    let words = rune::text(draft.was_in.as_ref()?.says()).font(text::SMALL).color(look.waits).wrap_anywhere();
+    let line =
+        row().key(format!("was-in-{session}")).role("status").w_full().items_center().px(space::S).gap(space::XS);
+    let close =
+        glyph_button(look, &format!("was-in-close-{session}"), "Close this note", &icons::CLOSE_SMALL, look.muted)
+            .on_press(move |s: &mut H, _: &mut Tx| {
+                if let Some(draft) = s.text_box_mut().draft_mut(&session) {
+                    draft.was_in = None;
+                    draft.touched = true;
+                }
+            });
+    Some(line.child(words.shrink().min_w(0.0)).child(rune::spacer()).child(close))
 }
 
 /// The copy that the user asked for before they went elsewhere.
@@ -922,6 +940,13 @@ pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
         | submit::send_what_waited(s, tx)
         | tick(s, tx)
         | provider::poll(s, tx)
+        | forget_deleted(s)
+}
+
+/// Nothing has to say any more where words came from that are gone from here. Returns whether there was one like that.
+fn forget_deleted<H: TextBoxHost>(s: &mut H) -> bool {
+    let drafts = s.text_box_mut().drafts.values_mut();
+    drafts.map(Draft::forget_deleted).filter(|forgot| *forgot).count() > 0
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

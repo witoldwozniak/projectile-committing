@@ -786,9 +786,8 @@ impl Service {
             To::Session(session) => Some(session.to_owned()),
             To::Project(project) => {
                 let Content::Project(project) = &self.records.get(project)?.content else { return None };
-                let conversations = self.store.conversations(&project.directory);
-                let coordinates = |session: &&&Session| session.agent.as_deref() == Some(policy::COORDINATOR);
-                conversations.iter().filter(|_| self.listed).find(coordinates).map(|session| session.id.clone())
+                let coordinator = self.store.coordinator(&project.directory).filter(|_| self.listed);
+                coordinator.map(|session| session.id.clone())
             }
         }
     }

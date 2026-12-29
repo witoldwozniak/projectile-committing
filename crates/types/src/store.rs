@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{Terminal, Unanswered, Waiting};
+use crate::session::COORDINATOR;
 use crate::{
     Catalog, Context, Family, Halt, Halted, Message, Outcome, Part, Plan, Projects, Request, Session, Update, UsedUp,
     Versions, tracker,
@@ -107,6 +108,27 @@ pub struct Draft {
     pub words: Option<String>,
     /// It was sent and came back.
     pub unsent: bool,
+    /// Its words were written in another conversation, which was deleted.
+    pub was_in: Option<Deleted>,
+    /// It begins in place of a conversation that was deleted, as the Coordinator of its project if that has none.
+    pub replaces: bool,
+}
+
+/// A conversation or a thread that is no more.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deleted {
+    /// `None`: nobody knows it any more.
+    pub name: Option<String>,
+}
+
+impl Deleted {
+    /// For the user, about what they wrote in it.
+    pub fn says(&self) -> String {
+        match &self.name {
+            Some(name) => format!("These words were in #{name}, which was deleted."),
+            None => "These words were in a conversation that was deleted.".into(),
+        }
+    }
 }
 
 impl Store {
@@ -289,6 +311,14 @@ impl Store {
     /// Those of the project in the folder `home`, the latest first.
     pub fn conversations(&self, home: &str) -> Vec<&Session> {
         self.all_conversations().into_iter().filter(|session| self.projects.home(session) == home).collect()
+    }
+
+    /// The Coordinator of the project in the folder `home`: the conversation with that role in the folder itself that was
+    /// started last. The tasks' plugin has the same rule, and both read `format/coordinator.json`.
+    pub fn coordinator(&self, home: &str) -> Option<&Session> {
+        let is_one = |session: &&Session| session.agent.as_deref() == Some(COORDINATOR) && session.directory == home;
+        let all = self.sessions().filter(|session| is_conversation(session)).filter(is_one);
+        all.max_by_key(|session| (session.created, &session.id))
     }
 
     /// Every thread that the conversation `root` started, directly or through others, the newest first.
