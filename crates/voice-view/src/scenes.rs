@@ -822,6 +822,9 @@ mod tests {
     #[test]
     fn the_second_half_never_goes_out_without_the_first() {
         use types::agents::Refusal;
+        // What happens to the first half, with its id and what makes it come back.
+        type Back<'a> = &'a dyn Fn(&Window, &str, &str) -> Update;
+        type Case = (&'static str, fn(&mut Window, &str, Back));
         let back = |s: &Window, id: &str, text: &str| Update::NotSent {
             session: session(s),
             message: id.into(),
@@ -829,7 +832,7 @@ mod tests {
             files: Vec::new(),
             why: Refusal::Failed("no".into()),
         };
-        let cases: [(&str, fn(&mut Window, &str, &dyn Fn(&Window, &str, &str) -> Update)); 5] = [
+        let cases: [Case; 5] = [
             ("it came back before", |s, id, back| {
                 let update = back(s, id, "Do not delete the branch.");
                 crate::hear(s, &update, &mut Tx::default());
