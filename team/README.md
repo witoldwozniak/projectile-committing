@@ -57,6 +57,9 @@ brings you back to the same team. A team that waits for your answer hasn't finis
 running in the background, such as a development server, so both stay. **Stop the team** ends them. What goes wrong
 shows in a window, such as a Proton Pass that is signed out.
 
+When the team's process is killed, everything ends with it but the window. That one stays for what you wrote in it, says so,
+and can't be used with the next team.
+
 The team ends about 15 seconds after the last window is closed, when nothing works any more. Nothing runs after that, so a
 reminder that comes due later is shown at the next start.
 
@@ -82,7 +85,7 @@ start opens a window of the one that runs.
 
 Everything the team keeps is in `~/.local/share/projectile-committing`: its own copy of the repository, its conversations,
 OpenCode's sign-ins, what the tracker holds, and the logs in `server.log`,
-`delivery.log` and `tracker.log`. Only Claude Code, which Claude Agent runs, keeps its files in
+`delivery.log` and `tracker.log`, and those of the last windows in `logs`. Only Claude Code, which Claude Agent runs, keeps its files in
 its usual place. Your checkout and any other OpenCode on the computer stay as they are.
 
 The app was called Command center before, and kept everything in `~/.local/share/command-center-team`. The first start

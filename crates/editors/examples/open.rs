@@ -5,8 +5,9 @@
 //! ```
 //!
 //! It reads and writes the files on disk as the adapter does on the server, and says one JSON object a line: where the
-//! page of each file is, how each file stands, what is said to the user, and what goes into the text box. `keep mine PATH`, `keep theirs PATH` and
-//! `close PATH` are taken from its input.
+//! page of each file is, how each file stands, what is said to the user, and what goes into the text box. `keep mine PATH`, `keep theirs PATH` `save PATH` and
+//! `close PATH` are taken from its input. With `CLIPBOARD` in the environment, the pages use a clipboard of this program that
+//! holds that text, as they use the user's in the window.
 
 use std::io::BufRead;
 use std::path::Path;
@@ -66,6 +67,9 @@ fn main() {
         std::process::exit(0);
     });
     let mut s = Stage::new(State::default(), look::Look::dark(), &[], Place::Session("ses_try".into()));
+    if let Ok(text) = std::env::var("CLIPBOARD") {
+        s.kept.insert("clipboard".into(), json!({"text": text}));
+    }
     let (start, mut tx) = (Instant::now(), Tx::default());
     for path in &paths {
         if Path::new(&directory).join(path).exists() {
@@ -133,6 +137,7 @@ fn main() {
                     println!("{}", json!({"said": why}));
                 }
             }
+            ("save", path) => s.part.file_mut(&directory, path).expect("it is open").save(),
             ("keep", rest) => {
                 let (keep, path) = rest.split_once(' ').expect("mine or theirs, and a path");
                 let keep = if keep == "mine" { Keep::Mine } else { Keep::Theirs };

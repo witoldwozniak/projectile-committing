@@ -7,6 +7,7 @@ mod kept;
 mod launch;
 mod notice;
 mod parts;
+mod team;
 mod unsaved;
 mod view;
 
@@ -59,7 +60,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let app = App::new(launch);
+    let mut app = App::new(launch);
+    app.opened_by(team::Team::new(), team::says());
     let spec = AppSpec {
         fonts: rune_theme_opencode::FONTS,
         families: rune_theme_opencode::FAMILIES,
@@ -69,6 +71,8 @@ fn main() -> ExitCode {
         ..AppSpec::new(app.title(), (1400.0, 900.0), || unreachable!("the state is made below"), view::view)
     };
     spec.with_state(app)
+        // The app is always dark, so its title bar and the system's menus are too.
+        .color_scheme(rune::ColorScheme::Dark)
         .on_focus(|s, focused, _| s.looks(focused))
         .on_ime(|s, ime, _| parts::display::ime(s, ime))
         .on_close_request(closing::asked)

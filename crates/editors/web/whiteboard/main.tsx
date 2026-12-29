@@ -9,10 +9,11 @@ import {
 import "@excalidraw/excalidraw/index.css"
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types"
 import { createRoot } from "react-dom/client"
-import { connect, follow, stay } from "../frame"
+import { connect, follow, redoWithBoth, stay } from "../frame"
 import "./style.css"
 
 stay()
+redoWithBoth("shift+z")
 // A library file that is dropped here would bring the library back, which isn't kept (style.css).
 document.addEventListener(
   "drop",
