@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::hash::{BuildHasher as _, RandomState};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -9,8 +10,9 @@ use std::time::{Duration, Instant};
 /// Set by hand: for how many seconds to go on, and with which number to begin (`dev/README.md`).
 const SECONDS: &str = "RANDOM_SECONDS";
 const FROM: &str = "RANDOM_FROM";
-/// Set for the process that [`apart`] starts.
+/// A word for the process that [`apart`] starts. The same one stands in this file in the home that was made for it.
 const APART: &str = "RANDOM_APART";
+const WORD: &str = "made-for-a-random-test";
 /// How long that process may go on after the time that was set. A window that hangs must not hold up everybody.
 const LIMIT: Duration = Duration::from_secs(600);
 /// How many of the last steps a failure tells.
@@ -91,7 +93,11 @@ pub fn side_by_side() -> u64 {
 /// asks the environment for a proxy gets into no network. It ends when this one does.
 pub fn apart(name: &str) -> bool {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
-    if std::env::var_os(APART).is_some() {
+    if let Ok(word) = std::env::var(APART) {
+        let home = std::env::home_dir().expect("a home");
+        let made = std::fs::read_to_string(home.join(WORD)).is_ok_and(|made| made == word);
+        // Whoever sets the word by hand would use their own home for it.
+        assert!(made, "{APART} is only for the process that this test starts. Run the test without it.");
         end_in_time();
         return true;
     }
@@ -100,8 +106,10 @@ pub fn apart(name: &str) -> bool {
     let home = std::env::temp_dir().join(format!("random-{}-{count}", std::process::id()));
     // It is deleted in the end, so it has to be a new one.
     std::fs::create_dir(&home).expect("a new folder for the other process");
+    let word = format!("{:x}", RandomState::new().hash_one(&home));
+    std::fs::write(home.join(WORD), &word).expect("the folder was just made");
     let mut other = Command::new(std::env::current_exe().expect("this program has a path"));
-    other.args(["--exact", name, "--include-ignored", "--nocapture"]).env_clear().env(APART, "1");
+    other.args(["--exact", name, "--include-ignored", "--nocapture"]).env_clear().env(APART, word);
     other.envs([SECONDS, FROM].into_iter().filter_map(|name| Some((name, std::env::var_os(name)?))));
     other.envs(["HOME", "TMPDIR", "XDG_RUNTIME_DIR"].map(|name| (name, &home)));
     // Without the first, the system looks in its own folders. Without the second, it finds the desktop's bus.
@@ -122,8 +130,8 @@ pub fn apart(name: &str) -> bool {
     false
 }
 
-/// Ends this process when the one that started it is gone, or when it takes far too long. It leaves its home behind then, and
-/// must never clear it away: whoever starts this process by hand has their own home there.
+/// Ends this process when the one that started it is gone, or when it takes far too long. It leaves its home behind then:
+/// no process deletes a folder because a variable names it.
 fn end_in_time() {
     let set = std::env::var(SECONDS).ok().and_then(|seconds| seconds.parse().ok()).unwrap_or(0);
     let limit = LIMIT + Duration::from_secs(set);
@@ -153,17 +161,24 @@ mod tests {
 
     /// Somebody can start it by hand, with the home folder that is really theirs.
     #[test]
-    fn the_other_process_deletes_nothing_when_it_ends() {
+    fn the_other_process_deletes_nothing_and_only_starts_in_a_home_made_for_it() {
         let home = std::env::temp_dir().join(format!("random-home-{}", std::process::id()));
         std::fs::create_dir(&home).unwrap();
         std::fs::write(home.join("mine"), "words").unwrap();
-        let mut other = Command::new(std::env::current_exe().unwrap());
-        other.args(["--exact", "random::tests::goes_on_until_its_input_ends", "--nocapture"]);
-        other.env(APART, "1").envs(["HOME", "TMPDIR"].map(|name| (name, &home)));
-        let ended = other.stdin(Stdio::null()).output().unwrap();
-        assert!(!ended.status.success());
-        assert!(String::from_utf8_lossy(&ended.stderr).contains("is gone"), "{ended:?}");
-        assert_eq!(std::fs::read_to_string(home.join("mine")).unwrap(), "words");
+        let start = |word| {
+            let mut other = Command::new(std::env::current_exe().unwrap());
+            other.args(["--exact", "random::tests::goes_on_until_its_input_ends", "--nocapture"]);
+            other.env(APART, word).envs(["HOME", "TMPDIR"].map(|name| (name, &home)));
+            let ended = other.stdin(Stdio::null()).output().unwrap();
+            assert!(!ended.status.success());
+            assert_eq!(std::fs::read_to_string(home.join("mine")).unwrap(), "words");
+            String::from_utf8_lossy(&ended.stderr).into_owned()
+        };
+        let refuses = "Run the test without it";
+        assert!(start("1").contains(refuses), "nobody made this home for it");
+        std::fs::write(home.join(WORD), "a word").unwrap();
+        assert!(start("1").contains(refuses), "it was made for another one");
+        assert!(start("a word").contains("is gone"));
         std::fs::remove_dir_all(home).unwrap();
     }
 }
