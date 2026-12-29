@@ -54,7 +54,9 @@ const FOLDER: &str = "/work/lighthouse";
 const WIDE: (f32, f32) = (760.0, 460.0);
 
 pub fn scenes() -> Vec<Scene> {
-    all().into_iter().map(|(name, about, size, make)| Scene::new(name, about, size, make, draw)).collect()
+    let left = "What wasn't sent in a thread without a text box";
+    let left = Scene::new("text-box/left", left, (760.0, 200.0), left_behind, draw_left);
+    all().into_iter().map(|(name, about, size, make)| Scene::new(name, about, size, make, draw)).chain([left]).collect()
 }
 
 /// The name of a scene, what it is about, how large it is, and what makes its window.
@@ -223,6 +225,22 @@ pub(crate) const THREAD: &str = "ses_first_room";
 
 fn answers(look: Look) -> Window {
     with(look, THREAD, "The long way round.")
+}
+
+fn draw_left(s: &Window, _: &mut Cx<Window>) -> El {
+    let look = &s.look;
+    col().w_full().h_full().justify_end().padding(space::S).fill(look.chat).children(crate::left(s, THREAD))
+}
+
+fn left_behind(look: Look) -> Window {
+    let mut stage =
+        with(look, THREAD, "The long way round, past the harbor.\n\nOnly at night it may be the short one.");
+    let draft = stage.part.draft_mut(THREAD).expect("just made");
+    draft.files = vec![picture().into()];
+    draft.throw_away();
+    draft.stand(0, Stands::Waits);
+    draft.edit = TextEdit::new("The stairs.");
+    stage
 }
 
 const MARKED: &str = "# The lamp\n\
