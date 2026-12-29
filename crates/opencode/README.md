@@ -96,12 +96,13 @@ What to know about the rest:
   allows the other changes that wait in the same folder too, so their files are compared as well, and when one differs
   nothing is allowed (`Refusal::Changed`, with its name).
 - **What that comparison can't tell** stands in `Approval::uncompared`: files that the server doesn't show, because they
-  are outside the session's folder, behind a link that leads out of it, or larger than 64 MB (`files::LARGEST`), and every file of a request
-  that is older than the window. A change of more than 32 MB is one of those: OpenCode's client doesn't take its event in,
-  loses the connection over it, and finds the request in the list afterward. Of those, a change by hand is noticed only near the places that the agent changes,
-  because OpenCode shows no more of the file, and of `patch` without the beginning that its lines have in common. Nothing
-  is compared for what is allowed without a question (full access, a saved "always"), and between the last look and the
-  writing there is a moment that nobody watches.
+  are outside the session's folder, behind a link that leads out of it, or larger than 64 MB (`files::LARGEST`), and
+  every file of a request that is older than the window. A change of more than 32 MB is one of those: OpenCode's client
+  doesn't take its event in, loses the connection over it, and finds the request in the list afterward. Of those, a
+  change by hand is noticed only near the places that the agent changes, because OpenCode shows no more of the file, and
+  of `patch` without the beginning that its lines have in common. Nothing is compared for what is allowed without a
+  question (full access, a saved "always"), and between the last look and the writing there is a moment that nobody
+  watches.
 - **What a patch does without showing it:** of a moved file OpenCode names only the new path (`Approval::moves` has both),
   and a file that it calls new, or moves another one to, can exist already. Allowing replaces that, so
   `Approval::replaces` names it. OpenCode says "there is no such file" also of a link that leads out of the folder and of
