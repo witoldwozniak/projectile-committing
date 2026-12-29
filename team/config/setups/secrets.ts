@@ -10,12 +10,10 @@ import { createHash } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
+import { TOKEN } from "./ours.ts"
 import { type Env, hidden, run } from "./run.ts"
 import { AGENTS_TOKEN, dataFolder, Problem } from "./setup.ts"
 
-/** Can hold the token that `pass-cli agent create` prints, in the surroundings of a server that somebody starts by themselves. No
- * command of an agent gets it, but every MCP server does. So team/start.ts hands it over in a call instead (`take`). */
-export const TOKEN = "PROJECTILE_COMMITTING_PASS_TOKEN"
 /** What Proton Pass writes into the log of the agent's reads. */
 const REASON = "Projectile Committing starts a thread that needs it"
 const LIMIT = 30_000
@@ -105,8 +103,10 @@ export class Secrets {
 
 	/** Takes what team/start.ts read with the user's own sign-in. It is kept in memory only, for all folders of the server. */
 	take(token: string, agents: string | undefined) {
-		this.token.value = bare(token)
-		this.token.all.add(this.token.value!)
+		const value = bare(token)
+		if (!value) throw new Problem("The agents' token for Proton Pass is empty.")
+		this.token.value = value
+		this.token.all.add(value)
 		this.token.agents = agents
 		this.token.learned = false
 		this.forget()
