@@ -1208,7 +1208,7 @@ fn a_message_that_may_have_arrived_in_a_deleted_conversation_says_only_that() {
     let why = Refusal::Unsure("the conversation was deleted".into());
     hear(&mut drawn, Update::NotSent { session, message, text, files: Vec::new(), why });
     assert!(draft(&drawn).listed()[0].why.contains("Look for it in the conversation"));
-    let moved = draft(&drawn).moved_to("ses_new".into());
+    let moved = draft(&drawn).moved_to("ses_new".into(), "/work".into(), Some(types::Deleted::default()));
     let [unsent] = moved.listed() else { panic!("{:?}", moved.listed()) };
     assert_eq!(unsent.why, "The conversation was deleted, and the agent may have read this before.");
     assert_eq!(unsent.written.text, "the sea");
