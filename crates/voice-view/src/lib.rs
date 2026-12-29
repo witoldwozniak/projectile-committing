@@ -376,6 +376,10 @@ fn start<H: VoiceHost>(s: &mut H, session: &str, text: String) {
 }
 
 /// Takes in what the store doesn't keep.
+///
+/// It needs every update of the adapter, once the store has it. What the user says after a pause is sent only when
+/// `Update::Sent` came for the message before, and goes into the text box otherwise. The tickets in `Update::Done` and
+/// `Update::Refused` are those that `Host::send` gave.
 pub fn hear<H: VoiceHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     joining::hear(s, update, tx);
     let Update::NotSent { session, .. } = update else { return };
@@ -433,7 +437,11 @@ fn restore<H: VoiceHost>(s: &mut H, tx: &mut Tx) {
     }
 }
 
-/// Runs before each frame. Returns whether something changed that is drawn.
+/// Runs before each frame, whether a thread is switched to voice or not. Returns whether something changed that is drawn,
+/// or something that was said still waits, so that the window is drawn again.
+///
+/// `Host::keep` holds what was said and is neither with the agent nor in a text box. The first `poll` of the next window
+/// puts it into the text boxes.
 pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) -> bool {
     restore(s, tx);
     let waits = joining::poll(s, tx);

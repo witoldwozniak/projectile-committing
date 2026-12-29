@@ -17,7 +17,19 @@ static ANSWERS: LazyLock<BTreeMap<String, BTreeSet<String>>> = LazyLock::new(|| 
     serde_json::from_str(include_str!("../finished.json")).expect("finished.json is part of the program")
 });
 
-/// Whether this is surely all that somebody wanted to say, by the list in `finished.json`. It is only for whole texts. Most
+/// How something begins that can give an agent leave. Whoever says it may add a condition: "Yes … but not on main."
+static LEAVE: LazyLock<BTreeMap<String, BTreeSet<String>>> =
+    LazyLock::new(|| serde_json::from_str(include_str!("../leave.json")).expect("leave.json is part of the program"));
+
+/// Whether this can give leave for something, so that nobody may be cut off after it.
+pub fn gives_leave(text: &str) -> bool {
+    let plain = text.to_lowercase().replace('\u{2019}', "'");
+    let first = plain.split(|c: char| !c.is_alphanumeric() && c != '\'').find(|word| !word.is_empty());
+    !is_finished(text) && first.is_some_and(|first| LEAVE.values().any(|all| all.contains(first)))
+}
+
+/// Whether this is surely all that somebody wanted to say, by the list in `finished.json`. It has only what does no harm
+/// when more was to come, so nothing that says yes or lets an agent begin. And it is only for whole texts. Most
 /// sentences that could be finished are the beginning of a longer one: "I lifted the heavy table."
 pub fn is_finished(text: &str) -> bool {
     let text = text.trim();
@@ -233,16 +245,46 @@ mod tests {
             assert!(all.iter().all(|text| is_finished(text) && !is_unfinished(text, language)), "{language}");
         }
         for (text, finished) in [
-            ("I think so.", true),
+            ("Not yet.", true),
             ("Zostaw tak, jak jest.", true),
             ("Don\u{2019}t do that!", true),
-            ("I think so, but not today.", false),
-            ("I think...", false),
-            ("Go on...", false),
+            ("Not yet, but tomorrow.", false),
+            ("Not yet...", false),
+            ("I think so.", false),
+            ("Go ahead.", false),
+            ("Tak, wyślij.", false),
             ("Podniosłem ciężki stół.", false),
             ("", false),
         ] {
             assert_eq!(is_finished(text), finished, "{text}");
+        }
+    }
+
+    #[test]
+    fn what_can_give_leave_is_known() {
+        for text in [
+            "Yes.",
+            "Yes, delete it.",
+            "Go ahead.",
+            "Of course.",
+            "Sounds good.",
+            "Tak, możesz.",
+            "Zrób to teraz.",
+            "Jasne.",
+        ] {
+            assert!(gives_leave(text) && !is_finished(text), "{text}");
+        }
+        for text in [
+            "No.",
+            "Not yet.",
+            "Of course not.",
+            "I don't know.",
+            "Nie trzeba.",
+            "Chyba nie.",
+            "The table is heavy.",
+            "",
+        ] {
+            assert!(!gives_leave(text), "{text}");
         }
     }
 

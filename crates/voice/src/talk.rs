@@ -9,7 +9,7 @@ use voice_wire::{Choices, Doing, Heard, Reading, State, Tell};
 
 use crate::policy::Policy;
 use crate::spoken::Sentences;
-use crate::unfinished::{is_finished, is_unfinished};
+use crate::unfinished::{gives_leave, is_finished, is_unfinished};
 use crate::{language, phrases};
 
 /// Frames in a second.
@@ -530,14 +530,18 @@ impl Talk {
         let language = language::of(text).map_or_else(|| self.fallback(), str::to_owned);
         let pause = self.policy.pause(self.choices.patience);
         let Some(turn) = self.turn.as_mut().filter(|turn| turn.writing == Some(number)) else { return false };
-        let until = if phrases::answer(text).is_some() || is_finished(text) {
+        let is_no = self.asks.is_some() && phrases::answer(text) == Some(false);
+        let is_empty = !text.chars().any(char::is_alphanumeric);
+        let until = if is_no || is_finished(text) || (is_empty && turn.over.is_some()) {
+            // It does no harm if more was to come, or it was no one and the voice goes on.
             return false;
         } else if is_unfinished(text, &language) {
             frames(pause.longest)
         } else if turn.finished {
             return false;
         } else {
-            frames(if turn.unsure { pause.unsure } else { pause.longest })
+            // What gives leave has all the time for a condition.
+            frames(if turn.unsure && !gives_leave(text) { pause.unsure } else { pause.longest })
         };
         if turn.silent >= until {
             return false;

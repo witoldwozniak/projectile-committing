@@ -82,8 +82,13 @@ speaks like that recording of its own. No voice is copied from a person.
 1. After 0.2 seconds of silence, Smart Turn listens whether the sentence sounds finished. If so, it is written down after
    0.6 seconds. If the model is unsure, that happens after 1.8 seconds, and if it hears that more will come, after the
    longest pause. That is 3 seconds with the usual patience. Somebody who talked for less than 2.5 seconds may have given an
-   answer such as "I think so." or "Nie trzeba.", which often doesn't sound finished. So that is written down after 0.6
-   seconds in any case, and sent if it stands in **`finished.json`**.
+   answer such as "Not yet." or "Nie trzeba.", which often doesn't sound finished. So that is written down after 0.6
+   seconds in any case, and sent if it stands in **`finished.json`**. If it is empty, it was a cough, and the voice goes on.
+
+   A wait is shorter only for what does no harm when more was to come. What gives leave, such as "Yes" or "Go ahead", can
+   be followed by "but not the last one". So it is never in that list, and unless it sounds finished, it waits for the
+   longest pause. **`leave.json`** has the words that such a text begins with. While "Should I send it?" is open, that is
+   true of every yes, and a no counts at once.
 2. A text that surely stops in the middle of a sentence gets that longest pause too, by its last word in
    **`unfinished.json`**, such as "i" or "because". In doubt it is finished, so that nobody waits who has said everything.
 3. Who goes on within 5 seconds after their words were sent, before anything was said, goes on with that message
@@ -109,10 +114,10 @@ chosen by looking at them:
 
 | | Sent after 0.6 s | after 1.8 s | after 3 s |
 |---|---|---|---|
-| Without the 1.8 seconds and the list of answers | 157 | – | 23 |
-| With them | 157 | 17 | 6 |
+| Without the 1.8 seconds and the lists | 157 | – | 23 |
+| With them | 157 | 16 | 7 |
 
-Of the 94 answers in the list, 20 waited for 3 seconds without it, and none does with it. A pause to think that is shorter
+Of the 47 answers in the list, 9 waited for 3 seconds without it, and none does with it. A pause to think that is shorter
 than 1.8 seconds isn't cut off more often. Of 240 pauses in the middle of a sentence, 54 end the turn after 1.8 seconds
 instead of 3, and what follows is joined.
 
@@ -134,14 +139,8 @@ else of the app knows them.
    first `VoiceHost::ask_voice`, not before. Give everything from `Program::hear` to `voice_view::hear_voice`. When `hear` or
    `ask` fails, tell the user and give `Tell::State { state: Off }` and `Tell::Microphone { open: false }`, because
    nobody listens any more.
-2. **The five calls** of each part: `hear`, `hear_tracker`, `poll`, `key` and the scenes.
-   - `hear` needs every update of the adapter, once the store has it. What the user says after a pause is sent only when
-     `Update::Sent` came for the message before, and goes into the text box otherwise.
-   - The tickets in `Update::Done` and `Update::Refused` are those that `Host::send` gave.
-   - `poll` runs before each frame, whether a thread is switched to voice or not. When it returns true, something that was
-     said still waits, and the window is drawn again.
-   - `Host::keep` holds what was said and is neither with the agent nor in a text box. The next window puts it into the text
-     boxes at its first `poll`.
+2. **The five calls** of each part: `hear`, `hear_tracker`, `poll`, `key` and the scenes. `poll` has to run for as long as a
+   thread is switched to voice, also while another one is open.
 3. **The held key.** `voice_view::key_up` at the root of the window (`El::on_key_up`), and `voice_view::focus(s, false)`
    whenever the window loses the focus. Without that the microphone stays open when F9 is let go elsewhere.
 4. **The bar.** Where the text box of a session is drawn, `voice_view::view(s, session)` comes first. It is `None` when the
