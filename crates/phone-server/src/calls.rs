@@ -35,6 +35,7 @@ const OPENCODE: &[(&str, &str, Care)] = &[
     // What can be picked.
     ("GET", "/api/agent", Care::None),
     ("GET", "/api/model", Care::None),
+    ("GET", "/api/model/default", Care::None),
     ("GET", "/api/config", Care::Settings),
     ("GET", "/api/provider", Care::Providers),
     ("GET", "/api/integration", Care::Integrations),

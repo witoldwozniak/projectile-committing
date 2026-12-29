@@ -1,4 +1,4 @@
-//! How the commands `pair`, `phones`, `keep` and `remove`, and the program that delivers (`crates/delivery`), reach the
+//! How the commands `pair`, `phones` and `remove`, and the program that delivers (`crates/delivery`), reach the
 //! program that serves the phones: a socket in the data folder that only the user can open. One line of JSON goes there, and
 //! one comes back.
 
@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use types::Time;
 
+use crate::delivery::{self, Turn};
 use crate::harness::now;
 use crate::phones::{Phone, Phones};
 
@@ -20,10 +21,9 @@ use crate::phones::{Phone, Phones};
 pub enum Ask {
     Pair,
     Phones,
-    /// The user said that the phone with this id is theirs, on the note about it.
+    /// The user said that the phone with this id is theirs, on the note about it. No command of ours says it, because an
+    /// agent has the same commands as the user.
     Keep(String),
-    /// The same with our command.
-    LetIn(String),
     Remove(String),
 }
 
@@ -69,7 +69,7 @@ pub fn ask(folder: &Path, ask: &Ask) -> Result<Said, String> {
 }
 
 /// Answers from now on, in a thread of its own. There can be only one program for the phones.
-pub fn listen(folder: &Path, phones: Arc<Mutex<Phones>>, address: String) -> Result<(), String> {
+pub fn listen(folder: &Path, phones: Arc<Mutex<Phones>>, turn: Turn, address: String) -> Result<(), String> {
     let path = socket(folder);
     if UnixStream::connect(&path).is_ok() {
         return Err("The program for the phones is running already.".into());
@@ -82,10 +82,11 @@ pub fn listen(folder: &Path, phones: Arc<Mutex<Phones>>, address: String) -> Res
     }
     let listener = UnixListener::bind(&path).map_err(problem)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(problem)?;
+    let folder = folder.to_owned();
     let serve = move || {
         for stream in listener.incoming() {
             let done = stream.map_err(|problem| problem.to_string());
-            if let Err(problem) = done.and_then(|stream| answer(stream, &phones, &address)) {
+            if let Err(problem) = done.and_then(|stream| answer(stream, &folder, &phones, &turn, &address)) {
                 eprintln!("A command wasn't answered: {problem}");
             }
         }
@@ -94,7 +95,13 @@ pub fn listen(folder: &Path, phones: Arc<Mutex<Phones>>, address: String) -> Res
     started.map(drop).map_err(problem)
 }
 
-fn answer(mut stream: UnixStream, phones: &Mutex<Phones>, address: &str) -> Result<(), String> {
+fn answer(
+    mut stream: UnixStream,
+    folder: &Path,
+    phones: &Mutex<Phones>,
+    turn: &Turn,
+    address: &str,
+) -> Result<(), String> {
     let text = |problem: std::io::Error| problem.to_string();
     stream.set_read_timeout(Some(Duration::from_secs(5))).map_err(text)?;
     let mut line = String::new();
@@ -104,8 +111,14 @@ fn answer(mut stream: UnixStream, phones: &Mutex<Phones>, address: &str) -> Resu
         return Ok(());
     }
     let ask: Ask = serde_json::from_str(&line).map_err(|problem| problem.to_string())?;
+    let _turn =
+        matches!(ask, Ask::Keep(_) | Ask::Remove(_)).then(|| turn.lock().expect("nobody panics while holding it"));
     let mut phones = phones.lock().expect("nobody panics while holding it");
     let said = match ask {
+        // Nobody could say that the phone is theirs.
+        Ask::Pair if !delivery::runs(folder) => {
+            Said::Problem("Open the app first. It asks whether the phone is yours.".into())
+        }
         Ask::Pair => Said::Code { code: phones.new_code(now()), address: address.to_owned() },
         Ask::Phones => {
             let listed = |phone: &Phone| Listed {
@@ -118,8 +131,7 @@ fn answer(mut stream: UnixStream, phones: &Mutex<Phones>, address: &str) -> Resu
             let current = phones.end_old(now());
             current.map_or_else(Said::Problem, |()| Said::Phones(phones.all().iter().map(listed).collect()))
         }
-        Ask::Keep(id) => phones.keep(&id, false, now()).map_or_else(Said::Problem, Said::Kept),
-        Ask::LetIn(id) => phones.keep(&id, true, now()).map_or_else(Said::Problem, Said::Kept),
+        Ask::Keep(id) => phones.keep(&id, now()).map_or_else(Said::Problem, Said::Kept),
         Ask::Remove(id) => phones.remove(&id).map_or_else(Said::Problem, Said::Removed),
     };
     let line = serde_json::to_string(&said).expect("all keys are text") + "\n";
@@ -135,7 +147,7 @@ mod tests {
     fn a_phone_is_kept_and_removed_by_its_id() {
         let folder = crate::phones::tests::Folder::new();
         let phones = Arc::new(Mutex::new(Phones::read(&folder.0).unwrap()));
-        listen(&folder.0, phones.clone(), "https://home.example/".into()).unwrap();
+        listen(&folder.0, phones.clone(), Turn::default(), "https://home.example/".into()).unwrap();
         let ids: Vec<String> = (0..2)
             .map(|_| {
                 let mut phones = phones.lock().unwrap();
@@ -151,6 +163,9 @@ mod tests {
             BufReader::new(stream).read_line(&mut answer).unwrap();
             answer
         };
+        assert!(say("\"pair\"".into()).contains("Open the app first."));
+        let _app = UnixListener::bind(folder.0.join(delivery::SOCKET)).unwrap();
+        assert!(say("\"pair\"".into()).contains("https://home.example/"));
         let keep = |id: &str| say(format!(r#"{{"keep":"{id}"}}"#));
         let remove = |id: &str| say(format!(r#"{{"remove":"{id}"}}"#));
         assert_eq!([keep(&ids[0]), keep(&ids[0])], ["{\"kept\":true}\n", "{\"kept\":true}\n"]);

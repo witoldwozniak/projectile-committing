@@ -53,10 +53,7 @@ pub struct Phone {
     /// The ids of phones that were paired after it and that its user hasn't said anything about.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     newer: Vec<String>,
-    /// A command let it in and not the user's touch on the note. An agent can run commands too, so the note says it.
-    #[serde(default)]
-    pub let_in: bool,
-    /// Whether the program that delivers has all this, and so tells the user.
+    /// Whether the program that delivers has the notice about it, and so asks the user.
     #[serde(default)]
     pub told: bool,
     /// `None`: it gets no notifications.
@@ -156,7 +153,6 @@ impl Phones {
             page: hex(&hash(&secrets.page)),
             paired: now,
             newer: Vec::new(),
-            let_in: false,
             told: false,
             push: None,
         });
@@ -189,18 +185,16 @@ impl Phones {
     }
 
     /// Lets the phone with this id in, because the user said on the computer that it's theirs. `false`: there is none any
-    /// more. `command`: it was said with a command, which the user is told of.
-    pub fn keep(&mut self, id: &str, command: bool, now: Time) -> Result<bool, String> {
+    /// more.
+    pub fn keep(&mut self, id: &str, now: Time) -> Result<bool, String> {
         self.end_old(now)?;
         let Some(at) = self.all.iter().position(|phone| phone.id == id) else { return Ok(false) };
         if self.all[at].mine && !self.unsaved {
             return Ok(true);
         }
         let before = self.all[at].clone();
-        self.all[at].mine = true;
-        if command {
-            (self.all[at].let_in, self.all[at].told) = (true, false);
-        }
+        // Whoever says this has the notice.
+        (self.all[at].mine, self.all[at].told) = (true, true);
         if let Err(problem) = self.save_all() {
             // It isn't in before that is written down.
             self.all[at] = before;
@@ -254,10 +248,9 @@ impl Phones {
         Ok(true)
     }
 
-    /// The program that delivers has the notice about `phone` as it was then.
-    pub fn was_told(&mut self, phone: &Phone) -> Result<(), String> {
-        let same = |known: &&mut Phone| known.id == phone.id && known.let_in == phone.let_in;
-        let Some(phone) = self.all.iter_mut().find(same) else { return Ok(()) };
+    /// The program that delivers has the notice about the phone with this id.
+    pub fn was_told(&mut self, id: &str) -> Result<(), String> {
+        let Some(phone) = self.all.iter_mut().find(|phone| phone.id == id) else { return Ok(()) };
         phone.told = true;
         self.save()
     }
@@ -396,12 +389,12 @@ pub mod tests {
         let ((kept, first), (late, second)) = (paired(&mut phones, "kept", 0), paired(&mut phones, "late", 0));
         assert!(!first.mine && !second.mine);
         let end = MINUTES_TO_SAY * MINUTE;
-        assert_eq!(phones.keep(&first.id, false, end - 1), Ok(true));
+        assert_eq!(phones.keep(&first.id, end - 1), Ok(true));
         assert!(phones.who(&kept).unwrap().mine && !phones.who(&late).unwrap().mine);
         // The user's word that comes too late lets nobody in.
-        assert_eq!(phones.keep(&second.id, false, end), Ok(false));
+        assert_eq!(phones.keep(&second.id, end), Ok(false));
         assert!(phones.who(&late).is_none());
-        assert_eq!(phones.keep(&first.id, false, 2 * end), Ok(true), "it was let in already");
+        assert_eq!(phones.keep(&first.id, 2 * end), Ok(true), "it was let in already");
         let mut after = Phones::read(&folder.0).unwrap();
         after.end_old(2 * end).unwrap();
         assert!(after.who(&kept).unwrap().mine && after.who(&late).is_none());
@@ -413,7 +406,7 @@ pub mod tests {
         let mut phones = Phones::read(&folder.0).unwrap();
         let day = 24 * 60 * MINUTE;
         let ((old, first), (new, second)) = (paired(&mut phones, "old", 0), paired(&mut phones, "new", 1));
-        assert!(phones.keep(&first.id, false, 1).unwrap() && phones.keep(&second.id, false, 1).unwrap());
+        assert!(phones.keep(&first.id, 1).unwrap() && phones.keep(&second.id, 1).unwrap());
         phones.end_old(DAYS * day - 1).unwrap();
         assert!(phones.who(&old).is_some());
         let changes = phones.changes();
@@ -428,11 +421,11 @@ pub mod tests {
         let folder = Folder::new();
         let mut phones = Phones::read(&folder.0).unwrap();
         let ((one, first), (two, second)) = (paired(&mut phones, "one", 0), paired(&mut phones, "two", 0));
-        assert_eq!(phones.keep(&second.id, false, 1), Ok(true));
+        assert_eq!(phones.keep(&second.id, 1), Ok(true));
         // A folder in the place of the new file.
         let block = folder.0.join("phones.new");
         std::fs::create_dir(&block).unwrap();
-        assert!(phones.keep(&first.id, false, 1).is_err());
+        assert!(phones.keep(&first.id, 1).is_err());
         assert!(!phones.who(&one).unwrap().mine, "it is in, and the next start doesn't know it");
         assert!(phones.remove(&second.id).is_err());
         assert!(phones.who(&two).is_none(), "a removed phone gets in");

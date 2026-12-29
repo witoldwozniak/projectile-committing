@@ -280,7 +280,7 @@ async function run() {
 	let state = await look()
 	while (state && (!state.phone || state.waits)) {
 		if (state.phone) {
-			show(element("h1", "Say on the computer that this device is yours"), element("p", "A note there asks whether it is. This goes on by itself then."), element("p", "Without the note, run `projectile-committing-phone keep` there with this name:", { className: "small" }), element("p", state.phone))
+			show(element("h1", "Say on the computer that this device is yours"), element("p", "The app there asks whether it is. Then this goes on by itself."), element("p", `It is called “${state.phone}” there.`, { className: "small" }))
 			await new Promise((later) => setTimeout(later, 1500))
 		} else {
 			if (localStorage.getItem(SETTINGS) !== null) await forget()

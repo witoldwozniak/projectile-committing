@@ -181,6 +181,15 @@ jobs:
       - run: test -x target/tools/bin/wasm-bindgen || cargo install wasm-bindgen-cli --version 0.2.129 --locked --root target/tools
       - run: bun run check
         working-directory: crates/phone
+      # All caches of the repository share 10 GB. What only speeds up a change of our own crates isn't worth its place.
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          rm -rf target/phone target/*/{incremental,examples} target/*/*/{incremental,examples}
+          find target/debug -maxdepth 1 -type f -delete
+          for name in $(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | .name, .targets[].name' | tr - _ | sort -u); do
+            rm -rf target/{debug,wasm32-unknown-unknown/*}/deps/{,lib}"$name"-*
+          done
+          du -sh target
       - uses: actions/cache/save@v6
         if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         with:

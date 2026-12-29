@@ -12,20 +12,33 @@ use serde_json::{Value, json};
 use crate::phones::{Phone, Phones};
 
 /// Its socket in the data folder.
-const SOCKET: &str = "delivery.sock";
+pub const SOCKET: &str = "delivery.sock";
 /// How often to look for a phone that it doesn't know of. It may not run, and is asked again then.
 const LOOK: Duration = Duration::from_secs(1);
 /// How long it may take to answer.
 const PATIENCE: Duration = Duration::from_secs(5);
 
-pub fn start(folder: PathBuf, phones: Arc<Mutex<Phones>>) {
+/// Whether it runs, so the user will be asked about a new phone.
+pub fn runs(folder: &Path) -> bool {
+    UnixStream::connect(folder.join(SOCKET)).is_ok()
+}
+
+/// Held while the other program is told of a phone, and while its answer about one is dealt with. So it's never told of a
+/// phone that it has answered about already.
+pub type Turn = Arc<Mutex<()>>;
+
+pub fn start(folder: PathBuf, phones: Arc<Mutex<Phones>>, turn: Turn) {
     std::thread::spawn(move || {
         loop {
             let all = || phones.lock().expect("nobody panics while holding it");
             let new: Vec<Phone> = all().all().iter().filter(|phone| !phone.told).cloned().collect();
             for phone in new {
+                let _turn = turn.lock().expect("nobody panics while holding it");
+                if !all().all().iter().any(|now| now.id == phone.id && !now.told) {
+                    continue;
+                }
                 if tell(&folder, &phone)
-                    && let Err(problem) = all().was_told(&phone)
+                    && let Err(problem) = all().was_told(&phone.id)
                 {
                     eprintln!("{problem}");
                 }
@@ -37,12 +50,9 @@ pub fn start(folder: PathBuf, phones: Arc<Mutex<Phones>>) {
 
 /// Returns whether the other program has kept it. It does that before it answers, and takes the same one twice as one.
 fn tell(folder: &Path, phone: &Phone) -> bool {
-    // Nobody there: the user says it with `keep`, or it is told later.
+    // Nobody there. It is told later.
     let Ok(mut stream) = UnixStream::connect(folder.join(SOCKET)) else { return false };
-    let mut said = json!({ "paired": { "id": phone.id, "name": phone.name, "at": phone.paired } });
-    if phone.let_in {
-        said["paired"]["let_in"] = true.into();
-    }
+    let said = json!({ "paired": { "id": phone.id, "name": phone.name, "at": phone.paired } });
     let asked = stream.set_read_timeout(Some(PATIENCE)).and_then(|()| stream.write_all(format!("{said}\n").as_bytes()));
     if asked.is_err() {
         return false;
@@ -62,9 +72,8 @@ mod tests {
     use crate::harness::now;
     use crate::phones::tests::Folder;
 
-    /// The other program hears of a new phone until it has it. Then the phone is let in, by the user on the `note` or by a
-    /// command.
-    fn told(note: bool) {
+    #[test]
+    fn it_is_told_until_the_other_program_has_it() {
         let folder = Folder::new();
         let phones = Arc::new(Mutex::new(Phones::read(&folder.0).unwrap()));
         let code = phones.lock().unwrap().new_code(now());
@@ -85,8 +94,8 @@ mod tests {
                 stream.write_all(answer.as_bytes()).unwrap();
             }
         });
-        start(folder.0.clone(), phones.clone());
-        let mut line = json!({ "paired": { "id": phone.id, "name": "iPhone", "at": phone.paired } });
+        start(folder.0.clone(), phones.clone(), Turn::default());
+        let line = json!({ "paired": { "id": phone.id, "name": "iPhone", "at": phone.paired } });
         let heard = |line: &Value| {
             let said: Value = serde_json::from_str(&hears.recv_timeout(4 * PATIENCE).unwrap()).unwrap();
             assert_eq!(said, *line);
@@ -101,28 +110,43 @@ mod tests {
         (0..3).for_each(|_| heard(&line));
         kept();
         assert!(hears.recv_timeout(2 * LOOK).is_err(), "it is told again");
+    }
 
-        // The user's word on the note needs no other one, and a command does.
-        let keep = |command| phones.lock().unwrap().keep(&phone.id, command, now()).unwrap();
-        if note {
-            keep(false);
-            keep(true);
-            assert!(hears.recv_timeout(2 * LOOK).is_err(), "the user is told of their own word");
-        } else {
-            keep(true);
-            line["paired"]["let_in"] = true.into();
-            heard(&line);
-            kept();
+    #[test]
+    fn it_is_never_told_of_a_phone_that_it_has_answered_about() {
+        let folder = Folder::new();
+        let phones = Arc::new(Mutex::new(Phones::read(&folder.0).unwrap()));
+        let listener = UnixListener::bind(folder.0.join(SOCKET)).unwrap();
+        for name in ["kept", "removed"] {
+            let mut phones = phones.lock().unwrap();
+            let code = phones.new_code(now());
+            phones.pair(&code, name, now()).unwrap().unwrap();
         }
-    }
-
-    #[test]
-    fn a_phone_that_the_user_let_in_is_told_once() {
-        told(true);
-    }
-
-    #[test]
-    fn a_phone_that_a_command_let_in_is_told_again() {
-        told(false);
+        let ids: Vec<String> = phones.lock().unwrap().all().iter().map(|phone| phone.id.clone()).collect();
+        let turn = Turn::default();
+        crate::control::listen(&folder.0, phones.clone(), turn.clone(), "https://home.example/".into()).unwrap();
+        // It hears of each, hangs instead of answering, and then says what the user said.
+        start(folder.0.clone(), phones, turn);
+        let hangs = listener.accept().unwrap();
+        let answers = ["keep", "remove"].into_iter().zip(ids).map(|(what, id)| {
+            let mut stream = UnixStream::connect(folder.0.join("phone.sock")).unwrap();
+            stream.write_all(format!("{{\"{what}\":\"{id}\"}}\n").as_bytes()).unwrap();
+            stream
+        });
+        let answers: Vec<UnixStream> = answers.collect();
+        drop(hangs);
+        for (stream, right) in answers.into_iter().zip(["{\"kept\":true}\n", "{\"removed\":true}\n"]) {
+            // Another turn can be before it.
+            let mut line = String::new();
+            listener.set_nonblocking(true).unwrap();
+            let mut reader = BufReader::new(stream);
+            reader.get_ref().set_read_timeout(Some(3 * PATIENCE)).unwrap();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line, right);
+        }
+        // Those from before the answers.
+        while listener.accept().is_ok() {}
+        std::thread::sleep(2 * LOOK);
+        assert!(listener.accept().is_err(), "it is told again");
     }
 }

@@ -143,6 +143,35 @@ class StandInTracker {
 	}
 }
 
+/** The program that delivers to agents, which asks the user on the computer whether a new phone is theirs
+ * (`crates/delivery/format`). The tests say it with `say`. */
+class StandInDelivery {
+	/** The phones that it was told of. */
+	readonly told: { id: string; name: string; at: number }[] = []
+	private readonly server
+	constructor(private readonly folder: string) {
+		const { told } = this
+		this.server = Bun.listen({
+			unix: join(folder, "delivery.sock"),
+			socket: {
+				data(socket, bytes) {
+					const { paired } = JSON.parse(bytes.toString())
+					if (!told.some(({ id }) => id === paired.id)) told.push(paired)
+					socket.write(`{"rests":false}\n${JSON.stringify({ paired: paired.id })}\n`)
+				},
+			},
+		})
+	}
+	/** Hands on what the user said about a phone. Returns the answer. */
+	say(what: "keep" | "remove", id: string) {
+		return new Promise<unknown>((done, failed) => {
+			const socket = { close: () => failed(new Error("It went away.")), open: (to: { write(text: string): unknown }) => void to.write(`${JSON.stringify({ [what]: id })}\n`), data: (_: unknown, bytes: Buffer) => done(JSON.parse(bytes.toString())) }
+			Bun.connect({ unix: join(this.folder, "phone.sock"), socket }).catch(failed)
+		})
+	}
+	stop = () => this.server.stop(true)
+}
+
 /** The user's own server: it says that the user is signed in, and serves the program under a path of its own. */
 class Front {
 	private server?: ReturnType<typeof Bun.serve>
@@ -180,6 +209,7 @@ export class World {
 	readonly push = new PushService()
 	/** What the pages tried to load from elsewhere, or to run, and weren't allowed to. */
 	readonly blocked: string[] = []
+	delivery!: StandInDelivery
 	private standInTracker?: StandInTracker
 	private trackerUrl = ""
 	readonly home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-phone-")))
@@ -212,6 +242,7 @@ export class World {
 			;[world.opencodePort, world.port] = [await freePort(), await freePort()]
 			await world.startOpencode()
 			world.front = new Front(await freePort(), world.port, false)
+			world.deliver()
 			await world.serve()
 			// The whole browser and not only its shell, which shows no notifications.
 			world.browser = await chromium.launch({ channel: "chromium" })
@@ -258,9 +289,9 @@ export class World {
 		this.running.set(name, Bun.spawn(command, { cwd: this.project, env: this.env, stdin: "ignore", stdout: log, stderr: log }))
 	}
 
-	private async end(name: string) {
+	private async end(name: string, signal?: NodeJS.Signals) {
 		const child = this.running.get(name)
-		child?.kill()
+		child?.kill(signal)
 		await child?.exited
 		this.running.delete(name)
 	}
@@ -279,7 +310,7 @@ export class World {
 			throw new Error(`${problem.message} It said: ${this.log("phone")}`)
 		})
 	}
-	unserve = () => this.end("phone")
+	unserve = (signal?: NodeJS.Signals) => this.end("phone", signal)
 
 	log = (name: string) => readFileSync(join(this.home, `${name}.log`), "utf8")
 
@@ -305,12 +336,26 @@ export class World {
 		return /\b[2-9A-Z]{4}-[2-9A-Z]{4}\b/.exec(this.command("pair").text)![0]
 	}
 
-	/** Says that the phone that was paired last is the user's. Returns its name. */
-	keep() {
-		const name = this.command("phones").text.trim().split("\n").at(-1)!.split(" (")[0]!
-		const { ok, text } = this.command("keep", name)
-		if (!ok) throw new Error(text)
-		return name
+	/** Starts the stand-in for the program that delivers. */
+	deliver() {
+		const data = join(this.home, ".local/share/projectile-committing")
+		mkdirSync(data, { recursive: true })
+		rmSync(join(data, "delivery.sock"), { force: true })
+		this.delivery = new StandInDelivery(data)
+	}
+
+	/** The phone that was paired last, once the program that delivers has heard of it. */
+	newest() {
+		const all = JSON.parse(readFileSync(join(this.home, ".local/share/projectile-committing/phones.json"), "utf8")) as { id: string }[]
+		return until("the new phone", () => this.delivery.told.find(({ id }) => id === all.at(-1)!.id))
+	}
+
+	/** Says on the computer that the phone that was paired last is the user's. Returns its name. */
+	async keep() {
+		const newest = await this.newest()
+		const answer = JSON.stringify(await this.delivery.say("keep", newest.id))
+		if (answer !== '{"kept":true}') throw new Error(answer)
+		return newest.name
 	}
 
 	/** Calls OpenCode, as the window on the computer does. */
@@ -365,7 +410,7 @@ export class World {
 		await phone.page.getByLabel("Code from the computer").fill(this.code())
 		await phone.page.getByRole("button", { name: "Pair" }).tap()
 		await phone.page.getByText("Say on the computer that this device is yours").waitFor()
-		this.keep()
+		await this.keep()
 		await this.opened(phone.page)
 		return phone
 	}
@@ -383,6 +428,7 @@ export class World {
 		this.front?.stop()
 		await Promise.all([...this.running.keys()].map((name) => this.end(name)))
 		this.push.stop()
+		this.delivery?.stop()
 		this.standInTracker?.stop()
 		await this.model.stop()
 		rmSync(this.home, { recursive: true, force: true })

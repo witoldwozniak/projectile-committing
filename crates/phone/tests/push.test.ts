@@ -44,7 +44,7 @@ const page = () => ({ origin: new URL(world.direct).origin, "content-type": "app
 
 async function phone(name: string) {
 	const answer = await fetch(new URL("phone/pair", world.direct), { method: "POST", headers: page(), body: JSON.stringify({ code: world.code(), name }) })
-	world.keep()
+	await world.keep()
 	const signs = { cookie: answer.headers.get("set-cookie")!.split(";")[0]!, "x-projectile-phone": ((await answer.json()) as { secret: string }).secret }
 	const keys = await browserKeys()
 	const call = (method: string, body?: unknown) => fetch(new URL("phone/push", world.direct), { method, headers: { ...page(), ...signs }, body: JSON.stringify(body) })

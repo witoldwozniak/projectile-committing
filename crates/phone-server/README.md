@@ -29,9 +29,13 @@ Then pair the phone, once:
 
 1. On an iPhone, open the address in Safari, touch Share and "Add to Home Screen", and open the app from there. The app on the
    home screen has cookies of its own, and only it can get notifications.
-2. Run `projectile-committing-phone pair` on the computer, and enter the code on the phone.
+2. With the app open on the computer, run `projectile-committing-phone pair` there in a terminal, and enter the code on the
+   phone.
+3. The app on the computer asks whether the phone is yours. Until you say so, the phone sees and does nothing, and after ten
+   minutes the pairing ends. No command can say it.
 
-`projectile-committing-phone phones` lists the paired phones, and `remove NAME` locks one out at once.
+`projectile-committing-phone phones` lists the paired phones, and `remove NAME` locks one out at once. A pairing ends by itself
+after 400 days.
 
 ## What keeps others out
 
@@ -40,17 +44,31 @@ looked at, so a mistake there isn't enough to get in.
 
 | Against | What is done |
 |---|---|
-| Somebody without a paired phone | Everything but the page's own files needs a cookie with 256 random bits. Only its SHA-256 is kept, and compared in constant time |
+| Somebody without a paired phone | Everything but the page's own files needs two secrets of 256 random bits: a cookie, which no script can read, and one that the page keeps and sends as a header. Only their SHA-256 is kept, and compared in constant time |
+| Another program on the same computer | A browser sends the cookie to every port under the same name, so it opens nothing alone. The page's secret is only for pages of the same name and port |
+| An agent that pairs a phone for itself | Agents may not run `projectile-committing-phone`: their commands are looked at (`team/config/setups/itself.ts`), another program stands in its place on their `PATH`, and it refuses by itself when it sees that an agent started it. And a new phone waits for the user's word |
+| A phone that somebody else paired | Every window, the desktop and each phone that was paired before tell of it, and can remove it. A phone can't remove one that was paired before it |
 | Guessing a code | It has 40 random bits, works once, ends after five minutes or five wrong tries, and there is only one at a time |
 | A lost phone | `remove` counts from the next request on, and ends the streams that are open |
 | Other websites | `Origin` and `Sec-Fetch-Site` have to be our own page's, `Host` one of the addresses, and the cookie is `SameSite=Strict`, `HttpOnly` and `Secure`. WebSockets are refused |
 | A page in an answer | Answers may run nothing (`Content-Security-Policy: sandbox`), and the page loads nothing from elsewhere |
-| Too much of what OpenCode can do | Only the calls in `src/calls.rs` are passed on, only for folders that OpenCode has a project or conversation in, and never those for terminals, commands, sign-ins and settings. Web pages and terminals can't be put on the computer's display. Keys, and whatever else can hold a secret, are taken out of the lists of providers and settings. What is refused stands in the terminal |
+| Too much of what OpenCode can do | Only the calls in `src/calls.rs` are passed on, only for folders that OpenCode has a project or conversation in, and never those for terminals, commands, sign-ins and settings, nor going back in a conversation, which can change files. A message can bring files, but no address of one: OpenCode would show what is in any file of the user's. Web pages and terminals can't be put on the computer's display. Keys, and whatever else can hold a secret, are taken out of the lists of providers and settings. What is refused stands in the terminal |
 | Another program that took the tracker's port | The tracker's token goes out only on a connection on which the tracker proved who it is ([format/README.md](../../format/README.md)) |
 | Being used to call others | Notifications go only to the services of Apple, Google, Mozilla and Microsoft |
 
-A paired phone can answer approvals and write to agents, so whoever holds it unlocked can do that too. What the phone last
-knew stays in its browser for the time without a connection, and goes when it is removed and next opened.
+What stays open:
+
+- **Whoever has the unlocked phone, or its cookie and what its page keeps, can run commands on the computer as you.** A phone
+  writes to agents, answers approvals and sets how far agents may go, up to asking for nothing any more. Remove a phone that
+  you lost at once.
+- An agent that hides what it does can get past all that keeps it from this program, as it can with `opencode`: its commands run
+  as the same user, so they can also answer the note about a new phone in the user's place, or read and write the files below.
+  Only a sandbox would end that.
+- Other pages under the same name and port, in another folder of it, can read what this page keeps. Give the app a name of its
+  own (above).
+- What the phone last knew stays in its browser for the time without a connection, and goes when it is removed and next opened.
+- Notifications show on the lock screen, with what an agent asks for, unless the phone's own settings hide that. A removed
+  phone may still get those that were sent before: one that was off gets them for up to 12 hours.
 
 ## Files
 
@@ -58,15 +76,15 @@ All are in `~/.local/share/projectile-committing`, for the user only:
 
 | File | What it holds |
 |---|---|
-| `phones.json` | The paired phones, the fingerprints of their cookies and where their notifications go |
+| `phones.json` | The paired phones, the fingerprints of their secrets, whether the user said that they are theirs, and where their notifications go |
 | `phone-push-key.json` | The key that signs notifications. With a new one, each phone has to be opened once to get them again |
 | `phone-told.json` | What each phone was told, so nothing is told twice |
-| `phone.sock` | How the commands reach the program that runs |
+| `phone.sock` | How the commands and the program that delivers reach the program that runs |
 
 ## Notifications
 
 `src/notes.rs` says what is told: what waits for four seconds without being dealt with, and as the window's settings say, what
-failed or finished. A phone can't take one back that was answered elsewhere, so the app closes it when it is opened.
+failed or finished. That another phone was paired is told whatever they say. A phone can't take one back that was answered elsewhere, so the app closes it when it is opened.
 
 ## Work on it
 

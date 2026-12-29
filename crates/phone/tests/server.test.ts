@@ -48,7 +48,7 @@ async function paired(name = "Test phone") {
 	expect(answer.status).toBe(200)
 	const cookie = String(answer.headers["set-cookie"])
 	const { phone, secret } = JSON.parse(answer.text) as { phone: string; secret: string }
-	expect(world.keep()).toBe(phone)
+	expect(await world.keep()).toBe(phone)
 	const only = cookie.split(";")[0]!
 	return { cookie: only, whole: cookie, name: phone, secret, signs: { cookie: only, "x-projectile-phone": secret } }
 }
@@ -121,9 +121,17 @@ test("a new phone sees and does nothing until the user says on the computer that
 	for (const [method, path] of calls) expect([path, (await ask(method, path)).status, (await ask(method, path)).text]).toEqual([path, 403, expect.stringContaining("Say on the computer")])
 	expect(JSON.parse((await ask("GET", "/phone/state")).text)).toMatchObject({ phone, waits: true, newer: [] })
 	expect(world.command("phones").text).toContain(`${phone} (paired 0 days ago, can do nothing until you say that it's yours)`)
-	expect(world.keep()).toBe(phone)
+	expect(await world.keep()).toBe(phone)
 	expect((await ask("GET", "/api/session")).status).toBe(200)
 	expect(JSON.parse((await ask("GET", "/phone/state")).text)).toMatchObject({ phone, waits: false })
+	// The user can take it back there, and no command lets a phone in.
+	const { id } = world.delivery.told.at(-1)!
+	expect(await world.delivery.say("remove", id)).toEqual({ removed: true })
+	expect([(await ask("GET", "/api/session")).status, await world.delivery.say("keep", id)]).toEqual([401, { kept: false }])
+	expect(world.command("keep", phone).ok).toBe(false)
+	world.delivery.stop()
+	expect(world.command("pair").text).toContain("Open the app first.")
+	world.deliver()
 })
 
 test("the program does nothing for a command of an agent", async () => {
@@ -131,7 +139,7 @@ test("the program does nothing for a command of an agent", async () => {
 	const before = world.command("phones").text
 	const agents: Record<string, string>[] = [{ OPENCODE: "1" }, { PATH: `/tmp/projectile-committing-shells-1-a/never-b:${process.env.PATH}` }]
 	for (const agent of agents) {
-		for (const args of [["pair"], ["phones"], ["keep", name], ["remove", name], ["serve"]]) {
+		for (const args of [["pair"], ["phones"], ["remove", name], ["serve"]]) {
 			const { ok, text } = world.commandWith(agent, ...args)
 			expect([args, ok, text]).toEqual([args, false, expect.stringContaining("Agents may not use this program")])
 		}
@@ -382,3 +390,35 @@ test("a large or a slow request doesn't hold the program up", async () => {
 	expect([400, 421]).toContain(twice.status)
 	expect((await send(world.direct, "GET", "/phone/state")).status).toBe(200)
 })
+
+test("killed at any moment, it knows afterwards what it has answered", async () => {
+	const signs = async () => {
+		const answer = await pair(world.code())
+		const { secret } = JSON.parse(answer.text) as { secret: string }
+		const { id } = await world.newest()
+		const headers = { cookie: String(answer.headers["set-cookie"]).split(";")[0]!, "x-projectile-phone": secret }
+		return { id, status: async () => (await send(world.direct, "GET", "/api/project", headers)).status }
+	}
+	const seen = new Set<string>()
+	for (let round = 0; round < 16; round++) {
+		const what = round % 2 ? "keep" : "remove"
+		const phone = await signs()
+		expect(await phone.status()).toBe(403)
+		const said = world.delivery.say(what, phone.id).catch(() => undefined)
+		await Bun.sleep(Math.floor(round / 2) * 0.5)
+		await world.unserve("SIGKILL")
+		const answer = await said
+		await world.serve()
+		const status = await phone.status()
+		seen.add(`${what} ${answer ? "answered" : "cut off"} ${status}`)
+		// What was answered holds. Without an answer it's done or it isn't, and then saying it again does it.
+		const done = what === "keep" ? 200 : 401
+		if (answer) expect([what, answer, status]).toEqual([what, what === "keep" ? { kept: true } : { removed: true }, done])
+		else expect([403, done]).toContain(status)
+		expect(await world.delivery.say(what, phone.id)).toEqual(what === "keep" ? { kept: true } : { removed: status !== 401 })
+		expect(await phone.status()).toBe(done)
+		if (what === "keep") await world.delivery.say("remove", phone.id)
+	}
+	// Otherwise it was always killed too early or too late.
+	expect([...seen].some((one) => one.includes("answered")) && [...seen].some((one) => one.includes("cut off"))).toBe(true)
+}, 120_000)

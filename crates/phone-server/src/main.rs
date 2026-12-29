@@ -35,7 +35,6 @@ Usage: projectile-committing-phone COMMAND
   serve [OPTIONS]   serves the app to phones, until it is stopped
   pair              makes a code that pairs one phone
   phones            lists the paired phones
-  keep NAME         says that a new phone is yours, like the button in the window's note. Until then it can do nothing
   remove NAME       removes a phone, which is locked out at once
 
 Options of serve:
@@ -68,7 +67,7 @@ fn parse(args: &[String]) -> Result<Command, String> {
     match words[..] {
         ["pair"] => Ok(Command::Ask("pair".into(), None)),
         ["phones"] => Ok(Command::Ask("phones".into(), None)),
-        [what @ ("keep" | "remove"), name] => Ok(Command::Ask(what.into(), Some(name.into()))),
+        [what @ "remove", name] => Ok(Command::Ask(what.into(), Some(name.into()))),
         ["--help" | "-h"] => Ok(Command::Help),
         ["serve", ref options @ ..] => {
             let mut found = Options {
@@ -106,11 +105,12 @@ fn serve(options: Options) -> Result<(), String> {
     let runtime = tokio::runtime::Runtime::new().map_err(|problem| problem.to_string())?;
     let listener = runtime.block_on(server::listen(options.listen))?;
     // Before anything is told, because two programs would tell it twice.
-    control::listen(&folder, phones.clone(), first.clone())?;
+    let turn = delivery::Turn::default();
+    control::listen(&folder, phones.clone(), turn.clone(), first.clone())?;
     let tracker = folder.join("tracker.json");
     let records = ::tracker::Connection::new(tracker.clone());
     let (notes, chosen) = (notes::Notes::read(&folder)?, Chosen::read(&settings)?);
-    delivery::start(folder.clone(), phones.clone());
+    delivery::start(folder.clone(), phones.clone(), turn);
     let harness = Harness::start(phones.clone(), sender.clone(), notes, chosen, records)?;
     println!("The phone opens {first}");
     let server = server::Server { addresses, page, phones, harness, sender, tracker, settings };
@@ -136,13 +136,13 @@ fn run(command: Command) -> Result<(), String> {
             return Ok(());
         }
         Command::Serve(options) => return serve(options),
-        Command::Ask(what, Some(name)) => {
+        Command::Ask(_, Some(name)) => {
             let Said::Phones(all) = control::ask(&folder, &Ask::Phones)? else {
                 return Err("The phones can't be listed.".into());
             };
             let phone = all.into_iter().find(|phone| phone.name == name);
             let id = phone.ok_or("There is no phone with this name. `phones` lists them.")?.id;
-            if what == "keep" { Ask::LetIn(id) } else { Ask::Remove(id) }
+            Ask::Remove(id)
         }
         Command::Ask(what, None) if what == "pair" => Ask::Pair,
         Command::Ask(..) => Ask::Phones,
@@ -152,9 +152,7 @@ fn run(command: Command) -> Result<(), String> {
             println!("Open {address} on the phone and enter this code within {} minutes:", phones::CODE_MINUTES);
             println!("\n  {code}\n");
             println!("On an iPhone, first add the page to the home screen, and enter the code in the app there.");
-            println!(
-                "Then say in the window that the phone is yours, or with `projectile-committing-phone keep NAME`."
-            );
+            println!("Then the app here asks whether the phone is yours. Until you say so, it can do nothing.");
         }
         Said::Phones(all) if all.is_empty() => println!("No phone is paired."),
         Said::Phones(all) => all.iter().for_each(|phone| {
@@ -163,8 +161,7 @@ fn run(command: Command) -> Result<(), String> {
             let waits = if phone.mine { "" } else { ", can do nothing until you say that it's yours" };
             println!("{} (paired {days} days ago{push}{waits})", phone.name);
         }),
-        Said::Kept(true) => println!("The phone is let in."),
-        Said::Kept(false) => return Err("This pairing has ended. Make a new code.".into()),
+        Said::Kept(_) => unreachable!("no command asks for it"),
         Said::Removed(true) => println!("The phone is removed."),
         Said::Removed(false) => return Err("There is no phone with this name. `phones` lists them.".into()),
         Said::Problem(problem) => return Err(problem),

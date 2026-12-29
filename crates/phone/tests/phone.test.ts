@@ -38,7 +38,7 @@ test("a phone is paired, sees what waits and answers it", async () => {
 	await code.fill(world.code())
 	await page.getByRole("button", { name: "Pair" }).tap()
 	await page.getByText("Say on the computer that this device is yours").waitFor()
-	world.keep()
+	await world.keep()
 	await world.opened(page)
 	await says(page, "Home, 1 wait for you")
 	await touch(page, "button", /made-by-agent/)
@@ -157,29 +157,40 @@ test("a message whose answer got lost is there once, whatever the user touches t
 		const { data } = (await (await world.opencode("GET", `/api/session/${session}/message?limit=80&order=desc`)).json()) as { data: { type: string }[] }
 		return data.filter((message) => message.type === "user" && JSON.stringify(message).includes(text)).length
 	}
-	for (const [text, again] of [["Trim the wick", false], ["Polish the lens", true]] as const) {
-		// The computer gets the message, and the connection breaks before the phone hears of it.
-		await page.route("**/prompt", async (route) => {
-			await route.fetch()
-			await route.abort("connectionreset")
-		})
-		// Nor does the phone hear that the message is there, until the user has touched "Send again".
-		if (again) await page.route(/\/(event|message|inbox)(\?|$)/, (route) => route.abort("connectionreset"))
-		await write(page, text)
-		await touch(page, "button", /^Send/)
-		await says(page, "Maybe sent")
-		expect(await sent(text)).toBe(1)
-		await page.unroute("**/prompt")
-		if (again) {
-			await touch(page, "button", "Send again")
-			await Bun.sleep(1000)
-			await page.unroute(/\/(event|message|inbox)(\?|$)/)
-		}
+	const gone = async (text: string) => {
 		await until("the offer to go away", async () => !/Maybe sent|Send again/.test(await words(page)))
 		await until("the text box to be empty", async () => !(await page.locator("textarea").evaluateAll((all) => all.map((one) => (one as HTMLTextAreaElement).value).join())).includes(text))
 		await Bun.sleep(1000)
 		expect([text, await sent(text)]).toEqual([text, 1])
 	}
+	const lose = (more = () => {}) =>
+		page.route("**/prompt", async (route) => {
+			await route.fetch()
+			more()
+			await route.abort("connectionreset")
+		})
+
+	// The computer gets the message, and the connection breaks before the phone hears of it.
+	await lose()
+	await write(page, "Trim the wick")
+	await touch(page, "button", /^Send/)
+	await until("the message at the computer", async () => (await sent("Trim the wick")) === 1)
+	await gone("Trim the wick")
+	await page.unroute("**/prompt")
+
+	// The same, and nothing gets through any more for a while. The user doesn't wait and sends it again.
+	await lose(() => void world.front.stop())
+	// The text box still has the keyboard.
+	await page.keyboard.insertText("Polish the lens")
+	await touch(page, "button", /^Send/)
+	await says(page, "Maybe sent")
+	expect(await sent("Polish the lens")).toBe(1)
+	await page.unroute("**/prompt")
+	await touch(page, "button", "Send again")
+	await Bun.sleep(1000)
+	world.front.start()
+	await touch(page, "button", "Send again").catch(() => {})
+	await gone("Polish the lens")
 	await context.close()
 })
 
@@ -267,6 +278,23 @@ test("a removed phone is asked to pair again, and keeps nothing", async () => {
 	expect(world.command("remove", names.at(-1)!).ok).toBe(true)
 	await page.getByLabel("Code from the computer").waitFor({ timeout: 60_000 })
 	expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([])
+	await context.close()
+})
+
+test("a phone asks about one that was paired after it, and can remove it", async () => {
+	const { page, context } = await world.paired()
+	const other = await world.phone()
+	await other.page.goto(world.url)
+	await other.page.getByLabel("Code from the computer").fill(world.code())
+	await other.page.getByRole("button", { name: "Pair" }).tap()
+	await other.page.getByText("Say on the computer that this device is yours").waitFor()
+	// As when the phone is unlocked.
+	await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")))
+	await page.getByText("Another phone was paired").waitFor()
+	await page.getByRole("button", { name: "Remove it" }).tap()
+	await page.locator("#ask").waitFor({ state: "hidden" })
+	await other.page.getByLabel("Code from the computer").waitFor()
+	await other.context.close()
 	await context.close()
 })
 
