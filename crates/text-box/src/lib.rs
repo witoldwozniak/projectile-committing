@@ -520,6 +520,14 @@ fn fullness<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     Some(button.label(says.clone()).help(says).child(words).on_press(open))
 }
 
+/// The shared icons have none, and a wave stands for voice beside it.
+static MICROPHONE: Icon = Icon {
+    name: "microphone",
+    view: 16.0,
+    body: "<path d=\"M8 1.8A2 2 0 0 1 10 3.8V7.5A2 2 0 0 1 6 7.5V3.8A2 2 0 0 1 8 1.8M3.5 7.5A4.5 4.5 0 0 0 12.5 7.5M8 \
+           12V14.2\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>",
+};
+
 fn microphone<H: TextBoxHost>(s: &H, session: &str) -> El {
     let look = s.look();
     let listening = s.text_box().listening.as_ref().filter(|listening| listening.session == session);
@@ -531,7 +539,7 @@ fn microphone<H: TextBoxHost>(s: &H, session: &str) -> El {
     };
     let color = if listening.is_some_and(|listening| listening.ready) { look.failed } else { look.muted };
     let here = session.to_owned();
-    glyph_button(look, &format!("dictate-{session}"), &says, &icons::WAVEFORM, color).on_press(
+    glyph_button(look, &format!("dictate-{session}"), &says, &MICROPHONE, color).on_press(
         move |s: &mut H, tx: &mut Tx| {
             dictation::toggle(s, &here);
             // Enter and Escape end it.
