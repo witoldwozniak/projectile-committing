@@ -509,7 +509,7 @@ impl Talk {
                 self.ask_about(text.clone());
             }
         }
-        self.sent = Some(0).filter(|_| !said.check && self.to.as_ref() == Some(&said.to));
+        self.sent = (!said.check && self.to.as_ref() == Some(&said.to)).then_some(0);
         self.todo.push(Do::Tell(Tell::Turn {
             to: said.to,
             text,
