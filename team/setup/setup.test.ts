@@ -175,7 +175,8 @@ let home: string
 beforeEach(() => {
 	home = mkdtempSync(join(tmpdir(), "projectile-committing-setup-"))
 	mkdirSync(join(home, "bin"))
-	for (const program of ["gh", "notify-send"]) {
+	// Not the real Claude Code, which takes long to answer.
+	for (const program of ["gh", "notify-send", "claude"]) {
 		writeFileSync(join(home, "bin", program), "#!/bin/sh\n")
 		chmodSync(join(home, "bin", program), 0o755)
 	}
