@@ -465,6 +465,21 @@ mod tests {
         }
     }
 
+    /// The harness gives it back just before it says that the conversation is gone.
+    #[test]
+    fn a_message_that_nobody_read_moves_too_when_its_conversation_is_deleted() {
+        let session = LIGHTHOUSE_COORDINATOR.to_owned();
+        let why = types::Refusal::Failed("The conversation was deleted before the agent read it.".into());
+        let (message, text) = ("msg_unread".to_owned(), "Also this".to_owned());
+        let back = Update::NotSent { session: session.clone(), message, text, files: Vec::new(), why };
+        let all: Vec<Update> = recorded().says.into();
+        let app = after_a_new_start(all.into_iter().chain([back, Update::Gone(session)]).collect());
+        assert_eq!(written(&app), "Oil the hinges");
+        let mut drawn = drawn(app, USUAL);
+        let words = host::words(&mut drawn);
+        assert!(words.contains("Also this") && words.contains("before the agent read it"), "{words}");
+    }
+
     #[test]
     fn nothing_is_sent_for_what_is_only_remembered() {
         let store = recordings::store(&recordings::lighthouse());

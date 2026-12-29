@@ -267,10 +267,16 @@ impl App {
 
     fn listen(&mut self, tx: &mut Tx) -> bool {
         self.take_in();
-        std::mem::take(&mut self.gone).iter().for_each(|session| self.move_words(session));
         let news = std::mem::take(&mut self.news);
         let mut changed = !news.is_empty();
         for update in &news {
+            // Messages that nobody read come back just before this, and move with the rest.
+            if let Update::Gone(session) = update
+                && let Some(at) = self.gone.iter().position(|gone| gone == session)
+            {
+                self.gone.remove(at);
+                self.move_words(session);
+            }
             if !projects::shows_itself(self, update) {
                 self.hear(update);
             }
