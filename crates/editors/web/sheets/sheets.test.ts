@@ -294,9 +294,10 @@ test("what the user took stays when the next cell was open already", async () =>
 })
 
 /** A sheet with "42" in a cell that is still open. */
-async function halfway() {
+async function halfway(first?: (page: Sheet["page"]) => Promise<void>) {
   const sheet = await open("costs.sheet.json", JSON.stringify(written))
   await ready(sheet, 1)
+  await first?.(sheet.page)
   await click(sheet, 5, 3)
   await sheet.page.keyboard.type("42")
   await until(() => sheet.stands().stands === "open", "an open cell counts as not saved")
@@ -348,17 +349,27 @@ test("an open cell is saved when its page goes", async () => {
   await sheet.close()
 })
 
-test("a cell that went with its page is spoken of", async () => {
-  const sheet = await halfway()
-  // Then it can't send anything on its way out.
-  const crashed = sheet.page.waitForEvent("crash")
-  sheet.page.goto("chrome://crash").catch(() => {})
-  await crashed
-  sheet.say("close costs.sheet.json")
-  await until(() => sheet.stands().stands === "closed", "it is closed")
-  expect(sheet.said()).toEqual(["What was still open in costs.sheet.json is lost: its page is gone."])
-  await sheet.close()
-})
+for (const [known, words] of [
+  [true, "What you were writing in costs.sheet.json isn't in the file. It stands above it when you open it again."],
+  [false, "What was still open in costs.sheet.json is lost: its page is gone."],
+] as const) {
+  test(`a cell that went with its page is spoken of, ${known ? "with its words kept" : "and that its words are lost"}`, async () => {
+    // The page tells the window what is in the cell a moment after it is typed. Here that has arrived, or never does.
+    const sheet = await halfway(async (page) => {
+      if (!known) await page.route("**/words?*", () => {})
+    })
+    if (known) await until(() => sheet.typed().some((words) => words.endsWith(": 42")), "the window has the words")
+    else expect(sheet.typed()).toEqual([])
+    // Then it can't send anything on its way out.
+    const crashed = sheet.page.waitForEvent("crash")
+    sheet.page.goto("chrome://crash").catch(() => {})
+    await crashed
+    sheet.say("close costs.sheet.json")
+    await until(() => sheet.stands().stands === "closed", "it is closed")
+    expect(sheet.said()).toEqual([words])
+    await sheet.close()
+  })
+}
 
 test("closing takes in the open cell of a file that was deleted", async () => {
   const sheet = await halfway()

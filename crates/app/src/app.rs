@@ -107,6 +107,8 @@ pub struct App {
     opened: Vec<String>,
     /// The last thing that went wrong outside a conversation.
     pub problem: Option<String>,
+    /// Something was said that may not be drawn yet.
+    said: bool,
     pub missing: crate::missing::Part,
     /// The person can see the window. The system says so when it changes.
     pub focused: bool,
@@ -189,6 +191,7 @@ impl App {
             by_chance: launch.by_chance,
             opened: Vec::new(),
             problem,
+            said: false,
             focused: false,
             lists: (false, false),
             gone: Vec::new(),
@@ -353,7 +356,9 @@ impl App {
         let (cards, swapped) = approvals::poll(self, tx);
         changed |= cards | conversation::poll(self, tx) | text_box_part::poll(self, tx);
         // Last, because each of them can give the keyboard to something.
-        changed | keyboard::poll(self, &swapped, tx)
+        changed |= keyboard::poll(self, &swapped, tx);
+        // No part has to remember that it said something.
+        changed | std::mem::take(&mut self.said)
     }
 
     /// A key that nothing with the focus took, and no menu. What isn't on screen doesn't get it.
@@ -1061,6 +1066,7 @@ impl Host for App {
     }
     fn say(&mut self, problem: String) {
         self.problem = Some(problem);
+        self.said = true;
     }
 }
 

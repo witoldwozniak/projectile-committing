@@ -3,6 +3,7 @@
 // automation that it made (../setups/automations.ts).
 
 import { afterAll, expect, test } from "bun:test"
+import { AsyncLocalStorage } from "node:async_hooks"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -97,12 +98,20 @@ function pretend(name: string, slow: () => number) {
 	const fake = {
 		records,
 		sessions,
+		get: storage.get,
 		/** Something happens in OpenCode. */
 		says: (type: string, data: object) => void said.push({ type, data }),
 		manager: undefined! as Manager,
 		load,
 		/** Hears of each step that the plugin wrote down, in the middle of what it does. */
 		wrote: undefined as ((key: string) => unknown) | undefined,
+		/** The Worker of a task that was made to start is there, and nothing of its start is left to do. */
+		async begun() {
+			await fake.manager.look()
+			for (const end = Date.now() + 5000; !(await storage.get(`begun:${TASK}`)) || (await storage.get(`start:${TASK}`)); await Bun.sleep(1)) if (Date.now() > end) throw new Error("The Worker didn't begin.")
+			// What it looked at in the end.
+			await fake.manager.look()
+		},
 		async stop() {
 			fake.wrote = undefined
 			leave()
@@ -572,8 +581,7 @@ test("the user's stop leaves nothing to ask, at whatever moment of a question it
 		try {
 			records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
 			records.save("user", TASK, 0, { project: PROJECT, goal: "x", check: "x", position: 1, state: "working", agent: "builder", permissions: "full_access", place: { folder } })
-			await fake.manager.look()
-			await Bun.sleep(20)
+			await fake.begun()
 			const { session } = records.records.get(TASK)!.fields as Task
 			const step = async (id: string) => {
 				const holds = await fake.manager.holds(session!)
@@ -624,3 +632,202 @@ test("the user's stop leaves nothing to ask, at whatever moment of a question it
 		expect(moments).toBeGreaterThan(3)
 	}
 }, 60_000)
+
+test("a click on the card counts at whatever moment it comes, and nobody asks a second time", async () => {
+	/** The user's start comes at the moment `at`, and the task `apart` moments after it, as the window saves them. */
+	const round = async (at: number, apart: number) => {
+		const fake = pretend(`click-${at}-${apart}`, () => 0)
+		const { records } = fake
+		const task = () => records.records.get(TASK)!
+		const change = (by: "user" | { agent: string }, fields: object) => expect(records.save(by, TASK, task().revision, { ...task().fields, ...fields })).toHaveProperty("record")
+		try {
+			records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+			records.save("user", TASK, 0, { project: PROJECT, goal: "x", check: "x", position: 1, state: "working", agent: "builder", permissions: "full_access", place: { folder } })
+			await fake.begun()
+			const { session } = task().fields as Task
+			change("user", { position: 2, goal: "y" })
+			change("user", { position: 3, goal: "y" })
+			const holds = await fake.manager.holds(session!)
+			expect(holds?.effect).toBe("ask")
+			const again: string[] = []
+			fake.manager.harness.again = async (_, request) => void again.push(request)
+			// Everything that is read or written from the card on counts as a moment.
+			let moments = 0
+			let clicked = false
+			const moment = () => {
+				if (clicked || (task().fields as Task).state !== "needs_user") return
+				const now = moments++
+				if (now === at) records.save("user", "event_click", 0, { project: PROJECT, task: TASK, who: "user", what: "started", text: "x", at: Date.now() })
+				if (now !== at + apart) return
+				clicked = true
+				change("user", { state: "working" })
+			}
+			const { tracker } = fake.manager
+			const all = tracker.all.bind(tracker)
+			tracker.all = async (kind: string) => {
+				moment()
+				const found = await all(kind)
+				moment()
+				return found as any
+			}
+			fake.wrote = moment
+			fake.says("permission.asked", { sessionID: session, id: "per_1", action: "shell", resources: ["x"], message: holds!.why })
+			// It looks meanwhile, too.
+			for (let looks = 0; looks < 6; looks++) {
+				await fake.manager.look()
+				await Bun.sleep(3)
+			}
+			if (!clicked) return false
+			const where = `${at} and ${apart}`
+			for (let looks = 0; looks < 3; looks++) await fake.manager.look()
+			const events = [...records.records.values()].filter(({ kind }) => kind === "event").map(({ fields }: any) => `${fields.what}: ${fields.text}`)
+			expect([where, events.filter((one) => one.startsWith("asked"))]).toEqual([where, ["asked: Go on like that? y"]])
+			expect([where, again, events.at(-1)]).toEqual([where, ["per_1"], "started: Goes on: y"])
+			return true
+		} finally {
+			await fake.stop()
+		}
+	}
+	for (const apart of [0, 1, 2, 3, 5, 8, 13]) {
+		let moments = 0
+		while (await round(moments, apart)) moments++
+		console.log(`${moments} moments, ${apart} apart`)
+		expect(moments).toBeGreaterThan(10)
+	}
+}, 120_000)
+
+test("a look that still has an older task forgets nothing that the user said since", async () => {
+	const fake = pretend("older", () => 0)
+	const { records } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		records.save("user", TASK, 0, { project: PROJECT, goal: "x", check: "", position: 1, state: "working", permissions: "full_access", place: { folder } })
+		const { tracker } = fake.manager
+		const older = await tracker.tasks()
+		await fake.begun()
+		// The plugin has filled in the check and the role meanwhile, and that isn't somebody else's change.
+		const { revision } = records.records.get(TASK)!
+		expect(await fake.get(`theirs:${TASK}`)).toMatchObject({ revision })
+		const tasks = tracker.tasks.bind(tracker)
+		tracker.tasks = async () => {
+			tracker.tasks = tasks
+			return older
+		}
+		await fake.manager.look()
+		expect(await fake.get(`theirs:${TASK}`)).toMatchObject({ revision })
+		// So what an agent changes after them is named, and nothing else.
+		const change = (by: "user" | { agent: string }, fields: object) => {
+			const now = records.records.get(TASK)!
+			expect(records.save(by, TASK, now.revision, { ...now.fields, ...fields })).toHaveProperty("record")
+		}
+		change("user", { state: "failed" })
+		await fake.manager.look()
+		change("user", { permissions: "ask_first" })
+		await fake.manager.look()
+		change({ agent: COORDINATOR }, { permissions: "full_access" })
+		await fake.manager.look()
+		records.save("user", "event_start", 0, { project: PROJECT, task: TASK, who: "user", what: "started", text: "x", at: Date.now() })
+		change("user", { state: "working" })
+		await fake.manager.look()
+		await Bun.sleep(20)
+		const { why } = [...records.records.values()].findLast(({ fields }: any) => fields.what === "asked")!.fields as any
+		expect(why).toStartWith("An agent may have changed this task since the last change of yours that was seen here. The permission mode is now “full_access”, and was “ask_first”. The rest is as it was then.")
+	} finally {
+		await fake.stop()
+	}
+})
+
+test("a Worker that is just replaced isn't measured by the task of the new one", async () => {
+	// The question about the first Worker begins at each write of the second one's start, and its `at`th reading waits until that is through.
+	for (const key of ["made:", "begun:", "followed:", "theirs:", "saving:", "heard:", "start:"]) {
+		for (let at = 0; ; at++) {
+			const fake = pretend(`replaced-${key.slice(0, -1)}-${at}`, () => 0)
+			const { records } = fake
+			const change = (fields: object) => {
+				const now = records.records.get(TASK)!
+				expect(records.save("user", TASK, now.revision, { ...now.fields, ...fields })).toHaveProperty("record")
+			}
+			try {
+				records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+				records.save("user", TASK, 0, { project: PROJECT, goal: "x", check: "x", position: 1, state: "working", agent: "builder", permissions: "full_access", place: { folder } })
+				await fake.begun()
+				const { session } = records.records.get(TASK)!.fields as Task
+				// The user puts it back, takes rights away and starts it again, so another Worker gets it.
+				change({ state: "next" })
+				await fake.manager.look()
+				change({ permissions: "ask_first" })
+				await fake.manager.look()
+				const [through, reached] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+				const { tracker } = fake.manager
+				const tasks = tracker.tasks.bind(tracker)
+				// Others read the tasks at the same time.
+				const question = new AsyncLocalStorage<true>()
+				let [waits, reads] = [false, 0]
+				tracker.tasks = async () => {
+					if (question.getStore() && reads++ === at) {
+						waits = true
+						reached.resolve()
+						await through.promise
+					}
+					return tasks()
+				}
+				let standing: ReturnType<typeof fake.manager.standing> | undefined
+				fake.wrote = async (written: string) => {
+					if (standing || !written.startsWith(key) || (records.records.get(TASK)!.fields as Task).session === session) return
+					standing = question.run(true, () => fake.manager.standing(session!))
+					await Promise.race([standing, reached.promise])
+				}
+				records.save("user", "event_start", 0, { project: PROJECT, task: TASK, who: "user", what: "started", text: "x", at: Date.now() })
+				change({ state: "working" })
+				await fake.begun()
+				expect((records.records.get(TASK)!.fields as Task).session).not.toBe(session)
+				through.resolve()
+				const now = (await standing)?.now
+				expect(`${key} ${at} ${now}`).not.toBe(`${key} ${at} runs`)
+				if (!waits) break
+			} finally {
+				await fake.stop()
+			}
+		}
+	}
+}, 60_000)
+
+test("a Worker whose server ended just after its conversation was made is known as one", async () => {
+	const fake = pretend("made", () => 0)
+	const { records } = fake
+	const change = (fields: object) => {
+		const now = records.records.get(TASK)!
+		expect(records.save("user", TASK, now.revision, { ...now.fields, ...fields })).toHaveProperty("record")
+	}
+	const says = (what: string) => records.save("user", `event_${what}`, 0, { project: PROJECT, task: TASK, who: "user", what, text: "x", at: Date.now() })
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		records.save("user", TASK, 0, { project: PROJECT, goal: "x", check: "x", position: 1, state: "working", agent: "builder", permissions: "full_access", place: { folder } })
+		const { harness } = fake.manager
+		const create = harness.create.bind(harness)
+		const ended = Promise.withResolvers<void>()
+		harness.create = async (...all) => {
+			await create(...all)
+			fake.load()
+			ended.resolve()
+		}
+		await fake.manager.look()
+		await ended.promise
+		const { session } = records.records.get(TASK)!.fields as Task
+		// The user stops it before the next server went on with the start, and starts it again.
+		says("failed")
+		change({ state: "failed" })
+		await fake.manager.look()
+		says("started")
+		change({ state: "working" })
+		await fake.manager.look()
+		await Bun.sleep(20)
+		expect((records.records.get(TASK)!.fields as Task).session).toBe(session!)
+		expect(fake.sessions.get(session!).time.busy).toBeGreaterThan(0)
+		expect(await fake.manager.standing(session!)).toMatchObject({ now: "runs" })
+		change({ state: "next" })
+		expect(await fake.manager.standing(session!)).toMatchObject({ now: "ended" })
+	} finally {
+		await fake.stop()
+	}
+})
