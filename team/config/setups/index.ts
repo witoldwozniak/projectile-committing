@@ -238,6 +238,7 @@ const plugin: Plugin.Plugin = {
 						await automations.made(id, event.sessionID)
 					}
 				}
+				shells.takeBack(event.status === "completed" ? JSON.stringify(event.result) : event.error.message)
 				// A command may have written a secret to a file, which another tool then reads.
 				if (event.status === "completed") event.result = without(event.result, hiding())
 			}))

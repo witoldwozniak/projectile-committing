@@ -188,19 +188,26 @@ test("two agents that start the same command each get their own shell, whichever
 	const [first, second] = [await prepared(), await prepared()]
 	expect(await run(first, "ses_two")).toBe("here ses_two\n")
 	// The end of one, also a refused one, takes nothing from the other.
-	await hooks.get("tool.execute.after")!({ ...two, status: "error" })
+	await hooks.get("tool.execute.after")!({ ...two, status: "error", error: { message: "No." } })
 	expect(await run(second, "ses_one")).toBe("here ses_one\n")
-	await hooks.get("tool.execute.after")!({ ...one, status: "error" })
+	await hooks.get("tool.execute.after")!({ ...one, status: "error", error: { message: "No." } })
+	// A shell that couldn't be started is named in the error, and is worth nothing from then on. The other one still is.
+	for (const each of [one, two]) await hooks.get("tool.execute.before")!(each)
+	const [named, waits] = [await prepared(), await prepared()]
+	await hooks.get("tool.execute.after")!({ ...one, status: "error", error: { message: `failed to spawn ${named.shell}` } })
+	expect(await run(named, "ses_one")).toContain("only OpenCode can start this shell")
+	expect(await run(waits, "ses_two")).toBe("here ses_two\n")
+	await hooks.get("tool.execute.after")!({ ...two, status: "error", error: { message: "No." } })
 	// One that ended well may still start its command in the background, also when the last one was refused.
 	for (const each of [one, two]) await hooks.get("tool.execute.before")!(each)
 	const background = await prepared()
 	await hooks.get("tool.execute.after")!({ ...one, status: "completed", result: {} })
-	await hooks.get("tool.execute.after")!({ ...two, status: "error" })
+	await hooks.get("tool.execute.after")!({ ...two, status: "error", error: { message: "No." } })
 	expect(await run(background, "ses_one")).toBe("here ses_one\n")
 	// Once all of them ended, nothing of them can start any more.
 	for (const each of [one, two]) await hooks.get("tool.execute.before")!(each)
 	const late = await prepared()
-	for (const each of [one, two]) await hooks.get("tool.execute.after")!({ ...each, status: "error" })
+	for (const each of [one, two]) await hooks.get("tool.execute.after")!({ ...each, status: "error", error: { message: "No." } })
 	expect(await run(late, "ses_one")).toContain("only OpenCode can start this shell")
 	// When nobody knows whether an automation asks, nothing starts.
 	breaks.part = "automation.list"
