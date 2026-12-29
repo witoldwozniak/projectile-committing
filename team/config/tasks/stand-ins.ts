@@ -393,7 +393,6 @@ export class World {
 		} else clearInterval(this.#delivery as ReturnType<typeof setInterval>)
 		this.#server?.kill()
 		await this.#server?.exited
-		if (process.env.KEEP_LOG) cpSync(join(this.home, "server.log"), process.env.KEEP_LOG)
 		await Promise.all([this.#model.stop(), this.tracker?.stop(), this.github.stop()])
 		rmSync(this.home, { recursive: true, force: true })
 	}

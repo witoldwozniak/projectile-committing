@@ -127,7 +127,11 @@ test("an attempt doesn't find the others, and doesn't publish", async () => {
 	attempt("wagtail-3", goal, commit("other"), { ...end("done", "Secret of the other."), wait: 1 })
 	world.answers.unshift({ model: "heron-2", said: `What to do:\n> ${goal}`, turns: [{ text: "One moment.", wait: 1500 }] })
 	const { attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL])
-	await until("the other to be done", async () => (await state(attempts[1]!)) === "done")
+	await until("the other to be done", async () => (await state(attempts[1]!)) === "done").catch(async (problem) => {
+		// It failed once on GitHub and never again, so it says what there is to know.
+		const all = await Promise.all(attempts.map(async (id) => ({ ...(await world.task(id)).fields, said: await sessionOf(id).then(heard).catch(String) })))
+		throw new Error(`${problem.message}. The attempts: ${JSON.stringify(all, null, 1)}\nThe server: ${world.log().split("\n").slice(-60).join("\n")}`)
+	})
 	const [mine, other] = await Promise.all(attempts.map(sessionOf))
 	const tree = (await world.info(other!)).location.directory as string
 	await world.idle(mine!)
