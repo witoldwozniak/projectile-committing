@@ -80,18 +80,21 @@ is taken away in the conversation.
 
 ## A sign-in for agents at Proton Pass
 
-Secrets are read with a token that opens only the vaults you pick, never with your own sign-in. The page "What agents have to
-work with" leads through it under "Secrets", with each command to copy and a check at the end. In short:
+Secrets are read with a sign-in that agents have for themselves, never with your own. The row "Secrets for agents" on the page
+**Set up** makes it with one click ([agents.ts](../../setup/agents.ts)), and says before what it does:
 
-```sh
-pass-cli agent create projectile-committing --expiration 3m --vault Agents
-```
+- It makes an agent at Proton Pass that opens exactly the items that your projects name, and counts for 3 months. A whole vault
+  would open too much: `Agents` has the team's token for GitHub.
+- It tries whether that one can read each secret, saves its token as `pass://Agents/projectile-committing-agents/token` or where
+  the page for all projects says, and the team uses it at once.
+- Then it deletes the ones from before, whose names are `projectile-committing` or begin with that and have a date. Until then
+  the old one works, so whatever goes wrong before that changes nothing.
 
-It prints a token once. Save it in Proton Pass, in the vault `Agents`, as an item `projectile-committing-agents` with a field
-`token`, or elsewhere, and name the place on the page for all projects.
+When a project names another secret, or one no more, the page says so and one more click opens or closes it.
 
-Then press "Check" on the page, and it counts at once. Without that it counts from the next start of the app. The new token is
-tried apart first, so one that is wrong never takes the place of one that works.
+You can also make one by hand, such as for whole vaults: `pass-cli agent create`, its token saved in that place, and "Check" on
+the page "What agents have to work with". The new token is tried apart first, so one that is wrong never takes the place of one
+that works. "Set up" says then that it may open more than your projects need, and replaces it only when you click.
 
 **Your own sign-in is used only when the app starts and when you press a button that says so.** At the start and with "Check" two
 commands run with it, and both only look:
@@ -100,10 +103,9 @@ commands run with it, and both only look:
 - `pass-cli agent list --output human`, which tells the day on which the token ends. The agents' sign-in can't ask for that.
 
 It is never used by itself, by a timer, for a new thread or because of an agent, and no secret of a project is read with it. No
-agent can bring about the click: the plugin's calls need the server's password, and no tool leads to them. What makes or changes
-something in Proton Pass is a command that you copy and run yourself, with one exception: "Save it in Proton Pass" on the page "Set
-up" saves the team's token for GitHub, and says before the click what it does ([accounts.ts](../../setup/accounts.ts)). Nothing
-here deletes anything there.
+agent can bring about the click: the plugin's calls need the server's password, and no tool leads to them. What makes, changes or
+deletes something in Proton Pass are two buttons on the page "Set up", for this and for the team's token for GitHub
+([accounts.ts](../../setup/accounts.ts)). Each says before the click what it does.
 
 `team/start.ts` hands the token and that list to the plugin in a call that needs the server's password, once the server is ready.
 The plugin keeps them in memory. They are in no file and not among the server's variables, because each MCP server gets those too.
@@ -115,10 +117,9 @@ gets it, and no other program that this OpenCode starts.
 
 **While a secret can't be read, no command of an agent runs in a project that has one.** The message names the secret and the page.
 
-**The token ends**, with the command above after 3 months. Then those commands stop until there is a new one:
-`pass-cli agent renew projectile-committing --expiration 3m`, saved in the place of the old one. The page shows the day, and the
-project's timeline says it a week before, both from the last start or "Check". When the list looks different from what the
-documentation of `pass-cli` says, the page says that the day isn't known.
+**The token ends** after 3 months. Then those commands stop until there is a new one: the same click makes it. The page shows the
+day, and the project's timeline says it a week before, both from the last start or click. When the list looks different from what
+the documentation of `pass-cli` says, the page says that the day isn't known.
 
 ## Try it
 
