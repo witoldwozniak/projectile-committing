@@ -40,6 +40,9 @@ pub struct Keyboard {
     waits_for_a_letter: Option<String>,
     /// What had the keyboard on a page without a chat is gone, a button or a field. No letter has a message to go to there.
     is_gone: bool,
+    /// They wrote in this thread, which works again, so its text box is gone and nothing has the keyboard. The rest goes there, too:
+    /// its chat shows what it keeps for the next time that the thread asks.
+    writes_on: Option<String>,
     /// So many frames the field of an answer was looked for since then.
     looked: u8,
     /// The person pressed something since the window was drawn last. When nothing has the keyboard then, they let go of it,
@@ -92,7 +95,7 @@ pub fn heard(window: El) -> El {
             s.keyboard.begins_a_line = false;
             s.keyboard.clicked_in = parts(s).into_iter().filter(|part| tx.is_hovered(part)).collect();
             (s.keyboard.moved, s.keyboard.pressed, s.keyboard.waits_for_a_letter) = (None, None, None);
-            s.keyboard.is_gone = false;
+            (s.keyboard.is_gone, s.keyboard.writes_on) = (false, None);
         })
         .on_key_preview(|s: &mut App, pressed, tx: &mut Tx| {
             s.keyboard.acts.set(true);
@@ -115,7 +118,7 @@ pub fn heard(window: El) -> El {
         .on_focus_within_change(|s: &mut App, has, _: &mut Tx| {
             s.keyboard.lost = !has && !s.keyboard.acts.get();
             if has {
-                (s.keyboard.waits_for_a_letter, s.keyboard.is_gone) = (None, false);
+                (s.keyboard.waits_for_a_letter, s.keyboard.is_gone, s.keyboard.writes_on) = (None, false, None);
             }
         })
 }
@@ -391,6 +394,11 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if wakes(s, ev, tx) {
         return true;
     }
+    if let Some(thread) =
+        s.keyboard.writes_on.clone().filter(|_| tx.focused_path().is_none() && approvals::types_words(ev))
+    {
+        return approvals::writes_on(s, &thread, ev);
+    }
     if !(s.keyboard.lost || s.keyboard.on_its_way || s.keyboard.is_unaware()) {
         return false;
     }
@@ -541,6 +549,9 @@ fn hand_over(s: &mut App, chat: String, tx: &mut Tx) {
     }
     if to_card(s, &chat, tx) {
         return;
+    }
+    if s.keyboard.place.as_ref().is_some_and(is_text_box) && !s.writes_in(&chat) {
+        s.keyboard.writes_on = Some(chat.clone());
     }
     match s.keyboard.place.take_if(|place| place.answers) {
         Some(Place { path, written, .. }) => {

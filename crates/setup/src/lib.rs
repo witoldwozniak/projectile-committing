@@ -4,7 +4,9 @@
 use std::collections::{HashMap, HashSet};
 
 use look::Look;
+use look::motion::TOO_SOON;
 use rune::{TextEdit, Tx};
+use rune_core::time::Instant;
 use serde::{Deserialize, Serialize};
 
 mod scenes;
@@ -183,6 +185,8 @@ pub struct State {
     unfolded: HashSet<String>,
     /// The row whose command was copied last.
     copied: Option<String>,
+    /// When the button of a row began to do something else than before.
+    changed: HashMap<String, Instant>,
     /// Why nothing can be said about this computer.
     broken: Option<String>,
 }
@@ -265,6 +269,10 @@ pub fn hear<H: SetupHost>(s: &mut H, tell: Tell) {
         Tell::Rows { rows } => {
             let before = state.rows.take().unwrap_or_default();
             for row in &rows {
+                let does = |row: &Row| (row.state, row.button.clone(), row.shows.clone());
+                if before.iter().any(|one| one.id == row.id && does(one) != does(row)) {
+                    state.changed.insert(row.id.clone(), Instant::now());
+                }
                 // It may have come in another way, and then what went wrong before is over.
                 if row.state == Is::There {
                     state.problems.remove(&row.id);
@@ -324,9 +332,13 @@ fn change<H: SetupHost>(s: &mut H, id: &str) {
     }
 }
 
-/// Does what the button of the row `id` says, with what stands in its fields.
+/// Does what the button of the row `id` says, with what stands in its fields. Whoever presses it right after it got other words
+/// read the ones from before.
 fn act<H: SetupHost>(s: &mut H, id: &str) {
     let state = s.setup_mut();
+    if state.changed.get(id).is_some_and(|since| since.elapsed() < TOO_SOON) {
+        return;
+    }
     let row = state.rows.iter().flatten().find(|row| row.id == id);
     let Some(row) = row.filter(|_| state.does.is_none()) else { return };
     let edits = &mut state.edits;
