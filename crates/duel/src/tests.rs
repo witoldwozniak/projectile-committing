@@ -612,3 +612,278 @@ fn a_second_press_before_the_next_frame_finds_nothing_and_ends_nothing() {
         assert_eq!(saved(&drawn.state), [], "{key}");
     }
 }
+
+/// The key of what has the keyboard.
+fn has_keyboard(drawn: &rune::Runtime<Window>) -> String {
+    let on = drawn.elements().into_iter().find(|one| one.focused && !one.exiting);
+    on.and_then(|one| one.key).unwrap_or_default().to_string()
+}
+
+fn goes_to(drawn: &mut rune::Runtime<Window>, button: &str) {
+    let to = button.to_owned();
+    drawn.update(move |_, tx| tx.focus(to, true));
+    look(drawn);
+    assert_eq!(has_keyboard(drawn), button);
+}
+
+/// Presses a key and lets it go, and waits until nothing moves any more.
+fn press(drawn: &mut rune::Runtime<Window>, key: rune::Key, mods: rune::Mods) {
+    drawn.key(rune::KeyEvent { key: key.clone(), mods });
+    drawn.key_up(rune::KeyEvent { key, mods });
+    look(drawn);
+    for _ in 0..40 {
+        drawn.frame(1.0 / 60.0);
+    }
+}
+
+fn space(drawn: &mut rune::Runtime<Window>) {
+    press(drawn, rune::Key::Text(" ".into()), rune::Mods::NONE);
+}
+
+#[test]
+fn a_question_has_the_keyboard_on_back_and_back_gives_it_to_the_button_that_asked() {
+    type Scene = fn(Look) -> Window;
+    let all: [(Scene, &str); 4] =
+        [(waits, "duel-tie"), (waits, "duel-none"), (waits, "duel-best-C"), (runs, "duel-give-up")];
+    for (scene, button) in all {
+        let mut drawn = draw(scene(Look::dark()), SIZE, one);
+        read(&mut drawn);
+        goes_to(&mut drawn, button);
+        space(&mut drawn);
+        assert_eq!(has_keyboard(&drawn), "duel-back", "{button}");
+        drawn.state.clock += 0.6;
+        space(&mut drawn);
+        assert_eq!((has_keyboard(&drawn).as_str(), choices(&drawn.state)), (button, vec![]));
+        drawn.state.clock += 0.6;
+        space(&mut drawn);
+        drawn.state.clock += 0.6;
+        press(&mut drawn, rune::Key::Tab, rune::Mods::NONE);
+        assert_eq!(has_keyboard(&drawn), "duel-sure");
+        space(&mut drawn);
+        assert_eq!(choices(&drawn.state).len(), 1, "{button}");
+    }
+}
+
+/// As large as a window of 1200 by 800 is with everything at 150 % and at 200 %, a wide one of 720, and between them.
+const SIZES: [(f32, f32); 6] =
+    [(800.0, 533.0), (600.0, 400.0), (640.0, 360.0), (1280.0, 720.0), (800.0, 640.0), (900.0, 470.0)];
+
+/// What has the keyboard, and whether the dialog shows all of it.
+fn on(drawn: &rune::Runtime<Window>) -> (String, bool) {
+    let all = drawn.elements();
+    let on = all.iter().find(|one| one.focused && !one.exiting).expect("the dialog keeps the keyboard");
+    // What is focused in a field is its whole text, also the lines that the field doesn't show.
+    let field = ["duel-goal", "duel-check"].into_iter().find(|field| on.path.contains(field));
+    let key = |key: &str| all.iter().find(|one| one.key.as_deref() == Some(key)).expect("it is there");
+    let [_, top, _, high] = field.map_or(on, key).rect;
+    let [_, from, _, room] = key("duel-form").rect;
+    let is_shown = !on.path.contains("duel-form") || (top >= from - 0.5 && top + high <= from + room + 0.5);
+    (on.path.to_string(), is_shown)
+}
+
+/// The dialog with a suggestion, in a project with many models of several providers.
+fn suggested(size: (f32, f32)) -> rune::Runtime<Window> {
+    let mut drawn = draw(empty(Look::dark()), size, page);
+    suggest(&mut drawn.state);
+    scenes::more_models(&mut drawn.state);
+    drawn.update(|s, _| start::from_suggestion(s, "duel_bell"));
+    look(&mut drawn);
+    (0..40).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    drawn
+}
+
+#[test]
+fn whatever_has_the_keyboard_in_the_dialog_is_in_sight() {
+    let shift = rune::Mods { shift: true, ..rune::Mods::NONE };
+    for size in SIZES {
+        let mut drawn = suggested(size);
+        // Longer than the field gets.
+        change(&mut drawn, |form| {
+            form.goal = rune::TextEdit::new("Look there\n".repeat(12).trim_end());
+            form.check = form.goal.clone();
+        });
+        let mut seen = std::collections::BTreeSet::new();
+        for mods in std::iter::repeat_n(rune::Mods::NONE, 45).chain(std::iter::repeat_n(shift, 45)) {
+            press(&mut drawn, rune::Key::Tab, mods);
+            let (path, is_shown) = on(&drawn);
+            assert!(is_shown, "{path} at {size:?}");
+            // What it uses up stands below, and takes more room with each provider.
+            if path.contains("duel-model-") && !path.contains("effort") {
+                for _ in 0..if mods == shift { 1 } else { 2 } {
+                    space(&mut drawn);
+                    let (after, is_shown) = on(&drawn);
+                    assert!(is_shown && after == path, "{path} after it was picked at {size:?}");
+                }
+            }
+            seen.insert(path);
+        }
+        for part in ["duel-goal", "duel-check", "duel-kind-bug", "duel-model-", "-effort", "duel-mode-3", "duel-begin"]
+        {
+            assert!(seen.iter().any(|path| path.contains(part)), "{part}: {seen:#?}");
+        }
+
+        // Also when the wheel scrolled the form away under it.
+        goes_to(&mut drawn, "duel-model-pond/heron-2");
+        let form = drawn.elements().into_iter().find(|one| one.key.as_deref() == Some("duel-form")).unwrap();
+        let [x, y, ..] = form.rect;
+        drawn.wheel(x + 5.0, y + 5.0, 2000.0);
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        press(&mut drawn, rune::Key::Tab, rune::Mods::NONE);
+        assert!(on(&drawn).1, "at {size:?}");
+    }
+}
+
+#[test]
+fn whoever_opens_the_dialog_writes_what_to_do_and_sees_it() {
+    for size in SIZES {
+        let mut drawn = suggested(size);
+        for again in [None, Some("with a key"), Some("with the mouse")] {
+            if let Some(how) = again {
+                goes_to_field(&mut drawn, "duel-kind");
+                match how {
+                    "with a key" => press(&mut drawn, rune::Key::Escape, rune::Mods::NONE),
+                    _ => click(&mut drawn, "duel-cancel"),
+                }
+                drawn.update(|s, _| start::from_suggestion(s, "duel_bell"));
+                look(&mut drawn);
+                (0..40).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+            }
+            let (path, is_shown) = on(&drawn);
+            assert!(path.contains("duel-goal") && is_shown, "{path} at {size:?}, again: {again:?}");
+            press(&mut drawn, rune::Key::Text("!".into()), rune::Mods::NONE);
+            let form = drawn.state.part.state.start.as_ref().unwrap();
+            assert!(
+                form.goal.text.ends_with('!') && form.kind.text == "bug",
+                "{} | {}",
+                form.goal.text,
+                form.kind.text
+            );
+        }
+    }
+}
+
+/// The rights stand at its end.
+#[test]
+fn all_that_a_duel_uses_up_can_be_read_with_the_keyboard() {
+    for (size, fits) in [((640.0, 360.0), false), ((600.0, 400.0), false), (SIZE, true)] {
+        let mut drawn = suggested(size);
+        for model in ["meadow/reed-4", "brook-0/minnow-0", "brook-1/minnow-3", "brook-2/minnow-6"] {
+            goes_to(&mut drawn, &format!("duel-model-{model}"));
+            space(&mut drawn);
+        }
+        let place = |drawn: &rune::Runtime<Window>, key: &str| {
+            let all = drawn.elements();
+            all.iter().find(|one| one.key.as_deref() == Some(key)).expect("it is there").rect
+        };
+        let is_read = |drawn: &rune::Runtime<Window>| {
+            let ([_, top, _, high], [_, from, _, room]) = (place(drawn, "duel-may"), place(drawn, "duel-uses"));
+            top >= from - 0.5 && top + high <= from + room + 0.5
+        };
+        assert_eq!(is_read(&drawn), fits, "{size:?}");
+        let [_, top, _, high] = place(&drawn, "duel-begin");
+        assert!(top + high <= size.1, "{size:?}");
+        let there = (0..45).any(|_| {
+            press(&mut drawn, rune::Key::Tab, rune::Mods::NONE);
+            has_keyboard(&drawn) == "duel-uses"
+        });
+        assert!(there);
+        (0..10).for_each(|_| press(&mut drawn, rune::Key::Down, rune::Mods::NONE));
+        assert!(is_read(&drawn), "{size:?}");
+    }
+}
+
+/// With Tab, as somebody who has only the keyboard.
+fn goes_to_field(drawn: &mut rune::Runtime<Window>, field: &str) {
+    let there = (0..60).any(|_| {
+        press(drawn, rune::Key::Tab, rune::Mods::NONE);
+        on(drawn).0.contains(&format!("/{field}/"))
+    });
+    assert!(there, "{field}");
+}
+
+#[test]
+fn what_is_written_in_the_dialog_is_there_the_next_time() {
+    let mut drawn = draw(home(Look::dark()), SIZE, page);
+    let open = |drawn: &mut rune::Runtime<Window>| {
+        drawn.update(start::open);
+        look(drawn);
+    };
+    open(&mut drawn);
+    for (field, words) in [("duel-goal", "Paint the door"), ("duel-kind", "color")] {
+        click(&mut drawn, field);
+        press(&mut drawn, rune::Key::Text(words.into()), rune::Mods::NONE);
+    }
+    click(&mut drawn, "duel-model-pond/heron-2");
+    click(&mut drawn, "duel-mode-2");
+    let there = |drawn: &rune::Runtime<Window>| {
+        let form = drawn.state.part.state.start.as_ref().expect("it is open");
+        format!("{} | {} | {:?} | {:?}", form.goal.text, form.kind.text, form.models, form.permissions)
+    };
+    let before = there(&drawn);
+    assert!(before.contains("Paint the door") && before.contains("color") && before.contains("heron-2"), "{before}");
+    press(&mut drawn, rune::Key::Escape, rune::Mods::NONE);
+    assert!(drawn.state.part.state.start.is_none());
+    // A suggestion is something else, and keeps its own.
+    drawn.update(|s, _| start::from_suggestion(s, "duel_bell"));
+    look(&mut drawn);
+    let suggested = there(&drawn);
+    assert!(!suggested.contains("Paint"), "{suggested}");
+    click(&mut drawn, "duel-model-meadow/reed-4");
+    let changed = there(&drawn);
+    drawn.pointer_down(4.0, 4.0);
+    drawn.pointer_up(4.0, 4.0);
+    look(&mut drawn);
+    assert!(drawn.state.part.state.start.is_none(), "a click beside it");
+    open(&mut drawn);
+    assert_eq!(there(&drawn), before);
+    click(&mut drawn, "duel-cancel");
+    drawn.update(|s, _| start::from_suggestion(s, "duel_bell"));
+    look(&mut drawn);
+    assert_eq!(there(&drawn), changed);
+    assert!(!words(&mut drawn).contains("The agent has changed its suggestion"));
+    click(&mut drawn, "duel-cancel");
+    // The agent has another idea, which is in the task and not in the duel.
+    let Some(Content::Task(task)) = drawn.state.store.records.get("task_bell").map(|record| record.content.clone())
+    else {
+        panic!()
+    };
+    let task = types::tracker::Task { goal: "Take the bell off".into(), ..*task };
+    record(&mut drawn.state, "task_bell", Author::Agent("ses_coordinator".into()), Content::Task(Box::new(task)));
+    drawn.update(|s, _| start::from_suggestion(s, "duel_bell"));
+    look(&mut drawn);
+    assert!(there(&drawn).starts_with("Take the bell off") && !there(&drawn).contains("reed-4"));
+    assert!(words(&mut drawn).contains("The agent has changed its suggestion"));
+    click(&mut drawn, "duel-cancel");
+
+    // Whoever empties it finds it empty, and rights alone are kept too.
+    open(&mut drawn);
+    change(&mut drawn, |form| {
+        (form.goal, form.kind) = (rune::TextEdit::new(""), rune::TextEdit::new(" "));
+        form.models.clear();
+    });
+    click(&mut drawn, "duel-cancel");
+    open(&mut drawn);
+    assert!(there(&drawn).ends_with("| [] | Some(AcceptEdits)"), "{}", there(&drawn));
+    change(&mut drawn, |form| form.permissions = None);
+    click(&mut drawn, "duel-cancel");
+    assert!(!drawn.state.part.state.kept.contains_key(scenes::HOME));
+}
+
+fn change(drawn: &mut rune::Runtime<Window>, change: fn(&mut start::Form)) {
+    change(drawn.state.part.state.start.as_mut().expect("it is open"));
+    look(drawn);
+}
+
+#[test]
+fn a_duel_that_was_started_leaves_an_empty_dialog() {
+    let mut drawn = draw(home(Look::dark()), SIZE, page);
+    drawn.update(|s, _| start::from_suggestion(s, "duel_bell"));
+    read(&mut drawn);
+    click(&mut drawn, "duel-begin");
+    drawn.update(|s, tx| {
+        let ticket = last(s);
+        crate::hear_tracker(s, &tracker::Update::Done(ticket));
+        crate::poll(s, tx);
+    });
+    assert!(drawn.state.part.state.start.is_none() && drawn.state.part.state.kept.is_empty());
+}
