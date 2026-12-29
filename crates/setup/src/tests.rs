@@ -249,3 +249,35 @@ fn a_letter_right_after_the_row_went_ends_nothing() {
     let edits = &drawn.state.state.edits;
     assert!(edits.iter().filter(|((row, _), _)| row == "github_token").all(|(_, edit)| edit.is_secure()));
 }
+
+fn types(drawn: &mut Runtime<Window>, words: &str) {
+    for letter in words.chars() {
+        drawn.key(KeyEvent { key: Key::Text(letter.to_string()), mods: Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+    }
+}
+
+fn text(drawn: &Runtime<Window>, row: &str, field: &str) -> String {
+    drawn.state.state.edits[&(row.to_owned(), field.to_owned())].text.clone()
+}
+
+/// The name was the last that they wrote, and its fields went when it was saved. They come back while the token is typed,
+/// which everybody could read there.
+#[test]
+fn a_field_that_comes_back_takes_the_keyboard_from_no_token() {
+    let mut drawn = open(first(Look::dark()));
+    typed(&mut drawn, "setup-git-name", "Ada");
+    drawn.update(|s, _| crate::act(s, "git"));
+    drawn.update(|s, _| {
+        hear(s, there());
+        hear(s, Tell::Ended { id: "git".into(), problem: None });
+    });
+    drawn.frame(0.1);
+    assert!(drawn.find("setup-git-name").is_none());
+    typed(&mut drawn, "setup-github_token-token", "lamp");
+    drawn.update(|s, _| hear(s, tell("rows")));
+    drawn.frame(0.1);
+    assert!(drawn.find("setup-git-name").is_some());
+    types(&mut drawn, "oil");
+    assert_eq!((text(&drawn, "git", "name"), text(&drawn, "github_token", "token")), (String::new(), "lampoil".into()));
+}
