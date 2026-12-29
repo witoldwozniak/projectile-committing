@@ -349,9 +349,10 @@ pub(crate) enum Heard {
         session: String,
         answer: Result<Messages, WireError>,
     },
-    /// A change of the messages that wait came to its end, well or not.
+    /// A change of the messages that wait came to its end, well or not. `touched`: some of them were taken out for it.
     Requeued {
         session: String,
+        touched: bool,
     },
     Queue {
         session: String,
@@ -449,6 +450,12 @@ pub(crate) fn connect(server: Server, computer: Option<Arc<dyn Computer>>, waker
         if let What::Stop { on_way, going, .. } = &call.what {
             // At once, so that one that waits its turn isn't sent at all.
             on_way.iter().map(|message| &message.id).chain(going).for_each(|message| shared.stop(message));
+        }
+        match &call.what {
+            What::Stop { session, .. } => shared.halt(session),
+            What::Send { session, .. } | What::Tell { session, wake: true, .. } => shared.wake(session),
+            What::GoOn(go_on) => shared.wake(&go_on.session),
+            _ => {}
         }
         if let What::GoOn(go_on) = &call.what {
             // One after a restart has the same id each time. A stop from before this doesn't count.
@@ -686,10 +693,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             let answers = guard::who_answers_now(server, &directory).await;
             vec![Heard::AnswersNow { directory, answers }]
         }
-        What::Requeue { session, change, runs } => {
-            let done = Heard::Requeued { session: session.clone() };
-            [done].into_iter().chain(requeue(server, ticket, session, change, runs).await).collect()
-        }
+        What::Requeue { session, change, runs } => requeue(server, shared, ticket, session, change, runs).await,
         What::Tell { session, id, text, label, wake } => {
             if let Err(stopped) = guard(server, shared, &session, None, None, Instant::now(), Some(&id)).await {
                 return vec![refused(ticket, stopped.why())];
@@ -1382,15 +1386,23 @@ async fn has_model(
     }
 }
 
-async fn requeue(server: &Server, ticket: Option<Ticket>, session: String, change: Requeue, runs: bool) -> Vec<Heard> {
+async fn requeue(
+    server: &Server,
+    shared: &Shared,
+    ticket: Option<Ticket>,
+    session: String,
+    change: Requeue,
+    runs: bool,
+) -> Vec<Heard> {
+    let end = |touched| Heard::Requeued { session: session.clone(), touched };
     let rows = match inbox(server, &session).await {
         Ok(rows) => rows,
-        Err(error) => return vec![refused(ticket, refusal(&error))],
+        Err(error) => return vec![end(false), refused(ticket, refusal(&error))],
     };
     let rows: Vec<Value> = rows.into_iter().filter(|row| row["type"] == "user").collect();
     let Some(again) = requeued(rows, change) else {
         let why = "The messages that wait have changed since: the agent may have read one.";
-        return vec![refused(ticket, Refusal::Changed(why.into()))];
+        return vec![end(false), refused(ticket, Refusal::Changed(why.into()))];
     };
     // All are taken out before the first goes back in, so the agent can't read them in the wrong order. One that it read
     // in between isn't added a second time, because the server knows its id.
@@ -1409,15 +1421,25 @@ async fn requeue(server: &Server, ticket: Option<Ticket>, session: String, chang
             }
         }
     }
-    let mut heard = Vec::new();
+    let mut heard = vec![end(!out.is_empty())];
+    let mut woke = false;
     for row in &out {
-        let body = Some(prompt_again(row, runs));
+        // The person may have stopped the agent since.
+        let wakes = runs && !shared.is_halted(&session);
+        woke |= wakes;
+        let body = Some(prompt_again(row, wakes));
         if let Err(error) = put_back(server, &session, body).await {
             // It's nowhere now, so it goes back to the person.
             let UserMessage { id, text, files, .. } = lost(row);
             let (session, why) = (session.clone(), refusal(&error));
             heard.push(Heard::Update(Update::NotSent { session, message: id, text, files, why }));
             failed = Some(error);
+        }
+    }
+    if woke && shared.is_halted(&session) {
+        // One went back just before that, and the agent began with it.
+        if let Err(error) = server.interrupt(&session).await {
+            heard.push(refused(None, refusal(&error)));
         }
     }
     heard.push(match failed {
@@ -2488,6 +2510,82 @@ pub(crate) mod tests {
         let file = Attachment { name: "a.txt".into(), mime: "text/plain".into(), data: Some("aGk=".into()) };
         assert_eq!((message.as_str(), text.as_str(), &files[..]), ("a", "a", &[file][..]));
         assert!(matches!(told[1], Update::Refused { why: Refusal::Unsure(_), .. }), "{told:?}");
+    }
+
+    /// The person changes what waits and stops the agent right after. Neither what is still out nor what went back a moment
+    /// before may wake it again.
+    #[test]
+    fn a_stop_right_after_a_change_lets_nothing_that_waits_begin() {
+        for slow in ["DELETE", "POST"] {
+            let resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let kept = resumed.clone();
+            let (server, asked) = heard_by(move |_, words, body| {
+                if words.starts_with("POST") && words.contains("/prompt") {
+                    kept.lock().unwrap().push(body["resume"].clone());
+                }
+                if words.starts_with(slow) && !words.contains("/interrupt") {
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                let rows = if words.contains("/inbox") { json!([row("a"), row("b")]) } else { json!({}) };
+                Some((200, json!({"data": rows})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let change = Requeue::Order(vec!["b".into(), "a".into()]);
+            calls(Call { ticket: Some(Ticket(1)), what: What::Requeue { session: "s".into(), change, runs: true } });
+            while !asked.lock().unwrap().iter().any(|asked| asked.starts_with(slow)) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let what = What::Stop { session: "s".into(), on_way: Vec::new(), going: Vec::new(), mark: None };
+            calls(Call { ticket: Some(Ticket(2)), what });
+            let mut done = 0;
+            while done < 2 {
+                done += usize::from(matches!(
+                    heard.recv_timeout(Duration::from_secs(20)).unwrap(),
+                    Heard::Update(Update::Done(_))
+                ));
+            }
+            // The one that was on its way when the person stopped the agent could still wake it.
+            let first = slow == "POST";
+            assert_eq!(*resumed.lock().unwrap(), [json!(first), json!(false)], "{slow}");
+            let asked = asked.lock().unwrap();
+            let last = |what: &str| asked.iter().rposition(|asked| asked.contains(what)).unwrap();
+            assert!(!first || last("/interrupt") > last("/prompt"), "it is stopped once more: {asked:?}");
+        }
+    }
+
+    /// The Stop from before counts no more once the person wants the agent to work.
+    #[test]
+    fn what_waits_goes_back_to_an_agent_that_works_again_after_a_stop() {
+        let tell = |wake| What::Tell { session: "s".into(), id: "t".into(), text: "Go".into(), label: None, wake };
+        let prompt = TheirPrompt { id: Some("m".into()), text: "Go".into(), ..TheirPrompt::default() };
+        let send = What::Send { session: "s".into(), permissions: None, prompt: prompt.into(), unnamed: false };
+        let why = Why::Asked { over: None };
+        let (id, model, waiting) = ("g".into(), None, None);
+        let went_on = What::GoOn(GoOn { session: "s".into(), stop: false, id, model, waiting, why, failed: 0 }.into());
+        for (then, resumes) in [(send, true), (tell(true), true), (went_on, true), (tell(false), false)] {
+            let resumed = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let kept = resumed.clone();
+            let (server, _) = heard_by(move |_, words, body| {
+                if words.starts_with("POST") && words.ends_with("/prompt b") {
+                    kept.lock().unwrap().push(body["resume"].clone());
+                }
+                let rows = if words.contains("/inbox") { json!([row("a"), row("b")]) } else { json!({"id": "m"}) };
+                Some((200, json!({"data": rows})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            calls(Call {
+                ticket: None,
+                what: What::Stop { session: "s".into(), on_way: Vec::new(), going: Vec::new(), mark: None },
+            });
+            calls(Call { ticket: None, what: then });
+            let change = Requeue::Order(vec!["b".into(), "a".into()]);
+            calls(Call { ticket: Some(Ticket(1)), what: What::Requeue { session: "s".into(), change, runs: true } });
+            while !matches!(
+                heard.recv_timeout(Duration::from_secs(20)).unwrap(),
+                Heard::Update(Update::Done(Ticket(1)) | Update::Refused { ticket: Ticket(1), .. })
+            ) {}
+            assert_eq!(*resumed.lock().unwrap(), [json!(resumes)]);
+        }
     }
 
     /// Only a refusal that isn't `Unsure` means that nothing was done.

@@ -126,6 +126,8 @@ pub struct Shared {
     known: Mutex<HashMap<Place, Vec<Value>>>,
     /// Messages on their way that the person stopped, also those that tell an agent to go on.
     stopped: Mutex<HashSet<String>>,
+    /// Sessions whose agent the person stopped, until they want it to work again. What waits must not wake it.
+    halted: Mutex<HashSet<String>>,
     /// Tells the window something while a call goes on.
     aside: Option<Box<dyn Fn(Heard) + Send + Sync>>,
     /// What the person was told last that a step back or forward would overwrite, by session, with the message to go back
@@ -176,6 +178,18 @@ impl Shared {
     /// It is wanted again.
     pub fn begin(&self, message: &str) {
         hold(&self.stopped).remove(message);
+    }
+
+    pub fn halt(&self, session: &str) {
+        hold(&self.halted).insert(session.to_owned());
+    }
+
+    pub fn wake(&self, session: &str) {
+        hold(&self.halted).remove(session);
+    }
+
+    pub fn is_halted(&self, session: &str) -> bool {
+        hold(&self.halted).contains(session)
     }
 
     pub fn is_stopped(&self, message: &str) -> bool {

@@ -275,6 +275,27 @@ fn a_conversation_from_before_gets_the_agent_with_the_next_message() {
     }
 }
 
+/// The person changes what waits and stops the agent in the same moment. The adapter still has the messages in its hands then.
+#[test]
+fn a_stop_right_after_a_change_leaves_the_messages_waiting() {
+    let mut live = start(&answers(&[("Work", slow(30)), ("", json!({"text": "Yes."}))]));
+    let session = live.say_first("Work");
+    until_text(&mut live, &session);
+    let ids: Vec<String> = ["one", "two"].map(|text| live.say(&session, text, When::Queued)).into();
+    live.until("the server", |live| live.told.iter().filter(|t| matches!(t.update, Update::Sent { .. })).count() == 3);
+    let (message, text) = (ids[0].clone(), "first".to_owned());
+    let change = live.send(Command::Rewrite { session: session.clone(), message, text });
+    let stop = live.send(Command::Stop { session: session.clone() });
+    live.answer(stop);
+    live.answer(change);
+    live.until("the end of the run", |live| !live.store.works(&session));
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    live.listen();
+    let queue = [("first".to_owned(), When::Queued), ("two".to_owned(), When::Queued)];
+    assert_eq!(waiting(&live, &session), queue, "they wait for the person");
+    assert!(!live.store.works(&session));
+}
+
 #[test]
 fn a_run_can_be_stopped() {
     let mut live = start(&turns("Talk", json!([{"text": "And so on. ".repeat(500)}])));
