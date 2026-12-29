@@ -994,7 +994,7 @@ export class Manager {
 			// It holds as long as the event is there. The window takes it back when it hears that there was nothing to stop.
 			// The task may have ended between the reading of the record and that of the user's word, so it is read once more.
 			if (await this.#cameLate((await this.#task(id)) ?? record, word)) return true
-			await this.#storage.set(`stop:${id}`, "new")
+			await this.#stopped(id, "user")
 			return true
 		}
 		const ours = await this.#storage.get(`state:${id}`)
@@ -1010,8 +1010,21 @@ export class Manager {
 				return false
 			}
 		}
-		await this.#storage.set(`stop:${id}`, "new")
+		await this.#stopped(id, (await this.#endedRightHere(record)) ? changed.by : undefined)
 		return true
+	}
+
+	/** Remembers a stop that nobody carried out yet, and by whom it was, when that is known. Later the record may say something else. */
+	async #stopped(id: string, by: Author | undefined) {
+		await this.#storage.set(`stopper:${id}`, by ?? "")
+		await this.#storage.set(`stop:${id}`, "new")
+	}
+
+	/** Whether the last change of a task is the one that ended it. When more was changed between two looks, that isn't known, and only
+	 * the last change says who made it. */
+	async #endedRightHere({ id, changed_from }: Kept<Task>): Promise<boolean> {
+		const open = (await this.#storage.get(`open:${id}`)) as unknown as { revision: number; history: string } | undefined
+		return open !== undefined && open.history === this.tracker.history && open.revision === changed_from
 	}
 
 	async #word(task: string): Promise<Word | undefined> {
@@ -1789,13 +1802,12 @@ export class Manager {
 			// One that was stopped before its Worker was made has no other Coordinator.
 			const parent = worker ? await this.#parentOf(record) : home && (await this.harness.coordinator(home))?.id
 			// An agent can do it too, with the tracker's own tools, and that must not read as the user's.
-			// As long as the record says that the task is open, only an event of the user can have stopped it, also one that is gone.
-			const gone = !word?.stopped && (fields.state === "working" || fields.state === "needs_user")
-			const by = word?.stopped || gone ? "user" : record.changed.by
 			const state = word?.stopped ?? fields.state
-			// Whatever was changed between two looks isn't known, and only the last change says who made it.
-			const open = (await this.#storage.get(`open:${id}`)) as unknown as { revision: number; history: string } | undefined
-			const known = word?.stopped !== undefined || gone || (open !== undefined && open.history === this.tracker.history && open.revision === record.changed_from)
+			// It was opened again since, so its last change isn't the one that ended it.
+			const opened = !word?.stopped && (state === "working" || state === "needs_user")
+			const stopper = opened ? ((await this.#storage.get(`stopper:${id}`)) as Author | "" | undefined) || undefined : undefined
+			const by = word?.stopped ? "user" : (stopper ?? record.changed.by)
+			const known = word?.stopped !== undefined || stopper !== undefined || (!opened && (await this.#endedRightHere(record)))
 			const what = `${{ done: "was marked as done", next: "was put back" }[state as string] ?? "was stopped"}${!known ? "" : isUser(by) ? " by the user" : ", and not by the user"}`
 			const why = `${!known ? `It isn't known who did it, because the task was changed several times in a short while. The last change is from ${who(by)}.` : isUser(by) ? "The user did it in the tracker." : `It was ${who(by)}, in the tracker.`} It stays like that until the user starts it again.`
 			await this.#one(`task:${id}`, () =>
