@@ -397,7 +397,10 @@ impl Server {
             if !folders.iter().all(|folder| self.harness.knows(folder)) {
                 let folder = folders.iter().find(|folder| !self.harness.knows(folder)).expect("one is unknown");
                 eprintln!("Refused: {} asked for {method} {path} in {folder:?}.", phone.name);
-                return Err(no(StatusCode::FORBIDDEN, "OpenCode has no project in this folder."));
+                return Err(no(
+                    StatusCode::FORBIDDEN,
+                    "OpenCode has no project in this folder. Write the first message in it on the computer.",
+                ));
             }
             let upstream = self.harness.upstream();
             ("OpenCode", upstream.host, upstream.auth)

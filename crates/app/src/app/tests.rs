@@ -432,6 +432,21 @@ fn a_message_to_a_conversation_that_exists_never_starts_one() {
     assert_eq!(app.writing().edit.text, "Hello");
 }
 
+#[test]
+fn a_project_with_only_a_draft_opens_that() {
+    let mut app = app();
+    let tx = &mut Tx::default();
+    arrive(&mut app, Vec::new());
+    app.open_new("/notes".into(), tx);
+    let draft = app.here().to_owned();
+    app.writing_mut().edit = TextEdit::new("half a thought");
+    app.go(Place::Home, tx);
+    // The next window doesn't know what was open last in it.
+    app.last.clear();
+    app.go(Place::Project("/notes".into()), tx);
+    assert_eq!(app.here(), draft);
+}
+
 /// The server's list comes after the drafts.
 #[test]
 fn a_draft_of_the_last_window_is_no_new_conversation() {
@@ -970,8 +985,8 @@ fn in_window(app: App, size: (f32, f32)) -> rune::Runtime<App> {
 /// Whatever stands above the text box scrolls, so that it stays in sight.
 #[test]
 fn the_text_box_stays_in_sight_in_a_low_window() {
-    let low = above_the_text_box((640.0, 420.0));
-    let (high, higher) = (above_the_text_box((640.0, 900.0)), above_the_text_box((640.0, 1800.0)));
+    // So narrow that the words take many lines. The list of conversations is folded.
+    let [low, high, higher] = [420.0, 900.0, 1800.0].map(|height| above_the_text_box((390.0, height)));
     assert!(low < high && high == higher, "it scrolls only where it has to: {low} {high} {higher}");
 }
 
@@ -1088,7 +1103,7 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     assert_eq!(drawn.state.writing().edit.text, "Dark red.");
     // It can be read whole, copied and thrown away there, also when the thread never asks again.
     let said = host::words(&mut drawn);
-    assert!(said.contains("Not sent.") && said.contains("Dark red."), "{said}");
+    assert!(said.contains("What you wrote here") && said.contains("Dark red."), "{said}");
     host::click(&mut drawn, &format!("copy-{THREAD}-own"));
     assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "Dark red.");
     host::click(&mut drawn, &format!("discard-{THREAD}-own"));
@@ -1100,7 +1115,7 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     assert!(kept(&drawn) && host::words(&mut drawn).contains("You didn't send this."));
     host::click(&mut drawn, &format!("discard-{THREAD}-0"));
     (0..15).for_each(|_| settle(&mut drawn));
-    assert!(!kept(&drawn) && !host::words(&mut drawn).contains("Not sent."));
+    assert!(!kept(&drawn) && !host::words(&mut drawn).contains("What you wrote here"));
     drawn.update(|s, _| s.writing_mut().edit.insert("Dark red."));
     drawn.update(|s, tx| {
         assert!(!text_box_part::key(s, &rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE }, tx))
@@ -2500,16 +2515,25 @@ fn copies(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
     files.filter(|file| file.extension().is_some_and(|end| end == "json")).collect()
 }
 
-/// Draws on from `at` until `is_so`, for two seconds at most. Returns how long it took.
-fn within(app: &mut App, at: f64, mut is_so: impl FnMut(&App) -> bool) -> f64 {
+/// Waits for the thread that writes. The limit is only for a test that would never end.
+fn until(is_so: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is_so() {
+        assert!(start.elapsed() < Duration::from_secs(30), "it didn't happen");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Draws on from `at` until `is_so`.
+fn within(app: &mut App, at: f64, mut is_so: impl FnMut(&App) -> bool) {
     let start = Instant::now();
     loop {
         let passed = start.elapsed().as_secs_f64();
         app.poll(at + passed, &mut Tx::default());
         if is_so(app) {
-            return passed;
+            return;
         }
-        assert!(passed < 2.0, "it didn't happen: {:?}", app.problem);
+        assert!(passed < 30.0, "it didn't happen: {:?}", app.problem);
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -2546,8 +2570,9 @@ fn typed_in(file: &str, text: &str) -> (App, std::path::PathBuf) {
 #[test]
 fn what_was_typed_a_second_before_a_crash_is_in_the_next_window() {
     let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
-    let took = within(&mut app, 0.0, |_| copied(&folder, "one\\ntwo"));
-    assert!(took < 1.1, "{took}");
+    // By the window's clock. How long the disk takes then is another matter, on a computer that is busy with other tests.
+    app.poll(0.75, &mut Tx::default());
+    until(|| copied(&folder, "one\\ntwo"));
     crash(app);
     let mut next = next_window(&folder);
     assert_eq!(edited(&mut next, "a.md").text(), "one\ntwo\n");
@@ -2689,20 +2714,51 @@ fn a_file_without_an_editor_is_copied_too() {
 }
 
 #[test]
-fn a_disk_that_takes_nothing_is_said_and_what_was_typed_stays_in_the_window() {
+fn a_disk_that_takes_nothing_is_said_for_as_long_as_it_is_so() {
     let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
     // Nothing can be made below a file.
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("unsaved"), "").unwrap();
-    within(&mut app, 0.0, |app| {
-        app.problem.as_ref().is_some_and(|said| said.contains("isn't saved in a file is lost"))
-    });
-    assert_eq!(edited(&mut app, "a.md").text(), "one\ntwo\n");
-    app.problem = None;
-    within(&mut app, 3.0, |_| true);
-    assert_eq!(app.problem, None, "it is said once");
+    let says = |app: &App| app.chat_trouble().iter().any(|said| said.contains("isn't saved in a file is lost"));
+    within(&mut app, 0.0, says);
+    // Whatever else goes wrong meanwhile.
+    app.hear(
+        &Update::Refused { ticket: Ticket(1), why: types::Refusal::Failed("It isn't running.".into()) },
+        &mut Tx::default(),
+    );
+    assert!(app.problem.is_some() && says(&app));
     app.quit();
     assert!(app.kept.part(::editors::UNSAVED).unwrap()[0]["left"].as_str().unwrap().contains("two"));
+}
+
+#[test]
+fn a_window_that_closes_and_cannot_keep_its_text_leaves_the_copy() {
+    let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
+    within(&mut app, 0.0, |_| copied(&folder, "two"));
+    // A folder stands where the file would be.
+    let file = folder.join("window.json");
+    let before = std::fs::read(&file).ok();
+    std::fs::remove_file(&file).ok();
+    std::fs::create_dir(&file).unwrap();
+    app.quit();
+    assert!(copied(&folder, "two"), "nobody else has it");
+    drop(app);
+    std::fs::remove_dir(&file).unwrap();
+    before.into_iter().for_each(|before| std::fs::write(&file, before).unwrap());
+    assert_eq!(edited(&mut next_window(&folder), "a.md").text(), "one\ntwo\n");
+}
+
+#[test]
+fn a_copy_comes_before_what_an_earlier_window_kept() {
+    let (mut app, folder) = typed_in("a.md", "one\nnewer\n");
+    within(&mut app, 0.0, |_| copied(&folder, "newer"));
+    crash(app);
+    let older = json!({"text": "one\nolder\n", "base": "one\n", "version": "1", "unsure": null, "torn": null});
+    let older = json!([{"directory": "/work", "path": "a.md", "left": older.to_string()}]);
+    Kept::read(folder.clone()).unwrap().keep(::editors::UNSAVED, older).unwrap();
+    let mut next = next_window(&folder);
+    assert_eq!(edited(&mut next, "a.md").text(), "one\nnewer\n");
+    within(&mut next, 1.0, |_| copied(&folder, "older") && copied(&folder, "newer"));
 }
 
 #[test]
@@ -2718,6 +2774,42 @@ fn a_copy_that_nobody_can_read_stays() {
     std::thread::sleep(Duration::from_millis(100));
     app.quit();
     assert_eq!(copies(&folder).len(), 2);
+}
+
+#[test]
+fn what_was_open_in_a_page_is_there_after_a_crash_and_after_closing() {
+    use std::io::{Read as _, Write as _};
+    let (mut app, _) = shows("a.sheet.json");
+    let sheet = ::editors::editor("a.sheet.json").unwrap().blank();
+    let base64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, sheet);
+    arrives(&mut app, &base64);
+    app.poll(0.0, &mut Tx::default());
+    // As the page does.
+    let address = app.display.editors.state.address("/work", "a.sheet.json").expect("it has a page").to_owned();
+    let (host, path) = address.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let post = |to: &str, body: &str| {
+        let mut stream = std::net::TcpStream::connect(host).unwrap();
+        let length = body.len();
+        write!(stream, "POST /{path}{to} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {length}\r\n\r\n{body}").unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 20"), "{answer}");
+    };
+    post("open", "");
+    post("words?viewer=1", r#"[{"where": "cell B4", "text": "half a number"}]"#);
+    let folder = app.kept.folder().to_owned();
+    within(&mut app, 0.0, |_| copied(&folder, "half a number"));
+    crash(app);
+    let mut next = next_window(&folder);
+    assert!(next.problem.take().is_some_and(|said| said.contains("a.sheet.json")));
+    // Also when the file is gone and no tab has it.
+    assert_eq!(::display::DisplayHost::left(&next, "/work"), ["a.sheet.json"]);
+    within(&mut next, 1.0, |_| copied(&folder, "half a number"));
+    next.quit();
+    assert!(copies(&folder).is_empty());
+    let last = next_window(&folder);
+    let left = ::editors::words::to_keep(&last.display.editors.state);
+    assert_eq!((&left[0]["where"], &left[0]["text"]), (&json!("cell B4"), &json!("half a number")));
 }
 
 /// The process of [`what_was_typed_is_there_after_a_kill`].
@@ -2751,7 +2843,7 @@ fn what_was_typed_is_there_after_a_kill() {
         .unwrap();
     let mut lines = std::io::BufReader::new(window.stdout.take().unwrap()).lines();
     assert!(lines.any(|line| line.unwrap().contains("typed")));
-    std::thread::sleep(Duration::from_millis(1_100));
+    until(|| copied(&folder, "before the kill"));
     window.kill().unwrap();
     window.wait().unwrap();
     let mut next = next_window(&folder);

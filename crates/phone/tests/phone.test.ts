@@ -204,9 +204,10 @@ test("a message whose answer got lost is there once, whatever the user touches t
 		return data.filter((message) => message.type === "user" && JSON.stringify(message).includes(text)).length
 	}
 	const gone = async (text: string) => {
-		await until("the offer to go away", async () => !/Maybe sent|Send again/.test(await words(page)))
+		// Not only not there yet: the phone hears of the lost answer a moment after the computer has the message.
+		const offers = async () => /Maybe sent|Send again/.test(await words(page))
+		await until("the offer to go away", async () => !(await offers()) && (await Bun.sleep(1000), !(await offers())))
 		await until("the text box to be empty", async () => !(await page.locator("textarea").evaluateAll((all) => all.map((one) => (one as HTMLTextAreaElement).value).join())).includes(text))
-		await Bun.sleep(1000)
 		expect([text, await sent(text)]).toEqual([text, 1])
 	}
 	const lose = (more = () => {}) =>
@@ -219,7 +220,7 @@ test("a message whose answer got lost is there once, whatever the user touches t
 	// The computer gets the message, and the connection breaks before the phone hears of it.
 	await lose()
 	await write(page, "Trim the wick")
-	await touch(page, "button", /^Send/)
+	await touch(page, "button", /^Send$/)
 	await until("the message at the computer", async () => (await sent("Trim the wick")) === 1)
 	await gone("Trim the wick")
 	await page.unroute("**/prompt")
@@ -228,15 +229,40 @@ test("a message whose answer got lost is there once, whatever the user touches t
 	await lose(() => void world.front.stop())
 	// The text box still has the keyboard.
 	await page.keyboard.insertText("Polish the lens")
-	await touch(page, "button", /^Send/)
+	await touch(page, "button", /^Send$/)
+	await until("the message at the computer", async () => (await sent("Polish the lens")) === 1)
 	await says(page, "Maybe sent")
-	expect(await sent("Polish the lens")).toBe(1)
 	await page.unroute("**/prompt")
 	await touch(page, "button", "Send again")
 	await Bun.sleep(1000)
 	world.front.start()
 	await touch(page, "button", "Send again").catch(() => {})
 	await gone("Polish the lens")
+	await context.close()
+})
+
+test("a first message that the computer refuses comes back with the reason, and can be sent again", async () => {
+	await world.say("Hello")
+	const { page, context } = await world.paired()
+	await touch(page, "tab", /Projects/)
+	await touch(page, "button", /^lighthouse: \d|^lighthouse$/)
+	await touch(page, "button", "lighthouse: menu")
+	await touch(page, "menuitem", "New conversation")
+	await touch(page, "textbox", /Message #/)
+	await page.keyboard.insertText("Paint the door")
+	const refuse = (url: URL) => url.pathname.endsWith("/api/session")
+	await page.route(refuse, (route) => (route.request().method() === "POST" ? route.fulfill({ status: 403, json: { _tag: "ForbiddenError", message: "No room for a door." } }) : route.continue()))
+	await touch(page, "button", /^Send/)
+	await says(page, "No room for a door.")
+	// The app then asks whether the computer has the conversation after all.
+	await Bun.sleep(1500)
+	const now = await words(page)
+	expect(now).toContain("No room for a door.")
+	expect(now).toContain("Paint the door")
+	expect(now).not.toContain("deleted")
+	await page.unroute(refuse)
+	await touch(page, "button", /^Send/)
+	await until("the message", () => world.model.calls.some(({ messages }) => messages.some(({ text }) => text.includes("Paint the door"))))
 	await context.close()
 })
 
