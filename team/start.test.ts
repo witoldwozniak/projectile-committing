@@ -485,10 +485,11 @@ test("a second click during the start opens a second window", async () => {
 })
 
 test("a problem during a start from the app menu gets a window of its own", async () => {
-	program("pass-cli", `printf '\\033[31mthere is no session\\033[0m\\n' >&2; exit 1`)
+	rmSync(project(), { recursive: true })
+	program("git", `case "$*" in *clone*) printf '\\033[31mthere is no network\\033[0m\\n' >&2; exit 1;; esac; exec ${Bun.which("git")} "$@"`)
 	expect(await start("--desktop").exited).toBe(1)
-	expect(written("problems")).toContain("pass-cli login")
-	expect(written("problems")).toContain("\n\nthere is no session\n")
+	expect(written("problems")).toContain("`git clone --quiet` failed.")
+	expect(written("problems")).toContain("\n\nthere is no network\n")
 	expect(windows()).toEqual([])
 })
 
