@@ -28,7 +28,7 @@ const make = () =>
 		standing: async (session) => tasks[session],
 		rights: async (session) => rights[session],
 		home: "/one",
-		tell: async (held) => void told.push(held),
+		tell: async (held) => (told.push(held), true),
 	})
 beforeEach(() => {
 	kept = new Map()
@@ -44,10 +44,10 @@ test("it runs as long as the task does, and is held back once that ended or give
 	for (const now of ["ended", "less"] as const) {
 		kept.clear()
 		tasks.ses_worker = standing(now)
-		expect(await one.refused(all[0]!)).toContain(`until the user lets it go on. It says ${now}.`)
+		expect(await one.refused(all[0]!)).toContain(`until you let it go on. It says ${now}.`)
 		// Also after a restart, and when the task is started again.
 		tasks.ses_worker = standing("runs")
-		expect(await make().refused(all[0]!)).toContain("until the user lets it go on")
+		expect(await make().refused(all[0]!)).toContain("until you let it go on")
 	}
 })
 
@@ -93,12 +93,39 @@ test("the user is told of each once, also of one that never came to a run", asyn
 	])
 	expect((await one.held("/one")).length).toBe(2)
 	expect(await one.held("/two")).toEqual([])
-	// A notice that got lost is said again.
+	// One that has no place yet, because the project has no main channel, or that got lost, is said again.
+	all.push(automation({ id: "aut_5" }))
+	await new Automations({ ...one.around, tell: async () => false }).look()
+	await one.look()
+	expect(told.at(-1)!.id).toBe("aut_5")
 	const lost = new Automations({ ...one.around, tell: async () => Promise.reject(new Error("no server")) })
 	all.push(automation({ id: "aut_4" }))
 	await lost.look().catch(() => {})
 	await one.look()
 	expect(told.at(-1)!.id).toBe("aut_4")
+})
+
+test("two that look at the same moment, as in two folders, hold back one and the same", async () => {
+	tasks.ses_worker = standing("ended")
+	// Both have looked before either writes it down, and the user is told of the first before the second writes.
+	const { storage } = one.around
+	let go = () => {}
+	const wait = new Promise<void>((done) => (go = done))
+	const late = new Automations({ ...one.around, storage: { ...storage, set: async (key, value) => (key.startsWith(HELD) && (await wait), storage.set(key, value)) } })
+	const second = late.refused(all[0]!)
+	await Bun.sleep(5)
+	await one.look()
+	go()
+	await second
+	await one.look()
+	expect(told.length).toBe(1)
+	// The next time is another one.
+	expect(await one.letGo("aut_1", told[0]!)).toBeUndefined()
+	tasks.ses_worker = standing("runs")
+	await one.look()
+	tasks.ses_worker = standing("ended")
+	await one.look()
+	expect(told.map(({ time }) => time)).toEqual([0, 1])
 })
 
 test("the user lets it go on until the task ends the next time", async () => {

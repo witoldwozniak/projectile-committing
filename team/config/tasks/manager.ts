@@ -90,6 +90,8 @@ export interface Standing {
 	why: string
 	/** Of a task that is still there. */
 	goal?: string
+	/** What the tracker calls it. A Worker that ended its task itself still "runs", because it may answer. */
+	state?: string
 }
 
 /** What the user last said about a task, in an event of their own. No agent can make or change one. */
@@ -714,7 +716,7 @@ export class Manager {
 			const over = await this.#isOver(worker.session, worker.task)
 			const record = await this.#task(worker.task)
 			if (!record) return { ...worker, now: "ended", why: REMOVED }
-			const about = { ...worker, goal: record.fields.goal }
+			const about = { ...worker, goal: record.fields.goal, state: record.fields.state }
 			if (over) return { ...about, now: "ended", why: over }
 			const pass = await this.#mayRun(record, undefined, "same")
 			return pass instanceof Pass ? { ...about, now: "runs", why: "" } : { ...about, now: "less", why: pass }

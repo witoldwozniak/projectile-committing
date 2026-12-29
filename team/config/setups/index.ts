@@ -108,7 +108,7 @@ const plugin: Plugin.Plugin = {
 			return prepare?.(event)
 		})
 		// Also before the rest, so that no automation runs that isn't asked about.
-		const { all: automations, stop: letAll } = await holding(ctx, home)
+		const { all: automations, stop: letAll } = await holding(ctx, home, tracker)
 		let answers: { look(): Promise<object> } | undefined
 		await ctx.rpc.register(RPC, {
 			let_go: async (input, { error }) => {

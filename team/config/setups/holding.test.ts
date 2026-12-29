@@ -20,7 +20,10 @@ beforeAll(async () => {
 export default { id: "projectile-committing.tasks", setup() {
 	globalThis[Symbol.for("projectile-committing.tasks")] = {
 		standing: async (session) => JSON.parse(readFileSync(${JSON.stringify(at("tasks.json"))}, "utf8"))[session],
-		notice: async (home, id, about) => appendFileSync(${JSON.stringify(at("told.txt"))}, JSON.stringify({ home, id, ...about }) + "\\n"),
+		harness: {
+			coordinator: async (home) => ({ id: home }),
+			tell: async (home, id, text, label) => appendFileSync(${JSON.stringify(at("told.txt"))}, JSON.stringify({ home, id, text, label }) + "\\n"),
+		},
 	}
 } }
 `,
@@ -35,7 +38,7 @@ function stands(session: string, now: string) {
 	says[session] = { task: `task_${session}`, session, goal: "Light the lamps", now, why: `The task is ${now}.` }
 	writeFileSync(at("tasks.json"), JSON.stringify(says))
 }
-const told = () => readFileSync(at("told.txt"), "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as { home: string; id: string; task: string; text: string })
+const told = () => readFileSync(at("told.txt"), "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as { home: string; id: string; text: string })
 
 async function call(session: string, tool: string, input: object) {
 	await server.say(session, { tools: [{ name: "execute", input: { code: `return await tools.${tool}(${JSON.stringify(input)})` } }] })
@@ -77,7 +80,7 @@ test("a command, a script and a prompt run as long as the task does, and not aft
 	expect(asked()).toBe(2)
 
 	stands(worker, "ended")
-	expect(await run(shell)).toMatchObject({ lastOutcome: "failed", lastOutput: expect.stringContaining("held back until the user lets it go on. The task is ended.") })
+	expect(await run(shell)).toMatchObject({ lastOutcome: "failed", lastOutput: expect.stringContaining("held back until you let it go on. The task is ended.") })
 	expect(await run(code)).toMatchObject({ lastOutcome: "failed", state: 1 })
 	await run(prompt)
 	await run(prompt)
@@ -105,7 +108,7 @@ test("a command, a script and a prompt run as long as the task does, and not aft
 	const about = told().filter(({ home }) => home === project)
 	expect((await page(project, "delete_automation", { id: late })).status).toBe(200)
 	expect(about.length).toBe(5)
-	expect(about.find(({ text }) => text.includes('"Shell"'))).toMatchObject({ task: `task_${worker}`, text: expect.stringContaining(`    echo x >> ${beats}`) })
+	expect(about.find(({ text }) => text.includes('"Shell"'))).toMatchObject({ text: expect.stringContaining(`    echo x >> ${beats}`) })
 
 	// Not after a restart either, nor when the task is started again.
 	await server.restart()

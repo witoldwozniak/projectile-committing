@@ -29,6 +29,8 @@ export interface Standing {
 	session: string
 	/** Not there for a task that was removed. */
 	goal?: string
+	/** What the tracker calls it, such as "done". */
+	state?: string
 	now: "runs" | "ended" | "less" | "unknown"
 	why: string
 }
@@ -52,6 +54,8 @@ export interface Held {
 	session: string
 	/** Runs up to this one were still allowed. */
 	run: number
+	/** How often the user had let it go on before. Two that hold it back at the same moment agree on this, and not on `at`. */
+	time: number
 	at: number
 }
 
@@ -74,8 +78,8 @@ export interface Around {
 	rights(session: string): Promise<Rights | undefined>
 	/** The project's main checkout. Only its automations are looked at. */
 	home: string
-	/** Says it to the user. The same one arrives once, however often it is said. */
-	tell(held: Held): Promise<void>
+	/** Says it to the user. The same one arrives once, however often it is said. `false`: there is no place for it yet. */
+	tell(held: Held): Promise<boolean>
 }
 
 export const HELD = "held:"
@@ -85,6 +89,7 @@ const LET = "let:"
 const STARTED = "started-by:"
 const RIGHTS = "rights:"
 const TOLD = "told:"
+const TIMES = "times:"
 
 export const NOT_NOW = "This automation didn't run, because it can't be told whether the task that it was made for still allows it. Its next run asks again."
 
@@ -131,7 +136,7 @@ export class Automations {
 			const held = await this.#look(automation)
 			// It ran after the task ended, and before anybody looked.
 			if (held && held !== "unknown" && message !== undefined && message <= held.run) await this.around.storage.set(`${HELD}${held.id}`, { ...held, run: message - 1 })
-			return held === "unknown" ? NOT_NOW : held && `This automation is held back until the user lets it go on. ${held.why}`
+			return held === "unknown" ? NOT_NOW : held && `This automation is held back until you let it go on. ${held.why}`
 		} catch (problem) {
 			return `${NOT_NOW} ${problem instanceof Error ? problem.message : problem}`
 		}
@@ -153,7 +158,7 @@ export class Automations {
 		}
 		if ((await storage.get(`${LET}${automation.id}`)) === seen(automation)) return undefined
 		const { task, goal, session, why } = standing
-		const held: Held = { id: automation.id, name: automation.name, home: this.around.home, ...shown(automation), why, task, ...(goal !== undefined && { goal }), session, run: automation.runCount, at: Date.now() }
+		const held: Held = { id: automation.id, name: automation.name, home: this.around.home, ...shown(automation), why, task, ...(goal !== undefined && { goal }), session, run: automation.runCount, time: await this.#times(automation.id), at: Date.now() }
 		await storage.set(`${HELD}${automation.id}`, held)
 		return held
 	}
@@ -166,9 +171,8 @@ export class Automations {
 		for (const held of await this.held(this.around.home)) {
 			// The user, or OpenCode when a timer was over, took it away.
 			if (!there.has(held.id)) await this.#forget(held.id)
-			else if ((await this.around.storage.get(`${TOLD}${held.id}`)) !== held.at) {
-				await this.around.tell(held)
-				await this.around.storage.set(`${TOLD}${held.id}`, held.at)
+			else if ((await this.around.storage.get(`${TOLD}${held.id}`)) !== held.time) {
+				if (await this.around.tell(held)) await this.around.storage.set(`${TOLD}${held.id}`, held.time)
 			}
 		}
 	}
@@ -194,6 +198,7 @@ export class Automations {
 			return "This automation was changed since it was shown. Look at what it runs now."
 		}
 		// First what lets it run, so that a crash in between leaves it held back.
+		await this.around.storage.set(`${TIMES}${id}`, (await this.#times(id)) + 1)
 		await this.around.storage.set(`${LET}${id}`, seen(now))
 		await this.around.storage.remove(`${HELD}${id}`)
 		await this.around.storage.remove(`${TOLD}${id}`)
@@ -207,8 +212,13 @@ export class Automations {
 		return held ? Number(run) > held.run : false
 	}
 
+	/** How often the user let one go on. */
+	async #times(id: string) {
+		return ((await this.around.storage.get(`${TIMES}${id}`)) ?? 0) as number
+	}
+
 	async #forget(id: string) {
-		for (const prefix of [LET, TOLD, RIGHTS, HELD]) await this.around.storage.remove(`${prefix}${id}`)
+		for (const prefix of [LET, TOLD, TIMES, RIGHTS, HELD]) await this.around.storage.remove(`${prefix}${id}`)
 	}
 }
 

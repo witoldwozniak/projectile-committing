@@ -5,12 +5,17 @@
 import type { Plugin } from "@opencode/plugin"
 import { type Automation, Automations, type Held, MESSAGE, type Standing } from "./automations.ts"
 import type { Rule } from "./denied.ts"
+import type { Tracker } from "./tracker.ts"
 
 /** What this needs of the plugin for tasks (../tasks/manager.ts, `Manager.of`). */
 export interface Tasks {
 	standing(session: string): Promise<Standing | undefined>
-	/** Tells the user in the project's main channel and in the timeline, without waking an agent. The same id arrives once. */
-	notice(home: string, id: string, about: { task: string; session: string; text: string; label: string }): Promise<void>
+	harness: {
+		/** The project's main channel. */
+		coordinator(home: string): Promise<{ id: string } | undefined>
+		/** The same id arrives once. It wakes nobody. */
+		tell(session: string, id: string, text: string, label: string): Promise<void>
+	}
 }
 const TASKS = "projectile-committing.tasks"
 
@@ -21,7 +26,7 @@ const END_MS = 10_000
 /** How long the news of a message may take. */
 const NEWS_MS = 200
 
-export async function holding(ctx: Plugin.Context, home: string) {
+export async function holding(ctx: Plugin.Context, home: string, tracker: Tracker) {
 	const tasks = async (): Promise<Tasks | undefined> => {
 		const found = (globalThis as { [name: symbol]: unknown })[Symbol.for(TASKS)] as Tasks | undefined
 		if (found) return found
@@ -38,7 +43,11 @@ export async function holding(ctx: Plugin.Context, home: string) {
 	const all = new Automations({
 		storage: ctx.storage as any,
 		list,
-		standing: async (session) => (await tasks())?.standing(session),
+		standing: async (session) => {
+			const found = await (await tasks())?.standing(session)
+			// One that its own Worker ended still lets the Worker answer. What it made is a matter of the user from then on.
+			return found?.now === "runs" && (found.state === "done" || found.state === "failed") ? { ...found, now: "ended", why: "Its Worker ended the task." } : found
+		},
 		rights: async (session) => {
 			const found = (await ctx.session.get({ sessionID: session } as any).catch(() => undefined)) as { agent?: string; permissions?: Rule[] } | undefined
 			if (!found) return undefined
@@ -49,8 +58,15 @@ export async function holding(ctx: Plugin.Context, home: string) {
 		},
 		home,
 		tell: async (held) => {
-			const { task, session } = held
-			await (await tasks())?.notice(home, `held_${held.id}_${held.at}`, { task, session, text: notice(held), label: "An automation is held back" })
+			const found = (await tasks())?.harness
+			if (!found) return false
+			// The user sees the timeline at once. The conversation has the rest, which OpenCode shows with the Coordinator's next turn.
+			const project = await tracker.project(held.session, home)
+			const channel = await found.coordinator(home)
+			const label = `The automation "${held.name}" is held back`
+			if (project) await tracker.asked(held.session, `event_held_${held.id}_${held.time}`, { project, text: `${label}. Let it go on or delete it on the page "What agents have to work with"`, why: `${held.why} It would run ${held.when}: ${held.runs.slice(0, 500)}`, at: held.at })
+			if (channel) await found.tell(channel.id, `msg_held_${held.id}_${held.time}`, notice(held), label)
+			return project !== undefined || channel !== undefined
 		},
 	})
 
@@ -122,6 +138,8 @@ export async function holding(ctx: Plugin.Context, home: string) {
 			const whys = await Promise.all(last.map(({ id }) => (id === undefined ? undefined : inVain(id))))
 			if (last.length > 0 && whys.every((why) => why !== undefined)) await end(event.sessionID, whys[0]!)
 			const held = await Promise.all(event.messages.map(({ id }) => (id === undefined ? false : all.isHeldMessage(id))))
+			// What was just found counts too: what is written down can change in the same moment.
+			whys.forEach((why, at) => why !== undefined && (held[answered + 1 + at] = true))
 			if (held.includes(true)) event.messages = event.messages.filter((_, at) => !held[at])
 		}),
 	]
