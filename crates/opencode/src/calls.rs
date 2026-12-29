@@ -331,6 +331,10 @@ pub(crate) enum Heard {
         session: String,
         answer: Result<Messages, WireError>,
     },
+    /// A change of the messages that wait came to its end, well or not.
+    Requeued {
+        session: String,
+    },
     Queue {
         session: String,
         asked: u64,
@@ -659,7 +663,10 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             }
             done(ticket, server.cancel_inbox(&session, &message).await)
         }
-        What::Requeue { session, change, runs } => requeue(server, ticket, session, change, runs).await,
+        What::Requeue { session, change, runs } => {
+            let done = Heard::Requeued { session: session.clone() };
+            [done].into_iter().chain(requeue(server, ticket, session, change, runs).await).collect()
+        }
         What::Tell { session, id, text, label, wake } => {
             if let Err(stopped) = guard(server, shared, &session, None, None, Instant::now(), Some(&id)).await {
                 return vec![refused(ticket, stopped.why())];
@@ -1586,6 +1593,8 @@ pub(crate) mod tests {
         let change = Requeue::Order(vec!["b".into(), "a".into()]);
         calls(Call { ticket: Some(Ticket(1)), what: What::Requeue { session: "s".into(), change, runs: true } });
         let mut told = Vec::new();
+        let first = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(matches!(first, Heard::Requeued { .. }), "the queue is read again, however it ended");
         loop {
             let Heard::Update(update) = heard.recv_timeout(Duration::from_secs(20)).unwrap() else { continue };
             let last = matches!(update, Update::Done(_) | Update::Refused { .. });

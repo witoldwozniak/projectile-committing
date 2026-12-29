@@ -962,6 +962,26 @@ fn a_message_that_was_taken_back_goes_from_the_conversation() {
     }
 }
 
+/// The adapter takes it out of the server's queue for that and puts it back. A list from in between doesn't name it.
+#[test]
+fn a_waiting_message_that_is_changed_never_looks_read_with_its_old_text() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) });
+    event(&mut code, "session.execution.started", json!({}));
+    let id = code.message_id();
+    let prompt = Prompt { id: id.clone(), text: "Old".into(), ..Prompt::default() };
+    code.send(Command::Send { session: ROOT.into(), prompt, when: When::Now });
+    code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+    window.hear(&mut code);
+    code.send(Command::Rewrite { session: ROOT.into(), message: id.clone(), text: "New".into() });
+    let asked = code.talks.get_mut(ROOT).unwrap().ask();
+    code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(Vec::new()) });
+    let talk = window.hear(&mut code).talk(ROOT).unwrap();
+    assert!(!talk.messages.iter().any(|message| message.id() == id), "the agent hasn't read it");
+    assert_eq!(talk.waiting.iter().map(|waiting| &*waiting.message.text).collect::<Vec<_>>(), ["New"]);
+}
+
 /// Several messages in a row, each with a model of its own.
 #[test]
 fn what_the_server_puts_before_a_message_stands_behind_those_that_the_agent_has() {
