@@ -28,7 +28,8 @@ On the computer where you'll use it, Linux with an x64 processor:
 
    Save it in Proton Pass, in the vault `Agents`, as an item `command-center-github` (the program's
    old name) with a field `token`. The start script reads it from there and doesn't write it down.
-3. **Models.** Run `bun start connect` once for each provider and pick it from the list:
+3. **Models.** Run `bun start connect` once for each provider and pick it from the list. It asks before it stops a team that
+   runs. While there is no provider, the app shows this command under the messages:
    - **OpenCode Console**, called "OpenCode" in the list. First add your provider's key in the Console under
      *API › BYOK*. The Console then keeps that key, and prompts go through its servers. To avoid that, connect the
      provider itself with its key instead.

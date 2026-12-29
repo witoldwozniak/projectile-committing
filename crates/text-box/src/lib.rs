@@ -10,6 +10,7 @@
 //! | `commands.rs` | What a `/` offers. The command palette can use [`commands::all`] and [`commands::run`] |
 //! | `choice.rs` | Agent, provider, model, effort and permission mode |
 //! | `queue.rs` | The messages that wait for the agent, and those that didn't get to it |
+//! | `provider.rs` | What to do when no model can answer |
 //! | `files.rs`, `dictation.rs`, `markdown.rs` | Files, Hex, and how Markdown is drawn |
 
 use std::collections::HashMap;
@@ -34,6 +35,7 @@ mod keyboard;
 mod lost;
 mod markdown;
 mod menu;
+mod provider;
 mod queue;
 mod scenes;
 mod submit;
@@ -46,6 +48,7 @@ pub use choice::now as choice;
 pub use draft::{Draft, Picked, Unsent};
 pub use keep::{Broken, restore, save};
 pub use menu::{Kind, open};
+pub use provider::Connects;
 pub use scenes::scenes;
 pub use submit::{goes_with, send};
 pub use written::{Attached, Chip, Written};
@@ -80,6 +83,8 @@ pub struct State {
     deaf: Option<(String, String)>,
     /// A copy of a conversation that is ready, while the user looks at another one.
     copy: Option<String>,
+    /// When the command that connects a provider was copied, on the window's clock.
+    copied: Option<f64>,
     keeping: keep::Keeping,
 }
 
@@ -110,6 +115,7 @@ impl State {
             listening: None,
             deaf: None,
             copy: None,
+            copied: None,
             keeping: keep::Keeping::default(),
         }
     }
@@ -199,6 +205,9 @@ pub trait TextBoxHost: Host {
         change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
     ) -> Result<T, String>;
 
+    /// What connects a model provider to the harness of this window.
+    fn connects(&self) -> Connects;
+
     /// The message `message` of `session` went out. `from_field`: it left the text box just now, whose key is `text-box-` and
     /// the session. Others waited above it, and can go out by themselves, also in a conversation that isn't on screen.
     fn sent(&mut self, _session: &str, _message: &str, _from_field: bool, _tx: &mut Tx) {}
@@ -266,7 +275,7 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
     let menu = menu::view(s, session).map(|menu| {
         el().key(format!("list-{session}")).w_full().h(0.0).child(menu.pin(Some(0.0), None, Some(0.0), Some(space::XS)))
     });
-    let dropped = session.to_owned();
+    let (dropped, pressed) = (session.to_owned(), session.to_owned());
     let field = row()
         .key(format!("text-box-{session}"))
         .role("form")
@@ -281,6 +290,8 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .on_drop_file_handles(move |s: &mut H, files: &[rune::FileHandle], _: &mut Tx| {
             files::attach(s, &dropped, files.to_vec());
         })
+        // What a button or the text itself doesn't take. The cursor comes back to where it was last.
+        .on_press(move |_: &mut H, tx: &mut Tx| focus(&pressed, tx))
         .children(attached::<H>(s, draft))
         .child(add_button::<H>(look, session))
         .child(area(s, draft))
@@ -297,6 +308,7 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .children(copy(s, session))
         .children(queue::unsent(s, session))
         .children(queue::view(s, session))
+        .children(provider::view(s, session))
         .children(menu)
         .child(field)
         .children(below(s, draft))
@@ -836,7 +848,12 @@ fn tick<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
-    files::take_in(s) | dictation::take_in(s) | keep::poll(s, tx) | submit::send_what_waited(s, tx) | tick(s, tx)
+    files::take_in(s)
+        | dictation::take_in(s)
+        | keep::poll(s, tx)
+        | submit::send_what_waited(s, tx)
+        | tick(s, tx)
+        | provider::poll(s)
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

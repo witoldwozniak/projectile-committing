@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, statSync } from "node:fs"
-import { connect } from "node:net"
+import { connect, createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { claim, send, type Request } from "./control.ts"
+import { claim, send, works, type Request, type Work } from "./control.ts"
 
 let folder: string
 let path: string
@@ -65,6 +65,31 @@ test("a request that can't be read isn't taken, and the next one is", async () =
 	expect(taken).toEqual([open])
 	running?.close()
 	running?.release()
+})
+
+test("a team says whether it works, and whatever isn't clear is unknown", async () => {
+	expect(await works(path)).toBeUndefined()
+	let says: () => Promise<Work> = async () => "rests"
+	const running = await claim(path, open, () => {}, () => says())
+	expect(await works(path)).toBe("rests")
+	says = async () => "works"
+	expect(await works(path)).toBe("works")
+	says = async () => "unknown"
+	expect(await works(path)).toBe("unknown")
+	says = () => Promise.reject(new Error("no answer"))
+	expect(await works(path)).toBe("unknown")
+	running?.close()
+	running?.release()
+})
+
+test.each([
+	["refuses a question that it doesn't know", ""],
+	["takes it for a click on the icon", "ok\n"],
+])("an older team that %s may be at work", async (_, answer) => {
+	const older = createServer((socket) => socket.on("data", () => socket.end(answer)))
+	await new Promise<void>((resolve) => older.listen(path, resolve))
+	expect(await works(path)).toBe("unknown")
+	older.close()
 })
 
 test("nothing is running before the first start", async () => {
