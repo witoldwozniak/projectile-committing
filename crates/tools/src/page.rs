@@ -8,7 +8,7 @@ use rune_kit::{Switch, TextInput};
 use serde_json::json;
 use types::{AGENTS_TOKEN, ProjectCommand, Reach, Secret, Setup};
 
-use crate::found::{EnvrcState, Found, Kind, Source, Trouble};
+use crate::found::{EnvrcState, Found, Kind, PassState, Source, Trouble};
 use crate::write::{self, Block};
 use crate::{Run, State, ToolsHost, change, change_all, decide, known, rules, secretish};
 
@@ -30,13 +30,23 @@ const LIMITS: &[&str] = &[
     "The stricter rule always wins. When a thread asks for everything, it also asks for a tool that is free here, and \"Allow always\" on a request doesn't change what is set here.",
     "Secrets are hidden in what a command prints, as they are and as Base64. In any other changed form they aren't. An agent can still read every secret its thread was given, and could write it to a file or send it somewhere.",
     "An automation isn't given secrets, because what it prints can't be kept clean of them. Their variables aren't set there. It is asked for once, when it is made, and goes on also when its tool is limited later. Only one that a Worker made is held back once its task ended.",
+    "Agents use `pass-cli` with their own sign-in, and never with yours: a command that calls it by its path or names its variables is refused, and one that starts a clean shell for it is asked for. One that hides its name, and a script that calls it by its full path, aren't seen.",
     "While a secret can't be read, no command of an agent runs in the project. And files that an allowed `.envrc` loads count at once when they change, without being allowed again.",
 ];
+
+fn page<'a, H: ToolsHost>(s: &'a H, home: Option<&str>) -> Page<'a, H> {
+    Page { s, look: s.look(), home: home.map(str::to_owned), setup: setup_of(s, home), found: found_of(s, home) }
+}
+
+/// The section with the secrets alone, for its scenes.
+pub(crate) fn secrets_of<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
+    page(s, home).secrets()
+}
 
 /// The page for all projects, or for the project in the folder `home`.
 pub fn view<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
     let look = s.look();
-    let page = Page { s, look, home: home.map(str::to_owned), setup: setup_of(s, home), found: found_of(s, home) };
+    let page = page(s, home);
     let sections = [
         page.differs(),
         page.troubles(),
@@ -442,8 +452,117 @@ impl<H: ToolsHost> Page<'_, H> {
             },
         );
         let about = "Only where each one is in Proton Pass. The app reads it when a thread starts and never stores or shows it. Agents have a sign-in of their own there, made with `pass-cli agent create`, which opens only the vaults you pick.";
-        let add = col().w_full().gap(space::XS).child(add).children(self.agents_token());
+        let add = col().w_full().gap(space::XS).children(self.sign_in()).child(add).children(self.agents_token());
         self.section("Secrets", about, rows, Some(add))
+    }
+
+    /// How it is with the agents' sign-in at Proton Pass. When it is missing, the way to one stands here, before a secret
+    /// that nobody can read stops every command.
+    fn sign_in(&self) -> Option<El> {
+        let look = self.look;
+        let Found { pass, home, .. } = self.found()?;
+        let fields = &self.s.tools().fields;
+        let adds = ["secret-name", "secret-place"].iter().any(|name| !fields.text(name).is_empty());
+        let needed = adds || !self.setup.secrets.is_empty();
+        let small = |says: String, color| words(says, text::SMALL, color).w_full().wrap_anywhere();
+        let renews = pass.soon || matches!(pass.state, PassState::Refused | PassState::Ended);
+        let head = match pass.state {
+            PassState::Works if pass.soon => {
+                format!("The agents' token for Proton Pass ends on {}.", pass.ends.as_deref().unwrap_or("a day soon"))
+            }
+            PassState::Works => {
+                let until = pass.ends.as_ref().map_or_else(
+                    || {
+                        "Its end isn't known: a token counts for as long as it was made for, such as 3 months."
+                            .to_owned()
+                    },
+                    |ends| format!("Its token ends on {ends}. The project's timeline says so a week before."),
+                );
+                let says = small(format!("The agents' sign-in at Proton Pass works. {until}"), look.muted);
+                return Some(col().key("pass-works").w_full().gap(space::XS).child(says));
+            }
+            _ if !needed => {
+                let says = "Agents aren't signed in to Proton Pass. How to do that shows here when you add a secret.";
+                return Some(small(says.into(), look.muted).key("pass-later"));
+            }
+            _ => pass.why.clone().unwrap_or_default(),
+        };
+        let stops = if pass.state == PassState::Works {
+            "After that, no command of an agent runs where a secret is set. The old token stops as soon as there is a new one, so do all of this at once."
+        } else if self.setup.secrets.is_empty() {
+            "Do this first: once a secret stands here that can't be read, no command of an agent runs."
+        } else {
+            "Until this is done, no command of an agent runs where a secret is set."
+        };
+        let place = self.s.setups().agents_token.as_ref().map_or(AGENTS_TOKEN, |set| set.reference());
+        let mut parts = place.trim_start_matches("pass://").split('/');
+        let (vault, item, field) =
+            (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        let mut steps: Vec<(String, Option<String>)> = Vec::new();
+        if pass.state == PassState::NoProgram {
+            steps.push(("Install pass-cli, as protonpass.github.io/pass-cli says.".into(), None));
+        }
+        steps.push(("Sign in yourself, if you aren't yet:".into(), Some("pass-cli login".into())));
+        if renews {
+            let command = "pass-cli agent renew projectile-committing --expiration 3m";
+            steps.push(("Make a new token for the agents. It counts for 3 months:".into(), Some(command.into())));
+            steps.push((format!("Put what this prints behind \"token\" into Proton Pass, in the place of the old one: vault \"{vault}\", item \"{item}\", field \"{field}\"."), None));
+        } else {
+            let command = format!("pass-cli vault create --name {}", quoted(vault));
+            steps.push((
+                format!("Make the vault \"{vault}\" if you have none. Agents can read all that is in it:"),
+                Some(command),
+            ));
+            let command =
+                format!("pass-cli agent create projectile-committing --expiration 3m --vault {}", quoted(vault));
+            steps
+                .push(("Make a token for the agents. It counts for 3 months and is shown once:".into(), Some(command)));
+            steps.push((
+                format!(
+                    "Save what this prints behind \"token\" in Proton Pass: vault \"{vault}\", a new item \"{item}\", in a hidden field \"{field}\"."
+                ),
+                None,
+            ));
+        }
+        let steps = steps.into_iter().enumerate().map(|(at, (says, command))| {
+            let copy = command.map(|command| {
+                let shown = words(command.clone(), text::CODE, look.text).grow(1.0).min_w(0.0).wrap_anywhere();
+                let button = small_button(look, &format!("copy-step-{at}"), "Copy")
+                    .on_press(move |_: &mut H, tx: &mut Tx| tx.copy(command.clone()));
+                let line = row().w_full().items_center().gap(space::S).child(shown).child(button);
+                el().w_full().fill(look.sunken).radius(corner::ROW).padding(space::S).child(line)
+            });
+            let says = words(format!("{}. {says}", at + 1), text::BODY, look.text).w_full().wrap_anywhere();
+            col().key(format!("pass-step-{at}")).w_full().gap(space::XS).child(says).children(copy)
+        });
+        let waits = !self.s.tools().deciding.is_empty();
+        let check = small_button(look, "check-pass", if waits { "Checking…" } else { "Check" });
+        let home = home.clone();
+        let check = check.on_press(move |s: &mut H, _: &mut Tx| {
+            // One at a time.
+            if s.tools().deciding.is_empty() {
+                decide(s, &home, "check_sign_in", json!({}));
+            }
+        });
+        let last = "Saved it? Press Check. It looks with your own sign-in at Proton Pass whether the token is there and works, and until when, and doesn't show it. Without that, the token counts from the next start of the app.";
+        let last = row()
+            .w_full()
+            .items_center()
+            .gap(space::S)
+            .child(check)
+            .child(words(last.into(), text::SMALL, look.muted).grow(1.0).min_w(0.0).wrap());
+        let warns = words(format!("{head} {stops}"), text::BODY, look.waits).w_full().wrap_anywhere();
+        Some(
+            col()
+                .key("pass-lead")
+                .role("group")
+                .w_full()
+                .gap(space::S)
+                .py(space::S)
+                .child(warns)
+                .children(steps)
+                .child(last),
+        )
     }
 
     /// Where the agents' own sign-in for Proton Pass is. There is one for all projects.
@@ -474,7 +593,7 @@ impl<H: ToolsHost> Page<'_, H> {
             change_all(s, |setups| setups.agents_token = Some(place));
             Ok(())
         });
-        let when = words("It is read when the team starts.".into(), text::SMALL, look.muted);
+        let when = words("The app reads it from there.".into(), text::SMALL, look.muted);
         Some(col().w_full().pt(space::S).child(line).child(when).child(other))
     }
 

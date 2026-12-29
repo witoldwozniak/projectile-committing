@@ -29,6 +29,8 @@ pub enum Item {
     Terminal { name: String },
     /// The chat of another session.
     Chat { session: String },
+    /// The results of a duel side by side, by the id of its record. Only the user opens it.
+    Duel { duel: String },
     /// The change that this request would make to a file.
     Asked { request: String, path: String },
 }

@@ -25,6 +25,9 @@ impl ProjectsHost for Window {
     fn listed(&self) -> bool {
         true
     }
+    fn open_duel(&mut self, duel: &str, _: &mut Tx) {
+        self.say(format!("Opened {duel}"));
+    }
     fn same_folders(&self) -> bool {
         true
     }

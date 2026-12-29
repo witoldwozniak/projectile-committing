@@ -13,6 +13,8 @@ export type Step =
 			words: Word[]
 			/** Its words are only words, or options of its own: no other command stands in them. */
 			speaks: boolean
+			/** The same for this use of a program that can also start others: `git push origin fix/gh`. */
+			names: boolean
 			/** It writes to a file, or sets variables in front. */
 			writes: boolean
 			/** It puts more words behind the last one. */
@@ -39,6 +41,16 @@ export class Budget {
 
 /** Programs whose words are only words: they never run them. */
 const SPEAK = new Set("echo printf grep egrep fgrep rg ack ag man info whatis apropos which whereis type cat ls ll head tail wc less more test [ [[ case for select mkdir touch".split(" "))
+/** Git's commands whose words are branches, addresses and files. */
+const NAMING = new Set("add blame branch checkout clone commit diff fetch log merge mv pull push restore rm show stash status switch tag".split(" "))
+/** With these among the words, Git runs what stands there: options for a program, settings, and addresses that are commands. */
+const RUNS = /pack|exec|config|::|^!/
+
+function onlyNames(name: string | undefined, rest: Word[]) {
+	if (name === "cd" || name === "curl") return true
+	return name === "git" && NAMING.has(rest[0]?.text ?? "") && rest.every(({ text, sure }) => sure && !RUNS.test(text) && !(rest[0]!.text === "clone" && /^-\w*u/.test(text)))
+}
+
 /** Shells, which read their commands from a file, from a word or from what runs before them. */
 const SHELL = /^((ba|z|da|k|mk|a|fi)?sh|nu|pwsh)$/
 /** Programs that run the command that stands behind their own words. */
@@ -79,7 +91,7 @@ function within({ words, input, redirects, assigns }: Simple, reading: Reading, 
 	if (!head) return []
 	reading.budget.spend(words.length)
 	const name = programOf(head)
-	const step = { kind: "command" as const, words, speaks: false, more: false, writes: redirects || assigns }
+	const step = { kind: "command" as const, words, speaks: false, names: onlyNames(name, rest), more: false, writes: redirects || assigns }
 	if (name === undefined || name === "") return [{ kind: "unclear" }, step]
 	const inner = (text: string) => walk(text, reading, depth + 1)
 	// Which program it starts isn't known, but it may well be one that the whole command names.

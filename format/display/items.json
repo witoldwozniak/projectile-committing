@@ -46,6 +46,10 @@
       "kind": "asked",
       "request": "per_first_lamp",
       "path": "src/lamp.rs"
+    },
+    {
+      "kind": "duel",
+      "duel": "duel_1"
     }
   ]
 }

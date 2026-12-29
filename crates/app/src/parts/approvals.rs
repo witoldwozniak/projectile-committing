@@ -149,7 +149,9 @@ pub fn trouble(s: &App, session: &str) -> Option<String> {
     let empty = |request: &&Request| matches!(&request.ask, Ask::Questions(Questions { questions, .. }) if questions.is_empty());
     let waits = approvals::waiting(s, session, s.directory_of(session).unwrap_or_default());
     let words = "An agent asks for something this app can't show, and waits. Answer it in OpenCode's own app.";
-    waits.iter().any(empty).then(|| words.to_owned())
+    // One that a duel holds back comes by itself, and that app would name the model.
+    let held = |request: &&Request| types::blind::held(request).is_some();
+    waits.iter().any(|request| empty(request) && !held(request)).then(|| words.to_owned())
 }
 
 #[cfg(test)]

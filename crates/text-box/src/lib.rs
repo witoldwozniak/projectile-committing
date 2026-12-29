@@ -198,6 +198,11 @@ pub trait TextBoxHost: Host {
     fn text_box(&self) -> &State;
     fn text_box_mut(&mut self) -> &mut State;
 
+    /// How the model did in duels, in a few words, for its row in the list of models.
+    fn duels(&self, _model: &types::ModelChoice) -> Option<String> {
+        None
+    }
+
     /// Wakes the window from any thread, so that [`poll`] runs.
     fn waker(&self) -> Waker;
 

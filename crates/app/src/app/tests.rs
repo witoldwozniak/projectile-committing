@@ -140,6 +140,7 @@ fn why_nobody_is_known_to_answer_stands_in_the_conversations_of_its_folder_only(
 #[test]
 fn a_question_nobody_can_answer_here_is_said() {
     let mut app = app();
+    knows(&mut app, session(ROOT, None, "/work", 1));
     assert!(app.chat_trouble().is_empty());
     event(&mut app, "form.created", json!({"id": "frm_1", "sessionID": ROOT, "fields": []}));
     assert_eq!(app.chat_trouble().len(), 1);
@@ -2862,6 +2863,32 @@ fn a_pdf_on_the_display_is_opened_by_its_part() {
     assert!(app.pdf(&key("/two")).is_none(), "it isn't the one that is open");
     crate::parts::display::poll(&mut app, &mut Tx::default());
     assert!(app.pdf(&key("/two")).is_some() && app.pdf(&key("/work")).is_some());
+}
+
+// Duels
+
+#[test]
+fn nothing_in_the_window_names_the_model_of_an_attempt() {
+    let mut app = asking_in("/work", true).0;
+    let attempt = json!({
+        "id": "ses_duel_a", "title": "Attempt A: Light it", "location": {"directory": "/work"},
+        "model": {"providerID": "pond", "id": "heron-2"}, "cost": 1.25, "agent": "builder",
+        "time": {"created": 1, "updated": 9, "busy": 2, "idle": 9}, "outcome": "succeeded"
+    });
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1), parse_session(&attempt)]);
+    let known = app.store.session("ses_duel_a").expect("it is in the store");
+    assert_eq!((&known.model, known.cost, known.idle), (&None, 0.0, None));
+    let mut shown = String::new();
+    for place in [Place::Home, Place::Usage, Place::Session("ses_duel_a".into())] {
+        app.go(place, &mut Tx::default());
+        listen(&mut app);
+        let mut drawn = host::draw(app, (1200.0, 1600.0), crate::view::view);
+        shown += &host::words(&mut drawn);
+        app = drawn.state;
+    }
+    assert!(shown.contains("Attempt A: Light it"), "{shown}");
+    assert!(!shown.to_lowercase().contains("heron") && !shown.contains("pond") && !shown.contains("1.25"), "{shown}");
+    assert!(!app.writes(), "who writes to an attempt would choose its model");
 }
 
 /// The overview is asked for while the window shows Home, kept in `window.json`, and says by itself what went wrong.

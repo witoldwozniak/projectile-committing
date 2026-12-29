@@ -309,11 +309,11 @@ folder, each with the issue or report that it stays for (`linked`), if there is 
 `.projectile/new/` again. `keep` moves a new file into the session's folder, under the next free name when its own is taken,
 and changes its tabs, which `changed` brings.
 
-The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals and the chats of
-other sessions, with the names that `types::Item` has. A web page with the `profile` `user` gets the user's sign-ins, and
-its `address` is only a name, `page-…`: which page it is, the window alone knows, and the plugin refuses a real address
-there. Agents hear of it as "a page of the user's". The plugin never gives an agent such a page: without a profile it is
-the agents' own. An editor's file and a PDF are files too.
+The kinds of items are in `display/items.json`: files, folders, changes in the code, web pages, terminals, the chats of
+other sessions, and the results of a duel, which only the user opens, with the names that `types::Item` has. A web page
+with the `profile` `user` gets the user's sign-ins, and its `address` is only a name, `page-…`: which page it is, the
+window alone knows, and the plugin refuses a real address there. Agents hear of it as "a page of the user's". The plugin
+never gives an agent such a page: without a profile it is the agents' own. An editor's file and a PDF are files too.
 
 The name `command-center.canvas` is the program's old one. OpenCode keeps the plugin's data under it, so with another
 name every display would be empty. A display that an older version kept, with panes in place of tabs, is turned into this
@@ -344,6 +344,9 @@ What agents really find on the computer is told by the plugin that holds them to
 window calls `POST /api/rpc/projectile-committing.setups/look?location[directory]={folder}` with an empty `input`
 (`setups/look.json`). `held` are the automations that are held back, and `mark` names the end or limit of the task that
 they are held back for. The method `let_go` takes the `id` of one back with its `runs`, `to`, `when`, `why` and `mark`
-as they were shown, and refuses when one is another by now. `problems` are sentences for the user about what doesn't
-work now. A setup with a mistake in it is refused with its reason. `version` (`setups/version.json`) says that a server
-has the plugin at all. The first call for a folder can be answered with `rpc.unavailable` while the plugin starts there.
+as they were shown, and refuses when one is another by now. `pass` is the agents' sign-in at Proton Pass: `state` is
+`works`, `no_program`, `missing`, `refused` or `ended`, and `soon` says that its token ends within a week. The method
+`check_sign_in` takes the token that the user has saved by now, and answers like `pass`, or refuses with what is wrong.
+`problems` are sentences for the user about what doesn't work now. A setup with a mistake in it is refused with its
+reason. `version` (`setups/version.json`) says that a server has the plugin at all. The first call for a folder can be
+answered with `rpc.unavailable` while the plugin starts there.

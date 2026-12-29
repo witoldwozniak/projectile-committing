@@ -22,7 +22,7 @@ const examples = join(import.meta.dir, "../../../format/tracker")
 const TOOLS = new Set(readdirSync(examples).filter((file) => file.startsWith("tool-")).map((file) => JSON.parse(readFileSync(join(examples, file), "utf8")).request.body.params.name))
 
 /** Each writes down what it was called with. How it behaves is in the files of `$STANDINS`. */
-const PROGRAMS: Record<string, string> = {
+export const PROGRAMS: Record<string, string> = {
 	gh: `case "$1 $2" in "--version "*) echo "gh version 2.80.0 (2026-01-01)";; "auth status") [ -e "$STANDINS/gh-in" ] || { echo "You are not logged into any GitHub hosts." >&2; exit 1; };; *) echo "gh did: $*";; esac`,
 	cf: `case "$*" in --version) echo 0.9.0;; "auth whoami") echo '{ "authenticated": true }';; *) echo "cf did: $*";; esac`,
 	"proton-drive": `case "$*" in version) echo "proton-drive 1.0.2";; *) echo "drive did: $*";; esac`,
@@ -32,12 +32,29 @@ const PROGRAMS: Record<string, string> = {
 [ "$1 $2" = "export json" ] || { echo "direnv did: $*"; exit; }
 grep -qxF "$PWD" "$STANDINS/allowed" 2>/dev/null || { echo "direnv: error $PWD/.envrc is blocked. Run \\\`direnv allow\\\` to approve its content" >&2; exit 1; }
 sed -n 's/^export \\([A-Z_]*\\)=\\(.*\\)$/"\\1": "\\2",/p' .envrc | tr -d '\\n' | sed 's/^/{/; s/,$/}/'`,
+	// With the user's own sign-in it only shows what is in these files, and nothing else may be asked of it.
 	"pass-cli": `[ "$1" = --version ] && { echo "pass-cli 2.1.0"; exit; }
-[ -n "$PROTON_PASS_SESSION_DIR" ] || { echo "this is the user's own sign-in" >&2; exit 9; }
+# The sign-in of agents is in their folder, or in the one beside it where a new token is tried. Every other one is the user's own.
+case "$PROTON_PASS_SESSION_DIR" in
+"$HOME/.local/share/projectile-committing/proton-pass" | "$HOME/.local/share/projectile-committing/proton-pass"-try-*) ;;
+*)
+	echo "$*" >> "$STANDINS/users-own"
+	[ -z "$PROTON_PASS_PERSONAL_ACCESS_TOKEN$PROJECTILE_COMMITTING_PASS_TOKEN" ] || { echo "the agents' token came along" >&2; exit 9; }
+	case "$*" in
+	"item view pass://Agents/projectile-committing-agents/token") cat "$STANDINS/pass-saved" 2>/dev/null || { echo "no such item" >&2; exit 1; };;
+	"agent list --output human") cat "$STANDINS/pass-agents" 2>/dev/null;;
+	*) echo "this is the user's own sign-in" >&2; exit 9;;
+	esac
+	exit;;
+esac
+good=$(cat "$STANDINS/pass-good" 2>/dev/null || echo "${PASS_TOKEN}")
+# So that no test finds the token here.
+mark=$(echo "$good" | sha256sum)
 case "$1 $2" in
-"info ") [ -e "$PROTON_PASS_SESSION_DIR/in" ];;
-"login ") [ "$PROTON_PASS_PERSONAL_ACCESS_TOKEN" = "${PASS_TOKEN}" ] && touch "$PROTON_PASS_SESSION_DIR/in";;
-"item view") [ -n "$PROTON_PASS_AGENT_REASON" ] || exit 2; [ "$3" = "pass://work/lamp/token" ] || { echo "no such item" >&2; exit 1; }; echo "${SECRET}";;
+"info ") [ "$(cat "$PROTON_PASS_SESSION_DIR/in" 2>/dev/null)" = "$mark" ] && echo "- Personal Access Token: lamps";;
+"login ") [ "$PROTON_PASS_PERSONAL_ACCESS_TOKEN" = "$good" ] || { echo "invalid token" >&2; exit 1; }; echo "$mark" > "$PROTON_PASS_SESSION_DIR/in";;
+"logout ") rm -f "$PROTON_PASS_SESSION_DIR/in";;
+"item view") [ "$(cat "$PROTON_PASS_SESSION_DIR/in" 2>/dev/null)" = "$mark" ] || { echo "not signed in" >&2; exit 1; }; [ -n "$PROTON_PASS_AGENT_REASON" ] || exit 2; [ "$3" = "pass://work/lamp/token" ] || { echo "no such item" >&2; exit 1; }; echo "${SECRET}";;
 *) echo "pass did: $*";;
 esac`,
 }
@@ -51,6 +68,8 @@ export class Server {
 	#said = 0
 	#service = false
 	readonly rules: { id: string; revision: number; kind: "rule"; fields: Rule }[] = []
+	/** What the plugin told the user in the timeline. */
+	readonly events: { id: string; revision: number; kind: "event"; fields: object }[] = []
 	/** The sessions that the tracker was called for. */
 	readonly callers = new Set<string>()
 
@@ -321,7 +340,12 @@ export class Server {
 		}
 		if (!TOOLS.has(name)) return answer(`There is no tool ${name}.`, true)
 		if (name === "list" && words.kind === "project") return list([{ id: "project_one", revision: 1, kind: "project", fields: { name: "one", directory: join(this.home, "ruled"), state: "active" } }])
+		if (name === "list" && words.kind === "event") return list(this.events)
 		if (name === "list") return list(this.rules)
+		if (words.kind === "event") {
+			this.events.push({ id: words.id, revision: 1, kind: "event", fields: words.fields })
+			return answer(this.events.at(-1))
+		}
 		if (words.fields.state !== "suggested") return answer("Only the user can switch a rule on or off. Suggest it instead.", true)
 		if (words.fields.against && !this.rules.some(({ id }) => id === words.fields.against)) return answer(`There is no rule ${words.fields.against}.`, true)
 		const record = { id: `rule_${this.rules.length}`, revision: 1, kind: "rule" as const, fields: words.fields }
