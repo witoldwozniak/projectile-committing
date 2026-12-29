@@ -335,14 +335,18 @@ for (const first of ["reason", "deletion"])
 	test(`a first message that is refused isn't lost with its conversation, when the ${first} comes first`, async () => {
 		await world.say("Hello")
 		const { page, context } = await world.paired()
-		await page.route("**/prompt", (route) => route.fulfill({ status: 400, json: { _tag: "InvalidRequestError", message: "No room for a window." } }))
-		// The phone's server refuses to delete it, so a window on the computer does.
 		let deleted = 0
+		const gone = async (url: string) => (deleted = (await world.opencode("DELETE", /\/api\/session\/[^/?]+/.exec(url)![0])).status)
+		await page.route("**/prompt", async (route) => {
+			// Somebody deletes it on the computer while the message is on its way.
+			if (first === "deletion") await gone(route.request().url()), await Bun.sleep(1000)
+			await route.fulfill({ status: 400, json: { _tag: "InvalidRequestError", message: "No room for a window." } })
+		})
+		// The phone's server refuses to delete it, so a window on the computer does.
 		await page.route(/\/api\/session\/[^/?]+$/, async (route) => {
 			if (route.request().method() !== "DELETE") return route.continue()
-			if (first === "reason") await route.fulfill({ status: 204 }), await Bun.sleep(1000)
-			deleted = (await world.opencode("DELETE", `/api/session/${new URL(route.request().url()).pathname.split("/").pop()}`)).status
-			if (first === "deletion") await Bun.sleep(1000), await route.fulfill({ status: 204 })
+			await route.fulfill({ status: 204 })
+			if (first === "reason") await Bun.sleep(1000), await gone(route.request().url())
 		})
 		await toProjects(page)
 		await touch(page, "button", "lighthouse: menu")
@@ -353,7 +357,7 @@ for (const first of ["reason", "deletion"])
 		await until("the deletion", () => deleted === 204)
 		await Bun.sleep(2500)
 		if (process.env.PICTURE) await page.screenshot({ path: `${process.env.PICTURE}-${first}.png` })
-		const why = first === "reason" ? "No room for a window." : "Its conversation was deleted before it arrived."
+		const why = first === "reason" ? "No room for a window." : "The conversation was deleted before the agent read it."
 		expect(await drawn(page)).toContain(why)
 		await page.reload()
 		await world.opened(page)
