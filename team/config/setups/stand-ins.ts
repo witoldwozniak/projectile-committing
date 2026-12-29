@@ -33,7 +33,8 @@ const PROGRAMS: Record<string, string> = {
 grep -qxF "$PWD" "$STANDINS/allowed" 2>/dev/null || { echo "direnv: error $PWD/.envrc is blocked. Run \\\`direnv allow\\\` to approve its content" >&2; exit 1; }
 sed -n 's/^export \\([A-Z_]*\\)=\\(.*\\)$/"\\1": "\\2",/p' .envrc | tr -d '\\n' | sed 's/^/{/; s/,$/}/'`,
 	"pass-cli": `[ "$1" = --version ] && { echo "pass-cli 2.1.0"; exit; }
-[ -n "$PROTON_PASS_SESSION_DIR" ] || { echo "this is the user's own sign-in" >&2; exit 9; }
+# The sign-in of agents, and no other.
+[ "$PROTON_PASS_SESSION_DIR" = "$HOME/.local/share/projectile-committing/proton-pass" ] || { echo "$*" >> "$STANDINS/users-own"; echo "this is the user's own sign-in" >&2; exit 9; }
 case "$1 $2" in
 "info ") [ -e "$PROTON_PASS_SESSION_DIR/in" ];;
 "login ") [ "$PROTON_PASS_PERSONAL_ACCESS_TOKEN" = "${PASS_TOKEN}" ] && touch "$PROTON_PASS_SESSION_DIR/in";;
