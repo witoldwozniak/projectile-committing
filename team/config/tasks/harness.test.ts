@@ -57,3 +57,19 @@ test("a duel in a project without any model is refused, and holds up nothing els
 	expect(steps.map(({ change }) => [change.task, change.set.state])).toEqual([["task_a", "failed"], ["task_b", "failed"]])
 	expect(kept.get("said:task_a").why).toBe("There are no models.")
 })
+
+test("trouble with one duel holds up neither the next one nor the tasks", async () => {
+	const looked: string[] = []
+	const duel = (id: string) => ({ id, revision: 1, made: { by: "user", at: 1 }, changed: { by: "user", at: 1 }, fields: { project: "project_1", task: `task_${id}`, attempts: [], kind_of_work: "tests" } })
+	const duels = new Duels({
+		tracker: { all: async () => [duel("duel_1"), duel("duel_2")] },
+		stored: async () => [],
+		one: (_: string, work: () => Promise<unknown>) => work(),
+		task: async (id: string) => {
+			looked.push(id)
+			throw new Error("Something is wrong with it.")
+		},
+	} as any)
+	await duels.look()
+	expect(looked).toEqual(["task_duel_1", "task_duel_2"])
+})

@@ -113,6 +113,8 @@ export const isAttempt = (session: string) => session.startsWith(SESSION)
 
 export class Duels {
 	#known: Map<string, Known> | undefined
+	/** What went wrong with a duel the last time, so that it is said once. */
+	readonly #troubles = new Map<string, string>()
 	/** How long nothing came from an attempt that works, by its session. */
 	readonly #quiet = new Map<string, { last: string; looked: number; quiet: number }>()
 	/** The attempts at a limit that the user was told of, each with the revision of its task. */
@@ -194,11 +196,21 @@ export class Duels {
 			const known = before && JSON.stringify(before.attempts) === JSON.stringify(record.fields.attempts) ? before : undefined
 			// What an agent wrote is a suggestion. It starts when the user says so in the window, which makes one of their own.
 			if (!isUser(record.made.by) || known?.stage === "over") continue
-			await this.around.one(`duel:${record.id}`, async () => {
-				if (!known) return this.#begin(record)
-				if (record.fields.choice) return this.#choose(record, known)
-				return this.#follow(record, known)
-			})
+			try {
+				await this.around.one(`duel:${record.id}`, async () => {
+					if (!known) return this.#begin(record)
+					if (record.fields.choice) return this.#choose(record, known)
+					return this.#follow(record, known)
+				})
+				this.#troubles.delete(record.id)
+			} catch (problem) {
+				// Then nothing else is reached either.
+				if (problem instanceof Unreachable) throw problem
+				// It is tried again with the next look, and holds up neither the other duels nor the tasks.
+				const words = problem instanceof Error ? problem.message : String(problem)
+				if (this.#troubles.get(record.id) !== words) console.error(`tasks: the duel ${record.id}:`, problem)
+				this.#troubles.set(record.id, words)
+			}
 		}
 	}
 
@@ -571,6 +583,7 @@ function wrong(given: Kept<Task>, attempts: Kept<Task>[], { duel }: Policy): str
 }
 
 async function git(cwd: string, ...words: string[]) {
+	if (!existsSync(cwd)) return { ok: false, out: "", errors: `There is no folder ${cwd}.` }
 	const ran = await run(["git", ...words], { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, limit: GIT_MS, most: PLENTY })
 	return { ok: ran.exit === 0 && !ran.cut, out: ran.out.trim(), errors: ran.errors.trim().slice(-500) }
 }
