@@ -857,7 +857,11 @@ fn a_thread_that_waits_cannot_be_put_away() {
         let mut stage = project(Look::dark());
         let of = menu::Of::Channel(thread.into());
         menu::open(&mut stage, of, format!("channel-{thread}"), rune::Side::Right, &mut Tx::default());
-        assert_eq!(words(&mut drawn(stage)).contains("Put away"), can, "{thread}");
+        // It is all this menu holds, so there is no menu without it.
+        assert_eq!(stage.part.menu.is_some(), can, "{thread}");
+        if can {
+            assert!(words(&mut drawn(stage)).contains("Put away"), "{thread}");
+        }
     }
 }
 
