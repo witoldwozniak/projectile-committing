@@ -28,6 +28,8 @@ bun start connect   connects a model provider, such as OpenCode Console or Claud
 const project = join(home, "project")
 const log = join(home, "server.log")
 const deliveryLog = join(home, "delivery.log")
+/** What the user set up for the phone (`crates/phone-server`). Without it that program isn't started. */
+const PHONE = join(home, "phone-serve.json")
 /** The window says more. */
 const NO_TRACKER = `The work tracker isn't running yet. The team works without it, but keeps no reactions, tasks or reminders. The reason is in ${deliveryLog} or in ${join(home, "tracker.log")}`
 const control = join(home, "control.sock")
@@ -157,7 +159,8 @@ class Team {
 	/** What was asked for before the server was ready. */
 	readonly #early: Request[] = []
 	#server: Bun.Subprocess | undefined
-	#delivery: Bun.Subprocess | undefined
+	/** The programs beside the window, by their logs. */
+	readonly #beside = new Map<string, Bun.Subprocess>()
 	/** Set when the server is ready. */
 	#password: string | undefined
 	/** What the next window has to say. */
@@ -194,47 +197,66 @@ class Team {
 			const open = [...this.#windows]
 			this.#windows.clear()
 			for (const window of open) window.kill()
-			// Its end is the tracker's end too, so it comes after the last window's.
+			// The end of the one that delivers is the tracker's end too, so it comes after the last window's.
 			this.#ending = true
-			await Promise.all([end(this.#server), end(this.#delivery)])
+			await Promise.all([end(this.#server), ...[...this.#beside.values()].map(end)])
 		}
 	}
 
 	async #start(signal: AbortSignal) {
 		const { server, password, says } = await start(signal, async (password) => {
-			void this.#deliver(password).catch(this.#end.reject)
+			void this.#keep(["projectile-committing-delivery"], deliveryLog, password, true).catch(this.#end.reject)
 			if (!(await tracked(signal))) console.error(NO_TRACKER)
 		})
 		this.#server = server
 		void server.exited.then(() => this.#end.reject(new Problem(`The server stopped. Its log is in ${log}`)))
 		await ready(server, password, signal)
 		this.#says = says
+		// After the server, because it looks for that at once. The system ends it when this process is killed.
+		if (existsSync(PHONE)) {
+			if (Bun.which("projectile-committing-phone")) void this.#keep(["setpriv", "--pdeathsig", "TERM", "projectile-committing-phone", "serve"], join(home, "phone.log"), password, false).catch(this.#end.reject)
+			else this.#say("The phone can't connect, because its program isn't installed. `bun run install-app --phone` installs it.")
+		}
 		this.#password = password
 		for (const request of this.#early.splice(0)) this.take(request)
 		if (!desktop) this.#typed().catch(this.#end.reject)
 	}
 
-	/** Runs the program beside the window (crates/delivery), and starts it again when it ends by itself. It starts the
-	 * tracker, tells agents what is done with their messages, and tells the user what waits for them. */
-	async #deliver(password: string) {
-		const output = openSync(deliveryLog, "w", 0o600)
+	/** Runs a program beside the window, and starts it again when it ends by itself. `crates/delivery` starts the tracker,
+	 * tells agents what is done with their messages, and tells the user what waits for them. `crates/phone-server` lets the
+	 * user's phone in. Without a program that is `needed` the team ends. Another one is tried again. */
+	async #keep(command: string[], log: string, password: string, needed: boolean) {
+		let output: number | undefined
+		let said = false
 		let wait = 1000
 		while (!this.#ending) {
 			const started = Date.now()
-			this.#delivery = Bun.spawn(["projectile-committing-delivery"], {
-				env: {
-					...process.env,
-					PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
-					PROJECTILE_COMMITTING_PASS_TOKEN: undefined,
-					OPENCODE_SERVER_URL: url,
-					OPENCODE_SERVER_PASSWORD: password,
-					PROJECTILE_COMMITTING_CONTROL: control,
-					// It ends when this process does, however that ends.
-					PROJECTILE_COMMITTING_TEAM: String(process.pid),
-				},
-				stdio: ["ignore", output, output],
-			})
-			await this.#delivery.exited
+			let program: Bun.Subprocess
+			try {
+				output ??= openSync(log, "w", 0o600)
+				program = Bun.spawn(command, {
+					env: {
+						...process.env,
+						PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
+						PROJECTILE_COMMITTING_PASS_TOKEN: undefined,
+						OPENCODE_SERVER_URL: url,
+						OPENCODE_SERVER_PASSWORD: password,
+						PROJECTILE_COMMITTING_CONTROL: control,
+						// It ends when this process does, however that ends.
+						PROJECTILE_COMMITTING_TEAM: String(process.pid),
+					},
+					stdio: ["ignore", output, output],
+				})
+			} catch (problem) {
+				if (needed) throw problem
+				if (!said) this.#say(`\`${command.find((word) => word.startsWith("projectile"))}\` can't be started: ${(problem as Error).message}`)
+				said = true
+				await Bun.sleep(wait)
+				wait = Math.min(wait * 2, 30_000)
+				continue
+			}
+			this.#beside.set(log, program)
+			await program.exited
 			// One that ends at once each time would fill the log. After a good while it was a single crash.
 			if (Date.now() - started >= 60_000) wait = 1000
 			if (!this.#ending) await Bun.sleep(wait)
@@ -305,6 +327,11 @@ class Team {
 		return true
 	}
 
+	/** Has the next window say this too. */
+	#say(what: string) {
+		this.#says = [this.#says, what].filter(Boolean).join(" ")
+	}
+
 	/** A file for what a window writes. Without one the window opens too, and the first one says it. */
 	#log() {
 		try {
@@ -313,7 +340,7 @@ class Team {
 			const why = `What a window writes when it crashes can't be kept: ${(problem as Error).message}`
 			if (!this.#logless) {
 				console.error(why)
-				this.#says = [this.#says, why].filter(Boolean).join(" ")
+				this.#say(why)
 			}
 			this.#logless = true
 		}

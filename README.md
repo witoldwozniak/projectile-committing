@@ -165,7 +165,7 @@ plugin's folder in the server's `opencode.json`:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --features opencode/live,delivery/live,overview/live,pointing/live --locked -- -D warnings
 cargo test --workspace --locked
-cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery --locked -- -D warnings   # the phone runs them in its browser
+cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery --exclude phone-server --locked -- -D warnings   # the phone runs them in its browser
 cargo test -p opencode --features live --test live --locked   # with a real server: needs bun, and `bun install` in team/
 cargo test -p delivery --features live --test live --locked   # the same, with the program that delivers to agents
 cargo test -p overview --features live --test live --locked   # the same, with the tracker too: build it first (tracker/README.md)
