@@ -1307,7 +1307,7 @@ fn a_display_that_is_not_loaded_says_nothing_about_its_files() {
     assert_eq!(shown(&stage)[0].1.as_ref().unwrap().last(), Some(&id("docs/map.svg")), "the dialog counts too");
     hear(&mut stage, &Update::Connected, &mut Tx::default());
     assert_eq!(shown(&stage), [(ROOT.to_owned(), None)], "nobody knows what changed meanwhile");
-    forget(&mut stage, ROOT);
+    assert_eq!(forget(&mut stage, ROOT), []);
     assert_eq!(shown(&stage), []);
 }
 
@@ -1529,7 +1529,7 @@ fn a_terminal_of_a_new_conversation_opens_at_once_and_stays() {
     let terminals = stage.store.talk(ROOT).unwrap().terminals.clone();
     let (session, directory) = (ROOT.to_owned(), talk.directory.clone());
     stage.hear(Update::Gone(ROOT.into()));
-    stage.drafts.push(types::Draft { session, directory, words: None, unsent: false });
+    stage.drafts.push(types::Draft { session, directory, words: None, unsent: false, was_in: None, replaces: false });
     stage.hear(Update::Terminals { session: ROOT.into(), terminals });
     poll(&mut stage, &mut Tx::default());
     assert!(term::is_open(&stage, "pty_1"), "nobody ended it");
@@ -2598,6 +2598,7 @@ fn read_what_is_kept(before: &mut Window, next: &mut Window) {
 #[test]
 fn agents_leave_the_tab_alone_that_the_user_types_in() {
     let mut stage = chat(Look::dark());
+    let Item::Chat { session: chat } = thread(&stage) else { unreachable!("it shows a chat") };
     let path = format!("window/display-{ROOT}/side-0/anything/input");
     let told = |s: &mut Window| -> Vec<i64> {
         let now = s.now;
@@ -2635,7 +2636,20 @@ fn agents_leave_the_tab_alone_that_the_user_types_in() {
     assert_eq!(hold(&mut stage, gone, false, true, 1_000), [0]);
     // It is sent.
     assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
-    assert_eq!(hold(&mut stage, there, true, false, 0), [0]);
+    held::sent(&mut stage, "ses_other");
+    assert_eq!(hold(&mut stage, there, false, false, 0), nothing);
+    held::sent(&mut stage, &chat);
+    assert_eq!(hold(&mut stage, there, false, false, 0), [0]);
+    // They take back all that they wrote, and think of a new beginning.
+    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
+    assert_eq!(hold(&mut stage, there, true, false, 0), nothing);
+    assert_eq!(hold(&mut stage, there, false, false, 29_000), nothing);
+    assert_eq!(hold(&mut stage, there, false, false, 1_000), [0]);
+    // A server that started again has forgotten it.
+    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
+    hear(&mut stage, &Update::Connected, &mut Tx::default());
+    assert_eq!(hold(&mut stage, there, false, true, 1_000), [90_000]);
+    assert_eq!(hold(&mut stage, gone, false, true, 30_000), [0]);
     // A file is held by its path, so its tab isn't.
     let mut file = one(Look::dark(), a("src/lamp.rs"));
     told(&mut file);

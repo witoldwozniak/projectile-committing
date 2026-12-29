@@ -37,6 +37,10 @@ pub use table::words as won;
 #[derive(Default)]
 pub struct State {
     start: Option<start::Form>,
+    /// What was written in a dialog that was closed without a start, by the suggestion that it came from or the project's folder.
+    kept: HashMap<String, start::Form>,
+    /// The dialog that is open was drawn already.
+    is_seen: bool,
     /// What is typed into a dialog that was closed just before.
     nowhere: TextEdit,
     begins: Option<start::Begins>,
@@ -111,16 +115,10 @@ fn task<'a, H: DuelHost>(s: &'a H, id: &str) -> Option<(&'a Record, &'a Task)> {
     }
 }
 
-/// Whether the program for tasks says it. Every agent can write an event about any task, also in an attempt's name, but
-/// none can sign it with this (`#tell` in `team/config/tasks/duels.ts`).
-fn is_told(record: &Record) -> bool {
-    record.made.by == tracker::Author::Agent("tasks".into())
-}
-
 /// The newest event about a task that the program for tasks wrote and that `fits`.
 fn event<'a, H: DuelHost>(s: &'a H, task: &str, fits: impl Fn(&tracker::Event) -> bool) -> Option<&'a tracker::Event> {
     let events = s.store().records.iter().filter_map(|record| match &record.content {
-        Content::Event(event) if event.task.as_deref() == Some(task) && is_told(record) => {
+        Content::Event(event) if event.task.as_deref() == Some(task) && types::blind::is_told(record) => {
             Some((record.revision, event))
         }
         _ => None,
@@ -271,16 +269,25 @@ fn go_on<H: DuelHost>(s: &mut H, id: &str) {
     state.asked.insert(ticket, Asked::GoOn(id.to_owned()));
 }
 
-/// Sends the user's answer to a question of an attempt.
-fn answer<H: DuelHost>(s: &mut H, id: &str) {
-    let Some(session) = task(s, id).and_then(|(_, task)| task.session.clone()) else { return };
-    let Some(directory) = s.store().session(&session).map(|session| session.directory.clone()) else { return };
-    let Some(field) = s.duels_mut().answers.remove(id).filter(|field| !field.text.trim().is_empty()) else { return };
+/// Sends the user's answer to a question of an attempt. Returns whether there was one.
+fn answer<H: DuelHost>(s: &mut H, id: &str) -> bool {
+    // An empty one stays: a new one in its place wouldn't have the keyboard.
+    if s.duels().answers.get(id).is_none_or(|field| field.text.trim().is_empty()) {
+        return false;
+    }
+    let session = task(s, id).and_then(|(_, task)| task.session.clone());
+    let place = session.and_then(|session| Some((s.store().session(&session)?.directory.clone(), session)));
+    let Some((directory, session)) = place else {
+        s.say("The answer wasn't sent, because the attempt's conversation isn't there. It stays in its field.".into());
+        return false;
+    };
+    let field = s.duels_mut().answers.remove(id).expect("it was looked up");
     s.duels_mut().problems.remove(id);
     // The harness takes messages only in a conversation that is open.
     s.send(Command::Open { session: session.clone(), directory });
     let prompt = types::Prompt { id: s.message_id(), text: field.text.clone(), ..types::Prompt::default() };
     s.send(Command::Send { session, prompt, when: types::agents::When::Now });
+    true
 }
 
 /// Asks what each attempt changed, once all are through. Before that, the first with changes would be seen to be the fastest.

@@ -255,3 +255,33 @@ fn ids_are_made_after_their_kind() {
         assert!(id.starts_with(&format!("{}_", record.content.kind())), "{change:?}");
     }
 }
+
+/// The tasks' plugin reads the same example, so that a Worker belongs to the conversation that the window has on top.
+#[test]
+fn the_coordinator_is_the_conversation_with_that_role_that_was_started_last() {
+    let example = example("coordinator.json");
+    let home = example["home"].as_str().unwrap();
+    let mut store = types::Store::default();
+    let project = types::Project { id: "p".into(), directory: home.into(), ..Default::default() };
+    store.apply(types::Update::Projects(vec![project]));
+    for row in example["sessions"].as_array().unwrap() {
+        let text = |key: &str| row[key].as_str().map(str::to_owned);
+        store.apply(types::Update::Session(Box::new(types::Session {
+            id: text("id").unwrap(),
+            agent: text("agent"),
+            parent: text("parent"),
+            project: Some("p".into()),
+            directory: text("directory").unwrap(),
+            created: row["created"].as_i64().unwrap(),
+            idle: row["updated"].as_i64(),
+            archived: row["archived"].as_i64(),
+            ..types::Session::default()
+        })));
+    }
+    for wanted in example["coordinators"].as_array().unwrap() {
+        let found = store.coordinator(home).map(|session| session.id.clone());
+        assert_eq!(found.as_deref(), wanted.as_str());
+        store.apply(types::Update::Gone(found.unwrap()));
+    }
+    assert_eq!(store.coordinator(home), None);
+}

@@ -76,6 +76,9 @@ pub enum Halt {
     UsedUp(UsedUp),
 }
 
+/// The role that runs a project.
+pub const COORDINATOR: &str = "coordinator";
+
 impl Session {
     /// When something last happened in it.
     pub fn active(&self) -> Time {

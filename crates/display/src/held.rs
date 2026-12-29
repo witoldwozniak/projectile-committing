@@ -22,8 +22,21 @@ pub struct Held {
     /// When the user typed last, and when the plugin was told.
     typed: Time,
     told: Time,
-    /// Words that weren't sent stood there.
-    unsent: bool,
+    /// The message in it was sent.
+    sent: bool,
+}
+
+impl Held {
+    /// The server may have started again, and forgotten it.
+    pub fn gap(&mut self) {
+        self.told = Time::MIN;
+    }
+}
+
+/// A message left the text box of `chat`, so the user is done there.
+pub fn sent<H: DisplayHost>(s: &mut H, chat: &str) {
+    let held = s.display_mut().held.as_mut().filter(|held| held.chat.as_deref() == Some(chat));
+    held.into_iter().for_each(|held| held.sent = true);
 }
 
 /// The tab in which the element at Rune's path `path` stands, on the display that is on screen, and the chat in it. `None`:
@@ -51,6 +64,7 @@ pub fn poll<H: DisplayHost>(
     unsent: impl Fn(&H, &str) -> bool,
     tx: &mut Tx,
 ) {
+    keep_sheet(s, path);
     let now = s.now();
     let at = path.and_then(|path| tab_at(s, path));
     let before = s.display_mut().held.take();
@@ -60,8 +74,7 @@ pub fn poll<H: DisplayHost>(
         (before, Some((session, tab, chat))) if types => {
             before.into_iter().for_each(|held| tell(s, &held, 0));
             let (session, tab, chat) = (session.clone(), tab.clone(), chat.clone());
-            // As if it were told long ago.
-            Held { session, tab, chat, typed: now, told: now - AGAIN, unsent: false }
+            Held { session, tab, chat, typed: now, told: Time::MIN, sent: false }
         }
         _ => return,
     };
@@ -70,19 +83,30 @@ pub fn poll<H: DisplayHost>(
         held.typed = now;
     }
     let unsent = held.chat.as_ref().is_some_and(|chat| unsent(s, chat));
-    let sent = std::mem::replace(&mut held.unsent, unsent) && !unsent;
     // Nothing goes away under the user's hands.
     let goes_on = now < held.typed + QUIET || there && unsent;
-    if sent || !goes_on {
+    if held.sent || !goes_on {
         return tell(s, &held, 0);
     }
-    if now >= held.told + AGAIN {
+    if now >= held.told.saturating_add(AGAIN) {
         held.told = now;
         tell(s, &held, now + AGAIN + QUIET);
     }
     let next = if there && unsent { held.told + AGAIN } else { (held.told + AGAIN).min(held.typed + QUIET) };
     tx.wake_after(Duration::from_millis(u64::try_from(next - now).unwrap_or(0)));
     s.display_mut().held = Some(held);
+}
+
+/// On an empty display there is no tab to hold. While the user is in the field for an address, it stays above what an agent
+/// shows, as if they had opened the sheet with "+".
+fn keep_sheet<H: DisplayHost>(s: &mut H, path: Option<&str>) {
+    let Some(session) = s.here() else { return };
+    let state = s.display_mut();
+    if state.canvases.get(&session).is_none_or(|canvas| canvas.tabs().next().is_some()) {
+        return;
+    }
+    let writes = path.is_some_and(|path| path.contains(frame::ADDRESS));
+    _ = if writes { state.plus.insert(session, 0) } else { state.plus.remove(&session) };
 }
 
 fn tell<H: DisplayHost>(s: &mut H, held: &Held, until: Time) {

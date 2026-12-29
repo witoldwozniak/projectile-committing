@@ -1,9 +1,13 @@
 // What OpenCode says while it is still loading a folder.
 
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { expect, test } from "bun:test"
 import { Duels } from "./duels.ts"
 import { Harness } from "./harness.ts"
 import { Refused } from "./tracker.ts"
+
+const example = JSON.parse(readFileSync(join(import.meta.dir, "../../../format/coordinator.json"), "utf8"))
 
 /** An OpenCode whose folder has its models only when it was asked for them so many times. */
 function loading(times: number) {
@@ -72,4 +76,37 @@ test("trouble with one duel holds up neither the next one nor the tasks", async 
 	} as any)
 	await duels.look()
 	expect(looked).toEqual(["task_duel_1", "task_duel_2"])
+})
+
+test("the Coordinator is the one that was started last, whatever was changed since, and wherever it is in the list", async () => {
+	/** As OpenCode lists them: by when they were changed, and the cursor is where the page before ended. Each is changed once while
+	 * the pages are read. */
+	const list = (gone: string[], size: number) => {
+		const all = example.sessions.filter((one: any) => !gone.includes(one.id) && one.directory === example.home && !one.archived && !one.parent).map((one: any) => ({ ...one }))
+		const later = [...all]
+		let way = 1
+		return async (asked: any) => {
+			if (!asked.cursor) {
+				expect(asked).toMatchObject({ directory: example.home, parentID: null, archived: false })
+				way = asked.order === "asc" ? 1 : -1
+			}
+			const [time, before] = JSON.parse(asked.cursor ?? "[null]")
+			const after = (one: any) => time === null || (one.updated - time || (one.id > before ? 1 : one.id < before ? -1 : 0)) * way > 0
+			const left = all.filter(after).sort((one: any, other: any) => (one.updated - other.updated || (one.id > other.id ? 1 : -1)) * way)
+			const rows = left.slice(0, size)
+			const data = rows.map(({ id, agent, directory, created, updated }: any) => ({ id, agent, location: { directory }, time: { created, updated } }))
+			const next = left.length > size ? JSON.stringify([rows.at(-1).updated, rows.at(-1).id]) : undefined
+			const changes = later.pop()
+			if (changes) changes.updated = 20_000 - later.length
+			return { data, cursor: { next } }
+		}
+	}
+	for (const size of [1, 2, 100]) {
+		const gone: string[] = []
+		for (const expected of [...example.coordinators, undefined]) {
+			const ctx = { session: { list: list(gone, size) } } as any
+			expect((await new Harness(() => ctx, () => ctx).coordinator(example.home))?.id).toBe(expected)
+			gone.push(expected)
+		}
+	}
 })

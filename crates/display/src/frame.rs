@@ -13,6 +13,9 @@ use types::{Command, Item};
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
 use crate::{DisplayHost, State, attached, changes, files, folder, shown, term, web};
 
+/// The key of the field for the address of a web page.
+pub const ADDRESS: &str = "display-address";
+
 /// The least width in which two things stand beside each other.
 const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
 
@@ -119,6 +122,18 @@ pub fn warning(look: &Look, words: &str) -> El {
 /// The key of the tabs of a side.
 pub fn strip_key(session: &str, at: usize) -> String {
     format!("tabs-{session}-{at}")
+}
+
+/// The keys of the parts of the display that is on screen: the tabs of each side, and what is in front there.
+pub fn parts<H: DisplayHost>(s: &H) -> Vec<String> {
+    let Some(session) = s.here() else { return Vec::new() };
+    let state = s.display();
+    let Some(canvas) = state.canvases.get(&session) else { return Vec::new() };
+    let fronts = fronts(state, canvas, &session).into_iter();
+    let parts = fronts
+        .enumerate()
+        .flat_map(|(at, tab)| [strip_key(&session, at), shown::place_key(&format!("{session}/{}", tab.id))]);
+    parts.collect()
 }
 
 /// Tabs, and under them what is in front.
@@ -411,7 +426,7 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
                 crate::show(s, &session, page, host::Beside::Tab, tx);
             })
             .build(&look.kit())
-            .key("display-address")
+            .key(ADDRESS)
     };
     col()
         .key("display-sheet")

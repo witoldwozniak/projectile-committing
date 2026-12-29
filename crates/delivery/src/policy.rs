@@ -84,6 +84,3 @@ pub const TOO_SOON: Time = 500;
 
 /// How long a window may take to open after a click on a notification.
 pub const OPENING: Time = MINUTE;
-
-/// The role of the agent whose conversation is a project's main channel.
-pub const COORDINATOR: &str = "coordinator";

@@ -258,6 +258,12 @@ impl File {
         self.answers(ticket) || self.watch == Some(ticket)
     }
 
+    /// The tickets that no answer came to yet.
+    pub(crate) fn waits(&self) -> impl Iterator<Item = Ticket> + use<> {
+        let asked = self.asked.as_ref().and_then(|(Asked::Read(ticket) | Asked::Write(ticket, _))| *ticket);
+        asked.into_iter().chain(self.watch)
+    }
+
     /// No view will send anything any more that it made of a turn before `turn`.
     pub(crate) fn seen(&mut self, turn: u64) {
         self.given.retain(|(given, _)| *given >= turn);

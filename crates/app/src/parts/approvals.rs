@@ -25,16 +25,21 @@ impl ApprovalsHost for App {
     fn stands_elsewhere(&self, session: &str, request: &Request) -> bool {
         beside(self, session, request).is_some()
     }
+    fn has_text_box(&self, session: &str) -> bool {
+        self.writes_in(session)
+    }
     fn typed(&mut self, session: &str, ev: &KeyEvent) -> bool {
-        // A thread that has no text box has no message either.
-        if !self.writes_in(session) {
-            return false;
+        if self.writes_in(session) {
+            let writes = writes_on(self, session, ev);
+            if writes {
+                self.keyboard.writes_in_chat();
+            }
+            return writes;
         }
-        let writes = writes_on(self, session, ev);
-        if writes {
-            self.keyboard.writes_in_chat();
-        }
-        writes
+        // A thread that has no text box has no message either. What was written for a question that is gone went into the one
+        // above it, and so does the rest of the word.
+        let above = self.takes_words_for(session).to_owned();
+        self.keyboard.is_unaware() && writes_on(self, &above, ev)
     }
 }
 
