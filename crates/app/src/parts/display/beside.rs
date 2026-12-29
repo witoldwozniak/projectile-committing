@@ -1858,7 +1858,7 @@ fn a_request_behind_the_dialog_of_a_duel_leaves_the_keyboard_there() {
         assert!(::duel::layer(&drawn.state).is_none());
         let keyboard = has_keyboard(&drawn).expect("the card or the text box has it").0;
         let place = if asks == HERE { "/request-per_ses_here" } else { "/prompt/" };
-        assert!(keyboard.contains(place) && !::approvals::is_on_card(&keyboard), "{asks}: {keyboard}");
+        assert!(keyboard.contains(place) && !keyboard.contains("/once-"), "{asks}: {keyboard}");
         drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
         types(&mut drawn, " ");
         types(&mut drawn, "b");
@@ -1894,4 +1894,70 @@ fn enter_sends_nothing_when_what_somebody_types_in_goes_twice() {
     assert_ne!(here, HERE);
     let written = text(&drawn, &here);
     assert!(written.starts_with("Half a") && written.ends_with("x\n"), "{written:?}");
+}
+
+/// The chat on the display was deleted, they click into the main one and go on there, and a request comes.
+#[test]
+fn whoever_goes_to_the_main_chat_after_theirs_was_deleted_is_there() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(THERE));
+    types(&mut drawn, "q");
+    hears(&mut drawn, THERE, "session.deleted", json!({}));
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "one");
+    assert_eq!(drawn.state.talks_in(), HERE);
+    hears(&mut drawn, HERE, "permission.asked", approval(HERE));
+    types(&mut drawn, "two");
+    assert!(text(&drawn, HERE).ends_with("onetwo"), "{:?}", text(&drawn, HERE));
+}
+
+/// They clicked into an answer on the display once. It went out of sight, and comes back while they write over a card.
+#[test]
+fn an_answer_that_comes_back_takes_the_keyboard_from_nobody() {
+    let shows = |drawn: &mut Runtime<App>, revision: u64, chat: &str| {
+        let item = json!({"kind": "chat", "session": chat});
+        let tab = json!({"id": "7", "item": item, "by": "agent", "shown": revision});
+        let sides = json!([{"open": "7", "tabs": [tab]}]);
+        let canvas = json!({"revision": revision, "next": 9, "front": 0, "ratio": 0.5, "sides": sides});
+        hears(drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    };
+    let mut drawn = as_it_runs(THERE);
+    hears(&mut drawn, THERE, "form.created", question());
+    clicks(&mut drawn, "own-frm_1-k");
+    shows(&mut drawn, 20, THREAD);
+    clicks(&mut drawn, &in_text_box(HERE));
+    hears(&mut drawn, HERE, "permission.asked", approval(HERE));
+    types(&mut drawn, "one");
+    shows(&mut drawn, 21, THERE);
+    types(&mut drawn, "two");
+    assert_eq!(text(&drawn, HERE), "onetwo");
+}
+
+/// The keyboard goes on near a button that is gone, and not at the top of the window.
+#[test]
+fn tab_after_a_button_that_goes_stays_near_it() {
+    for (click, back) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(HERE));
+        let tabs = |drawn: &mut Runtime<App>, revision: u64, ids: &[&str]| {
+            let tab = |id: &&str| json!({"id": id, "item": {"kind": "file", "path": format!("{id}.md")}, "by": "user", "shown": 1});
+            let sides = json!([{"open": ids[0], "tabs": ids.iter().map(tab).collect::<Vec<_>>()}]);
+            let canvas = json!({"revision": revision, "next": 9, "front": 0, "ratio": 0.5, "sides": sides});
+            hears(drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+        };
+        tabs(&mut drawn, 20, &["2", "3"]);
+        let button = "close-3";
+        if click {
+            clicks(&mut drawn, button);
+        } else {
+            goes_to(&mut drawn, button);
+            drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+        }
+        tabs(&mut drawn, 21, &["2"]);
+        let mods = Mods { shift: back, ..Mods::NONE };
+        drawn.key(KeyEvent { key: Key::Tab, mods });
+        frames(&mut drawn);
+        let keyboard = has_keyboard(&drawn).map(|(path, _)| path).unwrap_or_default();
+        assert!(keyboard.contains("/display-column/"), "click: {click}, back: {back}: {keyboard}");
+    }
 }

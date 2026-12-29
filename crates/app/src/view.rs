@@ -144,7 +144,7 @@ fn measured(chat: El, session: &str) -> El {
 /// The chat of another conversation or thread, on the display beside that. Its tab has its name.
 pub fn chat_beside(s: &App, session: &str) -> El {
     let p = &colors(s.look());
-    let chat = rune::col().key(format!("beside-{session}")).w_full().h_full().min_h(0.0);
+    let chat = rune::col().key(beside_key(session)).w_full().h_full().min_h(0.0);
     let note = |words: &str| {
         let words = text(words.to_owned()).font(UI).color(p.muted).wrap();
         rune::col().w_full().padding(24.0).items_center().child(words)
@@ -164,6 +164,11 @@ pub fn chat_beside(s: &App, session: &str) -> El {
         .child(conversation::view(s, p, session, None))
         .children(said(p, s.trouble_in(session)))
         .child(foot(s, session))
+}
+
+/// The key of the chat of `session` on the display.
+pub fn beside_key(session: &str) -> String {
+    format!("beside-{session}")
 }
 
 /// The key of what stands under the messages of `session`.

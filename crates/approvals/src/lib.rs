@@ -281,15 +281,18 @@ pub fn is_card(path: &str) -> bool {
     card::leads_here(path)
 }
 
-/// Whether it leads to something on a card, such as a button, and not to the card itself.
-pub fn is_on_card(path: &str) -> bool {
-    path.rsplit_once('/').is_some_and(|(within, last)| card::leads_here(within) && !card::leads_here(last))
-}
-
 /// The key of the field for an answer in one's own words that Rune's path `path` leads into. It is the same in whichever
 /// chat the question stands.
 pub fn answer_field(path: &str) -> Option<String> {
     question::field_at(path)
+}
+
+/// No field for an answer takes the keyboard when it is drawn again, but the one that Rune's path `path` leads into.
+pub fn unfocus_answers<H: ApprovalsHost>(s: &mut H, path: &str) {
+    let field = answer_field(path);
+    for (request, given) in &mut s.approvals_mut().given {
+        given.unfocus(|question| field.as_ref() != Some(&question::field_key(request, question)));
+    }
 }
 
 /// Lets a key that writes words go on in the answer that Rune's path `path` led to, while its field moves to another chat and

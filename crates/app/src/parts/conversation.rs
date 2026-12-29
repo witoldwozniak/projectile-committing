@@ -505,6 +505,37 @@ mod tests {
         assert!(drawn.find(&format!("to-the-end-{HERE}")).is_none(), "the newest messages show");
     }
 
+    /// Whoever picks something in a menu with the keys may press Enter once more by mistake. The text box has the keyboard
+    /// again by then, with a message that isn't ready.
+    #[test]
+    fn an_enter_after_a_menu_sends_no_message() {
+        type Picks = fn(&mut Runtime<App>);
+        let ways: [Picks; 4] = [
+            |drawn| {
+                message_menu(drawn);
+                drawn.update(|_, tx| tx.focus("do-copy-msg_001", true));
+            },
+            |drawn| {
+                message_menu(drawn);
+                drawn.update(|_, tx| tx.focus("do-bookmark-msg_001", true));
+            },
+            |drawn| drawn.update(|_, tx| tx.focus(format!("add-{HERE}"), true)),
+            |drawn| ctrl(drawn, 'k', false),
+        ];
+        for (way, picks) in ways.into_iter().enumerate() {
+            let (mut drawn, asked) = working();
+            write(&mut drawn, "Half a");
+            picks(&mut drawn);
+            run(&mut drawn, 3);
+            asked.take(&drawn.state.agents);
+            for _ in 0..6 {
+                enter(&mut drawn, false);
+            }
+            let sent = asked.take(&drawn.state.agents);
+            assert!(!sent.iter().any(|asked| asked.starts_with("send")), "way {way}: {sent:?}");
+        }
+    }
+
     /// Something that can be open over the conversation: its key, and how it opens.
     type Opens = (&'static str, fn(&mut Runtime<App>));
 
