@@ -422,7 +422,11 @@ pub fn hear<H: VoiceHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         Update::Refused { ticket, .. } => joined(s, *ticket, false),
         _ => {}
     }
-    let Update::NotSent { session, .. } = update else { return };
+    let Update::NotSent { session, message, .. } = update else { return };
+    if let Some(joining) = s.voice_mut().joining.take_if(|joining| joining.sent.message == *message) {
+        // It goes back to the text box with what was added. What they said since goes there too.
+        joining.more.into_iter().for_each(|text| keep(s, session, text, tx));
+    }
     let is_open = s.voice().session.as_ref() == Some(session);
     if is_open {
         // The window says why, and the agent has nothing to answer.

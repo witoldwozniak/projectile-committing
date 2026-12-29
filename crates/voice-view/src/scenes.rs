@@ -780,6 +780,23 @@ mod tests {
     }
 
     #[test]
+    fn a_message_that_comes_back_while_it_is_changed_is_not_sent_in_parts() {
+        let mut s = goes_on(Some("Run the tests."));
+        let more = Tell::Turn { to: listening(&s), text: "Now.".into(), heard: None, check: false, follows: true };
+        tell(&mut s, more);
+        let joining = s.part.state.joining.as_ref().unwrap();
+        let (ticket, message) = (joining.ticket, joining.sent.message.clone());
+        let why = types::agents::Refusal::Failed("no".into());
+        let text = "Run the tests. And the linter.".into();
+        let back = Update::NotSent { session: session(&s), message, text, files: Vec::new(), why: why.clone() };
+        for update in [back, Update::Refused { ticket, why }] {
+            crate::hear(&mut s, &update, &mut Tx::default());
+        }
+        // The window itself puts the message into the text box.
+        assert_eq!((sent(&s), told(&s), kept(&s)), (vec![], vec![], vec![(&*session(&s), "Now.")]));
+    }
+
+    #[test]
     fn what_goes_on_after_the_agent_has_read_says_so() {
         let mut quicker = goes_on(Some("Run the tests."));
         let ticket = quicker.part.state.joining.as_ref().unwrap().ticket;

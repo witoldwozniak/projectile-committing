@@ -77,6 +77,26 @@ speaks like that recording of its own. No voice is copied from a person.
   read back, so only the screen can send them. An approval is never given by voice. When it isn't clear when they began, the
   recording is cleaned once more and searched for their voice.
 
+## When a turn is over
+
+1. After 0.2 seconds of silence, Smart Turn listens whether the sentence sounds finished. If so, it is written down after
+   0.6 seconds, otherwise after the longest pause, which is 3 seconds with the usual patience.
+2. A text that stops in the middle of a sentence gets that longest pause too, by the words in **`unfinished.json`**, such as
+   "i" or "because". A sentence that really ends so goes out then.
+3. Who goes on within 5 seconds after their words were sent, before anything was said, goes on with that message. As long as
+   the agent hasn't read it, it becomes one message. After that both the agent and the chat are told that the next message
+   belongs to it. Whoever holds a key decides themselves where a message ends.
+
+Measured with sentences of two synthetic voices and Hex, with a pause of 1.5 seconds at many places, also inside words:
+
+| | Pauses | Taken for the end by the sound | Two messages after the words were read | Of these joined or marked |
+|---|---|---|---|---|
+| Polish | 164 | 65 | 40 | 40 |
+| English | 76 | 28 | 19 | 19 |
+
+The 32 real ends stayed as fast as before: 28 went out after 0.7 seconds. The other 4 took 3 seconds, because Smart Turn
+didn't hear that they were finished.
+
 ## When something doesn't answer
 
 - `llama-server` is started again when it died or when nothing came of a sentence for much
