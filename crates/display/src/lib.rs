@@ -42,7 +42,7 @@ mod web;
 
 pub use canvas::{Ask, By, Canvas, Canvases, Missing, Question, Side, Tab};
 pub use files::{Drawn, Id, Raw, typing};
-pub use frame::{layer, name_of, view};
+pub use frame::{layer, name_of, parts, view};
 pub use held::{poll as hold, sent};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};

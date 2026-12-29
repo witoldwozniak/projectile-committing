@@ -442,7 +442,8 @@ export class Duels {
 	/** Why the attempt that a session belongs to does nothing more by itself: what the user started is over. */
 	async isOver(session: string): Promise<string | undefined> {
 		const caller = await this.attemptOf(session)
-		const task = caller && (await this.#taskOf(caller))
+		// The conversation that a winner had first isn't found this way, and there is nothing to say about it: it won.
+		const task = caller && (await this.around.tasks()).findLast(({ fields }) => fields.session === caller)
 		const found = task && (await this.of(task.id))
 		if (!found || found.duel.winner === task.id) return undefined
 		if (isChosen(found.duel) && !found.duel.back) return "The user has decided the duel, and didn't choose this attempt."

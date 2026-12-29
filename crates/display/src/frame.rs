@@ -124,6 +124,18 @@ pub fn strip_key(session: &str, at: usize) -> String {
     format!("tabs-{session}-{at}")
 }
 
+/// The keys of the parts of the display that is on screen: the tabs of each side, and what is in front there.
+pub fn parts<H: DisplayHost>(s: &H) -> Vec<String> {
+    let Some(session) = s.here() else { return Vec::new() };
+    let state = s.display();
+    let Some(canvas) = state.canvases.get(&session) else { return Vec::new() };
+    let fronts = fronts(state, canvas, &session).into_iter();
+    let parts = fronts
+        .enumerate()
+        .flat_map(|(at, tab)| [strip_key(&session, at), shown::place_key(&format!("{session}/{}", tab.id))]);
+    parts.collect()
+}
+
 /// Tabs, and under them what is in front.
 fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Option<&str>, split: bool) -> El {
     let look: &Look = s.look();

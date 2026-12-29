@@ -19,20 +19,28 @@ const KINDS: [&str; 5] = ["interface", "bug", "tests", "new feature", "documenta
 /// The role that does the work, unless a suggestion names another one.
 const ROLE: &str = "builder";
 const NAME: &str = "duel-start";
+/// In a window that is lower, a long text would be higher than what is seen of the form.
+const LOW: f32 = 700.0;
+/// So much of the form is always seen. What it uses up scrolls when both don't fit.
+const FORM: f32 = 130.0;
 
 pub struct Form {
     /// The folder of the project.
     home: String,
-    goal: TextEdit,
-    check: TextEdit,
-    kind: TextEdit,
+    pub(crate) goal: TextEdit,
+    pub(crate) check: TextEdit,
+    pub(crate) kind: TextEdit,
     role: String,
-    permissions: Option<PermissionMode>,
+    pub(crate) permissions: Option<PermissionMode>,
     place: Place,
     issue: Option<String>,
-    models: Vec<ModelChoice>,
+    pub(crate) models: Vec<ModelChoice>,
     /// The suggestion that it came from.
     from: Option<String>,
+    /// The revisions of that suggestion's records: the duel, its task and the attempts.
+    given: Vec<u64>,
+    /// The agent changed it after the user had opened it, so what the user wrote there belongs to another one.
+    is_renewed: bool,
     /// The rights that an agent asked for and the project's Coordinator doesn't have. The user can give them.
     too_much: Option<PermissionMode>,
     problem: Option<String>,
@@ -66,6 +74,9 @@ pub fn open<H: DuelHost>(s: &mut H, _: &mut Tx) {
     let Some(home) = s.project().or_else(|| s.store().projects.order().first().cloned()) else {
         return s.say("Open a project first. A duel belongs to one.".into());
     };
+    if let Some(form) = s.duels_mut().kept.remove(&home) {
+        return show(s, form);
+    }
     let form = Form {
         place: Place::NewWorktree { of: home.clone(), branch: None },
         goal: TextEdit::new(""),
@@ -77,6 +88,8 @@ pub fn open<H: DuelHost>(s: &mut H, _: &mut Tx) {
         models: Vec::new(),
         too_much: None,
         from: None,
+        given: Vec::new(),
+        is_renewed: false,
         problem: None,
         home,
     };
@@ -88,6 +101,8 @@ pub fn from_suggestion<H: DuelHost>(s: &mut H, id: &str) {
     let Some((record, duel)) = crate::duel(s, id) else { return };
     let project = s.store().records.get(&duel.project).map(|record| &record.content);
     let (Some(Content::Project(project)), Some((_, given))) = (project, task(s, &duel.task)) else { return };
+    let parts = [&record.id, &duel.task].into_iter().chain(&duel.attempts);
+    let revisions = parts.filter_map(|id| s.store().records.get(id)).map(|record| record.revision).collect();
     // An agent can write anything into a suggestion.
     let fits = given.permissions.is_some_and(|asked| far(asked) <= coordinator(s, &project.directory).map_or(0, far));
     let form = Form {
@@ -102,7 +117,15 @@ pub fn from_suggestion<H: DuelHost>(s: &mut H, id: &str) {
         issue: given.issue.clone(),
         models: duel.attempts.iter().filter_map(|id| task(s, id)?.1.model.clone()).collect(),
         from: Some(record.id.clone()),
+        given: revisions,
+        is_renewed: false,
         problem: None,
+    };
+    // What they changed in it the last time, unless the agent suggests something else by now.
+    let form = match s.duels_mut().kept.remove(id) {
+        Some(kept) if kept.given == form.given => kept,
+        Some(_) => Form { is_renewed: true, ..form },
+        None => form,
     };
     show(s, form);
 }
@@ -126,6 +149,7 @@ fn show<H: DuelHost>(s: &mut H, form: Form) {
     let directory = form.home.clone();
     let state = s.duels_mut();
     state.since.remove(NAME);
+    state.is_seen = false;
     state.start = Some(form);
     // The models, and how much of each limit is left now.
     s.send(Command::Catalog { directory });
@@ -238,10 +262,25 @@ fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
     s.duels_mut().begins = Some(Begins { ticket, duel: id, home, rest, from });
 }
 
-/// Closes the dialog. A start that is on its way is taken back: its tasks aren't sent yet, so nothing has begun.
+impl Form {
+    /// Whether the user left nothing in it. A suggestion that was emptied opens as the agent wrote it, whatever rights are set.
+    fn is_empty(&self) -> bool {
+        let texts = [&self.goal, &self.check, &self.kind];
+        let rights = self.from.is_none() && self.permissions.is_some();
+        !rights && self.models.is_empty() && texts.iter().all(|field| field.text.trim().is_empty())
+    }
+}
+
+/// Closes the dialog, and keeps what stands in it for the next time. A start that is on its way is taken back: its tasks aren't sent
+/// yet, so nothing has begun.
 fn close<H: DuelHost>(s: &mut H, _: &mut Tx) {
     let state = s.duels_mut();
-    state.start = None;
+    if let Some(form) = state.start.take().filter(|form| !form.is_empty()) {
+        let of = form.from.clone().unwrap_or_else(|| form.home.clone());
+        // A text remembers that it has the keyboard, and would take it from the first one the next time.
+        let [goal, check, kind] = [&form.goal, &form.check, &form.kind].map(|field| TextEdit::new(field.text.clone()));
+        state.kept.insert(of, Form { goal, check, kind, problem: None, ..form });
+    }
     if let Some(begins) = state.begins.take() {
         state.dropped.insert(begins.ticket, begins.duel);
     }
@@ -304,8 +343,9 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
         labeled(look, "What to do", goal(s, form)),
         labeled(look, "When it is done", check(s, form)),
         labeled(look, "Kind of work", kind(s, form)),
-        labeled(look, "Models", models(s, form)),
         labeled(look, "What the agents may do", rights(s, form)),
+        // The last, because there can be many.
+        labeled(look, "Models", models(s, form)),
     ];
     let wrong = form.problem.clone().or_else(|| missing(form).map(str::to_owned));
     let begins = s.duels().begins.is_some();
@@ -323,17 +363,30 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
         .child(look::button(look, "duel-cancel", "Cancel").on_press(close::<H>))
         .child(start);
     let foot = stands::<H>(foot, NAME.to_owned());
+    let renewed = form.is_renewed.then(|| {
+        let words = "The agent has changed its suggestion since you looked at it. This is the new one.";
+        rune::text(words).font(text::BODY).color(look.waits).wrap()
+    });
     let content = col()
         .key("duel-form")
         .w_full()
+        .h(0.0)
         .grow(1.0)
-        .min_h(0.0)
+        .min_h(FORM)
         .scroll(rune::ScrollSpec::default())
         .padding(space::XL)
         .gap(space::L)
         .child(col().gap(space::XS).child(title).child(bits::note(look, project)))
         .child(bits::body(look, about).wrap())
-        .children(fields);
+        .children(renewed)
+        .children(fields)
+        .on_layout_tx(|s: &mut H, _, tx: &mut Tx| {
+            // When it opens, and when what stands below takes more room.
+            let opens = !std::mem::replace(&mut s.duels_mut().is_seen, true);
+            if opens || tx.focus_visible() {
+                reveal(tx);
+            }
+        });
     let dialog = col()
         .key("duel-dialog")
         .role("dialog")
@@ -352,25 +405,58 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
         .child(content)
         .child(look::line_across(look))
         // Where it is seen before the button, however small the window is.
-        .child(col().w_full().shrink_by(0.0).padding(space::L).gap(space::M).child(uses(s, form)).child(foot));
+        .child(
+            col()
+                .w_full()
+                .min_h(0.0)
+                .shrink_by(1.0)
+                .padding(space::L)
+                .gap(space::M)
+                .child(uses(s, form))
+                .child(foot.shrink_by(0.0)),
+        );
     let ground = col().key("duel-ground").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center();
     Some(ground.padding(space::XL).fill(rune::Color::BLACK.alpha(0.6)).child(dialog))
 }
 
 fn labeled(look: &Look, words: &str, field: El) -> El {
-    col().w_full().gap(space::XS).child(rune::text(words.to_owned()).font(text::NAME).color(look.text)).child(field)
+    let label = rune::text(words.to_owned()).font(text::NAME).color(look.text);
+    col().w_full().gap(space::XS).child(label).child(field)
+}
+
+/// Scrolls the form to what has the keyboard. Rune does that by itself, but for a text field it scrolls only the inside of that.
+fn reveal(tx: &mut Tx) {
+    let Some(path) = tx.focused_path().map(str::to_owned) else { return };
+    let field = ["duel-goal", "duel-check"].into_iter().find(|field| path.contains(field));
+    tx.scroll_into_view(field.map_or(path, str::to_owned));
+}
+
+/// A text field that is in sight when it has the keyboard.
+fn in_sight<H: DuelHost>(field: El) -> El {
+    field.on_focus_within_change(|_: &mut H, has, tx: &mut Tx| {
+        // Under the pointer nothing may move between the press and the release.
+        if has && tx.focus_visible() {
+            reveal(tx);
+        }
+    })
+}
+
+fn is_low() -> bool {
+    rune::memo::window_size().is_some_and(|(_, high)| high < LOW)
 }
 
 fn goal<H: DuelHost>(s: &H, form: &Form) -> El {
-    let area = TextArea::new(&form.goal).label("What to do").width(None).auto_grow(3, 10);
+    let area = TextArea::new(&form.goal).label("What to do").width(None).auto_grow(3, if is_low() { 3 } else { 10 });
     let area = area.placeholder("The files that matter, and the limits. The models see nothing else");
-    area.on_edit(|s: &mut H| text_in(s, |form| &mut form.goal)).build(&s.look().kit()).key("duel-goal").w_full()
+    let area = area.on_edit(|s: &mut H| text_in(s, |form| &mut form.goal)).build(&s.look().kit());
+    in_sight::<H>(area.key("duel-goal").w_full())
 }
 
 fn check<H: DuelHost>(s: &H, form: &Form) -> El {
     let area = TextArea::new(&form.check).label("When it is done").width(None).auto_grow(1, 5);
     let area = area.placeholder("Such as: the tests pass");
-    area.on_edit(|s: &mut H| text_in(s, |form| &mut form.check)).build(&s.look().kit()).key("duel-check").w_full()
+    let area = area.on_edit(|s: &mut H| text_in(s, |form| &mut form.check)).build(&s.look().kit());
+    in_sight::<H>(area.key("duel-check").w_full())
 }
 
 fn kind<H: DuelHost>(s: &H, form: &Form) -> El {
@@ -438,16 +524,7 @@ fn models<H: DuelHost>(s: &H, form: &Form) -> El {
     let mut all: Vec<&Model> = catalog.models.iter().collect();
     all.sort_by_key(|model| !favorite(model));
     let rows: Vec<El> = all.into_iter().map(|model| pick(s, form, model)).collect();
-    col()
-        .key("duel-models")
-        .w_full()
-        .max_h(230.0)
-        .scroll(rune::ScrollSpec::default())
-        .padding(space::XS)
-        .radius(corner::ROW)
-        .fill(look.sunken)
-        .children(gone)
-        .children(rows)
+    col().w_full().padding(space::XS).radius(corner::ROW).fill(look.sunken).children(gone).children(rows)
 }
 
 fn pick<H: DuelHost>(s: &H, form: &Form, model: &Model) -> El {
@@ -540,7 +617,15 @@ fn uses<H: DuelHost>(s: &H, form: &Form) -> El {
     });
     col()
         .key("duel-uses")
+        .role("group")
+        .label("What it uses up")
         .w_full()
+        .min_h(0.0)
+        .shrink_by(1.0)
+        // With the keyboard the arrows scroll it.
+        .scroll(rune::ScrollSpec::default())
+        .focusable(true)
+        .focus_ring(2.0, 0.0, look.accent)
         .gap(space::XS)
         .padding(space::M)
         .radius(corner::ROW)
