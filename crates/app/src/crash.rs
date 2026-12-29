@@ -67,18 +67,25 @@ pub struct Copies {
 
 #[cfg(test)]
 impl Copies {
-    /// What the system does when the process ends. Here the thread would live on for a moment.
+    /// What the system does when the process ends. Here the thread would live on for a moment, and so would the lock: a
+    /// program that another test starts just now has it too, until it runs.
     pub fn ends_with_the_process(&mut self) {
         let Some(Writer { to, thread, .. }) = self.writer.take() else { return };
         drop(to);
-        thread.join().unwrap();
+        let Some(folder) = thread.join().unwrap() else { return };
+        let start = Instant::now();
+        while File::create(folder.join(LOCK)).unwrap().try_lock().is_err() {
+            assert!(start.elapsed() < Duration::from_secs(30), "somebody holds {}", folder.display());
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
 struct Writer {
     to: Sender<Message>,
     said: Receiver<Said>,
-    thread: JoinHandle<()>,
+    /// Gives the window's folder, which nobody holds then.
+    thread: JoinHandle<Option<PathBuf>>,
 }
 
 /// The folder of a window that isn't there any more. This one holds it now.
@@ -218,7 +225,10 @@ fn start(folder: &Path, waker: Option<Waker>) -> Result<Writer, String> {
             waker.iter().for_each(|waker| waker());
         }),
     );
-    let thread = std::thread::Builder::new().name("copies".to_owned()).spawn(move || writes.run(&messages));
+    let thread = std::thread::Builder::new().name("copies".to_owned()).spawn(move || {
+        writes.run(&messages);
+        writes.own.take().map(|(folder, _)| folder)
+    });
     Ok(Writer { to, said, thread: thread.map_err(|why| format!("No thread started for it: {why}."))? })
 }
 
