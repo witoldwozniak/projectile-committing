@@ -20,7 +20,7 @@ export interface Raise {
 	/** What the user had said, and what the task gave from then on, of the parts that this changed. */
 	was: Partial<Rights>
 	now: Partial<Rights>
-	/** Whether another change came just before, which nobody saw. Then it may have been that one. */
+	/** Whether another change came just before, which nobody saw. Then it may have been that one, and that may have been the user's. */
 	missed: boolean
 }
 
@@ -41,8 +41,9 @@ const said = (rights: Rights): Partial<Rights> => Object.fromEntries(RIGHTS.flat
 /** A role or a place has no more or less, so any other one counts. */
 const isMore = (what: keyof Rights, own: Partial<Rights>, now: Rights) => (what === "permissions" ? rank(now.permissions) > rank(own.permissions) : !same(own[what], now[what]))
 
-/** What is known of a task after `record` of it arrived. The same as before when that is nothing new. */
-export function given(known: Given | undefined, { revision, changed_from, made, changed, fields }: Kept<Task>, history: string): Given {
+/** What is known of a task after `record` of it arrived. The same as before when that is nothing new. `begins`: the Worker that the
+ * program is about to name in it. That save also fills in the place, and any other session is only what somebody wrote there. */
+export function given(known: Given | undefined, { revision, changed_from, made, changed, fields }: Kept<Task>, history: string, begins?: string): Given {
 	const last = rightsOf(fields)
 	const { session } = fields
 	if (!known || known.history !== history) {
@@ -53,16 +54,19 @@ export function given(known: Given | undefined, { revision, changed_from, made, 
 	const missed = changed_from !== known.revision
 	const own = { ...known.own }
 	const more: (keyof Rights)[] = []
+	const ours = begins !== undefined && session === begins && session !== known.session
 	for (const what of RIGHTS) {
 		if (same(known.last[what], last[what])) continue
 		if (isUser(changed.by)) {
 			// After a change that nobody saw it may be an agent's, which the user only saved along.
 			if (missed || last[what] === undefined) delete own[what]
 			else Object.assign(own, { [what]: last[what] })
-		} else if (own[what] !== undefined && !(what === "place" && session !== known.session) && isMore(what, own, last)) more.push(what)
+		} else if (own[what] !== undefined && !(what === "place" && ours) && isMore(what, own, last)) more.push(what)
 	}
 	const pick = (rights: Partial<Rights>) => Object.fromEntries(more.map((what) => [what, rights[what]]))
 	const raise: Raise = { revision, by: changed.by, was: pick(own), now: pick(last), missed }
+	// What the user said since the last one that was seen isn't known.
+	if (missed) for (const what of RIGHTS) if (!same(known.last[what], last[what])) delete own[what]
 	return { revision, history, session, last, own, raises: more.length > 0 ? [...known.raises, raise] : known.raises }
 }
 

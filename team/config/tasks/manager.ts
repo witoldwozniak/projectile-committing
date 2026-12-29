@@ -254,7 +254,7 @@ export class Manager {
 		this.duels = new Duels(this.#forDuels())
 		this.tracker.saw = (task) => {
 			this.#follow(task)
-			this.#give(task.id, given(this.#given.get(task.id), task, this.tracker.history))
+			this.#give(task.id, given(this.#given.get(task.id), task, this.tracker.history, this.#begins.get(task.id)?.session))
 		}
 	}
 
@@ -798,14 +798,21 @@ export class Manager {
 			const { raises = [] } = this.#given.get(id) ?? {}
 			if (raises.length === 0) continue
 			const home = (await this.tracker.all<Project>("project")).find((one) => one.id === fields.project)?.fields.directory
-			const as = fields.session ?? (home && (await this.harness.coordinator(home))?.id) ?? "tasks"
-			await this.#do(id, raises.map((raise) => event(as, { project: fields.project, task: id, who: typeof raise.by === "object" && "agent" in raise.by ? raise.by.agent : as, what: "decided", text: `Gives more than you said: ${line(fields.goal)}`, why: raised(raise, who(raise.by)) }, id, raise.revision, "raised")))
+			// Never in the name of what the record says, because an agent can write anything there.
+			const as = (await this.#makes()).get(id)?.session ?? (home && (await this.harness.coordinator(home))?.id) ?? "tasks"
+			await this.#do(id, raises.map((raise) => {
+				const { by, missed, revision } = raise
+				const text = `${missed ? "Gives something else, and it isn't known who changed it" : "Gives more than you said"}: ${line(fields.goal)}`
+				return event(as, { project: fields.project, task: id, who: !missed && typeof by === "object" && "agent" in by ? by.agent : as, what: "decided", text, why: raised(raise, who(by)) }, id, revision, "raised")
+			}))
 			// Others may have come meanwhile.
 			const now = this.#given.get(id)
 			if (now) this.#give(id, { ...now, raises: now.raises.filter((raise) => !raises.includes(raise)) })
 		}
 		const there = new Set(tasks.map(({ id }) => id))
 		for (const id of [...this.#given.keys()].filter((id) => !there.has(id))) {
+			// Added after these were read.
+			if (await this.#task(id)) continue
 			this.#given.delete(id)
 			this.#ungiven.delete(id)
 			await this.#storage.remove(`given:${id}`)

@@ -63,8 +63,8 @@ export function raised({ was, now, missed }: Raise, by: string): string {
 	const says = (rights: Raise["now"]) => new Map(parts({ goal: "", place: { folder: "" }, ...rights } as Task))
 	const [before, after] = [says(was), says(now)]
 	const names = { agent: "role", permissions: "permission mode", place: "place" }
-	const each = Object.keys(now).map((what) => names[what as keyof typeof names]).map((name) => `The ${name} is now ${after.get(name)}, and you had said ${before.get(name)}.`)
-	return `${each.join(" ")} The change was by ${by}${missed ? ", or by somebody just before, because one change in between wasn't seen" : ""}.`
+	const each = Object.keys(now).map((what) => names[what as keyof typeof names]).map((name) => `The ${name} is now ${after.get(name)}, and ${missed ? `was ${before.get(name)} when you last changed it here` : `you had said ${before.get(name)}`}.`)
+	return `${each.join(" ")} ${missed ? "A change in between wasn't seen, so it may have been you or an agent." : `The change was by ${by}.`}`
 }
 
 export const FROM = "From: the program that runs tasks, not the user"
