@@ -676,6 +676,7 @@ mod tests {
     fn escape_stops_the_agent_also_when_no_text_box_is_on_screen() {
         let (mut drawn, asked) = working();
         drawn.set_viewport((500.0, 700.0), 1.0);
+        run(&mut drawn, 1);
         drawn.update(|s, tx| {
             let item = Item::File { path: "lamp.md".into(), lines: None };
             super::super::display::show(s, item, host::Beside::Tab, tx);
