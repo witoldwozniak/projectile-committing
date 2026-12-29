@@ -20,14 +20,15 @@ pub fn steps<H: ProjectsHost>(s: &H, provider: Option<El>) -> Vec<El> {
     let project = s.store().projects.order().first();
     let ready = provider.is_none();
     let mut steps: Vec<(&str, &str, Option<El>)> = Vec::new();
-    if let Some(provider) = provider {
-        steps.push(("Connect a model provider", "Its models answer you.", Some(provider)));
-    }
+    // First, because the provider is known a moment later, and its step must not push this one away from the pointer.
     if project.is_none() {
         let open = look::button(look, "first-folder", "Open a folder")
             .fill(look.selected)
             .on_press(|s: &mut H, tx: &mut Tx| finder::open(s, Mode::Folder, tx));
         steps.push(("Open a folder as a project", "Agents read and change the files in it.", Some(open.self_start())));
+    }
+    if let Some(provider) = provider {
+        steps.push(("Connect a model provider", "Its models answer you.", Some(provider)));
     }
     let start = project.filter(|_| ready).cloned().map(|home| {
         let start = look::button(look, "first-conversation", "Start a conversation").fill(look.accent);

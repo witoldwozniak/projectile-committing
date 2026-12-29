@@ -379,13 +379,23 @@ fn a_folder_becomes_a_project_by_its_whole_path() {
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert!(words(&mut drawn).contains("Write the whole path"));
     let mut drawn = self::drawn(drawn.state);
-    drawn.update(|s, tx| {
-        finder::open(s, Mode::Folder, tx);
-        finder::write(s, "/work/new/");
-    });
-    drawn.frame(0.1);
-    press(&mut drawn, Key::Enter, Mods::NONE);
-    assert_eq!(drawn.state.done, [Done::Went(Place::New("/work/new".into()))]);
+    let mut enter = |typed: String| {
+        drawn.update(|s, tx| {
+            finder::open(s, Mode::Folder, tx);
+            finder::write(s, &typed);
+        });
+        drawn.frame(0.1);
+        press(&mut drawn, Key::Enter, Mods::NONE);
+        (words(&mut drawn), drawn.state.done.clone())
+    };
+    // One that isn't there would become a project in which nothing works.
+    let here = env!("CARGO_MANIFEST_DIR");
+    for (typed, why) in [("nope", "There is no folder"), ("Cargo.toml", "it isn't a folder")] {
+        let (said, done) = enter(format!("{here}/{typed}"));
+        assert!(said.contains(why) && done.is_empty(), "{said}");
+    }
+    let (_, done) = enter(format!("{here}/src/../src/"));
+    assert_eq!(done, [Done::Went(Place::New(format!("{here}/src")))]);
 }
 
 #[test]
@@ -427,11 +437,15 @@ fn a_folder_with_everything_in_it_opens_only_when_the_user_means_it() {
         });
         drawn.frame(0.1);
         press(&mut drawn, Key::Enter, Mods::NONE);
-        (words(&mut drawn).contains("Your home folder is in there"), drawn.state.done.clone())
+        assert_eq!(drawn.state.done, [], "{typed}");
+        words(&mut drawn)
     };
-    let home = std::env::home_dir().unwrap().to_str().unwrap().to_owned();
-    assert_eq!(enter(&home), (true, Vec::new()));
-    assert_eq!(enter("/"), (true, Vec::new()));
+    let home = std::env::home_dir().unwrap().canonicalize().unwrap().to_str().unwrap().to_owned();
+    let name = home.rsplit('/').next().unwrap();
+    for typed in [home.clone(), format!("{home}/../{name}/"), "~".into(), "~/".into()] {
+        assert!(enter(&typed).contains("This is your home folder"), "{typed}");
+    }
+    assert!(enter("/").contains("Your home folder is in there"));
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert_eq!(drawn.state.done, [Done::Went(Place::New("/".into()))]);
 }
@@ -457,18 +471,18 @@ fn a_folder_that_is_picked_opens_under_its_own_name() {
         drawn.state.done
     };
     assert_eq!(picked(&[None]), [], "it was closed again");
-    assert_eq!(picked(&[None, Some(link)]), [Done::Went(Place::New(folder))]);
+    assert_eq!(picked(&[None, Some(link)]), [Done::Went(Place::New(folder.clone()))]);
 
     let mut drawn = drawn(project(Look::dark()));
     click(&mut drawn, "add-project");
-    drawn.update(|s, _| finder::write(s, "/work/typed"));
+    drawn.update(|s, _| finder::write(s, &folder));
     drawn.frame(0.1);
     click(&mut drawn, "pick-folder");
     drawn.resolve_file_dialog(Some(home.join("gone"))).unwrap();
     drawn.frame(0.1);
-    assert!(words(&mut drawn).contains("gone can't be opened"));
+    assert!(words(&mut drawn).contains("There is no folder"));
     press(&mut drawn, Key::Enter, Mods::NONE);
-    assert_eq!(drawn.state.done, [Done::Went(Place::New("/work/typed".into()))], "what was typed is still there");
+    assert_eq!(drawn.state.done, [Done::Went(Place::New(folder))], "what was typed is still there");
     std::fs::remove_dir_all(home).unwrap();
 }
 
