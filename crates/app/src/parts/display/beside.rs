@@ -2053,3 +2053,25 @@ fn an_enter_after_a_field_that_goes_sends_no_message() {
         }
     }
 }
+
+/// An older request stands in the chat of its thread on the display. An agent covers that chat, so the request comes to the main
+/// one, where somebody writes an answer. It waits behind that.
+#[test]
+fn a_request_that_comes_back_takes_no_place_from_an_answer() {
+    let mut drawn = as_it_runs(THREAD);
+    hears(&mut drawn, THREAD, "permission.asked", approval(THREAD));
+    hears(&mut drawn, HERE, "form.created", question());
+    clicks(&mut drawn, "own-frm_1-k");
+    types(&mut drawn, "one");
+    let tab = |id: &str, item: Value| json!({"id": id, "item": item, "by": "agent", "shown": 2});
+    let tabs =
+        [tab("1", json!({"kind": "chat", "session": THREAD})), tab("2", json!({"kind": "file", "path": "notes.md"}))];
+    let canvas = json!({"revision": 9, "next": 9, "sides": [{"open": "2", "tabs": tabs}], "front": 0, "ratio": 0.5});
+    hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    assert!(host::words(&mut drawn).contains("1 more"), "the request waits in the main chat now");
+    types(&mut drawn, "two");
+    let tree = drawn.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_, node)| node.value() == Some("onetwo")), "{:?}", has_keyboard(&drawn));
+    hears(&mut drawn, HERE, "form.replied", json!({"id": "frm_1", "answer": {}}));
+    assert!(drawn.find(&format!("once-per_{THREAD}")).is_some(), "then it is its turn");
+}
