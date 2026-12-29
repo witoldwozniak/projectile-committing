@@ -510,7 +510,7 @@ mod tests {
     #[test]
     fn an_enter_after_a_menu_sends_no_message() {
         type Picks = fn(&mut Runtime<App>);
-        let ways: [Picks; 4] = [
+        let ways: [Picks; 5] = [
             |drawn| {
                 message_menu(drawn);
                 drawn.update(|_, tx| tx.focus("do-copy-msg_001", true));
@@ -520,19 +520,22 @@ mod tests {
                 drawn.update(|_, tx| tx.focus("do-bookmark-msg_001", true));
             },
             |drawn| drawn.update(|_, tx| tx.focus(format!("add-{HERE}"), true)),
+            |drawn| host::click(drawn, &format!("add-{HERE}")),
             |drawn| ctrl(drawn, 'k', false),
         ];
-        for (way, picks) in ways.into_iter().enumerate() {
+        // When nothing else moves, there is only the frame in which the menu goes.
+        for (way, frames) in (0..ways.len()).flat_map(|way| [(way, 1), (way, 3)]) {
             let (mut drawn, asked) = working();
             write(&mut drawn, "Half a");
-            picks(&mut drawn);
+            ways[way](&mut drawn);
             run(&mut drawn, 3);
             asked.take(&drawn.state.agents);
             for _ in 0..6 {
-                enter(&mut drawn, false);
+                drawn.key(KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE });
+                run(&mut drawn, frames);
             }
             let sent = asked.take(&drawn.state.agents);
-            assert!(!sent.iter().any(|asked| asked.starts_with("send")), "way {way}: {sent:?}");
+            assert!(!sent.iter().any(|asked| asked.starts_with("send")), "way {way}, {frames} frames: {sent:?}");
         }
     }
 

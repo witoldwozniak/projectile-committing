@@ -44,9 +44,9 @@ pub struct Keyboard {
     /// What they typed in went away by itself, and the text box got the keyboard: when that was, or when they typed last since
     /// then.
     moved: Option<f64>,
-    /// The last key was an Enter or pressed a button: what had the keyboard then, as Rune's path. Empty for a menu or a
-    /// dialog that is gone.
-    presses: Option<String>,
+    /// The last key was an Enter or pressed a button: what had the keyboard then, as Rune's path, and when. Empty for a
+    /// menu or a dialog that is gone.
+    presses: Option<(String, f64)>,
     /// Something lay over the window in the last frame. The keys that are pressed there aren't heard here.
     covered: bool,
     /// That gave the keyboard to a text box, such as the one that a menu lay over: when that was.
@@ -87,7 +87,8 @@ pub fn heard(window: El) -> El {
             if hits_enter_again(s, pressed, tx) || hits_enter_unaware(s, pressed, tx) {
                 return true;
             }
-            s.keyboard.presses = tx.focused_path().filter(|_| presses(pressed, tx)).map(str::to_owned);
+            s.keyboard.presses =
+                tx.focused_path().filter(|_| presses(pressed, tx)).map(|path| (path.to_owned(), tx.clock()));
             s.keyboard.writes |= matches!(pressed.key, Key::Text(_) | Key::Backspace | Key::Delete | Key::Enter);
             false
         })
@@ -122,9 +123,30 @@ fn presses(pressed: &KeyEvent, tx: &Tx) -> bool {
     pressed.key == Key::Enter || is_space && !tx.text_focused()
 }
 
+/// Notes that a menu, a dialog or a list is gone. A key that picked something there wasn't heard here.
+fn notice_menu(s: &mut App, tx: &Tx) {
+    let is_covered = covered(s) || ::text_box::is_open(&s.text_box.state);
+    if std::mem::replace(&mut s.keyboard.covered, is_covered) && !is_covered {
+        s.keyboard.presses = Some((String::new(), tx.clock()));
+    }
+}
+
+/// Notes that a text box has the keyboard `since` then, if it got it from what they pressed.
+fn notice_text_box(s: &mut App, since: Option<f64>, tx: &Tx) {
+    let Some(path) = tx.focused_path().filter(|path| tx.text_focused() && !::approvals::is_card(path)) else { return };
+    let in_foot = path.split('/').any(|part| part.starts_with(&foot_key("")));
+    if in_foot && s.keyboard.presses.take_if(|(before, _)| before != path).is_some() {
+        s.keyboard.pressed = since;
+    }
+}
+
 /// They pressed something with a key, which gave the keyboard to the text box, and press Enter once more at once. It would send
 /// what stands there.
 fn hits_enter_again(s: &mut App, pressed: &KeyEvent, tx: &Tx) -> bool {
+    // Between the first Enter and this one there may have been no look, because nothing else moved.
+    notice_menu(s, tx);
+    let since = s.keyboard.presses.as_ref().map(|(_, at)| *at);
+    notice_text_box(s, since, tx);
     let Some(before) = s.keyboard.pressed.take() else { return false };
     let again = pressed.key == Key::Enter && tx.clock() - before < NOTICES;
     s.keyboard.pressed = again.then(|| tx.clock());
@@ -211,10 +233,7 @@ pub fn covered(s: &App) -> bool {
 pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     unseen(s, tx);
     look_on(s, tx);
-    let is_covered = covered(s);
-    if std::mem::replace(&mut s.keyboard.covered, is_covered) && !is_covered {
-        s.keyboard.presses = Some(String::new());
-    }
+    notice_menu(s, tx);
     follow(s, tx);
     hold(s, tx);
     let lost = std::mem::take(&mut s.keyboard.lost) && tx.focused_path().is_none();
@@ -398,6 +417,8 @@ fn hand_over(s: &mut App, chat: String, tx: &mut Tx) {
         }
         None => to_text_box(s, &chat, tx),
     }
+    // To see where the keyboard is then, also when nothing else moves.
+    tx.wake_after(Duration::from_millis(16));
 }
 
 /// The question that the person was answering in their own words may stand in another chat now. Their words went along, so
@@ -443,6 +464,7 @@ fn follow(s: &mut App, tx: &mut Tx) {
     if tx.focused_path().is_some() {
         s.keyboard.looked = 0;
     }
+    notice_text_box(s, Some(tx.clock()), tx);
     let Some(path) = tx.focused_path() else {
         // A quick click on an answer isn't seen on the card: all that shows is that nothing has the keyboard.
         if !s.keyboard.lost {
@@ -457,10 +479,6 @@ fn follow(s: &mut App, tx: &mut Tx) {
     // Its chat may be gone already.
     let foot = path.split('/').find(|part| part.starts_with(&foot_key("")));
     let is_place = is_place(path, tx);
-    let in_text_box = is_place && foot.is_some() && !::approvals::is_card(path);
-    if in_text_box && s.keyboard.presses.take_if(|before| before != path).is_some() {
-        s.keyboard.pressed = Some(tx.clock());
-    }
     // It was a click into this, and closed nothing.
     s.keyboard.clicked.take_if(|_| is_place);
     let written = std::mem::take(&mut s.keyboard.on_card) && !is_place;
