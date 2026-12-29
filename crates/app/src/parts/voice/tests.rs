@@ -38,8 +38,13 @@ while read -r line; do
 done
 "#
     );
-    std::fs::write(&file, script).unwrap();
-    std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // Another program writes the file that is run. While this one had it open for writing, a test beside this one that
+    // starts something would hand that on, and the system runs no file that is being written.
+    let source = folder.join("script");
+    std::fs::write(&source, script).unwrap();
+    assert!(
+        std::process::Command::new("install").args(["-m", "755"]).args([&source, &file]).status().unwrap().success()
+    );
     file
 }
 
@@ -144,13 +149,16 @@ fn what_is_said_goes_out_with_what_was_picked_and_the_text_box_comes_back_with_i
         let line: serde_json::Value = serde_json::from_str(line).unwrap();
         line["to"].as_str().map(str::to_owned)
     });
+    let prompt = drawn.state.message(HERE, "Run the tests.".into());
+    assert_eq!((prompt.model, prompt.permissions), (Some(model), Some(mode)));
     let tell = Tell::Turn { to: to.unwrap(), text: "Run the tests.".into(), heard: None, check: false, follows: false };
     drawn.update(move |s, tx| voice_view::hear_voice(s, tell.clone(), tx));
-    let prompt = drawn.state.message(HERE, "And again.".into());
-    assert_eq!((prompt.model, prompt.permissions), (Some(model), Some(mode)));
     frame(&mut drawn);
     let sent = commands.take(&drawn.state.agents);
     assert!(sent.contains(&format!("send {HERE}")), "{sent:?}, {:?}", drawn.state.problem);
+    // The agent works now, and what was picked can only count from its next turn. What is said still goes out at once.
+    let prompt = drawn.state.message(HERE, "And again.".into());
+    assert_eq!((prompt.model, prompt.permissions), (None, None));
     click(&mut drawn, &format!("voice-off-{HERE}"));
     until(&mut drawn, "it is off", |drawn| !drawn.state.voice.state.microphone_is_on());
     press(&mut drawn, Key::Text(".".into()));

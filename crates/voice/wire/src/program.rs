@@ -92,7 +92,6 @@ impl Drop for Program {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc::channel;
     use std::time::Instant;
 
@@ -101,8 +100,12 @@ mod tests {
     /// The window looks only when it is woken.
     fn runs(name: &str, script: &str) -> (Vec<Tell>, String) {
         let file = std::env::temp_dir().join(format!("voice-wire-{}-{name}", std::process::id()));
-        std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Another program writes the file that is run. While this one had it open for writing, the test beside this one could
+        // hand that on to what it starts, and the system runs no file that is being written.
+        let source = file.with_extension("source");
+        std::fs::write(&source, format!("#!/bin/sh\n{script}\n")).unwrap();
+        assert!(Command::new("install").args(["-m", "755"]).args([&source, &file]).status().unwrap().success());
+        std::fs::remove_file(&source).unwrap();
         let (wake, woken) = channel();
         let mut program = Program::start(&file, move || wake.send(()).unwrap()).unwrap();
         let mut told = Vec::new();
