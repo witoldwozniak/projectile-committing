@@ -18,7 +18,7 @@ mod follow;
 mod scenes;
 mod settings;
 
-pub use bar::{button, view};
+pub use bar::{button, sign, view};
 pub use follow::Followed;
 pub use scenes::scenes;
 pub use settings::settings;
@@ -47,8 +47,12 @@ pub struct State {
     /// What the user said last, and what they heard of the answer that they talked over.
     said: String,
     heard: Option<Heard>,
-    /// That is in the text box, because its beginning may be missing.
-    check: bool,
+    /// What they said in this thread and has to be looked at, because its beginning may be missing. The bar shows it.
+    check: Option<(String, String)>,
+    /// Whether what was left of it by an earlier window was taken over.
+    restored: bool,
+    /// The program has the microphone open.
+    microphone: bool,
     held: bool,
     /// Whether the settings stand over the bar.
     open: bool,
@@ -77,6 +81,11 @@ impl State {
         self.session.as_deref()
     }
 
+    /// Whether the microphone is open, also in the moment until it closes.
+    pub fn microphone_is_on(&self) -> bool {
+        self.microphone
+    }
+
     /// Whether the user has to ask for listening. Until the models are there it is of no use.
     fn is_unsure(&self) -> bool {
         self.unsure && self.now == voice_wire::State::Off
@@ -92,10 +101,10 @@ pub trait VoiceHost: Host {
 }
 
 /// Switches `session` to voice, or back.
-pub fn switch<H: VoiceHost>(s: &mut H, session: &str) {
+pub fn switch<H: VoiceHost>(s: &mut H, session: &str, tx: &mut Tx) {
     let before = s.voice().session.clone();
     if let Some(before) = &before {
-        stop(s, before);
+        stop(s, before, tx);
     }
     if before.as_deref() == Some(session) {
         return;
@@ -132,8 +141,9 @@ fn listen_again<H: VoiceHost>(s: &mut H) {
     }
 }
 
-fn stop<H: VoiceHost>(s: &mut H, session: &str) {
+fn stop<H: VoiceHost>(s: &mut H, session: &str, tx: &mut Tx) {
     s.ask_voice(Ask::Stop);
+    put_away(s, tx);
     if std::mem::take(&mut s.voice_mut().agent_knows) {
         tell_agent(s, session, READ_AGAIN, "Voice is off");
     }
@@ -142,7 +152,7 @@ fn stop<H: VoiceHost>(s: &mut H, session: &str) {
     voice.listening = None;
     voice.heard = None;
     voice.said.clear();
-    (voice.held, voice.open, voice.unsure, voice.check) = (false, false, false, false);
+    (voice.held, voice.open, voice.unsure) = (false, false, false);
 }
 
 /// Something that the user didn't type. The agent reads it with their next words.
@@ -179,11 +189,12 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
             }
         }
         Tell::State { state } => {
-            let voice = s.voice_mut();
-            voice.now = state;
-            voice.check &= state != voice_wire::State::Hearing;
+            s.voice_mut().now = state;
         }
         Tell::Turn { to, text, heard, check } => turn(s, &to, text, heard, check, tx),
+        Tell::Microphone { open } => s.voice_mut().microphone = open,
+        Tell::Checked { send: true } => send_checked(s),
+        Tell::Checked { send: false } => put_away(s, tx),
         Tell::Interrupted { heard } => s.voice_mut().heard = Some(heard),
         Tell::WentOn => s.voice_mut().heard = None,
         Tell::TooLong => {
@@ -193,20 +204,14 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
         }
         Tell::Locked => {
             if let Some(session) = s.voice().session.clone() {
-                stop(s, &session);
+                stop(s, &session, tx);
                 s.say("The screen was locked, so voice was switched off.".into());
             }
         }
         Tell::Unsure => s.voice_mut().unsure = s.voice().session.is_some(),
         Tell::Installing { what, done, total } => s.voice_mut().installing = Some((what, done, total)),
+        Tell::InstallEnded { .. } => s.voice_mut().installing = None,
         Tell::Problem { text } => s.say(text),
-    }
-    let voice = s.voice_mut();
-    if let (Some((what, ..)), Some(setup)) = (&voice.installing, &voice.setup) {
-        let files = setup.voices.iter().find(|voice| voice.id == *what).map(|voice| &voice.files);
-        if files.unwrap_or(&setup.listening).installed {
-            voice.installing = None;
-        }
     }
 }
 
@@ -220,20 +225,61 @@ fn turn<H: VoiceHost>(s: &mut H, to: &str, text: String, heard: Option<Heard>, c
     let voice = s.voice_mut();
     voice.said.clone_from(&text);
     voice.heard.clone_from(&heard);
-    voice.check = check;
+    // Whatever they say next, what they had to look at is not forgotten.
+    put_away(s, tx);
     if check {
         // The answer was cut off all the same, and what they send later says nothing of it.
         if let Some(heard) = &heard {
             tell_agent(s, session, &heard.note(), "Talked over the answer");
         }
-        return insert(s, session, text, tx);
+        return hold_back(s, Some((session.to_owned(), text)));
     }
+    deliver(s, session, text, heard);
+}
+
+/// Sends what was said to the agent.
+fn deliver<H: VoiceHost>(s: &mut H, session: &str, text: String, heard: Option<Heard>) {
     if s.store().session(session).is_some() {
         send(s, session, text, heard);
     } else if let Some(later) = s.voice_mut().starting.get_mut(session) {
         later.push((text, heard));
     } else {
         start(s, session, text);
+    }
+}
+
+/// The name under which the window keeps the words that wait, in case it is closed.
+const KEPT: &str = "voice";
+
+fn hold_back<H: VoiceHost>(s: &mut H, words: Option<(String, String)>) {
+    s.keep(KEPT, serde_json::to_value(&words).expect("two texts can be written"));
+    s.voice_mut().check = words;
+}
+
+/// The user has seen or heard the words that waited, and wants them sent.
+fn send_checked<H: VoiceHost>(s: &mut H) {
+    if let Some((session, text)) = s.voice_mut().check.take() {
+        hold_back(s, None);
+        s.voice_mut().said.clone_from(&text);
+        // How much they had heard of the answer was told at once.
+        deliver(s, &session, text, None);
+    }
+}
+
+/// The words that waited go into the text box of their thread.
+fn put_away<H: VoiceHost>(s: &mut H, tx: &mut Tx) {
+    if let Some((session, text)) = s.voice_mut().check.take() {
+        hold_back(s, None);
+        keep(s, &session, text, tx);
+    }
+}
+
+/// The user wants to change the words that waited, so the text box comes back with them.
+fn change_checked<H: VoiceHost>(s: &mut H, tx: &mut Tx) {
+    if let Some((session, text)) = s.voice_mut().check.take() {
+        hold_back(s, None);
+        insert(s, &session, text, tx);
+        stop(s, &session, tx);
     }
 }
 
@@ -312,6 +358,20 @@ pub fn hear_tracker<H: VoiceHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) {}
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) -> bool {
+    if !std::mem::replace(&mut s.voice_mut().restored, true)
+        && let Some(left) = s.kept(KEPT).cloned()
+    {
+        match serde_json::from_value(left.clone()) {
+            Ok(words) => {
+                s.voice_mut().check = words;
+                put_away(s, tx);
+            }
+            Err(why) => {
+                s.keep(KEPT, serde_json::Value::Null);
+                s.say(format!("Something you said wasn't sent, and it can't be read any more ({why}): {left}"));
+            }
+        }
+    }
     let is_known = |session: &&String| s.store().session(session).is_some() || s.store().is_gone(session);
     let started: Vec<String> = s.voice().starting.keys().filter(is_known).cloned().collect();
     for session in started {
@@ -331,7 +391,7 @@ pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) -> bool {
     let Some(session) = s.voice().session.clone() else { return false };
     if s.store().is_gone(&session) {
         s.voice_mut().agent_knows = false;
-        stop(s, &session);
+        stop(s, &session, tx);
         return true;
     }
     let mut followed = std::mem::take(&mut s.voice_mut().followed);

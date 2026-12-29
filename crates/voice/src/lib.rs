@@ -10,6 +10,7 @@ pub mod hex;
 pub mod kept;
 pub mod language;
 pub mod lock;
+mod patience;
 pub mod phrases;
 pub mod policy;
 pub mod polish;
