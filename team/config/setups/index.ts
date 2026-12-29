@@ -16,7 +16,7 @@ import { type Env, hidden, run } from "./run.ts"
 import { own as ownPass, Secrets, TOKEN } from "./secrets.ts"
 import { Problem, SetupFile } from "./setup.ts"
 import { Settings } from "./settings.ts"
-import { KEY, shells as sharedShells } from "./shells.ts"
+import { shells as sharedShells } from "./shells.ts"
 import { refusing, stopping } from "./shims.ts"
 import { look, type Tool } from "./tools.ts"
 import { refused, type Thread } from "./threads.ts"
@@ -161,8 +161,10 @@ const plugin: Plugin.Plugin = {
 
 			// How far agents may go
 
-			/** The commands of agents as they were written, by their call: a permission is asked for in parts. */
+			/** The commands of agents as they were written, by their thread and call: a permission is asked for in parts. Some
+			 * providers count their calls from the beginning in each thread. */
 			const written = new Map<string, string>()
+			const callOf = ({ sessionID, id }: { sessionID: string; id: string }) => `${sessionID} ${id}`
 			/** Commands that OpenCode is going to start: the calls that want one, and what ends each shell that was made for it.
 			 * OpenCode doesn't say for which call it makes a shell, and two agents can want the same command at the same moment. */
 			const wanted = new Map<string, { calls: Set<string>; ends: ((well: boolean) => void)[]; well: boolean }>()
@@ -183,25 +185,25 @@ const plugin: Plugin.Plugin = {
 				if (event.tool !== "shell") return
 				const command = (event.input as { command?: unknown }).command
 				if (typeof command === "string") {
-					written.set(event.id, command)
+					written.set(callOf(event), command)
 					const want = wanted.get(command) ?? { calls: new Set(), ends: [], well: false }
 					wanted.set(command, want)
-					want.calls.add(event.id)
+					want.calls.add(callOf(event))
 				}
 				// Said here, because the call can only be refused here. A command never runs without what it should have.
 				try {
 					await environment(directory, process.env)
 				} catch (problem) {
-					written.delete(event.id)
-					if (typeof command === "string") over(event.id, command, false)
+					written.delete(callOf(event))
+					if (typeof command === "string") over(callOf(event), command, false)
 					throw problem instanceof Problem ? new Error(`The command didn't run. ${problem.message} Tell the user.`) : problem
 				}
 			}))
 			keep(await ctx.tool.hook("execute.after", async (event) => {
 				// Also when the user refused it, or its session is gone.
-				const command = written.get(event.id)
-				if (command !== undefined) over(event.id, command, event.status === "completed")
-				written.delete(event.id)
+				const command = written.get(callOf(event))
+				if (command !== undefined) over(callOf(event), command, event.status === "completed")
+				written.delete(callOf(event))
 				if (event.tool === "automation_create" && event.status === "completed") {
 					const { id } = ((event.result as { output?: unknown }).output ?? {}) as { id?: unknown }
 					if (typeof id === "string") await ctx.storage.set(`automation:${id}`, event.sessionID)
@@ -225,7 +227,7 @@ const plugin: Plugin.Plugin = {
 				}
 				/** A command that OpenCode runs later on its own, each time that something happens. It is only asked for once. */
 				const automation = event.action === "shell" && event.metadata?.automation !== undefined && typeof event.metadata.command === "string" ? event.metadata.command : undefined
-				const whole = automation ?? (event.source && written.get(event.source.id))
+				const whole = automation ?? (event.source && written.get(callOf({ sessionID: event.sessionID, id: event.source.id })))
 				/** What the rules of the agent leave to the user. */
 				let ask: string | undefined
 				try {
@@ -299,9 +301,8 @@ const plugin: Plugin.Plugin = {
 					const given = Object.fromEntries(found.secret.map((name) => [name, found.env[name]!]))
 					const want = wanted.get(event.command)
 					shell = () => {
-						const { path, key, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, waits: want !== undefined }, { secrets: given, hide: hiding() })
+						const { path, ended } = shells.announce(event.shell, { command: event.command, cwd: event.cwd, waits: want !== undefined }, { secrets: given, hide: hiding() })
 						want?.ends.push(ended)
-						event.env[KEY] = key
 						return path
 					}
 				} catch (problem) {
@@ -311,7 +312,7 @@ const plugin: Plugin.Plugin = {
 					shell = () => stopping(shells, event.shell, `The command didn't run. ${problem.message}`)
 				}
 				// The secrets come with our shell. OpenCode takes that for agents and for the user's `!`, and puts an
-				// automation's own back. There the variables aren't set: a script would send whatever stood in them as its token.
+				// automation's own back, so that one can't ask for them either. There the variables aren't set: a script would send whatever stood in them as its token.
 				for (const name of found.secret) delete found.env[name]
 				// The shell tool sets it after this. Anything else has none, also when the server was started by an agent.
 				delete found.env.OPENCODE_SESSION_ID
