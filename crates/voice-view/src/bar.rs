@@ -27,7 +27,7 @@ pub fn view<H: VoiceHost>(s: &H, session: &str) -> Option<El> {
         return None;
     }
     let look = s.look();
-    let (says, more) = words(s);
+    let (says, more) = words(s, session);
     let title = rune::text(says).font(text::NAME).color(look.text);
     let more = rune::text(more).font(text::SMALL).color(look.muted).max_lines(2);
     let words =
@@ -100,8 +100,8 @@ fn check<H: VoiceHost>(look: &Look, session: &str, text: &str) -> El {
         .gap(space::S)
         .child(words.scroll(ScrollSpec::default()))
         .child(change.on_press(|s: &mut H, tx: &mut Tx| change_checked(s, tx)))
-        .child(send.on_press(|s: &mut H, _: &mut Tx| {
-            send_checked(s);
+        .child(send.on_press(|s: &mut H, tx: &mut Tx| {
+            send_checked(s, tx);
             s.ask_voice(Ask::Settled);
         }))
 }
@@ -139,7 +139,7 @@ pub fn sign<H: VoiceHost>(s: &H) -> Option<El> {
 }
 
 /// What goes on, and below it what helps at this moment.
-fn words<H: VoiceHost>(s: &H) -> (String, String) {
+fn words<H: VoiceHost>(s: &H, session: &str) -> (String, String) {
     let voice = s.voice();
     let holds = voice.setup.as_ref().is_some_and(|setup| setup.choices.hold);
     let said = || if voice.said.is_empty() { String::new() } else { format!("You said: “{}”", voice.said) };
@@ -175,6 +175,9 @@ fn words<H: VoiceHost>(s: &H) -> (String, String) {
         Now::OnlySpeaking if holds => ("Speaking", "Hold the button or F9 to interrupt, and talk.".into()),
         Now::OnlySpeaking => ("Speaking", "The square button stops it. Talking doesn't right now.".into()),
     };
+    // It isn't with the agent yet, whatever else goes on.
+    let waits = voice.messages.get(session).and_then(|sent| sent.waits(s.clock()));
+    let more = waits.map_or(more, |words| format!("Not sent yet, it waits for your last message: “{words}”"));
     (says.to_owned(), more)
 }
 

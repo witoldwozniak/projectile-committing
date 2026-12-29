@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use delivery::awake::Awake;
 use delivery::desktop::{self, Desktop};
 use delivery::notices::Choice;
+use delivery::phones::{Asked, Phones};
 use delivery::service::{Heard, Now, Outside, Service};
 use delivery::sounds::Speaker;
 use delivery::tracker::{self, Tracker};
@@ -35,6 +36,7 @@ pub enum Did {
     Saved(String, Content),
     Told(Who, Told),
     Started,
+    Phones(Asked),
 }
 
 #[derive(Default)]
@@ -118,6 +120,12 @@ impl Windows for Outer {
     fn start(&mut self, _: Option<&str>) -> Result<(), String> {
         self.did(Did::Started);
         Ok(())
+    }
+}
+
+impl Phones for Outer {
+    fn ask(&mut self, what: Asked) {
+        self.did(Did::Phones(what));
     }
 }
 
@@ -316,6 +324,7 @@ fn start(outer: &Outer, file: PathBuf, settings: &Settings, now: Now) -> Service
         windows: Box::new(outer.clone()),
         speaker: Box::new(outer.clone()),
         awake: Box::new(outer.clone()),
+        phones: Box::new(outer.clone()),
     };
     Service::new(outside, file, settings.clone(), now).unwrap()
 }

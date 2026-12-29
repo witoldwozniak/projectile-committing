@@ -13,7 +13,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use types::{Plan, Versions};
+use types::{Plan, Time, Versions};
 
 use crate::notices::{Notice, Opens};
 
@@ -37,6 +37,9 @@ pub enum Said {
     Talks(bool),
     /// The user chose one of a note's `choices`.
     Chose { key: String, choice: String },
+    /// A phone was paired. The program for phones says it, again and again until it reads [`Told::Paired`]. `id` names the
+    /// pairing and is never used again.
+    Paired { id: String, name: String, at: Time },
 }
 
 /// What it is told.
@@ -58,6 +61,8 @@ pub enum Told {
     /// What was found the last time it was looked for.
     Versions(Versions),
     Limits(Vec<Plan>),
+    /// The pairing with this id is kept, and the user will be asked. Only the one that said it is told.
+    Paired(String),
     /// What is wrong with this program now, in words for the user. Empty when all is well.
     Problems(Vec<String>),
     /// The same, with what each is about. It comes right after them: a window from before it knows only the words.
@@ -385,8 +390,8 @@ mod tests {
             }
             lines.len()
         }
-        assert_eq!(same::<Said>(include_str!("../format/said.json")), 3);
-        assert_eq!(same::<Told>(include_str!("../format/told.json")), 9);
+        assert_eq!(same::<Said>(include_str!("../format/said.json")), 4);
+        assert_eq!(same::<Told>(include_str!("../format/told.json")), 10);
         let newer: Problem = serde_json::from_str(r#"{"about": "weather", "words": "Rain"}"#).unwrap();
         assert_eq!(newer.about, About::Other);
     }
