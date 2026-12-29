@@ -180,7 +180,8 @@ fn dialog(s: &App, title: &str, lines: Vec<String>, words: &str, anyway: fn(&mut
     let shown: Vec<El> =
         shown.chain(more).map(|line| rune::text(line).font(text::BODY).color(look.text).truncate()).collect();
     let lines = (!shown.is_empty()).then(|| col().w_full().gap(space::XS).children(shown));
-    let stay = look::button(look, "closing-stay", "Keep the window open").on_press(stays);
+    // It has the keyboard first, so that Enter, which somebody may have meant for the text box, loses nothing.
+    let stay = look::button(look, "closing-stay", "Keep the window open").autofocus().on_press(stays);
     let close = look::button(look, "closing-anyway", "Close anyway").fill(look.selected).on_press(anyway);
     let buttons = row().w_full().gap(space::S).child(rune::spacer()).child(stay).child(close);
     let card = col()

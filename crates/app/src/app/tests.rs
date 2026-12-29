@@ -2251,9 +2251,12 @@ fn nothing_behind_the_question_takes_keys_or_clicks() {
         host::click(&mut drawn, "to-home");
         assert!(drawn.state.page == Page::Talk && drawn.find("closing").is_some(), "a click behind it does nothing");
         press(&mut drawn, rune::Key::Enter);
+        assert!(drawn.find("closing").is_none() && !closing::ends(&drawn.state), "Enter keeps the window");
         assert_eq!(words(&drawn), "not finished!");
         let sends = |(_, asked): &(Ticket, Command)| matches!(asked, Command::Send { .. } | Command::Start(_));
         assert!(!drawn.state.asked[before..].iter().any(sends), "and Enter sends nothing");
+        drawn.update(|s, _| comes(s));
+        drawn.frame(1.0 / 60.0);
         press(&mut drawn, rune::Key::Escape);
         assert!(drawn.find("closing").is_none() && drawn.state.closing.is_none(), "Escape keeps the window");
         press(&mut drawn, rune::Key::Text("?".into()));
