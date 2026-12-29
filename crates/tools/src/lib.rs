@@ -39,6 +39,11 @@ pub struct State {
     found: BTreeMap<String, Result<Found, String>>,
     /// The folders that were asked about since something changed.
     asked: BTreeSet<String>,
+    /// The page that is open, by its folder.
+    open: Option<String>,
+    /// The automation that the user is about to delete, and what the plugin was told about others, by the command.
+    deleting: Option<String>,
+    deciding: Vec<Ticket>,
     fields: Fields,
     /// Why what was typed isn't taken, below the fields that it is about.
     wrong: Option<(&'static str, String)>,
@@ -153,6 +158,16 @@ pub fn hear<H: ToolsHost>(s: &mut H, update: &Update, _: &mut Tx) {
         Update::Setups { ticket: None, directory, .. } => {
             state.asked.remove(directory);
         }
+        Update::Setups { ticket: Some(ticket), answer, .. } if state.deciding.contains(ticket) => {
+            state.deciding.retain(|other| other != ticket);
+            state.asked.clear();
+            if let Err(refusal) = answer {
+                let why = why(refusal);
+                s.say(why);
+            }
+        }
+        // Whoever did it hears why.
+        Update::Refused { ticket, .. } => state.deciding.retain(|other| other != ticket),
         Update::Setups { directory, answer, .. } => {
             let found = answer.as_ref().map_err(why).and_then(Found::read);
             state.found(directory.clone(), found);
@@ -160,6 +175,15 @@ pub fn hear<H: ToolsHost>(s: &mut H, update: &Update, _: &mut Tx) {
         Update::PluginsChanged => state.asked.clear(),
         _ => {}
     }
+}
+
+/// Tells the plugin what the user decided about an automation that is held back.
+fn decide<H: ToolsHost>(s: &mut H, home: &str, method: &str, input: serde_json::Value) {
+    let command = Command::Setups { directory: home.to_owned(), method: method.to_owned(), input };
+    let ticket = s.send(command);
+    let state = s.tools_mut();
+    state.deciding.push(ticket);
+    state.deleting = None;
 }
 
 /// The setup was changed elsewhere, so the plugin is asked again.
@@ -192,8 +216,18 @@ pub fn hear_tracker<H: ToolsHost>(s: &mut H, update: &tracker::Update, _: &mut T
 /// Runs before each frame. Returns whether something changed that is drawn. While a page is open, it asks the plugin
 /// what is there, once and again after each change.
 pub fn poll<H: ToolsHost>(s: &mut H, _: &mut Tx) -> bool {
-    let Place::Setup(home) = s.place() else { return false };
-    let Some(directory) = home.or_else(|| s.anywhere()) else { return false };
+    let directory = match s.place() {
+        Place::Setup(home) => home.or_else(|| s.anywhere()),
+        _ => None,
+    };
+    // An open page is asked about anew: automations are held back at any time.
+    let state = s.tools_mut();
+    if state.open != directory {
+        state.open.clone_from(&directory);
+        state.deleting = None;
+        directory.iter().for_each(|directory| _ = state.asked.remove(directory));
+    }
+    let Some(directory) = directory else { return false };
     if s.tools_mut().asked.insert(directory.clone()) {
         s.send(Command::Setups { directory, method: "look".into(), input: serde_json::json!({}) });
     }
@@ -241,6 +275,67 @@ mod tests {
         hear(&mut drawn.state, &Update::PluginsChanged, tx);
         poll(&mut drawn.state, tx);
         assert_eq!(count(&drawn.state), 3);
+    }
+
+    #[test]
+    fn a_page_that_opens_again_is_asked_about_again() {
+        let mut state = stage(Look::dark());
+        let tx = &mut Tx::default();
+        let asked =
+            |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Setups { .. }))).count();
+        for times in 1..3 {
+            state.place = Place::Setup(Some(HOME.into()));
+            poll(&mut state, tx);
+            poll(&mut state, tx);
+            assert_eq!(asked(&state), times);
+            state.place = Place::Home;
+            poll(&mut state, tx);
+        }
+    }
+
+    #[test]
+    fn only_a_click_lets_an_automation_go_on_or_deletes_it_and_deleting_asks_first() {
+        const BEAT: &str = "aut_2bfb1a9ba001";
+        let mut drawn = page(project);
+        let said = words(&mut drawn);
+        for wanted in [
+            "Automations that are held back",
+            "curl -s https://lighthouse.example/beat >> beats.txt",
+            "the task \"Light the lamps at dusk\"",
+            "a task that was removed",
+        ] {
+            assert!(said.contains(wanted), "{wanted} is missing from:\n{said}");
+        }
+        assert!(!words(&mut page(general)).contains("held back"));
+        let sent = |drawn: &Runtime<Window>| match drawn.state.done.last() {
+            Some(Done::Sent(Command::Setups { directory, method, input })) => {
+                assert_eq!(directory, HOME);
+                Some((method.clone(), input.clone()))
+            }
+            _ => None,
+        };
+        click(&mut drawn, &format!("delete-automation-{BEAT}"));
+        assert_eq!(sent(&drawn), None);
+        click(&mut drawn, &format!("keep-automation-{BEAT}"));
+        click(&mut drawn, &format!("delete-automation-{BEAT}"));
+        click(&mut drawn, &format!("delete-for-good-{BEAT}"));
+        assert_eq!(sent(&drawn), Some(("delete_automation".into(), serde_json::json!({ "id": BEAT }))));
+        click(&mut drawn, &format!("let-go-{BEAT}"));
+        let saw = serde_json::json!({ "id": BEAT, "runs": "curl -s https://lighthouse.example/beat >> beats.txt", "when": "every 10 minutes" });
+        assert_eq!(sent(&drawn), Some(("let_go".into(), saw)));
+        // What the plugin answers isn't taken for what it found, and a no is said.
+        let ticket = drawn.state.tools().deciding.last().copied();
+        let answer = Err(DisplayRefusal::Refused("It was changed since.".into()));
+        drawn.update(|s, tx| hear(s, &Update::Setups { ticket, directory: HOME.into(), answer }, tx));
+        drawn.frame(0.1);
+        assert!(words(&mut drawn).contains("Automations that are held back"));
+        let said = Done::Said("It was changed since.".into());
+        assert!(
+            drawn.state.done.iter().any(
+                |done| matches!((done, &said), (Done::Said(one), Done::Said(other)) if one.contains(other.as_str()))
+            )
+        );
+        assert_eq!(drawn.state.tools().deciding.len(), 1);
     }
 
     #[test]

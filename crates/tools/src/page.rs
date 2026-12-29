@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use look::{Look, Mark, corner, size, space, text};
 use rune::{El, ScrollSpec, Tx, col, el, row, spacer};
 use rune_kit::{Switch, TextInput};
+use serde_json::json;
 use types::{AGENTS_TOKEN, ProjectCommand, Reach, Secret, Setup};
 
-use crate::found::{EnvrcState, Found, Source, Trouble};
+use crate::found::{EnvrcState, Found, Kind, Source, Trouble};
 use crate::write::{self, Block};
-use crate::{Run, State, ToolsHost, change, change_all, known, rules, secretish};
+use crate::{Run, State, ToolsHost, change, change_all, decide, known, rules, secretish};
 
 const WIDTH: f32 = 960.0;
 pub const REACHES: [(Reach, &str, &str); 4] = [
@@ -39,6 +40,7 @@ pub fn view<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
     let sections = [
         page.differs(),
         page.troubles(),
+        page.held(),
         Some(page.tools()),
         Some(page.variables()),
         Some(page.secrets()),
@@ -165,6 +167,54 @@ impl<H: ToolsHost> Page<'_, H> {
         });
         let says = words(differs.says, text::BODY, look.text).w_full().wrap_anywhere();
         Some(self.alert("setup-differs", vec![says, row().gap(space::S).child(back).children(keep)]))
+    }
+
+    /// Automations of ended tasks: only the user lets them go on.
+    fn held(&self) -> Option<El> {
+        let look = self.look;
+        let home = self.home.as_ref()?;
+        let held = &self.found()?.held;
+        let rows = held.iter().map(|one| {
+            let goal = one.goal.as_ref().map_or("a task that was removed".into(), |goal| format!("the task \"{goal}\""));
+            let kind = match (one.kind, &one.to) {
+                (Kind::Shell, _) => "A command",
+                (Kind::Code, _) => "A script",
+                (Kind::Prompt, Some(_)) => "A message to a conversation",
+                (Kind::Prompt, None) => "A message that starts a new conversation each time. An empty one is still made at each run, until you delete this",
+            };
+            let about = format!("{kind}, {}. Made for {goal}. {}", one.when, one.why);
+            let runs = words(one.runs.clone(), text::CODE, look.text).w_full().wrap_anywhere();
+            let id = one.id.clone();
+            let buttons = if self.s.tools().deleting.as_ref() == Some(&one.id) {
+                let home = home.clone();
+                let delete = small_button(look, &format!("delete-for-good-{id}"), "Delete it for good").on_press({
+                    let id = id.clone();
+                    move |s: &mut H, _: &mut Tx| decide(s, &home, "delete_automation", json!({ "id": id }))
+                });
+                let keep = small_button(look, &format!("keep-automation-{id}"), "Keep it")
+                    .on_press(|s: &mut H, _: &mut Tx| s.tools_mut().deleting = None);
+                let asks = words("This can't be taken back.".into(), text::SMALL, look.waits).nowrap();
+                row().items_center().gap(space::S).child(asks).child(delete).child(keep)
+            } else {
+                let (home, saw) = (home.clone(), json!({ "id": id, "runs": one.runs, "when": one.when }));
+                let go = small_button(look, &format!("let-go-{id}"), "Let it go on")
+                    .on_press(move |s: &mut H, _: &mut Tx| decide(s, &home, "let_go", saw.clone()));
+                let key = format!("delete-automation-{id}");
+                let delete = small_button(look, &key, "Delete it")
+                    .on_press(move |s: &mut H, _: &mut Tx| s.tools_mut().deleting = Some(id.clone()));
+                row().items_center().gap(space::S).child(go).child(delete)
+            };
+            col()
+                .key(format!("held-{}", one.id))
+                .w_full()
+                .gap(space::XS)
+                .child(words(one.name.clone(), text::BODY, look.text).w_full().wrap_anywhere())
+                .child(words(about, text::SMALL, look.muted).w_full().wrap_anywhere())
+                .child(col().w_full().fill(look.sunken).radius(corner::ROW).padding(space::S).child(runs))
+                .child(buttons)
+        });
+        let about = "Workers made them for tasks that ended since, or that were given less. They don't run until you let them. One that was running just then goes to its end.";
+        (!held.is_empty()).then(|| self.section("Automations that are held back", about, rows.collect(), None))
     }
 
     fn alert(&self, key: &str, lines: Vec<El>) -> El {
