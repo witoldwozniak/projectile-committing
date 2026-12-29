@@ -900,6 +900,9 @@ pub fn goes_on<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> bool {
     })
 }
 
+/// How the words of an approval begin that is only asked for because of the hold: `format/held.json`.
+pub const MISSED: &str = "A change of this task was missed, so it isn't known whether you took something away from it.";
+
 /// The sessions of the Workers whose card for that is shown.
 pub fn held<H: ProjectsHost>(s: &H) -> Vec<&str> {
     let held = waiting(s).into_iter().filter(|(.., waits)| *waits == Waits::GoOn);

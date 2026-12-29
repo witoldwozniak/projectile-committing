@@ -3358,9 +3358,9 @@ fn a_worker_that_is_held_back_goes_on_with_one_click() {
     assert_eq!(stops, 1, "its buttons stand on the card, and not in the list of tasks too");
     assert!(words(&mut busy).contains("Lighthouse: 3 wait for you"), "{}", words(&mut busy));
 
-    // An approval of the hold itself has its reason from the harness, and the card stands for it, also for a subagent's.
+    // The card stands for the approvals of the hold itself, also for a subagent's.
     // Nothing else is left out, and all of it is back when the card is gone.
-    let counts = |session: &str, reason: &str, question: bool| {
+    let counts = |session: &str, reason: &str, question: bool, beside: bool| {
         let mut stage = crate::scenes::held(Look::dark());
         let before = waits::all(&stage).len();
         stage.hear(Update::Session(Box::new(types::Session {
@@ -3371,11 +3371,20 @@ fn a_worker_that_is_held_back_goes_on_with_one_click() {
         })));
         let ask = match types::recordings::approval().ask {
             _ if question => types::Ask::Questions(Default::default()),
-            types::Ask::Approval(asks) => types::Ask::Approval(types::Approval { message: reason.into(), ..asks }),
+            types::Ask::Approval(asks) => {
+                // A command is the agent's own words.
+                let resources = vec![format!("{} && ls", asks::MISSED)];
+                types::Ask::Approval(types::Approval { message: reason.into(), resources, ..asks })
+            }
             other => other,
         };
         let request = types::Request { id: "per_held".into(), session: Some(session.into()), directory: None, ask };
         stage.hear(Update::Asked(request));
+        if beside {
+            let ordinary =
+                types::Request { id: "per_1".into(), session: Some(THREAD.into()), ..types::recordings::approval() };
+            stage.hear(Update::Asked(ordinary));
+        }
         let all = waits::all(&stage).len();
         let sums = doing::sums(&stage, &doing::goings(&stage));
         assert_eq!(sums.values().map(|sum| sum.waits).sum::<usize>(), all, "the projects count the same");
@@ -3390,15 +3399,24 @@ fn a_worker_that_is_held_back_goes_on_with_one_click() {
         );
         all - before
     };
-    const REASON: &str = "A change was missed, so you are asked.";
+    let example = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../format/held.json")).unwrap();
+    let example: serde_json::Value = serde_json::from_str(&example).unwrap();
+    assert_eq!(example["begins"], asks::MISSED);
+    let hold = &*format!("{}\nSo you are asked before each step.", asks::MISSED);
+    // Another plugin asks too, and an agent can quote the sentence.
+    let other = &*format!("The agent \"{0}\" wants to write this:\n{0}", asks::MISSED);
     for (session, reason, question, more) in [
-        (THREAD, REASON, false, 0),
-        ("ses_sub", REASON, false, 0),
+        (THREAD, hold, false, 0),
+        ("ses_sub", hold, false, 0),
+        (THREAD, other, false, 1),
         (THREAD, "", false, 1),
         (THREAD, "", true, 1),
-        ("ses_land", REASON, false, 1),
+        ("ses_land", hold, false, 1),
     ] {
-        assert_eq!(counts(session, reason, question), more, "{session} {reason} {question}");
+        for beside in [false, true] {
+            let wanted = more + usize::from(beside);
+            assert_eq!(counts(session, reason, question, beside), wanted, "{session} {reason} {question} {beside}");
+        }
     }
 
     // What the agent says is one line until somebody wants all of it.

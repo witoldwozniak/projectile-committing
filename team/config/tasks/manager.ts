@@ -35,7 +35,8 @@ const BACK = "Its task was put back for later."
 /** So long the message that has a Worker go on may be on its way. */
 const ARRIVES_MS = 30_000
 /** Only this one ends with a word of the user, because the task may still give all that its Worker has. */
-const MISSED = "A change of this task was missed, so it isn't known whether you took something away from it."
+/** The approvals of such a hold begin with it, and the window knows them by it: format/held.json. */
+export const MISSED = "A change of this task was missed, so it isn't known whether you took something away from it."
 const REMOVED = "Its task was removed."
 /** So long a tool call waits for a tracker that doesn't answer, such as while it is started again. */
 const TRACKER_MS = 5000
