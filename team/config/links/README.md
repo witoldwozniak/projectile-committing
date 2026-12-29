@@ -1,9 +1,10 @@
-# Links
+# Links and searches
+
+What is really behind a path, in every conversation on the team's server: chats, Coordinators, Workers and subagents.
 
 OpenCode's rules for files go by the path as it is written. So through a link inside the project that leads out, an agent in
 "accept edits" could read and write outside without a question, and read an `.env` under another name. This plugin has each
-request count as what it really leads to, in every conversation on the team's server: chats, Coordinators, Workers and
-subagents.
+request count as what it really leads to.
 
 - `links.ts` finds the real place, also of a file that isn't there yet, and says what the conversation's own rules allow there:
   outside the project what they say about other folders, inside it what they say about that file. `index.ts` asks it at every
@@ -13,8 +14,23 @@ subagents.
 - When it can't be told where a link leads, such as in a circle, the user is asked.
 - An "always" counts once here: the next step through that link is asked about again.
 
+## What a search gives back
+
+OpenCode asks about `grep` by the words that are looked for. So in "accept edits" it gave out the lines of an `.env`, while
+`read` is asked about there. `contents.ts` has the rules for `read` hold for what comes out of a search too:
+
+- A search in one such file, named as its `path`, is asked about, also through a link.
+- A search in a folder leaves these files out, also when `include` names them, and tells the agent so. It says the same whether
+  something was found in them or not: otherwise an agent could guess a password letter by letter.
+- Where searching itself is a question, as in "ask first", the user's answer counts for everything it finds.
+- A patch that gives such a file another name is asked about, because it could be read freely under that one.
+
 ## What stays open
 
+- In "accept edits" an agent may change an `.env` without a question, as the mode says. An edit tells whether the text that it
+  replaces is there, so an agent could find out by trying whether the file has a certain text.
+- A search looks at 2,000 lines more than the agent asked for. When more than that are in files that are left out, others may be
+  missing, and the result says that it was cut.
 - Between the look and the step somebody can change the link. An agent that may run commands could do that, and each command has a
   question of its own in that mode.
 - What a command does itself isn't looked at. In "accept edits" and "ask first" the user is asked about it.
