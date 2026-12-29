@@ -21,6 +21,18 @@ export const MODELS = [{ provider: "first", id: "heron-2" }, { provider: "second
 const end = (summary: string) => ({ tools: [{ name: "task_end", input: { state: "done", summary, check: "I checked." } }] })
 export const heard = async (world: World, session: string) => (await world.messages(session).catch(() => [])).flatMap(({ type, text }) => (type !== "assistant" && text ? [String(text)] : []))
 
+/** What there is of the newest duel. A failure here is rare, and nobody sees it a second time. */
+async function seen(world: World) {
+	const all = await world.records()
+	const duel = all.findLast(({ kind }) => kind === "duel")
+	if (!duel) return "There is no duel."
+	const ids = [duel.fields.task, ...duel.fields.attempts]
+	const its = all.filter(({ id, fields }) => id === duel.id || ids.includes(id) || ids.includes(fields.task))
+	const talks = await Promise.all(its.filter(({ fields }) => fields.session).map(async ({ id, fields }) => ({ task: id, ...(await world.info(fields.session).catch(String)), heard: await heard(world, fields.session) })))
+	const log = world.log().split("\n").filter((line) => !line.includes("mcp ")).slice(-60)
+	return [...its, ...talks].map((one) => JSON.stringify(one)).concat("The server:", log).join("\n")
+}
+
 /** Does `run` with a kill at each moment, until there are no more. */
 export async function everywhere(run: (world: World, nth: number) => Promise<boolean>) {
 	const reached = await Promise.all(
@@ -33,7 +45,7 @@ export async function everywhere(run: (world: World, nth: number) => Promise<boo
 				try {
 					if (!(await run(world, nth))) return nth
 				} catch (problem) {
-					throw new Error(`With a kill at moment ${nth}: ${problem instanceof Error ? problem.message : problem}`)
+					throw new Error(`With a kill at moment ${nth}: ${problem instanceof Error ? problem.message : problem}\n${await seen(world)}`)
 				}
 		}),
 	)

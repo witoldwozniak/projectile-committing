@@ -6,6 +6,7 @@
 import { existsSync, realpathSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { PLENTY, run } from "../setups/run.ts"
+import { ALONE, refusesCommand } from "./alone.ts"
 import type { Choice, Harness, Session } from "./harness.ts"
 import { hide } from "./names.ts"
 import type { Policy } from "./policy.ts"
@@ -17,12 +18,16 @@ import { FROM, line, quoted } from "./words.ts"
 export const SESSION = "ses_duel"
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 const DAY = 86_400_000
+/** Who made what this program says itself. No conversation has this id. */
+const PROGRAM = "tasks"
 const QUIET = "It stopped answering."
 /** So much of what an attempt says comes into the timeline. */
 const MOST = 6000
 const GIT_MS = 60_000
 /** So much time counts between two looks at most. The rest is a computer that slept, and nothing could come from an attempt. */
 const LOOK_MS = 60_000
+/** So long the window may take to write all of a duel down. */
+const WRITTEN_MS = 60_000
 
 export interface Duel {
 	project: string
@@ -94,6 +99,10 @@ export interface Around {
 	home(project: string): Promise<string | undefined>
 }
 
+/** The branch that an attempt has for itself, from before it begins. Otherwise two would make one with the same name, and the
+ * second would take the first one's commits away. It says nothing about the model or the letter. */
+export const branchOf = (session: string) => `duel-${session.replace(SESSION, "").slice(0, 12)}`
+
 export const isAttempt = (session: string) => session.startsWith(SESSION)
 
 export class Duels {
@@ -163,6 +172,8 @@ export class Duels {
 	async waits(task: string): Promise<boolean> {
 		const found = await this.of(task)
 		if (found) return found.duel.stage !== "runs"
+		// Also when the record of the duel was removed since.
+		if ([...(await this.#all()).values()].some((known) => known.task === task)) return true
 		return (await this.#with(await this.around.task(task))).length > 0
 	}
 
@@ -179,26 +190,27 @@ export class Duels {
 		}
 	}
 
-	async #begin({ id, fields }: Kept<Duel>) {
+	async #begin({ id, fields, made }: Kept<Duel>) {
 		const { tracker, harness, storage } = this.around
 		const [given, ...attempts] = await Promise.all([fields.task, ...fields.attempts].map((task) => this.around.task(task)))
-		// The window saves them one after the other.
-		if (!fields.choice && (!given || attempts.some((task) => !task))) return
+		// The window saves them one after the other, and may have ended in between.
+		const partly = !given || attempts.some((task) => !task)
+		if (!fields.choice && partly && Date.now() - made.at < WRITTEN_MS) return
 		const known: Known = { id, task: fields.task, attempts: fields.attempts, models: {}, names: [], stage: "runs" }
 		if (fields.choice) return this.#keep({ ...known, stage: "chosen" })
 		const home = await this.around.home(fields.project)
 		if (!home) return
-		const all = attempts as Kept<Task>[]
+		const all = attempts.filter((task) => task !== undefined)
 		for (const { id, fields } of all) if (fields.model) known.models[id] = fields.model
 		const models = await harness.models(home)
 		known.names = [...new Set(Object.values(known.models).flatMap(({ provider, id }) => [provider, id, ...models.filter((one) => one.providerID === provider && one.id === id).map(({ name }) => name ?? id)]))]
-		const place = given!.fields.place
-		if ("new_worktree" in place) {
+		const place = given?.fields.place
+		if (place && "new_worktree" in place) {
 			const found = await git(place.new_worktree.of, "rev-parse", "--verify", `${place.new_worktree.branch ?? "HEAD"}^{commit}`)
 			if (found.ok) known.base = found.out
 		}
-		const why = wrong(given!, all, this.around.policy)
-		await this.#keep(known)
+		const why = partly ? "Not all of it was written down, so it doesn't begin. Start another duel." : wrong(given, all, this.around.policy)
+		await this.#keep(given ? known : { ...known, stage: "over" })
 		if (!why) return
 		for (const { id } of all) {
 			await storage.set(`said:${id}`, { what: "failed", text: "", why })
@@ -212,7 +224,7 @@ export class Duels {
 	/** In whose name something is written down that the program does. */
 	async #as(project: string): Promise<string> {
 		const home = await this.around.home(project)
-		return (home && (await this.around.harness.coordinator(home))?.id) || "tasks"
+		return (home && (await this.around.harness.coordinator(home))?.id) || PROGRAM
 	}
 
 	async #follow({ fields }: Kept<Duel>, known: Known) {
@@ -231,12 +243,13 @@ export class Duels {
 			// All at once and at the same time, so that nobody sees which one was the fastest.
 			const at = Date.now()
 			for (const [nth, task] of known.attempts.entries()) {
+				if (!tasks[nth]) continue
 				const said = (await storage.get(`said:${task}`)) as Said | undefined
 				const words = (await storage.get(`words:${task}`)) as { summary: string; check?: string } | undefined
 				const done = tasks[nth]?.fields.state === "done"
 				const session = tasks[nth]?.fields.session
 				const [text, why] = done || (said ? said.what !== "asked" : !session) ? ended(said, words, known.names) : ["It was stopped.", ""]
-				await this.#tell(as, idOf("event", known.id, nth, "result"), { project: fields.project, task, who: { agent: session ?? as }, what: done ? "finished" : "failed", text: cut(text), ...(why && { why: cut(why) }), ...(session && { leads_to: { session } }), at })
+				await this.#tell(idOf("event", known.id, nth, "result"), { project: fields.project, task, who: { agent: session ?? as }, what: done ? "finished" : "failed", text: cut(text), ...(why && { why: cut(why) }), ...(session && { leads_to: { session } }), at })
 			}
 			const done = tasks.filter((task) => task?.fields.state === "done").length
 			const text = `${done === 0 ? "No attempt has a result" : `${done} of ${known.attempts.length} attempts have a result`}, and you choose: ${goal}`
@@ -255,7 +268,7 @@ export class Duels {
 			const words = open && ((await storage.get(`words:${task.id}`)) as { summary: string; at: number } | undefined)
 			needs.push(`${task.id} ${words ? words.at : ""}`)
 			// A question has to be read before the others are through.
-			if (words) await this.#tell(as, idOf("event", known.id, nth, "question", words.at), { project: fields.project, task: task.id, who: { agent: task.fields.session ?? as }, what: "asked", text: cut(hide(words.summary, known.names)), leads_to: { session: task.fields.session }, at: words.at })
+			if (words) await this.#tell(idOf("event", known.id, nth, "question", words.at), { project: fields.project, task: task.id, who: { agent: task.fields.session ?? as }, what: "asked", text: cut(hide(words.summary, known.names)), leads_to: { session: task.fields.session }, at: words.at })
 		}
 		const asked = needs.join(", ")
 		const state = needs.length > 0 ? "needs_user" : "working"
@@ -290,13 +303,20 @@ export class Duels {
 		})
 	}
 
-	async #tell(as: string, id: string, fields: object) {
-		try {
-			await this.around.tracker.save(as, id, 0, fields)
-		} catch (problem) {
-			// It is there already.
-			if (!(problem instanceof Conflict)) throw problem
-		}
+	/** Says something about an attempt, in the name of this program. Every agent can write an event about any task, and the window
+	 * believes only these (crates/duel/src/lib.rs). */
+	async #tell(id: string, fields: object) {
+		for (let nth = 1; ; nth++)
+			try {
+				return void (await this.around.tracker.save(PROGRAM, nth === 1 ? id : idOf("event", id, nth), 0, fields))
+			} catch (problem) {
+				if (problem instanceof Conflict) {
+					const by = (problem.now as Kept<unknown> | undefined)?.made.by
+					if (!by || (!isUser(by) && "agent" in by && by.agent === PROGRAM)) return
+				} else if (!(problem instanceof Refused)) throw problem
+				// Somebody else took its place, which must not hold up the duel.
+				if (nth === 5) throw problem
+			}
 	}
 
 	/** The user has chosen: everybody may know whose the attempts are, the winner's work goes on, and the rest ends. */
@@ -307,7 +327,7 @@ export class Duels {
 		const known: Known = { ...before, stage: "chosen", ...(winner && { winner }) }
 		await this.#keep(known)
 		const as = await this.#as(fields.project)
-		const parent = as === "tasks" ? undefined : as
+		const parent = as === PROGRAM ? undefined : as
 		// Before anybody goes on, because the winner's time and cost grow from then on.
 		for (const [nth, task] of known.attempts.entries()) {
 			const model = known.models[task]
@@ -315,7 +335,7 @@ export class Duels {
 			const { cost, time } = (session && (await harness.session(session))) || {}
 			if (!model || !time) continue
 			const why = `It took ${length((time.idle ?? changed.at) - time.created)}${cost ? ` and cost $${cost.toFixed(2)}` : ""}.`
-			await this.#tell(as, idOf("event", id, nth, "whose"), { project: fields.project, task, who: { agent: as }, what: "decided", text: `Attempt ${LETTERS[nth]} was ${[model.provider, model.id, model.effort].filter(Boolean).join("/")}`, why, at: changed.at })
+			await this.#tell(idOf("event", id, nth, "whose"), { project: fields.project, task, who: { agent: as }, what: "decided", text: `Attempt ${LETTERS[nth]} was ${[model.provider, model.id, model.effort].filter(Boolean).join("/")}`, why, at: changed.at })
 		}
 		for (const task of known.attempts) {
 			await this.around.one(`task:${task}`, async () => {
@@ -377,7 +397,7 @@ export class Duels {
 			}
 			const as = await this.#as(task.fields.project)
 			const letter = LETTERS[known.attempts.indexOf(loser.task)]!
-			const say = (text: string, why: string, ...same: string[]) => this.#tell(as, idOf("event", loser.duel, loser.task, ...same), { project: task.fields.project, task: loser.task, who: { agent: as }, what: "decided", text, why, at: Date.now() })
+			const say = (text: string, why: string, ...same: string[]) => this.#tell(idOf("event", loser.duel, loser.task, ...same), { project: task.fields.project, task: loser.task, who: { agent: as }, what: "decided", text, why, at: Date.now() })
 			const why = await this.#refers(worker.directory, session!)
 			const branch = `duel/${loser.duel.replace(/^duel_/, "").slice(0, 12)}-${letter.toLowerCase()}`
 			const project = await this.around.harness.project(worker.directory)
@@ -390,6 +410,9 @@ export class Duels {
 					// Such as a command of the project that has to run first, and fails.
 					stays = `It couldn't be removed: ${line(problem instanceof Error ? problem.message : String(problem), 500)}`
 				}
+			// Its commits are on the other branch, on the server, or it has none.
+			const of = "new_worktree" in task.fields.place ? task.fields.place.new_worktree.of : undefined
+			if (typeof stays !== "string" && of) await git(of, "branch", "-D", branchOf(session!))
 			if (typeof stays === "string") {
 				if (loser.kept !== stays) await say(`The worktree of attempt ${letter} stays for now`, stays, "stays", stays)
 				await this.around.storage.set(`loser:${loser.task}`, { ...loser, kept: stays, due: now + DAY } satisfies Loser)
@@ -451,24 +474,15 @@ export class Duels {
 				return !mine && (one === worktrees || one.startsWith(`${worktrees}/`) || worktrees.startsWith(`${one}/`))
 			})
 		}
-		if (tool === "shell") return shell(String(given.command ?? ""), leads) ?? (typeof given.workdir === "string" && leads(given.workdir) ? ALONE : undefined)
-		const paths = ["path", "filePath", "file", "directory", "pattern", "folder"].map((name) => given[name]).filter((one): one is string => typeof one === "string")
+		if (tool === "shell") {
+			const at = own && typeof given.workdir === "string" ? resolve(own, given.workdir) : own
+			if (at && leads(at)) return ALONE
+			return refusesCommand(String(given.command ?? ""), at ?? "/", branchOf(caller), leads)
+		}
+		// What `grep` looks for is text.
+		const paths = ["path", "filePath", "file", "directory", "folder", ...(tool === "grep" ? [] : ["pattern"])].map((name) => given[name]).filter((one): one is string => typeof one === "string")
 		return paths.some(leads) ? ALONE : undefined
 	}
-}
-
-const ALONE = "You work on this alone: others got the same task at the same time, and nobody sees the others' work before the user has chosen."
-const LATER = "This attempt isn't pushed, and gets no pull request, before the user has chosen. Commit your work, then call `task_end`. If it is chosen, you are told to go on."
-
-/** The commands of Git that show what others in the same repository made. */
-const OTHERS = /\bgit\b[^\n;|&]*?(?:\s(?:worktree|reflog|for-each-ref|show-ref|fsck|bundle)\b|\s--(?:all|branches|glob\b|reflog)|\sbranch(?:\s+(?:-a|-v+|--list|--all|-l|--sort\S*|--format\S*|--contains\S*))*\s*(?:$|[\n;|&)]))/m
-const PUBLISHES = /\bgit\b[^\n;|&]*?\s(?:push|send-pack)\b|\bgh\b[^\n;|&]*?\spr\s[^\n;|&]*?\bcreate\b|\bgh\b[^\n;|&]*?\spr\s+create\b/
-
-function shell(command: string, leads: (path: string) => boolean): string | undefined {
-	if (PUBLISHES.test(command)) return LATER
-	if (OTHERS.test(command)) return ALONE
-	const words = command.split(/[\s'"`;|&()<>=]+/).filter((word) => word.includes("/") || word === ".." || word.startsWith("~"))
-	return words.some((word) => leads(word.replace(/^~(?=\/|$)/, () => process.env.HOME ?? "~"))) ? ALONE : undefined
 }
 
 /** What the user reads of an attempt that is through, and the reason or the check. */
@@ -510,6 +524,12 @@ async function git(cwd: string, ...words: string[]) {
 	return { ok: ran.exit === 0 && !ran.cut, out: ran.out.trim(), errors: ran.errors.trim().slice(-500) }
 }
 
+/** Puts a new worktree of an attempt on its own branch. After a kill it may be there from the try before, in which nobody worked. */
+export async function ownBranch(directory: string, branch: string) {
+	const made = await git(directory, "switch", "--quiet", "-C", branch)
+	if (!made.ok) throw new Error(`The branch ${branch} couldn't be made: ${made.errors}`)
+}
+
 /** Puts every commit that was made in the worktree and is nowhere else on a branch. Says why the worktree has to stay, or which
  * branch it is. */
 async function keepCommits(directory: string, branch: string, base: string | undefined): Promise<string | { branch?: string }> {
@@ -543,14 +563,14 @@ async function keepCommits(directory: string, branch: string, base: string | und
 }
 
 /** The first message to an attempt. */
-export function brief(id: string, task: Task): string {
+export function brief(id: string, task: Task, branch: string): string {
 	return [
 		`${FROM}\nYou have a task, ${id}. The user started it. What to do:\n${quoted(task.goal)}`,
 		`It is done when this holds:\n${quoted(task.check || "The goal is reached, and you have checked it yourself.")}`,
 		...(task.issue ? [`It belongs to the issue ${task.issue} in the tracker.`] : []),
 		"Others got the same task at the same time, and the user compares the results without knowing whose they are. So this is different from other tasks, whatever your role or the check says:",
 		[
-			"- Begin with the commit that is checked out in your folder, and make a branch from it. The others begin with the same one.",
+			`- You are on the branch ${branch}, which is made for you and is yours alone. The others begin with the same commit. Make no other branch, and don't use \`git stash\`: all share one repository.`,
 			"- Commit your work with your own two lines, but don't push it and don't open a pull request. If your attempt is chosen, you are told to.",
 			"- Do the rest of the check now. What only a pull request can show comes later.",
 			"- Don't look for the others' work, and write to no other agent.",
@@ -562,7 +582,7 @@ export function brief(id: string, task: Task): string {
 
 /** What the winner hears. */
 const won = ({ id, fields }: Kept<Task>, hasParent: boolean) =>
-	`${FROM}\nThe user compared the attempts at your task ${id}, and chose yours. Now it goes on like any other task: push your branch and open the pull request, as your role says. What you were told not to do for the comparison, such as writing to other agents, is over. The task was:\n${quoted(line(fields.goal, 300))}\nThen call \`task_end\` again, with the address of the pull request.${hasParent ? " What you say there goes to the Coordinator." : ""}`
+	`${FROM}\nThe user compared the attempts at your task ${id}, and chose yours. Now it goes on like any other task: push your branch and open the pull request, as your role says. You may give the branch a better name first (\`git branch -m\`). What you were told not to do for the comparison, such as writing to other agents, is over. The task was:\n${quoted(line(fields.goal, 300))}\nThen call \`task_end\` again, with the address of the pull request.${hasParent ? " What you say there goes to the Coordinator." : ""}`
 
 const chosen = (goal: string, said: string, winner: string | undefined) =>
 	`${FROM}\nThe user had several models do the same task, and has chosen now. ${said}. The task was:\n${quoted(goal)}\n${winner ? `The Worker of ${winner} opens the pull request now. Its result comes to you, and then it is reviewed and merged like any other.` : "If it is still needed, that is for the user to say."} Nothing of the other attempts may be merged. You don't have to do anything now.`

@@ -28,8 +28,8 @@ test("the worktrees of the others go after their time, their commits stay, and w
 	const { id: project, folder } = await world.project("kept")
 	await world.session(folder)
 	const goal = "Keep it"
-	attempt("heron-2", goal, shell("git switch -qc mine && echo a > a && git add a && git commit -qm a"), end("A."))
-	attempt("wagtail-3", goal, shell("git switch -qc other && echo b > b && git add b && git commit -qm b && git commit -q --amend -m better"), end("B."))
+	attempt("heron-2", goal, shell("echo a > a && git add a && git commit -qm a"), end("A."))
+	attempt("wagtail-3", goal, shell("echo b > b && git add b && git commit -qm b && git commit -q --amend -m better"), end("B."))
 	attempt("reed-4", goal, shell("echo c > c"), end("C."))
 	const { duel, task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL, REED])
 	await until("the choice to be due", async () => (await state(task)) === "needs_user", 30_000)

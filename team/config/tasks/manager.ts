@@ -12,7 +12,7 @@ import type { Plugin } from "@opencode/plugin"
 import { GitHub } from "../pull-requests/github.ts"
 import type { Merge } from "../pull-requests/rules.ts"
 import { match } from "../setups/denied.ts"
-import { brief as briefForAttempt, Duels, SESSION as DUEL } from "./duels.ts"
+import { branchOf, brief as briefForAttempt, Duels, ownBranch, SESSION as DUEL } from "./duels.ts"
 import { type Choice, DEFAULT, Harness, type Session } from "./harness.ts"
 import { granted, type Mode, MODE, modeOf, MODES, rules } from "./modes.ts"
 import type { Policy } from "./policy.ts"
@@ -561,7 +561,7 @@ export class Manager {
 		}
 		const worker: Worker = { task: plan.task, project, directory: plan.directory!, alone: "new_worktree" in plan.fields.place }
 		await this.#storage.set(`worker:${session}`, worker as any)
-		const text = plan.attempt ? briefForAttempt(plan.task, plan.fields) : brief({ id: plan.task, task: plan.fields, from: plan.starter, parent: plan.parent, prepared: plan.prepared, added: plan.added })
+		const text = plan.attempt ? briefForAttempt(plan.task, plan.fields, branchOf(session)) : brief({ id: plan.task, task: plan.fields, from: plan.starter, parent: plan.parent, prepared: plan.prepared, added: plan.added })
 		await this.#do(plan.task, [
 			...(plan.undo ? [{ keep: { key: `undoes:${plan.task}`, value: { of: plan.undo.of, commits: plan.undo.look.commits } } }] : []),
 			event(plan.as, { project, task: plan.task, who: plan.starter ?? session, what: "started", text: `Started: ${line(plan.fields.goal)}`, why: plan.added ? `${plan.why ? `${plan.why} ` : ""}The Coordinator added when it is done: ${line(plan.fields.check, 500)}` : (plan.why ?? (plan.starter ? undefined : "The user started it")), leads_to: { session } }, plan.task, session, "started"),
@@ -590,6 +590,7 @@ export class Manager {
 		plan.making = true
 		await keep()
 		const directory = await this.harness.tree(project, of, name, plan.attempt?.base ?? branch)
+		if (plan.attempt) await ownBranch(directory, branchOf(session!))
 		if (plan.undo) {
 			const own = `undo-${name.slice("task-".length)}`
 			const made = await undo(directory, plan.undo.look, own, line(plan.fields.goal, 60).split(":")[0]!, `Role: ${plan.fields.agent}\nSession: ${session}`)

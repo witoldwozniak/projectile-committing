@@ -139,12 +139,13 @@ export class Harness {
 	}
 
 	/** The models in a folder, once OpenCode has loaded it. It says that there are none for a moment, also when it names the agents
-	 * already. Whoever has no provider gets none after a while. */
+	 * already. */
 	async models(directory: string): Promise<Model[]> {
-		const end = Date.now() + SETTLE_MS
+		const end = Date.now() + START_MS
 		for (let before = -1; ; await Bun.sleep(50)) {
 			const { data } = (await within(`the models in ${directory}`, this.ctx().model.list({ location: { directory } } as any))) as unknown as { data: Model[] }
-			if ((data.length > 0 && data.length === before) || Date.now() > end) return data
+			if (data.length > 0 && data.length === before) return data
+			if (Date.now() > end) throw new Refused(`OpenCode names no models in ${directory}, so nobody can work there. The user has to sign in at a provider.`)
 			before = data.length
 		}
 	}

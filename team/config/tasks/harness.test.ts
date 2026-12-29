@@ -26,10 +26,8 @@ test("no conversation is made before there are models, because its first run wou
 	expect(calls.at(-1)).toBe("a conversation")
 })
 
-test("without any provider it doesn't wait for ever", async () => {
+test("without any provider it says so, and makes no conversation", async () => {
 	const { harness, calls } = loading(Number.POSITIVE_INFINITY)
-	const begun = Date.now()
-	expect(await harness.models("/new")).toEqual([])
-	expect(Date.now() - begun).toBeLessThan(8000)
-	expect(calls.length).toBeGreaterThan(10)
-}, 10_000)
+	await expect(harness.create({ id: "ses_1", directory: "/new", agent: "builder", title: "Light it" })).rejects.toThrow("OpenCode names no models in /new")
+	expect(calls).not.toContain("a conversation without a model")
+}, 40_000)

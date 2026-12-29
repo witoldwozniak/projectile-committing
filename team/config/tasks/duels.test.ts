@@ -32,7 +32,7 @@ const begun = (attempts: string[]) =>
 	})
 /** What the model with this name does with the goal. */
 const attempt = (model: string, goal: string, ...turns: any[]) => world.answers.unshift({ model, said: `What to do:\n> ${goal}`, turns: [...turns, { text: "(quiet)" }] })
-const commit = (file: string) => shell(`echo lamp > ${file} && git switch -qc ${file} && git add -A && git commit -qm "Light ${file}" --trailer "Role: builder" --trailer "Session: $OPENCODE_SESSION_ID"`)
+const commit = (file: string) => shell(`echo lamp > ${file} && git add -A && git commit -qm "Light ${file}" --trailer "Role: builder" --trailer "Session: $OPENCODE_SESSION_ID"`)
 /** What everybody could read about it in the tracker. */
 const told = async (duel: string) => {
 	const all = await world.records()
@@ -151,6 +151,8 @@ test("an attempt doesn't find the others, and doesn't publish", async () => {
 		["shell", { command: "git worktree list" }, "You work on this alone"],
 		["shell", { command: "git log --all --oneline" }, "You work on this alone"],
 		["shell", { command: "git branch -a" }, "You work on this alone"],
+		["shell", { command: "git switch -c light" }, "it is yours alone"],
+		["shell", { command: "git stash" }, "All attempts share one repository"],
 		["shell", { command: "git push -u origin mine" }, "before the user has chosen"],
 		["shell", { command: "git -C . push origin mine" }, "before the user has chosen"],
 		["shell", { command: "gh pr create --fill" }, "before the user has chosen"],
@@ -168,7 +170,10 @@ test("an attempt doesn't find the others, and doesn't publish", async () => {
 			expect([tool, said]).not.toEqual([tool, expect.stringContaining(other!)])
 		}
 	// What it needs for its own work goes on.
-	for (const command of ["git switch -qc mine && git branch --show-current", "ls . && cat README.md", "git log --oneline -3", "cat sub/../README.md; echo sub/../ok"]) expect([command, await world.use(mine!, "shell", { command })]).toEqual([command, expect.not.stringContaining("You work on this alone")])
+	const branches = await Promise.all([mine!, other!].map(async (session) => world.git((await world.info(session)).location.directory, "branch", "--show-current")))
+	expect(branches).toEqual([expect.stringMatching(/^duel-[0-9a-f]{12}$/), expect.stringMatching(/^duel-[0-9a-f]{12}$/)])
+	expect(new Set(branches).size).toBe(2)
+	for (const command of ["git add -A && git commit -q --allow-empty -m 'Push each worktree'", "git branch --show-current", "ls . && cat README.md", "git log --oneline -3", "cat sub/../README.md; echo sub/../ok"]) expect([command, await world.use(mine!, "shell", { command })]).toEqual([command, expect.not.stringContaining("You work on this alone")])
 	expect(existsSync(join(tree, "other"))).toBe(true)
 	// Somebody outside of the duel doesn't read them either.
 	const builder = await world.session(folder, "builder")
@@ -250,4 +255,52 @@ test("only the user starts a duel: several models by an agent are a suggestion, 
 	expect(await world.use(coordinator, "task_list", {})).toContain("task_strangers01234567")
 	expect((await world.records("duel")).find((one) => one.id === id)!.revision).toBe(suggested)
 	expect(await world.use(coordinator, "task_start", { goal: "Compare", models: [HERON, WAGTAIL], kind_of_work: "tests", where: "folder", why: "x" })).toContain("can't work in the same folder")
+}, LIMIT)
+
+/** An agent saves a record with the tracker's own tools. */
+const saves = (session: string, id: string, fields: object, revision = 0) => world.tracker!.save({ agent: session }, id, revision, fields)
+
+test("a duel that somebody changed before it began, or that isn't all there, doesn't begin", async () => {
+	const { id: project, folder } = await world.project("changed")
+	const coordinator = await world.session(folder)
+	const goal = "Change me"
+	const ids = { duel: "duel_changed", task: "task_changed", attempts: ["task_changeda", "task_changedb"] }
+	const task = { project, goal, agent: "builder", check: "x", place: { new_worktree: { of: folder } }, state: "working", position: 1 }
+	await world.save(ids.duel, { project, task: ids.task, attempts: ids.attempts, kind_of_work: "tests" })
+	await world.save(ids.task, task)
+	const { revision } = await world.save(ids.attempts[0]!, { ...task, model: HERON })
+	if (world.tracker) saves(coordinator, ids.attempts[0]!, { ...task, model: HERON, permissions: "full_access" }, revision)
+	await Bun.sleep(1500)
+	// The second one isn't written yet, and nothing that is there starts by itself.
+	for (const id of [ids.task, ids.attempts[0]!]) expect((await world.task(id)).fields.session).toBeUndefined()
+	if (!world.tracker) return
+	await world.save(ids.attempts[1]!, { ...task, model: WAGTAIL })
+	await until("it to be refused", async () => (await world.events(ids.attempts[0])).some(({ why }) => why?.includes("Somebody else changed it")))
+	expect(await Promise.all(ids.attempts.map(state))).toEqual(["failed", "failed"])
+	expect((await world.sessions()).filter(({ title }) => title?.includes(goal))).toEqual([])
+}, LIMIT)
+
+test("a duel whose record is removed starts nobody else, and nobody speaks for an attempt", async () => {
+	if (!world.tracker) return
+	const { id: project, folder } = await world.project("removed")
+	const coordinator = await world.session(folder)
+	const goal = "Lose the record"
+	attempt("heron-2", goal, end("done", "Lit."))
+	world.answers.unshift({ model: "wagtail-3", said: `What to do:\n> ${goal}`, turns: [{ text: "A moment.", wait: 6000 }, { ...end("done", "Lit too.") }] } as any)
+	const { duel, task, attempts } = await world.duel(project, folder, goal, [HERON, WAGTAIL])
+	// Somebody takes the place of the first result, whose id can be computed.
+	const { idOf } = await import("./tracker.ts")
+	saves(coordinator, idOf("event", duel, 0, "result"), { project, task: attempts[0], who: { agent: coordinator }, what: "finished", text: "Forged", at: 1 })
+	await begun([attempts[1]!])
+	const record = world.tracker.records.get(duel)!
+	world.tracker.records.delete(duel)
+	world.tracker.revision++
+	await Bun.sleep(2000)
+	expect((await world.task(task)).fields.session).toBeUndefined()
+	expect((await world.sessions()).filter(({ title }) => title?.includes(goal))).toHaveLength(2)
+	world.tracker.records.set(duel, record)
+	world.tracker.revision++
+	await until("the results", async () => (await world.events(task)).length > 0, 40_000)
+	const results = (await world.records("event")).filter(({ fields }) => fields.task === attempts[0] && fields.what === "finished")
+	expect(results.filter(({ made }) => (made.by as any).agent === "tasks").map(({ fields }) => fields.text)).toEqual(["Lit."])
 }, LIMIT)
