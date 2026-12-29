@@ -2060,22 +2060,40 @@ fn an_enter_after_a_field_that_goes_sends_no_message() {
 /// the window in which they clicked, and doesn't lead to the text box, where the next Enter would send what they were writing.
 #[test]
 fn tab_after_a_quick_click_never_leads_to_the_text_box() {
-    for back in [false, true] {
+    let ways = [("close-problem", false), ("missing-fold", false), ("duel-cancel", false), ("close-problem", true)];
+    for (button, back) in ways.into_iter().chain([("missing-fold", true), ("once-per_ses_here", false)]) {
         let mut drawn = as_it_runs(THERE);
         clicks(&mut drawn, &in_text_box(HERE));
         types(&mut drawn, "Half a");
-        drawn.update(|s, _| s.problem = Some("Something is wrong.".into()));
+        drawn.update(|s, tx| match button {
+            "close-problem" => s.problem = Some("Something is wrong.".into()),
+            "missing-fold" => s.projects.delivery.is_away("isn't running"),
+            "duel-cancel" => ::duel::open_start(s, tx),
+            _ => {}
+        });
+        if button.starts_with("once") {
+            hears(&mut drawn, HERE, "permission.asked", approval(HERE));
+            drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        }
         frames(&mut drawn);
         let poll = drawn.poll.take();
-        host::click(&mut drawn, "close-problem");
+        host::click(&mut drawn, button);
         drawn.frame(1.0 / 60.0);
         drawn.poll = poll;
         frames(&mut drawn);
-        assert_eq!(has_keyboard(&drawn), None);
+        if button.starts_with("once") {
+            drawn.update(|s, _| s.store.apply(types::Update::Answered(format!("per_{HERE}"))));
+            frames(&mut drawn);
+        }
+        assert!(drawn.find(button).is_none(), "{button} is gone");
         drawn.key(KeyEvent { key: Key::Tab, mods: Mods { shift: back, ..Mods::NONE } });
-        frames(&mut drawn);
+        // Longer than an Enter waits.
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
         let keyboard = has_keyboard(&drawn).map(|(path, _)| path).unwrap_or_default();
-        assert!(keyboard.contains("/chat-column/") && !keyboard.contains("/prompt/"), "back: {back}: {keyboard}");
+        assert!(keyboard.contains("/chat-column/") && !keyboard.contains("/prompt/"), "{button}, {back}: {keyboard}");
+        drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+        frames(&mut drawn);
+        assert_eq!(text(&drawn, HERE), "Half a", "{button}, {back}");
     }
 }
 
@@ -2099,4 +2117,28 @@ fn a_request_that_comes_back_takes_no_place_from_an_answer() {
     assert!(tree.nodes.iter().any(|(_, node)| node.value() == Some("onetwo")), "{:?}", has_keyboard(&drawn));
     hears(&mut drawn, HERE, "form.replied", json!({"id": "frm_1", "answer": {}}));
     assert!(drawn.find(&format!("once-per_{THREAD}")).is_some(), "then it is its turn");
+}
+
+/// Where they typed before they answered has a card by now, so they go on in the main chat. That card goes later.
+#[test]
+fn a_text_box_that_got_no_keyboard_takes_none_when_its_card_goes() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(THERE));
+    hears(&mut drawn, HERE, "permission.asked", approval(HERE));
+    // Too soon, so it stands there still.
+    clicks(&mut drawn, &format!("once-per_{HERE}"));
+    hears(&mut drawn, THERE, "form.created", question());
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    clicks(&mut drawn, &format!("once-per_{HERE}"));
+    let over = types::Update::Answered(format!("per_{HERE}"));
+    drawn.update(|s, tx| {
+        s.store.apply(over.clone());
+        crate::parts::approvals::hear(s, &over, tx);
+    });
+    frames(&mut drawn);
+    types(&mut drawn, "one");
+    let there = text(&drawn, THERE);
+    hears(&mut drawn, THERE, "form.replied", json!({"id": "frm_1"}));
+    types(&mut drawn, "two");
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("onetwo".into(), there));
 }

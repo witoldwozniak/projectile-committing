@@ -357,7 +357,8 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     chat.is_some_and(|chat| approvals::writes_on(s, &chat, ev))
 }
 
-/// A chat that isn't drawn gets no keyboard while something else has it. It would take it as soon as it is drawn.
+/// A text box that isn't drawn gets no keyboard while something else has it, such as one with a card in its place. It would
+/// take it as soon as it is drawn.
 fn unseen(s: &mut App, tx: &Tx) {
     if tx.focused_path().is_none() || covered(s) {
         return;
@@ -365,7 +366,8 @@ fn unseen(s: &mut App, tx: &Tx) {
     let mut chats = s.chats();
     // The person just went there from the display, and it is drawn next.
     chats.extend((!s.projects.canvas_first).then(|| s.here().to_owned()));
-    let drafts = s.text_box.state.drafts().filter(|draft| draft.edit.focused && !chats.contains(&draft.session));
+    let is_drawn = |chat: &String| chats.contains(chat) && approvals::card(s, chat).is_none();
+    let drafts = s.text_box.state.drafts().filter(|draft| draft.edit.focused && !is_drawn(&draft.session));
     let gone: Vec<String> = drafts.map(|draft| draft.session.clone()).collect();
     for chat in gone {
         s.text_box.state.draft_mut(&chat).expect("it has a draft").edit.focused = false;
