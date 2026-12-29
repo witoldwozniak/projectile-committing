@@ -1445,7 +1445,7 @@ fn a_key_never_lands_in_a_message_or_a_file() {
     let types = |drawn: &mut rune::Runtime<App>| {
         drawn.paste_content(rune::ClipboardContent::new(KEY));
         for letter in KEY.chars() {
-            drawn.key(rune::KeyEvent { key: rune::Key::Text(letter.to_string().into()), mods: rune::Mods::NONE });
+            drawn.key(rune::KeyEvent { key: rune::Key::Text(letter.to_string()), mods: rune::Mods::NONE });
         }
         drawn.frame(1.0 / 60.0);
     };
