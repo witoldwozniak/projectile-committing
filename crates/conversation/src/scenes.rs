@@ -482,7 +482,7 @@ pub(crate) fn overwrites(look: Look) -> Window {
 
 fn menu(look: Look) -> Window {
     let mut s = chat(look);
-    open_all(&mut s, &On::new(ROOM, "m08"));
+    open_all(&mut s, &On::new(ROOM, "m08"), None);
     s
 }
 
