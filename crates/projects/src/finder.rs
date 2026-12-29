@@ -137,11 +137,15 @@ pub fn write<H: ProjectsHost>(s: &mut H, words: &str) {
     search(s);
 }
 
-/// The session is gone, and so is what could be done in it.
+/// The session is gone, and so is what could be done in it. The field stays with its words, and looks again for what fits in
+/// the one that is open instead.
 pub fn gone<H: ProjectsHost>(s: &mut H, session: &str) {
-    if s.projects().finder.as_ref().is_some_and(|finder| finder.here.as_deref() == Some(session)) {
-        s.projects_mut().finder = None;
-    }
+    let finder = s.projects_mut().finder.as_mut().filter(|finder| finder.here.as_deref() == Some(session));
+    let Some(finder) = finder else { return };
+    finder.here = None;
+    // No row may lead to what is gone, not even until the next look.
+    (finder.found, finder.searched) = (Vec::new(), None);
+    finder.index = Index { stale: true, ..Index::default() };
 }
 
 /// Something was heard that may be found.
@@ -154,7 +158,11 @@ pub fn stirred<H: ProjectsHost>(s: &mut H) {
 /// Looks for the words in the field when they changed, and reads again what came in since, but not for each word of it.
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let clock = s.clock();
+    let place = s.place();
     let Some(finder) = &mut s.projects_mut().finder else { return false };
+    if let (None, Place::Session(here)) = (&finder.here, place) {
+        finder.here = Some(here);
+    }
     if finder.index.stale {
         if finder.index.again > clock {
             tx.wake_after(std::time::Duration::from_secs_f64(finder.index.again - clock));
