@@ -33,7 +33,7 @@ use crate::guard::{self, Answers, Loading, Looked, Shared, Stopped, guard};
 use crate::halts::{Details, Note};
 use crate::outdated;
 use crate::permissions;
-use crate::reasons::{plain, plain_text};
+use crate::reasons::{self, plain, plain_text};
 use crate::server::encode;
 use crate::translate;
 use crate::usage;
@@ -505,6 +505,9 @@ fn certainly_failed(error: &WireError, in_browser: bool) -> bool {
 }
 
 pub(crate) fn refusal(error: &WireError) -> Refusal {
+    if reasons::is_out_of_queue(error) {
+        return Refusal::Changed(format!("{}.", plain(error)));
+    }
     if never_arrived(error) { Refusal::Failed(plain(error)) } else { Refusal::Unsure(plain(error)) }
 }
 

@@ -49,7 +49,7 @@ pub fn words(error: &WireError) -> String {
             "Something else than OpenCode answered. Check the address, and whether the network wants you to sign in first"
         }
         // The server's own sentence says it best.
-        WireKind::Status { message: Some(message), .. } if !message.trim().is_empty() => message.trim(),
+        WireKind::Status { message: Some(message), .. } if !message.trim().is_empty() => of_server(message),
         WireKind::Status { status, .. } => match status {
             401 => "OpenCode runs with another password",
             403 => "OpenCode doesn't allow this",
@@ -76,6 +76,40 @@ pub fn words(error: &WireError) -> String {
     ours.to_owned()
 }
 
+/// Whether the agent has a message already that was to be changed, or somebody took it back.
+pub fn is_out_of_queue(error: &WireError) -> bool {
+    matches!(&error.kind, WireKind::Status { message: Some(message), .. } if message.starts_with(OUT_OF_QUEUE))
+}
+
+/// How OpenCode's words for that begin.
+const OUT_OF_QUEUE: &str = "Pending input cannot change";
+
+/// The sentence of the server, without the id that it puts at the end.
+fn of_server(message: &str) -> &str {
+    let message = message.trim();
+    if message.starts_with(OUT_OF_QUEUE) {
+        return "The agent has read this message already, or it was taken back";
+    }
+    if message.starts_with("Session not found") {
+        return "OpenCode doesn't have this conversation any more";
+    }
+    match message.rsplit_once(": ") {
+        Some((words, last)) if is_id(last) => words,
+        _ => message,
+    }
+}
+
+/// One of OpenCode's, such as `msg_2c0044762001ScHgez82PyxRjH`.
+fn is_id(word: &str) -> bool {
+    let parts = word.split_once('_');
+    parts.is_some_and(|(kind, id)| {
+        kind.len() == 3
+            && kind.chars().all(|c| c.is_ascii_lowercase())
+            && id.len() > 15
+            && id.chars().all(char::is_alphanumeric)
+    })
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -98,6 +132,9 @@ pub mod tests {
             WireKind::Other("Invalid argument (os error 22)".into()),
             status(403, Some("OpenCode has no project in this folder. Write the first message in it on the computer.")),
             status(500, Some(" ")),
+            status(404, Some("Session not found: ses_d3ffa2342ffeOawFLfWTiQyQ0z")),
+            status(409, Some("Pending input cannot change to steer: msg_2c04fdb2f001hPaYEZ7IxcOSSn")),
+            status(404, Some("Permission request not found: per_2c04fdb2f001hPaYEZ7IxcOSSn")),
         ];
         let bare = [400, 401, 403, 404, 409, 413, 429, 500, 503].map(|number| status(number, None));
         let path = "/api/permission/request?location%5Bdirectory%5D=%2Fhome%2Fme";
@@ -112,6 +149,8 @@ pub mod tests {
         let numbers =
             |word: &str| word.len() == 3 && word.parse::<u16>().is_ok_and(|number| (300..600).contains(&number));
         let number = text.split(|c: char| !c.is_alphanumeric()).find(|word| numbers(word));
+        let id = text.split(|c: char| !c.is_alphanumeric() && c != '_').find(|word| is_id(word));
+        assert!(id.is_none(), "{id:?} in: {text}");
         assert!(!text.trim().is_empty() && found.is_empty() && number.is_none(), "{found:?} {number:?} in: {text}");
     }
 
@@ -127,6 +166,9 @@ pub mod tests {
             "OpenCode has no project in this folder. Write the first message in it on the computer."
         );
         assert_eq!(plain_text(&refused.to_string()), words(refused));
+        assert_eq!(words(&all()[13]), "OpenCode doesn't have this conversation any more");
+        assert_eq!(words(&all()[14]), "The agent has read this message already, or it was taken back");
+        assert_eq!(words(&all()[15]), "Permission request not found");
         assert_eq!(words(&WireError::from("One step wasn't done")), "One step wasn't done");
         assert_eq!(plain_text("One step wasn't done"), "One step wasn't done");
         let missing = std::io::Error::from_raw_os_error(2);
