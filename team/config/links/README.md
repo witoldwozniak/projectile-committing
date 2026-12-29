@@ -24,7 +24,8 @@ the lower mode:
 - A search in a folder leaves these files out, also when `include` names them, and tells the agent which. No search
   opens them: OpenCode's own only asks what there is to ask and tells what is wrong with a pattern, with an `include` that fits
   no file, and `search.ts` does the searching without them. So nothing depends on what is in them, not how much is found and not
-  how long it takes: with that an agent could guess a password letter by letter.
+  how long it takes: with that an agent could guess a password letter by letter. What is left out doesn't go by `.gitignore` or
+  `.ignore` either, which an agent may write while a search runs.
 - Where searching itself is a question, as in "ask first", the user's answer counts for everything it finds.
 - A patch that gives such a file another name is asked about, because it could be read freely under that one.
 

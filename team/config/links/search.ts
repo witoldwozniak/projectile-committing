@@ -52,17 +52,20 @@ async function run(folder: string, args: string[], end: number, signal: AbortSig
 	const timer = AbortSignal.timeout(LIMIT_MS)
 	const child = Bun.spawn([program(), "--no-config", ...args], { cwd: folder, stdin: "ignore", stdout: "pipe", stderr: "pipe", signal: signal ? AbortSignal.any([signal, timer]) : timer })
 	const said = new Response(child.stderr).text()
-	let rest = Buffer.alloc(0)
-	for await (const chunk of child.stdout) {
-		rest = Buffer.concat([rest, chunk])
-		for (let at = rest.indexOf(end); at >= 0; at = rest.indexOf(end)) {
-			const enough = each(rest.subarray(0, at))
-			rest = rest.subarray(at + 1)
+	// A piece can come in very many chunks, so it is only put together once.
+	let begun: Buffer[] = []
+	for await (const part of child.stdout) {
+		let chunk = Buffer.from(part.buffer, part.byteOffset, part.byteLength)
+		for (let at = chunk.indexOf(end); at >= 0; at = chunk.indexOf(end)) {
+			const enough = each(Buffer.concat([...begun, chunk.subarray(0, at)]))
+			begun = []
+			chunk = chunk.subarray(at + 1)
 			if (!enough) continue
 			child.kill()
 			await child.exited
 			return
 		}
+		if (chunk.length > 0) begun.push(chunk)
 	}
 	const code = await child.exited
 	signal?.throwIfAborted()
@@ -78,25 +81,27 @@ const scope = (include: string | undefined) => ["--hidden", "--no-messages", ...
 
 export interface File {
 	path: string
-	/** A pattern that fits only this file. */
-	only: string
+	/** Its name when that may be no text. */
+	bytes?: Buffer
 }
 
-/** The files that a search would go through, from `folder`. It opens none of them. */
-export async function files(folder: string, include: string | undefined, signal?: AbortSignal): Promise<File[]> {
+/** The files that a search would go through, from `folder`. It opens none of them. `ignored`: also those that a `.gitignore` or an
+ * `.ignore` has it leave out. */
+export async function files(folder: string, include: string | undefined, { ignored = false, signal }: { ignored?: boolean; signal?: AbortSignal } = {}): Promise<File[]> {
 	const found: File[] = []
-	await run(folder, ["--files", "--null", ...scope(include), "."], 0, signal, (piece) => {
-		const path = piece.toString().replace(/^\.[\\/]/, "")
-		found.push({ path, only: only(path, piece.subarray(piece[0] === 46 && (piece[1] === 47 || piece[1] === 92) ? 2 : 0)) })
+	await run(folder, ["--files", "--null", ...(ignored ? ["--no-ignore"] : []), ...scope(include), "."], 0, signal, (piece) => {
+		const name = piece.subarray(piece[0] === 46 && (piece[1] === 47 || piece[1] === 92) ? 2 : 0)
+		const path = name.toString()
+		found.push(path.includes("\ufffd") ? { path, bytes: name } : { path })
 		return false
 	})
 	return found
 }
 
-/** White space at the end of a pattern doesn't count unless it stands in brackets. */
-function only(path: string, bytes: Buffer): string {
+/** A pattern that fits only this file. White space at the end doesn't count unless it stands in brackets. */
+function only({ path, bytes }: File): string {
 	// A name that is no text can't be written as an argument, so each odd byte in it counts as any.
-	const name = Buffer.from(path).equals(bytes) ? path : [...bytes].map((byte) => (byte < 128 ? String.fromCharCode(byte) : "\0")).join("")
+	const name = !bytes || Buffer.from(path).equals(bytes) ? path : [...bytes].map((byte) => (byte < 128 ? String.fromCharCode(byte) : "\0")).join("")
 	return `/${(process.platform === "win32" ? name.replaceAll("\\", "/") : name).replace(/[*?[\]{}\s]/g, "[$&]").replaceAll("\\", "\\\\").replaceAll("\0", "?")}`
 }
 
@@ -114,7 +119,7 @@ function cut(line: Data, at: number): string {
 
 /** The first `most` lines that fit, in all files but `without`. */
 export async function search(folder: string, { pattern, include, literal, caseSensitive }: Wanted, without: readonly File[], most: number, signal?: AbortSignal): Promise<Match[]> {
-	const names = without.map(({ only }) => `--glob=!${only}`)
+	const names = without.map((file) => `--glob=!${only(file)}`)
 	if (names.length > MOST || names.reduce((sum, name) => sum + Buffer.byteLength(name), 0) > MOST_BYTES) throw new Error(`This folder has ${without.length} files that can't be read without a question, too many to leave out of a search. Search in a smaller folder.`)
 	const found: Match[] = []
 	const how = [...(literal ? ["--fixed-strings"] : []), ...(caseSensitive === false ? ["--ignore-case"] : [])]

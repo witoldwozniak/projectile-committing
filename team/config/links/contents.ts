@@ -2,8 +2,8 @@
 // "accept edits" gave out the lines of an `.env`, while reading that file is asked about.
 
 import { statSync } from "node:fs"
-import { relative, resolve } from "node:path"
-import { last, type Rule } from "../setups/denied.ts"
+import { join, relative, resolve, sep } from "node:path"
+import { last, match, type Rule } from "../setups/denied.ts"
 import { inside, real, rootsOf, stricter, written } from "./links.ts"
 import { LINE, type Match, SUBMATCHES } from "./search.ts"
 
@@ -27,11 +27,31 @@ export function reading(path: string, { folder, project, rules }: Place): Effect
 	return names.map((name) => last(rules, "read", name)?.effect ?? "ask").reduce(stricter)
 }
 
+/** Which of the files that a search from `root` finds can't be read freely: `reading` for very many at once. A search follows no
+ * links, so only `root` itself can be behind one. */
+export function closed<File extends { path: string }>(all: readonly File[], root: string, { folder, project, rules }: Place): File[] {
+	const to = real(root)
+	if (to === undefined) return [...all]
+	const plain = (text: string) => text.replaceAll("\\", "/").toLowerCase()
+	// Most names don't even hold the longest piece of a pattern, such as ".env".
+	const pieces = kept(rules).map((name) => plain(name).split(/[*?]+/).map((piece) => piece.trim()).sort((a, b) => b.length - a.length)[0]!)
+	const roots = rootsOf(folder, project)
+	const places = [{ at: root, roots }, { at: to, roots: roots.map((root) => real(root) ?? root) }]
+	return all.filter(({ path }) =>
+		places.some(({ at, roots }) => {
+			const place = join(at, path)
+			const name = place.startsWith(roots[0]! + sep) ? place.slice(roots[0]!.length + 1) : roots.some((root) => inside(root, place)) ? relative(roots[0]!, place) : place
+			const text = plain(name)
+			return pieces.some((piece) => text.includes(piece)) && last(rules, "read", name)?.effect !== "allow"
+		}),
+	)
+}
+
 /** The names of files that can't be read without a question, as the rules write them. */
 export function kept(rules: readonly Rule[]): string[] {
 	let names = ["*"]
 	for (const { action, resource, effect } of rules) {
-		if (action !== "read" && action !== "*") continue
+		if (!match("read", action)) continue
 		names = resource === "*" ? [] : names.filter((name) => name !== resource)
 		if (effect !== "allow") names.push(resource)
 	}

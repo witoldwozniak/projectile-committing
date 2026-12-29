@@ -2,13 +2,12 @@
 // (links.ts), and a search gives nothing out that can't be read freely (contents.ts). It only ever makes things stricter.
 
 import type { Plugin } from "@opencode/plugin"
-import { resolve } from "node:path"
 import { last, type Rule } from "../setups/denied.ts"
 import { Manager } from "../tasks/manager.ts"
 import { rules as modeRules } from "../tasks/modes.ts"
-import { inFile, kept, moved, reading, renamed, searched, shown, USUAL } from "./contents.ts"
+import { closed, inFile, kept, moved, renamed, searched, shown, USUAL } from "./contents.ts"
 import { pathsOf, reaches, stricter, written } from "./links.ts"
-import { files, search as without } from "./search.ts"
+import { files, search as searchWithout } from "./search.ts"
 
 const plugin: Plugin.Plugin = {
 	id: "projectile-committing.links",
@@ -64,12 +63,17 @@ const plugin: Plugin.Plugin = {
 					}
 					const root = written(folder, input.path ?? ".")
 					const place = { folder, project: project.directory, rules }
-					const isClosed = (path: string) => reading(resolve(root, path), place) !== "allow"
-					const closed = (await files(root, input.include, context.signal)).filter(({ path }) => isClosed(path))
 					const limit = input.limit ?? USUAL
-					const found = await without(root, input, closed, limit + 1, context.signal)
-					// One can have come since.
-					return shown(found.filter(({ entry }) => !isClosed(entry.path)), limit, closed.map(({ path }) => path), root, folder)
+					for (let tries = 0; tries < 3; tries++) {
+						// The agent may write what is ignored, also while this runs, so what is left out doesn't go by it. Only the names that it is told do.
+						const [all, usual] = await Promise.all([files(root, input.include, { ignored: true, signal: context.signal }), files(root, input.include, { signal: context.signal })])
+						const without = closed(all, root, place)
+						const found = without.length === all.length ? [] : await searchWithout(root, input, without, limit + 1, context.signal)
+						// Such a file came in between, or has its name since. With its lines only taken out, their number would still tell of them.
+						if (closed(found.map(({ entry }) => entry), root, place).length > 0) continue
+						return shown(found, limit, closed(usual, root, place).map(({ path }) => path), root, folder)
+					}
+					throw new Error("Files that can't be read without a question came into this folder while the search went on, three times. Search again.")
 				}
 			})
 		})
