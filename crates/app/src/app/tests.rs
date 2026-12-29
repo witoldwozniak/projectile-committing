@@ -909,7 +909,7 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     /// Hears nothing, and says that somebody told it to stop.
     struct Ears(std::rc::Rc<std::cell::Cell<bool>>);
     impl text_box::dictation::Ears for Ears {
-        fn listen(&mut self, _: types::Waker) {}
+        fn listen(&mut self, _: Option<text_box::dictation::First>, _: types::Waker) {}
         fn finish(&mut self) {
             self.0.set(true);
         }
