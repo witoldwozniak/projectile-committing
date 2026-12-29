@@ -98,7 +98,7 @@ test "every example is answered as the format says" {
     let names = [
         "health", "health-proof", "list", "list-some", "list-project", "list-session", "get", "unknown", "invalid", "signed-out",
         "not-allowed", "create", "changes", "remove", "conflict-used", "conflict-removed", "change", "conflict", "conflict-remove", "tool-list", "tool-list-more", "tool-nobody",
-        "tool-rule", "tool-save", "tool-remove", "create-again", "create-against",
+        "tool-rule", "tool-save", "tool-remove", "create-again", "create-against", "tool-asks",
     ]
     let (samples, examples, files) = provide { std.sys.Host } {
         let read: Vec<str> = [std.sys.Fs.read_text("$EXAMPLES/$name.json")? for name in names]

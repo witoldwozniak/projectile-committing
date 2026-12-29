@@ -412,6 +412,11 @@ pub enum Update {
     Offline(String),
     /// What may be out of date or missing, and why, until the next one of these. Empty when all is well.
     Trouble(Vec<String>),
+    /// It isn't known who answers in a new conversation in `directory`, or nobody can. `None` when that is over.
+    Unanswered {
+        directory: String,
+        unanswered: Option<Unanswered>,
+    },
     /// Something went wrong that no other update says.
     Problem(String),
     /// A command that has no update of its own was carried out.
@@ -648,6 +653,17 @@ pub struct Running {
     pub terminal: String,
     /// The name of the program, without what it was given. `None` when the harness can't tell whether something runs.
     pub program: Option<String>,
+}
+
+/// Why it isn't known who answers in the conversations of a folder that have no agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unanswered {
+    pub why: Vec<String>,
+    /// Whether that is only about conversations that began already.
+    pub begun: bool,
+    /// Conversations where the person picked who answers, and that have no agent all the same: the harness doesn't keep it
+    /// when that agent answered there last.
+    pub except: Vec<String>,
 }
 
 /// Why a plugin of ours did nothing: the display's, or the one for tools and project setups.
