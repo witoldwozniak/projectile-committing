@@ -589,7 +589,7 @@ fn a_picture_of_a_chat_that_is_not_open_has_its_messages_read() {
         let went = asked.take(&drawn.state.agents);
         went.iter().filter(|asked| asked.contains(THREAD)).count()
     };
-    let item = json!({"kind": "picture", "session": THREAD, "message": "msg_plan", "at": 0});
+    let item = json!({"kind": "attached", "session": THREAD, "message": "msg_plan", "at": 0});
     let sides = json!([{"open": "1", "tabs": [{"id": "1", "item": item, "by": "user", "shown": 2}]}]);
     canvas(&mut drawn, 2, sides.clone());
     assert!(host::words(&mut drawn).contains("still loading"));
@@ -612,6 +612,30 @@ fn a_picture_of_a_chat_that_is_not_open_has_its_messages_read() {
     canvas(&mut drawn, 3, json!([]));
     canvas(&mut drawn, 4, sides);
     assert!(host::words(&mut drawn).contains("was deleted"));
+}
+
+/// The content is in the message, also when no file of that name is in the project.
+#[test]
+fn a_pdf_of_a_message_opens_in_the_view_for_pdfs() {
+    let (mut drawn, _) = window(HERE, "/work");
+    let pdf = |id: &str| {
+        let data = Some("JVBERi0xLjc=".into());
+        let file = types::Attachment { name: "Costs.pdf".into(), mime: "application/pdf".into(), data };
+        types::Message::User(types::UserMessage { id: id.into(), files: vec![file], ..Default::default() })
+    };
+    let messages = vec![pdf("msg_1"), pdf("msg_2")];
+    drawn.update(|s, _| s.store.apply(types::Update::Messages { session: HERE.into(), messages, older: false }));
+    let mut keys = Vec::new();
+    for message in ["msg_1", "msg_2"] {
+        let item = types::Item::Attached { session: HERE.into(), message: message.into(), step: None, at: 0 };
+        let name = ::display::name_of(&item);
+        drawn.update(|s, tx| show(s, item, host::Beside::Over, tx));
+        frame(&mut drawn);
+        let key = pdf::key_of(&name, HERE, "", "Costs.pdf");
+        assert!(drawn.state.display.pdfs.get(&key).is_some(), "{message} is open");
+        keys.push(key);
+    }
+    assert_ne!(keys[0], keys[1], "two files with one name");
 }
 
 /// The Worker in the thread `session` has a task, which is in this state now. The first `revision` is 1.
@@ -2093,21 +2117,144 @@ fn an_enter_after_a_field_that_goes_sends_no_message() {
 /// the window in which they clicked, and doesn't lead to the text box, where the next Enter would send what they were writing.
 #[test]
 fn tab_after_a_quick_click_never_leads_to_the_text_box() {
-    for back in [false, true] {
+    let ways = [("close-problem", false), ("missing-fold", false), ("duel-cancel", false), ("close-problem", true)];
+    for (button, back) in ways.into_iter().chain([("missing-fold", true), ("once-per_ses_here", false)]) {
         let mut drawn = as_it_runs(THERE);
         clicks(&mut drawn, &in_text_box(HERE));
         types(&mut drawn, "Half a");
-        drawn.update(|s, _| s.problem = Some("Something is wrong.".into()));
+        drawn.update(|s, tx| match button {
+            "close-problem" => s.problem = Some("Something is wrong.".into()),
+            "missing-fold" => s.projects.delivery.is_away("isn't running"),
+            "duel-cancel" => ::duel::open_start(s, tx),
+            _ => {}
+        });
+        if button.starts_with("once") {
+            hears(&mut drawn, HERE, "permission.asked", approval(HERE));
+            drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        }
         frames(&mut drawn);
         let poll = drawn.poll.take();
-        host::click(&mut drawn, "close-problem");
+        host::click(&mut drawn, button);
         drawn.frame(1.0 / 60.0);
         drawn.poll = poll;
         frames(&mut drawn);
-        assert_eq!(has_keyboard(&drawn), None);
+        if button.starts_with("once") {
+            drawn.update(|s, _| s.store.apply(types::Update::Answered(format!("per_{HERE}"))));
+            frames(&mut drawn);
+        }
+        assert!(drawn.find(button).is_none(), "{button} is gone");
         drawn.key(KeyEvent { key: Key::Tab, mods: Mods { shift: back, ..Mods::NONE } });
-        frames(&mut drawn);
+        // Longer than an Enter waits.
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
         let keyboard = has_keyboard(&drawn).map(|(path, _)| path).unwrap_or_default();
-        assert!(keyboard.contains("/chat-column/") && !keyboard.contains("/prompt/"), "back: {back}: {keyboard}");
+        // This chat has no message to go back to, so nothing has it then.
+        let nowhere = back && keyboard.is_empty();
+        let near = keyboard.contains("/chat-column/") && !keyboard.contains("/prompt/");
+        assert!(nowhere || near, "{button}, {back}: {keyboard}");
+        drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+        frames(&mut drawn);
+        assert_eq!(text(&drawn, HERE), "Half a", "{button}, {back}");
+    }
+}
+
+/// An older request stands in the chat of its thread on the display. An agent covers that chat, so the request comes to the main
+/// one, where somebody writes an answer. It waits behind that.
+#[test]
+fn a_request_that_comes_back_takes_no_place_from_an_answer() {
+    let mut drawn = as_it_runs(THREAD);
+    hears(&mut drawn, THREAD, "permission.asked", approval(THREAD));
+    hears(&mut drawn, HERE, "form.created", question());
+    clicks(&mut drawn, "own-frm_1-k");
+    types(&mut drawn, "one");
+    let tab = |id: &str, item: Value| json!({"id": id, "item": item, "by": "agent", "shown": 2});
+    let tabs =
+        [tab("1", json!({"kind": "chat", "session": THREAD})), tab("2", json!({"kind": "file", "path": "notes.md"}))];
+    let canvas = json!({"revision": 9, "next": 9, "sides": [{"open": "2", "tabs": tabs}], "front": 0, "ratio": 0.5});
+    hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    assert!(host::words(&mut drawn).contains("1 more"), "the request waits in the main chat now");
+    types(&mut drawn, "two");
+    let tree = drawn.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_, node)| node.value() == Some("onetwo")), "{:?}", has_keyboard(&drawn));
+    hears(&mut drawn, HERE, "form.replied", json!({"id": "frm_1", "answer": {}}));
+    assert!(drawn.find(&format!("once-per_{THREAD}")).is_some(), "then it is its turn");
+}
+
+/// Where they typed before they answered has a card by now, so they go on in the main chat. That card goes later.
+#[test]
+fn a_text_box_that_got_no_keyboard_takes_none_when_its_card_goes() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(THERE));
+    hears(&mut drawn, HERE, "permission.asked", approval(HERE));
+    // Too soon, so it stands there still.
+    clicks(&mut drawn, &format!("once-per_{HERE}"));
+    hears(&mut drawn, THERE, "form.created", question());
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    clicks(&mut drawn, &format!("once-per_{HERE}"));
+    let over = types::Update::Answered(format!("per_{HERE}"));
+    drawn.update(|s, tx| {
+        s.store.apply(over.clone());
+        crate::parts::approvals::hear(s, &over, tx);
+    });
+    frames(&mut drawn);
+    types(&mut drawn, "one");
+    let there = text(&drawn, THERE);
+    hears(&mut drawn, THERE, "form.replied", json!({"id": "frm_1"}));
+    types(&mut drawn, "two");
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("onetwo".into(), there));
+}
+
+/// The conversation behind the search is deleted in another window.
+#[test]
+fn a_search_goes_on_when_the_open_conversation_is_deleted() {
+    let mut drawn = as_it_runs(THERE);
+    drawn.key(KeyEvent { key: Key::Command('k'), mods: Mods { ctrl: true, ..Mods::NONE } });
+    frames(&mut drawn);
+    types(&mut drawn, "har");
+    hears(&mut drawn, HERE, "session.deleted", json!({}));
+    types(&mut drawn, "bor");
+    let written: String = drawn.state.text_box.state.drafts().map(|draft| draft.unarrived_text()).collect();
+    assert_eq!(written, "");
+    let tree = drawn.accessibility_tree();
+    assert!(tree.nodes.iter().any(|(_, node)| node.value() == Some("harbor")));
+    // They close it, and write in the conversation behind it.
+    drawn.key(KeyEvent { key: Key::Escape, mods: Mods::NONE });
+    frames(&mut drawn);
+    types(&mut drawn, "one");
+    let here = drawn.state.here().to_owned();
+    assert_eq!(text(&drawn, &here), "one");
+}
+
+/// The question is taken back and its conversation deleted before the next frame.
+#[test]
+fn an_answer_is_not_lost_with_the_conversation() {
+    let mut drawn = as_it_runs(THERE);
+    hears(&mut drawn, HERE, "form.created", question());
+    clicks(&mut drawn, "own-frm_1-k");
+    types(&mut drawn, "on the roof");
+    says(&mut drawn, HERE, "form.cancelled", json!({"id": "frm_1"}));
+    hears(&mut drawn, HERE, "session.deleted", json!({}));
+    let written: String = drawn.state.text_box.state.drafts().map(|draft| draft.unarrived_text()).collect();
+    let said = drawn.state.problem.clone().unwrap_or_default();
+    assert!(written.contains("on the roof") || said.contains("on the roof"), "{said}");
+}
+
+/// They hear where their words are when the chat on the display is deleted, and what they type next isn't glued to a word of the
+/// message that gets it.
+#[test]
+fn whoever_loses_their_chat_on_the_display_hears_where_their_words_are() {
+    for card in [false, true] {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "Half a");
+        clicks(&mut drawn, &in_text_box(THERE));
+        types(&mut drawn, "blu");
+        if card {
+            hears(&mut drawn, HERE, "permission.asked", approval(HERE));
+        }
+        hears(&mut drawn, THERE, "session.deleted", json!({}));
+        let said = drawn.state.problem.clone().unwrap_or_default();
+        assert!(said.contains("What you wrote there waits in a new one, \"blu\". What you type now"), "{said}");
+        ["e", " sky"].into_iter().for_each(|words| types(&mut drawn, words));
+        assert_eq!(text(&drawn, HERE), "Half a\ne sky", "card: {card}");
     }
 }

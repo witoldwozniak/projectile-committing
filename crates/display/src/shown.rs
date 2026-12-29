@@ -158,7 +158,7 @@ fn thing<H: DisplayHost>(s: &H, seen: &crate::Seen) -> Option<Thing> {
         // It is neither the file as it is nor what changed already, and `What` has no name for it.
         Item::Asked { .. } => return None,
         // It is no file of the project, and `What` has no name for it.
-        Item::Picture { .. } => return None,
+        Item::Attached { .. } => return None,
         // No agent hears of a duel that the user judges.
         Item::Duel { .. } => return None,
     };

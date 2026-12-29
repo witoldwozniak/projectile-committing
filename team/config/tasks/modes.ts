@@ -2,7 +2,7 @@
 // crates/opencode/src/permissions.rs, which explains them, and modes.test.ts compares both. A task never gets more than who
 // started it: see `granted`.
 
-import type { Rule } from "../setups/denied.ts"
+import { last, type Rule } from "../setups/denied.ts"
 
 /** The one that allows the least first. */
 export const MODES = ["ask_first", "accept_edits", "full_access"] as const
@@ -56,6 +56,12 @@ export function rules(mode: Mode, agents: readonly Rule[]): Rule[] {
 		}
 	}
 	return [...own, ...denied, END]
+}
+
+/** Whether an agent with the rules `agents` may do this without a question in `mode`. */
+export function allows(mode: Mode, agents: readonly Rule[], action: string, resources: readonly string[]): boolean {
+	const all = [...agents, ...rules(mode, agents)]
+	return resources.length > 0 && resources.every((resource) => last(all, action, resource)?.effect === "allow")
 }
 
 /** The mode of a session, as its metadata has it. `undefined`: none, so what the settings say about its agent holds. One that

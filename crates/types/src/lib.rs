@@ -31,8 +31,8 @@ pub use command::Fits;
 pub use family::Family;
 pub use item::{Item, Profile};
 pub use message::{
-    Attachment, Author, Change, ChangeKind, Compaction, Failure, Message, Notice, Part, Reply, Retry, Step, StepState,
-    Tokens, UserMessage,
+    Attachment, Author, Change, ChangeKind, Compaction, Failure, Message, Notice, Part, Reply, Retry, Shows, Step,
+    StepState, Tokens, UserMessage,
 };
 pub use projects::{Project, Projects};
 pub use request::{

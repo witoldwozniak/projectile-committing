@@ -14,6 +14,7 @@ path = "src/main.rs"
 approvals.workspace = true
 conversation.workspace = true
 display.workspace = true
+duel.workspace = true
 host.workspace = true
 look.workspace = true
 opencode.workspace = true

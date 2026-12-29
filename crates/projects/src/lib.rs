@@ -329,6 +329,11 @@ pub fn is_open<H: ProjectsHost>(s: &H) -> bool {
     channels_over(s) || s.projects().finder.is_some() || s.projects().menu.is_some()
 }
 
+/// Whether the search or the palette is open. It has the keyboard then.
+pub fn searches<H: ProjectsHost>(s: &H) -> bool {
+    s.projects().finder.is_some()
+}
+
 /// The name of the layer over the whole window, for `overlay_target`. The window has to draw it.
 pub const LAYER: &str = "over-the-window";
 

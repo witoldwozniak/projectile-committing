@@ -125,8 +125,9 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 	if (!existsSync(opencode)) throw new Problem("OpenCode isn't installed here. Run `bun install` in this folder first.")
 	need("git", "Install it with `sudo dnf install git`.")
 	need("gh", "Install it with `sudo dnf install gh`.")
+	const author = await gitAuthor()
 	const password = crypto.randomUUID()
-	const env = await environment(await token(signal), password)
+	const env = await environment(await token(signal), password, author)
 	const narrowed = narrow()
 	if (narrowed) console.error(narrowed)
 	const { found: agentsPass, agents, says: missing } = await passToken(signal)
@@ -555,17 +556,35 @@ async function passToken(signal?: AbortSignal): Promise<{ found?: string; agents
 	}
 }
 
-/** What the server and the commands of its agents get. */
-async function environment(token: string, password: string): Promise<Env> {
-	const identity = async (name: string) => {
-		const value = (await run(["git", "config", "--global", name], { capture: true })).trim()
-		return `\t${name.split(".")[1]} = ${JSON.stringify(value)}\n`
+/** The user's name and email address, which the team's commits carry. */
+async function gitAuthor() {
+	const read = async (key: string) => {
+		const child = Bun.spawn(["git", "config", "--global", key], { stdout: "pipe", stderr: "pipe" })
+		const [value, problem] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
+		const code = await child.exited
+		// 1: it isn't set. Anything else is wrong with the settings.
+		if (code !== 0 && code !== 1) throw new Problem(`\`git config --global ${key}\` failed.\n\n${problem.trim()}`)
+		return value.trim()
 	}
+	const author = { name: await read("user.name"), email: await read("user.email") }
+	const missing = [
+		...(author.name ? [] : [{ what: "name", command: 'git config --global user.name "Your name"' }]),
+		...(author.email ? [] : [{ what: "email address", command: "git config --global user.email you@example.com" }]),
+	]
+	if (missing.length > 0) {
+		const [what, commands] = [missing.map(({ what }) => what).join(" and "), missing.map(({ command }) => command).join("\n")]
+		throw new Problem(`Git doesn't know your ${what} yet, and the team's commits carry it. Run this in a terminal with your own values, then open the app again:\n\n${commands}`)
+	}
+	return author
+}
+
+/** What the server and the commands of its agents get. */
+async function environment(token: string, password: string, author: { name: string; email: string }): Promise<Env> {
 	// The team's git signs in with the token only, so it can't use the SSH keys and saved sign-ins of this computer.
 	const gitconfig = join(home, "gitconfig")
 	writeFileSync(
 		gitconfig,
-		`[user]\n${await identity("user.name")}${await identity("user.email")}` +
+		`[user]\n\tname = ${JSON.stringify(author.name)}\n\temail = ${JSON.stringify(author.email)}\n` +
 			"[credential]\n\thelper =\n\thelper = !gh auth git-credential\n" +
 			'[url "https://github.com/"]\n\tinsteadOf = git@github.com:\n',
 	)

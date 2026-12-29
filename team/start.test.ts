@@ -443,6 +443,38 @@ test("a problem during a start from the app menu gets a window of its own", asyn
 	expect(windows()).toEqual([])
 })
 
+test.each([
+	["no file at all", undefined, "name and email address"],
+	["neither", "[core]\n\teditor = true\n", "name and email address"],
+	["only the address", "[user]\n\temail = test@example.com\n", "name"],
+	["only the name", "[user]\n\tname = Test\n", "email address"],
+	["an empty name", "[user]\n\tname =\n\temail = test@example.com\n", "name"],
+])("what Git doesn't know about the user is said, with what to do: %s", async (_, config, missing) => {
+	if (config === undefined) rmSync(join(home, ".gitconfig"))
+	else writeFileSync(join(home, ".gitconfig"), config)
+	// Before anybody is asked to sign in.
+	program("pass-cli", "exit 1")
+	expect(await start("--desktop").exited).toBe(1)
+	const said = written("problems")
+	expect(said).toStartWith(`Git doesn't know your ${missing} yet`)
+	expect(said).toContain("then open the app again")
+	expect(said.includes('\ngit config --global user.name "Your name"\n')).toBe(missing.includes("name"))
+	expect(said.includes("\ngit config --global user.email you@example.com\n")).toBe(missing.includes("email"))
+	expect(windows()).toEqual([])
+})
+
+test("settings that Git can't read are said in its own words", async () => {
+	writeFileSync(join(home, ".gitconfig"), "[user\n")
+	expect(await start("--desktop").exited).toBe(1)
+	expect(written("problems")).toContain("bad config line 1")
+	expect(written("problems")).not.toContain("doesn't know")
+})
+
+test("a computer without Git is told how to get it", async () => {
+	expect(await start("--desktop", { PATH: join(home, "bin") }).exited).toBe(1)
+	expect(written("problems")).toBe("`git` isn't installed. Install it with `sudo dnf install git`.\n")
+})
+
 test("an error that nobody expected gets a window too", async () => {
 	mkdirSync(join(home, ".local/share/projectile-committing/gitconfig"))
 	expect(await start("--desktop").exited).toBe(1)

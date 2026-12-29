@@ -1,5 +1,6 @@
 //! The duels on the start screen: what is suggested, what runs, what waits for the choice, and the table.
 
+use host::Host;
 use look::{Mark, corner, space};
 use rune::{El, Tx, col, row, spacer};
 use types::blind::{is_open, is_part};
@@ -72,7 +73,7 @@ fn rank<H: DuelHost>(s: &H, record: &Record, duel: &Duel) -> u8 {
     u8::from(is_open(record, duel) && !compare::needs(s, duel) && !compare::are_through(s, duel))
 }
 
-fn card<H: DuelHost>(s: &H, key: String) -> El {
+fn card<H: Host>(s: &H, key: String) -> El {
     row()
         .key(key)
         .w_full()
@@ -84,7 +85,7 @@ fn card<H: DuelHost>(s: &H, key: String) -> El {
         .fill(s.look().raised)
 }
 
-fn words<H: DuelHost>(s: &H, goal: &str, about: String) -> El {
+fn words<H: Host>(s: &H, goal: &str, about: String) -> El {
     let look = s.look();
     col()
         .grow(1.0)
@@ -93,12 +94,23 @@ fn words<H: DuelHost>(s: &H, goal: &str, about: String) -> El {
         .child(bits::note(look, about).truncate())
 }
 
-fn goal<'a, H: DuelHost>(s: &'a H, duel: &Duel) -> &'a str {
+fn goal<'a, H: Host>(s: &'a H, duel: &Duel) -> &'a str {
     task(s, &duel.task).map_or("A task that was removed", |(_, task)| &task.goal)
 }
 
-fn line<H: DuelHost>(s: &H, record: &Record, duel: &Duel) -> El {
-    let look = s.look();
+/// The user's duels that run or wait for the choice, where they can't be compared: on the phone.
+pub fn glance<H: Host>(s: &H) -> Option<El> {
+    let open = s.store().records.iter().filter_map(|record| match &record.content {
+        Content::Duel(duel) if is_open(record, duel) => Some(state(s, record, duel).0),
+        _ => None,
+    });
+    let open: Vec<El> = open.collect();
+    let note = bits::note(s.look(), "A duel is compared and decided on the computer.").wrap();
+    (!open.is_empty()).then(|| col().w_full().gap(space::XS).children(open).child(note))
+}
+
+/// The duel's row, and what it says about the state.
+fn state<H: Host>(s: &H, record: &Record, duel: &Duel) -> (El, String) {
     let states = duel.attempts.iter().enumerate().filter_map(|(at, id)| {
         let state = task(s, id)?.1.state;
         (state == TaskState::NeedsUser).then(|| format!("Attempt {} needs you", bits::letter(at)))
@@ -112,15 +124,19 @@ fn line<H: DuelHost>(s: &H, record: &Record, duel: &Duel) -> El {
         (Mark::Waits, states.join(", "))
     };
     let about = format!("{} attempts at {}", duel.attempts.len(), bits::line(&duel.kind_of_work));
+    let row = card(s, format!("duel-line-{}", record.id)).child(words(s, goal(s, duel), about));
+    (row.child(look::mark(s.look(), mark, &said)), said)
+}
+
+fn line<H: DuelHost>(s: &H, record: &Record, duel: &Duel) -> El {
+    let look = s.look();
+    let (row, said) = state(s, record, duel);
     let id = record.id.clone();
-    card(s, format!("duel-line-{id}"))
-        .role("button")
+    row.role("button")
         .label(format!("Duel: {}, {said}", bits::line(goal(s, duel))))
         .focusable(true)
         .hover(look.selected)
         .focus_ring(2.0, -2.0, look.accent)
-        .child(words(s, goal(s, duel), about))
-        .child(look::mark(look, mark, &said))
         .on_press(move |s: &mut H, tx: &mut Tx| {
             crate::open(s, &id, tx);
         })

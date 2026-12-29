@@ -28,7 +28,7 @@ use types::tracker::{self, Change, Content, Duel, Record, Task, Verdict};
 use types::{Blind, Command, Ticket, Update};
 
 pub use compare::view;
-pub use list::view as list;
+pub use list::{glance, view as list};
 pub use scenes::scenes;
 pub use start::{layer, open as open_start};
 pub use table::words as won;
@@ -66,6 +66,8 @@ pub struct State {
     table: bool,
     /// The duels that were on screen, for what has to be asked about them.
     seen: BTreeSet<String>,
+    /// How wide each duel is on the screen, by its id.
+    wide: HashMap<String, f32>,
 }
 
 enum Changes {
@@ -107,7 +109,7 @@ fn duel<'a, H: DuelHost>(s: &'a H, id: &str) -> Option<(&'a Record, &'a Duel)> {
     }
 }
 
-fn task<'a, H: DuelHost>(s: &'a H, id: &str) -> Option<(&'a Record, &'a Task)> {
+fn task<'a, H: Host>(s: &'a H, id: &str) -> Option<(&'a Record, &'a Task)> {
     let record = s.store().records.get(id)?;
     match &record.content {
         Content::Task(task) => Some((record, task)),
