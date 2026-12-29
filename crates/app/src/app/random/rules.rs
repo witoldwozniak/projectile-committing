@@ -28,14 +28,7 @@ enum Known {
     EnterAfterTheKeyboardMoved,
 }
 
-const KNOWN: &[Known] = &[
-    Known::SearchEndsWithTheConversation,
-    Known::AnswerGoesWithTheConversation,
-    Known::AddressIsCovered,
-    Known::CardIsNoPlace,
-    Known::ChatOnTheDisplayIsDeleted,
-    Known::EnterAfterTheKeyboardMoved,
-];
+const KNOWN: &[Known] = &[Known::SearchEndsWithTheConversation, Known::AnswerGoesWithTheConversation];
 
 /// Whether `fault` isn't mended yet.
 fn waits(fault: Known) -> bool {
@@ -545,7 +538,8 @@ impl Writer {
             self.event(&session, ty, json!({"id": id, "requestID": id}));
         }
         let field = At::Field(format!("own-{id}-k"));
-        let root = self.app().store.root(&session).to_owned();
+        let own = self.app().writes_in(&session) && self.app().text_box.state.draft(&session).is_some();
+        let root = if own { session.clone() } else { self.app().store.root(&session).to_owned() };
         let has_draft = self.app().directory_of(&root).is_some();
         let to = match (here, has_draft) {
             (true, _) => At::Received,

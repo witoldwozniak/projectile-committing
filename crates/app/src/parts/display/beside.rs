@@ -1809,3 +1809,66 @@ fn an_enter_again_after_an_answer_sends_no_message() {
     press(&mut drawn, Key::Enter);
     assert_eq!(text(&drawn, HERE), "");
 }
+
+/// The thread is the main chat, and its question is answered elsewhere right after a letter was typed.
+#[test]
+fn the_last_letter_of_an_answer_goes_where_its_words_go() {
+    let mut drawn = as_it_runs(THERE);
+    drawn.update(|s, tx| s.open(THREAD, tx));
+    frames(&mut drawn);
+    hears(&mut drawn, THREAD, "form.created", question());
+    clicks(&mut drawn, "own-frm_1-k");
+    types(&mut drawn, "one");
+    drawn.key(KeyEvent { key: Key::Text("x".into()), mods: Mods::NONE });
+    hears(&mut drawn, THREAD, "form.replied", json!({"id": "frm_1"}));
+    let written: String = drawn.state.text_box.state.drafts().map(|draft| draft.unarrived_text()).collect();
+    assert_eq!(written, "onex");
+}
+
+/// The window has room for the display only, so the new conversation's text box isn't drawn.
+#[test]
+fn whoever_types_on_the_display_of_a_narrow_window_loses_nothing_when_its_conversation_is_deleted() {
+    let mut drawn = as_it_runs(THERE);
+    drawn.set_viewport((700.0, 800.0), 1.0);
+    frames(&mut drawn);
+    clicks(&mut drawn, "show-display");
+    clicks(&mut drawn, &in_text_box(THERE));
+    types(&mut drawn, "one");
+    hears(&mut drawn, HERE, "session.deleted", json!({}));
+    types(&mut drawn, "two");
+    let written: String = drawn.state.text_box.state.drafts().map(|draft| draft.unarrived_text()).collect();
+    assert!(written.contains("two"), "{written:?}");
+}
+
+/// A request comes behind the dialog in which they describe a duel. It leaves them the keyboard, and after Escape a key presses
+/// nothing: the keyboard is on the card, and never on a button.
+#[test]
+fn a_request_behind_the_dialog_of_a_duel_leaves_the_keyboard_there() {
+    for asks in [HERE, THERE] {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "Half a");
+        drawn.update(::duel::open_start);
+        frames(&mut drawn);
+        clicks(&mut drawn, "duel-goal");
+        types(&mut drawn, "Paint ");
+        hears(&mut drawn, asks, "permission.asked", approval(asks));
+        types(&mut drawn, "it");
+        let tree = drawn.accessibility_tree();
+        assert!(tree.nodes.iter().any(|(_, node)| node.value() == Some("Paint it")), "{asks}");
+        drawn.key(KeyEvent { key: Key::Escape, mods: Mods::NONE });
+        frames(&mut drawn);
+        assert!(::duel::layer(&drawn.state).is_none());
+        let keyboard = has_keyboard(&drawn).expect("the card or the text box has it").0;
+        let place = if asks == HERE { "/request-per_ses_here" } else { "/prompt/" };
+        assert!(keyboard.contains(place) && !::approvals::is_on_card(&keyboard), "{asks}: {keyboard}");
+        drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        types(&mut drawn, " ");
+        types(&mut drawn, "b");
+        assert_eq!(
+            (text(&drawn, HERE), text(&drawn, THERE)),
+            ("Half a b".into(), String::new()),
+            "{asks}: {keyboard:?}"
+        );
+    }
+}
