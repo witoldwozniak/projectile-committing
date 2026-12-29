@@ -230,6 +230,8 @@ makes anyway, and stores no session, so its cost isn't among what was used. A se
 `Refusal::NotSupported`. Until the server has loaded its own settings it knows no model, and is asked again for up to
 thirty seconds. So a model that doesn't exist is refused only after that.
 
+`RanWith` reads the session's replies, the newest first, until one began in time. Nothing else is asked.
+
 ### Usage
 
 - Use of a single session is added up from its messages. Subscriptions cost nothing in OpenCode, so what they would have

@@ -16,8 +16,10 @@ pub const AT_MOST_EVERY: Time = 15 * MINUTE;
 pub const AFTER_FAILURES: [Time; 3] = [15 * MINUTE, 60 * MINUTE, 4 * 60 * MINUTE];
 /// How many questions are asked by itself within an hour, over all projects.
 pub const AN_HOUR: usize = 12;
-/// How long before a report the reply that made it can have begun.
-pub const REPLY: Time = 24 * 60 * MINUTE;
+/// How many reports the harness is asked about at once.
+pub const LOOKED_UP: usize = 5;
+/// How long a project keeps its turn while the harness is asked with which model its reports were written, in seconds.
+pub const KEEPS_TURN: f64 = 3.0;
 /// After this time no answer comes any more: the window that asked was closed. The adapter gives up earlier.
 pub const ANSWERS: Time = 3 * MINUTE;
 /// From this percentage on, a limit is nearly used up. The program that tells the user of it takes the same.
@@ -36,10 +38,12 @@ pub const NAME: usize = 60;
 
 /// Parts of words that together say in a sentence that nothing waits. Such a statement isn't shown beside something that
 /// does. It is a help and finds only what somebody thought of, in English and Polish.
-pub const NOTHING_WAITS: [&[&str]; 12] = [
+pub const NOTHING_WAITS: [&[&str]; 14] = [
     &["nothing", "wait"],
-    &["nothing", "need"],
-    &["nothing", "requir"],
+    &["nothing", "needs you"],
+    &["nothing", "needed from you"],
+    &["n't have to do"],
+    &["n't need to do"],
     &["nothing", "to do"],
     &["nobody", "wait"],
     &["no one", "wait"],
@@ -49,4 +53,31 @@ pub const NOTHING_WAITS: [&[&str]; 12] = [
     &["nic", "czeka"],
     &["nie", "czeka"],
     &["nic", "zrobi"],
+];
+
+/// What agents write under what waits for the user when nothing does, although it should be empty then. Only the whole text
+/// counts, in small letters and without the signs around it.
+pub const NOTHING: [&str; 22] = [
+    "nothing",
+    "nothing waits",
+    "nothing waits for you",
+    "nothing waits for the user",
+    "nothing is waiting",
+    "nothing at the moment",
+    "nothing right now",
+    "nothing for now",
+    "none",
+    "none at the moment",
+    "none right now",
+    "no",
+    "no one",
+    "nobody",
+    "n/a",
+    "na",
+    "null",
+    "nic",
+    "nic nie czeka",
+    "na razie nic",
+    "obecnie nic",
+    "brak",
 ];
