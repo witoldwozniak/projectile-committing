@@ -747,6 +747,49 @@ fn several_pictures_of_a_message_can_be_gone_through() {
     assert_eq!(at(&page), 2);
 }
 
+/// It is read in the background, mostly after the view was drawn without it. Nothing else may come that draws it again.
+#[test]
+fn a_picture_is_drawn_again_when_it_was_read() {
+    let broken = || Some(kind::base64(b"no picture"));
+    let of_a_message = |data| {
+        let mut stage = attached(Look::dark(), Some(map()));
+        let files = vec![Attachment { name: "Plan.svg".into(), mime: "image/svg+xml".into(), data }];
+        let message = types::UserMessage { id: "msg_other".into(), files, ..Default::default() };
+        let message = Box::new(types::Message::User(message));
+        stage.store.apply(Update::Message { session: ROOT.into(), message });
+        let item = Item::Picture { session: ROOT.into(), message: "msg_other".into(), step: None, at: 0 };
+        show(&mut stage, ROOT, item, Beside::Over, &mut Tx::default());
+        poll(&mut stage, &mut Tx::default());
+        stage
+    };
+    let of_the_project = || {
+        let mut stage = one(Look::dark(), a("docs/map.svg"));
+        poll(&mut stage, &mut Tx::default());
+        let id = ("/work/lighthouse".to_owned(), "docs/map.svg".to_owned());
+        let file = Attachment { data: Some(map()), ..Attachment::default() };
+        stage.part.files.arrived(&id, &file, "2", false, std::sync::Arc::new(|| {}));
+        stage
+    };
+    for (stage, reads) in [(of_a_message(Some(map())), true), (of_a_message(broken()), false), (of_the_project(), true)]
+    {
+        let mut page = drawn(stage, (1240.0, 760.0));
+        let polled = |page: &mut Runtime<Window>| {
+            let mut again = false;
+            page.update(|s, tx| again = poll(s, tx));
+            again
+        };
+        page.state.part.attached.wait();
+        page.state.part.files.wait();
+        assert!(polled(&mut page), "it was read since the view was made");
+        assert!(!polled(&mut page), "once is enough");
+        page.frame(1.0 / 60.0);
+        match page.presented("picture") {
+            Some(([_, _, width, height], _)) => assert!(reads && width > 100.0 && height > 100.0, "{width}x{height}"),
+            None => assert!(!reads && words(&mut page).contains("can't be read")),
+        }
+    }
+}
+
 #[test]
 fn a_picture_that_cannot_be_shown_says_why() {
     let says = |stage: Window| words(&mut drawn(stage, (1240.0, 760.0)));

@@ -10,12 +10,39 @@ use types::{Attachment, Command, Item, Message, Store};
 
 use crate::{DisplayHost, frame, kind};
 
+/// A picture that is read in the background. The view has no room for it before its size is known, so it has to be made
+/// again then.
+pub struct Picture {
+    image: Image,
+    /// The view was told that it is here, or can't be read.
+    told: bool,
+}
+
+impl Picture {
+    pub fn new(image: Image) -> Picture {
+        Picture { image, told: false }
+    }
+
+    /// Whether it was read, or failed, since this was asked before.
+    pub fn arrived(&mut self) -> bool {
+        let here = self.image.intrinsic_size().is_some() || self.image.error().is_some();
+        here && !std::mem::replace(&mut self.told, here)
+    }
+}
+
+impl std::ops::Deref for Picture {
+    type Target = Image;
+    fn deref(&self) -> &Image {
+        &self.image
+    }
+}
+
 /// The pictures that are on screen, read once.
 #[derive(Default)]
 pub struct Attached {
     /// Reads them in the background.
     cache: Option<ImageCache>,
-    known: HashMap<Item, Result<Image, String>>,
+    known: HashMap<Item, Result<Picture, String>>,
     /// The sessions whose messages were asked for, and whether the harness had named them by then.
     asked: HashSet<(String, bool)>,
 }
@@ -148,10 +175,11 @@ pub fn need<H: DisplayHost>(s: &mut H, on: &[&Item]) -> bool {
     let mut changed = false;
     for item in on {
         ask(s, item);
-        let known = s.display().attached.known.get(*item);
-        if matches!(known, Some(Ok(_))) {
+        if let Some(Ok(picture)) = s.display_mut().attached.known.get_mut(*item) {
+            changed |= picture.arrived();
             continue;
         }
+        let known = s.display().attached.known.get(*item);
         let bytes = file(s.store(), item).and_then(|file| kind::bytes(file).ok_or(EMPTY.into()));
         if let (Some(Err(before)), Err(now)) = (known, &bytes)
             && before == now
@@ -161,7 +189,7 @@ pub fn need<H: DisplayHost>(s: &mut H, on: &[&Item]) -> bool {
         let waker = s.waker();
         let attached = &mut s.display_mut().attached;
         let cache = attached.cache.get_or_insert_with(|| ImageCache::new(waker));
-        attached.known.insert((*item).clone(), bytes.map(|bytes| cache.load(bytes)));
+        attached.known.insert((*item).clone(), bytes.map(|bytes| Picture::new(cache.load(bytes))));
         changed = true;
     }
     changed
