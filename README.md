@@ -42,8 +42,9 @@ What it does today:
   changed there, by you and by an agent at the same time. Each is an ordinary file, and `+` on the canvas makes a new one.
 - **Text box.** Markdown is formatted while you type, and sent as you typed it. `@` names threads and models, and `/` lists
   the app's commands with what each does. Ctrl+S puts a draft aside for later, and the up arrow brings back earlier
-  messages. What you wrote and didn't send is still there after the window was closed or crashed. The microphone
-  dictates through [Hex](https://anoma.ly/hex/), when that runs on this computer.
+  messages. What you wrote and didn't send is still there after the window was closed or crashed, and so is what you
+  typed in a file that isn't saved. The microphone dictates through [Hex](https://anoma.ly/hex/), when that runs on this
+  computer.
 - **Voice.** Beside the microphone is a button that switches a conversation to voice: you talk, and the agent's answers are
   read out. A bar takes the text box's place, and while the microphone is on, a line over every other page says so. All of
   it runs on your computer. It needs [Hex](https://anoma.ly/hex/), PipeWire, and a voice, which the settings download when you
@@ -130,6 +131,7 @@ plugin's folder in the server's `opencode.json`:
   here, and the display offers to open it in another program. The process finds fonts in the folders of the system and in
   the usual ones of the user, also through links there, but not in others that a file of fontconfig names. Such a file
   is ignored when a link leads to it.
+- A crash takes what is still open in the page of an editor, such as a cell that you are typing in.
 - The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
   is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
 - A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
@@ -142,6 +144,10 @@ plugin's folder in the server's `opencode.json`:
   rule, and doesn't offer it when it isn't known what the rule covers or what will run.
 - When the connection breaks while an editor saves, and somebody else changes the same file before it is back, a line can
   end up with an older text if the lines next to it say the same. It is rare, and nothing says so.
+- Two windows that are open on the same question of a Worker can both send an answer when Enter is pressed in both within a
+  moment. The second one then goes into the work that the first began.
+- An agent that takes a task up itself right after your start can choose or replace its role, model and place without a
+  warning. Its rights and its check are always said beside the start buttons.
 - An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a
   command, such as a `cd`, or a formatter changes the file after it was written, the card doesn't say so.
 - What an agent runs, runs as you. A command that you allow can read what you can read, also the password of the app's own
@@ -159,7 +165,7 @@ plugin's folder in the server's `opencode.json`:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --features opencode/live,delivery/live,overview/live,pointing/live --locked -- -D warnings
 cargo test --workspace --locked
-cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery --locked -- -D warnings   # the phone runs them in its browser
+cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery --exclude phone-server --locked -- -D warnings   # the phone runs them in its browser
 cargo test -p opencode --features live --test live --locked   # with a real server: needs bun, and `bun install` in team/
 cargo test -p delivery --features live --test live --locked   # the same, with the program that delivers to agents
 cargo test -p overview --features live --test live --locked   # the same, with the tracker too: build it first (tracker/README.md)

@@ -1,0 +1,26 @@
+[package]
+name = "phone-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "projectile-committing-phone"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.23"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+opencode.workspace = true
+ring = "0.17"
+rustix = { version = "1", features = ["fs", "process"] }
+serde.workspace = true
+serde_json.workspace = true
+subtle = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tracker.workspace = true
+types.workspace = true
+ureq = "3"

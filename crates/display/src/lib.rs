@@ -15,6 +15,7 @@ use types::{Command, Item, Profile, Refusal, Ticket, Time, Update, tracker};
 mod canvas;
 mod changes;
 mod comment;
+pub mod copies;
 mod files;
 mod folder;
 mod frame;
@@ -64,7 +65,8 @@ pub struct State {
     changes: changes::All,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
-    comment: Option<comment::Writing>,
+    comments: comment::Comments,
+    copies: copies::Copies,
     /// What stands in the dialog over the window, and in which session.
     over: Option<(String, Item)>,
     /// On which side the sheet with what can be opened is, by session.
@@ -150,6 +152,11 @@ pub trait DisplayHost: Host {
     /// Attaches to a terminal of the harness by its id (`crates/opencode/src/terminal.rs`).
     #[cfg(not(target_arch = "wasm32"))]
     fn terminal(&self, id: &str, config: TerminalConfig) -> Result<TerminalSession, String>;
+
+    /// Whether the user can change files here.
+    fn writes(&self) -> bool {
+        true
+    }
 
     /// Whether another part has a view for files with this name, such as a PDF or a document. It comes before the views
     /// here, and saves the file itself.
@@ -540,7 +547,7 @@ pub fn forget<H: DisplayHost>(s: &mut H, session: &str) {
     state.plus.remove(session);
     state.went.retain(|(of, _), _| of != session);
     state.over.take_if(|(over, _)| over == session);
-    state.comment.take_if(|comment| comment.session == session);
+    state.comments.forget(session);
 }
 
 /// What to say above the text box: why the display that is on screen may be out of date.
@@ -763,7 +770,8 @@ pub fn key<H: DisplayHost>(s: &mut H, ev: &KeyEvent, _: &mut Tx) -> bool {
 
 /// Closes the comment or the dialog, whichever is on top. Returns whether there was one.
 fn close_over<H: DisplayHost>(s: &mut H) -> bool {
-    if s.display_mut().comment.take().is_some() {
+    let here = s.here();
+    if here.is_some_and(|here| s.display_mut().comments.take(&here).is_some()) {
         return true;
     }
     let there = s.display().over.is_some();
@@ -793,26 +801,63 @@ pub fn saving<H: DisplayHost>(s: &H) -> Vec<String> {
     s.display().files.saving()
 }
 
-/// What to keep for the next window, and as which part ([`host::Host::keep`]): what the user typed and no file has, the
-/// addresses of their pages, and where pages went on to. Nothing before what an earlier window kept was taken in: that has to stay as it is.
+/// What to keep for the next window, and as which part ([`host::Host::keep`]): what the user typed and no file has, comments
+/// that aren't in a message, the addresses of their pages, and where pages went on to. Nothing before what an earlier window kept was taken in: that has to stay as it is.
 pub fn to_keep<H: DisplayHost>(s: &H) -> Vec<(&'static str, Value)> {
     let state = s.display();
+    keeping(s, &state.files.to_keep(), &state.comments.to_keep())
+}
+
+/// Whether [`to_keep`] has what was typed.
+pub fn keeps<H: DisplayHost>(s: &H) -> bool {
+    s.display().keeps_in.is_some()
+}
+
+/// The window has copies of all that was typed ([`copies`]), so what an earlier one kept of it goes. Otherwise it would come
+/// back beside a later copy.
+pub fn copied<H: DisplayHost>(s: &mut H) {
+    let holds = |kept: &Value, what: &str| kept[what].as_array().is_some_and(|all| !all.is_empty());
+    let kept = s.display().keeps_in.and_then(|place| s.kept(place));
+    if kept.is_some_and(|kept| holds(kept, "unsaved") || holds(kept, "comments")) {
+        keeping(s, &[], &[]).into_iter().for_each(|(part, kept)| s.keep(part, kept));
+    }
+}
+
+fn keeping<H: DisplayHost>(s: &H, unsaved: &[files::Left], comments: &[comment::Words]) -> Vec<(&'static str, Value)> {
+    let state = s.display();
     let Some(place) = state.keeps_in else { return Vec::new() };
-    let (unsaved, pages) = (state.files.to_keep(), state.mine.to_keep(&state.canvases));
-    let kept = json!({"unsaved": unsaved, "pages": pages, "moved": state.moved_to_keep()});
+    let pages = state.mine.to_keep(&state.canvases);
+    let kept = json!({"unsaved": unsaved, "comments": comments, "pages": pages, "moved": state.moved_to_keep()});
     // Once the first place can be read, the second has nothing that isn't in the first.
     let done = place == PART && s.kept(BESIDE).is_some_and(|kept| !kept.is_null());
     [(place, kept)].into_iter().chain(done.then_some((BESIDE, Value::Null))).collect()
 }
 
-/// What [`to_keep`] made.
-#[derive(Deserialize)]
+/// What [`to_keep`] made. An older version kept neither comments nor where pages went.
+#[derive(Default, Deserialize)]
 struct Kept {
     unsaved: Vec<files::Left>,
+    #[serde(default)]
+    comments: Vec<comment::Words>,
     pages: HashMap<String, Mine>,
-    /// An older version kept none.
     #[serde(default)]
     moved: Vec<Moved>,
+}
+
+fn take_in<H: DisplayHost>(s: &mut H, kept: Kept) {
+    let now = s.now();
+    let Kept { unsaved, comments, pages, moved } = kept;
+    let state = s.display_mut();
+    state.files.restore(unsaved, now);
+    state.mine.0.extend(pages);
+    state.moved.extend(moved);
+    let on = state.comments.restore(comments);
+    if !on.is_empty() {
+        s.say(format!(
+            "A comment that you didn't finish is still there. It shows when you open its file: {}",
+            on.join(", ")
+        ));
+    }
 }
 
 /// Takes in what an earlier window left, once there is a connection to save it with.
@@ -820,14 +865,11 @@ fn restore<H: DisplayHost>(s: &mut H) {
     if std::mem::replace(&mut s.display_mut().restored, true) {
         return;
     }
-    let now = s.now();
     let mut places = [PART, BESIDE].into_iter().filter(|part| {
         let Some(kept) = s.kept(part).filter(|kept| !kept.is_null()).cloned() else { return true };
         match serde_json::from_value::<Kept>(kept) {
-            Ok(Kept { unsaved, pages, moved }) => {
-                s.display_mut().files.restore(unsaved, now);
-                s.display_mut().mine.0.extend(pages);
-                s.display_mut().moved.extend(moved);
+            Ok(kept) => {
+                take_in(s, kept);
                 true
             }
             Err(problem) => {

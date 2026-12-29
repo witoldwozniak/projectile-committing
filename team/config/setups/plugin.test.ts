@@ -56,14 +56,14 @@ async function started(broken?: string) {
 	}
 	const stop = (await plugin.setup(context as any)) as () => void
 	const decide = async (command: string) => {
-		const call = { id: `call-${command}`, tool: "shell", input: { command } }
+		const call = { id: `call-${command}`, sessionID: "ses_one", tool: "shell", input: { command } }
 		await hooks.get("tool.execute.before")?.(call)
 		const event = { action: "shell", resources: [command], sessionID: "ses_one", source: { id: call.id }, effect: "allow", message: "" }
 		await hooks.get("permission.evaluate")!(event)
 		return event
 	}
 	const look = () => methods.look!({}, { error: (_: string, message: string) => new Error(message) })
-	return { stop, decide, look, order, breaks, there }
+	return { stop, decide, look, order, breaks, there, hooks }
 }
 
 test("what decides is there before all else", async () => {
@@ -160,3 +160,39 @@ test("what a file of the settings said isn't forgotten while it can't be read", 
 	await first.remember()
 	expect(await denied(fresh())).toBeUndefined()
 })
+
+test("two agents that start the same command each get their own shell, whichever OpenCode prepares first", async () => {
+	const { stop, hooks } = await started()
+	const command = 'echo "here $OPENCODE_SESSION_ID"'
+	const call = (id: string, sessionID: string) => ({ id, sessionID, tool: "shell", input: { command } })
+	const [one, two] = [call("call_0", "ses_one"), call("call_0", "ses_two")]
+	for (const each of [one, two]) await hooks.get("tool.execute.before")!(each)
+	/** OpenCode doesn't say for which session it makes a shell. */
+	const prepared = async () => {
+		const event = { command, cwd: home, shell: "/bin/bash", timeout: 0, env: { PATH: process.env.PATH, HOME: home } as Record<string, string | undefined> }
+		await hooks.get("shell.create.before")!(event)
+		return event
+	}
+	const run = async ({ shell, env }: Awaited<ReturnType<typeof prepared>>, session: string) => {
+		const child = Bun.spawn([shell, "-c", command], { cwd: home, env: { ...env, OPENCODE_SESSION_ID: session }, stdout: "pipe", stderr: "pipe" })
+		return (await new Response(child.stdout).text()) + (await new Response(child.stderr).text())
+	}
+	const [first, second] = [await prepared(), await prepared()]
+	expect(await run(first, "ses_two")).toBe("here ses_two\n")
+	// The end of one, also a refused one, takes nothing from the other.
+	await hooks.get("tool.execute.after")!({ ...two, status: "error" })
+	expect(await run(second, "ses_one")).toBe("here ses_one\n")
+	await hooks.get("tool.execute.after")!({ ...one, status: "error" })
+	// One that ended well may still start its command in the background, also when the last one was refused.
+	for (const each of [one, two]) await hooks.get("tool.execute.before")!(each)
+	const background = await prepared()
+	await hooks.get("tool.execute.after")!({ ...one, status: "completed", result: {} })
+	await hooks.get("tool.execute.after")!({ ...two, status: "error" })
+	expect(await run(background, "ses_one")).toBe("here ses_one\n")
+	// Once all of them ended, nothing of them can start any more.
+	for (const each of [one, two]) await hooks.get("tool.execute.before")!(each)
+	const late = await prepared()
+	for (const each of [one, two]) await hooks.get("tool.execute.after")!({ ...each, status: "error" })
+	expect(await run(late, "ses_one")).toContain("only OpenCode can start this shell")
+	stop()
+}, 15_000)
