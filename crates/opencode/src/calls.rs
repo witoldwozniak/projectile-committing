@@ -30,7 +30,7 @@ use crate::computer::Computer;
 use crate::engine::{PAGE, now, plain};
 use crate::files;
 use crate::going_back::{self, Lost};
-use crate::guard::{self, Loading, Looked, Shared, Stopped, guard};
+use crate::guard::{self, Answers, Loading, Looked, Shared, Stopped, guard};
 use crate::halts::{Details, Note};
 use crate::outdated;
 use crate::permissions;
@@ -291,10 +291,10 @@ pub(crate) enum Why {
 /// What came back.
 pub(crate) enum Heard {
     Update(Update),
-    /// These files with settings kept a new conversation in `directory` from getting its agent. None: it got one.
-    Nameless {
+    /// Who answers in a new conversation in `directory` where the person picked nobody.
+    Answers {
         directory: String,
-        files: Vec<String>,
+        answers: Answers,
     },
     /// The message `id` wasn't sent.
     NotSent {
@@ -916,24 +916,22 @@ async fn read_already(server: &Server, session: &str, message: &str) -> Option<R
 async fn start(server: &Server, shared: &Shared, new: New) -> Vec<Heard> {
     let (session, id) = (new.session.clone(), new.prompt.id.clone().expect("every message has one"));
     match create(server, shared, new).await {
-        Ok((info, looked, nameless)) => {
+        Ok((info, looked, answers)) => {
             let told = [Incoming::Created(info, None), Incoming::PromptAccepted { session, id }];
             let told = told.map(Heard::Incoming).into_iter().chain(looked.map(Heard::Settings));
-            told.chain(nameless.map(|(directory, files)| Heard::Nameless { directory, files })).collect()
+            told.chain(answers).collect()
         }
         Err(Stopped::Wire(error)) => vec![Heard::Incoming(Incoming::SendFailed { session, id, error })],
         Err(stopped) => vec![Heard::NotSent { session, id, why: stopped.why() }],
     }
 }
 
-/// A folder and the files with settings there for which a conversation got no agent. None when it has one.
-type Nameless = (String, Vec<String>);
-
+/// The new session, and what else the window hears of it.
 async fn create(
     server: &Server,
     shared: &Shared,
     new: New,
-) -> Result<(theirs::SessionInfo, Option<Looked>, Option<Nameless>), Stopped> {
+) -> Result<(theirs::SessionInfo, Option<Looked>, Option<Heard>), Stopped> {
     let New { session, place, parent, permissions, mut prompt } = new;
     let id = prompt.id.clone().expect("every message has one");
     let directory = match place {
@@ -947,7 +945,7 @@ async fn create(
             server.create_worktree(&place.project_id, &of, branch.as_deref()).await?
         }
     };
-    let (mut looked, mut nameless) = (None, None);
+    let (mut looked, mut answers) = (None, None);
     let mut body = json!({"id": session, "location": {"directory": directory}});
     if let Some(parent) = &parent {
         body["parentID"] = parent.as_str().into();
@@ -961,13 +959,11 @@ async fn create(
     // OpenCode takes its default agent for a session without one, and never says which that is. The window has to know it. A
     // thread isn't the person's to talk in, so that agent isn't meant for it.
     if prompt.agent.is_none() && parent.is_none() {
-        let (agent, files) = match guard::agent_for_new(server, shared, &directory, &id).await? {
-            guard::Answers::Agent(agent) => (Some(agent), Some(Vec::new())),
-            guard::Answers::Unreadable(files) => (None, Some(files)),
-            guard::Answers::Unknown => (None, None),
-        };
-        prompt.agent = agent;
-        nameless = files.map(|files| (directory.clone(), files));
+        let told = guard::agent_for_new(server, shared, &directory, &id).await?;
+        if let Answers::Agent(agent) = &told {
+            prompt.agent = Some(agent.clone());
+        }
+        answers = Some(Heard::Answers { directory: directory.clone(), answers: told });
     }
     if let Some(agent) = prompt.agent.take() {
         body["agent"] = agent.into();
@@ -993,7 +989,7 @@ async fn create(
         Ok(server.get(&at(&session, "")).await?)
     };
     match first.await {
-        Ok(info) => Ok((parse_session(&info["data"]), looked, nameless)),
+        Ok(info) => Ok((parse_session(&info["data"]), looked, answers)),
         Err(stopped) => {
             // Nothing was said in it. When the answer got lost, the message may be there, so it stays.
             if !matches!(&stopped, Stopped::Wire(error) if !never_arrived(error)) {
