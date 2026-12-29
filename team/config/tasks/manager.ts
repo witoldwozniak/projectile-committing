@@ -68,6 +68,10 @@ interface Followed {
 	taken: (keyof Rights)[]
 	/** Whether the task was put back for later since. Then this Worker is through, until the user has it go on. */
 	back: boolean
+	/** Whether the task is open, done, failed or put back, */
+	phase: string
+	/** and the change with which that, or what it gives, became as it is. */
+	turned: number | undefined
 	/** Whether one went by unseen. The tracker keeps only the last one, so nobody can say what it was. */
 	missed: boolean
 }
@@ -92,6 +96,9 @@ export interface Standing {
 	goal?: string
 	/** What the tracker calls it. A Worker that ended its task itself still "runs", because it may answer. */
 	state?: string
+	/** Another one each time that the task goes on, ends or gives something else, and with each stop and start of the user. Nothing
+	 * when that isn't known: then no earlier word of the user counts. */
+	mark?: string
 }
 
 /** What the user last said about a task, in an event of their own. No agent can make or change one. */
@@ -663,13 +670,16 @@ export class Manager {
 			if (isUser(changed.by)) taken.delete(what)
 			if (takesAway(what, known.had, last)) taken.add(what)
 		}
-		this.#followed.set(id, { ...known, revision, history, last, taken: [...taken], back: known.back || fields.state === "next", missed: known.missed || known.history !== history || known.revision !== changed_from })
+		const missed = known.history !== history || known.revision !== changed_from
+		const phase = phaseOf(fields)
+		const turned = missed || phase !== known.phase || RIGHTS.some((what) => !same(last[what], known.last[what])) ? revision : known.turned
+		this.#followed.set(id, { ...known, phase, turned, revision, history, last, taken: [...taken], back: known.back || fields.state === "next", missed: known.missed || missed })
 		this.#unwritten.add(id)
 	}
 
 	/** A new Worker's changes count from the save that names it. When only a later one was seen, some may have gone by. */
 	#begin({ task, session, had }: Beginning, { revision, fields }: Pick<Kept<Task>, "revision" | "fields">, missed: boolean) {
-		this.#followed.set(task, { session, revision, history: this.tracker.history, last: rightsOf(fields), had, taken: RIGHTS.filter((what) => takesAway(what, had, fields)), back: fields.state === "next", missed })
+		this.#followed.set(task, { session, revision, history: this.tracker.history, last: rightsOf(fields), had, taken: RIGHTS.filter((what) => takesAway(what, had, fields)), back: fields.state === "next", phase: phaseOf(fields), turned: revision, missed })
 		this.#unwritten.add(task)
 	}
 
@@ -679,7 +689,7 @@ export class Manager {
 		const known = this.#followed.get(id)
 		// Something newer came meanwhile, and that counts.
 		if (known?.history === history && known.revision > revision) return
-		const now: Followed = { session: fields.session!, revision, history, last: rightsOf(fields), had: rightsOf(had), taken: RIGHTS.filter((what) => takesAway(what, had, fields)), back, missed: false }
+		const now: Followed = { session: fields.session!, revision, history, last: rightsOf(fields), had: rightsOf(had), taken: RIGHTS.filter((what) => takesAway(what, had, fields)), back, phase: phaseOf(fields), turned: known?.turned ?? revision, missed: false }
 		if (known && same(known, now)) return
 		this.#followed.set(id, now)
 		this.#unwritten.add(id)
@@ -716,7 +726,9 @@ export class Manager {
 			const over = await this.#isOver(worker.session, worker.task)
 			const record = await this.#task(worker.task)
 			if (!record) return { ...worker, now: "ended", why: REMOVED }
-			const about = { ...worker, goal: record.fields.goal, state: record.fields.state }
+			const followed = this.#followed.get(worker.task)
+			const mark = followed?.turned !== undefined && `${followed.history} ${followed.turned} ${(await this.#word(worker.task))?.revision ?? 0}`
+			const about = { ...worker, goal: record.fields.goal, state: record.fields.state, ...(mark && { mark }) }
 			if (over) return { ...about, now: "ended", why: over }
 			const pass = await this.#mayRun(record, undefined, "same")
 			return pass instanceof Pass ? { ...about, now: "runs", why: "" } : { ...about, now: "less", why: pass }
@@ -1967,6 +1979,8 @@ const withWorker = (task: Kept<Task>, made: Made | undefined): Kept<Task> => (ta
 const letter = (_: Pass, as: string, id: string, to: object, text: string): Step => ({ save: { as, id, fields: { to, text } } })
 
 const beginningOf = ({ task, revision, fields }: Plan): Beginning => ({ task, session: fields.session, from: revision, had: rightsOf(fields) })
+/** One that waits for the user is open like one that is worked on. */
+const phaseOf = ({ state }: Pick<Task, "state">) => (state === "needs_user" ? "working" : state)
 const rightsOf = ({ agent, permissions, place }: Rights): Rights => ({ agent, ...(permissions && { permissions }), place })
 /** Whether two values say the same, whatever the order of their parts. */
 const same = (a: unknown, b: unknown): boolean =>

@@ -108,3 +108,27 @@ test("nor after the Worker ended it, the user put it back, removed it, gave it t
 		await change(task, { state: "failed" }, "failed").catch(() => {})
 	}
 }, LIMIT)
+
+test("what the user lets go on is held back again at the next limit and the next end, also when all of it is quick", async () => {
+	const { folder, beats, task, automation } = await working("again", slow)
+	const rpc = (method: string, input: object) => world.call("POST", `rpc/projectile-committing.setups/${method}?location%5Bdirectory%5D=${encodeURIComponent(folder)}`, { input })
+	const saw = { id: automation, runs: `echo x >> ${beats}`, when: "every 1 minute" }
+	const steps: Record<string, () => Promise<unknown>> = {
+		"accept_edits": () => change(task, { permissions: "accept_edits" }),
+		"ask_first": () => change(task, { permissions: "ask_first" }),
+		"the stop": () => change(task, { state: "failed" }, "failed"),
+		"a start and a stop right after it": async () => {
+			await change(task, { state: "working" }, "started")
+			await change(task, { state: "failed" }, "failed")
+		},
+	}
+	let ran = 0
+	for (const [name, step] of Object.entries(steps)) {
+		await step()
+		await run(automation)
+		expect([name, lines(beats)]).toEqual([name, ran])
+		const answer = await rpc("let_go", saw)
+		await run(automation)
+		expect([name, lines(beats), answer]).toEqual([name, ++ran, expect.anything()])
+	}
+}, LIMIT)

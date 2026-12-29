@@ -288,3 +288,72 @@ test("a new Worker is measured by what it began with itself, also when the task 
 		await fake.stop()
 	}
 })
+
+test("each turn of a task has a mark of its own, whoever looks when, and nothing else changes it", async () => {
+	const fake = pretend("marks", () => 0)
+	const { records } = fake
+	let position = 1
+	const change = (fields: object, by: "user" | { agent: string } = "user") => {
+		const now = records.records.get(TASK)!
+		expect(records.save(by, TASK, now.revision, { ...now.fields, ...fields })).toHaveProperty("record")
+	}
+	let events = 0
+	const says = (what: string) => records.save("user", `event_${++events}`, 0, { project: PROJECT, task: TASK, who: "user", what, text: "x", at: Date.now() })
+	const agent = { agent: COORDINATOR }
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		records.save("user", TASK, 0, { project: PROJECT, goal: "x", check: "x", position, state: "working", agent: "builder", permissions: "full_access", place: { folder } })
+		await fake.manager.look()
+		await Bun.sleep(50)
+		const worker = (records.records.get(TASK)!.fields as Task).session!
+		const mark = async () => (await fake.manager.standing(worker))!.mark ?? expect.unreachable("there is no mark")
+		const marks = [await mark()]
+		const turns: [string, () => unknown][] = [
+			["lowered", () => change({ permissions: "ask_first" })],
+			["raised", () => change({ permissions: "full_access" })],
+			["lowered again", () => change({ permissions: "ask_first" })],
+			["done", () => change({ state: "done" }, agent)],
+			["working", () => change({ state: "working" }, agent)],
+			["done again", () => change({ state: "done" }, agent)],
+			["there and back unseen", () => (change({ state: "working" }, agent), change({ state: "done" }, agent))],
+			["a late stop of the user", () => says("failed")],
+		]
+		for (const [name, turn] of turns) {
+			turn()
+			const now = await mark()
+			expect([name, marks.includes(now)]).toEqual([name, false])
+			marks.push(now)
+			change({ position: ++position })
+			expect([name, await mark()]).toEqual([name, now])
+			// The look may put right what an agent did, which is a turn too.
+			await fake.manager.look()
+			const looked = await mark()
+			marks.push(looked)
+			fake.load()
+			expect([`${name}, after a restart`, await mark()]).toEqual([`${name}, after a restart`, looked])
+		}
+	} finally {
+		await fake.stop()
+	}
+})
+
+test("a task that waits for the user is still in the same turn", async () => {
+	const fake = pretend("waits", () => 0)
+	const { records } = fake
+	try {
+		records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+		records.save("user", TASK, 0, { project: PROJECT, goal: "x", check: "x", position: 1, state: "working", agent: "builder", permissions: "full_access", place: { folder } })
+		await fake.manager.look()
+		await Bun.sleep(50)
+		const { session } = records.records.get(TASK)!.fields as Task
+		const { mark } = (await fake.manager.standing(session!))!
+		expect(mark).toBeString()
+		for (const state of ["needs_user", "working"]) {
+			const now = records.records.get(TASK)!
+			records.save({ agent: session! }, TASK, now.revision, { ...now.fields, state })
+			expect(await fake.manager.standing(session!)).toMatchObject({ mark })
+		}
+	} finally {
+		await fake.stop()
+	}
+})

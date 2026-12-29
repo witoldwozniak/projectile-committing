@@ -4,7 +4,7 @@ import { beforeEach, expect, test } from "bun:test"
 import { type Automation, Automations, HELD, type Held, type Rights, type Standing } from "./automations.ts"
 
 const automation = (about: Partial<Automation> = {}): Automation => ({ id: "aut_1", name: "Beat", projectID: "one", sessionID: "ses_worker", directory: "/one", trigger: { type: "every", every: "1 minute" }, action: { type: "shell", command: "echo x" }, status: "active", runCount: 3, ...about })
-const standing = (now: Standing["now"]): Standing => ({ task: "task_1", session: "ses_worker", goal: "Light the lamps", now, why: `It says ${now}.` })
+const standing = (now: Standing["now"]): Standing => ({ task: "task_1", session: "ses_worker", goal: "Light the lamps", now, mark: now, why: `It says ${now}.` })
 
 let kept: Map<string, unknown>
 let all: Automation[]
@@ -141,6 +141,80 @@ test("the user lets it go on until the task ends the next time", async () => {
 	await one.look()
 	expect(await one.refused(all[0]!)).toContain("held back")
 	expect(told.length).toBe(2)
+})
+
+test("what the user lets go on counts for that end or limit of the task alone", async () => {
+	const saw = { runs: "echo x", when: "every 1 minute" }
+	const says = (now: Standing["now"], mark: string) => (tasks.ses_worker = { ...standing(now), mark })
+	says("less", "accept_edits")
+	await one.look()
+	expect(await one.letGo("aut_1", saw)).toBeUndefined()
+	expect(await one.refused(all[0]!)).toBeUndefined()
+	// Nobody looks in between, and it says the same words.
+	for (const [now, mark] of [["less", "ask_first"], ["ended", "stopped at 4"], ["ended", "stopped at 9"]] as const) {
+		says(now, mark)
+		expect([mark, await one.refused(all[0]!)]).toEqual([mark, expect.stringContaining("held back")])
+		expect(await one.letGo("aut_1", saw)).toBeUndefined()
+		expect([mark, await one.refused(all[0]!)]).toEqual([mark, undefined])
+	}
+	// Nor does it cover what is taken away in the conversation after that.
+	const rule = (effect: "allow" | "ask") => ({ action: "*", resource: "*", effect })
+	rights = { ses_worker: [[rule("allow")], []] }
+	says("ended", "stopped at 12")
+	await one.look()
+	expect(await one.letGo("aut_1", saw)).toBeUndefined()
+	expect(await one.refused(all[0]!)).toBeUndefined()
+	rights = { ses_worker: [[rule("allow")], [rule("ask")]] }
+	expect(await one.refused(all[0]!)).toContain("held back")
+})
+
+test("where it isn't known which end it was, nothing is let go, but one of a task that was removed is", async () => {
+	const saw = { runs: "echo x", when: "every 1 minute" }
+	const { mark: _, ...unmarked } = standing("ended")
+	tasks.ses_worker = unmarked
+	await one.look()
+	expect(await one.letGo("aut_1", saw)).toContain("isn't known when")
+	expect(await one.refused(all[0]!)).toContain("held back")
+	const { goal: __, ...removed } = unmarked
+	tasks.ses_worker = removed
+	expect(await one.letGo("aut_1", saw)).toBeUndefined()
+	expect(await one.refused(all[0]!)).toBeUndefined()
+})
+
+test("a stop that is written down in two steps is one end", async () => {
+	tasks.ses_worker = { ...standing("ended"), mark: "the event" }
+	expect(await one.refused(all[0]!)).toContain("held back")
+	tasks.ses_worker = { ...standing("ended"), mark: "and the task", why: "It says so." }
+	await one.look()
+	expect(told.map(({ why }) => why)).toEqual(["It says so."])
+	expect(await one.letGo("aut_1", { runs: "echo x", when: "every 1 minute" })).toBeUndefined()
+	expect(await one.refused(all[0]!)).toBeUndefined()
+})
+
+test("the user isn't taken at their word for a task that ended after they looked, or when nobody can tell", async () => {
+	const saw = { runs: "echo x", when: "every 1 minute" }
+	tasks.ses_worker = standing("less")
+	await one.look()
+	tasks.ses_worker = standing("ended")
+	expect(await one.letGo("aut_1", saw)).toContain("changed since")
+	expect((await one.held())[0]!.why).toBe("It says ended.")
+	// Another end with the same words.
+	tasks.ses_worker = { ...standing("ended"), mark: "another" }
+	expect(await one.letGo("aut_1", saw)).toContain("changed since")
+	// The task goes on, but with less.
+	rights = { ses_worker: [[{ action: "*", resource: "*", effect: "allow" }], []] }
+	await one.made("aut_1", "ses_worker")
+	rights = { ses_worker: [[{ action: "*", resource: "*", effect: "ask" }], []] }
+	tasks.ses_worker = standing("runs")
+	expect(await one.letGo("aut_1", saw)).toContain("changed since")
+	expect((await one.held())[0]!.why).toContain("was taken away since it made this")
+	tasks.ses_worker = standing("unknown")
+	expect(await one.letGo("aut_1", saw)).toContain("can't be told")
+	expect(await one.refused(all[0]!)).toContain("held back")
+	tasks.ses_worker = standing("ended")
+	expect(await one.letGo("aut_1", saw)).toContain("changed since")
+	expect(await one.letGo("aut_1", saw)).toBeUndefined()
+	expect(await one.refused(all[0]!)).toBeUndefined()
 })
 
 test("what the user lets go on is what they saw", async () => {

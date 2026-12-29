@@ -64,8 +64,9 @@ stopped at the first thing that it does:
 
 A run that is going when the task ends goes to its end. OpenCode's own pause doesn't end it either.
 
-The user lets go on what they saw. When it was changed since, it stays held back and is shown again. It counts until the task
-ends the next time.
+The user lets go on what they saw: what runs, and for which end or limit of the task. When either was changed since, it stays
+held back and is shown again. So it counts until the task goes on, ends or gives something else the next time, or until something
+is taken away in the conversation.
 
 ## A sign-in for agents at Proton Pass
 
