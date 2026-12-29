@@ -1,14 +1,46 @@
 // Where the team and the window keep everything, and the move from the folder that it had under the program's old name.
 
 import { Database } from "bun:sqlite"
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { hold } from "./control.ts"
 import { Problem } from "./problem.ts"
 
 export const HOME = join(homedir(), ".local/share/projectile-committing")
 export const OLD_HOME = join(homedir(), ".local/share/command-center-team")
+
+/** Lets nobody but the user into the folder, which one from an older version or a copy may do. What the user has to know about it. */
+export function narrow(home = HOME): string | undefined {
+	const isOpen = () => (statSync(home).mode & 0o077) !== 0
+	if (!isOpen()) return
+	try {
+		chmodSync(home, 0o700)
+		// Some disks take it and do nothing.
+		if (isOpen()) throw new Error("its disk doesn't keep who may get in")
+	} catch (error) {
+		return `Other users of this computer can get into ${home}, which has your conversations, and that can't be changed: ${error instanceof Error ? error.message : error}`
+	}
+	return `Other users of this computer could get into ${home}, which has your conversations. Now only you can.`
+}
+
+/** A folder for agents' temporary files that nobody else can look into. It is where all of them are, so that the system clears it
+ * away like the others and paths stay short. */
+export function ownTemporary(where = tmpdir()): string {
+	// The user's settings may name a folder that isn't there. OpenCode would make it, and other programs count on that.
+	mkdirSync(where, { recursive: true })
+	const own = join(where, `projectile-committing-${process.getuid!()}`)
+	try {
+		mkdirSync(own, { mode: 0o700 })
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+		const there = lstatSync(own)
+		// Everybody can make a folder there, also one of this name.
+		if (!there.isDirectory() || there.uid !== process.getuid!()) return mkdtempSync(join(where, "projectile-committing-"))
+		chmodSync(own, 0o700)
+	}
+	return own
+}
 
 /** Stands in the folder from before it is moved until everything in it is right. A move that was cut off goes on. */
 const MOVING = "moving"

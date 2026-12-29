@@ -367,6 +367,48 @@ fn a_message_that_nobody_read_moves_too_when_its_conversation_is_deleted() {
     }
 }
 
+/// The adapter's reason can tell whose the attempt is, and the news that it is gone comes right behind it.
+#[test]
+fn what_comes_back_from_an_attempt_that_is_deleted_names_no_model_and_keeps_its_text() {
+    for (session, is_attempt) in [("ses_duel_a", true), ("ses_a", false)] {
+        let mut app = app();
+        let info = json!({
+            "id": session, "title": "Light it", "location": {"directory": "/work"}, "time": {"created": 1, "updated": 1},
+            "model": {"id": "wide", "providerID": "garden"},
+        });
+        knows(&mut app, opencode::testing::parse_session(&info));
+        app.ask(types::Command::Open { session: session.into(), directory: "/work".into() });
+        for text in ["Refused", "Unread"] {
+            let prompt = types::Prompt { id: format!("msg_{text}"), text: text.into(), ..types::Prompt::default() };
+            app.ask(types::Command::Send { session: session.into(), prompt, when: When::Now });
+        }
+        listen(&mut app);
+        let mut error = refused();
+        let message = Some("The model wide of garden isn't there".to_owned());
+        error.kind = opencode::testing::WireKind::Status { status: 400, tag: None, message };
+        app.agents.hear(Incoming::SendFailed { session: session.into(), id: "msg_Refused".into(), error });
+        app.agents.hear_event("session.deleted", &json!({"sessionID": session}));
+        app.take_in();
+        let back: Vec<_> = app
+            .news
+            .iter()
+            .filter_map(|update| match update {
+                types::Update::NotSent { text, why, .. } => Some((text.as_str(), why.words())),
+                types::Update::Gone(gone) if gone == session => Some(("gone", "")),
+                _ => None,
+            })
+            .collect();
+        let whys = if is_attempt {
+            ["It didn't work. The reason is hidden until you have chosen in the duel."; 2]
+        } else {
+            ["The model wide of garden isn't there", "The conversation was deleted before the agent read it."]
+        };
+        assert_eq!(back, [("Refused", whys[0]), ("Unread", whys[1]), ("gone", "")], "{session}");
+        listen(&mut app);
+        assert!(app.store.is_gone(session));
+    }
+}
+
 /// The window asks for something while it hears of the first, and what comes in then is heard later.
 #[test]
 fn a_message_that_nobody_read_moves_too_when_two_conversations_are_deleted_one_after_the_other() {
@@ -1940,7 +1982,8 @@ fn a_canvas_this_app_does_not_understand_is_said() {
 }
 
 fn follow(app: &mut App, link: &str) {
-    session_view::TimelineHost::open_link(app, link, &mut Tx::default());
+    let session = app.here().to_owned();
+    crate::parts::display::follow(app, &session, link, None, false, &mut Tx::default());
 }
 
 fn files_open_on_the_display(app: &mut App) {
@@ -2358,6 +2401,16 @@ fn closes_with_a_change(answers: std::rc::Rc<std::cell::Cell<bool>>) -> App {
     app.tracker = Box::new(Late(answers, Vec::new()));
     app.save(a_reaction());
     app
+}
+
+/// Whatever a part says while nothing else happens is on the screen at once, and not after the next move of the mouse.
+#[test]
+fn what_a_part_says_is_drawn_at_once() {
+    let (mut app, tx) = (app(), &mut Tx::default());
+    (0..3).for_each(|at| _ = app.poll(f64::from(at), tx));
+    assert!(!app.poll(3.0, tx), "nothing happens");
+    host::Host::say(&mut app, "It took too long.".into());
+    assert!(app.poll(4.0, tx) && !app.poll(5.0, tx), "once is enough");
 }
 
 #[test]
@@ -3062,9 +3115,13 @@ fn typed_in(file: &str, text: &str) -> (App, std::path::PathBuf) {
 
 #[test]
 fn what_was_typed_a_second_before_a_crash_is_in_the_next_window() {
+    let start = Instant::now();
     let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
-    // By the window's clock. How long the disk takes then is another matter, on a computer that is busy with other tests.
-    app.poll(0.75, &mut Tx::default());
+    // Nothing else happens, and the window wakes when it asked for it. How long the disk takes then is another matter.
+    let left = crate::crash::left(&app).expect("it looks again by itself");
+    // The test begins the window's time anew several times, so what it took so far can come on top.
+    assert!(left <= 0.75 + start.elapsed().as_secs_f64(), "{left}");
+    app.poll(app.clock() + left, &mut Tx::default());
     until(|| copied(&folder, "one\\ntwo"));
     crash(app);
     let mut next = next_window(&folder);
@@ -3334,6 +3391,29 @@ fn words_that_were_open_in_a_new_file_go_with_it_when_it_is_kept() {
     let words = ::editors::words::Words { place: "cell A1".into(), text: "of another file".into() };
     ::editors::words::found(&mut app.display.editors.state, &place, vec![words]);
     assert_eq!(where_they_are(&app), [kept, new]);
+}
+
+/// Its window was closed or crashed during the move, or an agent kept it while no window was open.
+#[test]
+fn words_find_a_new_file_that_was_kept_while_no_window_was_open() {
+    let (new, kept) = (".projectile/new/Sheet.sheet.json", "Sheet.sheet.json");
+    let (before, _) = shows(new);
+    let folder = before.kept.folder().to_owned();
+    drop(before);
+    let left = json!([{"directory": "/work", "path": new, "where": "cell B4", "text": "half a number", "was": 0}]);
+    Kept::read(folder.clone()).unwrap().keep(::editors::words::OPEN, left).unwrap();
+    let path = |app: &App| ::editors::words::to_keep(&app.display.editors.state)[0]["path"].clone();
+    // The first one doesn't get to see the display.
+    let mut blind = next_window(&folder);
+    blind.poll(0.0, &mut Tx::default());
+    assert_eq!(path(&blind), new);
+    blind.quit();
+    drop(blind);
+    let mut app = next_window(&folder);
+    canvas_event(&mut app, 2, kept);
+    app.poll(0.1, &mut Tx::default());
+    assert_eq!(path(&app), kept);
+    assert_eq!(app.kept("editors-new"), Some(&json!({})), "nothing stays of what is done");
 }
 
 /// An agent can keep a file while somebody types in it. Its page is gone after the move.

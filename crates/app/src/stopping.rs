@@ -5,6 +5,7 @@ use look::{Look, size, space, text};
 use rune::{AppSpec, ColorScheme, Cx, El, ScrollSpec, Tx, col, row};
 
 use crate::app::NAME;
+use crate::larger::Small;
 
 /// The argument that asks for this window. What is at work follows, each in words for the person.
 const FLAG: &str = "--stop";
@@ -12,9 +13,12 @@ const FLAG: &str = "--stop";
 /// program with that. Any other end means that nobody could be asked.
 const STOPS: i32 = 10;
 
+const SIZE: (f32, f32) = (520.0, 300.0);
+
 struct Question {
     works: Vec<String>,
     look: Look,
+    size: Small,
     /// Ends the program with the answer: whether the team stops.
     answer: fn(bool, &mut Tx),
 }
@@ -29,10 +33,11 @@ pub fn ask(works: Vec<String>) {
     let spec = AppSpec {
         fonts: look::FONTS,
         families: look::FAMILIES,
-        ..AppSpec::new(NAME, (520.0, 300.0), || unreachable!("the state is made below"), view)
+        poll: Some(|s: &mut Question, _, tx| s.size.fit(tx)),
+        ..AppSpec::new(NAME, SIZE, || unreachable!("the state is made below"), view)
     };
     let answer = |stops: bool, tx: &mut Tx| if stops { std::process::exit(STOPS) } else { tx.quit() };
-    let question = Question { works, look: Look::dark(), answer };
+    let question = Question { works, look: Look::dark(), size: Small::as_chosen(SIZE), answer };
     // The title bar too.
     spec.with_state(question).color_scheme(ColorScheme::Dark).run();
 }
@@ -44,6 +49,7 @@ fn stays(s: &mut Question, tx: &mut Tx) {
 fn view(s: &Question, cx: &mut Cx<Question>) -> El {
     // As in the main window.
     cx.press_on_return();
+    s.size.draw(cx);
     let look = &s.look;
     let line = |what: &String| {
         // A command can have several lines, and an agent can have written it.
@@ -102,11 +108,9 @@ mod tests {
             ANSWER.set(None);
             let works =
                 ["An agent, in #Fix the lamp", "sleep 9\u{202e}\nrm door, in a terminal"].map(str::to_owned).into();
-            let mut drawn = host::draw(
-                Question { works, look: Look::dark(), answer: |stops, _| ANSWER.set(Some(stops)) },
-                (520.0, 300.0),
-                view,
-            );
+            let size = Small::new(SIZE, None, 1.0);
+            let answer = |stops, _: &mut Tx| ANSWER.set(Some(stops));
+            let mut drawn = host::draw(Question { works, look: Look::dark(), size, answer }, SIZE, view);
             let words = host::words(&mut drawn);
             assert!(words.contains("#Fix the lamp") && words.contains("rm door, in a terminal"), "{words}");
             assert!(!words.contains('\u{202e}'), "{words}");
@@ -115,5 +119,25 @@ mod tests {
             drawn.frame(1.0 / 60.0);
             assert_eq!(ANSWER.get(), Some(expected), "{key:?} {click:?}");
         }
+    }
+
+    /// Its size follows what is in it, so the question, what is at work and both buttons are there as with the usual size.
+    #[test]
+    fn everything_has_room_also_when_it_is_larger() {
+        let places = |chose| {
+            let works = vec!["An agent, in #Fix the lamp".to_owned()];
+            let size = Small::new(SIZE, chose, 1.0);
+            let mut drawn = host::draw(Question { works, look: Look::dark(), size, answer: |_, _| {} }, SIZE, view);
+            if let Some(room) = drawn.state.size.room() {
+                drawn.set_viewport(room, 1.0);
+            }
+            drawn.frame(0.1);
+            assert_eq!(drawn.state.size.room(), None, "the user may make it smaller again");
+            let keys = ["works", "stopping-stay", "stopping-anyway"];
+            (drawn.zoom(), keys.map(|key| drawn.presented(key).expect("it is drawn").0.map(f32::round)))
+        };
+        let (usual, large) = (places(None), places(Some(200)));
+        assert_eq!((usual.0, large.0), (1.0, 2.0));
+        assert_eq!(usual.1, large.1);
     }
 }

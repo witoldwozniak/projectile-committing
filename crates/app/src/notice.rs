@@ -2,21 +2,19 @@
 //! when it was started from the app menu.
 
 use look::Look;
-use opencode_ui::style::readable;
-use opencode_ui::widgets::BODY;
 use rune::{AppSpec, ColorScheme, Cx, El, Key, KeyEvent, ScrollSpec, Tx, col, row, text};
-use session_view::dock::{Variant, button};
 
 use crate::app::NAME;
-use crate::larger;
-use crate::view::colors;
+use crate::larger::Small;
 
 /// The argument that asks for this window. The message follows it.
 pub const FLAG: &str = "--problem";
 
+const SIZE: (f32, f32) = (560.0, 320.0);
+
 struct Notice {
     message: String,
-    larger: f32,
+    size: Small,
 }
 
 /// The message that `args` ask to show, if they ask for one.
@@ -30,13 +28,14 @@ pub fn asked(args: &[String]) -> Option<Result<String, String>> {
 
 pub fn show(message: String) {
     let spec = AppSpec {
-        fonts: rune_theme_opencode::FONTS,
-        families: rune_theme_opencode::FAMILIES,
+        fonts: look::FONTS,
+        families: look::FAMILIES,
         on_key: Some(on_key),
-        ..AppSpec::new(NAME, (560.0, 320.0), || unreachable!("the state is made below"), view)
+        poll: Some(|s: &mut Notice, _, tx| s.size.fit(tx)),
+        ..AppSpec::new(NAME, SIZE, || unreachable!("the state is made below"), view)
     };
     // The title bar too.
-    spec.with_state(Notice { message, larger: larger::by_plasma() }).color_scheme(ColorScheme::Dark).run();
+    spec.with_state(Notice { message, size: Small::as_chosen(SIZE) }).color_scheme(ColorScheme::Dark).run();
 }
 
 fn on_key(_: &mut Notice, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -48,16 +47,16 @@ fn on_key(_: &mut Notice, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn view(s: &Notice, cx: &mut Cx<Notice>) -> El {
-    larger::draw(cx, None, s.larger);
-    let p = &colors(&Look::dark());
-    let message = readable(p, text(s.message.clone()).font(BODY).color(p.text).wrap_anywhere()).key("message");
-    let close =
-        button(p, "close", "Close", Variant::Contrast, None, true).on_press(|_: &mut Notice, tx: &mut Tx| tx.quit());
+    s.size.draw(cx);
+    let look = &Look::dark();
+    let message = text(s.message.clone()).key("message").font(look::text::BODY).color(look.text).wrap_anywhere();
+    let message = message.selectable(true);
+    let close = look::button(look, "close", "Close").on_press(|_: &mut Notice, tx: &mut Tx| tx.quit());
     col()
         .key("notice")
         .w_full()
         .h_full()
-        .fill(p.bg_base)
+        .fill(look.chat)
         .child(
             col()
                 .key("words")

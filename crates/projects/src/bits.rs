@@ -127,7 +127,7 @@ pub fn choice<S: 'static, T: Copy + PartialEq + 'static>(
         let option = if here { option.fill(look.selected) } else { option.fill(look.raised) };
         option.on_press(move |s: &mut S, tx: &mut Tx| pick(s, value, tx))
     });
-    row().key(key.to_owned()).role("radiogroup").gap(2.0).children(options)
+    row().key(key.to_owned()).role("radiogroup").flex_wrap().gap(2.0).children(options)
 }
 
 /// A button with a picture that fits into a row.

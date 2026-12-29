@@ -980,7 +980,7 @@ impl Trial {
 fn as_it_runs(beside: &str) -> Runtime<App> {
     let mut drawn = window(beside, "/work").0;
     drawn.on_key = Some(crate::on_key);
-    drawn.poll = Some(crate::poll);
+    drawn.poll = Some(App::poll);
     frames(&mut drawn);
     drawn
 }
@@ -1097,7 +1097,7 @@ fn goes_to(drawn: &mut Runtime<App>, button: &str) {
     frames(drawn);
 }
 
-/// Whoever uses only the keys goes on in the text box, and neither on the next button nor at the top of the window.
+/// Whoever closes something with a key goes on in the text box with the next letter. Until then nothing has the keyboard.
 #[test]
 fn whoever_closes_something_with_a_key_goes_on_in_the_text_box() {
     let mut drawn = as_it_runs(THERE);
@@ -1107,9 +1107,22 @@ fn whoever_closes_something_with_a_key_goes_on_in_the_text_box() {
     drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
     drawn.key_up(KeyEvent { key: Key::Enter, mods: Mods::NONE });
     frames(&mut drawn);
-    assert!(drawn.state.problem.is_none());
-    types(&mut drawn, " here");
-    assert_eq!(text(&drawn, HERE), " here");
+    assert_eq!((&drawn.state.problem, has_keyboard(&drawn)), (&None, None));
+    [" ", "here", " and on"].into_iter().for_each(|words| types(&mut drawn, words));
+    assert_eq!(text(&drawn, HERE), "here and on");
+}
+
+/// Another line above it, such as that the server is away, doesn't take the keyboard from its button.
+#[test]
+fn whoever_is_on_the_button_of_a_message_stays_there_when_another_comes_above_it() {
+    let mut drawn = as_it_runs(THERE);
+    drawn.update(|s, _| s.problem = Some("Something is wrong.".into()));
+    frames(&mut drawn);
+    drawn.update(|s, _| (s.store.offline, s.store.trouble) = (None, Vec::new()));
+    goes_to(&mut drawn, "close-problem");
+    drawn.update(|s, _| s.store.trouble = vec!["The server is slow.".into()]);
+    frames(&mut drawn);
+    assert!(has_keyboard(&drawn).is_some_and(|(path, _)| path.ends_with("close-problem")));
 }
 
 /// They let go of the keyboard, and it stays so. No key presses anything then.
@@ -1413,4 +1426,104 @@ fn a_look_at_what_waits_out_of_sight_leaves_the_keyboard_in_the_chat() {
     clicks(&mut drawn, "beyond-0");
     types(&mut drawn, "lo");
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello".into()));
+}
+
+/// Whoever pressed a button that goes, such as one that a question takes the place of, may press Enter once more, or a second
+/// time by mistake. That sends no message that they were writing.
+#[test]
+fn an_enter_after_a_button_that_goes_sends_no_message() {
+    let press = |drawn: &mut Runtime<App>, key: Key| {
+        drawn.key(KeyEvent { key: key.clone(), mods: Mods::NONE });
+        drawn.key_up(KeyEvent { key, mods: Mods::NONE });
+        frames(drawn);
+    };
+    let half = || {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "Half a");
+        drawn.update(|s, _| s.problem = Some("Something is wrong.".into()));
+        frames(&mut drawn);
+        drawn
+    };
+    let gone = |drawn: &mut Runtime<App>| {
+        let canvas = json!({"revision": 2, "next": 3, "front": 0, "ratio": 0.5, "sides": []});
+        hears(drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    };
+    for step in 0..5 {
+        let mut drawn = half();
+        match step {
+            // With a key, with a click, and with one that takes longer than a frame.
+            0 => {
+                goes_to(&mut drawn, "close-problem");
+                press(&mut drawn, Key::Enter);
+            }
+            1 => clicks(&mut drawn, "close-problem"),
+            2 => {
+                let (x, y) = drawn.find("close-problem").unwrap();
+                drawn.pointer_down(x, y);
+                frames(&mut drawn);
+                drawn.pointer_up(x, y);
+                frames(&mut drawn);
+            }
+            // The server answers later that a tab is gone.
+            3 => {
+                goes_to(&mut drawn, "close-1");
+                press(&mut drawn, Key::Enter);
+                gone(&mut drawn);
+            }
+            _ => {
+                clicks(&mut drawn, "close-1");
+                gone(&mut drawn);
+            }
+        }
+        for key in [Key::Enter, Key::Text(" ".into()), Key::Enter] {
+            press(&mut drawn, key);
+            frames(&mut drawn);
+        }
+        assert_eq!(text(&drawn, HERE), "Half a", "step {step}");
+        types(&mut drawn, "nd more");
+        assert_eq!(text(&drawn, HERE), "Half and more", "step {step}");
+        press(&mut drawn, Key::Enter);
+        assert_eq!(text(&drawn, HERE), "", "step {step}: they write there again, so it is sent");
+    }
+}
+
+/// A duel asks once more where the button of the choice was, while a message stands half written in the text box.
+#[test]
+fn a_choice_in_a_duel_sends_no_message() {
+    use types::tracker::{Author, Content, Duel, Project, ProjectState, Task, Update, sample};
+    let mut drawn = as_it_runs(THERE);
+    let task = |id: &str| {
+        let task: Task = serde_json::from_value(json!({"project": "project_work", "goal": "Paint the lamp",
+            "place": {"folder": "/work"}, "check": "", "state": "done", "position": 1.0}))
+        .unwrap();
+        sample(id, Author::User, 1, Content::Task(Box::new(task)))
+    };
+    let is = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let duel = Duel {
+        project: "project_work".into(),
+        task: "task_lamp".into(),
+        attempts: vec!["task_a".into(), "task_b".into()],
+        kind_of_work: "tests".into(),
+        choice: None,
+    };
+    let project = sample("project_work", Author::User, 1, Content::Project(is));
+    let duel = sample("duel_lamp", Author::User, 1, Content::Duel(duel));
+    let records = vec![project, task("task_lamp"), task("task_a"), task("task_b"), duel];
+    drawn.update(|s, _| s.store.records.apply(Update::All(records)));
+    let tab = json!({"id": "1", "item": {"kind": "duel", "duel": "duel_lamp"}, "by": "user", "shown": 2});
+    let canvas = json!({"revision": 2, "next": 2, "sides": [{"open": "1", "tabs": [tab]}], "front": 0, "ratio": 0.5});
+    hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "Half a");
+    // A choice counts only when it could be read.
+    (0..3).for_each(|_| frames(&mut drawn));
+    goes_to(&mut drawn, "duel-tie");
+    for _ in 0..2 {
+        drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+        drawn.key_up(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+        frames(&mut drawn);
+        assert!(drawn.find("duel-sure").is_some(), "it asks, and nobody has said yes");
+    }
+    assert_eq!(text(&drawn, HERE), "Half a");
 }

@@ -4,7 +4,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { type Token, TOKEN, Secrets } from "./secrets.ts"
+import { TOKEN } from "./ours.ts"
+import { type Token, Secrets } from "./secrets.ts"
 import { AGENTS_TOKEN } from "./setup.ts"
 import { PASS_TOKEN, PROGRAMS, SECRET } from "./stand-ins.ts"
 
@@ -45,6 +46,13 @@ test("without a token the message names the secret, what it stops, and the one p
 	const said = await problem(secrets().read(LAMP))
 	expect(said).toBe(`No command of an agent runs in this project now, because the secret for LAMP_TOKEN can't be read. Agents aren't signed in to Proton Pass. The app found no token for them at ${AGENTS_TOKEN} when it started, or when you last pressed "Check". The page "What agents have to work with" of this project says under "Secrets" what to do.`)
 	expect(await secrets().signIn()).toEqual({ state: "missing", why: expect.stringContaining("found no token") })
+})
+
+test("an empty token isn't taken, and the one before goes on", async () => {
+	const one = secrets(PASS_TOKEN)
+	for (const empty of ["", "PROTON_PASS_PERSONAL_ACCESS_TOKEN="]) expect(() => one.take(empty, undefined)).toThrow("is empty")
+	expect([...shared.all]).toEqual([PASS_TOKEN])
+	expect(await one.read(LAMP)).toEqual({ LAMP_TOKEN: SECRET })
 })
 
 test("the user's own sign-in is used at their click and never by itself", async () => {
