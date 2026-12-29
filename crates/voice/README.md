@@ -80,7 +80,10 @@ speaks like that recording of its own. No voice is copied from a person.
 ## When a turn is over
 
 1. After 0.2 seconds of silence, Smart Turn listens whether the sentence sounds finished. If so, it is written down after
-   0.6 seconds, otherwise after the longest pause, which is 3 seconds with the usual patience.
+   0.6 seconds. If the model is unsure, that happens after 1.8 seconds, and if it hears that more will come, after the
+   longest pause. That is 3 seconds with the usual patience. Somebody who talked for less than 2.5 seconds may have given an
+   answer such as "I think so." or "Nie trzeba.", which often doesn't sound finished. So that is written down after 0.6
+   seconds in any case, and sent if it stands in **`finished.json`**.
 2. A text that surely stops in the middle of a sentence gets that longest pause too, by its last word in
    **`unfinished.json`**, such as "i" or "because". In doubt it is finished, so that nobody waits who has said everything.
 3. Who goes on within 5 seconds after their words were sent, before anything was said, goes on with that message
@@ -97,10 +100,21 @@ Measured with sentences of two synthetic voices and Hex, with a pause of 1.5 sec
 | Polish | 164 | 65 | 47 | 47 |
 | English | 76 | 28 | 28 | 28 |
 
-So the joining does most of the work. Of 80 real ends, 48 of them short everyday sentences, 66 went out after 0.7 seconds.
-The other 14 took 3 seconds, because Smart Turn didn't hear that they were finished. The words delayed none. Of 2.2 million
-sentences from [Tatoeba](https://tatoeba.org) they would delay 1 in 1,400 in Polish and 1 in 3,900 in English, mostly such
-that end with "...".
+So the joining does most of the work. None of 80 real ends was delayed by the words. Of 2.2 million sentences from
+[Tatoeba](https://tatoeba.org) they would delay 1 in 1,400 in Polish and 1 in 3,900 in English, mostly such that end with
+"...".
+
+How long somebody waits who has finished, with 180 other sentences from Tatoeba, spoken by the same two voices. Nothing was
+chosen by looking at them:
+
+| | Sent after 0.6 s | after 1.8 s | after 3 s |
+|---|---|---|---|
+| Without the 1.8 seconds and the list of answers | 157 | – | 23 |
+| With them | 157 | 17 | 6 |
+
+Of the 94 answers in the list, 20 waited for 3 seconds without it, and none does with it. A pause to think that is shorter
+than 1.8 seconds isn't cut off more often. Of 240 pauses in the middle of a sentence, 54 end the turn after 1.8 seconds
+instead of 3, and what follows is joined.
 
 ## When something doesn't answer
 

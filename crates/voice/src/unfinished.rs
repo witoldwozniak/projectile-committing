@@ -12,6 +12,24 @@ static ENDS: LazyLock<BTreeMap<String, BTreeSet<String>>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../unfinished.json")).expect("unfinished.json is part of the program")
 });
 
+/// What people answer in full, in small letters. They are finished whatever the melody says.
+static ANSWERS: LazyLock<BTreeMap<String, BTreeSet<String>>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../finished.json")).expect("finished.json is part of the program")
+});
+
+/// Whether this is surely all that somebody wanted to say, by the list in `finished.json`. It is only for whole texts. Most
+/// sentences that could be finished are the beginning of a longer one: "I lifted the heavy table."
+pub fn is_finished(text: &str) -> bool {
+    let text = text.trim();
+    if text.ends_with("...") || text.ends_with(['…', ',', '-', '–']) {
+        return false;
+    }
+    let plain = text.to_lowercase().replace('\u{2019}', "'");
+    let words = plain.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|word| !word.is_empty());
+    let said = words.collect::<Vec<_>>().join(" ");
+    ANSWERS.values().any(|all| all.contains(&said))
+}
+
 pub fn is_unfinished(text: &str, language: &str) -> bool {
     let text = text.trim();
     if text.ends_with("...") || text.ends_with(['…', ',', '-', '–']) {
@@ -208,6 +226,25 @@ mod tests {
             ],
         ),
     ];
+
+    #[test]
+    fn answers_are_finished_only_as_a_whole() {
+        for (language, all) in &*ANSWERS {
+            assert!(all.iter().all(|text| is_finished(text) && !is_unfinished(text, language)), "{language}");
+        }
+        for (text, finished) in [
+            ("I think so.", true),
+            ("Zostaw tak, jak jest.", true),
+            ("Don\u{2019}t do that!", true),
+            ("I think so, but not today.", false),
+            ("I think...", false),
+            ("Go on...", false),
+            ("Podniosłem ciężki stół.", false),
+            ("", false),
+        ] {
+            assert_eq!(is_finished(text), finished, "{text}");
+        }
+    }
 
     #[test]
     fn nobody_who_has_finished_waits() {

@@ -9,7 +9,7 @@ use voice_wire::{Choices, Doing, Heard, Reading, State, Tell};
 
 use crate::policy::Policy;
 use crate::spoken::Sentences;
-use crate::unfinished::is_unfinished;
+use crate::unfinished::{is_finished, is_unfinished};
 use crate::{language, phrases};
 
 /// Frames in a second.
@@ -162,11 +162,15 @@ struct Turn {
     /// The pause that was judged, and whether it is the end.
     pause: Option<u64>,
     finished: bool,
+    /// The model can't tell whether it is the end.
+    unsure: bool,
+    /// It is written down early, to see whether it is an answer that needs nothing more.
+    guess: bool,
     /// It is being written down under this number.
     writing: Option<u64>,
     held: bool,
-    /// It stops in the middle of a sentence, so they get as long as a pause can be. This is what was written down.
-    unfinished: Option<String>,
+    /// What was written down, which may not be all, and after how many silent frames it is.
+    waits: Option<(String, usize)>,
     /// It goes on with what was sent.
     follows: bool,
     /// Its beginning may be missing.
@@ -438,6 +442,7 @@ impl Talk {
             && turn.pause == Some(pause)
         {
             turn.finished = finished >= self.policy.finished;
+            turn.unsure = finished >= self.policy.unsure;
         }
     }
 
@@ -523,15 +528,22 @@ impl Talk {
     /// Whether the turn that this is of stops in the middle of a sentence. Then it isn't over until the longest pause is.
     fn goes_on(&mut self, number: u64, text: &str) -> bool {
         let language = language::of(text).map_or_else(|| self.fallback(), str::to_owned);
-        let longest = frames(self.policy.pause(self.choices.patience).longest);
-        let Some(turn) = self.turn.as_mut().filter(|turn| turn.writing == Some(number) && turn.silent < longest) else {
+        let pause = self.policy.pause(self.choices.patience);
+        let Some(turn) = self.turn.as_mut().filter(|turn| turn.writing == Some(number)) else { return false };
+        let until = if phrases::answer(text).is_some() || is_finished(text) {
             return false;
+        } else if is_unfinished(text, &language) {
+            frames(pause.longest)
+        } else if turn.finished {
+            return false;
+        } else {
+            frames(if turn.unsure { pause.unsure } else { pause.longest })
         };
-        if phrases::answer(text).is_some() || !is_unfinished(text, &language) {
+        if turn.silent >= until {
             return false;
         }
-        turn.writing = None;
-        turn.unfinished = Some(text.to_owned());
+        (turn.writing, turn.guess) = (None, false);
+        turn.waits = Some((text.to_owned(), until));
         self.tell_state();
         true
     }
@@ -663,10 +675,10 @@ impl Talk {
         }
         if self.speaks {
             turn.silent = 0;
-            (turn.pause, turn.finished) = (None, false);
+            (turn.pause, turn.finished, turn.unsure) = (None, false, false);
             if self.voiced >= 2 * frames(self.policy.begins_after) {
                 // They go on, so what is being written down isn't all of it.
-                (turn.writing, turn.unfinished) = (None, None);
+                (turn.writing, turn.guess, turn.waits) = (None, false, None);
             }
         } else {
             turn.silent += 1;
@@ -683,15 +695,24 @@ impl Talk {
             self.todo.push(Do::Judge { pause: self.count, sound: turn.sound[from..].to_vec() });
         }
         let pause = self.policy.pause(self.choices.patience);
-        let needed = if turn.finished && turn.unfinished.is_none() { pause.pause } else { pause.longest };
-        if turn.silent >= frames(needed) {
-            match turn.unfinished.take() {
-                Some(text) => {
+        let talked = (turn.sound.len() / HEARD_FRAME).saturating_sub(turn.silent + frames(self.policy.lead));
+        let is_short = talked <= frames(self.policy.short_answer);
+        let needed = match &turn.waits {
+            Some((_, until)) => *until,
+            None if turn.finished || is_short => frames(pause.pause),
+            None => frames(if turn.unsure { pause.unsure } else { pause.longest }),
+        };
+        if turn.silent >= needed {
+            match turn.waits.take() {
+                Some((text, _)) => {
                     self.count += 1;
                     turn.writing = Some(self.count);
                     self.written(self.count, Ok(text));
                 }
-                None => self.end_turn(),
+                None => {
+                    turn.guess = is_short && !turn.finished;
+                    self.end_turn();
+                }
             }
         }
     }
@@ -721,8 +742,10 @@ impl Talk {
             silent: 0,
             pause: None,
             finished: false,
+            unsure: false,
+            guess: false,
             writing: None,
-            unfinished: None,
+            waits: None,
             follows,
             held,
             check,
@@ -926,7 +949,7 @@ impl Talk {
         let speaking = self.lines.front().is_some_and(|line| !line.sound.is_empty());
         let state = match &self.turn {
             _ if self.to.is_none() && self.lines.is_empty() => State::Off,
-            Some(turn) if turn.writing.is_none() => State::Hearing,
+            Some(turn) if turn.writing.is_none() || turn.guess => State::Hearing,
             Some(_) => State::Thinking,
             None if !self.said.is_empty() => State::Thinking,
             None if speaking || (self.gap > 0 && !self.lines.is_empty()) => {

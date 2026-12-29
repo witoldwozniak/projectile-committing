@@ -191,7 +191,7 @@ fn a_conversation_from_listening_to_listening() {
 #[test]
 fn a_pause_in_the_middle_of_a_sentence_does_not_end_the_turn() {
     let mut room = room();
-    room.finished = 0.1;
+    room.finished = 0.05;
     room.user_talks(1.0);
     room.silence(2.0);
     assert_eq!(room.turns(), []);
@@ -207,7 +207,7 @@ fn a_pause_in_the_middle_of_a_sentence_does_not_end_the_turn() {
 fn a_long_silence_ends_the_turn_and_patience_says_how_long() {
     for (patience, seconds) in [(Patience::Quick, 1.8), (Patience::Normal, 3.0), (Patience::Patient, 6.0)] {
         let mut room = room();
-        room.finished = 0.1;
+        room.finished = 0.05;
         room.talk.choose(Choices { patience, ..Choices::default() });
         room.user_talks(1.0);
         room.silence(seconds - 0.1);
@@ -226,7 +226,7 @@ fn the_judgment_of_an_earlier_pause_does_not_count() {
     room.user_talks(0.5);
     // "Finished" arrives only now, about a pause that is long over.
     room.catch_up();
-    room.finished = 0.1;
+    room.finished = 0.05;
     room.silence(1.0);
     assert_eq!(room.turns(), []);
 }
@@ -294,6 +294,43 @@ fn who_stops_in_the_middle_of_a_sentence_gets_more_time_but_not_for_ever() {
     room.says = Err("it was asked again".into());
     room.silence(0.4);
     assert_eq!(room.turns(), [("Turn it off, but.", None)]);
+}
+
+#[test]
+fn an_answer_is_over_though_it_does_not_sound_so_and_nothing_else_is() {
+    // How sure the model is, what was said for how long, and when it is sent.
+    for (finished, says, talks, after) in [
+        (0.05, "I think so.", 0.8, 0.6),
+        (0.05, "I lifted the table.", 0.8, 3.0),
+        (0.3, "I lifted the table.", 0.8, 1.8),
+        (0.3, "I lifted the table.", 4.0, 1.8),
+        (0.3, "I lifted the table and.", 0.8, 3.0),
+        (0.05, "I lifted the table.", 4.0, 3.0),
+        (0.9, "I lifted the table.", 4.0, 0.6),
+    ] {
+        let mut room = room();
+        (room.finished, room.says) = (finished, Ok(says.into()));
+        room.user_talks(talks);
+        room.silence(after - 0.05);
+        assert_eq!(room.turns(), [], "{finished} {says}");
+        // Until then it looks as if they still talk, although it was written down already.
+        assert_eq!(room.states().last(), Some(&State::Hearing), "{finished} {says}");
+        // Asking twice is of no use.
+        if talks < 1.0 && after > 0.6 {
+            room.says = Err("it was written down again".into());
+        }
+        room.silence(0.1);
+        assert_eq!(room.turns(), [(says, None)], "{finished} {says}");
+    }
+    // Who goes on talking after that says one thing.
+    let mut room = room();
+    (room.finished, room.says) = (0.3, Ok("I lifted the table.".into()));
+    room.user_talks(0.8);
+    room.silence(1.5);
+    room.says = Ok("I lifted the table and the chair.".into());
+    room.user_talks(1.0);
+    room.silence(2.0);
+    assert_eq!(room.turns(), [("I lifted the table and the chair.", None)]);
 }
 
 #[test]
