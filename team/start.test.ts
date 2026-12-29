@@ -473,7 +473,7 @@ test("what is missing is set up in a window, and then the team goes on by itself
 	start("--desktop")
 	await until("the window", () => written("setups") !== "")
 	// It knows how to get what it shows.
-	expect(JSON.parse(written("setups"))).toEqual([process.execPath, join(import.meta.dir, "setup/run.ts")])
+	expect(JSON.parse(written("setups"))).toEqual([process.execPath, "--config=/dev/null", "--env-file=/dev/null", join(import.meta.dir, "setup/run.ts")])
 	// Another click on the icon doesn't open the team's window before there is a team.
 	expect(await start("--desktop").exited).toBe(0)
 	writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.com\n")
