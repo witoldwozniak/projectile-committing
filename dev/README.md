@@ -109,10 +109,30 @@ Two tests use the app at random and fail when it ends:
   are read on threads, and some things wait by the clock. In the normal tests it could fail for a change that has nothing to
   do with it, so it only runs by hand.
 
-Before a release, or after a change to how something opens and closes, let both run for longer:
+A third one looks after what somebody types. `what_somebody_types_ends_up_where_they_typed_it`
+(`crates/app/src/app/random/rules.rs`) plays somebody who writes, sends, searches and answers, while agents ask and show
+things, conversations are deleted and the window changes its size. Every letter is another one, and after each step these
+rules hold:
+
+- A letter is in the message, the answer or the field that it was typed in, once, and in no other conversation.
+- When that field goes away under whoever types, what they type next stands in the message of the chat that got the
+  keyboard, whole and in order. No key of the same run of typing sends it.
+- No button gets the keyboard while somebody writes.
+- A message goes to the conversation that it was written in, once, and only when somebody pressed Enter there. What the
+  server has never comes back as a draft.
+- A request is answered only by a click on its button, and not within half a second of when it came into sight.
+
+It says how often each thing happened, and fails when one never did. What it knows to be broken is in the list `Known`, each
+with the name of the test that waits for the repair: when that test passes, take the entry out. It runs only by hand, for the
+same reason as the second one. It doesn't cover: taking back letters, the place of the cursor in a text, pasting, files and
+chips, text files, tables and web pages on the display, terminals, dictation, more than one window, and answers given with the
+keyboard.
+
+Before a release, or after a change to how something opens and closes or to where the keyboard goes, let them run for longer:
 
 ```sh
 RANDOM_SECONDS=1800 RANDOM_FROM=1000000 cargo test -p projectile-committing nothing_ends_the_window -- --ignored --nocapture
+RANDOM_SECONDS=1800 RANDOM_FROM=1000000 cargo test -p projectile-committing what_somebody_types -- --ignored --nocapture
 RANDOM_SECONDS=600 RANDOM_FROM=1000000 cargo test -p gallery no_scene_ends -- --nocapture
 ```
 
@@ -120,6 +140,6 @@ RANDOM_SECONDS=600 RANDOM_FROM=1000000 cargo test -p gallery no_scene_ends -- --
 a test for that in the part that ended. There the state has to change between `key` and `frame`: `Runtime::update` draws
 first and hides it.
 
-Both run in a process of their own with an empty home, which finds no programs and no desktop. What asks the environment for
-a proxy, such as the download of the browser, gets into no network. They don't cover terminals, web pages, real PDFs, or a
-wrong picture: only what ends the app.
+All run in a process of their own with an empty home, which finds no programs and no desktop. What asks the environment for
+a proxy, such as the download of the browser, gets into no network. The two for what ends the app don't cover terminals, web
+pages, real PDFs, or a wrong picture.
