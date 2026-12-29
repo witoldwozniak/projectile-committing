@@ -2386,3 +2386,18 @@ fn tab_after_a_click_never_leads_to_an_answer_first() {
         }
     }
 }
+
+/// They typed in the main chat, and a request came over its text box. They answer the one of the other chat first.
+#[test]
+fn whoever_typed_under_a_card_that_came_goes_back_there() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "one");
+    hears(&mut drawn, THERE, "permission.asked", approval(THERE));
+    hears(&mut drawn, HERE, "permission.asked", approval(HERE));
+    drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+    clicks(&mut drawn, &format!("once-per_{THERE}"));
+    taken(&mut drawn, &format!("per_{THERE}"));
+    types(&mut drawn, "two");
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("onetwo".into(), String::new()));
+}
