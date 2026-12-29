@@ -83,6 +83,17 @@ iPhone keeps them back. When you answer within four seconds, none is sent.
 `projectile-committing-phone phones` lists the paired phones, and `remove NAME` locks one out at once. A pairing ends by
 itself after 400 days.
 
+**To get rid of the phone's part**, stop the team, and then:
+
+```sh
+sudo tailscale serve reset
+rm -f ~/.local/share/projectile-committing/{phones,phone-serve,phone-told,phone-push-key}.json
+rm -f ~/.local/share/projectile-committing/app/bin/projectile-committing-phone
+```
+
+The first line ends everything that Tailscale serves from this computer, so leave it out if there is more than this. No phone
+gets in after that, and the next `bun run install-app` leaves the phone's part out.
+
 ## With a server of your own
 
 In place of Tailscale, a server of your own can sign you in first. The computer opens a tunnel to it, such as `ssh -R
