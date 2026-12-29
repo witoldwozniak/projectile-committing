@@ -266,7 +266,7 @@ export class World {
 					models: { standin: { name: "Stand-in" } },
 				},
 			},
-			permissions: [{ action: "shell", resource: "*", effect: "ask" }],
+			permissions: [{ action: "shell", resource: "*", effect: "ask" }, { action: "edit", resource: "guarded/*", effect: "ask" }],
 			agents: { coordinator: { mode: "primary" }, build: { permissions: [{ action: "shell", resource: "git push *", effect: "deny" }] } },
 			plugins: [{ package: join(root, "team/config/canvas"), options: { panes: 6 } }],
 		}

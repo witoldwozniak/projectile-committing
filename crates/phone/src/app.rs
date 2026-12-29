@@ -243,7 +243,9 @@ impl App {
         }
         for update in self.tracker.poll() {
             changed = true;
-            if let tracker::Update::Refused { why, .. } = &update {
+            if let tracker::Update::Refused { why, .. } = &update
+                && !projects::stops_again(self, &update)
+            {
                 self.say(why.words().to_owned());
             }
             self.heard.records.apply(update.clone());

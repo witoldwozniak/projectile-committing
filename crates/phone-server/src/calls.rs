@@ -86,6 +86,8 @@ const OPENCODE: &[(&str, &str, Care)] = &[
     ("DELETE", "/api/session/{owner}/form/{frm}", Care::None),
     ("GET", "/api/session/{ses}/permission", Care::None),
     ("POST", "/api/session/{ses}/permission/{per}/reply", Care::None),
+    // "Always" allows other requests of the same folder too, so the phone looks at those first.
+    ("GET", "/api/permission/request", Care::InFolder),
     // The display's plugin.
     ("POST", "/api/rpc/command-center.canvas/read", Care::None),
     ("POST", "/api/rpc/command-center.canvas/show", Care::Shows),
@@ -347,6 +349,8 @@ mod tests {
         }
         assert_eq!(opencode("GET", "/api/fs/read/docs/%C5%BC%C3%B3%C5%82w%20a+b.md"), Some(Care::InFolder));
         assert_eq!(opencode("POST", "/api/session"), Some(Care::MakesSession));
+        assert_eq!(opencode("GET", "/api/permission/request"), Some(Care::InFolder));
+        assert_eq!(opencode("POST", "/api/shell"), None);
         assert!(tracker("PUT", "/v1/records/reaction_1"));
     }
 

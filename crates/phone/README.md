@@ -12,6 +12,8 @@ How to set it up, what keeps others out and how to work on it is in
 
 ## Known limits
 
+- When an agent wants to write a file, the window looks whether one is there already. That takes a command on the computer, which a
+  phone may not start, so the request says that it isn't known.
 - When a request is answered elsewhere, the app takes its notification away. Chromium forgets a notification when a page asks
   for the list of them while it is being shown, and the app asks when a request comes or goes. So a notification that is shown
   at just that moment may stay until the user closes it. The computer sends one four seconds after its request, so this takes

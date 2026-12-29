@@ -2,7 +2,7 @@
 // through a stand-in for the user's own server, under a path of its own.
 
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Locator, Page } from "playwright"
 import { World, touch, until, words } from "./world.ts"
@@ -15,6 +15,8 @@ beforeAll(async () => {
 	const rules = [
 		{ said: "Ask me", turns: [{ tools: [{ name: "question", input: { questions } }] }, { text: "Then it is painted." }] },
 		{ said: "Where is it written?", turns: [{ text: "In [the notes](notes.md)." }] },
+		{ said: "Note it", turns: [{ tools: [{ name: "write", input: { path: "guarded/log.md", content: "It burns.\n" } }] }, { text: "Noted." }] },
+		{ said: "Note more", turns: [{ tools: [{ name: "edit", input: { path: "guarded/log.md", oldString: "It burns.", newString: "It burns all night." } }] }, { text: "Noted too." }] },
 		{ said: "Zażółć", turns: [{ text: "Gęślą jaźń." }] },
 	]
 	world = await World.start({ rules, otherwise: "words", title: "Lamps" })
@@ -51,10 +53,46 @@ test("a phone is paired, sees what waits and answers it", async () => {
 	await context.close()
 })
 
+test("changes of files are allowed, once and always", async () => {
+	const session = await world.say("Note it")
+	const { page, context } = await world.paired()
+	await open(page, session)
+	const allow = async (how: string, text: string) => {
+		await says(page, "guarded/log.md")
+		await Bun.sleep(600)
+		await touch(page, "button", how)
+		await until("the change", () => existsSync(join(world.project, "guarded/log.md")) && readFileSync(join(world.project, "guarded/log.md"), "utf8") === text)
+	}
+	await says(page, "It isn't known whether guarded/log.md is there already.")
+	await allow("Allow once", "It burns.\n")
+	await says(page, "Noted.")
+	await world.tell(session, "Note more")
+	await allow("Always", "It burns all night.\n")
+	await says(page, "Noted too.")
+	await context.close()
+})
+
 /** Opens the conversation `session`, as a notification does. */
 async function open(page: Page, session: string) {
 	await page.evaluate((id) => (location.hash = `#session/${id}`), session)
 	await page.locator("[data-rune-a11y]").getByRole("textbox", { name: /Message #/ }).first().waitFor({ state: "attached" })
+}
+
+/** Moves the page until the button `name` is in sight, as a finger does. */
+async function scroll(page: Page, name: string) {
+	const { width, height } = page.viewportSize()!
+	const button = page.locator("[data-rune-a11y]").getByRole("button", { name }).first()
+	const touches = await page.context().newCDPSession(page)
+	const finger = (type: string, y?: number) => touches.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints: y === undefined ? [] : [{ x: width / 2, y }] })
+	await until(`${name} in sight`, async () => {
+		const { y, height: high } = (await button.boundingBox())!
+		if (y > 60 && y + high < height - 60) return true
+		await finger("touchStart", height / 2)
+		for (let step = 1; step <= 10; step++) await finger("touchMove", height / 2 + (y > height / 2 ? -step : step) * 15)
+		await finger("touchEnd")
+		await Bun.sleep(700)
+		return false
+	})
 }
 
 async function write(page: Page, text: string) {
@@ -106,16 +144,16 @@ test("a message gets a reaction, and a task is started and stopped", async () =>
 	const task = await until("the task", () => kept("task"))
 	expect([task.fields.goal, task.fields.project]).toEqual(["Light the lamp", "project_lighthouse"])
 	await touch(page, "tab", /Home/)
-	await says(page, "Start this task: Light the lamp")
+	await says(page, "Start: Light the lamp")
 
 	// The Coordinator gives it to a Worker.
 	const worker = await world.say("slow")
 	await world.record(task.id, "task", { ...task.fields, state: "working", session: worker }, task.revision)
-	await says(page, "Light the lamp, works")
+	await says(page, "Stop this task: Light the lamp")
 	// The worker's row comes on its own, and moves the task down.
 	await says(page, "Lamps, works")
-	await touch(page, "button", "Light the lamp, works")
-	await touch(page, "button", "Stop")
+	await Bun.sleep(600)
+	await touch(page, "button", "Stop this task: Light the lamp")
 	await until("the end of the work", async () => !(await works()).includes(worker))
 	await context.close()
 })
@@ -125,10 +163,12 @@ test("a task is started on a phone that opened no conversation yet", async () =>
 	const task = { project: "project_lighthouse", goal: "Clean the lens", check: "It is clean", place: { folder: world.project }, state: "next", position: 2 }
 	const id = "task_cleanthelens000001"
 	await world.record(id, "task", task)
-	await says(page, "Start this task: Clean the lens")
+	await says(page, "Start: Clean the lens")
 	// A touch right after the list changed doesn't count.
 	await Bun.sleep(600)
-	await touch(page, "button", "Start this task: Clean the lens")
+	await scroll(page, "Start: Clean the lens")
+	await Bun.sleep(600)
+	await touch(page, "button", "Start: Clean the lens")
 	const started = async () => (await world.records("task")).find((record) => record.id === id)!
 	await until("the start", async () => (await started()).fields.state === "working")
 	const { fields, revision, changed } = await started()
@@ -143,6 +183,7 @@ test("a report is asked for on a phone that opened no conversation yet", async (
 	const before = world.model.calls.length
 	await says(page, "Update now")
 	await Bun.sleep(600)
+	await scroll(page, "Update now")
 	await touch(page, "button", "Update now")
 	await until("the request for a report", () => world.model.calls.slice(before).some(({ messages }) => messages.some(({ text }) => text.includes("Write a report."))))
 	await context.close()
@@ -407,6 +448,9 @@ test("a file from a link and the display are looked at, and nothing is changed t
 // Last, because it is about all of the above. The adapter goes on without the answer to some calls, and then a session can
 // get more rights than the settings give it.
 test("the app never asked for anything that is refused, nor for anything from elsewhere", () => {
-	expect(world.log("phone").split("\n").filter((line) => line.startsWith("Refused"))).toEqual([])
+	const refused = world.log("phone").split("\n").filter((line) => line.startsWith("Refused"))
+	// But for this: the adapter would have a shell on the computer say whether a file is there. A phone starts none, and the
+	// request then says that it isn't known.
+	expect(refused.filter((line) => !line.endsWith(" asked for POST /api/shell."))).toEqual([])
 	expect(world.blocked).toEqual([])
 })
