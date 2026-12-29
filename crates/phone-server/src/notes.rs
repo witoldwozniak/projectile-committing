@@ -12,6 +12,7 @@ use types::{Outcome, Settings, Store, Time};
 
 use crate::files;
 use crate::phones::Phone;
+use crate::questions::Question;
 
 /// What is dealt with this soon needs no notification: the user is at the computer.
 pub const GRACE: i64 = 4_000;
@@ -40,6 +41,17 @@ impl Note {
     pub fn message(&self) -> String {
         json!({ "about": self.about, "title": self.title, "text": self.text, "opens": self.opens }).to_string()
     }
+}
+
+/// That agents wait until the user says whether they go on. `None` where the settings want no notification.
+pub fn asked(question: &Question, settings: &Settings) -> Option<Note> {
+    let muted = question.home.as_ref().is_some_and(|home| settings.muted.contains(home));
+    (settings.notifications != Notifications::Off && !muted).then(|| Note {
+        about: format!("talk/{}", question.id),
+        title: question.title.into(),
+        text: short(&question.text, TEXT),
+        opens: "home".into(),
+    })
 }
 
 /// That another phone was paired. It comes whatever the settings say, because it may be a stranger's.
@@ -257,6 +269,20 @@ mod tests {
 
     fn abouts(due: &[Due]) -> Vec<&str> {
         due.iter().map(|due| due.note.about.as_str()).collect()
+    }
+
+    #[test]
+    fn a_question_about_agents_is_told_as_the_settings_say() {
+        let home = Some("/work/lamp".to_owned());
+        let question =
+            Question { id: "1f".into(), title: "A lot", text: "Go on?".into(), session: "ses_a".into(), home };
+        let told = |notifications, muted: &[&str]| {
+            let muted = muted.iter().map(|home| (*home).to_owned()).collect();
+            super::asked(&question, &Settings { notifications, muted, ..Settings::default() })
+        };
+        assert_eq!(told(Notifications::Everything, &["/work/other"]).unwrap().about, "talk/1f");
+        assert_eq!(told(Notifications::Off, &[]), None);
+        assert_eq!(told(Notifications::Everything, &["/work/lamp"]), None);
     }
 
     #[test]

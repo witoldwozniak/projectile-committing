@@ -152,19 +152,43 @@ class StandInTracker {
 class StandInDelivery {
 	/** The phones that it was told of. */
 	readonly told: { id: string; name: string; at: number }[] = []
+	/** What was answered, to any of its questions. The real program takes each answer from whoever is connected. */
+	readonly chose: { key: string; choice: string }[] = []
+	/** The notes with answers that wait, by their keys. */
+	private readonly asks = new Map<string, object>()
+	private readonly lines = new Set<{ write(text: string): unknown }>()
 	private readonly server
 	constructor(private readonly folder: string) {
-		const { told } = this
+		const { told, chose, asks, lines } = this
 		this.server = Bun.listen({
 			unix: join(folder, "delivery.sock"),
 			socket: {
-				data(socket, bytes) {
-					const { paired } = JSON.parse(bytes.toString())
+				open(socket) {
+					lines.add(socket)
+					for (const note of asks.values()) socket.write(`${JSON.stringify({ note })}\n`)
+				},
+				close: (socket) => void lines.delete(socket),
+				data: (socket, bytes) => {
+					const { paired, chose: answer } = JSON.parse(bytes.toString())
+					if (answer) {
+						chose.push(answer)
+						return this.settle(answer.key)
+					}
 					if (!told.some(({ id }) => id === paired.id)) told.push(paired)
 					socket.write(`{"rests":false}\n${JSON.stringify({ paired: paired.id })}\n`)
 				},
 			},
 		})
+	}
+	/** Asks something with `choices`, as the real program does in every window (`crates/delivery/format/told.json`). */
+	ask(note: { key: string; choices: { id: string; label: string }[]; [more: string]: unknown }) {
+		this.asks.set(note.key, note)
+		for (const line of this.lines) line.write(`${JSON.stringify({ note })}\n`)
+	}
+	/** The question with this key was answered. */
+	settle(key: string) {
+		this.asks.delete(key)
+		for (const line of this.lines) line.write(`${JSON.stringify({ note_gone: key })}\n`)
 	}
 	/** Hands on what the user said about a phone. Returns the answer. */
 	say(what: "keep" | "remove", id: string) {
