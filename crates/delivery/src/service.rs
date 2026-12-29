@@ -122,8 +122,8 @@ enum Maybe {
 
 /// What the program for phones was asked about a pairing.
 enum Try {
-    /// It hasn't answered. What was known of the phone before.
-    Asked(Access),
+    /// It hasn't answered. What was known of the phone before, and why the last try didn't work.
+    Asked(Access, Option<String>),
     /// It didn't work, for this reason, and is tried again then.
     Failed(String, Time),
 }
@@ -1011,10 +1011,10 @@ impl Service {
 
     fn phone_notice(&self, id: &str) -> Notice {
         let trouble = match self.phones.get(id) {
-            Some(Try::Failed(why, _)) => Some(&**why),
+            Some(Try::Failed(why, _) | Try::Asked(_, Some(why))) => Some(&**why),
             _ => None,
         };
-        self.memory.now.phones[id].notice(id, trouble)
+        self.memory.now.phones[id].notice(id, trouble, self.problems.get("memory").map(String::as_str))
     }
 
     /// In every window and by the desktop, whatever the settings say: a command of an agent could have paired it.
@@ -1047,13 +1047,14 @@ impl Service {
         if let Some(Try::Failed(..)) = self.phones.get(id) {
             self.phones.remove(id);
         }
-        // The desktop took the notification away with the click, and the window waits for something new.
+        // It is answered. When that doesn't get through, the user is told in all places again.
         self.phones_shown.get_or_insert_default().remove(id);
+        self.outside.desktop.close(&phones::key(id));
     }
 
     fn hear_phones(&mut self, what: phones::Asked, done: phones::Done, now: Time) {
         let (phones::Asked::Keep(id) | phones::Asked::Remove(id)) = &what;
-        let Some(Try::Asked(before)) = self.phones.remove(id) else { return };
+        let Some(Try::Asked(before, _)) = self.phones.remove(id) else { return };
         let Some(phone) = self.known().phones.get_mut(id) else { return };
         // Also when the user changed their mind meanwhile: then the next tick asks for that, and what it says has to be true.
         match (&what, &done) {
@@ -1120,7 +1121,7 @@ impl Service {
                 self.tell_of_phone(&id, now);
             }
             let waits = match self.phones.get(&id) {
-                Some(Try::Asked(_)) => true,
+                Some(Try::Asked(..)) => true,
                 Some(Try::Failed(_, at)) => *at > now,
                 None => false,
             };
@@ -1138,7 +1139,19 @@ impl Service {
                 self.phone_failed(&id, why, now);
                 continue;
             }
-            self.phones.insert(id, Try::Asked(before));
+            // Killed after this, a phone that the user said no to must not be let in by the yes before. It is sent also when
+            // that can't be written down.
+            self.keep();
+            let last = match self.phones.remove(&id) {
+                Some(Try::Failed(why, _)) => Some(why),
+                _ => None,
+            };
+            let first = last.is_none();
+            self.phones.insert(id.clone(), Try::Asked(before, last));
+            if first {
+                // What the windows said until now may not be true any more.
+                self.tell_windows(&Told::Note(self.phone_notice(&id)));
+            }
             self.outside.phones.ask(ask);
         }
         self.phones_shown.get_or_insert_default();

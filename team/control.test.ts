@@ -52,13 +52,15 @@ test("a later start hands its request to the running team", async () => {
 test("a request that can't be read isn't taken, and the next one is", async () => {
 	const taken: Request[] = []
 	const running = await claim(path, open, (request) => taken.push(request))
-	const answer = await new Promise<string>((resolve) => {
-		let said = ""
-		const socket = connect(path, () => socket.write("{\n"))
-		socket.on("data", (data) => (said += data))
-		socket.on("close", () => resolve(said))
-	})
-	expect(answer).toBe("")
+	const answer = (request: string) =>
+		new Promise<string>((resolve) => {
+			let said = ""
+			const socket = connect(path, () => socket.write(`${request}\n`))
+			socket.on("data", (data) => (said += data))
+			socket.on("close", () => resolve(said))
+		})
+	for (const wrong of ["{", "null", "5", '"x"', "[]", "{}", '{"kind":"open"}', '{"kind":"open","fresh":1}', '{"kind":"open","fresh":true,"token":5}', '{"kind":"close"}'])
+		expect([wrong, await answer(wrong)]).toEqual([wrong, ""])
 	expect(await send(path, open)).toBe(true)
 	expect(taken).toEqual([open])
 	running?.close()
