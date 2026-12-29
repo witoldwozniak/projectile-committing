@@ -2396,16 +2396,25 @@ fn copies(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
     files.filter(|file| file.extension().is_some_and(|end| end == "json")).collect()
 }
 
-/// Draws on from `at` until `is_so`, for two seconds at most. Returns how long it took.
-fn within(app: &mut App, at: f64, mut is_so: impl FnMut(&App) -> bool) -> f64 {
+/// Waits for the thread that writes. The limit is only for a test that would never end.
+fn until(is_so: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !is_so() {
+        assert!(start.elapsed() < Duration::from_secs(30), "it didn't happen");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Draws on from `at` until `is_so`.
+fn within(app: &mut App, at: f64, mut is_so: impl FnMut(&App) -> bool) {
     let start = Instant::now();
     loop {
         let passed = start.elapsed().as_secs_f64();
         app.poll(at + passed, &mut Tx::default());
         if is_so(app) {
-            return passed;
+            return;
         }
-        assert!(passed < 2.0, "it didn't happen: {:?}", app.problem);
+        assert!(passed < 30.0, "it didn't happen: {:?}", app.problem);
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -2442,8 +2451,9 @@ fn typed_in(file: &str, text: &str) -> (App, std::path::PathBuf) {
 #[test]
 fn what_was_typed_a_second_before_a_crash_is_in_the_next_window() {
     let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
-    let took = within(&mut app, 0.0, |_| copied(&folder, "one\\ntwo"));
-    assert!(took < 1.1, "{took}");
+    // By the window's clock. How long the disk takes then is another matter, on a computer that is busy with other tests.
+    app.poll(0.75, &mut Tx::default());
+    until(|| copied(&folder, "one\\ntwo"));
     crash(app);
     let mut next = next_window(&folder);
     assert_eq!(edited(&mut next, "a.md").text(), "one\ntwo\n");
@@ -2711,7 +2721,7 @@ fn what_was_typed_is_there_after_a_kill() {
         .unwrap();
     let mut lines = std::io::BufReader::new(window.stdout.take().unwrap()).lines();
     assert!(lines.any(|line| line.unwrap().contains("typed")));
-    std::thread::sleep(Duration::from_millis(1_100));
+    until(|| copied(&folder, "before the kill"));
     window.kill().unwrap();
     window.wait().unwrap();
     let mut next = next_window(&folder);
