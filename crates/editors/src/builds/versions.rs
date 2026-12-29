@@ -24,6 +24,16 @@ const FREE: u64 = 100 << 20;
 /// A folder can be there for a moment before it is locked.
 const FRESH: Duration = Duration::from_secs(60);
 
+/// What such a folder is called, by a random number.
+fn name(number: u64) -> String {
+    format!("{number:016x}")
+}
+
+/// Whether [`name`] makes `folder`.
+fn is_ours(folder: &str) -> bool {
+    u64::from_str_radix(folder, 16).is_ok_and(|number| name(number) == folder)
+}
+
 /// Where all of them are.
 pub fn home() -> Option<PathBuf> {
     Some(rune::dirs::AppDirs::new("projectile-committing")?.cache().join("builds"))
@@ -44,7 +54,7 @@ impl Versions {
         forget_left(home);
         let mut name = [0; 8];
         getrandom::fill(&mut name).expect("the system has random numbers");
-        let folder = home.join(format!("{:016x}", u64::from_ne_bytes(name)));
+        let folder = home.join(self::name(u64::from_ne_bytes(name)));
         made(&folder)?;
         let lock = File::create(folder.join("lock")).map_err(|error| error.to_string())?;
         lock.try_lock().map_err(|error| error.to_string())?;
@@ -93,10 +103,14 @@ impl Drop for Kept {
     }
 }
 
-/// Takes away what a program that ended without closing its builds has left. One that can't be looked at stays.
+/// Takes away what a program that ended without closing its builds has left. One that can't be looked at stays, and so does
+/// all that has another name than ours.
 fn forget_left(home: &Path) {
     let Ok(all) = fs::read_dir(home) else { return };
-    for folder in all.flatten().filter(|one| one.file_type().is_ok_and(|kind| kind.is_dir())) {
+    // A link isn't a folder here, wherever it leads.
+    let is_folder = |one: &fs::DirEntry| one.file_type().is_ok_and(|kind| kind.is_dir());
+    let ours = all.flatten().filter(|one| is_folder(one) && one.file_name().to_str().is_some_and(is_ours));
+    for folder in ours {
         let age = folder.metadata().and_then(|about| about.modified()).ok().and_then(|at| at.elapsed().ok());
         let is_held = match File::open(folder.path().join("lock")) {
             Ok(lock) => lock.try_lock().is_err(),
@@ -123,16 +137,33 @@ mod tests {
         let kept = open.keep(&std::env::current_exe().unwrap()).unwrap();
         aged(&open.folder);
         // As a program leaves it that is gone: a lock that nobody holds, or none yet.
-        for name in ["crashed", "sooner", "starts"] {
-            fs::create_dir(home.join(name)).unwrap();
-            fs::write(home.join(name).join("a.blend"), "large").unwrap();
+        let [crashed, sooner, starts] = [1, 2, 3].map(|number| home.join(name(number)));
+        // Somebody else's, some with a name that is almost one of ours. A link leads to a folder that looks like ours.
+        let elsewhere = home.with_extension("elsewhere");
+        let others = ["mine", "00000000000000001", "000000000000000", "00000000000000AB", "+000000000000001"];
+        let others = others.map(|name| home.join(name));
+        for folder in [&crashed, &sooner, &starts, &elsewhere].into_iter().chain(&others) {
+            fs::create_dir(folder).unwrap();
+            fs::write(folder.join("a.blend"), "large").unwrap();
         }
-        fs::write(home.join("crashed/lock"), "").unwrap();
-        aged(&home.join("crashed"));
-        aged(&home.join("sooner"));
+        fs::write(crashed.join("lock"), "").unwrap();
+        [&crashed, &sooner, &elsewhere].into_iter().chain(&others).for_each(|folder| aged(folder));
+        #[cfg(unix)]
+        {
+            use rustix::fs::{AtFlags, CWD, Timespec, Timestamps, utimensat};
+            let link = home.join(name(4));
+            std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+            let long_ago = Timespec { tv_sec: 0, tv_nsec: 0 };
+            let times = Timestamps { last_access: long_ago, last_modification: long_ago };
+            utimensat(CWD, &link, &times, AtFlags::SYMLINK_NOFOLLOW).unwrap();
+        }
         let next = Versions::new(&home).unwrap();
-        let there = |name: &str| home.join(name).exists();
-        assert_eq!((there("crashed"), there("sooner"), there("starts")), (false, false, true));
+        assert_eq!((crashed.exists(), sooner.exists(), starts.exists()), (false, false, true));
+        for folder in others.iter().chain([&elsewhere]) {
+            assert!(folder.join("a.blend").exists(), "{} isn't ours", folder.display());
+        }
+        #[cfg(unix)]
+        assert!(home.join(name(4)).is_symlink());
         assert!(kept.path.exists() && kept.size > 0, "it is open");
         #[cfg(unix)]
         assert_eq!((next.has_room(1), next.has_room(u64::MAX / 2)), (Ok(true), Ok(false)));
@@ -141,5 +172,6 @@ mod tests {
         assert!(!folder.exists());
         drop(next);
         fs::remove_dir_all(home).unwrap();
+        fs::remove_dir_all(elsewhere).unwrap();
     }
 }
