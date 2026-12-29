@@ -118,6 +118,20 @@ pub(crate) fn waits_for_the_end<H: TextBoxHost>(s: &H, session: &str, pick: &Pic
     s.store().works(session) && s.store().session(session).is_some_and(|runs| pick.changes(runs))
 }
 
+/// What a message goes out with that the window itself sends in `session` now, such as one that was spoken: what was picked
+/// beside the text box. Nothing, while the agent works on something that can't be changed before the turn is over.
+pub fn goes_with<H: TextBoxHost>(s: &mut H, session: &str) -> Picked {
+    let pick = choice::to_send(s, session);
+    if waits_for_the_end(s, session, &pick) {
+        return Picked::default();
+    }
+    let runs = s.store().session(session).cloned();
+    let Some(draft) = s.text_box_mut().draft_mut(session) else { return Picked::default() };
+    draft.stopped = false;
+    draft.expect(&pick, runs.as_ref());
+    pick
+}
+
 /// The answer to [`Kind::Steer`]: the message goes into the work that goes on, as the agent works now, or waits until that
 /// is done. The choice stays for what comes after it.
 pub(crate) fn steer<H: TextBoxHost>(s: &mut H, session: &str, now: bool, tx: &mut Tx) {

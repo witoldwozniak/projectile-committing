@@ -39,6 +39,11 @@ What it does today:
   the app's commands with what each does. Ctrl+S puts a draft aside for later, and the up arrow brings back earlier
   messages. What you wrote and didn't send is still there after the window was closed or crashed. The microphone
   dictates through [Hex](https://anoma.ly/hex/), when that runs on this computer.
+- **Voice.** Beside the microphone is a button that switches a conversation to voice: you talk, and the agent's answers are
+  read out. A bar takes the text box's place, and while the microphone is on, a line over every other page says so. All of
+  it runs on your computer. It needs [Hex](https://anoma.ly/hex/), PipeWire, and a voice, which the settings download when you
+  ask for it, with its size and license shown before ([more](crates/voice/README.md)). Approvals are read out and never
+  given by voice.
 - **Pointing.** Record the screen with Hex's Annotate while you speak and draw on it. A card above the text box then shows
   the words, the marked pictures, and the file and line of each mark where that is known. You decide whether it goes into
   the message, and nothing is sent before you send that.

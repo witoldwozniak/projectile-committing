@@ -74,6 +74,7 @@ fn main() -> ExitCode {
     spec.with_state(app)
         // The app is always dark, so its title bar and the system's menus are too.
         .color_scheme(rune::ColorScheme::Dark)
+        .on_key_up_capture(parts::voice::key_up)
         .on_focus(|s, focused, _| s.looks(focused))
         .on_ime(|s, ime, _| parts::display::ime(s, ime))
         .on_close_request(closing::asked)

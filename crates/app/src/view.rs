@@ -12,7 +12,7 @@ use rune_theme_opencode::icons;
 
 use crate::app::{App, Page};
 use crate::closing;
-use crate::parts::{approvals, conversation, display, pointing, projects, text_box, tools};
+use crate::parts::{approvals, conversation, display, pointing, projects, text_box, tools, voice};
 use crate::right_click;
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
@@ -29,6 +29,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.help_look(help.radius(corner::ROW).font(::look::text::SMALL));
     // Until it is drawn: a narrow window shows only the chat.
     s.display.hidden.set(true);
+    let room = cx.window_size().0 - projects::BAR;
     let page = match s.page {
         // Nobody fills a place on the start screen yet.
         Page::Start => projects::home(s, p, ::projects::Places::default()),
@@ -36,11 +37,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             let said = troubles(s, p, s.trouble());
             rune::col().key("setup").child(tools::view(s).grow(1.0).min_h(0.0)).children(said)
         }
-        Page::Talk => {
-            let room = cx.window_size().0 - projects::BAR;
-            projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s))
-        }
+        Page::Talk => projects::columns(s, p, room, |alone| chat(s, p, alone), || display::view(s)),
     };
+    let page = page.w_full().grow(1.0).min_h(0.0);
+    let bar = s.page == Page::Talk && voice::is_on(s) && projects::shows_chat(s, room);
+    let sign = voice::sign(s, bar);
     let (overlays, popup, closing) = (session_view::overlays(s, p, cx), popup::view(s, p), closing::layer(s));
     let (width, height) = cx.window_size();
     let covered = !overlays.is_empty()
@@ -56,7 +57,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .fill(p.bg_deep)
         .child(projects::taskbar(s, p))
-        .child(page.grow(1.0).min_w(0.0).h_full().fill(p.bg_base))
+        .child(rune::col().grow(1.0).min_w(0.0).h_full().fill(p.bg_base).children(sign).child(page))
         .children(overlays)
         .children(display::layer(s))
         .children(popup)
@@ -81,14 +82,17 @@ pub fn colors(look: &Look) -> Pal {
 /// The open conversation or thread, with the text box under it, or the request that waits in its place. `alone`: there is
 /// no room for the canvas beside it.
 fn chat(s: &App, p: &Pal, alone: bool) -> El {
-    let foot = approvals::request(s, p)
-        .unwrap_or_else(|| if s.writes() { text_box::view(s) } else { projects::thread_foot(s, p) });
+    // What waits stands above the bar of a thread that is switched to voice, because the microphone stays open.
+    let request = approvals::request(s, p);
+    let write = || if s.writes() { text_box::view(s) } else { projects::thread_foot(s, p) };
+    let foot = voice::view(s).or_else(|| request.is_none().then(write));
     rune::col()
         .key("chat")
         .child(conversation::view(s, p, s.here(), projects::heading(s, p, alone)))
         .children(troubles(s, p, s.chat_trouble()))
         .children(pointing::view(s))
-        .child(foot)
+        .children(request)
+        .children(foot)
 }
 
 /// What went wrong, one line each. Only what doesn't mend by itself can be closed.

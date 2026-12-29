@@ -86,6 +86,12 @@ impl State {
         self.microphone
     }
 
+    /// Whether the user or the agent talks right now, so that nothing else should make a sound.
+    pub fn talks(&self) -> bool {
+        use voice_wire::State::{Hearing, OnlySpeaking, Speaking};
+        matches!(self.now, Hearing | Speaking | OnlySpeaking)
+    }
+
     /// Whether the user has to ask for listening. Until the models are there it is of no use.
     fn is_unsure(&self) -> bool {
         self.unsure && self.now == voice_wire::State::Off
@@ -98,6 +104,11 @@ pub trait VoiceHost: Host {
     fn voice_mut(&mut self) -> &mut State;
     /// Asks the program `voice`, and starts it first if it doesn't run. What goes wrong is told to the person.
     fn ask_voice(&mut self, ask: Ask);
+    /// The message with these words of the user's for `session`. The window adds who answers and with what, as it was picked
+    /// beside the text box.
+    fn message(&mut self, _session: &str, text: String) -> Prompt {
+        Prompt { id: self.message_id(), text, ..Prompt::default() }
+    }
 }
 
 /// Switches `session` to voice, or back.
@@ -311,7 +322,7 @@ fn send_words<H: VoiceHost>(s: &mut H, session: &str, text: String, heard: Optio
     if let Some(heard) = &heard {
         tell_agent(s, session, &heard.note(), "Talked over the answer");
     }
-    let prompt = Prompt { id: s.message_id(), text, ..Prompt::default() };
+    let prompt = s.message(session, text);
     s.send(Command::Send { session: session.to_owned(), prompt, when: When::Now });
 }
 
@@ -324,12 +335,12 @@ fn start<H: VoiceHost>(s: &mut H, session: &str, text: String) {
     let voice = s.voice_mut();
     voice.agent_knows = true;
     voice.starting.insert(session.to_owned(), Vec::new());
-    let prompt = Prompt { id: s.message_id(), text: format!("{LISTENED_TO}\n\n{text}"), ..Prompt::default() };
+    let prompt = s.message(session, format!("{LISTENED_TO}\n\n{text}"));
     s.send(Command::Start(Box::new(Start {
         session: session.to_owned(),
         place: types::agents::Place::Folder(draft.directory),
         parent: None,
-        permissions: None,
+        permissions: prompt.permissions,
         prompt,
     })));
 }

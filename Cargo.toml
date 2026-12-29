@@ -28,6 +28,7 @@ tracker = { path = "crates/tracker" }
 tools = { path = "crates/tools" }
 duel = { path = "crates/duel" }
 voice-view = { path = "crates/voice-view" }
+voice-wire = { path = "crates/voice/wire" }
 phone = { path = "crates/phone" }
 types = { path = "crates/types" }
 

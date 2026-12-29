@@ -1,0 +1,237 @@
+//! The "Voice" part in the window: the program that listens and speaks, and where its bar, its button, its sign and its
+//! settings are. What they look like is in `crates/voice-view`, and the program in `crates/voice`.
+
+use std::path::PathBuf;
+
+use delivery::windows::Said;
+use host::Host as _;
+use look::{space, text};
+use rune::{El, KeyEvent, Tx, col, row};
+use text_box::dictation;
+use types::{Prompt, Update};
+use voice_view::{State, VoiceHost};
+use voice_wire::{Ask, Program, State as Now, Tell};
+
+use crate::app::{App, Page};
+
+/// The program's file, which is installed beside the window's own.
+const PROGRAM: &str = "projectile-committing-voice";
+
+#[derive(Default)]
+pub struct Part {
+    pub state: State,
+    /// It starts when it is first asked for something.
+    program: Option<Program>,
+    /// Another program than the one beside this one.
+    #[cfg(test)]
+    pub instead: Option<PathBuf>,
+    /// The last thing it told, when that was a problem.
+    problem: Option<String>,
+    /// Whether the program that delivers knows that somebody talks.
+    talks: bool,
+    /// The thread that was switched to voice in the last frame.
+    was: Option<String>,
+}
+
+impl Part {
+    fn file(&self) -> Result<PathBuf, String> {
+        #[cfg(test)]
+        if let Some(instead) = &self.instead {
+            return Ok(instead.clone());
+        }
+        let own = std::env::current_exe().map_err(|why| format!("Voice can't be found: {why}"))?;
+        let file = own.with_file_name(PROGRAM);
+        if file.exists() {
+            return Ok(file);
+        }
+        Err(format!(
+            "Voice isn't installed. Its program {PROGRAM} has to be in the folder of this one, {}. Everything else \
+             works without it.",
+            file.parent().unwrap_or(&file).display()
+        ))
+    }
+}
+
+/// Whether it is only of use to a program that runs already. When that has ended, nobody waits for it any more.
+fn goes_on(ask: &Ask) -> bool {
+    match ask {
+        Ask::Stop
+        | Ask::Hold { .. }
+        | Ask::Answer { .. }
+        | Ask::AnswerDone { .. }
+        | Ask::Idle
+        | Ask::Doing { .. }
+        | Ask::Read { .. }
+        | Ask::Settled
+        | Ask::Cancel { .. } => true,
+        // The settings ask this first of all, to hear which voices there are.
+        Ask::Quiet
+        | Ask::Listen { .. }
+        | Ask::Choose { .. }
+        | Ask::Install { .. }
+        | Ask::Remove { .. }
+        | Ask::Add { .. }
+        | Ask::Sample { .. } => false,
+    }
+}
+
+impl VoiceHost for App {
+    fn voice(&self) -> &State {
+        &self.voice.state
+    }
+    fn voice_mut(&mut self) -> &mut State {
+        &mut self.voice.state
+    }
+    fn ask_voice(&mut self, ask: Ask) {
+        // Only one of the two listens. What was dictated so far stays in its text box.
+        if matches!(ask, Ask::Listen { .. } | Ask::Hold { down: true }) && dictation::goes_on(self) {
+            dictation::leave(self);
+        }
+        if self.voice.program.is_none() {
+            if goes_on(&ask) {
+                return;
+            }
+            let wake = self.waker();
+            match self.voice.file().and_then(|file| Program::start(&file, move || wake())) {
+                Ok(program) => (self.voice.program, self.voice.problem) = (Some(program), None),
+                Err(why) => return ended(self, why),
+            }
+        }
+        let program = self.voice.program.as_mut().expect("it was started above");
+        if let Err(why) = program.ask(&ask) {
+            // What it said last can tell why.
+            hear_program(self, &mut Tx::default());
+            if self.voice.program.is_some() {
+                ended(self, why);
+            }
+        }
+    }
+    fn message(&mut self, session: &str, text: String) -> Prompt {
+        let text_box::Picked { agent, model, permissions } = text_box::goes_with(self, session);
+        Prompt { id: self.message_id(), text, agent, model, permissions, ..Prompt::default() }
+    }
+}
+
+/// Nobody listens or speaks any more, and the user hears why.
+fn ended(s: &mut App, why: String) {
+    s.voice.program = None;
+    let tx = &mut Tx::default();
+    voice_view::hear_voice(s, Tell::State { state: Now::Off }, tx);
+    voice_view::hear_voice(s, Tell::Microphone { open: false }, tx);
+    voice_view::hear_voice(s, Tell::InstallEnded { what: String::new() }, tx);
+    let why = s.voice.problem.take().map_or(why.clone(), |problem| format!("{problem} {why}"));
+    s.say(why);
+}
+
+/// Takes in what the program told. Returns whether there was anything.
+fn hear_program(s: &mut App, tx: &mut Tx) -> bool {
+    let mut any = false;
+    while let Some(program) = &mut s.voice.program {
+        match program.hear() {
+            Ok(tells) if tells.is_empty() => break,
+            Ok(tells) => {
+                for tell in tells {
+                    s.voice.problem = match &tell {
+                        Tell::Problem { text } => Some(text.clone()),
+                        _ => None,
+                    };
+                    voice_view::hear_voice(s, tell, tx);
+                }
+            }
+            Err(why) => ended(s, why),
+        }
+        any = true;
+    }
+    any
+}
+
+pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
+    voice_view::hear(s, update, tx);
+}
+
+pub fn hear_tracker(s: &mut App, update: &types::tracker::Update, tx: &mut Tx) {
+    voice_view::hear_tracker(s, update, tx);
+}
+
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let changed = hear_program(s, tx) | voice_view::poll(s, tx);
+    // No sound of the app's comes while somebody talks.
+    let talks = s.voice.state.talks() || dictation::goes_on(s);
+    if std::mem::replace(&mut s.voice.talks, talks) != talks {
+        s.projects.delivery.say(Said::Talks(talks));
+    }
+    // The text box is back, and with it the keyboard.
+    let now = s.voice.state.session().map(str::to_owned);
+    let was = std::mem::replace(&mut s.voice.was, now.clone());
+    let back = was.filter(|was| now.is_none() && s.page == Page::Talk && was == s.here());
+    if let Some(here) = back
+        && !super::approvals::waits(s)
+    {
+        s.writing_mut().edit.focused = true;
+        text_box::focus(&here, tx);
+    }
+    changed
+}
+
+/// The key that is held to talk works everywhere in the window.
+pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    voice_view::key(s, ev, tx)
+}
+
+/// A key was let go, wherever the keyboard is.
+pub fn key_up(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    voice_view::key_up(s, ev, tx)
+}
+
+/// The window got or lost the focus.
+pub fn looks(s: &mut App, focused: bool) {
+    voice_view::focus(s, focused);
+}
+
+/// The window closes, and the microphone with it.
+pub fn quit(s: &mut App) {
+    s.voice.program = None;
+}
+
+/// Whether the open thread is switched to voice, so that the bar stands in the place of its text box.
+pub fn is_on(s: &App) -> bool {
+    s.voice.state.session() == Some(s.here())
+}
+
+/// The bar of the open thread.
+pub fn view(s: &App) -> Option<El> {
+    voice_view::view(s, s.here())
+}
+
+/// Whether the window may listen, for every place where the bar isn't. While voice is on it takes the same room with the
+/// microphone closed, so that the page doesn't jump each time a key is held. `bar`: the bar is on screen.
+pub fn sign(s: &App, bar: bool) -> Option<El> {
+    let look = s.look();
+    let closed = s.voice.state.session().map(|there| {
+        let words = format!("Voice is on in “{}”. The microphone is closed.", s.name(there));
+        rune::text(words).font(text::SMALL).color(look.muted).truncate().min_w(0.0)
+    });
+    let says = voice_view::sign(s).or(closed).filter(|_| !bar)?;
+    let line = row().w_full().h(look.row + space::XS).items_center().px(space::S).fill(look.side).child(says);
+    Some(col().key("voice-line").w_full().shrink_by(0.0).child(line).child(look::line_across(look)))
+}
+
+/// Why nobody can dictate now.
+pub fn no_dictation(s: &App) -> Option<String> {
+    let state = &s.voice.state;
+    match state.session() {
+        Some(there) => Some(format!(
+            "Voice is on in “{}” and has the microphone. Choose “Write instead” there to dictate.",
+            s.name(there)
+        )),
+        None => state.microphone_is_on().then(|| "The microphone is being closed. Try again in a moment.".into()),
+    }
+}
+
+/// For the settings page.
+pub fn settings(s: &App) -> El {
+    voice_view::settings(s)
+}
+
+#[cfg(test)]
+mod tests;

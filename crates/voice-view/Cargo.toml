@@ -12,4 +12,4 @@ rune.workspace = true
 rune-theme-opencode.workspace = true
 serde_json.workspace = true
 types.workspace = true
-voice-wire = { path = "../voice/wire" }
+voice-wire.workspace = true

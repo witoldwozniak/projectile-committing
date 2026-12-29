@@ -142,6 +142,11 @@ pub trait ProjectsHost: Host {
     /// Carries out the one with this [`Offered::id`], or puts it into the text box when more has to be written behind it.
     /// Since it was offered, the session may be gone, or something may have taken the text box's place.
     fn run_command(&mut self, session: &str, id: &str, tx: &mut Tx);
+
+    /// Sections of other parts for the settings page, each with its title.
+    fn more_settings(&self) -> Vec<(&'static str, El)> {
+        Vec::new()
+    }
 }
 
 /// Changes what is kept for the next window.

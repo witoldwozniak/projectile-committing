@@ -47,7 +47,7 @@ pub use draft::{Draft, Picked, Unsent};
 pub use keep::{Broken, restore, save};
 pub use menu::{Kind, open};
 pub use scenes::scenes;
-pub use submit::send;
+pub use submit::{goes_with, send};
 pub use written::{Attached, Chip, Written};
 
 /// What the text box itself keeps, for every session it is drawn for.
@@ -202,6 +202,16 @@ pub trait TextBoxHost: Host {
     /// The message `message` of `session` went out. `from_field`: it left the text box just now, whose key is `text-box-` and
     /// the session. Others waited above it, and can go out by themselves, also in a conversation that isn't on screen.
     fn sent(&mut self, _session: &str, _message: &str, _from_field: bool, _tx: &mut Tx) {}
+
+    /// Another button of the window's for the text box of `session`. It stands beside the microphone.
+    fn beside_microphone(&self, _session: &str) -> Option<El> {
+        None
+    }
+
+    /// Why nobody can dictate now, such as that something else has the microphone.
+    fn no_dictation(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Whether the message in the text box of `session` can be handled as a whole. Says why when it can't.
@@ -401,6 +411,7 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
 fn buttons<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     group(s.look(), format!("buttons-{}", draft.session))
         .shrink_by(0.0)
+        .children(s.beside_microphone(&draft.session))
         .child(microphone(s, &draft.session))
         .children(other_button(s, draft))
         .children(send_button(s, draft))
