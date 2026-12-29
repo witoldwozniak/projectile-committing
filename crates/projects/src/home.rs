@@ -1,6 +1,6 @@
 //! The start screen: what waits for the user, a card for each project, and what the tracker knows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use host::Place;
 use look::{corner, motion, size, space, text};
@@ -9,9 +9,9 @@ use types::tracker::{Change, Content, Happened, MessageRef, Record, Reminder, Ta
 use types::{Message, State as Doing, Waits};
 
 use crate::asks::Stops;
-use crate::bits::{self, count};
+use crate::bits;
 use crate::doing::{Goings, Sum, goings, pressing, sums, words};
-use crate::{Places, ProjectsHost, asks, finder, icons, notes, settled, timeline, work};
+use crate::{Places, ProjectsHost, asks, finder, icons, settled, timeline, waits, work};
 
 /// The narrowest that a project's card gets before they stand in fewer columns, and the most columns that the page has.
 const CARD: f32 = 260.0;
@@ -49,64 +49,14 @@ fn card(look: &look::Look) -> El {
 
 fn waits<H: ProjectsHost>(s: &H) -> Vec<El> {
     let look = s.look();
-    let store = s.store();
-    let requests = store.requests().iter().map(|request| {
-        let home = store.home_of_request(request);
-        let name = request.session.as_deref().map(|id| format!("#{}", s.name(id)));
-        let place = Place::Request(request.id.clone());
-        waiting(s, format!("waits-{}", request.id), home, name, request.words(), place)
-    });
-    // The question itself is asked in the threads, by the part "Approvals and questions".
-    let used_up = store.used_up().into_iter().map(|by| {
-        let first = by.sessions[0];
-        let threads = count(by.sessions.len(), "thread waits", "threads wait");
-        let limit = by.used_up.limit.as_deref().map(|limit| format!(" \"{limit}\"")).unwrap_or_default();
-        let renews = by.used_up.renews.map(|at| format!(" It renews {}.", bits::when(s.now(), at))).unwrap_or_default();
-        let words = format!("The limit{limit} of {} is used up, and {threads}.{renews}", by.used_up.provider);
-        let key = format!("waits-limit-{}-{}", by.used_up.provider, by.used_up.limit.as_deref().unwrap_or_default());
-        let place = Place::Session(first.id.clone());
-        waiting(s, key, store.home(&first.id), Some(format!("#{}", s.name(&first.id))), words, place)
-    });
-    let mut rows: Vec<El> = requests.chain(used_up).chain(notes::rows(s)).chain(asks::rows(s)).collect();
-    let note = match store.waits {
+    let mut rows: Vec<El> = waits::all(s).iter().map(|waiting| waits::row(s, waiting)).collect();
+    let note = match s.store().waits {
         Waits::Unsure => Some("Something else may wait, but the server didn't say."),
         Waits::Unknown => Some("Looking for what waits for you."),
         Waits::Known => rows.is_empty().then_some("Nothing."),
     };
     rows.extend(note.map(|words| bits::note(look, words)));
     vec![col().w_full().gap(space::XS).motion(motion::ASIDE).children(rows)]
-}
-
-fn waiting<H: ProjectsHost>(
-    s: &H,
-    key: String,
-    home: Option<&str>,
-    name: Option<String>,
-    words: String,
-    place: Place,
-) -> El {
-    let look = s.look();
-    let project = home.map(|home| s.store().projects.name(home)).unwrap_or("A project");
-    let from = name.map_or_else(|| project.to_owned(), |name| format!("{project}  {name}"));
-    bits::pressable(look, key, format!("{words} {from}"))
-        .w_full()
-        .gap(space::M)
-        .padding(space::M)
-        .fill(look.raised)
-        .hover(look.selected)
-        .child(match home {
-            Some(home) => icons::icon(s, home, size::PROJECT),
-            None => look::project(look, project, size::PROJECT),
-        })
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .child(rune::text(words).font(text::NAME).color(look.text).max_lines(2).wrap_anywhere())
-                .child(bits::note(look, from).truncate()),
-        )
-        .child(rune::text("Answer").font(text::SMALL).color(look.waits).nowrap())
-        .on_press(move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx))
 }
 
 // The projects
@@ -198,6 +148,7 @@ struct Listed<'a> {
 fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
     let look = s.look();
     let users = asks::users_words(s);
+    let waiting: HashSet<&str> = asks::waiting(s).into_iter().map(|(record, ..)| &*record.id).collect();
     let mut all: Vec<Listed> = Vec::new();
     work::did("records");
     for record in s.store().records.iter() {
@@ -210,7 +161,7 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
             // One that was stopped just now stays where it was.
             (Some(Stops::Soon), _) => (1, "is being stopped", look.muted, place),
             (Some(Stops::Not), _) => (1, "stopped, and its agent works", look.waits, place),
-            (None, TaskState::NeedsUser) if !starting => (0, "waits for you", look.waits, place),
+            (None, _) if waiting.contains(&*record.id) => (0, "waits for you", look.waits, place),
             (None, TaskState::Working) if asks::left(s, record, task) && !starting => {
                 (1, "nobody started it", look.link, place)
             }
@@ -226,7 +177,7 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
             _ => continue,
         };
         // One that waits for the user's word has its buttons above, beside what it gives.
-        let here = task.state != TaskState::NeedsUser || task.session.is_some();
+        let here = !waiting.contains(&*record.id) || task.state == TaskState::NeedsUser && task.session.is_some();
         let stops = here && asks::can_stop(s, record, task);
         let starts = here && asks::can_start(s, record, task);
         all.push(Listed { record, task, words, color, order, place, stops, starts });

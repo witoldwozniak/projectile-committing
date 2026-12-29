@@ -12,7 +12,7 @@ use crate::doing::{Sum, goings, sums};
 use crate::finder::{self, Mode};
 use crate::kept::{Dragged, Folder, Item, Target};
 use crate::menu::{self, Of};
-use crate::{ProjectsHost, asks, icons, keep, notes, open};
+use crate::{ProjectsHost, icons, keep, open, waits};
 
 /// The height that each icon has for itself.
 const SLOT: f32 = size::PROJECT + space::S;
@@ -99,8 +99,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         .radius(corner::PROJECT)
         .fill(if at_home { look.accent } else { look.raised })
         .child(bits::glyph(look, &bits::HOME, 18.0).color(look.text));
-    let unplaced = s.store().requests().iter().filter(|one| s.store().home_of_request(one).is_none()).count();
-    let all = Sum::waits(&sums) + unplaced + notes::questions(s) + asks::waiting(s).count();
+    let all = waits::all(s).len();
     let says = match all {
         0 => "Home".to_owned(),
         1 => "Home: 1 waits for you".to_owned(),

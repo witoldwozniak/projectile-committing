@@ -1,0 +1,127 @@
+//! Everything that waits for the user, in one place. Home lists it, and the number on its icon and the summary of the
+//! timeline count the same, so nothing can wait without being seen.
+
+use host::Place;
+use look::{size, space, text};
+use rune::{El, Tx, col};
+use types::tracker::{Record, Task};
+use types::{Request, Session, State as Doing, UsedUpBy};
+
+use crate::bits::count;
+use crate::{ProjectsHost, asks, bits, icons, notes};
+
+pub enum Waiting<'a> {
+    /// An approval or a question of an agent.
+    Request(&'a Request),
+    /// A limit, with all that stands still because of it.
+    UsedUp(UsedUpBy<'a>),
+    /// A session that stands still after a restart.
+    Restart(&'a Session),
+    /// A question of the program that delivers.
+    Note(&'a notes::Shown),
+    /// A task that starts when the user agrees to what it gives.
+    Word(&'a Record, &'a Task),
+    /// A task whose Worker asked and ended its turn. The answer goes into its conversation.
+    Talk(&'a Record, &'a Task, &'a str),
+}
+
+/// All of it, in the order in which Home lists it.
+pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
+    let store = s.store();
+    let mut all: Vec<Waiting> = store.requests().iter().map(Waiting::Request).collect();
+    let used_up = store.used_up();
+    let limited: Vec<&str> = used_up.iter().flat_map(|by| &by.sessions).map(|session| &*session.id).collect();
+    // What stands still for another reason. Its requests are listed already.
+    let asked = |id: &str| store.requests().iter().any(|request| request.session.as_deref() == Some(id));
+    let still = store.sessions().filter(|info| s.state(&info.id) == Doing::Waits);
+    let still = still.filter(|info| !asked(&info.id) && !limited.contains(&&*info.id));
+    let still: Vec<Waiting> = still.map(Waiting::Restart).collect();
+    all.extend(used_up.into_iter().map(Waiting::UsedUp));
+    all.extend(still);
+    all.extend(notes::asked(s).map(Waiting::Note));
+    all.extend(tasks(s));
+    all
+}
+
+/// The tasks among it. One whose conversation stands there already isn't said again.
+pub fn tasks<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
+    let waiting = asks::waiting(s).into_iter().filter_map(|(record, task, waits)| match (waits, &task.session) {
+        (asks::Waits::Word, _) => Some(Waiting::Word(record, task)),
+        (asks::Waits::Talk, Some(session)) if s.state(session) != Doing::Waits => {
+            Some(Waiting::Talk(record, task, session))
+        }
+        (asks::Waits::Talk, _) => None,
+    });
+    waiting.collect()
+}
+
+pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
+    let store = s.store();
+    let of = |session: &str| (store.home(session), Some(format!("#{}", s.name(session))));
+    match waiting {
+        Waiting::Request(request) => {
+            let name = request.session.as_deref().map(|id| format!("#{}", s.name(id)));
+            let from = (store.home_of_request(request), name);
+            line(s, &request.id, from, request.words(), None, Place::Request(request.id.clone()))
+        }
+        // The question itself is asked in the threads, by the part "Approvals and questions".
+        Waiting::UsedUp(by) => {
+            let first = &by.sessions[0].id;
+            let threads = count(by.sessions.len(), "thread waits", "threads wait");
+            let limit = by.used_up.limit.as_deref();
+            let named = limit.map(|limit| format!(" \"{limit}\"")).unwrap_or_default();
+            let renews = by.used_up.renews.map(|at| format!(" It renews {}.", bits::when(s.now(), at)));
+            let provider = &by.used_up.provider;
+            let words =
+                format!("The limit{named} of {provider} is used up, and {threads}.{}", renews.unwrap_or_default());
+            let key = format!("limit-{provider}-{}", limit.unwrap_or_default());
+            line(s, &key, of(first), words, None, Place::Session(first.clone()))
+        }
+        Waiting::Restart(info) => {
+            let words = "Stands still after a restart".to_owned();
+            line(s, &info.id, of(&info.id), words, None, Place::Session(info.id.clone()))
+        }
+        Waiting::Note(shown) => notes::home_row(s, shown),
+        Waiting::Word(record, task) => asks::card(s, record, task),
+        Waiting::Talk(record, task, session) => {
+            let place = Place::Session((*session).to_owned());
+            line(s, &record.id, of(session), task.goal.clone(), asks::question(s, record), place)
+        }
+    }
+}
+
+/// `from` is the project's folder and the conversation, and `asks` what is asked, where `words` don't say it.
+fn line<H: ProjectsHost>(
+    s: &H,
+    key: &str,
+    (home, name): (Option<&str>, Option<String>),
+    words: String,
+    asks: Option<String>,
+    place: Place,
+) -> El {
+    let look = s.look();
+    let project = home.map(|home| s.store().projects.name(home)).unwrap_or("A project");
+    let from = name.map_or_else(|| project.to_owned(), |name| format!("{project}  {name}"));
+    let label = [Some(&words), asks.as_ref(), Some(&from)].into_iter().flatten().cloned().collect::<Vec<_>>().join(" ");
+    let asks = asks.map(|asks| bits::note(look, asks).color(look.text).max_lines(3).wrap_anywhere());
+    bits::pressable(look, format!("waits-{key}"), label)
+        .w_full()
+        .gap(space::M)
+        .padding(space::M)
+        .fill(look.raised)
+        .hover(look.selected)
+        .child(match home {
+            Some(home) => icons::icon(s, home, size::PROJECT),
+            None => look::project(look, project, size::PROJECT),
+        })
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(rune::text(words).font(text::NAME).color(look.text).max_lines(2).wrap_anywhere())
+                .children(asks)
+                .child(bits::note(look, from).truncate()),
+        )
+        .child(rune::text("Answer").font(text::SMALL).color(look.waits).nowrap())
+        .on_press(move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx))
+}

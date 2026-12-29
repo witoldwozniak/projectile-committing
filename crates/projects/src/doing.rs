@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 use look::Mark;
 use types::{Message, Outcome, Session, State as Doing, StepState};
 
-use crate::ProjectsHost;
 use crate::bits::DAY;
+use crate::waits::{self, Waiting};
+use crate::{ProjectsHost, asks};
 
 /// The folder of the project that `session` belongs to. A thread belongs where its conversation does.
 pub fn home_of<'a, H: ProjectsHost>(s: &'a H, session: &str) -> Option<&'a str> {
@@ -72,11 +73,6 @@ impl Sum {
         self.waits + self.unsent + self.failed + self.replies + self.done > 0
     }
 
-    /// How many wait for the user in all projects.
-    pub fn waits(sums: &HashMap<String, Sum>) -> usize {
-        sums.values().map(|sum| sum.waits).sum()
-    }
-
     pub fn add(&mut self, other: Sum) {
         self.waits += other.waits;
         self.works += other.works;
@@ -110,6 +106,12 @@ pub fn sums<H: ProjectsHost>(s: &H, goings: &Goings) -> HashMap<String, Sum> {
     for request in store.requests() {
         asked.extend(request.session.as_deref());
         if let Some(home) = store.home_of_request(request) {
+            sums.entry(home.to_owned()).or_default().waits += 1;
+        }
+    }
+    for waiting in waits::tasks(s) {
+        let (Waiting::Word(record, _) | Waiting::Talk(record, ..)) = waiting else { continue };
+        if let Some(home) = asks::home_of(s, record) {
             sums.entry(home.to_owned()).or_default().waits += 1;
         }
     }
