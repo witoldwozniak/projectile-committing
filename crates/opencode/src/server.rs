@@ -44,6 +44,11 @@ pub fn address(server: &Server) -> String {
     format!("{scheme}://{host}")
 }
 
+/// [`address`] of the server at `url`.
+pub fn shown(url: &str) -> String {
+    address(&Server::new(url))
+}
+
 /// The OpenCode service running on this computer, or the one that `OPENCODE_SERVER_URL` names.
 pub fn find_server() -> Result<Server, String> {
     let named = std::env::var("OPENCODE_SERVER_URL").ok().filter(|url| !url.is_empty());

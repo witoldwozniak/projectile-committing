@@ -8,11 +8,32 @@ export type Request =
 	/** `token` lets the desktop bring the new window to the front. */
 	{ kind: "open"; fresh: boolean; token?: string } | { kind: "stop" }
 
+/** Asks for the {@link Work}. */
+const WORKS = { kind: "works" } as const
+
+/** Whether agents, or the commands that they left running, are at work. */
+export type Work = "works" | "rests" | "unknown"
+
 /** How long a start waits for a team that is just stopping. */
 const PATIENCE_MS = 30_000
 
 /** Hands the request to the running team. False when none is running. */
-export function send(path: string, request: Request): Promise<boolean> {
+export async function send(path: string, request: Request): Promise<boolean> {
+	const says = await ask(path, request)
+	if (says !== undefined && says !== "ok\n") throw new Error("The running team didn't take the request.")
+	return says !== undefined
+}
+
+/** What the running team is at. Nothing when none is running. A team from before this question refuses it, or takes it for
+ * another one. */
+export async function works(path: string): Promise<Work | undefined> {
+	const says = await ask(path, WORKS)
+	if (says === undefined) return undefined
+	return says === "works\n" || says === "rests\n" ? (says.trim() as Work) : "unknown"
+}
+
+/** What the running team says to the request. Nothing when none is running. */
+function ask(path: string, request: Request | typeof WORKS): Promise<string | undefined> {
 	return new Promise((resolve, reject) => {
 		const socket = new Socket()
 		let answer = ""
@@ -20,13 +41,10 @@ export function send(path: string, request: Request): Promise<boolean> {
 		socket.on("data", (data) => (answer += data))
 		socket.on("error", (problem: NodeJS.ErrnoException) => {
 			// No socket, or one that a crash left behind.
-			if (problem.code === "ENOENT" || problem.code === "ECONNREFUSED") resolve(false)
+			if (problem.code === "ENOENT" || problem.code === "ECONNREFUSED") resolve(undefined)
 			else reject(problem)
 		})
-		socket.on("close", () => {
-			if (answer === "ok\n") resolve(true)
-			else reject(new Error("The running team didn't take the request."))
-		})
+		socket.on("close", () => resolve(answer))
 		// Last, because Bun 1.3 can report a missing socket at once.
 		socket.connect(path)
 	})
@@ -41,7 +59,7 @@ export interface Claim {
 
 /** Makes this the running team, which takes the requests of later starts. When another team is running, that one gets
  * `request` and this returns nothing. */
-export async function claim(path: string, request: Request, take: (request: Request) => void): Promise<Claim | undefined> {
+export async function claim(path: string, request: Request, take: (request: Request) => void, works: () => Promise<Work> = async () => "unknown"): Promise<Claim | undefined> {
 	const end = Date.now() + PATIENCE_MS
 	while (Date.now() < end) {
 		if (await send(path, request)) return undefined
@@ -49,7 +67,7 @@ export async function claim(path: string, request: Request, take: (request: Requ
 		if (held) {
 			// Whatever is there belongs to a team that has ended.
 			rmSync(path, { force: true })
-			const server = await listen(createServer((socket) => answer(socket, take)), path)
+			const server = await listen(createServer((socket) => answer(socket, take, works)), path)
 			chmodSync(path, 0o600)
 			return { close: () => void server.close(), release: () => void held.close() }
 		}
@@ -57,6 +75,15 @@ export async function claim(path: string, request: Request, take: (request: Requ
 		await Bun.sleep(50)
 	}
 	throw new Problem("The last team is still stopping. Try again in a moment. If that doesn't help, signing out of the desktop ends it.")
+}
+
+/** Waits until the team that was asked to stop has ended. */
+export async function ended(path: string) {
+	const end = Date.now() + PATIENCE_MS
+	while (await busy(path)) {
+		if (Date.now() >= end) throw new Problem("The team is still stopping. Try again in a moment. If that doesn't help, signing out of the desktop ends it.")
+		await Bun.sleep(50)
+	}
 }
 
 /** Whether a team runs that takes no requests, because it's just starting or stopping. */
@@ -87,27 +114,33 @@ function listen(server: Server, name: string): Promise<Server> {
 }
 
 /** Throws when it is something else. */
-function read(text: string): Request {
+function read(text: string): Request | typeof WORKS {
 	const given = JSON.parse(text) as Partial<Record<"kind" | "fresh" | "token", unknown>> | null
 	if (given?.kind === "stop") return { kind: "stop" }
+	if (given?.kind === "works") return WORKS
 	const { kind, fresh, token } = given ?? {}
 	if (kind === "open" && typeof fresh === "boolean" && (token === undefined || typeof token === "string")) return { kind, fresh, token }
-	throw new Error("it asks neither for a window nor for a stop")
+	throw new Error("it asks neither for a window, nor for a stop, nor for whether there is work")
 }
 
-function answer(socket: Socket, take: (request: Request) => void) {
+function answer(socket: Socket, take: (request: Request) => void, works: () => Promise<Work>) {
 	let text = ""
 	socket.on("error", (problem) => console.error(problem))
 	socket.on("data", (data) => {
 		text += data
 		if (!text.endsWith("\n")) return
-		let request: Request
+		let request: Request | typeof WORKS
 		try {
 			request = read(text)
 		} catch (problem) {
 			// Whoever asked hears that it wasn't taken, and the team goes on.
 			console.error(`A request that can't be read: ${problem}`)
 			socket.destroy()
+			return
+		}
+		if (request.kind === "works") {
+			// Without an answer it isn't known, too.
+			works().then((says) => socket.end(`${says}\n`), () => socket.destroy())
 			return
 		}
 		take(request)

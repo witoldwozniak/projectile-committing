@@ -962,6 +962,9 @@ fn a_thread_has_a_text_box_while_its_task_waits_for_the_user() {
     assert!(!drawn.state.writing().edit.focused);
     // Nothing about the Worker is picked here, and the answer is written.
     let others = ["agent", "model", "effort", "permissions", "talk"];
+    let place = |key: &str| drawn.presented(key).expect("it is there").0;
+    let (question, below) = (place("asked-here"), place(&format!("text-box-{THREAD}")));
+    assert!((0.0..20.0).contains(&(below[1] - question[1] - question[3])), "right above it: {question:?} {below:?}");
     assert_eq!(others.map(|other| drawn.find(&format!("{other}-{THREAD}"))), [None; 5]);
     let said = host::words(&mut drawn);
     assert!(said.contains("Red or blue?") && said.contains("Paint the lamp"), "{said}");

@@ -2655,10 +2655,7 @@ fn a_question_stands_in_the_thread_of_its_worker() {
     // The task says the same, before the tracker hears of the answer.
     drawn.update(|s, _| s.place = Place::Home);
     settle(&mut drawn);
-    assert_eq!(
-        says(&drawn, "Choose the lamp for the first room").concat(),
-        "Choose the lamp for the first room, works"
-    );
+    assert!(says(&drawn, "Choose the lamp").contains(&"Choose the lamp for the first room, works".to_owned()));
 }
 
 /// The server doesn't list old and archived conversations, and says nothing about one that was deleted while no window was

@@ -88,7 +88,7 @@ fn is(model: &Model, choice: &ModelChoice) -> bool {
     model.provider == choice.provider && model.id == choice.id
 }
 
-/// The models on offer: the favorites, then those of each provider, then the providers that are signed out.
+/// The models on offer: the favorites, then those of each provider, then what leads to more.
 pub(crate) fn models<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<Row> {
     let Some(catalog) = commands::catalog(s, session) else { return Vec::new() };
     let now = now(s, session).model.unwrap_or_default();
@@ -145,10 +145,19 @@ pub(crate) fn models<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<R
         group(format!("{}{how}", first.provider_name), theirs.into_iter().map(|model| row(model, "all")).collect());
     }
     let out = catalog.providers.iter().filter(|provider| !provider.signed_in);
-    let out = out.filter(|provider| provider.name.to_lowercase().contains(&search));
+    // There are over a hundred, so they show only to who looks for one.
+    let out = out.filter(|provider| !search.is_empty() && provider.name.to_lowercase().contains(&search));
+    let mut out = out.peekable();
+    let leads_on = search.is_empty() || out.peek().is_some();
     rows.extend(out.map(|provider| Row {
         head: Some(format!("{} · signed out", provider.name)),
         ..Row::note(format!("out:{}", provider.id), "", "")
+    }));
+    let connect = Does::Copy(s.connects().command);
+    // Never the only thing that Enter could pick after words that fit nothing.
+    rows.extend(leads_on.then(|| Row {
+        head: Some("More providers".into()),
+        ..Row::new("connect", "Connect one", "Copies the command for a terminal", connect)
     }));
     rows
 }
@@ -201,9 +210,6 @@ pub(crate) fn nothing<H: TextBoxHost>(s: &H, session: &str, kind: &Kind) -> &'st
     match kind {
         Kind::Model | Kind::Agent if matches!(catalog, Some(Err(_))) => "The models didn't load.",
         Kind::Model | Kind::Agent if catalog.is_none() => "The models are still loading.",
-        Kind::Model if catalog.is_some_and(|catalog| catalog.as_ref().is_ok_and(|all| all.models.is_empty())) => {
-            "No provider is signed in."
-        }
         Kind::Effort => "This model has no levels of effort.",
         _ => "Nothing fits.",
     }

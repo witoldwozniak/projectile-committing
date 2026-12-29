@@ -97,6 +97,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/work", "Tasks to start, and reports to ask for", (1300.0, 1300.0), work, draw),
         Scene::new("projects/answer", "A thread whose Worker asked the user something", (1300.0, 500.0), answer, draw),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
+        Scene::new("projects/away", "Home while the work tracker is away", (1300.0, 700.0), away, draw),
         Scene::new("projects/asked", "A question with its answers, in a note and on Home", WINDOW, asked, draw),
         Scene::new(
             "projects/night",
@@ -344,6 +345,15 @@ pub(crate) fn work(look: Look) -> Window {
     stage
 }
 
+fn away(look: Look) -> Window {
+    let mut stage = project(look);
+    let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+    asked.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+    stage.hear_tracker(tracker::Update::Offline("Nobody answers at its address.".into()));
+    stage.place = Place::Home;
+    stage
+}
+
 pub(crate) fn answer(look: Look) -> Window {
     const THREAD: &str = "ses_player_guide";
     let mut stage = work(look);
@@ -397,7 +407,10 @@ pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
             let foot = if s.store.family.parent(&session).is_some() && !answers(s, &session) {
                 thread_foot(s, &session)
             } else {
-                col().w_full().children(asked_here(s, &session)).child(text_box)
+                {
+                    let gap = look::space::S;
+                    col().w_full().padding(gap).gap(gap).children(asked_here(s, &session)).child(text_box)
+                }
             };
             let chat = col().child(heading(s, &session, None)).child(empty("The chat")).child(foot);
             let chat = chat.h_full();

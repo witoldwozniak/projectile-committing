@@ -2,7 +2,7 @@
 
 use rune::{El, KeyEvent, Tx, Waker};
 use serde_json::{Map, Value};
-use text_box::{State, TextBoxHost};
+use text_box::{Connects, State, TextBoxHost};
 use types::{Command, Update, tracker};
 
 use crate::app::App;
@@ -24,8 +24,14 @@ impl TextBoxHost for App {
     fn waker(&self) -> Waker {
         App::waker(self)
     }
+    fn connects(&self) -> Connects {
+        crate::team::connects()
+    }
     fn take<T>(&mut self, part: &str, change: impl FnOnce(&mut Map<String, Value>) -> T) -> Result<T, String> {
         self.kept.take(part, change)
+    }
+    fn answers_to(&self, session: &str) -> Option<El> {
+        ::projects::asked_here(self, session)
     }
     fn only_answers(&self, session: &str) -> bool {
         self.store.family.parent(session).is_some()

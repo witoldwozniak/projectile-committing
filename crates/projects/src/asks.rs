@@ -288,7 +288,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
 pub fn unsure<H: ProjectsHost>(s: &H) -> Option<String> {
     let records = &s.store().records;
     if let Some(why) = &records.offline {
-        return Some(format!("A task may wait for you too, but the work tracker doesn't say. {why}"));
+        return Some(format!("A task may wait for you, but the work tracker doesn't say. {why}"));
     }
     let heard = s.projects().asks.heard || records.iter().next().is_some();
     (!heard).then(|| "Looking for tasks that wait for you.".to_owned())
@@ -813,7 +813,7 @@ pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
         .fill(look.raised)
         .child(about.wrap_anywhere().max_lines(2))
         .child(words);
-    Some(row().w_full().px(space::S).pt(space::S).child(asked))
+    Some(asked)
 }
 
 /// What the Worker of the task asked last.
