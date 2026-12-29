@@ -234,7 +234,7 @@ pub(crate) async fn content(server: &Server, directory: &str, path: &str) -> Res
 }
 
 /// Two contents that differ have different ones.
-fn version(bytes: &[u8]) -> String {
+pub(crate) fn version(bytes: &[u8]) -> String {
     let hash = rune_core::blake3::hash(bytes);
     hash.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -280,37 +280,83 @@ async fn write(server: &Server, directory: &str, path: &str, bytes: &[u8]) -> Re
 /// links out of its lists and has no other question for them than a command.
 async fn no_links(server: &Server, directory: &str, path: &str) -> Result<(), Refusal> {
     let unclear = |why: &str| Refusal::Failed(format!("{path} wasn't written: {why}."));
-    let command = is_link(path).ok_or_else(|| unclear("its name has a backslash"))?;
-    let query = location_query(Some(directory));
-    let failed = |error: WireError| refusal(&error);
-    let body = json!({"command": command, "timeout": 5000});
-    let started = server.write("POST", &format!("/api/shell{query}"), Some(body)).await.map_err(failed)?;
-    let mut info = started["data"].clone();
-    let address = format!("/api/shell/{}{query}", info["id"].as_str().unwrap_or_default());
-    while info["status"] == "running" {
-        sleep_async(Duration::from_millis(10)).await;
-        info = server.get(&address).await.map_err(failed)?["data"].take();
+    if path.contains('\\') {
+        return Err(unclear("its name has a backslash"));
     }
-    // It is only a record of the command by now.
-    server.write("DELETE", &address, None).await.ok();
-    match info["exit"].as_i64().filter(|_| info["status"] == "exited") {
-        Some(1) => Ok(()),
-        Some(0) => Err(Refusal::NotSupported(format!(
+    let ends = path.match_indices('/').map(|(at, _)| at).chain([path.len()]);
+    let looks: Vec<Look> = ends.map(|end| ('L', &path[..end])).collect();
+    match look(server, directory, &looks).await.map_err(|e| refusal(&e))? {
+        Some(links) if links.contains(&true) => Err(Refusal::NotSupported(format!(
             "{path} can't be written: a link stands in its place or on the way to it, and may lead out of the project."
         ))),
-        _ => Err(unclear("the server didn't say whether a link stands in its place")),
+        Some(_) => Ok(()),
+        None => Err(unclear("the server didn't say whether a link stands in its place")),
     }
 }
 
-/// The command that ends with 0 when something on `path` is a link, and with 1 otherwise. `None`: the shells don't agree
-/// on how to write that name.
-fn is_link(path: &str) -> Option<String> {
-    if path.contains('\\') {
-        return None;
+/// Whether there is anything at each of `paths`, also where the server shows nothing: outside of `directory`, or behind a
+/// link that leads there. `None`: nobody can tell.
+pub(crate) async fn exist(server: &Server, directory: &str, paths: &[&str]) -> Result<Vec<Option<bool>>, WireError> {
+    let mut all = Vec::new();
+    for paths in paths.chunks(50) {
+        // A link that leads nowhere is something too: what is written there goes where it leads.
+        let looks: Vec<Look> = paths.iter().flat_map(|path| [('e', *path), ('L', *path)]).collect();
+        match look(server, directory, &looks).await? {
+            Some(there) => all.extend(there.chunks(2).map(|there| Some(there.contains(&true)))),
+            None => all.extend(paths.iter().map(|_| None)),
+        }
     }
-    let ends = path.match_indices('/').map(|(at, _)| at).chain([path.len()]);
-    let looks = ends.map(|end| format!("[ -L './{}' ]", path[..end].replace('\'', "'\\''")));
-    Some(looks.collect::<Vec<_>>().join(" || "))
+    Ok(all)
+}
+
+/// What the shell's `[` is asked about a path: `e` whether something is there, `L` whether it is a link.
+type Look<'a> = (char, &'a str);
+
+/// Has the server's shell answer `looks`. `None`: it isn't a shell that can, or it may not.
+async fn look(server: &Server, directory: &str, looks: &[Look<'_>]) -> Result<Option<Vec<bool>>, WireError> {
+    let query = location_query(Some(directory));
+    let Some(command) = command(looks) else { return Ok(None) };
+    let body = json!({"command": command, "timeout": 5000});
+    let mut info = match server.write("POST", &format!("/api/shell{query}"), Some(body)).await {
+        Ok(mut started) => started["data"].take(),
+        Err(error) if error.status().is_some() => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let address = format!("/api/shell/{}", info["id"].as_str().unwrap_or_default());
+    while info["status"] == "running" {
+        sleep_async(Duration::from_millis(10)).await;
+        info = server.get(&format!("{address}{query}")).await?["data"].take();
+    }
+    let said = server.get(&format!("{address}/output{query}")).await;
+    // It is only a record of the command by now.
+    server.write("DELETE", &format!("{address}{query}"), None).await.ok();
+    let is_done = info["status"] == "exited";
+    Ok(said.ok().filter(|_| is_done).and_then(|said| answers(said["data"]["output"].as_str()?, looks.len())))
+}
+
+/// The command that says 1 or 0 for each of `looks`, after a first 1. The names can be an agent's words, so nothing of
+/// them stands in it: they are written as numbers, which no shell takes for anything else.
+fn command(looks: &[Look]) -> Option<String> {
+    let look = |(what, path): &Look| {
+        // The shell drops it.
+        if path.ends_with('\n') {
+            return None;
+        }
+        let path = if path.starts_with('/') { (*path).to_owned() } else { format!("./{path}") };
+        let numbers: String = path.bytes().map(|byte| format!("\\{byte:03o}")).collect();
+        Some(format!("[ -{what} \"$(printf '{numbers}')\" ] && echo 1 || echo 0"))
+    };
+    // The folder itself is there. A shell that says otherwise doesn't know the question.
+    let all: Option<Vec<String>> = [('e', ".")].iter().chain(looks).map(look).collect();
+    Some(all?.join("\n"))
+}
+
+/// The answers to `count` looks in what the shell `said`.
+fn answers(said: &str, count: usize) -> Option<Vec<bool>> {
+    let lines: Vec<&str> = said.lines().map(str::trim).collect();
+    let lines = &lines[lines.len().checked_sub(count + 1)?..];
+    let all: Option<Vec<bool>> = lines.iter().map(|line| matches!(*line, "0" | "1").then_some(*line == "1")).collect();
+    all.filter(|all| all[0]).map(|mut all| all.split_off(1))
 }
 
 /// The kinds that a view tells apart. Everything else is text, or bytes that nobody can show.
@@ -391,10 +437,26 @@ mod tests {
         assert_ne!(version(b""), version(b"\0"));
     }
 
+    /// Whatever an agent calls a file, a shell of the server must not run it.
     #[test]
-    fn every_part_of_a_path_is_looked_at_for_a_link() {
-        assert_eq!(is_link("a b/it's.md").as_deref(), Some("[ -L './a b' ] || [ -L './a b/it'\\''s.md' ]"));
-        assert_eq!(is_link("a\\b"), None);
+    fn nothing_of_a_name_stands_in_the_command_that_asks_for_it() {
+        let names = ["a b/it's.md", "$(touch x)", "`x`", "\"; x; \"", "a & calc", "%s\\n", "-e", "ż\nx"];
+        for name in names {
+            let command = command(&[('e', name)]).unwrap();
+            let line = command.lines().nth(1).unwrap();
+            let numbers = line.strip_prefix("[ -e \"$(printf '").and_then(|line| line.split_once('\''));
+            let (numbers, rest) = numbers.unwrap();
+            assert!(numbers.chars().all(|c| c == '\\' || c.is_ascii_digit()), "{line}");
+            assert_eq!((rest, command.lines().count()), (")\" ] && echo 1 || echo 0", 2));
+        }
+        assert_eq!(command(&[('e', "a\n")]), None);
+    }
+
+    #[test]
+    fn only_a_shell_that_understands_the_question_is_believed() {
+        assert_eq!(answers("hello\n1\n0\n1\n", 2), Some(vec![false, true]));
+        assert_eq!(answers("0\n0\n0\n", 2), None, "it says that not even the folder is there");
+        assert_eq!((answers("1\n0\n", 2), answers("", 0), answers("1\nno\n", 1)), (None, None, None));
     }
 
     #[test]
