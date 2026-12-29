@@ -41,7 +41,12 @@ function plain(words: Word[]): Word[] {
 /** Why the attempt may not run the command, or `undefined`. `leads` says of a path whether it leads to the others. */
 export function refusesCommand(command: string, directory: string, branch: string, leads: (path: string) => boolean): string | undefined {
 	let folder = directory
-	const away = (word: Word, from = folder) => {
+	// A `cd` holds only inside `(…)`, `$(…)` and `sh -c`, and one in a pipe or in the background holds for nothing else. Where one
+	// of these is, a path may be meant from any folder that was gone to.
+	const nested = /[(`]|sh\s+-\w*c|\bcd\b[^;&|\n]*(\|(?!\|)|&(?!&))|(?<!\|)\|\s*cd\b/.test(command)
+	const visited = [directory]
+	const away = (word: Word, from?: string) => (from === undefined && nested ? visited : [from ?? folder]).some((one) => out(word, one))
+	const out = (word: Word, from: string) => {
 		// `$PWD/..`, most of the time.
 		if (word.text.startsWith(`${HOLE}/..`)) return true
 		// Only running it would tell.
@@ -68,7 +73,7 @@ export function refusesCommand(command: string, directory: string, branch: strin
 		if (program === "cd" || program === "pushd") {
 			const to = rest.find(({ text }) => !/^-\w/.test(text))
 			if (to && away({ ...to, text: `${to.text}/` })) return ALONE
-			if (to && !to.text.includes(HOLE) && to.text !== "-") folder = resolve(folder, to.text.replace(/^~(?=\/|$)/, homedir()))
+			if (to && !to.text.includes(HOLE) && to.text !== "-") visited.push((folder = resolve(folder, to.text.replace(/^~(?=\/|$)/, homedir()))))
 		} else if (program === "git") {
 			const why = git(rest, folder, branch, away)
 			if (why) return why
@@ -102,8 +107,10 @@ function git(words: Word[], folder: string, branch: string, away: (word: Word, f
 	if (name === "push" || name === "send-pack") return LATER
 	if (OTHERS.has(name)) return ALONE
 	if (name === "ls-remote" && /^[./~]/.test(spoken[0]?.text ?? "")) return ALONE
+	// No attempt can make a tag, so those that are there tell nothing.
+	if (name === "tag" && (rest.length === 0 || has(/^(-l|--list)$/))) return undefined
 	if (COMMON.has(name)) return SHARED
-	if (LISTS.has(name) && has(/^--(all|branches|glob|reflog|tags|walk-reflogs|remotes)\b/)) return ALONE
+	if (LISTS.has(name) && has(/^--(all|branches|glob|reflog|walk-reflogs|remotes)\b/)) return ALONE
 	if (name === "branch") {
 		if (has(/^--show-current$/)) return undefined
 		// `-m` renames here.
