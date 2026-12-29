@@ -8,7 +8,7 @@ editor implements, `src/frame.rs` what all have in common, and `web/` the pages 
 | Docs | `.md`, `.markdown` | Writes | Rune |
 | Whiteboard | `.excalidraw`, `.excalidraw.json` | Draws | Excalidraw |
 | Sheets | `.sheet.json`, `.univer.json` | Fills cells, writes formulas | Univer |
-| Slides | `.slides.html`, HTML in which each `<section>` is a slide of 1280 by 720 | Changes texts, adds and removes slides, comments, presents, exports a PDF | `web/slides/` |
+| Slides | `.slides.html`, HTML in which each `<section>` is a slide of 1280 by 720 | Changes texts, adds and removes slides, comments, presents on the whole screen, exports a PDF | `web/slides/` |
 | Design | `.design.html`, one HTML page | Changes texts, comments, looks at it at three widths | `web/design/` |
 | 3D Builds | `.blend` | Turns it, renames, moves, turns, resizes and removes objects, comments | `web/builds/`, with pictures from Baku |
 | Data | `.csv`, `.tsv`, `.jsonl`, `.ndjson`, and `.sqlite`, `.sqlite3`, `.db` to look at. Also `.json`, when the user asks for it | Changes cells, rows and columns, draws charts, comments | `web/data/` |
@@ -20,7 +20,8 @@ shows what an agent changed as soon as the file is written.
 
 `crates/app/src/parts/display/editors.rs` opens a file here when it is on screen, and closes it when no display has it any
 more. A display that isn't loaded may still have it, so until it is, nothing of its folder is closed. A file that is a link
-to one outside of the project isn't opened.
+to one outside of the project isn't opened. Lines that an agent names are marked in a document until the user writes. A
+`.json` file is text first, and a button above it opens a list of objects as a table.
 
 **A new file** comes from a button behind "+". It goes to `.projectile/new/` in the folder of the conversation, because the
 server and the display hand out nothing from outside of it. A `.gitignore` in there holds `*`, so Git sees neither the
@@ -30,6 +31,24 @@ makes the file and refuses a second one of the same name, so two windows never g
 and then writes, so there two windows could, if both ask in the same moment. Baku makes a new build by itself, in the
 same folder.
 
+**What becomes of it:** a new file goes to the trash when its conversation is deleted or put away. The display then says
+which files went, where they are and for how long, until the user clicks "OK". A week after that they are deleted, and never
+before anybody was told. Right before, the trash looks once more whether the conversation goes on or something needs the
+file, and puts it back then. When it can't find out, the week begins anew. A file doesn't go while another conversation shows it, or while an issue or a report of its project has its
+path in it: it isn't moved then, so the link goes on working, and the list under "+" says what it stays for. Only out of a
+worktree it moves, to the same place in the project's main folder, because worktrees are removed. While the tracker can't be asked, nothing goes to the trash. A
+conversation has a display before its first message, and OpenCode doesn't know of it until then. Such a file goes when nobody
+has changed it for a week.
+
+"Keep" above the editor moves the file into the project's folder, once its page has finished and all is saved. Its editor
+is out of sight from the click until the file is there, because what is typed meanwhile would miss it. After
+ten seconds without an answer it comes back and says so, and nothing is saved before the answer. And
+`canvas_keep` does it for an agent. The file opens anew in its new place, so what was done before can't be undone there any
+more. "Temporary files" under "+" lists the new files of the folder, which no search finds, and what
+is in the trash. A click opens one, or takes it back. The display's plugin does all of this
+(`team/config/canvas/trash.ts`), and `src/temporary.rs` is the window's side. The trash is in the project's main folder, so
+it outlives a worktree. It is only emptied while somebody works in the project.
+
 **The clipboard** of a page goes through the window (`web/clipboard.ts`). The display's browser can't do it: it only knows
 text, asks for a permission that pages don't get, and on Wayland its clipboard isn't the user's. `navigator.clipboard` and
 the events for copying and pasting work in the page as everywhere, so an editor from outside needs no change. A page can
@@ -37,9 +56,10 @@ read the clipboard at any time, not only when the user presses Ctrl+V, so nothin
 the window answers, so what is typed right behind a paste stays there. The window marks each copy, and only a paste of that
 very copy gets all of it back, such as formulas.
 
-A worktree takes the folder with it when it is removed. So the app refuses to remove one that holds such files unless the
-user says so, and an agent that runs `git worktree remove` has to ask then (`team/config/setups/made.ts`). Deleting the
-folder in another way, such as with `rm` or `git clean -x`, isn't noticed.
+A worktree takes the folder with it when it is removed, also before its conversation has ended. So the app refuses to
+remove one that holds such files unless the user says so, and an agent that runs `git worktree remove` has to ask then
+(`team/config/setups/made.ts`). When the user says so, the app first moves them to the new files of the project's main
+folder. Deleting the folder in another way, such as with `rm` or `git clean -x`, isn't noticed.
 
 **A deleted file** is never made again by itself, also not when the user types on or closes its tab. What isn't saved then
 waits under "+", first in the list, until the user picks "Try again" or "Discard".
@@ -86,6 +106,17 @@ window, and `src/parts.rs` lets only the web, mail and files of the project thro
 only. **Whoever carries out `Host::follow` has to check that the file is in the project**, because a file there can be a
 link to one elsewhere. A PDF keeps only links to the web and mail, so that it doesn't say where the page was.
 `web/slides/misbehaving.js` has a file that tries everything.
+
+## Slides on paper and on the screen
+
+"Export" has two ways, because the browser's own way to a PDF with exact pages (`Page.printToPDF`) is closed by a rule
+of OpenCode's browser pane. "PDF, exact pages" draws each slide as a picture of three times its size and writes the PDF
+itself (`web/slides/pdf.js`). The words lie over the picture, unseen, so they can be searched and copied. "Print…" opens
+the system's window for printing: real text, on the paper that is chosen there.
+
+"Present" asks the window for the whole screen (`EditorsHost::present`), which then draws nothing but this page and
+hands it every key. Escape ends it, and a second one also when the page doesn't answer. In a browser of the user's own
+the page does it itself.
 
 ## Baku
 

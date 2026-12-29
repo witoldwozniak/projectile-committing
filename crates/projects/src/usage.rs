@@ -295,8 +295,10 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     });
     let by_project =
         col().w_full().child(bits::note(look, "By project. Open one for its threads and tasks")).children(by_project);
-    let about = "With a subscription, the cost is what the same work would have cost through the API.";
-    let spent = col().w_full().gap(space::M).child(head).child(all).child(by_project).child(bits::note(look, about));
+    let about = "With a subscription, the cost is what the same work would have cost through the API. What a model used to \
+                 write the overview on Home isn't counted, because OpenCode doesn't tell it.";
+    let spent =
+        col().w_full().gap(space::M).child(head).child(all).child(by_project).child(bits::note(look, about).wrap());
     bits::page(look, "usage", vec![limits, spent])
 }
 

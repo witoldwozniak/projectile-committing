@@ -849,7 +849,7 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     app.poll(0.0, &mut Tx::default());
     app.poll(60.0, &mut Tx::default());
     let all = app.trouble();
-    let begins = [gone, "The work tracker isn't running."];
+    let begins = [gone, "The work tracker stopped. Until the work tracker is back,"];
     assert!(all.len() == 2 && begins.iter().zip(&all).all(|(start, one)| one.starts_with(start)), "{all:?}");
 }
 
@@ -1596,7 +1596,7 @@ fn a_tracker_that_is_not_there_is_said_until_it_is() {
     assert!(polls(&mut app, 23.0, None), "it is drawn");
     let said = app.chat_trouble();
     assert_eq!(said.len(), 1, "{said:?}");
-    for words in ["tracker isn't running", "reactions", "tasks", "tracker.log", "Nobody answers."] {
+    for words in ["Until the work tracker is back", "reactions", "tasks", "tracker.log", "Nobody answers."] {
         assert!(said[0].contains(words), "{said:?}");
     }
     assert!(!polls(&mut app, 24.0, None), "and not again and again");
@@ -2033,6 +2033,63 @@ fn a_page_lives_as_long_as_its_file_and_is_shown_by_the_display() {
     assert!(::display::DisplayHost::own_pages(&app).is_empty());
 }
 
+/// While a page presents, it is all that is there: whatever else takes keys must not be under them.
+#[test]
+fn a_page_that_presents_has_the_window_until_it_ends_or_is_closed() {
+    use ::editors::EditorsHost;
+    let file = ("/work".to_owned(), "a.excalidraw".to_owned());
+    for ends in ["the page", "two times Escape", "its tab"] {
+        let (mut app, _) = shows("a.excalidraw");
+        // {"type":"excalidraw","elements":[]}
+        arrives(&mut app, "eyJ0eXBlIjoiZXhjYWxpZHJhdyIsImVsZW1lbnRzIjpbXX0=");
+        let mut tx = Tx::default();
+        let other = rune::KeyEvent { key: rune::Key::Right, mods: Default::default() };
+        let escape = rune::KeyEvent { key: rune::Key::Escape, mods: Default::default() };
+        assert!(!display::presenting(&mut app, &other, &mut tx), "nothing presents yet");
+        assert!(app.present(&file, true, &mut tx));
+        let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+        let all: Vec<_> = drawn.elements().into_iter().map(|one| one.path).collect();
+        assert!(all.iter().any(|path| path.contains("presents")), "{all:?}");
+        assert!(!all.iter().any(|path| path.contains("chat") || path.contains("columns")), "{all:?}");
+        let app = &mut drawn.state;
+        assert!(display::presenting(app, &other, &mut tx), "it gets every key");
+        match ends {
+            "the page" => drop(app.present(&file, false, &mut tx)),
+            // There is no browser here, so the page never answers.
+            "two times Escape" => drop([(); 2].map(|()| display::presenting(app, &escape, &mut tx))),
+            _ => {
+                canvas_event(app, 2, "b.rs");
+                display::forget(app, ROOT);
+                app.poll(0.1, &mut tx);
+            }
+        }
+        assert!(display::presented(app).is_none(), "{ends}");
+        assert!(!display::presenting(app, &other, &mut tx), "{ends}");
+    }
+}
+
+#[test]
+fn a_list_in_json_opens_as_a_table_and_as_text_again() {
+    let (app, _) = shows("a.json");
+    let file = ("/work".to_owned(), "a.json".to_owned());
+    let edits = |app: &App| ::display::DisplayHost::edits(app, &file);
+    assert!(!edits(&app) && !is_open(&app, "a.json"), "JSON is text first");
+    let mut drawn = host::draw(app, (1400.0, 800.0), draw);
+    host::click(&mut drawn, "other-/work/a.json");
+    assert!(edits(&drawn.state));
+    ::display::DisplayHost::edit(&mut drawn.state, &file, &mut Tx::default());
+    assert!(is_open(&drawn.state, "a.json"));
+    drawn.frame(1.0 / 60.0);
+    assert!(host::words(&mut drawn).contains("Source"));
+    host::click(&mut drawn, "other-/work/a.json");
+    assert!(!edits(&drawn.state));
+    // Two would save it otherwise, and the page of the table would stand over the text.
+    drawn.state.poll(1.0, &mut Tx::default());
+    assert!(!is_open(&drawn.state, "a.json"));
+    let other = ("/work".to_owned(), "a.rs".to_owned());
+    assert!(::display::DisplayHost::other(&drawn.state, &other).is_none());
+}
+
 // Pointing at the display
 
 /// A capture with a picture and no marks, made in the open conversation.
@@ -2130,6 +2187,44 @@ fn a_pdf_on_the_display_is_opened_by_its_part() {
     assert!(app.pdf(&key("/two")).is_none(), "it isn't the one that is open");
     crate::parts::display::poll(&mut app, &mut Tx::default());
     assert!(app.pdf(&key("/two")).is_some() && app.pdf(&key("/work")).is_some());
+}
+
+/// The overview is asked for while the window shows Home, kept in `window.json`, and says by itself what went wrong.
+#[test]
+fn the_overview_is_written_while_the_user_looks_at_home() {
+    use types::tracker::{Author, Content, Project, ProjectState, Report, Update as Tracked, sample};
+    let (mut app, asked) = asking_in("/work", true);
+    arrive(&mut app, vec![session(ROOT, None, "/work", 1)]);
+    app.store.apply(Update::Limits(Vec::new()));
+    let project = Project { name: "work".into(), directory: "/work".into(), state: ProjectState::Active };
+    let report = Report {
+        project: "project_1".into(),
+        now: "The lamp turns.".into(),
+        waits: String::new(),
+        next: String::new(),
+    };
+    let records = vec![
+        sample("project_1", Author::User, 1, Content::Project(project)),
+        sample("report_1", Author::Agent(ROOT.into()), 2, Content::Report(report)),
+    ];
+    app.store.records.apply(Tracked::All(records.clone()));
+    overview::hear_tracker(&mut app, &Tracked::All(records), &mut Tx::default());
+
+    app.poll(0.0, &mut Tx::default());
+    asked.take(&app.agents);
+    app.poll(5.0, &mut Tx::default());
+    assert!(asked.has(&app.agents, "other call"));
+    let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Failed("Usage limit reached".into()) };
+    let waits = |app: &App| (0..1000).map(Ticket).find(|ticket| overview::shows_itself(app, &refused(*ticket)));
+    let model = ModelChoice { provider: "standin".into(), id: "standin".into(), effort: None };
+    let ticket = waits(&app).expect("the window asked with which model the report was written");
+    app.hear(&Update::RanWith { ticket, model: Some(model) }, &mut Tx::default());
+    app.poll(6.0, &mut Tx::default());
+    let ticket = waits(&app);
+    app.hear(&refused(ticket.expect("a model was asked")), &mut Tx::default());
+    assert_eq!(app.problem, None, "it stands in the overview");
+    let kept = Kept::read(app.kept.folder().to_owned()).unwrap();
+    assert_eq!(kept.part(::overview::PART).unwrap()["failed"]["project_1"]["why"], "Usage limit reached");
 }
 
 /// A killed team takes its server along, and the next one has another password.

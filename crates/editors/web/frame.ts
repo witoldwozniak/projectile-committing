@@ -30,6 +30,9 @@ const closed = "This file was closed, or it is open in another place."
 /** This page is being left: its tab is closed, or it is loaded again. */
 let leaving = false
 globalThis.window?.addEventListener("pagehide", () => (leaving = true), true)
+/** It may be about to be left. The person can still stay. */
+let begins = false
+globalThis.window?.addEventListener("beforeunload", () => (begins = true), true)
 globalThis.window?.addEventListener("pageshow", () => (leaving = false), true)
 /** What browsers still send for a page that is left, all together, is 64 KB. */
 const SMALL = 60_000
@@ -46,18 +49,25 @@ export async function tell(what: object): Promise<boolean> {
 
 /** Asks the `Answers` of a file that isn't read whole. Throws what they say went wrong. */
 export async function ask(what: object) {
-  const answer = await post(`ask?viewer=${await viewing}`, JSON.stringify(what)).catch(async () => {
-    // Leaving the page cuts off what is on its way, and then there is nobody to tell.
-    await wait(100)
+  const viewer = await viewing
+  let answer: Response
+  let said: { ok?: any; error?: string } = {}
+  try {
+    answer = await post(`ask?viewer=${viewer}`, JSON.stringify(what))
+    // A long answer, such as a picture, can also be cut off after its beginning.
+    if (answer.ok) said = await answer.json()
+  } catch {
+    // Leaving the page cuts off what is on its way, and then there is nobody to tell. That comes a little before the page
+    // hears that it is left.
+    await wait(begins ? 3000 : 100)
     if (leaving) return new Promise<never>(() => {})
     throw new Error("The window doesn't answer.")
-  })
+  }
   if (answer.status === 410) throw new Error(closed)
   if (answer.status === 400) throw new Error("This is too long.")
   if (!answer.ok) throw new Error(`The window said ${answer.status}.`)
-  const { ok, error } = await answer.json()
-  if (error !== undefined) throw new Error(error)
-  return ok
+  if (said.error !== undefined) throw new Error(said.error)
+  return said.ok
 }
 
 /** What this page last had the window keep for this file, or `null`. */
@@ -87,7 +97,7 @@ export function redoWithBoth(heard: "y" | "shift+z") {
 }
 
 /** Keeps an editor from outside from leading anywhere, such as to its makers' pages. A link that the user put into the
- * file goes through `follow`. */
+ * file goes through `tell`. */
 export function stay() {
   const outside = (event: Event) => {
     const link = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null
@@ -97,12 +107,6 @@ export function stay() {
   document.addEventListener("submit", (event) => event.preventDefault(), true)
   window.open = () => null
 }
-const opens = globalThis.window?.open?.bind(window)
-
-/** Opens a link of the user's in a new window that learns nothing about this one. */
-export function follow(link: string) {
-  if (/^(https?|mailto):/i.test(link)) opens?.(link, "_blank", "noopener,noreferrer")
-}
 
 /** Runs `editor`. Call what it returns whenever something may have changed, or a cell or the like opens or ends. */
 export function connect(editor: Editor): () => void {
@@ -111,7 +115,8 @@ export function connect(editor: Editor): () => void {
   let turn = -1
   // What the editor made of the text of this turn by itself, and what was last sent.
   let before = ""
-  let sent = ""
+  // Unknown while something is on its way, and after its answer was lost.
+  let sent: string | undefined = ""
   // The user has changed something since this turn was shown.
   let worked = false
   let touched = false
@@ -133,6 +138,7 @@ export function connect(editor: Editor): () => void {
       if (after === sent) continue
       if (!worked && editor.counts && editor.counts(after) === editor.counts(before)) continue
       worked = true
+      sent = undefined
       try {
         await answered(post(`change?viewer=${viewer}`, JSON.stringify({ turn, before, after })))
         // The file is gone, and that has just been said.

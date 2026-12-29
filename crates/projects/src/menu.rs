@@ -26,13 +26,20 @@ pub struct Menu {
     /// The key of what it came out of.
     from: String,
     side: Side,
+    /// Where it was opened with the other mouse button. The others stand beside what they came out of.
+    at: Option<[f32; 2]>,
     /// The name of a folder, while it is changed.
     pub(crate) name: TextEdit,
 }
 
 /// Opens the menu of `of` with the other mouse button, or with the menu key.
 pub fn opens<H: ProjectsHost>(on: El, of: Of, from: String, side: Side) -> El {
-    on.on_secondary_press(move |s: &mut H, _, tx: &mut Tx| open(s, of.clone(), from.clone(), side, tx))
+    on.on_secondary_press(move |s: &mut H, at, tx: &mut Tx| {
+        open(s, of.clone(), from.clone(), side, tx);
+        if let Some(menu) = &mut s.projects_mut().menu {
+            menu.at = Some([at.x, at.y]);
+        }
+    })
 }
 
 pub fn open<H: ProjectsHost>(s: &mut H, of: Of, from: String, side: Side, _: &mut Tx) {
@@ -44,7 +51,7 @@ pub fn open<H: ProjectsHost>(s: &mut H, of: Of, from: String, side: Side, _: &mu
         Of::Folder(id) => folder_name(s, *id),
         _ => String::new(),
     };
-    s.projects_mut().menu = Some(Menu { of, from, side, name: TextEdit::new(&name) });
+    s.projects_mut().menu = Some(Menu { of, from, side, at: None, name: TextEdit::new(&name) });
 }
 
 fn folder_name<H: ProjectsHost>(s: &H, id: u64) -> String {
@@ -170,8 +177,12 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             })
             .on_submit(|s: &mut H, _: &mut Tx| close(s))
     });
-    let view = col()
-        .key("menu")
+    let place = col().key("menu");
+    let place = match menu.at {
+        Some([x, y]) => place.anchored_rect([x, y, 0.0, 0.0], Side::Bottom, Align::Start, 0.0),
+        None => place.anchored(menu.from.clone(), menu.side, Align::Start, space::XS),
+    };
+    let view = place
         .role("menu")
         .label("Menu")
         .focus_group()
@@ -182,7 +193,6 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .radius(corner::MENU)
         .fill(look.raised)
         .border(size::LINE, look.line)
-        .anchored(menu.from.clone(), menu.side, Align::Start, space::XS)
         .transition(motion::arrive())
         .focus_return(menu.from.clone())
         .modal(true, close::<H>)

@@ -862,6 +862,15 @@ pub fn own_page<H: DisplayHost>(s: &H, address: &str, title: &str) -> El {
     col().w_full().h_full().role("region").label(title.to_owned()).children(said).child(area)
 }
 
+/// Hands a key to the page at `address`, wherever the focus is. Returns whether the page is there for it.
+pub fn own_key<H: DisplayHost>(s: &mut H, address: &str, pressed: &KeyEvent, tx: &mut Tx) -> bool {
+    let web = &mut s.display_mut().web;
+    let page = Page::Own(address.to_owned());
+    let (Some(host), Some(open)) = (&mut web.host, web.pages.get(&page)) else { return false };
+    let key = for_the_page(pressed);
+    host.embed_key(open.id, key.as_ref().unwrap_or(pressed), true, tx) == EmbedKeyOutcome::Handled
+}
+
 /// What a page says with `alert`, `confirm` or `prompt`. The page stands still until it's answered.
 fn dialog<H: DisplayHost>(s: &H, tab: &BrowserTab) -> Option<El> {
     let look: &Look = s.look();

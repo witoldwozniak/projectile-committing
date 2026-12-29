@@ -11,7 +11,9 @@ What it does today:
 
 - **Home.** It opens on what waits for you in any project (approvals and questions), then has a card for each project
   with what goes on in each: what's working, what stopped with an error, new replies, and what you wrote and didn't
-  send.
+  send. The overview below them says in a few sentences how each project stands. A model writes it from what the project's
+  agents reported, with the model that those agents use, while you look at Home and there is something new, or only when you
+  ask. It has no tools, so it can do nothing but write.
   While the [work tracker](format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
   "Update now" asks a project's coordinator for a report. Both need the team's plugin for tasks, and the window says so
   when the server doesn't have it. A task that gives an agent more than the coordinator may give has to be started twice:
@@ -133,6 +135,8 @@ plugin's folder in the server's `opencode.json`:
   [tracker](tracker/README.md). The team's start brings it. A window that is started without the team has none.
 - "Always allow" on an approval saves a wider rule than the command it shows, for the whole project. The card shows the
   rule, and doesn't offer it when it isn't known what the rule covers or what will run.
+- When the connection breaks while an editor saves, and somebody else changes the same file before it is back, a line can
+  end up with an older text if the lines next to it say the same. It is rare, and nothing says so.
 - An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a
   command, such as a `cd`, or a formatter changes the file after it was written, the card doesn't say so.
 - What an agent runs, runs as you. A command that you allow can read what you can read, also the password of the app's own
@@ -148,11 +152,12 @@ plugin's folder in the server's `opencode.json`:
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --features opencode/live,delivery/live,pointing/live --locked -- -D warnings
+cargo clippy --workspace --all-targets --features opencode/live,delivery/live,overview/live,pointing/live --locked -- -D warnings
 cargo test --workspace --locked
 cargo clippy --target wasm32-unknown-unknown --workspace --exclude projectile-committing --exclude gallery --exclude delivery --locked -- -D warnings   # the phone runs them in its browser
 cargo test -p opencode --features live --test live --locked   # with a real server: needs bun, and `bun install` in team/
 cargo test -p delivery --features live --test live --locked   # the same, with the program that delivers to agents
+cargo test -p overview --features live --test live --locked   # the same, with the tracker too: build it first (tracker/README.md)
 cargo test -p pointing --features live --test live --locked   # the same, with a capture of the screen
 cd team && bun run check
 ```

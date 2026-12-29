@@ -24,7 +24,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `catalog.rs` | The agents and models of a folder |
 | `display.rs` | Calls to the display's plugin |
 | `terminal.rs` | Attaches the display to a terminal. It belongs to that part |
-| `server.rs` | Finds the server and the folder on it |
+| `server.rs` | Finds the server and the folder on it, and keeps its password away from programs that are started |
 | `raw.rs` | What OpenCode's message view needs until it is replaced. Nothing new may use it |
 | `testing.rs`, `testing/live.rs` | For tests: a server that the test plays, and a real one with the stand-in model |
 
@@ -223,6 +223,15 @@ before it sends anything.
   (each folder has a line of its own), and three seconds longer, because a plugin that has to be installed first comes
   later. Only then it is said to be missing.
 
+### A text without a session
+
+`Compose` uses `POST /api/experimental/generate/text`. OpenCode offers the model no tools there, drops a call of one that it
+makes anyway, and stores no session, so its cost isn't among what was used. A server without that address answers with
+`Refusal::NotSupported`. Until the server has loaded its own settings it knows no model, and is asked again for up to
+thirty seconds. So a model that doesn't exist is refused only after that.
+
+`RanWith` reads the session's replies, the newest first, until one began in time. Nothing else is asked.
+
 ### Usage
 
 - Use of a single session is added up from its messages. Subscriptions cost nothing in OpenCode, so what they would have
@@ -237,6 +246,13 @@ before it sends anything.
   numbers: neither was tried with a real subscription.
 - New versions are looked up in the npm registry. The models of the last time are kept in
   `~/.local/state/projectile-committing/models.json`.
+
+## The server's password
+
+A program that uses the adapter calls `take_password` as the first thing in `main`. It keeps `OPENCODE_SERVER_PASSWORD` and
+takes it out of the program's variables, so nothing that the program starts gets it. Whatever needs it is given it by name
+(`password`): only a window that the delivery program opens. The system still shows the variables that a program was started
+with (`/proc/<pid>/environ`) to other programs of the same user.
 
 ## Tests
 

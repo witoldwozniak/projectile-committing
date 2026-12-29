@@ -208,6 +208,8 @@ impl Store {
             | Update::Forked { .. }
             | Update::Sent { .. }
             | Update::NotSent { .. }
+            | Update::Composed { .. }
+            | Update::RanWith { .. }
             | Update::Found { .. }
             | Update::Listed { .. }
             | Update::File { .. }

@@ -4,7 +4,10 @@
 use opencode::testing::live::Live;
 use serde_json::{Value, json};
 use types::agents::{DisplayRefusal, When};
-use types::{Agents, Answer, Ask, Command, Message, Outcome, Prompt, QuestionKind, Refusal, Reply, StepState, Update};
+use types::{
+    Agents, Answer, Ask, Command, Message, ModelChoice, Outcome, Prompt, QuestionKind, Refusal, Reply, StepState,
+    Update,
+};
 
 fn turns(said: &str, turns: Value) -> Value {
     json!({"title": "A chat", "rules": [{"said": said, "turns": turns}]})
@@ -2333,4 +2336,64 @@ fn a_new_file_is_only_made_where_there_is_none() {
     let again = live.send(write("gone", "notes.md"));
     assert!(matches!(live.answer(again), Update::Refused { why: Refusal::Changed(_), .. }));
     assert_eq!(std::fs::read_to_string(format!("{directory}/AGENTS.md")).unwrap(), "## Rules\n");
+}
+
+#[test]
+fn a_text_is_written_without_a_session_and_without_tools() {
+    let hacked = json!([{"name": "shell", "input": {"command": "touch made-by-a-model"}}]);
+    let script = json!({"title": "A chat", "rules": [
+        {"model": "other", "said": "Sum up", "turns": [{"think": "What?", "text": "The other one."}]},
+        {"said": "Sum up", "turns": [{"text": "All is well."}]},
+        {"said": "Do it", "turns": [{"text": "I do it.", "tools": hacked}]},
+        {"said": "Too much", "turns": [{"fail": {"status": 429, "message": "Usage limit reached"}}]},
+    ]});
+    let mut live = start(&script);
+    let mut write = |prompt: &str, model: Option<ModelChoice>| {
+        let ticket = live.send(Command::Compose { prompt: prompt.into(), model });
+        match live.answer(ticket) {
+            Update::Composed { text, .. } => Ok(text),
+            Update::Refused { why, .. } => Err(why),
+            other => panic!("{other:?}"),
+        }
+    };
+    let model = |id: &str| Some(ModelChoice { provider: "standin".into(), id: id.into(), effort: None });
+    // The first call of all: the server hasn't loaded its settings yet.
+    assert_eq!(write("Sum up", model("other")), Ok("The other one.".into()));
+    assert_eq!(write("Sum up", None), Ok("All is well.".into()));
+    assert_eq!(write("Do it", model("standin")), Ok("I do it.".into()));
+    assert_eq!(write("Too much", model("standin")), Err(Refusal::Failed("Usage limit reached".into())));
+    assert!(matches!(write("Sum up", model("nobody")), Err(Refusal::Failed(why)) if why.contains("nobody")));
+    assert!(!live.project.join("made-by-a-model").exists());
+    assert_eq!(live.ask("GET", "/api/session?limit=10", &Value::Null)["data"], json!([]), "nothing is kept");
+    assert_eq!(live.store.requests(), []);
+}
+
+#[test]
+fn the_model_of_each_reply_is_known_also_after_a_change() {
+    let script =
+        json!({"title": "A chat", "rules": [{"said": "Hello", "turns": [{"text": "One."}, {"text": "Two."}]}]});
+    let mut live = start(&script);
+    let model = |id: &str| Some(ModelChoice { provider: "standin".into(), id: id.into(), effort: None });
+    let place = types::agents::Place::Folder(live.folder());
+    let first = Prompt { model: model("standin"), ..live.prompt("Hello") };
+    let session = live.begin(place, None, None, first);
+    live.until_quiet(&session);
+    let second = Prompt { model: model("other"), ..live.prompt("Hello again") };
+    live.send(Command::Send { session: session.clone(), prompt: second, when: When::Now });
+    live.until("the second reply", |live| replies(live, &session).len() == 2 && !live.store.works(&session));
+    let began: Vec<_> = replies(&live, &session).iter().map(|reply| reply.created).collect();
+    let mut ran = |session: &str, at| {
+        let ticket = live.send(Command::RanWith { session: session.into(), at });
+        live.answer(ticket)
+    };
+    let mut known = |at| match ran(&session, at) {
+        Update::RanWith { model, .. } => model.map(|model| model.id),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(known(began[0] - 1), None, "before the first one");
+    assert_eq!(known(began[0]).as_deref(), Some("standin"));
+    assert_eq!(known(began[1] - 1).as_deref(), Some("standin"));
+    assert_eq!(known(began[1]).as_deref(), Some("other"));
+    // Nobody could be asked, which isn't the same as no reply.
+    assert!(matches!(ran("ses_nobody", began[1]), Update::Refused { .. }));
 }
