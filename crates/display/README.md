@@ -181,6 +181,9 @@ DISPLAY=:77 cargo test -p display -- --ignored
 
 ## The terminal
 
+A terminal belongs to a conversation, and the harness has one only after its first message. A tab that is opened before says
+so, and the terminal starts by itself once the message is out.
+
 OpenCode's `terminal` builds a part of Ghostty the first time, so the build downloads Zig 0.17, Ghostty 1.4 and their
 packages, each checked against a hash, and keeps the result in `~/.cache/seer/ghostty-vt`. The terminal itself runs on
 OpenCode's server, so it goes on when the window closes. After a lost connection the window attaches to it again. Several

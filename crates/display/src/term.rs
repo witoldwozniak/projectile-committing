@@ -24,6 +24,8 @@ pub struct Terminals {
     open: HashMap<String, Open>,
     /// Sessions whose terminals were asked for.
     asked: std::collections::HashSet<String>,
+    /// Conversations and names of those that start once the harness has the conversation, which begins with its first message.
+    waiting: std::collections::HashSet<(String, String)>,
     /// What the user pastes into which terminal, when they have to say yes first.
     pasting: Option<(String, String)>,
 }
@@ -101,6 +103,18 @@ fn find<H: DisplayHost>(s: &H, session: &str, name: &str) -> Option<(String, boo
     Some((found.id.clone(), found.runs))
 }
 
+/// Whether nothing was sent in this conversation yet. The harness doesn't have it, so nothing can run in it.
+fn is_unsent<H: DisplayHost>(s: &H, session: &str) -> bool {
+    s.store().session(session).is_none() && s.draft(session).is_some()
+}
+
+/// Starts a terminal. In a conversation that nothing was sent in yet, [`poll`] does it after the first message.
+pub fn start<H: DisplayHost>(s: &mut H, session: &str, name: &str) {
+    if !is_unsent(s, session) {
+        s.send(Command::StartTerminal { session: session.to_owned(), name: name.to_owned(), command: None });
+    }
+}
+
 /// Breaks the connection to the terminal `id`.
 #[cfg(test)]
 pub fn break_off<H: DisplayHost>(s: &mut H, id: &str) {
@@ -118,6 +132,14 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
     let mut changed = false;
     for seen in seen {
         let Item::Terminal { name } = &seen.item else { continue };
+        let place = (seen.session.clone(), name.clone());
+        if is_unsent(s, &seen.session) {
+            changed |= s.display_mut().terminals.waiting.insert(place);
+            continue;
+        }
+        if s.display_mut().terminals.waiting.remove(&place) {
+            start(s, &seen.session, name);
+        }
         if s.display_mut().terminals.asked.insert(seen.session.clone()) {
             s.send(Command::Terminals { session: seen.session.clone() });
         }
@@ -170,11 +192,14 @@ fn key(id: &str) -> String {
 pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
     let look: &Look = s.look();
     let Some((id, runs)) = find(s, session, name) else {
-        let (start, words) = ((session.to_owned(), name.to_owned()), format!("Nothing runs as {name}"));
-        let button = look::button(look, "terminal-start", "Start it").on_press(move |s: &mut H, _: &mut Tx| {
-            s.send(Command::StartTerminal { session: start.0.clone(), name: start.1.clone(), command: None });
-        });
-        return frame::note(look, &words, "").child(button);
+        let place = (session.to_owned(), name.to_owned());
+        if s.display().terminals.waiting.contains(&place) {
+            let words = format!("{name} starts with your first message");
+            return frame::note(look, &words, "A conversation begins with it, and terminals belong to a conversation.");
+        }
+        let button = look::button(look, "terminal-start", "Start it")
+            .on_press(move |s: &mut H, _: &mut Tx| start(s, &place.0, &place.1));
+        return frame::note(look, &format!("Nothing runs as {name}"), "").child(button);
     };
     let open = s.display().terminals.open.get(&id);
     let status = open.map(Open::status);
@@ -569,7 +594,7 @@ mod tests {
             std::thread::yield_now();
         }
         let open = HashMap::from([("pty_1".to_owned(), works), ("pty_2".to_owned(), broke)]);
-        let mut terminals = Terminals { open, asked: ["ses_root".to_owned()].into(), pasting: None };
+        let mut terminals = Terminals { open, asked: ["ses_root".to_owned()].into(), ..Terminals::default() };
         terminals.gap();
         assert_eq!(terminals.open.keys().collect::<Vec<_>>(), ["pty_1"]);
         assert!(terminals.asked.is_empty());

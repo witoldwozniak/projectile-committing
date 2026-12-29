@@ -1309,6 +1309,60 @@ fn a_terminal_shows_what_its_program_printed() {
 }
 
 #[test]
+fn a_click_anywhere_in_a_terminal_gives_it_the_keyboard() {
+    let insert = KeyEvent { key: rune::Key::Insert, mods: rune::Mods { shift: true, ..rune::Mods::NONE } };
+    for part in 0..10 {
+        let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+        poll(&mut stage, &mut Tx::default());
+        let mut drawn = drawn(stage, LONE);
+        let all = drawn.elements();
+        let [x, y, wide, high] = all.iter().find(|one| one.key.as_deref() == Some("terminal-pty_1")).unwrap().rect;
+        let at = (x + wide / 2.0, y + high * (part as f32 + 0.5) / 10.0);
+        drawn.pointer_down(at.0, at.1);
+        drawn.pointer_up(at.0, at.1);
+        drawn.frame(1.0 / 60.0);
+        drawn.key(insert.clone());
+        drawn.frame(1.0 / 60.0);
+        // It asks for what was copied, so the key went to it.
+        assert_eq!(drawn.take_clipboard_read_requests().len(), 1, "a click at {at:?}");
+    }
+}
+
+#[test]
+fn a_terminal_of_a_new_conversation_starts_with_the_first_message() {
+    let mut stage = shows(Look::dark(), &[]);
+    let talk = stage.store.session(ROOT).unwrap().clone();
+    stage.hear(Update::Gone(ROOT.into()));
+    let (session, directory) = (ROOT.to_owned(), talk.directory.clone());
+    stage.drafts.push(types::Draft { session, directory, words: None, unsent: false });
+    stage.done.clear();
+    let mut drawn = drawn(stage, LONE);
+    click(&mut drawn, "open-terminal");
+    let terminal = Item::Terminal { name: "Terminal 1".into() };
+    assert_eq!(asked(&drawn.state).last().unwrap().1["item"], json!(terminal), "its tab opens");
+    let tab = json!({"id": "0", "item": terminal, "by": "user", "shown": 1});
+    let sides = json!([{"open": "0", "tabs": [tab]}]);
+    let canvas = json!({"revision": 9, "next": 1, "front": 0, "sides": sides, "ratio": 0.5});
+    drawn.update(|s, tx| {
+        s.part.canvases.changed(ROOT, &canvas).unwrap();
+        poll(s, tx);
+    });
+    drawn.frame(1.0 / 60.0);
+    let says = words(&mut drawn);
+    assert!(says.contains("Terminal 1 starts with your first message"), "{says}");
+    let start = Done::Sent(Command::StartTerminal { session: ROOT.into(), name: "Terminal 1".into(), command: None });
+    let starts = |drawn: &Runtime<Window>| drawn.state.done.iter().filter(|done| **done == start).count();
+    assert_eq!(starts(&drawn), 0, "the harness doesn't have the conversation yet");
+    for _ in 0..2 {
+        drawn.update(|s, tx| {
+            s.hear(Update::Session(Box::new(talk.clone())));
+            poll(s, tx);
+        });
+        assert_eq!(starts(&drawn), 1);
+    }
+}
+
+#[test]
 fn a_new_terminal_gets_a_name_that_is_free() {
     let mut stage = shows(Look::dark(), &[]);
     let terminals = vec![Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true }];

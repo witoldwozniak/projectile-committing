@@ -7,8 +7,8 @@ use rune::{El, Tx, col, row};
 use rune_core::time::Instant;
 use rune_kit::{MinApplies, SplitAxis, SplitPane, TextInput};
 use rune_theme_opencode::icons;
+use types::Item;
 use types::agents::Since;
-use types::{Command, Item};
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
 use crate::{DisplayHost, State, changes, files, folder, shown, term, web};
@@ -324,7 +324,7 @@ fn sheet<H: DisplayHost>(s: &H, session: &str) -> El {
     let new = {
         let (session, name) = (session.to_owned(), next.expect("there is always a next number"));
         look::button(look, "open-terminal", "New terminal").on_press(move |s: &mut H, tx: &mut Tx| {
-            s.send(Command::StartTerminal { session: session.clone(), name: name.clone(), command: None });
+            crate::term::start(s, &session, &name);
             crate::show(s, &session, Item::Terminal { name: name.clone() }, host::Beside::Tab, tx);
         })
     };
