@@ -800,7 +800,7 @@ fn a_copy_ends_before_the_message_that_was_named() {
     live.until("the second answer", |live| replies(live, &session).len() == 2);
     live.until_quiet(&session);
     for (before, texts) in [(Some(before), &["One", "Yes."][..]), (None, &["One", "Yes.", "Two", "Yes."])] {
-        let ticket = live.send(Command::Fork { session: session.clone(), before });
+        let ticket = live.send(Command::Fork { session: session.clone(), before, agent: None });
         let Update::Forked { session: copy, .. } = live.answer(ticket) else { panic!("no copy") };
         assert_eq!(live.store.session(&copy).unwrap().forked_from.as_ref(), Some(&session));
         let directory = live.folder();
@@ -808,7 +808,16 @@ fn a_copy_ends_before_the_message_that_was_named() {
         live.until("its messages", |live| live.store.talk(&copy).is_some_and(|talk| talk.loaded));
         assert_eq!(said(&live, &copy), texts);
     }
-    let ticket = live.send(Command::Fork { session: "ses_no".into(), before: None });
+    // With somebody else, who then answers.
+    let agent = Some("plan".to_owned());
+    let ticket = live.send(Command::Fork { session: session.clone(), before: None, agent: agent.clone() });
+    let Update::Forked { session: copy, .. } = live.answer(ticket) else { panic!("no copy") };
+    assert_eq!(live.store.session(&copy).unwrap().agent, agent);
+    assert_ne!(live.store.session(&session).unwrap().agent, agent);
+    let path = format!("/api/session/{copy}");
+    let there = opencode_kit::async_task::block_on_fast(live.opencode.raw_server().get(&path)).unwrap();
+    assert_eq!(there["data"]["agent"], "plan");
+    let ticket = live.send(Command::Fork { session: "ses_no".into(), before: None, agent: None });
     assert!(matches!(live.answer(ticket), Update::Refused { why: Refusal::Failed(_), .. }));
 }
 
@@ -3191,7 +3200,7 @@ fn a_new_worktree_has_the_agents_of_its_branch_and_goes_when_its_agent_is_missin
 
 #[test]
 fn accounts_come_and_go_while_the_server_runs_and_a_key_is_told_to_nobody() {
-    use types::accounts::{Answers, Ask, From, Goes, Key, Told, WayKind};
+    use types::accounts::{Answers, Ask, From, Goes, Key, KeyIs, Told, WayKind};
     const KEY: &str = "sk-lamp-oil-4711";
     let mut live = Live::start(&json!({"rules": []}), "project", &[]);
     let catalog = Command::Catalog { directory: live.folder() };
@@ -3210,10 +3219,17 @@ fn accounts_come_and_go_while_the_server_runs_and_a_key_is_told_to_nobody() {
     assert_eq!(look(&mut live, "openrouter").accounts, []);
     assert!(look(&mut live, "claude-agent").ways.iter().any(|way| way.kind == WayKind::Elsewhere));
 
-    let save =
-        |service: &str| Ask::Save { service: service.into(), key: Key::new(KEY).unwrap(), answers: Answers::new() };
+    let save = |service: &str| {
+        let key = Key::new(KEY).unwrap();
+        Ask::Save { service: service.into(), key, answers: Answers::new(), anyway: false }
+    };
     live.told.clear();
-    live.carry_out(Command::Accounts(save("openrouter")));
+    // This server has no plugin that tries keys, and that is said.
+    let ticket = live.send(Command::Accounts(save("openrouter")));
+    let Update::Accounts { told: Told::Key(KeyIs::NotTried { why }), .. } = live.answer(ticket) else {
+        panic!("the key wasn't saved")
+    };
+    assert_eq!(why, "The app couldn't ask the provider.");
     live.until("its models", |live| {
         offers(live, "openrouter") && live.told.iter().any(|told| told.update == Update::AccountsChanged)
     });

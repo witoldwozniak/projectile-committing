@@ -7,6 +7,8 @@ use types::agents::{Place as Folder, Since};
 use types::tracker::{Change, Content, MessageRef, Reminder, Task, TaskState, new_id};
 use types::{Catalog, Command as Ask, Item, Message, Profile, ShortcutFrom, ShortcutKind, Time};
 
+use types::COORDINATOR;
+
 use crate::menu::{self, Does, Kind, Row};
 use crate::written::{Chip, Written};
 use crate::{Asked, ONLY_ANSWERS, TextBoxHost, choice, focus, has_begun, is_there, ready, submit};
@@ -248,7 +250,10 @@ fn run_own<H: TextBoxHost>(s: &mut H, session: &str, own: Own, tx: &mut Tx) {
         }
         Own::Rewind => menu::open(s, session, Kind::Rewind, tx),
         Own::Fork => {
-            let ticket = s.send(Ask::Fork { session: here.clone(), before: None });
+            // A copy of the Coordinator's conversation would be begun last of those, and so take the main channel's place.
+            let leads = s.store().session(session).is_some_and(|runs| runs.agent.as_deref() == Some(COORDINATOR));
+            let agent = leads.then(|| choice::beside(s, session));
+            let ticket = s.send(Ask::Fork { session: here.clone(), before: None, agent });
             s.text_box_mut().asked.insert(ticket, Asked::Fork { from: here });
         }
         Own::Stop => _ = submit::stop(s, &here),

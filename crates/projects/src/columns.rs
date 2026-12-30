@@ -167,7 +167,7 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
         let name = s.name(&root);
         let words = bits::note(look, format!("from #{name}")).truncate();
         bits::pressable(look, "to-conversation", format!("Open {name}"))
-            .h(bits::low(look, 24.0))
+            .h(bits::low(look, size::LOW))
             .px(space::XS)
             .min_w(0.0)
             .child(words)
@@ -182,14 +182,14 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
             .on_press(|s: &mut H, tx: &mut Tx| swap(s, tx))
     });
     let search = bits::pressable(look, "search", "Search (Ctrl+F)")
-        .h(bits::low(look, 26.0))
-        .w(if alone { 26.0 } else { 130.0 })
+        .h(bits::low(look, size::LOW))
+        .w(if alone { size::LOW } else { 150.0 })
         .shrink_by(0.0)
         .px(6.0)
         .gap(space::S)
         .fill(look.side)
         .border(size::LINE, look.line)
-        .child(bits::glyph(look, &bits::SEARCH, 14.0))
+        .child(bits::glyph(look, &bits::SEARCH, size::SMALL_SIGN))
         .children((!alone).then(|| bits::note(look, "Search")))
         .on_press(|s: &mut H, tx: &mut Tx| finder::open(s, Mode::Search, tx));
     let renamed = session.to_owned();

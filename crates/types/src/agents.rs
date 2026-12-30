@@ -209,9 +209,12 @@ pub enum Command {
 
     // Changing sessions
     /// Makes a copy of the conversation as it was before `before`, or as it is now. Answered by [`Update::Forked`].
+    /// `agent` answers in the copy. `None`: the same as in the conversation.
     Fork {
         session: String,
         before: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     /// Hides the message `to` and all after it. They're gone for good once the next message is sent.
     Rewind {

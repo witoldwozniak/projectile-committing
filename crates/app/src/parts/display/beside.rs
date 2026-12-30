@@ -790,7 +790,8 @@ fn a_window_that_changes_its_width_leaves_the_keyboard_on_the_display() {
 fn two_chats_hold_whatever_comes_when() {
     let number = |name: &str, or: u64| std::env::var(name).map_or(or, |it| it.parse().expect("a number"));
     let first = number("FROM", 1);
-    for seed in first..first + number("RUNS", 2) {
+    // In the tenth, letters for a thread without a text box went into the message of its conversation.
+    for seed in (first..first + number("RUNS", 2)).chain([10]) {
         Trial::new(seed).run();
     }
 }
@@ -1596,7 +1597,7 @@ fn enter_sends_nothing_right_after_the_keyboard_moved_by_itself() {
     assert_eq!(text(&drawn, HERE), "");
 }
 
-/// Whoever closes the tab knows what they do.
+/// What they type after they closed a tab goes nowhere until they click, and then the first Enter sends.
 #[test]
 fn whoever_closes_what_they_typed_in_sends_with_the_first_enter() {
     let mut drawn = as_it_runs(THERE);
@@ -1605,6 +1606,10 @@ fn whoever_closes_what_they_typed_in_sends_with_the_first_enter() {
     host::click(&mut drawn, "close-1");
     let canvas = json!({"revision": 2, "next": 3, "front": 0, "ratio": 0.5, "sides": []});
     hears(&mut drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+    types(&mut drawn, "lo");
+    assert_eq!(text(&drawn, HERE), "");
+    assert!(host::words(&mut drawn).contains(crate::keyboard::NOWHERE));
+    clicks(&mut drawn, &in_text_box(HERE));
     drawn.key(KeyEvent { key: Key::Text("Go".into()), mods: Mods::NONE });
     drawn.frame(1.0 / 60.0);
     assert_eq!(text(&drawn, HERE), "Go");
@@ -1625,7 +1630,7 @@ fn whoever_types_on_when_their_chat_is_deleted_loses_nothing() {
 }
 
 /// The open conversation and the one that the app would show instead are deleted at the same time, while somebody types on the
-/// display. The next letters go into the message of the new one, and an Enter sends it nowhere yet.
+/// display. The next letters go into the message of the new one, and an Enter sends it nowhere yet. After an address they go nowhere.
 #[test]
 fn whoever_types_on_when_all_is_deleted_loses_nothing_and_sends_nothing() {
     for field in ["address", "own", "chat"] {
@@ -1647,6 +1652,14 @@ fn whoever_types_on_when_all_is_deleted_loses_nothing_and_sends_nothing() {
         drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
         frames(&mut drawn);
         let written = text(&drawn, &new);
+        if field == "address" {
+            // It was meant for the display, so no message gets it.
+            assert_eq!((&*written, has_keyboard(&drawn)), ("", None));
+            clicks(&mut drawn, &in_text_box(&new));
+            types(&mut drawn, "three");
+            assert_eq!(text(&drawn, &new), "three");
+            continue;
+        }
         assert!(written.ends_with("two\n"), "{field}: {written:?} in {new}, {:?}", has_keyboard(&drawn));
     }
 }
@@ -1793,6 +1806,11 @@ fn an_enter_after_a_button_that_goes_sends_no_message() {
             frames(&mut drawn);
         }
         assert_eq!(text(&drawn, HERE), "Half a", "step {step}");
+        if step > 2 {
+            // The button was on the display, so what they type then isn't for a message by itself.
+            types(&mut drawn, "x");
+            clicks(&mut drawn, &in_text_box(HERE));
+        }
         types(&mut drawn, "nd more");
         assert_eq!(text(&drawn, HERE), "Half and more", "step {step}");
         press(&mut drawn, Key::Enter);
@@ -2362,7 +2380,7 @@ fn backspace_works_again_when_they_noticed_that_their_chat_is_gone() {
 }
 
 /// A request waits in the chat while they close something with a click. It has nothing to do with that: Tab goes on where they
-/// clicked, and not to its first answer. A letter goes into their message, with the keyboard on the card again.
+/// clicked, and not to its first answer. A letter goes nowhere until they click.
 #[test]
 fn tab_after_a_click_never_leads_to_an_answer_first() {
     for key in [Key::Tab, Key::Text("b".into())] {
@@ -2379,8 +2397,7 @@ fn tab_after_a_click_never_leads_to_an_answer_first() {
         frames(&mut drawn);
         let keyboard = has_keyboard(&drawn).map(|(path, _)| path).unwrap_or_default();
         if types {
-            assert!(keyboard.ends_with("/request-per_ses_here"), "{keyboard}");
-            assert_eq!(text(&drawn, HERE), "ab");
+            assert_eq!((&*keyboard, &*text(&drawn, HERE)), ("", "a"));
         } else {
             assert!(keyboard.contains("/display-column/"), "{keyboard}");
         }
@@ -2452,6 +2469,44 @@ fn letters_are_not_lost_when_a_thread_on_the_display_goes_on() {
     assert_eq!((text(&drawn, THREAD), text(&drawn, HERE)), ("Red roof".into(), "Hello".into()));
 }
 
+/// An agent closes what somebody types in on the display, or it ends by itself. What they type on was meant for that, so it goes
+/// into no message, and Enter sends nothing. After a click it goes where they clicked.
+#[test]
+fn what_was_meant_for_something_on_the_display_goes_into_no_message() {
+    for narrow in [false, true] {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "Half a");
+        let shows = |drawn: &mut Runtime<App>, revision: u64, sides: Value| {
+            let canvas = json!({"revision": revision, "next": 9, "sides": sides, "front": 0, "ratio": 0.5});
+            hears(drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+        };
+        let tab = |id: &str, item: Value| json!({"id": id, "item": item, "by": "user", "shown": 2});
+        let file = tab("2", json!({"kind": "file", "path": "notes.md"}));
+        shows(&mut drawn, 9, json!([]));
+        if narrow {
+            drawn.set_viewport((700.0, 900.0), 1.0);
+            frames(&mut drawn);
+            drawn.update(|s, _| s.projects.canvas_first = true);
+            frames(&mut drawn);
+        }
+        clicks(&mut drawn, "display-address");
+        types(&mut drawn, "lamp");
+        press(&mut drawn, Key::Enter);
+        shows(&mut drawn, 10, json!([{"open": "2", "tabs": [file]}]));
+        types(&mut drawn, "-oil");
+        press(&mut drawn, Key::Enter);
+        drawn.paste_content(rune::ClipboardContent::new("-4711"));
+        frames(&mut drawn);
+        assert_eq!(text(&drawn, HERE), "Half a", "narrow: {narrow}");
+        if !narrow {
+            clicks(&mut drawn, &in_text_box(HERE));
+            types(&mut drawn, " message");
+            assert_eq!(text(&drawn, HERE), "Half a message");
+        }
+    }
+}
+
 /// They press "New terminal" and type a command. The server takes a while, and the command isn't for the agent.
 #[test]
 fn a_command_for_a_new_terminal_is_no_message_to_the_agent() {
@@ -2506,4 +2561,208 @@ fn what_an_agent_opens_never_takes_the_keyboard() {
     frames(&mut drawn);
     types(&mut drawn, "two");
     assert_eq!(text(&drawn, HERE), "onetwo");
+}
+
+/// They are in a terminal or in a file and pause for long. An agent shows something else there, or closes it.
+#[test]
+fn however_long_they_paused_no_letter_for_the_display_is_in_a_message() {
+    for (item, covered) in [("terminal", true), ("terminal", false), ("file", true), ("file", false)] {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "Half a");
+        let one =
+            types::agents::Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true, ..Default::default() };
+        let update = types::Update::Terminals { session: HERE.into(), terminals: vec![one] };
+        drawn.update(|s, tx| {
+            s.store.apply(update.clone());
+            super::hear(s, &update, tx);
+        });
+        let shown = match item {
+            "terminal" => json!({"kind": "terminal", "name": "Terminal 1"}),
+            _ => json!({"kind": "file", "path": "notes.txt"}),
+        };
+        let first = json!({"id": "7", "item": shown, "by": "user", "shown": 7});
+        let second = json!({"id": "8", "item": {"kind": "file", "path": "lamp.rs"}, "by": "agent", "shown": 8});
+        canvas(&mut drawn, 7, json!([{"open": "7", "tabs": [first]}]));
+        let file = types::Attachment { data: Some("b25l".into()), ..Default::default() };
+        drawn.update(|s, tx| {
+            for ticket in (1..2000).map(types::Ticket) {
+                super::hear(s, &types::Update::File { ticket, file: file.clone(), version: "1".into() }, tx);
+            }
+        });
+        frames(&mut drawn);
+        if item == "terminal" {
+            clicks(&mut drawn, "terminal-pty_1");
+        } else {
+            let all = drawn.elements();
+            let field = all.iter().rfind(|one| one.role == "textbox" && ::projects::is_in_display(&one.path));
+            let [x, y, wide, _] = field.expect("the file can be written in").rect;
+            drawn.pointer_down(x + wide / 2.0, y + 8.0);
+            drawn.pointer_up(x + wide / 2.0, y + 8.0);
+            frames(&mut drawn);
+        }
+        let on = has_keyboard(&drawn).map(|(path, _)| path).unwrap_or_default();
+        assert!(::projects::is_in_display(&on), "{item}: {on}");
+        types(&mut drawn, "x");
+        (0..2400).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        let tabs = if covered { json!([{"open": "8", "tabs": [first, second]}]) } else { json!([]) };
+        canvas(&mut drawn, 9, tabs);
+        frames(&mut drawn);
+        for _ in 0..2 {
+            ["la", "mp", " "].into_iter().for_each(|words| types(&mut drawn, words));
+            press(&mut drawn, Key::Enter);
+            (0..120).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        }
+        assert_eq!((text(&drawn, HERE), has_keyboard(&drawn)), ("Half a".into(), None), "{item}, covered: {covered}");
+        assert!(host::words(&mut drawn).contains(crate::keyboard::NOWHERE), "{item}, covered: {covered}");
+    }
+}
+
+/// The tab with the terminal, and one with a file that an agent showed, on one side.
+fn terminal_tab(open: &str, revision: u64) -> Value {
+    let terminal = json!({"id": "7", "item": {"kind": "terminal", "name": "Terminal 1"}, "by": "user", "shown": 8});
+    let file = json!({"id": "9", "item": {"kind": "file", "path": "notes.md"}, "by": "agent", "shown": revision});
+    json!([{"open": open, "tabs": [terminal, file]}])
+}
+
+fn terminals(drawn: &mut Runtime<App>, runs: Option<bool>) {
+    let one = |runs| types::agents::Terminal {
+        id: "pty_1".into(),
+        name: "Terminal 1".into(),
+        runs,
+        ..types::agents::Terminal::default()
+    };
+    let update = types::Update::Terminals { session: HERE.into(), terminals: runs.map(one).into_iter().collect() };
+    drawn.update(|s, tx| {
+        s.store.apply(update.clone());
+        super::hear(s, &update, tx);
+    });
+    frames(drawn);
+}
+
+/// They clicked into a terminal, whose program shows nothing of what one types.
+fn in_terminal() -> (Runtime<App>, Asked) {
+    let (mut drawn, asked) = window(THERE, "/work");
+    drawn.on_key = Some(crate::on_key);
+    drawn.poll = Some(App::poll);
+    frames(&mut drawn);
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "draft");
+    canvas(&mut drawn, 8, terminal_tab("7", 1));
+    terminals(&mut drawn, Some(true));
+    clicks(&mut drawn, "terminal-pty_1");
+    assert!(has_keyboard(&drawn).is_some_and(|(path, _)| path.ends_with("terminal-pty_1")));
+    // Escape would stop it.
+    hears(&mut drawn, HERE, "session.execution.started", json!({}));
+    asked.take(&drawn.state.agents);
+    (drawn, asked)
+}
+
+/// What they type goes nowhere, the window says so, and a click ends that.
+fn goes_nowhere(drawn: &mut Runtime<App>, asked: &Asked, how: &str) {
+    let has_words = |drawn: &Runtime<App>, words: &str| {
+        drawn.state.text_box.state.drafts().any(|draft| draft.edit.text.contains(words))
+    };
+    // What it said there may have been in a text box that is gone by now.
+    for letter in "hunter1".chars() {
+        types(drawn, &letter.to_string());
+        assert!(!has_words(drawn, &letter.to_string()) || "draft".contains(letter), "{how}: {letter} is in a message");
+    }
+    press(drawn, Key::Enter);
+    press(drawn, Key::Escape);
+    types(drawn, " ");
+    assert!(has_keyboard(drawn).is_none(), "{how}: {:?} has the keyboard", has_keyboard(drawn));
+    let went = asked.take(&drawn.state.agents);
+    assert!(!went.iter().any(|one| one.starts_with("send") || one.starts_with("stop")), "{how}: {went:?}");
+    assert!(host::words(drawn).contains(crate::keyboard::NOWHERE), "{how}: nobody says it");
+    let here = drawn.state.here().to_owned();
+    if drawn.find(&in_text_box(&here)).is_some() {
+        clicks(drawn, &in_text_box(&here));
+        types(drawn, "zz");
+        assert!(text(drawn, &here).ends_with("zz"), "{how}: {}", text(drawn, &here));
+        assert!(!host::words(drawn).contains(crate::keyboard::NOWHERE), "{how}: it still says it");
+    }
+}
+
+#[test]
+fn what_is_typed_for_a_terminal_never_goes_to_the_agent() {
+    type Goes = fn(&mut Runtime<App>);
+    let ways: [(&str, Goes); 8] = [
+        ("a file covers it", |drawn| canvas(drawn, 9, terminal_tab("9", 9))),
+        ("its tab was closed", |drawn| canvas(drawn, 9, json!([]))),
+        ("it is forgotten", |drawn| terminals(drawn, None)),
+        ("an agent asks for something then", |drawn| {
+            canvas(drawn, 9, terminal_tab("9", 9));
+            frames(drawn);
+            event(drawn, HERE, "permission.asked", approval(HERE));
+            drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        }),
+        ("the window gets narrow and the chat comes to the front", |drawn| {
+            drawn.set_viewport((700.0, 900.0), 1.0);
+            frames(drawn);
+            drawn.update(|s, _| s.projects.canvas_first = false);
+        }),
+        ("its conversation is deleted", |drawn| event(drawn, HERE, "session.deleted", json!({}))),
+        ("the server is gone", |drawn| {
+            let update = types::Update::Offline("The server doesn't answer".into());
+            drawn.update(|s, tx| {
+                s.store.apply(update.clone());
+                super::hear(s, &update, tx);
+            });
+            frames(drawn);
+            canvas(drawn, 9, json!([]));
+        }),
+        ("another chat comes", |drawn| {
+            let chat = json!({"id": "11", "item": {"kind": "chat", "session": THERE}, "by": "agent", "shown": 9});
+            canvas(drawn, 9, json!([{"open": "11", "tabs": [chat]}]));
+        }),
+    ];
+    for (how, goes) in ways {
+        for typed in ["", "ls"] {
+            let (mut drawn, asked) = in_terminal();
+            if !typed.is_empty() {
+                types(&mut drawn, typed);
+            }
+            goes(&mut drawn);
+            goes_nowhere(&mut drawn, &asked, how);
+        }
+    }
+}
+
+/// The server never starts it. Whoever types on types for the terminal.
+#[test]
+fn what_is_typed_for_a_terminal_that_never_opens_goes_to_nobody() {
+    for escapes in [false, true] {
+        let (mut drawn, asked) = window(THERE, "/work");
+        drawn.on_key = Some(crate::on_key);
+        drawn.poll = Some(App::poll);
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "draft");
+        hears(&mut drawn, HERE, "session.execution.started", json!({}));
+        clicks(&mut drawn, "display-plus");
+        clicks(&mut drawn, "open-terminal");
+        types(&mut drawn, "ssh");
+        if escapes {
+            press(&mut drawn, Key::Escape);
+        }
+        (0..12).for_each(|_| _ = drawn.frame(1.0));
+        frames(&mut drawn);
+        goes_nowhere(&mut drawn, &asked, if escapes { "Escape" } else { "it takes too long" });
+    }
+}
+
+/// The letter that is pressed in just the moment in which it goes.
+#[test]
+fn no_letter_slips_through_when_a_terminal_goes() {
+    let keys = [Key::Text("h".into()), Key::Escape, Key::Enter];
+    for (wait, first) in (0..5).flat_map(|wait| keys.iter().map(move |first| (wait, first.clone()))) {
+        let (mut drawn, asked) = in_terminal();
+        let shown = json!({"revision": 9, "next": 10, "sides": terminal_tab("9", 9), "front": 0, "ratio": 0.5});
+        let data = json!({"session": HERE, "canvas": shown});
+        says(&mut drawn, HERE, "rpc.command-center.canvas.changed", data);
+        (0..wait).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        drawn.key(KeyEvent { key: first.clone(), mods: Mods::NONE });
+        _ = drawn.frame(1.0 / 60.0);
+        goes_nowhere(&mut drawn, &asked, &format!("{first:?}, {wait} frames later"));
+    }
 }

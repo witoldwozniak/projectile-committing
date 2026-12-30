@@ -41,8 +41,8 @@ fn name<H: ProjectsHost>(s: &H, home: &str) -> String {
 
 /// The words of a menu for beginning the main channel of the project in the folder `home` afresh. `None`: it has none.
 pub fn afresh<H: ProjectsHost>(s: &H, home: &str) -> Option<String> {
-    let main = s.store().coordinator(home).filter(|main| s.leads(&main.id) == Some(true))?;
-    Some(format!("Start #{} afresh", crate::rename::name(s, &main.id)))
+    s.store().coordinator(home).filter(|main| s.leads(&main.id) == Some(true))?;
+    Some(format!("Start #{} afresh", name(s, home)))
 }
 
 /// Whether the main channel of the project in the folder `home` can begin afresh. When it is still needed, a note says by
@@ -50,7 +50,7 @@ pub fn afresh<H: ProjectsHost>(s: &H, home: &str) -> Option<String> {
 pub fn may_begin_afresh<H: ProjectsHost>(s: &mut H, home: &str, _: &mut Tx) -> bool {
     let store = s.store();
     let Some(main) = store.coordinator(home).map(|main| main.id.clone()) else { return true };
-    let called = format!("#{}", crate::rename::name(s, &main));
+    let called = format!("#{}", name(s, home));
     if store.threads_note(&main).is_some() {
         s.say(format!(
             "The threads of {called} are still loading, so it can't start afresh yet. Try again in a moment."
@@ -65,7 +65,8 @@ pub fn may_begin_afresh<H: ProjectsHost>(s: &mut H, home: &str, _: &mut Tx) -> b
     let opens = Place::Session((*first).to_owned());
     let named = busy.iter().take(NAMED).map(|(_, id)| {
         let doing = crate::doing::words(s, id).1;
-        (format!("#{}: {doing}", crate::rename::name(s, id)), Place::Session((*id).to_owned()))
+        let called = if **id == *main { called.clone() } else { format!("#{}", crate::rename::name(s, id)) };
+        (format!("{called}: {doing}"), Place::Session((*id).to_owned()))
     });
     let named = named.collect();
     let more = busy.len().saturating_sub(NAMED);
@@ -106,28 +107,29 @@ pub fn makes_way<H: ProjectsHost>(s: &H, session: &str) -> bool {
 pub fn until<H: ProjectsHost>(s: &H, info: &Session) -> String {
     let title = Some(info.title.trim()).filter(|title| !title.is_empty()).unwrap_or(FIRST);
     let name = format!("{title}, until {}", bits::long_date(s.now()));
-    let taken = |name: &str| s.store().sessions().any(|other| other.id != info.id && other.title == name);
+    let store = s.store();
+    let others: Vec<&Session> = store.conversations(store.projects.home(info));
+    let taken = |name: &str| others.iter().any(|other| other.id != info.id && other.title == name);
     let more = (2..).map(|at| format!("{name} ({at})"));
     std::iter::once(name.clone()).chain(more).find(|name| !taken(name)).expect("there are fewer sessions than numbers")
+}
+
+/// Whether the first message of `session` can go out. One that takes the main channel's place asks again whether that is still
+/// needed: it can have been given work since the new one was opened.
+pub fn may_begin<H: ProjectsHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
+    let Some(draft) = s.draft(session).filter(|draft| draft.afresh) else { return true };
+    let may = may_begin_afresh(s, &draft.directory, tx);
+    if may && let Some(old) = s.store().coordinator(&draft.directory).map(|main| main.id.clone()) {
+        s.projects_mut().succeeds.insert(session.to_owned(), old);
+    }
+    may
 }
 
 /// A new main channel has begun, so the one before it goes to the archive.
 pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     let Update::Session(info) = update else { return };
-    let begins = info.agent.as_deref() == Some(COORDINATOR) && s.draft(&info.id).is_some_and(|draft| draft.afresh);
-    if !begins || info.parent.is_some() {
-        return;
-    }
-    let store = s.store();
-    let home = store.projects.home(info);
-    let conversations = store.conversations(home).into_iter();
-    // Only while it has the name that the new one took: this is heard again with each change of the new one.
-    let before = conversations.filter(|other| {
-        let was_main = other.agent.as_deref() == Some(COORDINATOR) && other.directory == info.directory;
-        was_main && other.created <= info.created && other.id != info.id && other.title.trim() == info.title.trim()
-    });
-    let before = before.filter(|other| !was_put_away(s, other)).max_by_key(|other| (other.created, &other.id));
-    let Some(old) = before.cloned() else { return };
+    let Some(old) = s.projects_mut().succeeds.remove(&info.id) else { return };
+    let Some(old) = s.store().session(&old).cloned() else { return };
     let title = until(s, &old);
     s.send(Command::Rename { session: old.id.clone(), title });
     channels::put(s, &old.id, true, tx);

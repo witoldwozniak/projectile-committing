@@ -210,26 +210,25 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
 fn choices<H: ProjectsHost>(s: &H, shown: &Shown, place: &str) -> Option<El> {
     let look = s.look();
     let note = &shown.note;
-    let buttons = note.choices.iter().map(|choice| {
-        let picked = shown.answer.as_ref() == Some(&choice.id);
-        let button_key = format!("{place}-{}-{}", choice.id, note.key);
-        let button = look::button(look, &button_key, &choice.label).min_h(bits::low(look, 28.0)).fill(if picked {
-            look.accent
-        } else {
-            look.selected
+    let buttons =
+        note.choices.iter().map(|choice| {
+            let picked = shown.answer.as_ref() == Some(&choice.id);
+            let button_key = format!("{place}-{}-{}", choice.id, note.key);
+            let button = look::button(look, &button_key, &choice.label)
+                .min_h(bits::low(look, size::LOW))
+                .fill(if picked { look.accent } else { look.selected });
+            if shown.answer.is_some() {
+                // It keeps the click: a disabled one would let it through to the note, which opens something.
+                return button.opacity(if picked { 1.0 } else { 0.5 }).on_press(|_: &mut H, _: &mut Tx| {});
+            }
+            let (key, id) = (note.key.clone(), choice.id.clone());
+            let pressed = button_key.clone();
+            let button = button.on_press(move |s: &mut H, _: &mut Tx| {
+                // The click may have been meant for what stood there before.
+                if settled::settled(s, &pressed) { choose(s, &key, &id) } else { settled::miss(s, &key, &pressed) }
+            });
+            settled::follow::<H>(button, button_key)
         });
-        if shown.answer.is_some() {
-            // It keeps the click: a disabled one would let it through to the note, which opens something.
-            return button.opacity(if picked { 1.0 } else { 0.5 }).on_press(|_: &mut H, _: &mut Tx| {});
-        }
-        let (key, id) = (note.key.clone(), choice.id.clone());
-        let pressed = button_key.clone();
-        let button = button.on_press(move |s: &mut H, _: &mut Tx| {
-            // The click may have been meant for what stood there before.
-            if settled::settled(s, &pressed) { choose(s, &key, &id) } else { settled::miss(s, &key, &pressed) }
-        });
-        settled::follow::<H>(button, button_key)
-    });
     let missed = settled::missed(s, &note.key).map(|words| bits::note(look, words).color(look.waits));
     note.asks().then(|| row().flex_wrap().items_center().gap(space::S).pt(space::XS).children(buttons).children(missed))
 }
@@ -244,7 +243,7 @@ fn offers<H: ProjectsHost>(s: &H, shown: &Shown) -> Option<El> {
         };
         let (note, offer) = (shown.note.key.clone(), offer.clone());
         let button = look::button(look, &format!("offer-{at}-{}", shown.note.key), words);
-        let button = button.min_h(bits::low(look, 28.0)).fill(look.selected);
+        let button = button.min_h(bits::low(look, size::LOW)).fill(look.selected);
         button.on_press(move |s: &mut H, tx: &mut Tx| {
             close(s, &note);
             take_up(s, offer.clone(), tx);
@@ -321,7 +320,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             .hover(look.selected)
             .border(size::LINE, look.line)
             .transition(motion::arrive())
-            .child(el().w(3.0).h(36.0).shrink_by(0.0).radius(1.5).fill(color))
+            .child(el().w(3.0).h(40.0).shrink_by(0.0).radius(1.5).fill(color))
             .child(words)
             .child(shut)
             .on_press(move |s: &mut H, tx: &mut Tx| {
@@ -334,7 +333,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .role("status")
         .label("News")
         .pin(None, Some(size::HEADING + space::M), Some(space::L), None)
-        .w(320.0)
+        .w(360.0)
         .gap(space::S)
         .motion(motion::ASIDE)
         .children(rows);

@@ -1,7 +1,7 @@
 //! The page of the accounts, and the key that somebody types there into a covered field. A letter of it is in nothing that the
 //! window shows, sends or keeps, except once in the command that hands the key over.
 
-use types::accounts::{Ask, Service, Told, Way, WayKind};
+use types::accounts::{Ask, KeyIs, Service, Told, Way, WayKind};
 
 use super::*;
 
@@ -228,6 +228,7 @@ impl Writer {
         self.hears(match ask {
             _ if refuses => Update::Refused { ticket, why: Refusal::Failed("The server refused it.".into()) },
             Ask::Look => Update::Accounts { ticket, told: Told::Services(services()) },
+            Ask::Save { .. } => Update::Accounts { ticket, told: Told::Key(KeyIs::Works) },
             _ => Update::Done(ticket),
         });
     }

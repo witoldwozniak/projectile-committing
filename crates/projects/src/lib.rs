@@ -44,7 +44,7 @@ pub use channels::view as channels;
 pub use columns::{BOTH, COLUMNS, alone, heading, is_in_display, one, swap, typing_in_display, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, Offered, open as open_finder};
-pub use general::{may_begin_afresh, starts_as};
+pub use general::{may_begin, may_begin_afresh, starts_as};
 pub use icons::{found as found_icon, icon};
 pub use kept::PART;
 pub use notes::{
@@ -72,6 +72,8 @@ pub struct State {
     drag: Option<strip::Drag>,
     menu: Option<menu::Menu>,
     rename: rename::State,
+    /// The main channels whose place a new one takes, by the new one. That one is on its way to the server.
+    succeeds: std::collections::HashMap<String, String>,
     finder: Option<finder::Finder>,
     /// The system's window for a folder is open.
     picks: bool,
