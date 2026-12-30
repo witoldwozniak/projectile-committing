@@ -61,6 +61,15 @@ pub fn used_up(error: &StepError, provider: &str, at: Time) -> Option<UsedUp> {
     })
 }
 
+/// How the words of Claude Code's own program end when it couldn't reach its service: "… check your internet or DNS (ENOTFOUND)".
+const UNREACHED: [&str; 7] =
+    ["(ECONNREFUSED)", "(ENOTFOUND)", "(EAI_AGAIN)", "(ENETUNREACH)", "(EHOSTUNREACH)", "(ECONNRESET)", "(ETIMEDOUT)"];
+
+/// Whether nothing could be reached, by an `error` that OpenCode is about to try again after.
+pub fn no_network(error: &StepError) -> bool {
+    error.kind == "provider.transport" || UNREACHED.iter().any(|code| error.message.trim_end().ends_with(code))
+}
+
 /// When a limit renews that says so in words, such as "It resets at 9:00" or "resets 9am": the next time that the user's
 /// clock (`local`) shows this after `at`. The time has to be the last that the sentence says, because whatever comes after it can
 /// name a time zone or a day. `None` for everything else: a wrong time is worse than none.

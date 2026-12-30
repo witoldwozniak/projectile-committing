@@ -38,6 +38,10 @@ pub enum Kind {
         to: String,
         files: Vec<String>,
         unclear: Vec<String>,
+        /// The agent changed these, and they don't go back.
+        stays: Vec<String>,
+        /// No file goes back.
+        nothing: bool,
     },
     /// Whether a message goes to the agent now, although what was picked for it counts only from the next turn.
     Steer,
@@ -310,7 +314,7 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
                 row("files", "Also undo its file changes", "The files go back to what they were then", true),
             ]
         }
-        Kind::Overwrites { to, files, unclear } => {
+        Kind::Overwrites { to, files, unclear, stays, nothing } => {
             let does = |files, overwrite| Does::Rewind(to.clone(), files, overwrite);
             let list = |key: &str, head: &str, files: &[String]| -> Vec<Row> {
                 let row = |(nth, file): (usize, &String)| Row {
@@ -323,13 +327,17 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
             let mut rows = vec![
                 Row::new("leave", "Cancel", "", Does::Nothing),
                 Row::new("messages", "Keep the files as they are", "Only the messages are removed", does(false, false)),
-                Row {
-                    warns: true,
-                    ..Row::new("overwrite", "Overwrite the files", "What is in them now is lost", does(true, true))
-                },
             ];
-            rows.extend(list("yours", "You changed these since", files));
+            let warns = !files.is_empty() || !unclear.is_empty();
+            let (title, says) = match warns {
+                true => ("Overwrite the files", "What is in them now is lost"),
+                false => ("Undo the other files", "They go back to what they were then"),
+            };
+            let rest = (!nothing).then(|| Row { warns, ..Row::new("overwrite", title, says, does(true, true)) });
+            rows.extend(rest);
+            rows.extend(list("yours", "Changed since", files));
             rows.extend(list("unclear", "You or the agent changed these since", unclear));
+            rows.extend(list("stays", "These files stay as they are now", stays));
             rows
         }
         Kind::Steer => {
@@ -620,6 +628,10 @@ fn title(kind: &Kind) -> &'static str {
         Kind::Full => "Context",
         Kind::Rewind => "Rewind to before",
         Kind::RewindFiles(_) => "What to rewind",
+        Kind::Overwrites { nothing: true, .. } => "The file changes can't be undone",
+        Kind::Overwrites { files, unclear, .. } if files.is_empty() && unclear.is_empty() => {
+            "Some file changes can't be undone"
+        }
         Kind::Overwrites { .. } => "Files would be overwritten",
         Kind::Steer => "Your choice starts with the next answer",
         Kind::Broken(_) => "A draft that can't be read",

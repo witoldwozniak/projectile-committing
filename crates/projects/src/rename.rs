@@ -70,6 +70,13 @@ pub fn holds_the_list<H: ProjectsHost>(s: &H) -> bool {
     state(s).now.as_ref().is_some_and(|now| now.at == At::Channels && now.writing)
 }
 
+/// Before the user hides the list: what was written so far is the name.
+pub fn ends_in_the_list<H: ProjectsHost>(s: &mut H) {
+    if holds_the_list(s) {
+        keep(s);
+    }
+}
+
 /// What `session` is called, also while the server doesn't know it yet.
 pub fn name<H: ProjectsHost>(s: &H, session: &str) -> String {
     state(s).sent.get(session).map_or_else(|| s.name(session), |sent| sent.name.clone())

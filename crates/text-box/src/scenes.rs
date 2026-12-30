@@ -403,7 +403,13 @@ fn broken(look: Look) -> Window {
 
 fn overwrites(look: Look) -> Window {
     let files = vec!["src/lamp.rs".into(), "docs/a guide for everybody who keeps the lamp.md".into()];
-    let kind = Kind::Overwrites { to: "msg_1".into(), files, unclear: vec!["notes.md".into()] };
+    let kind = Kind::Overwrites {
+        to: "msg_1".into(),
+        files,
+        unclear: vec!["notes.md".into()],
+        stays: vec!["local.env".into()],
+        nothing: false,
+    };
     let mut stage = with(look, SESSION, "I am writing on");
     menu::ask(&mut stage, SESSION, kind);
     stage

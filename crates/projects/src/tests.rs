@@ -4902,6 +4902,20 @@ fn the_channels_stay_where_they_are_while_a_name_is_written_in_them() {
     assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field), "in a window that got wider");
 }
 
+/// Whoever hides them means it, and what was written so far is the name.
+#[test]
+fn the_channels_can_be_hidden_while_a_name_is_written_in_them() {
+    let mut drawn = drawn(project(Look::dark()));
+    settle(&mut drawn);
+    double_click(&mut drawn, &format!("channel-{GUIDE}"));
+    types(&mut drawn, "Harbor");
+    drawn.state.done.clear();
+    drawn.update(|s, _| crate::toggle_channels(s));
+    settle(&mut drawn);
+    assert_eq!(renames(&drawn.state), [(GUIDE.to_owned(), "Harbor".to_owned())]);
+    assert!(drawn.find("channels").is_none());
+}
+
 #[test]
 fn a_name_that_the_server_refuses_stays_in_its_field_and_a_newer_one_wins() {
     let mut drawn = drawn(project(Look::dark()));
@@ -5109,4 +5123,26 @@ fn a_second_click_on_another_channel_only_opens_it() {
     settle(&mut drawn);
     assert_eq!(drawn.state.place, Place::Session("ses_stairs".into()));
     assert!(drawn.elements().iter().all(|element| !element.path.contains("/rename-")));
+}
+
+#[test]
+fn a_worker_without_a_network_says_that_it_waits_for_it() {
+    let id = "ses_first_room";
+    let mut stage = worked_on(tracker::TaskState::Working, vec![]);
+    let asked: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+    asked.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+    stage.hear(Update::Works { session: id.into(), works: true });
+    for no_network in [false, true] {
+        let info = types::Session { no_network, ..stage.store.session(id).unwrap().clone() };
+        stage.hear(Update::Session(Box::new(info)));
+        let says = if no_network { "waiting for the network" } else { "working" };
+        assert_eq!(doing::words(&stage, id).1, says);
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let row = drawn.accessibility_tree().nodes.iter().any(|(_, node)| {
+            node.label().is_some_and(|label| label.contains("lamp") && label.ends_with(&format!(", {says}")))
+        });
+        assert!(row, "{says}");
+        stage = drawn.state;
+    }
 }
