@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use look::space;
-use projects::{Offered, Places, ProjectsHost, Provider, Wanted};
+use projects::{MoreSettings, Offered, Places, ProjectsHost, Provider, Wanted};
 use rune::{El, KeyEvent, Tx, Waker, col};
 use text_box::commands::{self, Own, What};
 use types::agents::When;
@@ -30,6 +30,8 @@ pub struct Part {
     state: projects::State,
     /// Whether a window too narrow for both shows the display instead of the chat.
     pub canvas_first: bool,
+    /// The user wants only one of the two, also where there is room for both.
+    single: bool,
     icons: icons::Files,
     pictures: pictures::Pictures,
     pub delivery: delivery::Link,
@@ -132,6 +134,28 @@ impl ProjectsHost for App {
         }
         commands::run(self, session, &one.what, tx);
     }
+    fn more_settings(&self) -> Vec<MoreSettings> {
+        let voice = MoreSettings {
+            key: "voice",
+            title: "Voice",
+            words: super::voice::words(self),
+            content: super::voice::settings(self),
+        };
+        let computer = MoreSettings {
+            key: "computer",
+            title: "This computer",
+            words: format!("Set up What the app needs from this computer install missing {}", ::setup::words(self)),
+            content: crate::setting_up::setting(self),
+        };
+        vec![voice, computer]
+    }
+    fn stands_on(&self, place: &host::Place) -> String {
+        match place {
+            host::Place::Accounts(_) => ::tools::accounts::names(self),
+            host::Place::Setup(_) => ::tools::words(self),
+            _ => String::new(),
+        }
+    }
     fn arrange(&mut self) {
         App::arrange(self);
     }
@@ -143,9 +167,6 @@ impl ProjectsHost for App {
     }
     fn sum_up(&mut self, on: bool) {
         super::overview::sum_up_by_itself(self, on);
-    }
-    fn more_settings(&self) -> Vec<(&'static str, El)> {
-        vec![("Voice", super::voice::settings(self)), ("This computer", crate::setting_up::setting(self))]
     }
 }
 
@@ -281,7 +302,7 @@ pub fn columns(s: &App, room: f32, chat: impl Fn(bool) -> El, display: impl Fn()
     // In both layouts, or it would lose the keyboard.
     let display =
         |heading: Option<El>| col().key("display-side").children(heading).child(display().grow(1.0).min_h(0.0));
-    if room >= ::projects::BOTH {
+    if shows_both(s, room) {
         return ::projects::columns(s, room, chat(false), display(None));
     }
     if !s.projects.canvas_first {
@@ -295,7 +316,11 @@ pub fn columns(s: &App, room: f32, chat: impl Fn(bool) -> El, display: impl Fn()
 /// The button that was pressed goes with its side. Whatever has the keyboard then must not be a button of the strip, where a
 /// space would open the settings: whoever goes back to the chat writes there.
 fn to_chat(s: &mut App, tx: &mut Tx) {
-    s.projects.canvas_first = false;
+    (s.projects.canvas_first, s.projects.single) = (false, false);
+    to_text_box(s, tx);
+}
+
+fn to_text_box(s: &mut App, tx: &mut Tx) {
     s.display.keyboard = None;
     if s.writes() {
         s.writing_mut().edit.focused = true;
@@ -305,14 +330,48 @@ fn to_chat(s: &mut App, tx: &mut Tx) {
 }
 
 fn to_display(s: &mut App, tx: &mut Tx) {
-    s.projects.canvas_first = true;
+    (s.projects.canvas_first, s.projects.single) = (true, false);
     tx.focus_when_shown("show-chat", false);
+}
+
+/// Something came to the display for the user. If they had hidden it, it stands beside the chat again.
+pub fn brings_display(s: &mut App) {
+    s.projects.single &= s.projects.canvas_first;
+    s.projects.canvas_first = true;
+}
+
+/// The buttons at the right end of the display's tabs, while the chat stands beside it.
+pub fn corner(s: &App) -> Vec<El> {
+    let look = s.look();
+    let both = s.display.window.get().is_some_and(|[width, _]| shows_both(s, ::projects::beside(s, width)));
+    let alone = |display: bool| {
+        move |s: &mut App, tx: &mut Tx| {
+            (s.projects.single, s.projects.canvas_first) = (true, display);
+            if !display {
+                to_text_box(s, tx);
+            }
+        }
+    };
+    let whole = look::icon_button(
+        look,
+        "display-whole",
+        "Give the display all the room",
+        &rune_theme_opencode::icons::OUTLINE_MAXIMIZE,
+    );
+    let hide =
+        look::icon_button(look, "display-hide", "Hide the display", &rune_theme_opencode::icons::CHEVRON_DOUBLE_RIGHT);
+    if both { vec![whole.on_press(alone(true)), hide.on_press(alone(false))] } else { Vec::new() }
+}
+
+/// Whether both have room, and the user wants both.
+fn shows_both(s: &App, room: f32) -> bool {
+    room >= ::projects::BOTH && !s.projects.single
 }
 
 /// While both columns are there, the one with the keyboard is the one that stays when the window gets too narrow for both.
 /// Otherwise what is typed then would go nowhere.
 pub fn side_in_front(s: &mut App, tx: &Tx) {
-    let both = s.display.window.get().is_some_and(|[width, _]| ::projects::beside(s, width) >= ::projects::BOTH);
+    let both = s.display.window.get().is_some_and(|[width, _]| shows_both(s, ::projects::beside(s, width)));
     if let Some(display) = ::projects::typing_in_display(tx).filter(|_| both && s.page == Page::Talk) {
         s.projects.canvas_first = display;
     }
@@ -320,12 +379,17 @@ pub fn side_in_front(s: &mut App, tx: &Tx) {
 
 /// Whether the chat is on screen beside a session, or only the display. `room` is what [`columns`] gets.
 pub fn shows_chat(s: &App, room: f32) -> bool {
-    room >= ::projects::BOTH || !s.projects.canvas_first
+    shows_both(s, room) || !s.projects.canvas_first
 }
 
 /// The same for the display.
 pub fn shows_display(s: &App, room: f32) -> bool {
-    room >= ::projects::BOTH || s.projects.canvas_first
+    shows_both(s, room) || s.projects.canvas_first
+}
+
+/// Whether the display is on screen in the window as it was drawn last, when a conversation is open.
+pub fn has_display(s: &App) -> bool {
+    s.display.window.get().is_some_and(|[width, _]| shows_display(s, ::projects::beside(s, width)))
 }
 
 /// `alone`: the window has no room for the display beside the chat.
