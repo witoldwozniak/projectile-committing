@@ -193,10 +193,10 @@ test("a report is asked for on a phone that opened no conversation yet", async (
 	await world.say("Hello", "coordinator")
 	const { page, context } = await world.paired()
 	const before = world.model.calls.length
-	await says(page, "Update now")
+	await says(page, "Ask for a report")
 	await Bun.sleep(600)
-	await scroll(page, "Update now")
-	await touch(page, "button", "Update now")
+	await scroll(page, "Ask for a report")
+	await touch(page, "button", "Ask for a report")
 	await until("the request for a report", () => world.model.calls.slice(before).some(({ messages }) => messages.some(({ text }) => text.includes("Write a report."))))
 	await context.close()
 })

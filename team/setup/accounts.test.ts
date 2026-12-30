@@ -57,6 +57,7 @@ function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = t
 		home: "/data",
 		computer: { ...computer, which: (program) => `/usr/bin/${program}` },
 		read: () => undefined,
+		real: (path) => path,
 		write: () => {},
 		setups: () => new SetupFile("/nowhere/setups.json").setups(),
 		server: { url: "http://127.0.0.1:1", password: "the-password" },
@@ -125,7 +126,7 @@ sleep 0.3
 exit 1
 `)
 		chmodSync(join(home, "bin", program), 0o755)
-		const child = Bun.spawn([process.execPath, join(import.meta.dir, "run.ts")], { env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, TMPDIR: temporary }, stdio: ["pipe", "pipe", "inherit"] })
+		const child = Bun.spawn([process.execPath, join(import.meta.dir, "run.ts")], { env: { PATH: `${join(home, "bin")}:${process.env.PATH}`, HOME: home, TMPDIR: temporary, HTTPS_PROXY: "http://127.0.0.1:9" }, stdio: ["pipe", "pipe", "inherit"] })
 		let told = ""
 		const reading = (async () => { for await (const part of child.stdout) told += new TextDecoder().decode(part) })()
 		const asks = async (ask: object, tell: string) => {

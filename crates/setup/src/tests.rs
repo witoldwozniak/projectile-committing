@@ -321,3 +321,13 @@ fn a_button_does_only_what_was_read() {
     let [Ask::Do { id, shown, .. }] = &drawn.state.asked[..] else { panic!("{:?}", drawn.state.asked) };
     assert!(id == "programs" && shown.as_ref().unwrap().contains("something-else"));
 }
+
+#[test]
+fn what_is_there_can_still_be_made_newer() {
+    let mut drawn = open(first(Look::dark()));
+    let said = words(&mut drawn);
+    assert!(said.contains("Claude Code 2.1.300 is there") && said.contains("Runs claude update"), "{said}");
+    click(&mut drawn, "setup-do-claude_update");
+    let Some(Ask::Do { id, .. }) = drawn.state.asked.last() else { panic!("nothing was asked") };
+    assert_eq!(id, "claude_update");
+}

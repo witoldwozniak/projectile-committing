@@ -1365,8 +1365,8 @@ fn a_stop_that_is_made_again_is_no_error() {
     ];
     told.borrow_mut().news.push(Update::All(records));
     let shortcut = types::Shortcut {
-        id: "command:update-now".into(),
-        name: "update-now".into(),
+        id: "command:report".into(),
+        name: "report".into(),
         description: String::new(),
         kind: types::ShortcutKind::Command,
         from: types::ShortcutFrom::User,
@@ -3179,6 +3179,27 @@ fn closes_with_a_change(answers: std::rc::Rc<std::cell::Cell<bool>>) -> App {
     app.tracker = Box::new(Late(answers, Vec::new()));
     app.save(a_reaction());
     app
+}
+
+/// Rune sets the window up again after each change that `bun dev/hot.ts` puts into it.
+#[test]
+fn a_window_that_is_set_up_again_keeps_its_connections() {
+    struct Once;
+    impl Tracker for Once {
+        fn connect(&mut self, _: types::Waker) {
+            panic!("it is connected already");
+        }
+        fn send(&mut self, _: types::tracker::Change) -> Ticket {
+            unreachable!("nothing is changed")
+        }
+        fn poll(&mut self) -> Vec<types::tracker::Update> {
+            Vec::new()
+        }
+    }
+    let mut app = app();
+    app.tracker = Box::new(Once);
+    app.waker = Some(std::sync::Arc::new(|| {}));
+    app.connect(std::sync::Arc::new(|| {}));
 }
 
 /// Whatever a part says while nothing else happens is on the screen at once, and not after the next move of the mouse.

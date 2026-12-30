@@ -42,6 +42,16 @@
           "goes": { "label": "Open Accounts", "page": "accounts" }
         },
         {
+          "id": "claude_update",
+          "group": "extra",
+          "title": "Claude Code's version",
+          "why": "Claude Code says which Claude models there are, so a new model comes with a new version of it.",
+          "state": "there",
+          "says": "Claude Code 2.1.300 is there, and 2.1.310 is out.",
+          "button": "Update to 2.1.310",
+          "shows": "Runs claude update, which installs 2.1.310 the way it was installed before. Chats that go on keep running."
+        },
+        {
           "id": "sound",
           "group": "extra",
           "title": "Sound",
