@@ -89,7 +89,7 @@ export const claude: Row = {
 				return (JSON.parse(out) as { loggedIn?: unknown }).loggedIn
 			} catch {}
 		})()
-		if (signedIn === true) return { state: "there", says: `Claude Code ${version} says that you are signed in. Connect it on the page "Accounts", if it isn't yet.` }
+		if (signedIn === true) return { state: "there", says: `Claude Code ${version} says that you are signed in. Connect it on the page "AI providers", if it isn't yet.` }
 		if (signedIn !== false) return { state: "unknown", says: `Claude Code ${version} doesn't say whether you are signed in.` }
 		return {
 			state: "missing",
@@ -108,7 +108,7 @@ export const claude: Row = {
 			{ limit: LOGIN_MS },
 		)
 		// What it writes can hold the page's address, so it isn't repeated.
-		if (code !== 0) throw new Problem('The sign-in didn\'t work, took too long or was given up. "Sign in to Claude…" on the page "Accounts" does it in a terminal, where Claude Code says more.')
+		if (code !== 0) throw new Problem('The sign-in didn\'t work, took too long or was given up. "Sign in to Claude…" on the page "AI providers" does it in a terminal, where Claude Code says more.')
 	},
 }
 

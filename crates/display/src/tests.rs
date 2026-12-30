@@ -1242,7 +1242,7 @@ fn a_picture_is_drawn_again_when_it_was_read() {
 fn a_picture_that_cannot_be_shown_says_why() {
     let says = |stage: Window| words(&mut drawn(stage, (1240.0, 760.0)));
     let without = says(attached(Look::dark(), None));
-    assert!(without.contains("can't be shown") && without.contains("only its name"), "{without}");
+    assert!(without.contains("can't be shown") && without.contains("Only its name"), "{without}");
     let broken = says(attached(Look::dark(), Some(kind::base64(b"no picture"))));
     assert!(broken.contains("can't be read"), "{broken}");
     // The conversation began anew without its older messages, and later they come.
