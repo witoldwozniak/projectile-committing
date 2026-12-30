@@ -1491,6 +1491,7 @@ dependencies = [
  "rune",
  "rune-kit-core",
  "rune-theme-opencode",
+ "types",
 ]
 
 [[package]]

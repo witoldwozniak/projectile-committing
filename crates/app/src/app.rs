@@ -1126,6 +1126,9 @@ impl App {
             Some(session) => self.open(&session, tx),
             None => self.open_new_in(directory, tx),
         }
+        // It belongs to no conversation, so it stands above the text box and not in its place.
+        let here = self.here().to_owned();
+        ::approvals::open(self, &here, request);
     }
 
     // What there is to show

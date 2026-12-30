@@ -156,9 +156,11 @@ fn a_threads_request_shows_in_it_and_in_what_started_it() {
     knows(&mut app, session("ses_sibling", Some(ROOT), "/work", 3));
     knows(&mut app, session("ses_other", None, "/work", 4));
     event(&mut app, "permission.asked", approval("ses_thread"));
-    let shows = |session: &str| !::approvals::waiting(&app, session, "/work").is_empty();
+    let shows = |session: &str| !::approvals::all(&app, session, "/work").is_empty();
     assert!(shows(ROOT) && shows("ses_thread"));
     assert!(!shows("ses_sibling") && !shows("ses_other"));
+    let takes_the_text_box = |session: &str| !::approvals::waiting(&app, session, "/work").is_empty();
+    assert!(takes_the_text_box("ses_thread") && !takes_the_text_box(ROOT));
     assert_eq!(app.state("ses_thread"), State::Waits);
     assert_eq!(app.state(ROOT), State::Idle, "its thread waits, not the conversation itself");
     assert_eq!(app.whole_state(ROOT), State::Waits);
@@ -3039,7 +3041,7 @@ fn a_question_without_a_conversation_opens_where_it_can_be_answered() {
     let place = json!({"directory": "/repo"});
     event(&mut app, "form.created", json!({"id": "frm_1", "sessionID": GLOBAL, "fields": [field], "location": place}));
     app.open_request("frm_1", &mut Tx::default());
-    assert_eq!(::approvals::waiting(&app, app.here(), &app.writing().directory).len(), 1);
+    assert_eq!(::approvals::opened(&app, app.here(), &app.writing().directory).len(), 1);
 }
 
 #[test]
