@@ -102,7 +102,7 @@ They are those of VS Code where it has one for the same. The app has them in one
 | `Ctrl+Shift+P`, `Ctrl+K`, `F1` | Opens the command palette |
 | `Ctrl+P`, `Ctrl+F` | Searches |
 | `Ctrl+B` | Hides the list of channels, or shows it again |
-| `Ctrl+W` | Closes the tab in front on the display, and never the window |
+| `Ctrl+W` | Closes the tab in front on the display while that is on screen, and never the window |
 | `Ctrl+\` | Swaps the chat and the display |
 | `Ctrl+,` | Opens the settings |
 | `Ctrl+Shift+D` | In the text box: dictates |

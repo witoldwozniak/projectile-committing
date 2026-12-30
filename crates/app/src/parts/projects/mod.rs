@@ -365,6 +365,11 @@ pub fn shows_display(s: &App, room: f32) -> bool {
     shows_both(s, room) || s.projects.canvas_first
 }
 
+/// Whether the display is on screen in the window as it was drawn last, when a conversation is open.
+pub fn has_display(s: &App) -> bool {
+    s.display.window.get().is_some_and(|[width, _]| shows_display(s, ::projects::beside(s, width)))
+}
+
 /// `alone`: the window has no room for the display beside the chat.
 pub fn heading(s: &App, alone: bool) -> El {
     ::projects::heading(s, s.here(), alone.then_some(to_display as fn(&mut App, &mut Tx)))

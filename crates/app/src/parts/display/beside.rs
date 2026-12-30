@@ -2895,6 +2895,11 @@ fn the_keys_of_the_window_write_nothing() {
         "{:?}",
         has_keyboard(&drawn)
     );
+    // Nobody closes a tab that they don't see.
+    clicks(&mut drawn, "display-hide");
+    assert_eq!(says(&asked, &mut drawn, keys::CLOSE), Vec::<String>::new());
+    clicks(&mut drawn, "show-display");
+    assert!(says(&asked, &mut drawn, keys::CLOSE).iter().any(|one| one.contains(" close ")));
     // On Home there is no display, and nothing is taken from anybody.
     drawn.update(|s, tx| s.open_start(tx));
     frames(&mut drawn);
