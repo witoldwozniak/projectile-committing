@@ -1,6 +1,8 @@
 //! Finds the files that a step back, or forward again, would overwrite although the person changed them by hand. The server
 //! doesn't look: it puts each file back as it was.
 //!
+//! And finds the files that the agent changed and that wouldn't go back: the server only keeps what Git knows.
+//!
 //! OpenCode's diffs name Git's hash of a file's content after the change. A file that has another one now was changed
 //! since.
 
@@ -17,14 +19,18 @@ use crate::server::encode;
 /// How many messages the server gives at once.
 const PAGE: usize = 200;
 
-/// The files that would be overwritten although they may hold something of the person's.
+/// The files that would be overwritten although they may hold something of the person's, and those that wouldn't go back.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lost {
     /// Changed by hand for sure.
     changed: BTreeSet<String>,
     /// Nobody can tell who changed them.
     unclear: BTreeSet<String>,
-    /// What each of them held when it was looked at. One that the server doesn't let be read isn't here.
+    /// The agent changed them, and they stay as they are.
+    stays: BTreeSet<String>,
+    /// The agent may have changed files, and none goes back.
+    nothing: bool,
+    /// What each of the first two held when it was looked at. One that the server doesn't let be read isn't here.
     now: HashMap<String, Held>,
 }
 
@@ -33,37 +39,49 @@ impl Lost {
     /// One `file` that was changed by hand and holds `hash`.
     pub fn one(file: &str, hash: &str) -> Lost {
         let now = HashMap::from([(file.to_owned(), Some(hash.to_owned()))]);
-        Lost { changed: BTreeSet::from([file.to_owned()]), unclear: BTreeSet::new(), now }
+        Lost { changed: BTreeSet::from([file.to_owned()]), now, ..Lost::default() }
     }
 }
 
 impl Lost {
-    /// Whether the person who was told of `named` knows all that would be overwritten: no other file, and none that holds
-    /// something else since.
+    /// Whether the person who was told of `named` knows all that would be overwritten or stay: no other file, and none that
+    /// holds something else since.
     pub fn is_known(&self, named: &Lost) -> bool {
-        self.changed.iter().chain(&self.unclear).all(|file| {
-            let was_named = named.changed.contains(file) || named.unclear.contains(file);
-            was_named && self.now.get(file) == named.now.get(file)
-        })
+        let stays = self.stays.is_subset(&named.stays) && (named.nothing || !self.nothing);
+        stays
+            && self.changed.iter().chain(&self.unclear).all(|file| {
+                let was_named = named.changed.contains(file) || named.unclear.contains(file);
+                was_named && self.now.get(file) == named.now.get(file)
+            })
     }
 
     pub fn is_empty(&self) -> bool {
-        self.changed.is_empty() && self.unclear.is_empty()
+        self.changed.is_empty() && self.unclear.is_empty() && self.stays.is_empty() && !self.nothing
     }
 
     pub fn why(self) -> Refusal {
         let list = |files: &BTreeSet<String>| files.iter().map(String::as_str).collect::<Vec<_>>().join(", ");
         let changed = (!self.changed.is_empty())
-            .then(|| format!("This would overwrite what was changed by hand: {}.", list(&self.changed)));
+            .then(|| format!("This would overwrite what was changed since: {}.", list(&self.changed)));
         let unclear = (!self.unclear.is_empty()).then(|| {
             format!("It would also change files where nobody can tell who changed them last: {}.", list(&self.unclear))
         });
         let why = changed.iter().chain(&unclear).map(String::as_str).collect::<Vec<_>>().join(" ");
         let why = if changed.is_none() { why.replacen("It would also change", "This would change", 1) } else { why };
+        let stays = match (self.nothing, self.stays.is_empty()) {
+            (true, _) => "No file goes back, because there is no older version of what the agent changed.".to_owned(),
+            (false, false) => {
+                format!("There is no older version of these files, so they don't go back: {}.", list(&self.stays))
+            }
+            (false, true) => String::new(),
+        };
+        let why = format!("{why} {stays}").trim().to_owned();
         Refusal::Overwrites {
             why,
             files: self.changed.into_iter().collect(),
             unclear: self.unclear.into_iter().collect(),
+            stays: self.stays.into_iter().collect(),
+            nothing: self.nothing,
         }
     }
 }
@@ -86,12 +104,14 @@ fn same(a: &Held, b: &Held) -> bool {
     }
 }
 
-/// The files that going back to the message `to` would overwrite although the person may have changed them.
+/// The files that going back to the message `to` would overwrite although the person may have changed them, and those that it
+/// would leave as they are.
 pub async fn by_rewind(server: &Server, session: &str, to: &str) -> Result<Lost, WireError> {
     let rows = after(server, session, to).await?;
     let info = server.get(&format!("/api/session/{session}")).await?["data"].take();
     let (turns, unclear) = turns(&rows, &info);
-    let mut lost = Lost { unclear, ..Lost::default() };
+    let (stays, nothing) = stays(&rows, &info, &threads(server, &rows, &info).await?);
+    let mut lost = Lost { unclear, stays, nothing, ..Lost::default() };
     let mut held: HashMap<String, Held> = HashMap::new();
     for Turn { users, files } in turns.into_iter().filter(|turn| !turn.files.is_empty()) {
         let (Some(first), Some(last)) = (users.first(), users.last()) else {
@@ -207,6 +227,70 @@ fn turns(rows: &[Value], info: &Value) -> (Vec<Turn>, BTreeSet<String>) {
     (turns, unclear)
 }
 
+/// What a thread did since the message that the person goes back to, with what the server says about its session.
+type Thread = (Vec<Value>, Value);
+
+/// The files that the agent or its `threads` changed, and that the server never saw change in a step of the agent itself. A
+/// tool names them, but they are outside of what the server watches with Git: ignored, in a repository inside of this one,
+/// or in a folder without Git. Or a thread changed them, which has steps of its own, and those don't go back. And whether no
+/// file goes back although some may have been changed.
+fn stays(rows: &[Value], info: &Value, threads: &[Thread]) -> (BTreeSet<String>, bool) {
+    let steps =
+        |rows: &'_ [Value]| -> Vec<Value> { rows.iter().filter(|row| row["type"] == "assistant").cloned().collect() };
+    let own = steps(rows);
+    let seen: HashSet<&str> = own.iter().flat_map(touched).collect();
+    let theirs: Vec<(Vec<Value>, &Value)> = threads.iter().map(|(rows, info)| (steps(rows), info)).collect();
+    let named_by = own.iter().flat_map(|row| named(row, info));
+    let theirs_named = theirs.iter().flat_map(|(rows, info)| {
+        rows.iter().flat_map(|row| named(row, info).into_iter().chain(touched(row).map(str::to_owned)))
+    });
+    let stays: BTreeSet<String> = named_by.chain(theirs_named).filter(|file| !seen.contains(file.as_str())).collect();
+    // Without Git the server doesn't look at the folder at all, and nobody knows what a command did. Also one that was
+    // stopped, which counts as an error, may have changed something.
+    let looked = own.iter().any(|row| row["snapshot"].is_object());
+    let ran = || {
+        own.iter().chain(theirs.iter().flat_map(|(rows, _)| rows)).flat_map(tools).any(|tool| tool["name"] == "shell")
+    };
+    let nothing = seen.is_empty() && (!stays.is_empty() || !looked && ran());
+    (stays, nothing)
+}
+
+/// The threads that were given work in `rows`, and theirs, with what they did since then. One that works in another folder,
+/// such as a copy of the project, has nothing to do with the files here.
+async fn threads(server: &Server, rows: &[Value], info: &Value) -> Result<Vec<Thread>, WireError> {
+    let since = rows.first().and_then(|row| row["time"]["created"].as_i64()).unwrap_or(0);
+    let named = |rows: &[Value]| -> Vec<String> {
+        let calls = rows.iter().flat_map(tools).filter(|tool| tool["name"] == "subagent");
+        calls.filter_map(|tool| tool["state"]["metadata"]["sessionID"].as_str().map(str::to_owned)).collect()
+    };
+    let (mut found, mut known) = (Vec::new(), HashSet::new());
+    let mut next = named(rows);
+    while let Some(id) = next.pop() {
+        if !known.insert(id.clone()) {
+            continue;
+        }
+        let session = match server.get(&format!("/api/session/{id}")).await {
+            Ok(mut answer) => answer["data"].take(),
+            // It was deleted, so nobody knows what it did.
+            Err(error) if matches!(error.kind, WireKind::Status { .. }) => continue,
+            Err(error) => return Err(error),
+        };
+        // All of them: none has an empty id.
+        let mut theirs = after(server, &id, "").await?;
+        theirs.retain(|row| row["time"]["created"].as_i64().is_none_or(|created| created >= since));
+        next.extend(named(&theirs));
+        if session["location"]["directory"] == info["location"]["directory"] {
+            found.push((theirs, session));
+        }
+    }
+    Ok(found)
+}
+
+/// The calls of tools in the step `row`.
+fn tools(row: &Value) -> impl Iterator<Item = &Value> {
+    row["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "tool")
+}
+
 /// The files that changed while the step `row` ran.
 fn touched(row: &Value) -> impl Iterator<Item = &str> {
     row["snapshot"]["files"].as_array().into_iter().flatten().filter_map(Value::as_str)
@@ -227,8 +311,9 @@ fn named(row: &Value, info: &Value) -> HashSet<String> {
         let path = path.trim_start_matches("./");
         if below.is_empty() { path.to_owned() } else { format!("{below}/{path}") }
     };
-    let tools = row["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "tool");
-    let edits = tools.filter(|tool| tool["name"].as_str().is_some_and(|name| EDITS.contains(&name)));
+    let edits = tools(row).filter(|tool| tool["name"].as_str().is_some_and(|name| EDITS.contains(&name)));
+    // One that failed or was refused changed nothing.
+    let edits = edits.filter(|tool| tool["state"]["status"] != "error");
     let paths = edits.flat_map(|tool| {
         let files = tool["state"]["metadata"]["files"].as_array().into_iter().flatten().map(|file| &file["file"]);
         files.chain([&tool["state"]["input"]["path"]]).filter_map(Value::as_str)
@@ -297,7 +382,7 @@ async fn compare(
     }
     // What nobody can tell isn't certain.
     lost.changed.retain(|file| !lost.unclear.contains(file));
-    let Lost { changed, unclear, now } = &mut lost;
+    let Lost { changed, unclear, now, .. } = &mut lost;
     now.retain(|file, _| changed.contains(file) || unclear.contains(file));
     for file in changed.iter().chain(&*unclear) {
         let path = below.as_ref().map_or(Some(file.as_str()), |below| file.strip_prefix(below.as_str()));
@@ -439,12 +524,65 @@ mod tests {
         assert_eq!(unclear(&[write("1", "x", "y", "a"), write("2", "other", "z", "a")]), ["a"]);
     }
 
+    /// As the server tells it: an ignored file, one in a repository inside of this one, and a folder without Git.
+    #[test]
+    fn what_the_server_never_saw_change_does_not_go_back() {
+        let info = json!({"location": {"directory": "/work"}});
+        let found = |rows: &[Value]| {
+            let (files, nothing) = stays(rows, &info, &[]);
+            (files.into_iter().collect::<Vec<_>>().join(" "), nothing)
+        };
+        let known = step("1", "x", "y", &["a"], ("write", "a"));
+        let ignored = step("2", "y", "y", &[], ("write", "/work/local.env"));
+        let inner = step("3", "y", "y", &[], ("edit", "inner/b"));
+        assert_eq!(found(&[known.clone(), ignored.clone(), inner]), ("inner/b local.env".into(), false));
+        assert_eq!(
+            found(&[known.clone(), step("2", "y", "y", &[], ("write", "a"))]),
+            (String::new(), false),
+            "seen before"
+        );
+        assert_eq!(found(&[known]), (String::new(), false));
+        assert_eq!(found(std::slice::from_ref(&ignored)), ("local.env".into(), true));
+        // Without Git there is nothing that the server looked at.
+        let without = |tool: &str, status: &str| {
+            let mut row = step("1", "", "", &[], (tool, "a"));
+            row["snapshot"] = Value::Null;
+            row["content"][0]["state"]["status"] = status.into();
+            row
+        };
+        assert_eq!(found(&[without("write", "completed")]), ("a".into(), true));
+        assert_eq!(found(&[without("write", "error")]), (String::new(), false), "it changed nothing");
+        assert_eq!(found(&[without("shell", "completed")]), (String::new(), true), "nobody knows what it did");
+        assert_eq!(found(&[without("shell", "error")]), (String::new(), true), "it was stopped halfway");
+        assert_eq!(found(&[without("read", "completed")]), (String::new(), false));
+        assert_eq!(found(&[step("1", "x", "x", &[], ("shell", ""))]), (String::new(), false), "the server looked");
+        // A thread has steps of its own. What a step of the agent saw too goes back with that.
+        let thread = |rows: Vec<Value>| [(rows, info.clone())];
+        let both = |rows: &[Value], theirs: Vec<Value>| {
+            let (files, nothing) = stays(rows, &info, &thread(theirs));
+            (files.into_iter().collect::<Vec<_>>().join(" "), nothing)
+        };
+        let own = step("1", "x", "y", &["a", "seen"], ("write", "a"));
+        let theirs = ["seen", "b", "made by a command"].map(|file| step("2", "x", "y", &[file], ("shell", "")));
+        assert_eq!(both(std::slice::from_ref(&own), theirs.to_vec()), ("b made by a command".into(), false));
+        assert_eq!(both(&[], vec![without("shell", "completed")]), (String::new(), true), "without Git");
+        // Whoever was told of one file wasn't told of another, nor that nothing goes back.
+        let lost = |files: &[&str], nothing| Lost {
+            stays: files.iter().map(|file| (*file).to_owned()).collect(),
+            nothing,
+            ..Lost::default()
+        };
+        assert!(lost(&["a"], false).is_known(&lost(&["a", "b"], false)) && !lost(&["a"], false).is_empty());
+        assert!(!lost(&["a", "c"], false).is_known(&lost(&["a"], false)));
+        assert!(!lost(&["a"], true).is_known(&lost(&["a"], false)) && !lost(&[], true).is_empty());
+    }
+
     #[test]
     fn only_what_is_certain_is_called_changed_by_hand() {
         let lost = |changed: &[&str], unclear: &[&str]| {
             let owned = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
             match (Lost { changed: owned(changed), unclear: owned(unclear), ..Lost::default() }).why() {
-                Refusal::Overwrites { why, files, unclear } => (why, files, unclear),
+                Refusal::Overwrites { why, files, unclear, .. } => (why, files, unclear),
                 other => panic!("{other:?}"),
             }
         };
@@ -452,10 +590,7 @@ mod tests {
         assert_eq!(why, "This would change files where nobody can tell who changed them last: a.");
         assert_eq!((files.len(), unclear.len()), (0, 1));
         let (why, files, unclear) = lost(&["b"], &["a"]);
-        assert!(
-            why.starts_with("This would overwrite what was changed by hand: b. It would also change files"),
-            "{why}"
-        );
+        assert!(why.starts_with("This would overwrite what was changed since: b. It would also change files"), "{why}");
         assert_eq!((files.len(), unclear.len()), (1, 1));
     }
 
@@ -464,7 +599,7 @@ mod tests {
         let lost = |changed: &[&str], unclear: &[&str], now: &[(&str, Option<&str>)]| {
             let owned = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
             let now = now.iter().map(|(file, held)| ((*file).to_owned(), held.map(str::to_owned))).collect();
-            Lost { changed: owned(changed), unclear: owned(unclear), now }
+            Lost { changed: owned(changed), unclear: owned(unclear), now, ..Lost::default() }
         };
         let named = lost(&["a"], &["b"], &[("a", Some("1")), ("b", None)]);
         assert!(named.is_known(&named));

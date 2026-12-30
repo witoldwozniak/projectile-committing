@@ -4,6 +4,7 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { join } from "node:path"
+import { given as forTests, setApart } from "./apart.ts"
 import { marked, PLAIN, temporary } from "./config/setups/ours.ts"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, ended, send, works, type Request, type Work } from "./control.ts"
@@ -11,6 +12,7 @@ import { inFront, started } from "./front/front.ts"
 import { HOME as home, moveOldHome, narrow, OLD_HOME, ownTemporary } from "./home.ts"
 import { Problem } from "./problem.ts"
 import { REPOSITORY } from "./repository.ts"
+import { watchRules, type Rules } from "./rules.ts"
 import { author as readAuthor } from "./setup/git.ts"
 import { lacks } from "./setup/rows.ts"
 import { here } from "./setup/run.ts"
@@ -91,6 +93,10 @@ const READY_MS = first ? 15 * 60_000 : 60_000
 const FIRST_SAYS_MS = 10_000
 delete process.env[WATCHED]
 
+/** Before anything is started: the server, the windows and the programs beside them all get what is left. */
+const leftOut = setApart()
+if (leftOut.length > 0) console.error(`These variables are for another OpenCode, so the team doesn't get them: ${leftOut.join(", ")}.`)
+
 type Env = Record<string, string | undefined>
 
 async function main(args: string[]) {
@@ -139,13 +145,16 @@ async function connect() {
 	}
 }
 
+/** Where the rules of the agents are, and what holds them to those (`rules.ts`). */
+const RULES = [join(import.meta.dir, "config"), join(import.meta.dir, "front"), join(import.meta.dir, "../crates/delivery/plugin")]
+
 /** What says to a window what setting up needs, and does it (`setup/run.ts`). */
 const setup = JSON.stringify([process.execPath, ...PLAIN, join(import.meta.dir, "setup/run.ts")])
 
 /** Starts the server for the team, or for connecting a provider. `signal` ends what the start is doing, and `before` is done
  * right before the server starts. */
 async function start(signal?: AbortSignal, before?: (password: string) => Promise<void>) {
-	if (!existsSync(opencode)) throw new Problem("OpenCode isn't installed here. Run `bun install` in this folder first.")
+	needOpenCode()
 	need("git", "Install it with `sudo dnf install git`.")
 	need("gh", "Install it with `sudo dnf install gh`.")
 	const author = await gitAuthor()
@@ -243,6 +252,17 @@ function returned() {
 	return `The new version of the app didn't start, so the one before is back. ${found.restored ? "The new one had changed how your data is kept, so that is as it was before, and what agents did in between is gone from their conversations. " : ""}What it said: ${found.why}`
 }
 
+/** For the programs beside the server: the password comes as the first line of their input (`crates/opencode/src/server.rs`). Every
+ * program of the user can read the variables that another one was started with, and so could what an agent runs. */
+const BY_INPUT = { PROJECTILE_COMMITTING_PASSWORD_BY_INPUT: "1" }
+
+/** Tells `program` the password. It isn't given as a `Blob`: Bun may put that into memory which stays open as the input. */
+function tellPassword(program: Bun.Subprocess<"pipe", any, any>, password: string) {
+	program.stdin.write(`${password}\n`)
+	// It may have ended at once. Then its end says so.
+	void Promise.resolve(program.stdin.end()).catch(() => {})
+}
+
 /** The server and its windows. The agents keep working while no window is open. */
 class Team {
 	readonly #end = Promise.withResolvers<void>()
@@ -252,6 +272,7 @@ class Team {
 	/** What was asked for before the server was ready. */
 	readonly #early: Request[] = []
 	#server: Bun.Subprocess | undefined
+	#rules: Rules | undefined
 	/** The programs beside the window, by their logs. */
 	readonly #beside = new Map<string, Bun.Subprocess>()
 	/** Set when the server is ready. */
@@ -302,6 +323,7 @@ class Team {
 			this.#server?.kill()
 			// What a start was doing ends with it. The problem that this causes isn't one, and another was thrown already.
 			await started.catch(() => {})
+			this.#rules?.end()
 			const open = [...this.#windows]
 			this.#windows.clear()
 			for (const window of open) window.kill()
@@ -326,6 +348,13 @@ class Team {
 
 	async #start(signal: AbortSignal) {
 		if (!(await this.#setUp(signal))) return this.stop()
+		needOpenCode()
+		// One for as long as the team runs, from before its server reads them.
+		this.#rules = watchRules(RULES, [opencode], (path) => {
+			// At once, and not as it would like to end: every moment counts in which it could go on without its rules.
+			this.#server?.kill("SIGKILL")
+			this.#end.reject(new Problem(`The team was stopped, because ${path} changed or went away while it ran. The rules of the agents are there, and without them an agent could do everything. If that was you, such as with \`git pull\`, open the app again. If not, look what an agent ran last before you do.`))
+		})
 		const { server, password, says, noGitHub, pass } = await start(signal, async (password) => {
 			void this.#keep(["projectile-committing-delivery"], deliveryLog, password, true).catch(this.#end.reject)
 			if (!(await tracked(signal))) console.error(NO_TRACKER)
@@ -360,7 +389,7 @@ class Team {
 		let wait = 1000
 		while (!this.#ending) {
 			const started = Date.now()
-			let program: Bun.Subprocess
+			let program: Bun.Subprocess<"pipe", number, number>
 			try {
 				output ??= openSync(log, "w", 0o600)
 				program = Bun.spawn(command, {
@@ -369,13 +398,14 @@ class Team {
 						PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
 						PROJECTILE_COMMITTING_PASS_TOKEN: undefined,
 						OPENCODE_SERVER_URL: url,
-						OPENCODE_SERVER_PASSWORD: password,
+						...BY_INPUT,
 						PROJECTILE_COMMITTING_CONTROL: control,
 						// It ends when this process does, however that ends.
 						PROJECTILE_COMMITTING_TEAM: String(process.pid),
 					},
-					stdio: ["ignore", output, output],
+					stdio: ["pipe", output, output],
 				})
+				tellPassword(program, password)
 			} catch (problem) {
 				if (needed) throw problem
 				if (!said) this.say(`\`${name}\` can't be started: ${(problem as Error).message}`)
@@ -426,7 +456,7 @@ class Team {
 		const written = this.#log()
 		const says = this.#says
 		const output = written ?? "ignore"
-		let child: Bun.Subprocess
+		let child: Bun.Subprocess<"pipe", number | "ignore", number | "ignore">
 		let code: number
 		let errors: string
 		try {
@@ -436,7 +466,7 @@ class Team {
 					PROJECTILE_COMMITTING_GITHUB_TOKEN: undefined,
 					PROJECTILE_COMMITTING_PASS_TOKEN: undefined,
 					OPENCODE_SERVER_URL: url,
-					OPENCODE_SERVER_PASSWORD: password,
+					...BY_INPUT,
 					XDG_ACTIVATION_TOKEN: request.token,
 					// With these it knows when this process is gone, and whether there is another team.
 					PROJECTILE_COMMITTING_TEAM: String(process.pid),
@@ -446,8 +476,9 @@ class Team {
 					PROJECTILE_COMMITTING_SETUP: setup,
 				},
 				// Not a pipe: that ends with this process, and a window that can't write then would end too, with what was written in it.
-				stdio: ["ignore", output, output],
+				stdio: ["pipe", output, output],
 			})
+			tellPassword(child, password)
 			this.#says = undefined
 			this.#windows.add(child)
 			const stays = setTimeout(hasStarted, STAYS_MS)
@@ -622,6 +653,10 @@ function lastWords(file: number) {
 	}
 }
 
+function needOpenCode() {
+	if (!existsSync(opencode)) throw new Problem("OpenCode isn't installed here. Run `bun install` in this folder first.")
+}
+
 function need(program: string, advice: string) {
 	if (!Bun.which(program)) throw new Problem(`\`${program}\` isn't installed. ${advice}`)
 }
@@ -726,7 +761,7 @@ async function environment(token: string | undefined, password: string, author: 
 		// With a key here, Claude Code would bill the key instead of the subscription.
 		ANTHROPIC_API_KEY: undefined,
 	})
-	return { ...process.env, ...given }
+	return { ...process.env, ...forTests(), ...given }
 }
 
 const TAKEN = `Something already runs on ${url}. If a team or \`bun start connect\` is open in a terminal, end it there with Ctrl+C. After a crash, \`fuser -k ${PORT}/tcp\` ends the server that it left behind.`

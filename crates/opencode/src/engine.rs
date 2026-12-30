@@ -595,6 +595,7 @@ impl Opencode {
                 self.file(ticket, files::What::Watch { directory, path });
             }
             Command::Changes { directory, since } => self.file(ticket, files::What::Changes { directory, since }),
+            Command::Within { directory, path } => self.file(ticket, files::What::Within { directory, path }),
             Command::StartGit { directory } => {
                 // OpenCode loads the folder anew then, and drops what waits there.
                 let there =
@@ -1925,6 +1926,7 @@ impl Opencode {
             let mut told = translate::session(info, viewed);
             told.permissions = self.halts.details.get(session).and_then(|details| details.permissions);
             told.halted = self.halted(info);
+            told.no_network = self.halts.no_network.contains(session);
             told.parent = self.family.parent(session).map(str::to_owned);
             told.checkout = self.checkout(info);
             self.checkouts_stale = true;

@@ -27,6 +27,8 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 - A message that OpenCode had taken but not begun to read when it ended is read after the restart, unless it is more than a day
   old or work doesn't go on after a restart in your settings. That needs the app or its program for messages to run on the
   same computer as OpenCode, with Linux.
+- Agents wait for the network as long as it takes, and go on when their provider can be reached again. With a provider that OpenCode
+  reaches through the AI SDK, which are those without a package of OpenCode's own, a run still fails after about a minute and a half.
 - The same can wake an agent for a message that another program put into OpenCode for its next run only, because OpenCode
   doesn't say which ones those are.
 - Two windows that are open on the same question of a Worker can both send an answer when Enter is pressed in both within a
@@ -63,6 +65,11 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   only the repository has it. When a repository inside of the project names a program, what isn't committed in it isn't shown.
   Git that agents and you run isn't touched ([more](../team/front/README.md)).
 - That holds for the server that the app starts. With a server of your own, Git does what the repository says, and settings such
-  as `color.ui=always` spoil what Changes shows.
+  as `color.ui=always` spoil what Changes shows. Unless you start it with `OPENCODE_CONFIG_PROJECT_DISABLE=1`, as the app does, it
+  also runs the plugins in `.opencode/plugins` of each folder that you open.
+- "Discard" refuses a file that Git brings back only through a program (a filter other than Git LFS), and one in a repository inside of
+  the project.
+- What changed in a repository inside of the project is shown only by the app's plugin, for at most 20 of them. In each, the lines
+  of 200 new files are shown, and the others are only named.
 - A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to
   exist here too.

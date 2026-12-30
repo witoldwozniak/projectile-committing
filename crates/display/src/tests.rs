@@ -1,4 +1,5 @@
 use super::*;
+use host::keys;
 use host::{Done, Insert, click, words};
 use rune::Runtime;
 use types::{FileLinks, WebLinks};
@@ -481,6 +482,89 @@ fn a_tab_keeps_its_terminal_whatever_a_program_calls_itself() {
     assert_eq!(means(&known, Some("pty_1")), Ok("pty_1".into()));
 }
 
+/// The key for the terminal goes to the one that was used last, and back to where one was.
+#[test]
+fn a_key_leads_to_the_terminal_and_back() {
+    let terminal = |id: &str, name: &str, runs| Terminal {
+        id: id.into(),
+        name: name.into(),
+        named: true,
+        runs,
+        ..Terminal::default()
+    };
+    let hears = |s: &mut Window, terminals: Vec<Terminal>| {
+        s.hear(Update::Terminals { session: ROOT.into(), terminals });
+    };
+    let press = |s: &mut Window, key, path: Option<&str>| {
+        s.done.clear();
+        let done = shortcut(s, key, path, &mut Tx::default());
+        (done, asked(s).pop())
+    };
+    let shows_terminal = |asked: Option<(String, Value)>, id: Option<&str>| {
+        let (method, input) = asked.expect("it asks for it");
+        assert_eq!((&*method, input["item"]["id"].as_str()), ("show", id));
+    };
+    let writes = Some("window/chat/input");
+    let mut stage = shows(Look::dark(), &[&[(a("docs/guide.md"), true), (changes(), false)]]);
+    hears(&mut stage, Vec::new());
+    // None runs, so the first is started.
+    let (done, asks) = press(&mut stage, keys::TERMINAL, writes);
+    assert_eq!(done, Pressed::Done);
+    shows_terminal(asks, None);
+    assert!(
+        matches!(stage.done.first(), Some(Done::Sent(Command::StartTerminal { name, .. })) if name == "Terminal 1")
+    );
+    // Two run, and a third has ended.
+    let all = vec![terminal("pty_1", "One", true), terminal("pty_2", "Two", true), terminal("pty_3", "Three", false)];
+    hears(&mut stage, all);
+    shows_terminal(press(&mut stage, keys::TERMINAL, writes).1, Some("pty_2"));
+    let path = format!("window/display-{ROOT}/side-0/anything/terminal-pty_1");
+    held::poll(&mut stage, Some(&path), true, &mut Tx::default());
+    shows_terminal(press(&mut stage, keys::TERMINAL, writes).1, Some("pty_1"));
+    // It came to the front, and the same key leads back to the document and the message.
+    let item = json!({"kind": "terminal", "name": "One", "id": "pty_1"});
+    let document = stage.part.canvases.get(ROOT).unwrap().tabs().next().unwrap().id.clone();
+    let tabs = json!([{"id": document, "item": a("docs/guide.md"), "by": "user", "shown": 1},
+        {"id": "9", "item": item, "by": "user", "shown": 2}]);
+    let sides = json!([{"open": "9", "tabs": tabs}]);
+    let canvas = json!({"revision": 90, "next": 10, "front": 0, "ratio": 0.5, "sides": sides});
+    hear(&mut stage, &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) }, &mut Tx::default());
+    let (done, asks) = press(&mut stage, keys::TERMINAL, Some(&path));
+    assert_eq!(done, Pressed::Back(writes.map(str::to_owned)));
+    assert_eq!(asks.unwrap(), ("open".to_owned(), json!({"session": ROOT, "tab": document})));
+    // Its tab comes back before the server knows, and closes with a key.
+    assert_eq!(press(&mut stage, keys::TERMINAL, writes).1.unwrap().1["tab"], "9");
+    assert_eq!(
+        press(&mut stage, keys::CLOSE, None).1.unwrap(),
+        ("close".to_owned(), json!({"session": ROOT, "tab": "9"}))
+    );
+    let new = press(&mut stage, keys::NEW_TERMINAL, Some(&path));
+    shows_terminal(new.1, None);
+}
+
+/// The others open what the rows do. Where no conversation is open, they do nothing.
+#[test]
+fn keys_open_what_the_rows_do() {
+    let mut stage = shows(Look::dark(), &[&[(a("docs/guide.md"), true)]]);
+    for (key, item) in [(keys::CHANGES, changes()), (keys::FILES, Item::Folder { path: String::new() })] {
+        stage.done.clear();
+        assert_eq!(shortcut(&mut stage, key, None, &mut Tx::default()), Pressed::Done);
+        assert_eq!(asked(&stage).pop().unwrap().1["item"], serde_json::to_value(item).unwrap());
+    }
+    let mut drawn = drawn(stage, LONE);
+    let says = words(&mut drawn);
+    assert!(!says.contains("Address of a web page"), "{says}");
+    drawn.update(|s, tx| _ = shortcut(s, keys::ADDRESS, None, tx));
+    (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    assert!(drawn.elements().iter().any(|one| one.focused && one.path.contains(offers::ADDRESS)));
+    let mut home = Stage::new(State::default(), Look::dark(), &recordings::lighthouse(), Place::Home);
+    home.done.clear();
+    for (key, ..) in keys::ALL {
+        assert_eq!(shortcut(&mut home, key, None, &mut Tx::default()), Pressed::No);
+    }
+    assert!(home.done.is_empty());
+}
+
 /// What was opened may never come, and then the letters go nowhere else either.
 #[test]
 fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
@@ -503,6 +587,145 @@ fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
     // A file that no editor opens takes no keyboard.
     show(&mut stage, ROOT, a("src/lamp.rs"), Beside::Tab, &mut Tx::default());
     assert!(!is_opening(&stage));
+}
+
+/// The words are those of `format/display/discard.json` and `back.json`.
+#[test]
+fn a_file_is_taken_back_only_after_a_second_click_and_undo_brings_it_again() {
+    let example = |name: &str| -> Value {
+        let path = format!("{}/../../format/display/{name}.json", env!("CARGO_MANIFEST_DIR"));
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let sent = |s: &Window, wanted: &str| {
+        let all = s.done.iter().enumerate().filter_map(|(at, done)| match done {
+            Done::Sent(Command::Display { method, input, .. }) if method == wanted => {
+                Some((Ticket(at as u64 + 1), input.clone()))
+            }
+            _ => None,
+        });
+        all.collect::<Vec<_>>()
+    };
+    let answers = |drawn: &mut Runtime<Window>, ticket, answer| {
+        drawn.update(|s, tx| hear(s, &Update::Display { ticket: Some(ticket), session: ROOT.into(), answer }, tx));
+        drawn.frame(1.0 / 60.0);
+    };
+    let looks = |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Changes { .. }))).count();
+    let mut drawn = drawn(shows(Look::dark(), &[&[(changes(), true)]]), LONE);
+    click(&mut drawn, "discard-src/lamp.rs");
+    drawn.frame(1.0 / 60.0);
+    assert!(sent(&drawn.state, "discard").is_empty(), "it asks first");
+    click(&mut drawn, "discard-no");
+    drawn.frame(1.0 / 60.0);
+    assert!(drawn.find("discard-yes-src/lamp.rs").is_none());
+
+    click(&mut drawn, "discard-src/lamp.rs");
+    drawn.frame(1.0 / 60.0);
+    click(&mut drawn, "discard-yes-src/lamp.rs");
+    let [(ticket, input)] = &sent(&drawn.state, "discard")[..] else { panic!("one question") };
+    assert_eq!(*input, example("discard")["request"]["body"]["input"]);
+    let before = looks(&drawn.state);
+    answers(&mut drawn, *ticket, Ok(example("discard")["response"]["body"]["output"].clone()));
+    assert!(words(&mut drawn).contains("src/lamp.rs is as in the last commit again."));
+    drawn.update(|s, tx| _ = poll(s, tx));
+    assert_eq!(looks(&drawn.state), before + 1, "the changes are read again at once");
+
+    click(&mut drawn, "discard-undo");
+    let [(ticket, input)] = &sent(&drawn.state, "back")[..] else { panic!("one question") };
+    assert_eq!(*input, json!({ "session": ROOT, "id": "2099-12-31-0a1b2c3d4e5f" }));
+    let why = "\"src/lamp.rs\" was changed since. What was there before is in /work/lighthouse/.projectile/trash.";
+    answers(&mut drawn, *ticket, Err(types::agents::DisplayRefusal::Refused(why.into())));
+    assert!(words(&mut drawn).contains("was changed since"));
+}
+
+/// Since the main branch a change can be committed, and the project's Git knows nothing of a repository inside.
+#[test]
+fn only_what_is_not_committed_in_the_project_itself_is_discarded() {
+    let change = |path: &str, change| types::Change { path: path.into(), change, added: 0, removed: 0, patch: None };
+    let bell = types::ChangeKind::Repository { changed: Some(1) };
+    let all = [change("bell/", bell), change("gone.md", types::ChangeKind::Deleted)];
+    for since in [Since::LastCommit, Since::MainBranch] {
+        let mut stage = one(Look::dark(), Item::Changes { since });
+        let id = changes::Id::Since("/work/lighthouse".into(), since);
+        changes::came(&mut stage, &id, &all);
+        changes::toggle(&mut stage, &id, "bell/");
+        changes::came_inside(&mut stage, &id, "bell/", Ok(&[change("bell/ring.md", types::ChangeKind::Modified)]));
+        let drawn = drawn(stage, LONE);
+        let there = |key: &str| drawn.find(key).is_some();
+        assert!(there("open-bell/ring.md") && !there("discard-bell/ring.md") && !there("discard-bell/"));
+        assert_eq!((there("discard-gone.md"), there("open-gone.md")), (since == Since::LastCommit, false));
+    }
+}
+
+#[test]
+fn a_click_shows_what_changed_in_a_repository_inside() {
+    let sent = |s: &Window, is: fn(&Command) -> bool| {
+        let all = s.done.iter().enumerate().filter(|(_, done)| matches!(done, Done::Sent(command) if is(command)));
+        all.map(|(at, _)| Ticket(at as u64 + 1)).collect::<Vec<_>>()
+    };
+    let looks = |s: &Window| sent(s, |command| matches!(command, Command::Within { path, .. } if path == "bell/"));
+    let hears = |drawn: &mut Runtime<Window>, update: Update| {
+        drawn.update(|s, tx| hear(s, &update, tx));
+        drawn.frame(1.0 / 60.0);
+        drawn.frame(1.0 / 60.0);
+    };
+    let change = |path: &str, change, patch: Option<&str>| {
+        let patch = patch.map(str::to_owned);
+        types::Change { path: path.into(), change, added: 1, removed: 0, patch }
+    };
+    let bell = change("bell/", types::ChangeKind::Repository { changed: Some(1) }, None);
+    let all = vec![types::Change { added: 0, ..bell }, change("a.md", types::ChangeKind::Added, None)];
+    let again = |drawn: &mut Runtime<Window>| {
+        drawn.update(|s, tx| {
+            s.clock += 60.0;
+            poll(s, tx);
+        });
+        let ticket = *sent(&drawn.state, |command| matches!(command, Command::Changes { .. })).last().unwrap();
+        hears(drawn, Update::Changes { ticket, changes: all.clone() });
+    };
+    let mut drawn = drawn(shows(Look::dark(), &[&[(changes(), true)]]), LONE);
+    again(&mut drawn);
+    let says = words(&mut drawn);
+    assert!(says.contains("A repository of its own, with 1 changed file") && !says.contains("Empty file"), "{says}");
+    assert!(looks(&drawn.state).is_empty(), "nobody asked for it");
+
+    click(&mut drawn, "inside-bell/");
+    let [first] = looks(&drawn.state)[..] else { panic!("one question") };
+    let ring =
+        |text: &str| vec![change("bell/ring.md", types::ChangeKind::Added, Some(&format!("@@ -0,0 +1 @@\n+{text}\n")))];
+    hears(&mut drawn, Update::Changes { ticket: first, changes: ring("Dong") });
+    let says = words(&mut drawn);
+    assert!(says.contains("bell/ring.md") && says.contains("Dong"), "{says}");
+    let id = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    assert_eq!(drawn.state.part.changes.counts(&id), Some((1, 0)), "only what changed in the project");
+
+    // It stays open, and is looked at again with the project.
+    again(&mut drawn);
+    let [_, second] = looks(&drawn.state)[..] else { panic!("another question") };
+    assert!(words(&mut drawn).contains("Dong"), "until the answer comes");
+    let why = Refusal::Failed("There is no repository in bell/ any more.".into());
+    hears(&mut drawn, Update::Refused { ticket: second, why });
+    let says = words(&mut drawn);
+    assert!(says.contains("There is no repository in bell/ any more.") && !says.contains("Dong"), "{says}");
+
+    again(&mut drawn);
+    click(&mut drawn, "inside-bell/");
+    let last = *looks(&drawn.state).last().unwrap();
+    hears(&mut drawn, Update::Changes { ticket: last, changes: ring("Ding") });
+    assert!(!words(&mut drawn).contains("Ding"), "the user closed it before the answer");
+
+    // Closed and opened again before the first answer: that one is too old.
+    click(&mut drawn, "inside-bell/");
+    let old = *looks(&drawn.state).last().unwrap();
+    drawn.frame(1.0 / 60.0);
+    click(&mut drawn, "inside-bell/");
+    drawn.frame(1.0 / 60.0);
+    click(&mut drawn, "inside-bell/");
+    let new = *looks(&drawn.state).last().unwrap();
+    assert_ne!(old, new);
+    hears(&mut drawn, Update::Changes { ticket: new, changes: ring("Dang") });
+    hears(&mut drawn, Update::Changes { ticket: old, changes: ring("Ding") });
+    let says = words(&mut drawn);
+    assert!(says.contains("Dang") && !says.contains("Ding"), "{says}");
 }
 
 /// Nothing but the click starts it, and the changes are asked for at once then.
@@ -617,9 +840,12 @@ fn what_the_rows_say_is_asked_once_and_quietly() {
     let refused = |ticket| Update::Refused { ticket: Ticket(ticket), why: Refusal::Failed("no Git here".into()) };
     let quiet = asked.iter().filter(|ticket| shows_itself(&stage.part, &refused(**ticket)));
     assert_eq!(quiet.count(), 2);
-    // With something open and "+" closed, nobody sees the rows.
-    let closed = shows(Look::dark(), &[&[(a("docs/guide.md"), true)]]);
-    assert_eq!(count(&closed), 0);
+    // With something open and "+" closed, nobody sees the rows. The key for the terminal needs to know once which one runs.
+    let mut closed = shows(Look::dark(), &[&[(a("docs/guide.md"), true)]]);
+    assert_eq!(count(&closed), 1);
+    closed.clock += 60.0;
+    poll(&mut closed, &mut Tx::default());
+    assert_eq!(count(&closed), 1);
 }
 
 #[test]
@@ -1870,6 +2096,33 @@ fn typed_text_stays_when_its_file_stops_being_text() {
     let mut drawn = drawn(stage, LONE);
     let words = words(&mut drawn);
     assert!(words.contains("my words") && words.contains("isn't text any more"), "{words}");
+}
+
+#[test]
+fn a_save_that_goes_on_failing_is_said_once_and_ends_when_there_is_room() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    files::typed(&mut stage, &id("src/lamp.rs"), "my words");
+    stage.now += 2_000;
+    let why = |ticket| Update::Refused { ticket, why: Refusal::Failed("There is no room.".into()) };
+    let is_write = |done: &Done| matches!(done, Done::Sent(Command::Write { .. }));
+    let mut writes = 0;
+    let mut quiet = Vec::new();
+    for _ in 0..3 {
+        poll(&mut stage, &mut Tx::default());
+        let write = Ticket(stage.done.iter().rposition(is_write).expect("it is saved") as u64 + 1);
+        assert_eq!(stage.done.iter().filter(|done| is_write(done)).count(), writes + 1);
+        writes += 1;
+        quiet.push(shows_itself(&stage.part, &why(write)));
+        hear(&mut stage, &why(write), &mut Tx::default());
+        // It is read again, and is as it was.
+        poll(&mut stage, &mut Tx::default());
+        arrives(&mut stage, "src/lamp.rs", LAMP.as_bytes(), "1");
+        poll(&mut stage, &mut Tx::default());
+        assert_eq!(stage.done.iter().filter(|done| is_write(done)).count(), writes, "not at once again");
+        assert_eq!(stage.part.files.stuck(&id("src/lamp.rs")), Some("There is no room."));
+        stage.now += 15_000;
+    }
+    assert_eq!(quiet, [false, true, true]);
 }
 
 #[test]
