@@ -11,7 +11,7 @@ use types::{Message, State as Doing, Waits};
 use crate::asks::Stops;
 use crate::bits;
 use crate::doing::{Goings, Sum, goings, pressing, sums, words};
-use crate::{Places, ProjectsHost, asks, finder, first, icons, settled, timeline, waits, work};
+use crate::{Places, ProjectsHost, asks, finder, first, icons, settled, steady, timeline, waits, work};
 
 /// The narrowest that a project's card gets before they stand in fewer columns, and the most columns that the page has.
 const CARD: f32 = 300.0;
@@ -254,25 +254,55 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
 
 fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
-    let listed = listed(s);
-    if listed.is_empty() {
+    let mut found = listed(s);
+    let now: Vec<(&Record, &'static str)> = found.iter().map(|listed| (listed.record, listed.words)).collect();
+    let order = steady::order(s, &now);
+    if order.is_empty() {
         return None;
     }
-    let goes_on = listed.iter().filter(|listed| listed.order <= WORKS).count();
-    let left = if s.projects().asks.all { 0 } else { listed.len().saturating_sub(goes_on.clamp(RESTING, TASKS)) };
+    let mut listed: Vec<Listed> = Vec::with_capacity(order.len());
+    for (last, stands) in &order {
+        if stands.is_some() {
+            let at = found.iter().position(|listed| listed.record.id == last.id).expect("it stands in the list");
+            listed.push(found.swap_remove(at));
+            continue;
+        }
+        let now = s.store().records.get(&last.id).filter(|now| matches!(now.content, Content::Task(_)));
+        let record: &Record = now.unwrap_or(last);
+        let Content::Task(task) = &record.content else { unreachable!("only tasks have rows") };
+        let (words, color) = match task.state {
+            _ if now.is_none() => ("removed", look.muted),
+            TaskState::Done => ("finished", look.done),
+            TaskState::Failed => ("failed", look.failed),
+            _ => ("not in this list any more", look.muted),
+        };
+        listed.push(Listed { record, task, words, color, order: WORKS, place: 0.0, stops: false, starts: false });
+    }
+    // While the rows keep their places, one that goes on can stand below others.
+    let goes_on = listed.iter().rposition(|listed| listed.order <= WORKS).map_or(0, |last| last + 1);
+    let shown = steady::shown(s, goes_on.clamp(RESTING, TASKS));
+    let left = if s.projects().asks.all { 0 } else { listed.len().saturating_sub(shown) };
     let shown = listed.len() - left;
     let rows = listed.into_iter().take(shown).map(|Listed { record, task, words, color, stops, starts, .. }| {
+        let has_room = |line: &str| steady::has_room(s, &record.id, line);
+        // Whoever starts it has to see what it gives.
+        let starts = starts && has_room("gives");
+        let result = (task.state == TaskState::Done).then(|| asks::result(s, record, task)).flatten();
         // Rights that somebody raised while it runs are a reason to stop it.
         let changed = (starts || stops).then(|| asks::changed_since(s, record, task)).flatten();
-        let leaves = asks::leaves(s, task).filter(|_| words == "stopped");
-        let missed = settled::missed(s, &record.id);
-        let row = bits::pressable(look, format!("task-{}", record.id), format!("{}, {words}", task.goal))
+        let changed = changed.filter(|_| has_room("changed"));
+        let leaves = asks::leaves(s, task).filter(|_| words == "stopped" && has_room("leaves"));
+        // Beside the buttons it would push the title and them out of a narrow row.
+        let missed = settled::missed(s, &record.id).filter(|_| has_room("missed"));
+        let came = result.as_ref().map(|result| format!(": {result}")).unwrap_or_default();
+        let row = bits::pressable(look, format!("task-{}", record.id), format!("{}, {words}{came}", task.goal))
             .w_full()
             .h(look.row)
             .gap(space::S)
             .px(space::S)
             .child(rune::text(task.goal.clone()).font(text::BODY).color(look.text).truncate().shrink())
             .child(look::badge(look, project_of(s, record)))
+            .children(result.map(|words| bits::note(look, words).truncate().shrink_by(2.0).min_w(0.0)))
             .child(spacer())
             .child(rune::text(words).font(text::SMALL).color(color).nowrap())
             .children(stops.then(|| asks::stop(s, record, task)))
@@ -281,25 +311,23 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
             Some(id) => row.on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(id.clone()), tx)),
             None => row,
         };
-        let below = |line: El| col().w_full().px(space::S).pb(space::XS).child(line);
-        col()
-            .key(format!("of-{}", record.id))
-            .w_full()
-            .child(row)
-            // Beside the buttons it would push the title and them out of a narrow row.
-            .children(missed.map(|words| below(bits::note(look, words).color(look.waits).wrap_anywhere())))
-            .children(starts.then(|| below(asks::gives_line(s, task))))
-            .children(changed.map(|words| below(bits::note(look, words).color(look.waits).wrap_anywhere())))
-            .children(leaves.map(|words| below(bits::note(look, words).wrap_anywhere())))
+        let below = |name, line: El| (name, col().w_full().px(space::S).pb(space::XS).child(line));
+        let note = |words: String| bits::note(look, words).wrap_anywhere();
+        let mut lines: Vec<(&'static str, El)> = Vec::new();
+        lines.extend(missed.map(|words| below("missed", note(words.into()).color(look.waits))));
+        lines.extend(starts.then(|| below("gives", asks::gives_line(s, task))));
+        lines.extend(changed.map(|words| below("changed", note(words).color(look.waits))));
+        lines.extend(leaves.map(|words| below("leaves", note(words))));
+        let lines = steady::below(s, &record.id, asks::parts(task), lines);
+        col().key(format!("of-{}", record.id)).w_full().child(row).children(lines)
     });
     let more = (left > 0).then(|| {
         look::button(look, "all-tasks", &format!("Show {left} more"))
             .on_press(|s: &mut H, _: &mut Tx| s.projects_mut().asks.all = true)
     });
-    Some(card(look).padding(space::XS).children(rows).children(more))
+    Some(steady::watch::<H>(card(look).key("task-list")).padding(space::XS).children(rows).children(more))
 }
 
-/// The newest report of each project.
 fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
     let mut newest: Vec<&Record> = Vec::new();
@@ -392,6 +420,7 @@ fn marked<H: ProjectsHost>(
     button: El,
 ) -> El {
     let look = s.look();
+    let missed = settled::missed(s, id);
     let quote = quote(s, edits, on);
     let title = if note.is_empty() { quote.clone().unwrap_or_else(|| "A message".into()) } else { note.to_owned() };
     let from = format!("#{}", s.name(&on.session));
@@ -403,15 +432,27 @@ fn marked<H: ProjectsHost>(
         .min_w(0.0)
         .child(bits::body(look, title.clone()).truncate())
         .child(bits::note(look, below).truncate());
-    bits::pressable(look, format!("marked-{id}"), title)
+    let label = missed.map_or(title.clone(), |missed| format!("{title}, {missed}"));
+    let missed = missed.map(|words| bits::note(look, words).color(look.waits).nowrap());
+    bits::pressable(look, format!("marked-{id}"), label)
         .w_full()
         .gap(space::M)
         .px(space::S)
         .py(space::XS)
         .child(words)
-        .children(aside)
+        .children(missed.or(aside))
         .child(button)
         .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Message(on.clone()), tx))
+}
+
+/// The `button` of the row `of`, with which the row goes away. Then the next one comes under the pointer, and the second
+/// of two clicks isn't meant for that.
+fn goes_away<H: ProjectsHost>(button: El, key: String, of: &str, change: Change) -> El {
+    let (pressed, of) = (key.clone(), of.to_owned());
+    let button = button.on_press(move |s: &mut H, _: &mut Tx| {
+        if settled::settled(s, &pressed) { _ = s.save(change.clone()) } else { settled::miss(s, &of, &pressed) }
+    });
+    settled::follow::<H>(button, key)
 }
 
 fn bookmarks<H: ProjectsHost>(s: &H) -> Option<El> {
@@ -422,11 +463,8 @@ fn bookmarks<H: ProjectsHost>(s: &H) -> Option<El> {
     for record in s.store().records.iter() {
         let Content::Bookmark(mark) = &record.content else { continue };
         let (id, revision) = (record.id.clone(), record.revision);
-        let remove = look::icon_button(look, &format!("unmark-{id}"), "Remove the bookmark", &bits::CLOSE).on_press(
-            move |s: &mut H, _: &mut Tx| {
-                s.save(Change::Remove { id: id.clone(), revision });
-            },
-        );
+        let remove = look::icon_button(look, &format!("unmark-{id}"), "Remove the bookmark", &bits::CLOSE);
+        let remove = goes_away::<H>(remove, format!("unmark-{id}"), &record.id, Change::Remove { id, revision });
         rows.insert(0, marked(s, &edits, &record.id, &mark.on, &mark.note, None, remove));
     }
     (!rows.is_empty()).then(|| card(look).padding(space::XS).children(rows))
@@ -451,11 +489,8 @@ fn reminders<H: ProjectsHost>(s: &H) -> Option<El> {
             content: Content::Reminder(Reminder { done: true, ..(*reminder).clone() }),
             revision: record.revision,
         };
-        let done = look::icon_button(look, &format!("done-{}", record.id), "Done", &bits::PUT_AWAY).on_press(
-            move |s: &mut H, _: &mut Tx| {
-                s.save(done.clone());
-            },
-        );
+        let button = look::icon_button(look, &format!("done-{}", record.id), "Done", &bits::PUT_AWAY);
+        let done = goes_away::<H>(button, format!("done-{}", record.id), &record.id, done);
         let due = reminder.at <= s.now();
         let words = bits::when(s.now(), reminder.at);
         let at = rune::text(words).font(text::SMALL).color(if due { look.waits } else { look.muted }).nowrap();

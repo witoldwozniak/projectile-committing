@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use look::Look;
-use look::motion::TOO_SOON;
+use look::motion::press_counts;
 use rune::{TextEdit, Tx};
 use rune_core::time::Instant;
 use serde::{Deserialize, Serialize};
@@ -344,8 +344,11 @@ fn change<H: SetupHost>(s: &mut H, id: &str) {
 /// read the ones from before.
 fn act<H: SetupHost>(s: &mut H, id: &str) {
     let state = s.setup_mut();
-    if state.changed.get(id).is_some_and(|since| since.elapsed() < TOO_SOON) {
-        return;
+    if let Some(since) = state.changed.get_mut(id) {
+        let (now, stood) = (Instant::now(), since.elapsed());
+        if !press_counts(since, now, stood) {
+            return;
+        }
     }
     let row = state.rows.iter().flatten().find(|row| row.id == id);
     let Some(row) = row.filter(|_| state.does.is_none()) else { return };

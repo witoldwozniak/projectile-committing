@@ -8,7 +8,7 @@ use rune::{El, Tx, col};
 use serde_json::{Value, json};
 use types::{Command, Ticket, Update};
 
-use crate::server::{Page, Server};
+use crate::server::Page;
 use crate::{Answers, Asset, Editor, EditorsHost, State, Told};
 
 /// Under which name the window keeps something for the pages, and for how many files.
@@ -120,7 +120,7 @@ pub fn close<H: EditorsHost>(s: &mut H, place: &At) {
 pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let (now, waker, clipboard) = (s.clock(), s.waker(), s.has_clipboard());
     let kept = s.kept(KEPT).cloned().unwrap_or_default();
-    let State { parts, pages, server, .. } = s.editors_mut();
+    let State { parts, pages, servers, .. } = s.editors_mut();
     let (mut watch, mut blind, mut told) = (Vec::new(), Vec::new(), Vec::new());
     let (mut changed, mut closed) = (false, Vec::new());
     let (mut lost, mut back, mut left) = (Vec::new(), Vec::new(), Vec::new());
@@ -131,17 +131,13 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
         blind.extend(part.blind.take().map(|why| (place.1.clone(), why)));
         if let Some(answers) = part.answers.take() {
             changed = true;
-            if server.is_none() {
-                match Server::start() {
-                    Ok(started) => *server = Some(started),
-                    Err(why) => {
-                        part.problem = Some(why);
-                        continue;
-                    }
+            let page = match servers.page(part.assets, part.turn, "", waker.clone(), clipboard) {
+                Ok(page) => page.answered_by(answers, part.new),
+                Err(why) => {
+                    part.problem = Some(why);
+                    continue;
                 }
-            }
-            let server = server.as_ref().expect("started above");
-            let page = server.page(part.assets, part.turn, "", waker.clone(), clipboard).answered_by(answers, part.new);
+            };
             page.keep(kept[name(place)].clone());
             part.page = Some(page);
         }

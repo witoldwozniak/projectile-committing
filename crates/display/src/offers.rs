@@ -181,7 +181,8 @@ fn shells<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Vec<El> {
 fn threads<H: DisplayHost>(s: &H, session: &str) -> Vec<El> {
     let threads = s.store().threads(session);
     let threads = threads.iter().map(|thread| {
-        let name = format!("# {}", s.name(&thread.id));
+        // The title is the agent's or the user's words, so letters that nobody sees are spelled out.
+        let name = format!("# {}", look::unseen::spelled(&s.name(&thread.id)));
         let entry = look::quiet_entry(s.look(), &format!("open-chat-{}", thread.id), &name, &name).pl(space::S);
         opens::<H>(entry, session, Item::Chat { session: thread.id.clone() })
     });
@@ -198,9 +199,13 @@ fn unsaved<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Option<El> {
     }
     let left = left.into_iter().map(|path| {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", &path));
-        let says = format!("{path}, not saved");
-        let entry = look::entry(look, &format!("open-left-{path}"), &says, Kind::Document.glyph(), name, roomy);
-        let entry = entry.child(look::detail(folder.to_owned(), look.muted));
+        // The path is a file the agent named, so letters that nobody sees are spelled out where it shows. The key and the
+        // item keep the path as it is.
+        let (shown, name, folder) =
+            (look::unseen::spelled(&path), look::unseen::spelled(name), look::unseen::spelled(folder));
+        let says = format!("{shown}, not saved");
+        let entry = look::entry(look, &format!("open-left-{path}"), &says, Kind::Document.glyph(), &name, roomy);
+        let entry = entry.child(look::detail(folder, look.muted));
         let (session, item) = (session.to_owned(), Item::File { path, lines: None });
         entry.on_press(move |s: &mut H, tx: &mut Tx| {
             crate::show(s, &session, item.clone(), host::Beside::Over, tx);

@@ -414,7 +414,7 @@ test("an MCP server gets nothing that opens something, unless its settings name 
 	expect(written("plain")).toContain("LAMP_KEY=the user's own\n")
 	// All that the team adds is on the list of what opens nothing. The rest was there before, or OpenCode or a shell sets it.
 	const before = ["PATH", "HOME", "LAMP_KEY", "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_CONFIG_CONTENT", "PWD", "SHLVL", "_", "OLDPWD", "NO_PROXY", "no_proxy", "OPENCODE_PRINT_LOGS", ""]
-	const harmless = ["GH_CONFIG_DIR", "GH_PROMPT_DISABLED", "GIT_CONFIG_GLOBAL", "GIT_TERMINAL_PROMPT", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_PROJECT_DISABLE", "OPENCODE_DISABLE_FREE_MODELS", "XDG_DATA_HOME", "XDG_STATE_HOME"]
+	const harmless = ["GH_CONFIG_DIR", "GH_PROMPT_DISABLED", "GIT_CONFIG_GLOBAL", "GIT_FRONT_SERVER", "GIT_TERMINAL_PROMPT", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_PROJECT_DISABLE", "OPENCODE_DISABLE_FREE_MODELS", "XDG_DATA_HOME", "XDG_STATE_HOME"]
 	expect(names(written("plain")).filter((name) => !before.includes(name)).sort()).toEqual(harmless)
 	expect(written("named")).toContain("LAMP_GITHUB=ghp_test\n")
 	expect(written("named")).not.toContain(password)

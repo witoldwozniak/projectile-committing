@@ -151,6 +151,14 @@ struct Rule {
     text: String,
 }
 
+/// A reminder that the desktop was asked to show.
+struct Reminding {
+    /// When it was due.
+    due: Time,
+    /// When to ask again, by the steady clock. `None`: the desktop hasn't answered.
+    again: Option<Time>,
+}
+
 pub struct Service {
     outside: Outside,
     /// The time of day, as it was told last. All functions here get the steady clock as `now`.
@@ -222,6 +230,8 @@ pub struct Service {
     looked_for_versions: Option<Time>,
     /// What the harness was asked for beside letters, to say what it refused.
     asked: HashMap<Ticket, &'static str>,
+    /// The reminders that nothing showed yet, by the ids of their records.
+    reminding: HashMap<String, Reminding>,
     /// Records that are being saved. With a time, that didn't work and is tried again then.
     saving: HashMap<String, Option<Time>>,
     versions: Option<Versions>,
@@ -280,6 +290,7 @@ impl Service {
             looked_for_limits: None,
             looked_for_versions: None,
             asked: HashMap::new(),
+            reminding: HashMap::new(),
             saving: HashMap::new(),
             versions: None,
             problems: BTreeMap::new(),
@@ -393,7 +404,8 @@ impl Service {
         due.extend(self.looked_up.values().map(|at| at + policy::LOOK).filter(|until| *until > now));
         due.extend(self.out_of_reach.as_ref().map(|(since, _)| since + policy::OUT_OF_REACH));
         due.extend(self.unclear().map(|at| steady(at + policy::UNCLEAR)).filter(|at| *at > now));
-        due.extend(self.reminders().map(|(_, _, reminder)| steady(reminder.at)).filter(|at| *at > now));
+        due.extend(self.reminders().map(|(_, reminder)| steady(reminder.at)).filter(|at| *at > now));
+        due.extend(self.reminding.values().filter_map(|asked| asked.again).filter(|at| *at > now));
         for (_, reset) in self.resets() {
             due.extend(
                 policy::BEFORE_A_RESET_ENDS
@@ -528,10 +540,7 @@ impl Service {
                     self.take_record(record, now);
                 }
                 self.known().seen = self.memory.now.seen.max(revision);
-                self.take_back_duels();
-                // Those that were done elsewhere, or are gone.
-                let open: HashSet<String> = self.reminders().map(|(id, _, _)| id.to_owned()).collect();
-                self.known().reminders.retain(|id, _| open.contains(id));
+                self.take_back_answered();
                 self.saving.clear();
                 self.write_rules(now);
             }
@@ -549,11 +558,10 @@ impl Service {
                     None => {
                         self.take_in(Written::Removed { id: id.clone(), revision }, now);
                         self.forget(&id);
-                        self.known().reminders.remove(&id);
                     }
                 }
                 self.known().seen = self.memory.now.seen.max(revision);
-                self.take_back_duels();
+                self.take_back_answered();
                 self.write_rules(now);
             }
             tracker::News::Offline(why) => {
@@ -605,11 +613,6 @@ impl Service {
 
     /// Takes in a record that is new or changed, unless it was taken in before.
     fn take_record(&mut self, record: Record, now: Time) {
-        if let Content::Reminder(reminder) = &record.content
-            && (reminder.done || self.memory.now.reminders.get(&record.id).is_some_and(|at| *at != reminder.at))
-        {
-            self.known().reminders.remove(&record.id);
-        }
         if record.revision <= self.memory.now.seen {
             return;
         }
@@ -692,10 +695,10 @@ impl Service {
         self.letters.retain(|key, letter| key.0 != id || matches!(letter, Letter::Sent { .. }));
     }
 
-    /// The reminders that the user hasn't had: id, revision and what it says.
-    fn reminders(&self) -> impl Iterator<Item = (&str, u64, &Reminder)> {
+    /// The reminders that the user hasn't ticked off, by the ids of their records.
+    fn reminders(&self) -> impl Iterator<Item = (&str, &Reminder)> {
         self.records.iter().filter_map(|record| match &record.content {
-            Content::Reminder(reminder) if !reminder.done => Some((&*record.id, record.revision, reminder)),
+            Content::Reminder(reminder) if !reminder.done => Some((&*record.id, reminder)),
             _ => None,
         })
     }
@@ -1707,9 +1710,12 @@ impl Service {
 
     fn tell_event(&mut self, id: &str, event: &Event, now: Time) {
         let role = event.task.as_ref().and_then(|task| self.blind.role(task));
+        let task = event.task.as_ref().and_then(|task| self.task(task));
         let kind = match event.what {
             // A duel that is suggested or waits for the choice, and a question of an attempt.
             Happened::Asked if role.is_some() => Kind::Question,
+            // It may have been answered before this program heard of it.
+            Happened::Asked if task.is_some_and(|task| event.asks_user(task)) => Kind::Question,
             // They come all at once, and the duel says it for them.
             Happened::Finished | Happened::Failed if role == Some(Role::Attempt) => return,
             Happened::Merged => Kind::Merge,
@@ -1718,10 +1724,6 @@ impl Service {
             // Requests come from the harness, and the rest is for the timeline.
             _ => return,
         };
-        let task = event.task.as_ref().and_then(|task| match &self.records.get(task)?.content {
-            Content::Task(task) => Some(task),
-            _ => None,
-        });
         let session = task.and_then(|task| task.session.clone());
         let project = match self.records.get(&event.project).map(|record| &record.content) {
             Some(Content::Project(project)) => Some(project),
@@ -1746,7 +1748,7 @@ impl Service {
             return;
         }
         let notice = Notice {
-            key: format!("{EVENT}{id}"),
+            key: format!("{}{id}", if kind == Kind::Question && role.is_none() { QUESTION } else { EVENT }),
             kind,
             title: format!("{what}{place}"),
             text: shorten(&line(&event.text), policy::BODY),
@@ -1761,11 +1763,10 @@ impl Service {
 
     /// Tells the user in the way that the settings and the windows ask for, and returns which one that was.
     fn notify(&mut self, notice: Notice, now: Time) -> Option<Way> {
-        // Behind a locked screen nobody looks at a window, whatever it says.
-        let focused = |window: &&Window| window.focused && !self.locked;
-        let shows: Vec<String> =
-            self.windows.values().filter(focused).flat_map(|window| window.shows.clone()).collect();
-        let looking = Looking { at_window: self.windows.values().any(|window| focused(&window)), shows: &shows };
+        let at_window = self.at_window();
+        let focused = self.windows.values().filter(|window| at_window && window.focused);
+        let shows: Vec<String> = focused.flat_map(|window| window.shows.clone()).collect();
+        let looking = Looking { at_window, shows: &shows };
         if let Some(sound) = notices::sound(&notice, &self.settings, looking) {
             self.cue(sound, now);
         }
@@ -1788,6 +1789,11 @@ impl Service {
         Some(way)
     }
 
+    /// Whether the user looks at a window. Behind a locked screen nobody does, whatever the window says.
+    fn at_window(&self) -> bool {
+        !self.locked && self.windows.values().any(|window| window.focused)
+    }
+
     /// Takes the notices back that were dealt with.
     fn take_back(&mut self, which: impl Fn(&Notice) -> bool) {
         let shown = self.memory.now.shown.iter().filter(|(_, shown)| which(&shown.notice));
@@ -1800,12 +1806,19 @@ impl Service {
         }
     }
 
-    /// Takes back what was told of duels once nobody waits for the user there any more.
-    fn take_back_duels(&mut self) {
+    fn task(&self, id: &str) -> Option<&types::tracker::Task> {
+        match &self.records.get(id)?.content {
+            Content::Task(task) => Some(task),
+            _ => None,
+        }
+    }
+
+    /// Takes back what was told of duels and of questions about tasks, once nobody waits for the user there any more.
+    fn take_back_answered(&mut self) {
         let shown = self.memory.now.shown.values().map(|shown| &shown.notice);
         let over = shown.filter(|notice| notice.kind == Kind::Question).filter_map(|notice| {
-            let event = notice.key.strip_prefix(EVENT)?;
-            (!self.still_waits(event)).then(|| notice.key.clone())
+            let (event, of_duel) = asked_by(&notice.key)?;
+            (!self.still_waits(event, of_duel)).then(|| notice.key.clone())
         });
         let over: HashSet<String> = over.collect();
         if !over.is_empty() {
@@ -1813,72 +1826,113 @@ impl Service {
         }
     }
 
-    /// Whether the user still has to do what the event `id` of a duel asked for.
-    fn still_waits(&self, id: &str) -> bool {
+    /// Whether the user still has to do what the event `id` of a duel or a task asked for.
+    fn still_waits(&self, id: &str, of_duel: bool) -> bool {
         let asks = |id: &str| {
             let record = self.records.get(id)?;
             match &record.content {
-                Content::Event(event) if event.what == Happened::Asked => Some((event.task.as_ref()?, record.revision)),
+                Content::Event(event) if event.what == Happened::Asked => {
+                    Some((event, event.task.as_ref()?, record.revision))
+                }
                 _ => None,
             }
         };
-        let Some((task, since)) = asks(id) else { return false };
+        let Some((event, task, since)) = asks(id) else { return false };
         // Only what the user was told can take its place: every agent can write an event about any task.
-        let shown = self.memory.now.shown.keys().filter_map(|key| asks(key.strip_prefix(EVENT)?));
-        if shown.into_iter().any(|(other, at)| other == task && at > since) {
+        let shown = self.memory.now.shown.keys().filter_map(|key| asks(asked_by(key)?.0));
+        if shown.into_iter().any(|(_, other, at)| other == task && at > since) {
             return false;
         }
-        let Some(Content::Task(now)) = self.records.get(task).map(|record| &record.content) else { return false };
-        match self.blind.role(task) {
+        let Some(now) = self.task(task) else { return false };
+        let role = self.blind.role(task);
+        if role.is_some() != of_duel {
+            // The duel was taken back, or the task went into one.
+            return false;
+        }
+        match role {
             // A choice or a suggestion, until the duel is decided or gone.
             Some(Role::Given) => true,
             Some(Role::Attempt) => now.state == TaskState::NeedsUser,
-            Some(Role::Lost) | None => false,
+            Some(Role::Lost) => false,
+            None => event.asks_user(now),
         }
     }
 
     // Reminders and limits
 
+    /// Tells of the reminders that are due. One counts as told when something showed it, and is over when the user says so.
     fn remind(&mut self, now: Time) {
-        let due = self.reminders().filter(|(_, _, reminder)| reminder.at <= self.wall);
-        let due: Vec<_> = due.map(|(id, revision, reminder)| (id.to_owned(), revision, reminder.clone())).collect();
-        for (id, revision, reminder) in due {
-            if !self.memory.now.reminders.contains_key(&id) {
-                let home = self.home(&reminder.on.session);
-                let title = self.store.session(&reminder.on.session).map(title);
-                let text = Some(reminder.note.clone()).filter(|note| !note.trim().is_empty()).or(title);
-                let notice = Notice {
-                    key: format!("reminder {id}"),
-                    kind: Kind::Reminder,
-                    title: format!("Reminder{}", self.place(home.as_deref())),
-                    text: shorten(&line(&text.unwrap_or_default()), policy::BODY),
-                    text_when_locked: String::new(),
-                    opens: Opens::Message(reminder.on.clone()),
-                    session: Some(reminder.on.session.clone()),
-                    home,
-                    choices: Vec::new(),
-                };
-                if !notices::wanted(&notice, &self.settings) {
-                    // It stays open, because the user wasn't told.
-                    continue;
-                }
-                self.notify(notice, now);
-                self.known().reminders.insert(id.clone(), reminder.at);
+        self.take_back_reminders();
+        let due = self.reminders().filter(|(id, reminder)| {
+            reminder.at <= self.wall && self.memory.now.reminders.get(*id) != Some(&reminder.at)
+        });
+        let due: Vec<_> = due.map(|(id, reminder)| (id.to_owned(), reminder.clone())).collect();
+        for (id, reminder) in due {
+            let asked = self.reminding.get(&id);
+            // A window can show it also while the desktop doesn't answer.
+            if asked.is_some_and(|asked| asked.again.is_none_or(|at| at > now)) && !self.at_window() {
+                continue;
             }
-            // Also when it was told before this program was killed.
-            self.save(&id, revision, Content::Reminder(Reminder { done: true, ..reminder }), now);
+            let asked = asked.is_some();
+            let home = self.home(&reminder.on.session);
+            let title = self.store.session(&reminder.on.session).map(title);
+            let text = Some(reminder.note).filter(|note| !note.trim().is_empty()).or(title);
+            let key = reminder_key(&id);
+            let notice = Notice {
+                key: key.clone(),
+                kind: Kind::Reminder,
+                title: format!("Reminder{}", self.place(home.as_deref())),
+                text: shorten(&line(&text.unwrap_or_default()), policy::BODY),
+                text_when_locked: String::new(),
+                session: Some(reminder.on.session.clone()),
+                opens: Opens::Message(reminder.on),
+                home,
+                choices: Vec::new(),
+            };
+            match self.notify(notice, now) {
+                // Notifications are off, or those in the window. It comes when that changes, or when the user looks away.
+                None => {}
+                Some(Way::System) => {
+                    self.reminding.insert(id, Reminding { due: reminder.at, again: None });
+                }
+                Some(Way::Window) => {
+                    if asked {
+                        self.outside.desktop.close(&key);
+                    }
+                    self.reminding.remove(&id);
+                    self.known().reminders.insert(id, reminder.at);
+                }
+            }
         }
     }
 
-    /// Every banked reset: what the provider tells, or else what the user entered.
+    /// Takes back those that the user ticked off, removed or put off.
+    fn take_back_reminders(&mut self) {
+        // Until the tracker told of all, they only seem to be gone.
+        if !self.tracked {
+            return;
+        }
+        let open: HashMap<&str, Time> = self.reminders().map(|(id, reminder)| (id, reminder.at)).collect();
+        let known = &self.memory.now;
+        let told = known.reminders.iter().map(|(id, due)| (&**id, *due));
+        let asked = self.reminding.iter().map(|(id, asked)| (&**id, asked.due));
+        let moved = told.chain(asked).filter(|(id, due)| open.get(id) != Some(due)).map(|(id, _)| id);
+        let shown = known.shown.keys().filter_map(|key| key.strip_prefix(REMINDER));
+        let gone = shown.filter(|id| !open.contains_key(id));
+        let over: HashSet<String> = moved.chain(gone).map(ToOwned::to_owned).collect();
+        for id in over {
+            self.known().reminders.remove(&id);
+            self.reminding.remove(&id);
+            let key = reminder_key(&id);
+            self.take_back(|notice| notice.key == key);
+        }
+    }
+
+    /// Every banked reset that a provider tells.
     fn resets(&self) -> Vec<(String, BankedReset)> {
         let plans = self.store.plans.as_deref().unwrap_or_default();
         let told = plans.iter().filter_map(|plan| Some((&plan.provider, plan.resets.as_ref()?)));
-        let tells = |provider: &String| plans.iter().any(|plan| plan.provider == *provider && plan.resets.is_some());
-        let entered = self.settings.resets.iter().filter(|(provider, _)| !tells(provider));
-        told.chain(entered)
-            .flat_map(|(provider, all)| all.iter().map(|reset| (provider.clone(), reset.clone())))
-            .collect()
+        told.flat_map(|(provider, all)| all.iter().map(|reset| (provider.clone(), reset.clone()))).collect()
     }
 
     /// What a provider is called.
@@ -2109,6 +2163,18 @@ impl Service {
                     None => self.chosen(&key, &choice),
                 }
             }
+            desktop::News::Shown(key) => {
+                if let Some(id) = key.strip_prefix(REMINDER)
+                    && let Some(asked) = self.reminding.remove(id)
+                {
+                    self.known().reminders.insert(id.to_owned(), asked.due);
+                }
+            }
+            desktop::News::NotShown(key) => {
+                if let Some(asked) = key.strip_prefix(REMINDER).and_then(|id| self.reminding.get_mut(id)) {
+                    asked.again = Some(now + policy::REMIND_AGAIN);
+                }
+            }
             desktop::News::Gone(key) => drop(self.known().shown.remove(&key)),
             desktop::News::Clicked { key, token } => {
                 let opens = self.known().shown.remove(&key).map_or(Opens::Home, |shown| shown.notice.opens);
@@ -2201,9 +2267,17 @@ fn about(part: &str) -> About {
 const NAME: &str = "delivery";
 /// What the key of a notice begins with that tells of an event, before the id of that.
 const EVENT: &str = "event ";
+/// The same for a reminder.
+const REMINDER: &str = "reminder ";
+/// And for a question about a task that is in no duel.
+const QUESTION: &str = "question ";
 /// The choices about agents that write to each other.
 const GO_ON: &str = "go_on";
 const STOP: &str = "stop";
+
+fn reminder_key(id: &str) -> String {
+    format!("{REMINDER}{id}")
+}
 
 /// A session's title as it can stand in a sentence. An agent may have chosen it.
 fn title(session: &Session) -> String {
@@ -2223,6 +2297,12 @@ fn from_one(session: &str) -> String {
 
 fn key(record: &Record) -> Key {
     (record.id.clone(), record.revision)
+}
+
+/// The event that a note told of, and whether that was of a duel.
+fn asked_by(key: &str) -> Option<(&str, bool)> {
+    let of = |prefix, of_duel| Some((key.strip_prefix(prefix)?, of_duel));
+    of(EVENT, true).or_else(|| of(QUESTION, false))
 }
 
 fn request_key(request: &str) -> String {

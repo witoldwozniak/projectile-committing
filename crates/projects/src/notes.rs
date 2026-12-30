@@ -178,7 +178,7 @@ fn choices<H: ProjectsHost>(s: &H, shown: &Shown, place: &str) -> Option<El> {
             let pressed = button_key.clone();
             let button = button.on_press(move |s: &mut H, _: &mut Tx| {
                 // The click may have been meant for what stood there before.
-                if settled::settled(s, &pressed) { choose(s, &key, &id) } else { settled::miss(s, &key) }
+                if settled::settled(s, &pressed) { choose(s, &key, &id) } else { settled::miss(s, &key, &pressed) }
             });
             settled::follow::<H>(button, button_key)
         });
