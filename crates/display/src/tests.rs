@@ -1580,12 +1580,22 @@ fn links_open_where_the_settings_say() {
     }
     let mail = follows("mailto:keeper@example.org", WebLinks::Display, FileLinks::Dialog, false);
     assert_eq!(mail.done, [Done::Followed("mailto:keeper@example.org".to_owned(), true)]);
-    // A file over the window, so the display stays as it is, or as a tab.
+    // Out of a document on the display as a tab beside it, whatever the setting says.
     let rooms = Item::File { path: "docs/rooms.csv".into(), lines: Some((2, 2)) };
-    let over = follows("rooms.csv:2", WebLinks::Display, FileLinks::Dialog, false);
-    assert_eq!((over.part.over.as_ref().map(|(_, item)| item), over.done.len()), (Some(&rooms), 0));
-    let tab = follows("rooms.csv:2", WebLinks::Display, FileLinks::Display, false);
-    assert_eq!(asked(&tab)[0].1["item"], serde_json::to_value(&rooms).unwrap());
+    for file in [FileLinks::Dialog, FileLinks::Display] {
+        let tab = follows("rooms.csv:2", WebLinks::Display, file, false);
+        assert_eq!(asked(&tab)[0].1["item"], serde_json::to_value(&rooms).unwrap());
+        assert!(tab.part.over.is_none());
+    }
+    // Out of a message, or a document in the dialog, over the window, so the display stays as it is.
+    for (in_file, link) in [(None, "docs/rooms.csv:2"), (Some("docs/guide.md"), "rooms.csv:2")] {
+        let mut stage = guide(Look::dark());
+        stage.settings.file_links = FileLinks::Dialog;
+        stage.part.over = in_file.map(|path| (ROOT.to_owned(), a(path)));
+        stage.done.clear();
+        follow(&mut stage, ROOT, link, in_file, false, &mut Tx::default());
+        assert_eq!((stage.part.over.as_ref().map(|(_, item)| item), stage.done.len()), (Some(&rooms), 0));
+    }
     // Anywhere else is refused, and said.
     let out = follows("file:///etc/passwd", WebLinks::Display, FileLinks::Dialog, false);
     assert!(matches!(&out.done[..], [Done::Said(why)] if why.contains("/etc/passwd")));
@@ -3307,6 +3317,30 @@ fn tabs_are_dragged_to_another_place_and_to_the_other_side() {
     let (guide, lamp) = (id(&both, 0, 0), id(&both, 1, 0));
     assert_eq!(drags(&mut both, &tab(&guide), &tab(&lamp)), moves(&guide, 1, Some(&lamp)));
     assert_eq!(drags(&mut both, &tab(&guide), "end-of-tabs-1"), moves(&guide, 1, None));
+}
+
+#[test]
+fn a_file_in_the_tree_has_a_menu() {
+    let mut drawn = drawn(one(Look::dark(), Item::Folder { path: String::new() }), LONE);
+    let row = |drawn: &Runtime<Window>, name: &str| {
+        let is = |one: &rune::ElementInfo| one.text.as_deref() == Some(name);
+        let [x, y, wide, high] = drawn.elements().into_iter().find(is).unwrap_or_else(|| panic!("no {name}")).rect;
+        (x + wide / 2.0, y + high / 2.0)
+    };
+    let picks = |drawn: &mut Runtime<Window>, name: &str, pick: fn(&mut Window, rune::PopupMenuRequest, &mut Tx)| {
+        drawn.state.done.clear();
+        drawn.set_on_popup_menu(Some(pick));
+        let (x, y) = row(drawn, name);
+        drawn.pointer_move(x, y);
+        drawn.secondary_down(x, y);
+        drawn.secondary_up(x, y);
+        (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        asked(&drawn.state).pop().map(|(_, input)| (input["item"].clone(), input["beside"] == true))
+    };
+    let docs = json!({"kind": "folder", "path": "docs"});
+    assert_eq!(picks(&mut drawn, "docs", |_, _, tx| tx.resolve_popup_menu(Some("open"))), Some((docs, false)));
+    assert_eq!(picks(&mut drawn, "docs", |_, _, tx| tx.resolve_popup_menu(Some("copy"))), None);
+    assert_eq!(drawn.take_copy_request().expect("the path").to_string(), "docs");
 }
 
 /// The last one first, and none that is open by now.

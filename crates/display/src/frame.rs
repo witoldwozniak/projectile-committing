@@ -221,7 +221,9 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .children(list)
         .child(row().key("plus").shrink_by(0.0).px(space::XS).child(plus))
         .child(tabs::end(s, session, at))
-        .children(over.map(|over| row().key("beside").shrink_by(0.0).pr(space::XS).child(over)));
+        .children(over.map(|over| row().key("beside").shrink_by(0.0).pr(space::XS).child(over)))
+        // Of two sides, the right one is at the edge.
+        .children((!split || at == 1).then(|| row().key("corner").shrink_by(0.0).pr(space::XS).children(s.corner())));
     let empty = tabs.is_empty();
     let is_offering = empty || s.display().plus.get(session) == Some(&at);
     let sheet = is_offering.then(|| {

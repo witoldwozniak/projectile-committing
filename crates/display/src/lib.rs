@@ -270,6 +270,11 @@ pub trait DisplayHost: Host {
     /// The user opened something on the display. A window with room for one column shows the display now.
     fn bring_forward(&mut self) {}
 
+    /// What the window puts at the right end of the row of tabs, such as a button that hides the display.
+    fn corner(&self) -> Vec<El> {
+        Vec::new()
+    }
+
     /// The size of the window's content in the last frame, in the points that things are drawn in.
     fn window(&self) -> Option<[f32; 2]>;
 
