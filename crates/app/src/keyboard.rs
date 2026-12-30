@@ -43,6 +43,9 @@ pub struct Keyboard {
     /// They wrote in this thread, which works again, so its text box is gone and nothing has the keyboard. The rest goes there, too:
     /// its chat shows what it keeps for the next time that the thread asks.
     writes_on: Option<String>,
+    /// A field, a page or a terminal on the display had the keyboard and is gone. What they type on was meant for that, such as a
+    /// password, so it goes nowhere until they give the keyboard to something themselves.
+    was_on_display: bool,
     /// So many frames the field of an answer was looked for since then.
     looked: u8,
     /// The person pressed something since the window was drawn last. When nothing has the keyboard then, they let go of it,
@@ -95,7 +98,7 @@ pub fn heard(window: El) -> El {
             s.keyboard.begins_a_line = false;
             s.keyboard.clicked_in = parts(s).into_iter().filter(|part| tx.is_hovered(part)).collect();
             (s.keyboard.moved, s.keyboard.pressed, s.keyboard.waits_for_a_letter) = (None, None, None);
-            (s.keyboard.is_gone, s.keyboard.writes_on) = (false, None);
+            (s.keyboard.is_gone, s.keyboard.writes_on, s.keyboard.was_on_display) = (false, None, false);
         })
         .on_key_preview(|s: &mut App, pressed, tx: &mut Tx| {
             s.keyboard.acts.set(true);
@@ -118,7 +121,8 @@ pub fn heard(window: El) -> El {
         .on_focus_within_change(|s: &mut App, has, _: &mut Tx| {
             s.keyboard.lost = !has && !s.keyboard.acts.get();
             if has {
-                (s.keyboard.waits_for_a_letter, s.keyboard.is_gone, s.keyboard.writes_on) = (None, false, None);
+                (s.keyboard.waits_for_a_letter, s.keyboard.writes_on) = (None, None);
+                (s.keyboard.is_gone, s.keyboard.was_on_display) = (false, false);
             }
         })
 }
@@ -320,6 +324,13 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
         s.keyboard.is_gone |= lost && !covered(s);
         return false;
     }
+    if lost && s.keyboard.clicked.is_none() && s.keyboard.place.as_ref().is_some_and(is_on_display) {
+        goes_nowhere(s, tx);
+    }
+    if s.keyboard.was_on_display && tx.focused_path().is_none() {
+        s.keyboard.on_its_way = false;
+        return false;
+    }
     if covered(s) || !lost && (swapped.is_empty() || stays(swapped, tx)) {
         return false;
     }
@@ -352,6 +363,31 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     let goes = chat.is_some();
     chat.into_iter().for_each(|chat| hand_over(s, chat, tx));
     goes
+}
+
+/// Whether they type in something on the display that isn't a chat there.
+pub fn is_in_display(s: &App) -> bool {
+    s.keyboard.was_on_display || s.keyboard.clicked.is_none() && s.keyboard.place.as_ref().is_some_and(is_on_display)
+}
+
+/// What they type on goes nowhere, because what they typed in on the display is gone.
+pub fn goes_nowhere(s: &mut App, tx: &mut Tx) {
+    // Something may have been given the keyboard with this frame.
+    tx.blur();
+    s.writing_mut().edit.focused = false;
+    (s.keyboard.was_on_display, s.keyboard.is_gone, s.keyboard.place) = (true, true, None);
+    (s.keyboard.moved, s.keyboard.begins_a_line) = (None, false);
+}
+
+/// The user goes to a conversation, which gets the keyboard.
+pub fn goes_on(s: &mut App) {
+    s.keyboard.was_on_display = false;
+}
+
+/// Whether it is something on the display that isn't a chat there: a field, a page or a terminal.
+fn is_on_display(place: &Place) -> bool {
+    let in_chat = place.path.split('/').any(|part| part.starts_with(&foot_key("")));
+    !place.answers && !in_chat && ::projects::is_in_display(&place.path)
 }
 
 /// Whether they pressed a button that is gone now, and `last` had the keyboard before. Whoever did may press Enter again: for a
@@ -390,6 +426,9 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.page != Page::Talk {
         return false;
+    }
+    if s.keyboard.was_on_display && tx.focused_path().is_none() {
+        return ev.key == Key::Enter || approvals::types_words(ev);
     }
     if wakes(s, ev, tx) {
         return true;

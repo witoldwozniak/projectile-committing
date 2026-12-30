@@ -28,7 +28,7 @@ use types::{Command, Item, Profile, Ticket};
 use crate::files::{self, Id};
 use crate::gate::{self, Asks, Content, Gate, May};
 use crate::kind::Kind;
-use crate::{DisplayHost, Seen, State, frame};
+use crate::{DisplayHost, Seen, State, frame, offers};
 
 /// The browser and the user's sign-ins are in `~/.local/state` under this name.
 pub const HOME: &str = "projectile-committing";
@@ -80,6 +80,8 @@ struct Open {
     /// The address field. It follows the page unless the user types in it.
     address: TextEdit,
     typing: bool,
+    /// What stands in the field was entered, and no page of the web has that address.
+    is_wrong: bool,
     /// For a file: which content it has.
     version: u64,
     /// For a file: where all that it asks for goes, and the number of its profile.
@@ -419,6 +421,7 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
         id,
         address: TextEdit::default(),
         typing: false,
+        is_wrong: false,
         version,
         gate: way,
         without: None,
@@ -670,7 +673,10 @@ fn addresses<H: DisplayHost>(s: &mut H) {
     for open in web.pages.values_mut().filter(|open| !open.typing) {
         let address = host.tab(open.id).map(|tab| &*tab.url).unwrap_or_default();
         if open.address.text != address {
+            // Whoever is in it stays there. Without the keyboard, what they type next would be for something else.
+            let focused = open.address.focused;
             open.address = TextEdit::new(address);
+            open.address.focused = focused;
         }
     }
 }
@@ -711,18 +717,24 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
         let (edited, typed, sent) = (page.clone(), page.clone(), page.clone());
         TextInput::new(&open.address)
             .label("Address")
-            .on_edit_opt(move |s: &mut H| s.display_mut().web.pages.get_mut(&edited).map(|open| &mut open.address))
+            .on_edit_opt(move |s: &mut H| {
+                let open = s.display_mut().web.pages.get_mut(&edited)?;
+                (open.typing, open.is_wrong) = (true, false);
+                Some(&mut open.address)
+            })
             .on_focus_change(move |s: &mut H, focused, _: &mut Tx| {
                 s.display_mut().web.pages.get_mut(&typed).into_iter().for_each(|open| open.typing = focused);
             })
             .on_submit(move |s: &mut H, _: &mut Tx| {
                 let web = &mut s.display_mut().web;
                 let Some(open) = web.pages.get_mut(&sent) else { return };
+                let Some(to) = self::address(&open.address.text) else {
+                    open.is_wrong = true;
+                    return;
+                };
                 open.typing = false;
-                if let Some(to) = self::address(&open.address.text) {
-                    let id = open.id;
-                    web.host_mut().navigate(id, &to);
-                }
+                let id = open.id;
+                web.host_mut().navigate(id, &to);
             })
             .build(&look.kit())
             .key(format!("address-{tab}"))
@@ -749,6 +761,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
         .w_full()
         .h_full()
         .child(bar)
+        .children(open.is_wrong.then(|| offers::wrong_address(look)))
         .children(shown.and_then(|tab| dialog(s, tab)))
         .children(shown.and_then(|tab| refused(look, tab)))
         .child(col().key("page-area").w_full().grow(1.0).min_h(0.0).child(surface(s, &page)))
@@ -1036,6 +1049,13 @@ mod tests {
         assert!(
             may_write_mail(&Page::Tab("ses_a".into(), "1".into())) && may_write_mail(&Page::Own("http://a/".into()))
         );
+    }
+
+    #[test]
+    fn what_a_browser_has_for_itself_is_no_address() {
+        for odd in ["about:config", "javascript:1", "data:text/html,hi", "chrome://version"] {
+            assert_eq!(address(odd), None, "{odd}");
+        }
     }
 
     #[test]

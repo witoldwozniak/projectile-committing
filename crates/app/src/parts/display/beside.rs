@@ -1625,7 +1625,7 @@ fn whoever_types_on_when_their_chat_is_deleted_loses_nothing() {
 }
 
 /// The open conversation and the one that the app would show instead are deleted at the same time, while somebody types on the
-/// display. The next letters go into the message of the new one, and an Enter sends it nowhere yet.
+/// display. The next letters go into the message of the new one, and an Enter sends it nowhere yet. After an address they go nowhere.
 #[test]
 fn whoever_types_on_when_all_is_deleted_loses_nothing_and_sends_nothing() {
     for field in ["address", "own", "chat"] {
@@ -1647,6 +1647,14 @@ fn whoever_types_on_when_all_is_deleted_loses_nothing_and_sends_nothing() {
         drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
         frames(&mut drawn);
         let written = text(&drawn, &new);
+        if field == "address" {
+            // What is typed in something on the display may be a password. No message gets it.
+            assert_eq!((&*written, has_keyboard(&drawn)), ("", None));
+            clicks(&mut drawn, &in_text_box(&new));
+            types(&mut drawn, "three");
+            assert_eq!(text(&drawn, &new), "three");
+            continue;
+        }
         assert!(written.ends_with("two\n"), "{field}: {written:?} in {new}, {:?}", has_keyboard(&drawn));
     }
 }
@@ -2450,4 +2458,42 @@ fn letters_are_not_lost_when_a_thread_on_the_display_goes_on() {
     clicks(&mut drawn, &in_text_box(HERE));
     types(&mut drawn, "Hello");
     assert_eq!((text(&drawn, THREAD), text(&drawn, HERE)), ("Red roof".into(), "Hello".into()));
+}
+
+/// An agent closes what somebody types in on the display, or it ends by itself. What they type on may be a password, so it goes
+/// into no message, and Enter sends nothing. After a click it goes where they clicked.
+#[test]
+fn what_was_meant_for_something_on_the_display_goes_into_no_message() {
+    for narrow in [false, true] {
+        let mut drawn = as_it_runs(THERE);
+        clicks(&mut drawn, &in_text_box(HERE));
+        types(&mut drawn, "Half a");
+        let shows = |drawn: &mut Runtime<App>, revision: u64, sides: Value| {
+            let canvas = json!({"revision": revision, "next": 9, "sides": sides, "front": 0, "ratio": 0.5});
+            hears(drawn, HERE, "rpc.command-center.canvas.changed", json!({"session": HERE, "canvas": canvas}));
+        };
+        let tab = |id: &str, item: Value| json!({"id": id, "item": item, "by": "user", "shown": 2});
+        let file = tab("2", json!({"kind": "file", "path": "notes.md"}));
+        shows(&mut drawn, 9, json!([]));
+        if narrow {
+            drawn.set_viewport((700.0, 900.0), 1.0);
+            frames(&mut drawn);
+            drawn.update(|s, _| s.projects.canvas_first = true);
+            frames(&mut drawn);
+        }
+        clicks(&mut drawn, "display-address");
+        types(&mut drawn, "lamp");
+        press(&mut drawn, Key::Enter);
+        shows(&mut drawn, 10, json!([{"open": "2", "tabs": [file]}]));
+        types(&mut drawn, "-oil");
+        press(&mut drawn, Key::Enter);
+        drawn.paste_content(rune::ClipboardContent::new("-4711"));
+        frames(&mut drawn);
+        assert_eq!(text(&drawn, HERE), "Half a", "narrow: {narrow}");
+        if !narrow {
+            clicks(&mut drawn, &in_text_box(HERE));
+            types(&mut drawn, " message");
+            assert_eq!(text(&drawn, HERE), "Half a message");
+        }
+    }
 }

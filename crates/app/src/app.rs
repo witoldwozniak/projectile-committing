@@ -868,6 +868,7 @@ impl App {
         // The search stays over it, when what was open was deleted.
         let writes = self.writes() && !::projects::searches(self);
         self.writing_mut().edit.focused = writes;
+        keyboard::goes_on(self);
         // Whoever goes somewhere writes there next, and not in a chat on the display.
         self.display.keyboard = None;
         let (home, directory) = (self.home().to_owned(), self.writing().directory.clone());
@@ -968,6 +969,7 @@ impl App {
     fn leave_deleted(&mut self, tx: &mut Tx) {
         let Some(instead) = self.instead.take() else { return };
         let gone = self.open.clone();
+        let in_display = keyboard::is_in_display(self);
         keyboard::surprises(self, tx);
         if self.page != Page::Talk {
             // Nobody looked at it, so its project opens on whatever is the latest there.
@@ -978,6 +980,10 @@ impl App {
             let found = self.can_open(&instead);
             let instead = if found { instead } else { self.start_draft(self.writing().directory.clone()) };
             self.open(&instead, tx);
+            if in_display {
+                // It could be a password for a terminal.
+                keyboard::goes_nowhere(self, tx);
+            }
             if self.store.family.parent(&gone).is_some() {
                 self.problem = Some("This thread was deleted.".into());
             }
