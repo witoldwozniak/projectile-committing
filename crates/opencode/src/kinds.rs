@@ -54,3 +54,27 @@ impl Kinds {
         self.0.get(message)?.get(call).copied()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn only_the_kinds_that_no_tool_can_choose_are_known() {
+        let part = |id: &str, kind: &str| {
+            let error = json!({"type": kind, "message": "The user declined this tool call"});
+            json!({"type": "tool", "id": id, "state": {"status": "error", "error": error}})
+        };
+        let done = json!({"type": "tool", "id": "done", "state": {"status": "completed"}});
+        let first = [part("a", "permission.rejected"), part("b", "aborted"), part("c", "tool.execution"), done];
+        // Another message can have a call with the same id.
+        let rows =
+            [json!({"id": "msg_1", "content": first}), json!({"id": "msg_2", "content": [part("a", "unknown")]})];
+        let kinds = Kinds::of(&rows);
+        let known = ["a", "b", "c", "done"].map(|call| kinds.get("msg_1", call));
+        assert_eq!(known, [Some(Kind::Rejected), Some(Kind::Aborted), None, None]);
+        assert_eq!(kinds.get("msg_2", "a"), None);
+    }
+}
