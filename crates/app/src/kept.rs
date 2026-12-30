@@ -87,6 +87,7 @@ impl Kept {
     /// `close` is what keeps a file from others.
     fn read_and(folder: PathBuf, close: fn(&Path) -> io::Result<()>) -> Result<Kept, String> {
         let mut problems = Vec::new();
+        only_the_users(&folder);
         // An earlier version may have let others read them. A file of somebody else can't be changed, but still be read.
         for file in [SETTINGS, PARTS].map(|name| folder.join(name)) {
             if let Err(problem) = close(&file)
@@ -323,9 +324,9 @@ impl Kept {
 
     /// Keeps `content` in a file of its own, which is named by it. `known`: that is its name, when it is still there.
     pub fn keep_file(&mut self, known: Option<&str>, content: &str) -> Result<String, String> {
-        // Whether it is whole is only looked at when it is read. One of another size certainly isn't.
+        // Whether it is whole is only looked at when it is read. A link, or one of another size, certainly isn't.
         let is_there = |name: &str| {
-            let file = fs::metadata(self.folder.join(name));
+            let file = fs::symlink_metadata(self.folder.join(name));
             file.is_ok_and(|file| file.is_file() && file.len() == content.len() as u64)
         };
         if let Some(known) = known.filter(|known| is_there(known)) {
@@ -399,7 +400,10 @@ fn sweep(folder: &Path) -> Result<(), String> {
     for entry in fs::read_dir(folder).map_err(why)? {
         let entry = entry.map_err(why)?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        let is_ours = attached_in(&name).contains(&name) && !named.contains(&name);
+        // What a window was writing when it ended.
+        let is_half =
+            name.ends_with(".new") && [SETTINGS, PARTS, ATTACHED, "text-"].iter().any(|ours| name.starts_with(ours));
+        let is_ours = is_half || attached_in(&name).contains(&name) && !named.contains(&name);
         let age = entry.metadata().and_then(|file| file.modified()).ok().and_then(|at| at.elapsed().ok());
         if is_ours && age.is_some_and(|age| age > UNNAMED) {
             fs::remove_file(entry.path()).ok();
@@ -514,7 +518,7 @@ fn change(
 
 /// Keeps other windows from the files. The system lets go of it when it is closed: when it is dropped, or with the program.
 pub fn lock(folder: &Path) -> io::Result<File> {
-    fs::create_dir_all(folder)?;
+    make(folder)?;
     let lock = File::create(folder.join(LOCK))?;
     lock.lock()?;
     Ok(lock)
@@ -684,6 +688,39 @@ fn read<T: DeserializeOwned>(file: &Path) -> Result<Option<T>, String> {
     }
 }
 
+/// Makes the folder for all of this, which nobody but the user can look into. The one that it is in belongs to others too.
+pub fn make(folder: &Path) -> io::Result<()> {
+    if folder.is_dir() {
+        return Ok(());
+    }
+    folder.parent().map_or(Ok(()), fs::create_dir_all)?;
+    let mut new = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+    match new.create(folder) {
+        // Another window was faster.
+        Err(problem) if problem.kind() == ErrorKind::AlreadyExists && folder.is_dir() => Ok(()),
+        made => made,
+    }
+}
+
+/// Closes the folder to others, when an earlier version made it. A link leads to a folder that the user has for something
+/// else too, and one of somebody else is theirs. The files in it are closed anyway, so nothing is said when it doesn't work.
+fn only_the_users(folder: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let Ok(there) = fs::symlink_metadata(folder) else { return };
+        // SAFETY: It only returns a number.
+        let user = unsafe { libc::geteuid() };
+        if there.is_dir() && there.uid() == user && there.mode() & 0o077 != 0 {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).ok();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = folder;
+}
+
 /// Lets nobody but the user read `file`: it can hold everything that they type.
 fn only_ours(file: &Path) -> io::Result<()> {
     #[cfg(unix)]
@@ -724,7 +761,7 @@ pub fn write_text(folder: &Path, name: &str, text: &str) -> Result<(), String> {
 
 pub fn write_bytes(folder: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     let (file, new) = (folder.join(name), folder.join(format!("{name}.{}.new", std::process::id())));
-    let written = fs::create_dir_all(folder)
+    let written = make(folder)
         .and_then(|()| create(&new))
         .and_then(|mut to| to.write_all(bytes).and_then(|()| to.sync_all()))
         .and_then(|()| fs::rename(&new, &file));
@@ -1098,6 +1135,34 @@ pub mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
+    /// It holds drafts, settings and pictures.
+    #[cfg(unix)]
+    #[test]
+    fn nobody_else_can_look_into_the_folder() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let rights = |folder: &Path| fs::metadata(folder).unwrap().permissions().mode() & 0o777;
+        let open = |folder: &Path| fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+        let above = nowhere();
+        fs::create_dir(&above).unwrap();
+        open(&above);
+        let folder = above.join("projectile-committing");
+        let mut kept = Kept::read(folder.clone()).unwrap();
+        assert!(!folder.exists(), "nothing is made before something is kept");
+        kept.keep("projects", json!(1)).unwrap();
+        assert_eq!((rights(&folder), rights(&above)), (0o700, 0o755));
+        // An earlier version left it open.
+        open(&folder);
+        Kept::read(folder.clone()).unwrap();
+        assert_eq!((rights(&folder), rights(&above)), (0o700, 0o755));
+        // A link leads to a folder for something else.
+        open(&folder);
+        let link = above.join("link");
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        assert_eq!(Kept::read(link).unwrap().part("projects"), Some(&json!(1)));
+        assert_eq!(rights(&folder), 0o755);
+        fs::remove_dir_all(above).unwrap();
+    }
+
     #[test]
     fn a_file_of_a_draft_stays_for_as_long_as_a_draft_names_it() {
         let folder = nowhere();
@@ -1133,6 +1198,15 @@ pub mod tests {
         one.keep_file(Some(&name), "a picture").unwrap();
         assert_eq!(one.kept_file(&name).as_deref(), Ok("a picture"));
         assert!(write_bytes(&folder.join(&name), "x", b"y").is_err());
+        #[cfg(unix)]
+        {
+            // A link of that name isn't the picture either, whatever it leads to.
+            let other = folder.join("other");
+            fs::rename(folder.join(&name), &other).unwrap();
+            std::os::unix::fs::symlink(&other, folder.join(&name)).unwrap();
+            one.keep_file(Some(&name), "a picture").unwrap();
+            assert!(fs::symlink_metadata(folder.join(&name)).unwrap().is_file());
+        }
         let block = folder.join("block");
         fs::create_dir(&block).unwrap();
         fs::write(block.join("in it"), "").unwrap();
@@ -1155,8 +1229,20 @@ pub mod tests {
         let (new, old) = (one.keep_file(None, "new").unwrap(), one.keep_file(None, "old").unwrap());
         let used = one.keep_file(None, "used").unwrap();
         names(&mut one, "c", Some(&used));
+        let half = |name: &str| {
+            let half = format!("{name}.7.new");
+            fs::write(folder.join(&half), "ha").unwrap();
+            half
+        };
+        let (halves, just_now) = ([half(&used), half(PARTS), half(SETTINGS)], half(&new));
+        halves.iter().for_each(|half| age(half, 2));
+        fs::write(folder.join("somebody's.new"), "").unwrap();
+        age("somebody's.new", 2);
         [(&name, 2), (&old, 2), (&used, 2), (&new, 0)].into_iter().for_each(|(name, hours)| age(name, hours));
         let next = Kept::read(folder.clone()).unwrap();
+        assert!(halves.iter().all(|half| !folder.join(half).exists()));
+        assert!(folder.join("somebody's.new").exists() && folder.join(&just_now).exists());
+        fs::remove_file(folder.join(just_now)).unwrap();
         assert_eq!((there(), next.kept_file(&new).is_ok(), next.kept_file(&used).is_ok()), (2, true, true));
         fs::remove_dir_all(folder).unwrap();
     }
