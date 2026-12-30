@@ -276,6 +276,37 @@ pub enum Ends {
     Refused,
 }
 
+/// [`long`] with six pages as other programs write it, with the list of its pages at the beginning, and cut in the middle
+/// of what is on them.
+pub fn cut() -> Vec<u8> {
+    let whole = String::from_utf8(long(6)).expect("it is plain text");
+    let objects = whole.split_once("xref\n").expect("it has a table").0;
+    let (head, objects) = objects.split_once('\n').expect("it has a first line");
+    let mut objects: Vec<&str> = objects.split_inclusive("\nendobj\n").collect();
+    // What says which pages there are, the pages themselves, and then the rest.
+    objects.sort_by_key(|object| match object {
+        object if object.contains("/Type /Catalog") || object.contains("/Type /Pages") => 0,
+        object if object.contains("/Type /Page") || object.contains("/Type /Font") => 1,
+        _ => 2,
+    });
+    let mut file = format!("{head}\n{}", objects.concat());
+    file.truncate(file.len() / 2);
+    file.into_bytes()
+}
+
+/// One page whose content is `contents`, where "C0" is the first of `streams`: what is said about it, and its bytes.
+#[cfg(test)]
+pub fn contents(contents: &str, streams: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = Writer::default();
+    let parent = writer.add("");
+    let mut named = contents.to_owned();
+    for (at, (about, bytes)) in streams.iter().enumerate() {
+        named = named.replace(&format!("C{at}"), &format!("{} 0 R", writer.stream(about, bytes)));
+    }
+    let page = writer.add(format!("<< /Type /Page /Parent {parent} 0 R /MediaBox [0 0 595 842] /Contents {named} >>"));
+    writer.finish(parent, &[page])
+}
+
 /// Files made to do harm: what each does, the file, and how that ends.
 #[cfg(test)]
 pub fn hostile() -> Vec<(&'static str, Vec<u8>, Ends)> {
