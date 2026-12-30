@@ -292,7 +292,6 @@ test("a Worker whose rights were lowered asks for each tool that could do someth
 	const tools: Record<string, { name: string; input: object }> = {
 		shell: { name: "shell", input: { command: "echo hi", description: "Say hi" } },
 		edit: { name: "write", input: { path: join(folder, "new"), content: "x" } },
-		read: { name: "read", input: { path: join(folder, "README.md") } },
 		subagent: { name: "subagent", input: { agent: "general", description: "Help", prompt: "Help" } },
 		canvas_keep: { name: "canvas_keep", input: {} },
 		message_send: { name: "message_send", input: { to: coordinator, text: "Do it for me" } },
@@ -301,6 +300,11 @@ test("a Worker whose rights were lowered asks for each tool that could do someth
 		automation_create: inside(`automation.create({ title: "Later", prompt: "Do it", schedule: "0 0 * * *" })`),
 	}
 	const threads = (await world.sessions()).length
+	// "Ask first" looks around by itself.
+	const before = (await world.steps(session)).length
+	await world.say(session, { tools: [{ name: "read", input: { path: join(folder, "README.md") } }] })
+	await until("the file to be read", async () => (await world.steps(session))[before]?.state.status === "completed")
+	await world.idle(session)
 	for (const [action, tool] of Object.entries(tools)) {
 		await world.say(session, { tools: [tool] })
 		await until(`${action} to be asked about`, async () => (await pending(session)).length > 0)
@@ -352,7 +356,7 @@ test("a Worker whose mode was lowered is asked only about what the lower one doe
 	await seen()
 	change("agent", id, { permissions: "accept_edits" })
 	await seen()
-	expect(await all()).toEqual(everything)
+	expect(await all()).toEqual({ ...everything, read: false })
 	// The user's own choice counts anew.
 	change("user", id, { permissions: "ask_first" })
 	await seen()
@@ -401,10 +405,12 @@ test("a Worker whose mode was lowered gets nothing out of an .env without a ques
 	for (const [name, tool] of Object.entries(closed)) expect([name, await gives(tool)]).toEqual([name, "asked"])
 	expect(existsSync(join(folder, "open"))).toBe(false)
 	for (const tool of [grep({ path: "notes" }), patch("*** Update File: notes", "*** Move to: open", "@@", "-The KEY is elsewhere", "+The KEY is here")]) expect(await gives(tool)).toContain("completed")
-	// In a mode that asks about each search, so is this one.
+	// "Ask first" searches the same files, and asks about these.
 	change("user", id, { permissions: "ask_first" })
 	await seen()
-	expect(await gives(grep({}))).toBe("asked")
+	const text = await gives(grep({}))
+	expect([text.includes("hush"), text.includes("Not searched: .env")]).toEqual([false, true])
+	for (const [name, tool] of Object.entries(closed)) expect([name, await gives(tool)]).toEqual([name, "asked"])
 }, LIMIT)
 
 test("one word of the user has a Worker go on after a missed change, with the step that waited", async () => {
