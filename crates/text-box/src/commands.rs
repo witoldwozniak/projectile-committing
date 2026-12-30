@@ -386,8 +386,12 @@ fn save<H: TextBoxHost>(s: &mut H, session: &str, content: Content, written: Str
 pub(crate) fn put_back<H: TextBoxHost>(s: &mut H, session: &str, written: Written, why: &str) {
     match s.text_box_mut().draft_mut(session) {
         Some(draft) => draft.keep(written, why.to_owned()),
-        None => s.say(why.to_owned()),
+        None => return s.say(why.to_owned()),
     }
+    // It may stand in the text box again, and the list for what is typed there would hide why.
+    let state = s.text_box_mut();
+    let text = state.draft(session).expect("just found").edit.text.clone();
+    state.closed = Some((session.to_owned(), text));
 }
 
 /// `20m`, `2h` or `3d` in milliseconds.

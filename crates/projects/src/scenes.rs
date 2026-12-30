@@ -158,6 +158,9 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("projects/moved", "Words of a conversation that was deleted", (1300.0, 700.0), moved, draw),
+        Scene::new("projects/new-task", "The dialog for a new task", (1100.0, 720.0), new_task, draw),
+        Scene::new("projects/task", "Tasks that ended, one with all its details", (1300.0, 1100.0), opened, draw),
+        Scene::new("projects/task-phone", "The same on a phone", (390.0, 1100.0), opened, page),
         Scene::new("projects/stopped", "Tasks that were stopped", (1300.0, 1500.0), stopped, draw),
         Scene::new("projects/away", "Home while the work tracker is away", (1300.0, 700.0), away, draw),
         Scene::new("projects/asked", "A question with its answers, in a note and on Home", WINDOW, asked, draw),
@@ -458,6 +461,46 @@ pub(crate) fn question() -> Note {
 const GIVES: &str = "This task gives everything without asking, in a new worktree, and an agent wrote that or may have \
     changed it. When it was last known to be your own word, it gave edits without asking, in a new worktree. Start it \
     again if you want it like that.";
+
+/// The dialog for a new task.
+fn new_task(look: Look) -> Window {
+    let mut stage = work(look);
+    task::add(&mut stage, &mut Tx::default());
+    let form = task::form(&mut stage).expect("it was just opened");
+    form.0.insert("Paint the door of the lighthouse, and leave the hinges as they are");
+    stage
+}
+
+/// The rows of tasks that ended, one of them with all its details.
+fn opened(look: Look) -> Window {
+    let mut stage = stopped(look);
+    for (task, session) in [("task_next_1", "ses_land"), ("task_next_3", "ses_first_room")] {
+        let mut record = stage.store.records.get(task).unwrap().clone();
+        let tracker::Content::Task(content) = &mut record.content else { panic!("it is a task") };
+        (content.state, content.session) = (tracker::TaskState::Failed, Some(session.into()));
+        (record.changed.at, record.revision) = (stage.now, record.revision + 1);
+        let why = "The motor of the lamp has no gear for so slow a turn, and the one that is in the drawer belongs to the \
+                   bell. Somebody has to say whether the bell can do without it, or order another one. Until then the lamp \
+                   can turn once every four seconds.";
+        let event = tracker::Event {
+            project: content.project.clone(),
+            task: Some(task.into()),
+            who: tracker::Author::Agent(session.into()),
+            what: tracker::Happened::Failed,
+            text: format!("{}: It turns too fast.", content.goal),
+            why: Some(why.into()),
+            asks: None,
+            leads_to: None,
+            at: stage.now,
+        };
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+        let author = tracker::Author::Agent(session.into());
+        let event = tracker::sample(&format!("event_ends_{task}"), author, stage.now, tracker::Content::Event(event));
+        stage.hear_tracker(tracker::Update::Record(Box::new(event)));
+    }
+    task::show_all(&mut stage, "task_next_3", true);
+    stage
+}
 
 /// Home with a task that the user stopped, one that is being stopped, and one that failed.
 fn stopped(look: Look) -> Window {
