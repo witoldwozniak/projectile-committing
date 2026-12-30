@@ -26,7 +26,7 @@ use crate::phones::{self, Access, Pairing, Phones, Stage};
 use crate::policy;
 use crate::sounds::{self, Speaker};
 use crate::tracker::{self, Tracker};
-use crate::windows::{self, About, Problem, Said, Told, Who, Windows};
+use crate::windows::{self, About, Problem, Said, Server, Told, Who, Windows};
 
 /// What this program acts on.
 pub struct Outside {
@@ -176,6 +176,10 @@ pub struct Service {
 
     /// The tracker is there.
     tracked: bool,
+    /// Until when the windows are told that OpenCode's server ended and runs again.
+    server_said: Option<Time>,
+    /// What asks the user whether to try again, while there is no server and the team has given up.
+    given_up: Option<Notice>,
     /// Since when the tracker is out of reach and why, until the user is told.
     out_of_reach: Option<(Time, String)>,
     /// The harness is there.
@@ -259,6 +263,8 @@ impl Service {
             records: Records::default(),
             blind: Blind::default(),
             tracked: false,
+            server_said: None,
+            given_up: None,
             out_of_reach: None,
             connected: false,
             listed: false,
@@ -364,6 +370,9 @@ impl Service {
         if let Some((_, why)) = self.out_of_reach.take_if(|(since, _)| now - *since >= policy::OUT_OF_REACH) {
             self.problem("tracker", Some(why));
         }
+        if self.server_said.take_if(|until| *until <= now).is_some() {
+            self.problem(NEW_SERVER, None);
+        }
         self.rest();
         self.look_for_news(now);
         self.play(now);
@@ -393,6 +402,7 @@ impl Service {
         }
         due.extend(self.saving.values().flatten().filter(|at| **at > now));
         due.extend(self.rules_again);
+        due.extend(self.server_said);
         due.extend(
             self.phones.values().filter_map(|tried| if let Try::Failed(_, at) = tried { Some(*at) } else { None }),
         );
@@ -466,13 +476,14 @@ impl Service {
             };
             format!("{letters}, because OpenCode hasn't told yet which conversations there are.")
         });
-        // One that doesn't run can't be reached either.
-        let runs = !self.problems.contains_key(TRACKER);
-        let parts = self
-            .problems
-            .iter()
-            .filter(|(part, _)| runs || **part != "tracker")
-            .map(|(part, words)| (about(part), words.clone()));
+        // What isn't there can't be reached either.
+        let there = |part: &str| match part {
+            "harness" => !self.problems.contains_key(NO_SERVER),
+            "tracker" => !self.problems.contains_key(TRACKER),
+            _ => true,
+        };
+        let parts =
+            self.problems.iter().filter(|(part, _)| there(part)).map(|(part, words)| (about(part), words.clone()));
         let asked = asked.map(|words| (About::Held, words.clone()));
         let letters = lost.cloned().chain(unclear).chain(unlisted).map(|words| (About::Letters, words));
         parts.chain(asked).chain(letters).map(|(about, words)| Problem { about, words }).collect()
@@ -980,8 +991,12 @@ impl Service {
         eprintln!("{} Their next letters wait for the user.", notice.text);
         let held = Held { since: self.wall, stopped: false, notice: notice.clone() };
         self.known().held.insert(name.to_owned(), held);
+        self.ask(notice, now);
+    }
+
+    /// Whatever the settings say, every window has the question with its buttons, because the agents wait for the answer.
+    fn ask(&mut self, notice: Notice, now: Time) {
         let way = self.notify(notice.clone(), now);
-        // Whatever the settings say, every window has the question with its buttons, because the agents wait for the answer.
         let has_it = |window: &Window| way == Some(Way::Window) && window.focused;
         let others = self.windows.iter().filter(|(_, window)| !has_it(window)).map(|(who, _)| *who);
         for who in others.collect::<Vec<_>>() {
@@ -991,17 +1006,68 @@ impl Service {
 
     fn let_go(&mut self, name: &str) {
         let Some(held) = self.known().held.remove(name) else { return };
+        self.asks_no_more(held.notice.key);
+    }
+
+    fn asks_no_more(&mut self, key: String) {
         // It is in the windows also when it wasn't shown as a notification.
-        let key = held.notice.key;
         self.known().shown.remove(&key);
         self.outside.desktop.close(&key);
         self.tell_windows(&Told::NoteGone(key));
+    }
+
+    /// The team says what became of OpenCode's server. People don't know that name, nor that there is a server.
+    fn hear_server(&mut self, server: Server, now: Time) {
+        let none = match server {
+            Server::Ended => Some("The part of the app that runs the agents stopped. It is started again."),
+            Server::Back => None,
+            Server::GivenUp => {
+                Some("The part of the app that runs the agents stopped several times, so they can't work.")
+            }
+            Server::Fails => {
+                Some("The part of the app that runs the agents stopped and doesn't start again, so they can't work.")
+            }
+        };
+        let new = (server == Server::Back).then_some(
+            "The part of the app that runs the agents stopped and was started again. What agents did at that moment was \
+             cut off.",
+        );
+        self.server_said = new.map(|_| now + policy::SERVER_SAID);
+        self.problem(NO_SERVER, none.map(Into::into));
+        self.problem(NEW_SERVER, new.map(Into::into));
+        if self.given_up.take().is_some() {
+            self.asks_no_more(NO_SERVER.into());
+        }
+        if let (Server::GivenUp | Server::Fails, Some(words)) = (server, none) {
+            let choice = |id: &str, label: &str| Choice { id: id.into(), label: label.into() };
+            let notice = Notice {
+                key: NO_SERVER.into(),
+                kind: Kind::Failure,
+                title: "The agents can't work right now".into(),
+                text: words.into(),
+                text_when_locked: words.into(),
+                opens: Opens::Home,
+                session: None,
+                home: None,
+                choices: vec![choice(AGAIN, "Try again"), choice(WHY, "More")],
+            };
+            self.given_up = Some(notice.clone());
+            self.ask(notice, now);
+        }
     }
 
     /// The user answered a notice that offered choices.
     fn chosen(&mut self, key: &str, choice: &str) {
         if let Some(id) = self.memory.now.phones.keys().find(|id| phones::key(id) == key).cloned() {
             return self.chosen_for_phone(&id, choice);
+        }
+        if key == NO_SERVER {
+            // The note stays until the team says that it tries. Whoever has seen why can still choose that.
+            let asked = self.outside.windows.server(choice == WHY);
+            if let Some(notice) = self.given_up.clone().filter(|_| choice == WHY || asked.is_err()) {
+                self.tell_windows(&Told::Note(notice));
+            }
+            return self.problem("window", asked.err());
         }
         let Some((name, held)) = self.memory.now.held.iter().find(|(_, held)| held.notice.key == key) else { return };
         let (name, mut held) = (name.clone(), held.clone());
@@ -2214,7 +2280,8 @@ impl Service {
                 let held = self.memory.now.held.values().filter(|held| !held.stopped);
                 let asked: Vec<Told> = held.map(|held| Told::Note(held.notice.clone())).collect();
                 let phones = self.memory.now.phones.keys().map(|id| Told::Note(self.phone_notice(id)));
-                let asked: Vec<Told> = asked.into_iter().chain(phones).collect();
+                let server = self.given_up.iter().map(|notice| Told::Note(notice.clone()));
+                let asked: Vec<Told> = asked.into_iter().chain(phones).chain(server).collect();
                 for told in versions.into_iter().chain(limits).chain(problems).chain(asked) {
                     self.outside.windows.tell(who, &told);
                 }
@@ -2234,6 +2301,7 @@ impl Service {
             }
             windows::News::Said(who, Said::Talks(talks)) => self.windows.entry(who).or_default().talks = talks,
             windows::News::Said(_, Said::Chose { key, choice }) => self.chosen(&key, &choice),
+            windows::News::Said(_, Said::Server(server)) => self.hear_server(server, now),
             windows::News::Said(who, Said::Paired { id, name, at }) => {
                 self.paired(who, &id, Pairing::new(&name, at, self.wall), now);
             }
@@ -2265,6 +2333,8 @@ fn in_both_ways(problems: Vec<Problem>) -> [Told; 2] {
 fn about(part: &str) -> About {
     match part {
         "harness" => About::Agents,
+        NO_SERVER => About::NoServer,
+        NEW_SERVER => About::NewServer,
         TRACKER => About::NoTracker,
         "tracker" => About::Tracker,
         "desktop" => About::Notifications,
@@ -2274,6 +2344,9 @@ fn about(part: &str) -> About {
     }
 }
 
+/// OpenCode's server ended by itself: while there is none, and once the next one runs.
+const NO_SERVER: &str = "no server";
+const NEW_SERVER: &str = "new server";
 /// The name under which the tracker knows this program.
 const NAME: &str = "delivery";
 /// What the key of a notice begins with that tells of an event, before the id of that.
@@ -2282,6 +2355,9 @@ pub const EVENT: &str = "event ";
 const REMINDER: &str = "reminder ";
 /// And for a question about a task that is in no duel.
 const QUESTION: &str = "question ";
+/// The choices when the team has stopped starting the server.
+const AGAIN: &str = "again";
+const WHY: &str = "why";
 /// The choices about agents that write to each other.
 const GO_ON: &str = "go_on";
 const STOP: &str = "stop";

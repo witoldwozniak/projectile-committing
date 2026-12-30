@@ -46,6 +46,8 @@ pub struct Draft {
     pub(crate) was_in: Option<Deleted>,
     /// It began in the place of a conversation that was deleted. The user didn't start it to have another Coordinator.
     replaces: bool,
+    /// It begins as the project's main channel in the place of the one that is there.
+    afresh: bool,
     /// What went out with a message and isn't confirmed by [`types::Update::Session`] yet.
     unconfirmed: Picked,
     change: Option<Change>,
@@ -226,6 +228,8 @@ pub(crate) struct Saved {
     was_in: Option<Deleted>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     replaces: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    afresh: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     known: Option<Known>,
     written: Written,
@@ -254,6 +258,8 @@ const LOOK: &str = "Look for it in the conversation before you send it again.";
 pub(crate) const NOT_SENT: &str = "Your message wasn't sent: ";
 /// The same for what the user never sent.
 pub(crate) const NOT_TRIED: &str = "You didn't send this.";
+/// Why it stands here when it was taken out of the queue.
+const REMOVED: &str = "You removed it from the queue.";
 
 /// Why something can't be done with the text box now.
 pub(crate) const CHANGES: &str = "Finish editing the queued message first.";
@@ -275,6 +281,7 @@ impl Draft {
             instead_of: None,
             was_in: None,
             replaces: false,
+            afresh: false,
             unconfirmed: Picked::default(),
             change: None,
             recalled: None,
@@ -395,6 +402,22 @@ impl Draft {
         all
     }
 
+    /// The same, only looked at: its texts and files. The window asks for every draft in each frame, and a file can have
+    /// many megabytes.
+    fn looked_at(&self) -> Vec<(&str, &[Attached])> {
+        let changed = self.changed().is_some();
+        let here = (&*self.edit.text, &*self.files);
+        let unsent = self.waiting().map(|unsent| &unsent.written);
+        let whole = unsent.chain(self.outbox.values()).map(|written| (&*written.text, &*written.files));
+        let later = self.later.iter().map(|later| {
+            let is_changed = changed && Some(&*later.id) == self.changing();
+            (if is_changed { here.0 } else { &*later.written.text }, &*later.written.files)
+        });
+        let lost = (changed && !self.keeps(self.changing())).then_some(here);
+        let own = self.change.as_ref().map_or(here, |change| (&*change.edit.text, &*change.files));
+        whole.chain(later).chain(lost).chain([own]).collect()
+    }
+
     /// How often `chip` stands in what nobody received yet.
     pub(crate) fn names(&self, chip: &Chip) -> usize {
         self.unarrived().iter().flat_map(|written| &written.chips).filter(|(.., one)| one == chip).count()
@@ -406,10 +429,9 @@ impl Draft {
 
     /// What other parts of the window need to know of it.
     pub fn summary(&self) -> types::Draft {
-        let all = self.unarrived();
-        let line =
-            |written: &Written| written.text.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned);
-        let file = || all.iter().flat_map(|written| &written.files).next().map(|file| file.name.clone());
+        let all = self.looked_at();
+        let line = |(text, _): &(&str, _)| text.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned);
+        let file = || all.iter().flat_map(|(_, files)| *files).next().map(|file| file.name.clone());
         types::Draft {
             session: self.session.clone(),
             directory: self.directory.clone(),
@@ -417,12 +439,17 @@ impl Draft {
             unsent: self.unsent(),
             was_in: self.was_in.clone(),
             replaces: self.replaces && self.pick.agent.as_deref().is_none_or(|agent| agent == COORDINATOR),
+            afresh: self.afresh,
         }
     }
 
-    /// Whether it begins in place of a conversation that was deleted.
-    pub(crate) fn replaces(&self) -> bool {
-        self.replaces
+    /// One that begins as the project's main channel in the place of the one that is there.
+    pub fn afresh(self) -> Draft {
+        Draft { afresh: true, ..self }
+    }
+
+    pub fn is_afresh(&self) -> bool {
+        self.afresh
     }
 
     /// Lets go of where the words come from once none of them is here any more. Returns whether it did.
@@ -767,9 +794,14 @@ impl Draft {
             return Err(LISTENS);
         }
         if let Some(later) = self.take_later(id) {
-            self.keep_with(later.written, "You removed it from the queue.".into(), later.pick);
+            self.keep_with(later.written, REMOVED.into(), later.pick);
         }
         Ok(())
+    }
+
+    /// The same for one that waited with the harness. It has let go of it.
+    pub(crate) fn withdrawn(&mut self, written: Written) {
+        self.keep_with(written, REMOVED.into(), Picked::default());
     }
 
     /// Takes over what was made of one of them. Its files and its choices stay.
@@ -967,6 +999,8 @@ impl Draft {
         moved.problem = self.problem.clone().filter(|_| !moved.box_is_empty());
         moved.instead_of = Some(self.session.clone());
         moved.was_in = was_in;
+        // One that began took that place already.
+        moved.afresh &= !self.begun && !self.took;
         moved.replaces = self.replaces || !self.never_began();
         moved.touched = true;
         moved
@@ -1032,6 +1066,7 @@ impl Draft {
             begun: self.begun,
             was_in: self.was_in.clone(),
             replaces: self.replaces,
+            afresh: self.afresh,
             known: self.known.clone(),
             // An earlier message that is only looked at isn't written.
             written: if self.recalled().is_some() { Written::default() } else { self.own() },
@@ -1064,6 +1099,7 @@ impl Draft {
         self.took |= saved.begun;
         self.was_in = self.was_in.take().or(saved.was_in);
         self.replaces |= saved.replaces;
+        self.afresh |= saved.afresh;
         self.known = self.known.take().or(saved.known);
         self.unknown.extend(saved.unknown);
         let free = self.box_is_empty() && self.ready().is_ok() && !self.edit.is_composing();
@@ -1155,6 +1191,18 @@ mod tests {
 
     fn texts(draft: &Draft) -> Vec<String> {
         draft.waiting().map(|unsent| unsent.written.text.clone()).collect()
+    }
+
+    #[test]
+    fn what_other_parts_see_of_a_draft_doesnt_copy_its_files() {
+        let mut draft = draft();
+        let data = Some("a".repeat(28 << 20));
+        draft.attach(Attachment { name: "lamp.png".into(), mime: "image/png".into(), data }.into());
+        let begun = std::time::Instant::now();
+        for _ in 0..300 {
+            assert_eq!(draft.summary().words.as_deref(), Some("lamp.png"));
+        }
+        assert!(begun.elapsed().as_secs_f64() < 0.3, "{:?}", begun.elapsed());
     }
 
     #[test]
