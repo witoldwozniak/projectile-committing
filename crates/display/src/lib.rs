@@ -18,6 +18,8 @@ mod changes;
 mod comment;
 pub mod copies;
 mod discard;
+#[cfg(not(target_arch = "wasm32"))]
+mod engine;
 mod files;
 mod folder;
 mod frame;
@@ -37,6 +39,7 @@ mod tabs;
 #[cfg(not(target_arch = "wasm32"))]
 mod term;
 mod terminals;
+mod texts;
 #[cfg(not(target_arch = "wasm32"))]
 mod web;
 // The browser and the terminal need the computer. The phone gets a note in their place.
@@ -48,13 +51,17 @@ mod term;
 mod web;
 
 pub use canvas::{Ask, By, Canvas, Canvases, Missing, Question, Side, Tab};
+#[cfg(not(target_arch = "wasm32"))]
+pub use engine::count_window;
 pub use files::{Drawn, Id, Raw, typing};
 pub use frame::{layer, name_of, parts, view};
 pub use held::{poll as hold, sent, unfocus};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use offers::{More, can_close, is_open, leave, offers, open as open_empty};
-pub use opened::{Focus, is_opening, let_go, press};
+pub use opened::{
+    Focus, Leaves, Writable, closed_over, is_opening, leaves_keyboard, let_go, opens_page, press, writable,
+};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
 pub use shortcuts::{Pressed, press as shortcut};
@@ -81,6 +88,8 @@ pub struct State {
     /// Which terminal each name on a tab means.
     names: terminals::Names,
     opened: Option<opened::Opened>,
+    leaves_keyboard: Option<opened::Leaves>,
+    closes_over: Option<Vec<opened::Writable>>,
     /// The terminal that the user typed into last, by its id, in each session.
     used: HashMap<String, String>,
     before: shortcuts::Before,
@@ -880,7 +889,7 @@ pub fn hear_tracker<H: DisplayHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) 
 pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     offers::poll(s.display_mut());
     shown::note(s);
-    let changed = prepare(s, tx);
+    let changed = changes::poll(s) | prepare(s, tx);
     // After the terminals were attached to.
     opened::poll(s, tx);
     shown::keep(s);

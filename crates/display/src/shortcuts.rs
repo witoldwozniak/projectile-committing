@@ -6,7 +6,7 @@ use types::agents::{Since, Terminal};
 use types::{Command, Item};
 
 use crate::canvas::Ask;
-use crate::{DisplayHost, files, offers, opened, terminals};
+use crate::{DisplayHost, files, offers, opened, terminals, web};
 
 /// What the app does after a key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,13 +89,30 @@ pub fn open<H: DisplayHost>(s: &mut H, session: &str, tab: &str, item: &Item) {
 
 /// The user closes the tab `tab`, which has `item`.
 pub fn close<H: DisplayHost>(s: &mut H, session: &str, tab: &str, item: &Item) {
+    // A page that has nothing to lose, or whose user says so, comes back with `close_asked`.
+    if !web::asks_first(s, session, tab) {
+        close_now(s, session, tab, item);
+    }
+}
+
+/// The page on the tab `tab` was asked, and closes.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn close_asked<H: DisplayHost>(s: &mut H, session: &str, tab: &str) {
+    let canvas = s.display().canvases.get(session);
+    let item = canvas.and_then(|canvas| canvas.tabs().find(|one| one.id == tab)).map(|one| one.item.clone());
+    // Without the tab, somebody else closed it meanwhile.
+    item.into_iter().for_each(|item| close_now(s, session, tab, &item));
+}
+
+fn close_now<H: DisplayHost>(s: &mut H, session: &str, tab: &str, item: &Item) {
     files::closes(s, session, item);
     let closed = &mut s.display_mut().closed;
     closed.retain(|one| *one != (session.to_owned(), item.clone()));
     closed.push((session.to_owned(), item.clone()));
     let over = closed.len().saturating_sub(CLOSED);
     closed.drain(..over);
-    crate::ask(s, session, Ask::Close { tab: tab.to_owned() });
+    opened::close(s, session, tab);
+    opened::closed(s, item);
 }
 
 /// Opens what the user closed last, where nothing else has it open again.
