@@ -1586,6 +1586,50 @@ fn what_is_wrong_is_said_once_and_begins_with_what_is_lost() {
     );
 }
 
+/// Each time looks at all of them, so thousands that arrive together froze the window.
+#[test]
+fn conversations_that_arrive_together_are_arranged_together() {
+    let mut app = app();
+    app.lists = (true, true);
+    listen(&mut app);
+    let before = app.arranged;
+    let one = |at: usize| {
+        Update::Session(Box::new(types::Session {
+            id: format!("ses_{at}"),
+            directory: format!("/lamp{}", at % 3),
+            ..types::Session::default()
+        }))
+    };
+    (0..1000).for_each(|at| app.know(one(at)));
+    app.hear_news(&mut Tx::default());
+    assert!((1..=2).contains(&(app.arranged - before)), "{}", app.arranged - before);
+    let mut order = app.store.projects.order().to_vec();
+    order.sort();
+    assert_eq!(order, ["/lamp0", "/lamp1", "/lamp2", "/work"]);
+}
+
+/// The older ones can take a while, or never load.
+#[test]
+fn the_projects_of_the_newest_conversations_do_not_wait_for_the_older_ones() {
+    let shown = |app: &App| {
+        let mut order = app.store.projects.order().to_vec();
+        order.sort();
+        order
+    };
+    let mut app = app();
+    let row = |at: usize, directory: &str| session(&format!("ses_{at}"), None, directory, 1);
+    app.agents.hear(Incoming::Projects(Vec::new()));
+    let newest = (0..500).map(|at| row(at, ["/lamp", "/boat"][at % 2])).collect();
+    hear(&mut app, Incoming::Sessions { sessions: newest, epoch: 0 });
+    assert_eq!(app.lists, (true, false), "these aren't all");
+    assert_eq!(shown(&app), ["/boat", "/lamp", "/work"]);
+    // One that is heard of meanwhile brings its project, and takes it along when it goes.
+    knows(&mut app, row(900, "/bell"));
+    assert_eq!(shown(&app), ["/bell", "/boat", "/lamp", "/work"]);
+    event(&mut app, "session.deleted", json!({"sessionID": "ses_900"}));
+    assert_eq!(shown(&app), ["/boat", "/lamp", "/work"]);
+}
+
 #[test]
 fn a_home_folder_that_nobody_named_is_no_project() {
     let shown = |by_chance: bool| {
@@ -5006,7 +5050,7 @@ fn a_draft_with_large_pictures_can_be_saved_for_later() {
     text_box::save(&mut drawn.state);
     let kept = Kept::read(folder).unwrap().part("text-box").unwrap().to_string();
     let name = &kept[kept.find("draft-").unwrap()..][..74];
-    assert!(drawn.state.kept.kept_file(name).is_ok());
+    assert!(drawn.state.kept.kept_file(name).unwrap().is_some());
 
     // The words come back without the picture, when that is gone or isn't what was kept.
     for broken in [false, true] {
@@ -5026,6 +5070,20 @@ fn a_draft_with_large_pictures_can_be_saved_for_later() {
         press(&mut drawn);
         let file = std::fs::read_dir(drawn.state.kept.folder()).unwrap().map(|file| file.unwrap());
         let file = { file }.find(|file| file.file_name().to_string_lossy().starts_with("draft-")).unwrap().path();
+        // What can't be read for a moment isn't lost.
+        let away = file.with_extension("away");
+        std::fs::rename(&file, &away).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        press(&mut drawn);
+        assert!(drawn.state.text_box.state.draft(ROOT).unwrap().is_empty());
+        let said = drawn.state.problem.take().expect("it says so");
+        assert!(said.starts_with("This draft can't be brought back now, and stays saved: "), "{said}");
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&away, &file).unwrap();
+        press(&mut drawn);
+        assert_eq!(drawn.state.text_box.state.draft(ROOT).unwrap().files.len(), 1);
+        press(&mut drawn);
+
         if broken {
             std::fs::write(&file, "A").unwrap()
         } else {

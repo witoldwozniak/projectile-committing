@@ -151,6 +151,8 @@ pub struct App {
     /// Whether the connection was ever there, and whether all conversations were listed.
     connected: bool,
     listed: bool,
+    /// Whether the newest conversations are here, which is enough to show projects.
+    newest: bool,
     pub(crate) look: Look,
     settings: Settings,
     pages: look::Pages,
@@ -229,6 +231,7 @@ impl App {
             last,
             connected: false,
             listed: false,
+            newest: false,
             look: look(&settings),
             settings,
             pages: look::Pages::default(),
@@ -342,7 +345,13 @@ impl App {
         self.take_in();
         let news = std::mem::take(&mut self.news);
         let mut changed = !news.is_empty();
-        for update in &news {
+        let is_session = |at: usize| matches!(news.get(at), Some(Update::Session(_)));
+        for (at, update) in news.iter().enumerate() {
+            // The store knows all of them already. There can be thousands in a row, and each looks at all of them.
+            let amid = at > 0 && is_session(at - 1) && is_session(at + 1);
+            if (self.listed || self.newest) && is_session(at) && !amid {
+                self.heard.arrange(&[]);
+            }
             // Messages that nobody read come back just before this, and move with the rest.
             if let Update::Gone(session) = update
                 && let Some(at) = self.gone.iter().position(|(gone, _)| gone == session)
@@ -641,12 +650,15 @@ impl App {
                 self.ask_for_colors();
                 self.heard.arrange(&[]);
             }
+            Update::NewestSessions => {
+                self.newest = true;
+                self.heard.arrange(&[]);
+            }
             Update::AllSessions => {
                 self.listed = true;
                 self.heard.arrange(&[]);
                 self.look_up_open();
             }
-            Update::Session(_) if self.listed => self.heard.arrange(&[]),
             Update::Gone(session) if self.awaits(session) => {
                 self.ahead = None;
                 self.say("This conversation isn't there any more.".into());
