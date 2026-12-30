@@ -44,6 +44,8 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 ## The display
 
 - A PDF that needs a password isn't opened, and the text of a scan isn't recognized.
+- At most 32 MiB of a PDF's text are copied at once, which is about 15,000 full pages. The clipboard would hand over nothing of
+  a longer text, so the app copies none of it and says so.
 - Each PDF is read in a process of its own. Only on Linux is that process limited in its memory and shut in, without
   files, network or other programs. Linux needs Landlock for that (kernel 6.2 or newer), and without it no PDF is read
   here, and the display offers to open it in another program. The process finds fonts in the folders of the system and in

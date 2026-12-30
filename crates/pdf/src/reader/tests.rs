@@ -186,7 +186,7 @@ fn a_broken_file_shows_a_message() {
         ("nothing", Vec::new(), "It isn't a PDF, or it is damaged"),
         ("a damaged key", samples::locked_oddly(), "Its encryption is damaged"),
         ("other bytes", b"<html>404 Not Found</html>".to_vec(), "It isn't a PDF, or it is damaged"),
-        ("only its beginning", whole[..600].to_vec(), "There is no whole page in it"),
+        ("only its beginning", whole[..600].to_vec(), "It is damaged: its end is missing"),
         ("locked", samples::locked(), "It is locked"),
     ];
     for (what, bytes, words) in cases {
@@ -299,16 +299,147 @@ fn what_is_selected_can_be_copied() {
     drawn.pointer_up(to.0, to.1);
     until(&mut drawn, "it is selected", |drawn| viewer(drawn).is_selected());
     command(&mut drawn, 'c');
+    let copied = copied(&mut drawn);
+    assert_eq!(copied, "The keeper's handbook");
+}
+
+/// Draws until something is copied.
+fn copied(drawn: &mut Drawn) -> String {
     let started = std::time::Instant::now();
-    let copied = loop {
-        assert!(started.elapsed() < Duration::from_secs(30), "it is copied in time");
+    loop {
+        assert!(started.elapsed() < Duration::from_secs(60), "it is copied in time");
         drawn.frame(FRAME);
         if let Some(copied) = drawn.take_copy_request() {
-            break copied;
+            return copied.content().text().to_owned();
         }
         std::thread::sleep(Duration::from_millis(2));
-    };
-    assert_eq!(copied.content().text(), "The keeper's handbook");
+    }
+}
+
+#[test]
+fn all_can_be_copied_at_once_without_waiting_for_the_marks() {
+    let mut drawn = shown(samples::long(60));
+    read(&mut drawn);
+    focus(&mut drawn);
+    command(&mut drawn, 'a');
+    command(&mut drawn, 'c');
+    let copied = copied(&mut drawn);
+    assert!(copied.starts_with("The keeper's handbook"), "{}", &copied[..60]);
+    assert_eq!(copied.matches("The beacon on the north rock").count(), 12, "each page is there once");
+    assert!(copied.trim_end().ends_with("60"), "up to the number of the last page");
+    assert!(!viewer(&drawn).is_copying());
+}
+
+/// So many pages that it takes a while.
+fn copies_long() -> Drawn {
+    let mut drawn = shown(samples::long(400));
+    read(&mut drawn);
+    focus(&mut drawn);
+    command(&mut drawn, 'a');
+    command(&mut drawn, 'c');
+    until(&mut drawn, "it says how far it is", |drawn| viewer(drawn).copying().is_some());
+    drawn
+}
+
+#[test]
+fn a_long_copy_says_how_far_it_is_and_can_be_stopped() {
+    let stops: [&dyn Fn(&mut Drawn); 2] = [&|drawn| host::click(drawn, &format!("pdf-stop-copying-{KEY}")), &|drawn| {
+        press(drawn, Key::Escape, Mods::NONE)
+    }];
+    for stop in stops {
+        let mut drawn = copies_long();
+        let words = host::words(&mut drawn);
+        assert!(words.contains("Copying … ") && words.contains(" of 400 pages"), "{words}");
+        stop(&mut drawn);
+        assert!(!host::words(&mut drawn).contains("Copying"));
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_millis(1500) {
+            drawn.frame(FRAME);
+            assert!(drawn.take_copy_request().is_none(), "what was copied before stays");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // It is still selected, and the next copy works.
+        assert!(viewer(&drawn).is_selected());
+        command(&mut drawn, 'c');
+        assert_eq!(copied(&mut drawn).matches("The beacon on the north rock").count(), 80);
+    }
+}
+
+#[test]
+fn the_document_can_be_used_while_it_copies() {
+    let mut drawn = copies_long();
+    // Asked again, it doesn't begin anew.
+    let done = viewer(&drawn).copying().unwrap();
+    command(&mut drawn, 'c');
+    assert!(viewer(&drawn).copying().unwrap() >= done);
+    press(&mut drawn, Key::End, Mods::NONE);
+    read(&mut drawn);
+    // Beside what says how far it is.
+    let (x, y) = (600.0, SIZE.1 - 70.0);
+    drawn.pointer_down(x, y);
+    drawn.pointer_move(x + 100.0, y - 200.0);
+    drawn.pointer_up(x + 100.0, y - 200.0);
+    until(&mut drawn, "something else is selected", |drawn| viewer(drawn).picks_settled());
+    assert!(viewer(&drawn).is_copying(), "it goes on with what was selected when it began");
+    assert_eq!(copied(&mut drawn).matches("The beacon on the north rock").count(), 80);
+}
+
+#[test]
+fn too_much_text_is_not_copied_and_the_document_stays() {
+    let mut drawn = shown(samples::long(700));
+    read(&mut drawn);
+    focus(&mut drawn);
+    command(&mut drawn, 'a');
+    command(&mut drawn, 'c');
+    until(&mut drawn, "it ends", |drawn| !viewer(drawn).is_copying());
+    assert!(host::words(&mut drawn).contains("it is too much text at once"));
+    assert!(drawn.take_copy_request().is_none());
+    host::click(&mut drawn, &format!("pdf-copy-known-{KEY}"));
+    assert!(!host::words(&mut drawn).contains("too much text"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copy_that_is_lost_says_so() {
+    let mut drawn = copies_long();
+    let process = viewer(&drawn).process();
+    assert!(std::process::Command::new("kill").args(["-9", &process.to_string()]).status().unwrap().success());
+    until(&mut drawn, "it is told", |drawn| viewer(drawn).copy_ended().is_some());
+    assert!(host::words(&mut drawn).contains("Nothing was copied: it was interrupted"));
+}
+
+#[test]
+fn a_long_search_says_that_its_count_is_not_the_last() {
+    let mut drawn = shown(samples::long(400));
+    focus(&mut drawn);
+    command(&mut drawn, 'f');
+    press(&mut drawn, Key::Text("lamp".into()), Mods::NONE);
+    until(&mut drawn, "it found some", |drawn| viewer(drawn).matches().1 > 0);
+    assert!(viewer(&drawn).searching(), "there is more to search");
+    let words = host::words(&mut drawn);
+    assert!(words.contains("1 of ") && words.contains(" so far"), "{words}");
+    until(&mut drawn, "the search ends", |drawn| !viewer(drawn).searching());
+    assert!(!host::words(&mut drawn).contains("so far"));
+}
+
+#[test]
+fn a_file_without_its_end_says_so() {
+    let mut drawn = shown(samples::cut());
+    read(&mut drawn);
+    assert!(host::words(&mut drawn).contains("This file is damaged: its end is missing"));
+    assert!(!host::words(&mut drawn).contains("something is missing"), "the first page is whole");
+    host::click(&mut drawn, &format!("pdf-cut-known-{KEY}"));
+    assert!(!host::words(&mut drawn).contains("its end is missing"));
+    focus(&mut drawn);
+    press(&mut drawn, Key::End, Mods::NONE);
+    read(&mut drawn);
+    let words = host::words(&mut drawn);
+    assert!(words.contains("The file is damaged, so something is missing on this page"), "{words}");
+    assert!(!words.contains("too much to draw"), "{words}");
+    // One that is whole says nothing of that.
+    let mut drawn = shown(samples::long(6));
+    read(&mut drawn);
+    assert!(!host::words(&mut drawn).contains("missing"));
 }
 
 #[test]
