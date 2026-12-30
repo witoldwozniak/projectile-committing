@@ -47,6 +47,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             .children(voice::sign(s, false, true));
     }
     let room = ::projects::beside(s, width);
+    s.pages.room(width - ::look::size::STRIP - ::look::size::LINE);
     // Before anything is drawn, because what the main chat shows depends on the chats on the display.
     s.display.drawn.set(s.page == Page::Talk && projects::shows_display(s, room));
     s.display.alone.set(s.page == Page::Talk && !projects::shows_chat(s, room));

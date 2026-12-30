@@ -39,6 +39,7 @@ icons! {
     DONE r#"<path d="M3 8.4L6.4 11.8L13 4.6"/>"#
     ARCHIVE r#"<path d="M2.5 3H13.5V6.2H2.5ZM3.5 6.2V13H12.5V6.2M6.5 9H9.5"/>"#
     RESTORE r#"<path d="M6 3.5L3 6.5L6 9.5M3 6.5H9.5A3.2 3.2 0 0 1 9.5 12.9H6"/>"#
+    DOTS r#"<path d="M3.5 8H3.51M8 8H8.01M12.5 8H12.51" stroke-width="2.2"/>"#
     CLOSE r#"<path d="M4 4L12 12M12 4L4 12"/>"#
     CHANNELS r#"<path d="M2.5 4H13.5M2.5 8H13.5M2.5 12H13.5"/>"#
     DISPLAY r#"<path d="M2.5 3H13.5V13H2.5ZM9 3V13"/>"#
@@ -80,20 +81,6 @@ pub fn title(look: &Look, words: &str) -> El {
 /// The small heading above a group of rows.
 pub fn group(look: &Look, words: impl Into<String>) -> El {
     row().h(look.row).items_center().px(space::S).child(note(look, words))
-}
-
-/// A page that scrolls and keeps its lines readable in a wide window.
-pub fn page(look: &Look, key: &str, content: Vec<El>) -> El {
-    let content = col().w_full().max_w(880.0).padding(space::XL).gap(space::XL).children(content);
-    let within = col().w_full().items_center().child(content);
-    col()
-        .key(key.to_owned())
-        .role("main")
-        .w_full()
-        .h_full()
-        .fill(look.chat)
-        .scroll(rune::ScrollSpec::default())
-        .child(within)
 }
 
 /// Switches something on and off. `says` stands beside it.

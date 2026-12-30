@@ -90,7 +90,7 @@ beforeEach(async () => {
 		"projectile-committing",
 		`if [ "$1" = --problem ]; then
 			printf '%s\\n' "$2" >> "$HOME/problems"
-			if [ "$3" = --again ]; then
+			if [ "$3" = --again ] && [ -e "$HOME/asks" ]; then
 				[ "$4" != --more ] || printf '%s\\n' "$5" > "$HOME/more"
 				until [ -e "$HOME/chose" ]; do sleep 0.05; done
 				code="$(cat "$HOME/chose")"; rm "$HOME/chose"; exit "$code"
@@ -621,6 +621,7 @@ test("a server that is killed is started again with the same password, and the w
 }, 60_000)
 
 test("after three ends the user decides", async () => {
+	writeFileSync(join(home, "asks"), "")
 	listens()
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
@@ -646,6 +647,7 @@ test("after three ends the user decides", async () => {
 }, 90_000)
 
 test("without a window, a window asks whether to try again, and closing it ends the team", async () => {
+	writeFileSync(join(home, "asks"), "")
 	const team = start("--desktop", { PROJECTILE_COMMITTING_QUIET_MS: "60000" })
 	await until("the window", () => windows().length === 1)
 	writeFileSync(join(home, "close"), "")
@@ -667,6 +669,7 @@ test("without a window, a window asks whether to try again, and closing it ends 
 }, 90_000)
 
 test("a server that can't be started again says why", async () => {
+	writeFileSync(join(home, "asks"), "")
 	listens()
 	start("--desktop")
 	await until("the window", () => windows().length === 1)
@@ -798,6 +801,53 @@ test("a problem's window doesn't hold up the next start", async () => {
 	await until("the window", () => windows().length === 1)
 	expect(failed.exitCode).toBeNull()
 	process.kill(-failed.pid, "SIGKILL")
+})
+
+test("a full disk is said at once, before anything starts, and it can be tried again", async () => {
+	writeFileSync(join(home, "asks"), "")
+	const data = join(home, ".local/share/projectile-committing")
+	// The first try to write there meets a full disk.
+	symlinkSync("/dev/full", join(data, ".room"))
+	const asked = Date.now()
+	const team = start("--desktop")
+	await until("the message", () => written("problems") !== "")
+	expect(Date.now() - asked).toBeLessThan(2000)
+	expect(written("problems")).toBe(`The disk is full, so the app can't start or go on. Make room on the disk that has ${data}, then try again.\n`)
+	expect([deliveries().length, await serverRuns()]).toEqual([0, false])
+	writeFileSync(join(home, "chose"), "13")
+	await until("the window", () => windows().length === 1)
+	expect(team.exitCode).toBeNull()
+})
+
+test("a disk that gets full during the start is said soon", async () => {
+	standIn(`(await import("node:fs")).symlinkSync("/dev/full", process.env.HOME + "/.local/share/projectile-committing/.room"); await Bun.sleep(60_000)`)
+	const asked = Date.now()
+	expect(await start("--desktop").exited).toBe(1)
+	expect(Date.now() - asked).toBeLessThan(15_000)
+	expect(written("problems")).toStartWith("The disk is full")
+})
+
+test("a click while the app hangs says so, and can be tried again", async () => {
+	writeFileSync(join(home, "asks"), "")
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	process.kill(team.pid, "SIGSTOP")
+	const click = start("--desktop")
+	try {
+		await until("the message", () => written("problems").includes("open already, but it doesn't answer"))
+	} finally {
+		process.kill(team.pid, "SIGCONT")
+	}
+	writeFileSync(join(home, "chose"), "13")
+	expect(await click.exited).toBe(0)
+	await until("the other windows", () => windows().length >= 2)
+})
+
+test("a folder on a disk that isn't connected is said", async () => {
+	rmSync(project(), { recursive: true })
+	symlinkSync("/nowhere/project", project())
+	expect(await start("--desktop").exited).toBe(1)
+	expect(written("problems")).toBe(`${project()} leads to /nowhere/project, and that isn't there. Connect its disk, then try again.\n`)
 })
 
 test("a problem that no window can show becomes a notification", async () => {
