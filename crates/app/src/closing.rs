@@ -19,6 +19,7 @@ use types::{Command, Ticket, Update};
 use crate::app::App;
 use crate::crash;
 use crate::parts::{display, voice};
+use crate::team::Team;
 use crate::updating;
 
 /// Until then it only looks as if the window took a moment.
@@ -53,9 +54,10 @@ fn waits_for(s: &App) -> Vec<String> {
 }
 
 /// Whether a message is on its way, and somebody is there to take it. The first one of a conversation goes out only once the
-/// server has made that, so without the window it wouldn't go at all.
+/// server has made that, so without the window it wouldn't go at all. One in the queue that is changed or moved is in this
+/// window only for a moment.
 fn sends(s: &App) -> bool {
-    s.store.offline.is_none() && s.text_box.state.drafts().any(Draft::sending)
+    s.store.offline.is_none() && (s.text_box.state.drafts().any(Draft::sending) || !s.requeues.is_empty())
 }
 
 /// The person closes the window. A second time is no answer to what it asks then: it can be the second half of a double click,
@@ -114,6 +116,13 @@ fn ends_with_the_team(s: &mut App, tx: &mut Tx) -> CloseResponse {
         return CloseResponse::Defer;
     }
     saves(s, tx)
+}
+
+/// The team stops, and asks the window to close. What the window asks the person already goes on as it is.
+fn team_asks(s: &mut App, tx: &mut Tx) {
+    if asked(s, tx) == CloseResponse::Close {
+        tx.close_window();
+    }
 }
 
 fn looks_what_runs(s: &mut App, tx: &mut Tx) {
@@ -226,6 +235,9 @@ fn fades(s: &mut App, tx: &mut Tx) {
 }
 
 fn look_after(s: &mut App, tx: &mut Tx) -> bool {
+    if s.team.as_mut().is_some_and(Team::asks_to_close) {
+        team_asks(s, tx);
+    }
     if let Some(Leaves::Pages(since)) = s.leaves {
         let Some(unsaved) = ::display::unsaved_pages(s) else {
             tx.wake_after(Duration::from_millis(50));
@@ -397,6 +409,9 @@ fn stays(s: &mut App, _: &mut Tx) {
         return;
     }
     (s.closing, s.leaves, s.restarting) = (None, None, false);
+    if let Some(Err(why)) = s.team.as_mut().map(Team::stays) {
+        s.says(why);
+    }
 }
 
 fn dialog(s: &App, title: &'static str, lines: Vec<String>, words: &str, anyway: fn(&mut App, &mut Tx)) -> El {
