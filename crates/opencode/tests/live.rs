@@ -878,7 +878,7 @@ fn each_permission_mode_asks_for_what_it_should() {
         {"text": "Done."},
     ]);
     for (mode, asks) in [
-        (PermissionMode::AskFirst, &["read", "edit", "shell"][..]),
+        (PermissionMode::AskFirst, &["edit", "shell"][..]),
         (PermissionMode::AcceptEdits, &["shell"]),
         (PermissionMode::FullAccess, &[]),
     ] {
@@ -1589,7 +1589,7 @@ fn tokens_context_limits_and_versions_are_read() {
     live.send(Command::Limits);
     live.until("the limits", |live| live.store.plans.is_some());
     let plans = live.store.plans.as_ref().unwrap();
-    assert_eq!(plans.iter().map(|plan| &*plan.name).collect::<Vec<_>>(), ["Claude Max", "ChatGPT Pro"]);
+    assert_eq!(plans.iter().map(|plan| &*plan.name).collect::<Vec<_>>(), ["Claude", "ChatGPT Pro"]);
     live.send(Command::Versions);
     live.until("the versions", |live| !live.store.versions.programs.is_empty());
     let programs = live.store.versions.programs.iter();

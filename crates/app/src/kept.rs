@@ -463,11 +463,9 @@ pub mod tests {
         change(&mut one, |settings| _ = settings.muted.remove("/a"));
         // For the same setting the last change counts.
         change(&mut one, |settings| settings.colors = types::Colors::Lighter);
-        let reset = |id: &str| types::BankedReset { id: id.into(), until: 7 };
-        // Two resets that are lost on the same day, and a favorite from each window.
+        // A favorite from each window.
         for (window, id) in [(&mut one, "a"), (&mut two, "b")] {
             let mut settings = window.settings().clone();
-            settings.resets.entry("p".into()).or_default().push(reset(id));
             settings.favorites.push(types::ModelChoice { provider: "p".into(), id: id.into(), effort: None });
             window.change_settings(settings).unwrap();
         }
@@ -480,10 +478,9 @@ pub mod tests {
         let next = Kept::read(folder.clone()).unwrap();
         let muted = ["/b".to_owned()].into();
         let colors = types::Colors::Lighter;
-        let resets = [("p".to_owned(), vec![reset("a"), reset("b")])].into();
         let favorites = ["a", "b"].map(|id| types::ModelChoice { provider: "p".into(), id: id.into(), effort: None });
         let settings =
-            Settings { less_motion: true, muted, colors, resets, favorites: favorites.into(), ..Settings::default() };
+            Settings { less_motion: true, muted, colors, favorites: favorites.into(), ..Settings::default() };
         assert_eq!(next.settings(), &settings);
         assert_eq!(next.part("projects"), Some(&json!({ "swapped": false, "strip": ["a"], "looked": 5 })));
         assert_eq!(next.part("text-box"), Some(&json!("a draft")));

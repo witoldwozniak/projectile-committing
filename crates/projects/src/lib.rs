@@ -22,6 +22,7 @@ mod sample;
 mod scenes;
 mod settings;
 mod settled;
+mod steady;
 mod strip;
 #[cfg(test)]
 mod tests;
@@ -82,6 +83,7 @@ pub struct State {
     notes: notes::Notes,
     asks: asks::Asks,
     settled: settled::Settled,
+    steady: steady::Steady,
     pictures: icons::Pictures,
     /// The column in the center while the line is dragged.
     share: Option<f32>,
@@ -526,6 +528,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= asks::poll(s, tx);
     changed |= read_thread(s);
     changed |= notes::poll(s, tx);
+    changed |= steady::poll(s, tx);
     changed | settled::poll(s, tx)
 }
 
