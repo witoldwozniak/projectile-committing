@@ -4,17 +4,19 @@ use std::borrow::Cow;
 
 use rune_kit::markdown::{Block, parse_cached};
 
+use crate::lists::level;
+
 /// How many cells of a table Rune draws before it only says how many more rows there are.
 const CELLS: usize = 4096;
 /// With fewer rows than this, Rune draws all of a table at once in either way.
 const ROWS: usize = 32;
 
-/// How deep quotes are drawn inside of each other. Each one takes some of the width.
-const DEEPEST: usize = 6;
+/// How deep quotes, and lists, are drawn inside of each other. Each one takes some of the width.
+pub(crate) const DEEPEST: usize = 6;
 
-/// `source` as it is drawn: like [`look::plain`], and with no quote deeper than there is room for.
+/// `source` as it is drawn: like [`look::plain`], and with no quote and no list deeper than there is room for.
 pub(crate) fn within(source: &str) -> Cow<'_, str> {
-    bounded_by(&[look::unpiled, shallow, look::gapped], source)
+    bounded_by(&[look::unpiled, shallow, level, look::gapped], source)
 }
 
 fn bounded_by<'a>(bounds: &[for<'b> fn(&'b str) -> Cow<'b, str>], source: &'a str) -> Cow<'a, str> {
@@ -51,7 +53,7 @@ fn shallow(source: &str) -> Cow<'_, str> {
 }
 
 /// All code in `source`, as the parser reads it.
-fn codes(source: &str) -> Vec<String> {
+pub(crate) fn codes(source: &str) -> Vec<String> {
     fn find(blocks: &[Block], found: &mut Vec<String>) {
         for block in blocks {
             match block {
@@ -74,7 +76,7 @@ fn bounded<'a>(line: &'a str, depth: usize, said: &str) -> Cow<'a, str> {
 }
 
 /// The line that code begins with.
-struct Fence {
+pub(crate) struct Fence {
     /// How many quotes it stands in.
     depth: usize,
     sign: char,
@@ -82,7 +84,7 @@ struct Fence {
 }
 
 impl Fence {
-    fn begins(depth: usize, said: &str) -> Option<Fence> {
+    pub(crate) fn begins(depth: usize, said: &str) -> Option<Fence> {
         // It can be the first line of an item of a list.
         let marker = |one: char| one.is_ascii_digit() || " -*+.)".contains(one);
         let said = said.trim_start_matches(marker);
@@ -94,7 +96,7 @@ impl Fence {
     }
 
     /// Whether code that begins with this ends with `said`: at least as many signs, and nothing behind them.
-    fn ends(&self, said: &str) -> bool {
+    pub(crate) fn ends(&self, said: &str) -> bool {
         let said = said.trim();
         said.len() >= self.count && said.chars().all(|sign| sign == self.sign)
     }
@@ -183,6 +185,8 @@ mod tests {
             "1. ",
             "  ",
             "    ",
+            "- - - - - - - ",
+            "                ",
             "words",
             "",
         ];

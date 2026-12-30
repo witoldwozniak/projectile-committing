@@ -24,6 +24,7 @@ mod bounds;
 mod files;
 mod icons;
 mod links;
+mod lists;
 mod ours;
 mod pace;
 mod page;
