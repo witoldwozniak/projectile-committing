@@ -2,7 +2,9 @@
 //! its value and its formula.
 //!
 //! What Univer doesn't know, or fills in by itself, doesn't reach the file ([`merge::onto`]). The values of formulas do,
-//! with the user's next change, because an agent that reads the file can't calculate them.
+//! with the user's next change, because an agent that reads the file can't calculate them. Only looking at a sheet writes
+//! nothing. A value that the file has and Univer can't calculate, such as one from another program or of a function that it
+//! doesn't know, stays until the user writes over it: the page shows an error there, and the file keeps the value.
 
 use std::collections::HashSet;
 
