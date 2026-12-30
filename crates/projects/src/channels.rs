@@ -5,17 +5,16 @@ use std::collections::HashMap;
 
 use host::Place;
 use look::{Mark, corner, motion, size, space, text};
-use rune::{El, ScrollSpec, Side, Tx, col, el, row};
-use types::{Session, State as Doing, ThreadsNote};
+use rune::{El, Key, ScrollSpec, Side, Tx, col, el, row};
+use types::{COORDINATOR, Session, State as Doing, ThreadsNote};
 
 use crate::bits::Scrolled;
 use crate::doing::{fresh, is_away, rests, runs_tool, state, words, working};
 use crate::kept::Settled;
 use crate::menu::{self, Of};
+use crate::rename::{self, At};
 use crate::{ProjectsHost, bits, home_open, keep, usage};
 
-/// The agent whose conversation stands on top.
-pub const COORDINATOR: &str = "coordinator";
 const WORKERS: &str = "workers";
 const OTHERS: &str = "others";
 const AWAY: &str = "away";
@@ -39,11 +38,26 @@ pub fn channels<H: ProjectsHost>(s: &H, home: &str) -> Channels {
     conversations.sort_by_key(|info| {
         (info.agent.as_deref() != Some(COORDINATOR), std::cmp::Reverse(info.created), info.id.clone())
     });
+    // One that nothing was sent from yet is there while it is open or holds something.
+    let mut unheard: Vec<String> = s.written_in(home).into_iter().map(str::to_owned).collect();
+    if let Place::Session(open) = s.place()
+        && store.session(&open).is_none()
+        && !unheard.contains(&open)
+    {
+        unheard.push(open);
+    }
+    let replaces = |id: &String| s.draft(id).is_some_and(|draft| draft.replaces && draft.directory == home);
+    let coordinator = store.coordinator(home).map(|info| info.id.clone());
+    // Without one, the one that begins in its place, and then whatever is there.
+    let main = coordinator
+        .or_else(|| unheard.iter().find(|id| replaces(id)).cloned())
+        .or_else(|| conversations.first().map(|info| info.id.clone()))
+        .or_else(|| unheard.first().cloned());
+    unheard.retain(|id| main.as_ref() != Some(id));
     let mut sort = |info: &Session, into: fn(&mut Channels) -> &mut Vec<String>| {
         let list = if is_away(s, info) { &mut found.away } else { into(&mut found) };
         list.push(info.id.clone());
     };
-    let main = conversations.first().map(|info| info.id.clone());
     let mut threads = threads(s);
     for info in &conversations {
         let threads = threads.remove(info.id.as_str()).unwrap_or_default();
@@ -55,23 +69,7 @@ pub fn channels<H: ProjectsHost>(s: &H, home: &str) -> Channels {
         }
     }
     found.main = main;
-    // One that nothing was sent from yet is there while it is open or holds something.
-    let mut unheard: Vec<String> = s.written_in(home).into_iter().map(str::to_owned).collect();
-    if let Place::Session(open) = s.place()
-        && store.session(&open).is_none()
-        && !unheard.contains(&open)
-    {
-        unheard.push(open);
-    }
-    match found.main {
-        None if !unheard.is_empty() => {
-            found.main = Some(unheard.remove(0));
-            found.others.splice(0..0, unheard);
-        }
-        _ => {
-            found.others.splice(0..0, unheard);
-        }
-    }
+    found.others.splice(0..0, unheard);
     found
 }
 
@@ -129,6 +127,17 @@ pub fn in_order<H: ProjectsHost>(s: &H, home: &str) -> Vec<String> {
 /// Whether the section is unfolded. What was put away starts folded, the others don't.
 fn is_open<H: ProjectsHost>(s: &H, name: &str) -> bool {
     (name == AWAY) == s.projects().kept().turned.contains(name)
+}
+
+/// The channels over the session, in a window without room for them beside it.
+pub fn over<H: ProjectsHost>(s: &H) -> Option<El> {
+    let close = |s: &mut H| s.projects_mut().channels_over = None;
+    crate::channels_over(s).then(|| {
+        let list = view(s).transition(motion::arrive()).focus_return("show-channels").modal(true, close);
+        // Over the strip too, because a click there only closes this.
+        let behind = row().key("channels-behind").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).pl(crate::STRIP);
+        behind.fill(rune::Color::BLACK.alpha(0.5)).child(list).child(look::line_down(s.look()))
+    })
 }
 
 pub fn view<H: ProjectsHost>(s: &H) -> El {
@@ -241,7 +250,9 @@ fn section<H: ProjectsHost>(
             });
         });
     let here = s.place();
-    let shown = sessions.iter().filter(|id| open || here == Place::Session((*id).clone()));
+    // The name that somebody writes doesn't go away with its row.
+    let stays = |id: &str| here == Place::Session(id.to_owned()) || rename::is_at(s, id, At::Channels);
+    let shown = sessions.iter().filter(|id| open || stays(id));
     let rows = shown.map(|id| {
         let line = line(s, id, main, name == AWAY);
         Line { el: line.el.transition(motion::arrive()), ..line }
@@ -253,7 +264,7 @@ fn section<H: ProjectsHost>(
 /// `main` is the conversation on top.
 fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> El {
     let look = s.look();
-    let (name, doing) = (s.name(id), state(s, id));
+    let (name, doing) = (rename::name(s, id), state(s, id));
     let here = s.place() == Place::Session(id.to_owned());
     // The reply is on screen already.
     let (mark, words) = if here && doing == Doing::NewReply { (Mark::Quiet, "") } else { words(s, id) };
@@ -264,15 +275,16 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
     let inner = !root && main != Some(s.store().root(id));
     let says = [name.as_str(), words].join(", ");
     let key = format!("channel-{id}");
-    let row = bits::pressable(look, key.clone(), says.trim_end_matches(", "))
+    let laid = |row: El| {
+        row.w_full().h(look.row).shrink_by(0.0).gap(space::S).pl(if inner { space::XL } else { space::S }).pr(space::S)
+    };
+    if let Some(field) = rename::field(s, id, At::Channels) {
+        let row = laid(row().key(format!("renaming-{id}")).items_center().radius(corner::ROW).fill(look.selected));
+        return row.child(sign(s, id, doing, look.text)).child(field);
+    }
+    let row = laid(bits::pressable(look, key.clone(), says.trim_end_matches(", ")))
         .a11y_selected(here)
         .hover_group()
-        .w_full()
-        .h(look.row)
-        .shrink_by(0.0)
-        .gap(space::S)
-        .pl(if inner { space::XL } else { space::S })
-        .pr(space::S)
         .children(news.then(|| {
             let dot = el().w(3.0).h(space::S).corners([0.0, 3.0, 3.0, 0.0]).fill(look.text);
             dot.absolute(-space::S, (look.row - space::S) / 2.0)
@@ -302,9 +314,23 @@ fn channel<H: ProjectsHost>(s: &H, id: &str, main: Option<&str>, away: bool) -> 
         row.child(ends)
     };
     let row = if here { row.fill(look.selected).landmark_entry() } else { row };
-    let session = id.to_owned();
-    menu::opens::<H>(row, Of::Channel(id.to_owned()), key, Side::Bottom)
-        .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(session.clone()), tx))
+    let (session, renamed, from) = (id.to_owned(), id.to_owned(), key.clone());
+    let row = row.on_key(move |s: &mut H, pressed, tx: &mut Tx| {
+        let begins = pressed.key == Key::Function(2);
+        if begins {
+            rename::begin(s, &renamed, At::Channels, Some(from.clone()), tx);
+        }
+        begins
+    });
+    menu::opens::<H>(row, Of::Channel(id.to_owned()), key, Side::Bottom).on_press(move |s: &mut H, tx: &mut Tx| {
+        // The first click of two has opened it, and gave the keyboard to its text box, which would get it again.
+        if tx.press_clicks() == 2 {
+            return rename::begin(s, &session, At::Channels, None, tx);
+        }
+        // Also when it is the open one: whoever chose it wants to see it.
+        s.projects_mut().channels_over = None;
+        s.go(Place::Session(session.clone()), tx);
+    })
 }
 
 fn row_end(button: El) -> El {

@@ -9,9 +9,13 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
-import { testPort } from "../../test-port.ts"
-import type { Author, Kept, Task } from "./tracker.ts"
+import { mustRun, onFreePort, testPort } from "../../test-port.ts"
+import { WAKES } from "./harness.ts"
+import { type Author, type Kept, newId, type Task } from "./tracker.ts"
 import { quoted } from "./words.ts"
+
+/** A stand-in that gets the tool `patch`, which OpenCode gives by a part of the name (`usesPatch`), instead of `edit` and `write`. */
+export const PATCHES = "gpt-standin"
 
 const PASSWORD = "stand-in-password-of-the-server"
 const headers = { authorization: `Basic ${btoa(`opencode:${PASSWORD}`)}`, "content-type": "application/json" }
@@ -53,7 +57,21 @@ export class Tracker {
 	away = false
 	/** Called before a change is saved, to do something in between. With `false` the change never arrives. */
 	before: ((id: string, fields: any) => boolean | void) | undefined
+	/** Whoever lists something waits for this. */
+	#unseen: Promise<void> | undefined
 	readonly #server: Bun.Server<undefined>
+
+	/** Does several changes of which the plugin sees only the last, however fast it looks. */
+	async unseen(changes: () => Promise<unknown>) {
+		const over = Promise.withResolvers<void>()
+		this.#unseen = over.promise
+		try {
+			await changes()
+		} finally {
+			this.#unseen = undefined
+			over.resolve()
+		}
+	}
 
 	constructor() {
 		this.#server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
@@ -114,6 +132,9 @@ export class Tracker {
 			if (!session) return say("This call doesn't say which agent makes it, so nothing was done.", true)
 			const { kind, skip = 0, limit = 100, revision, fields, id: record } = params.arguments
 			if (params.name === "list") {
+				await this.#unseen
+				// What it is now, and not when it was asked for.
+				const all = [...this.records.values()]
 				const found = all.filter((one) => !kind || one.kind === kind)
 				if (kind === "event") found.sort((a, b) => (a.fields as any).at - (b.fields as any).at || (a.id < b.id ? -1 : 1))
 				const end = skip + Math.min(limit, 100)
@@ -276,17 +297,31 @@ export class World {
 		return { PATH: `${join(this.home, "bin")}:${process.env.PATH}`, HOME: this.home, TMPDIR: join(this.home, "tmp") }
 	}
 
-	async serve() {
-		this.#port ||= await testPort()
-		this.#url = `http://127.0.0.1:${this.#port}`
+	/** On the same port as before, unless somebody took it while the server was gone. */
+	serve() {
+		let last = this.#port
+		return onFreePort(
+			(port) => this.#serveOn(port),
+			async () => {
+				if (last === 0 && REAL.delivery && this.#delivery) throw new Error(`Delivery knows the server at port ${this.#port}, which somebody else has now.`)
+				const port = last || (await testPort())
+				last = 0
+				return port
+			},
+		)
+	}
+
+	async #serveOn(port: number) {
+		this.#port = port
+		this.#url = `http://127.0.0.1:${port}`
 		const log = Bun.file(join(this.home, "server.log"))
 		const provider = (name: string) => ({
 			name,
 			package: "@opencode/ai/providers/openai-compatible",
 			settings: { baseURL: this.#model.url, apiKey: "none" },
-			models: { standin: { name: "Stand-in", variants: ["low", "high"].map((id) => ({ id, settings: { reasoningEffort: id } })) }, other: { name: "Other stand-in" } },
+			models: { standin: { name: "Stand-in", variants: ["low", "high"].map((id) => ({ id, settings: { reasoningEffort: id } })) }, other: { name: "Other stand-in" }, "heron-2": { name: "Heron 2" }, "wagtail-3": { name: "Wagtail 3" }, "reed-4": { name: "Reed 4" }, [PATCHES]: { name: "A stand-in that patches" } },
 		})
-		this.#server = Bun.spawn([join(CONFIG, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--print-logs", "--port", String(this.#port)], {
+		this.#server = Bun.spawn([join(CONFIG, "../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", "--print-logs", "--port", String(port)], {
 			cwd: this.home,
 			env: {
 				...this.#env,
@@ -297,17 +332,19 @@ export class World {
 				OPENCODE_SERVER_PASSWORD: PASSWORD,
 				GH_TOKEN: "github-token",
 				PROJECTILE_COMMITTING_GITHUB_API: this.github.url,
-				OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: "first/standin", providers: { first: provider("First"), second: provider("Second") } }),
+				OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: "first/standin", providers: { first: provider("First"), second: provider("Second Meadow") } }),
 			},
 			stdout: log,
 			stderr: log,
 		})
 		await until("the server", async () => {
+			mustRun(this.#server!, port, () => this.log())
 			const plugins = (await this.call("GET", "plugin").catch(() => undefined))?.data ?? []
 			const failed = plugins.find((one: any) => one.state.status === "failed")
 			if (failed) throw new Error(`A plugin doesn't load: ${failed.id} ${failed.state.error}`)
-			return ["command-center.pull-requests", "projectile-committing.setups", "projectile-committing.tasks"].every((id) => plugins.some((one: any) => one.id === id && one.state.status === "active"))
+			return ["command-center.pull-requests", "projectile-committing.links", "projectile-committing.setups", "projectile-committing.tasks"].every((id) => plugins.some((one: any) => one.id === id && one.state.status === "active"))
 		}, 40_000)
+		if (!REAL.delivery && this.#delivery) await this.#readsOn()
 	}
 
 	/** The server ends itself as a crash does at its `nth` write into the plugin's storage from now on, before and after each of
@@ -319,9 +356,18 @@ export class World {
 	/** Whether it did, after which it is started again. Otherwise it doesn't happen any more. */
 	async wasKilled(): Promise<boolean> {
 		rmSync(join(this.home, "kill"), { force: true })
-		if (this.#server!.exitCode === null && this.#server!.signalCode === null) return false
+		// Whoever answers now didn't read the file just before. This process may hear only later that the server is gone.
+		const lives = await this.call("GET", "plugin").then(() => true, () => false)
+		if (lives) return false
+		await this.#server!.exited
+		if (this.#server!.signalCode !== "SIGKILL") throw new Error(`The server ended by itself, with ${this.#server!.exitCode}:\n${this.log().slice(-3000)}`)
 		await this.serve()
 		return true
+	}
+
+
+	get port() {
+		return this.#port
 	}
 
 	get gone() {
@@ -366,13 +412,38 @@ export class World {
 		}, 50)
 	}
 
+	/** What the real Delivery has told the user and not taken back. Its stand-in tells nothing. */
+	async shown(): Promise<{ title: string; text: string; session?: string }[] | undefined> {
+		if (!REAL.delivery) return
+		const kept = await Bun.file(join(this.home, ".local/share/projectile-committing/delivery.json")).json()
+		return Object.values(kept.shown ?? {}).map((one: any) => one.notice)
+	}
+
+	/** What Delivery does after a restart for a Coordinator that was cut off before it got to its letters: it has the run go on, which
+	 * reads them (`go_on` in crates/opencode/src/calls.rs). OpenCode leaves them lying there. When the run hadn't begun yet, it wakes
+	 * the Coordinator for a letter that is meant to (`left_unread` in halts.rs there). Delivery does it for everybody. Here the plugin
+	 * alone looks after the Workers, so that the tests see what it does. */
+	async #readsOn() {
+		const settings = join(this.home, ".config/projectile-committing/settings.json")
+		if (existsSync(settings) && JSON.parse(readFileSync(settings, "utf8")).go_on === false) return
+		for (const { id, agent, time } of await this.sessions()) {
+			if (agent !== "coordinator") continue
+			const unread = ((await this.call("GET", `session/${id}/inbox`)).data ?? []) as { id: string; time: { created: number }; payload: { metadata?: object } }[]
+			if (unread.length === 0 || (await this.active()).includes(id)) continue
+			if (!(time.busy > (time.idle ?? 0))) {
+				const left = unread.find(({ time: { created }, payload }) => created > (time.idle ?? 0) && payload.metadata && WAKES in payload.metadata)
+				for (const delivery of left ? ["queue", "steer"] : []) await this.call("PATCH", `session/${id}/inbox/${left!.id}`, { delivery })
+			} else await this.call("POST", `session/${id}/synthetic`, { text: "Your work was interrupted. Continue from where you left off, without repeating what is done." })
+		}
+	}
+
 	/** What Delivery does with a post, in few words: it hands it on once, and holds back too many between the same two. */
 	async #passOn() {
 		const posts = [...this.tracker!.records.values()].filter(({ kind }) => kind === "post")
 		const talks = new Map<string, number>()
 		for (const { id, made, fields } of posts) {
 			const from = (made.by as { agent: string }).agent
-			const to = fields.to.session ?? (await this.sessions(this.tracker!.records.get(fields.to.project)!.fields.directory)).find(({ agent }) => agent === "coordinator")?.id
+			const to = fields.to.session ?? (await this.sessions(this.tracker!.records.get(fields.to.project)!.fields.directory)).filter(({ agent }) => agent === "coordinator").sort((one, other) => other.time.created - one.time.created)[0]?.id
 			if (!to) continue
 			const pair = ["between", ...[from, to].sort()].join(" ")
 			talks.set(pair, (talks.get(pair) ?? 0) + 1)
@@ -381,7 +452,7 @@ export class World {
 				continue
 			}
 			if (this.#told.has(id)) continue
-			const { status } = await this.call("POST", `session/${to}/synthetic`, { id: `msg_${id.replace("post_", "f")}`, text: `From: the agent ${from}, not the user\nThat agent writes to you:\n${quoted(fields.text)}` })
+			const { status } = await this.call("POST", `session/${to}/synthetic`, { id: `msg_${id.replace("post_", "f")}`, text: `From: the agent ${from}, not the user\nThat agent writes to you:\n${quoted(fields.text)}`, metadata: { [WAKES]: true } })
 			if (status === 200) this.#told.add(id)
 		}
 	}
@@ -434,12 +505,36 @@ export class World {
 		return this.#ask("PUT", `records/${id}`, { kind: id.split("_")[0], revision, fields })
 	}
 
+	#started = 0
+	/** The user starts a task in the window, which writes down their word first. */
+	async start(id: string, fields: { project?: string; [name: string]: unknown }, revision: number): Promise<Kept> {
+		await this.save(`event_start${++this.#started}`, { project: fields.project, task: id, who: "user", what: "started", text: "Started it.", at: Date.now() })
+		return this.save(id, { ...fields, state: "working" }, revision)
+	}
+
 	async task(id: string): Promise<Kept<Task>> {
 		return (await this.records<Task>("task")).find((task) => task.id === id)!
 	}
 
 	async events(task?: string) {
 		return (await this.records("event")).filter(({ fields }) => !task || fields.task === task).map(({ fields }) => fields)
+	}
+
+	/** What the window saves when the user starts a duel, in its order: the duel, the task, and one for each model, the first
+	 * of which is A. */
+	async duel(project: string, folder: string, goal: string, models: { provider: string; id: string }[], more: object = {}) {
+		const ids = { duel: newId("duel"), task: newId("task"), attempts: models.map(() => newId("task")) }
+		const task = { project, goal, agent: "builder", check: "It is lit", place: { new_worktree: { of: folder } }, state: "working", position: 1, ...more }
+		await this.save(ids.duel, { project, task: ids.task, attempts: ids.attempts, kind_of_work: "tests" })
+		await this.save(ids.task, task)
+		for (const [at, model] of models.entries()) await this.save(ids.attempts[at]!, { ...task, model })
+		return ids
+	}
+
+	/** The user picks. */
+	async choose(duel: string, choice: "tie" | "none" | { winner: string }) {
+		const record = (await this.records("duel")).find(({ id }) => id === duel)!
+		return this.save(duel, { ...record.fields, choice }, record.revision)
 	}
 
 	// Sessions
@@ -489,8 +584,12 @@ export class World {
 			const quiet = !(await this.active()).includes(session)
 			last = (await this.steps(session))[before]
 			// A message of an agent came in the same moment. The stand-in answers only the last one, so this one was read and not
-			// answered.
-			if (!last && quiet && JSON.stringify(await this.messages(session)).includes(`Message number ${this.#said} of the user.`)) await this.say(session, { tools: [{ name, input }] })
+			// answered. Only then: right after it was sent the run hasn't begun, and the tool would be called twice.
+			if (!last && quiet) {
+				const all = await this.messages(session)
+				const said = all.findIndex(({ text }) => text === `Message number ${this.#said} of the user.`)
+				if (said >= 0 && all.slice(said).some(({ type, time }) => type === "assistant" && time.completed)) await this.say(session, { tools: [{ name, input }] })
+			}
 			return ["completed", "error"].includes(last?.state.status)
 		}, 40_000)
 		await this.idle(session)

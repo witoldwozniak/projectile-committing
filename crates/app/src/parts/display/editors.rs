@@ -22,7 +22,17 @@ pub struct Part {
     presents: Option<(Id, bool)>,
     /// Files that the display shows by itself, and that the user has opened in an editor all the same.
     asked_for: BTreeSet<Id>,
+    /// The new file on each tab, by the session and the tab. `None`: what an earlier window kept of it wasn't read yet.
+    new: Option<New>,
+    /// The session whose list of what can be opened is on screen.
+    offers: Option<String>,
 }
+
+type New = BTreeMap<String, BTreeMap<String, Id>>;
+
+/// The name under which the window keeps the new files on tabs. A file can be kept while no window is open, and what is left of
+/// it finds it by its tab then.
+const NEW: &str = "editors-new";
 
 impl EditorsHost for App {
     fn editors(&self) -> &State {
@@ -112,7 +122,7 @@ pub fn presenting(s: &mut App, pressed: &rune::KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn shows_itself(s: &App, update: &Update) -> bool {
-    editors::shows_itself(&s.display.editors.state, update)
+    editors::shows_itself(&s.display.editors.state, update) || display::shows_itself(&s.display.state, update)
 }
 
 pub fn edits(s: &App, file: &Id) -> bool {
@@ -168,7 +178,8 @@ pub fn view(s: &App, session: &str, file: &Id, over: bool) -> El {
 pub fn left(s: &App, directory: &str) -> Vec<String> {
     let Part { state, kept_open, .. } = &s.display.editors;
     let waits = kept_open.iter().filter(|(one, path)| one == directory && state.is_open(one, path));
-    waits.map(|(_, path)| path.clone()).collect()
+    let waits = waits.map(|(_, path)| path.clone());
+    waits.chain(editors::words::left(state, directory)).collect()
 }
 
 pub fn pages(s: &App) -> Vec<OwnPage> {
@@ -177,9 +188,10 @@ pub fn pages(s: &App) -> Vec<OwnPage> {
     state.open().into_iter().filter_map(page).collect()
 }
 
-pub fn buttons(s: &App, session: &str) -> Vec<El> {
-    let directory = display::DisplayHost::directory(s, session);
-    directory.map_or_else(Vec::new, |directory| editors::buttons(s, session, &directory))
+pub fn more(s: &App, session: &str, roomy: bool) -> display::More {
+    let Some(directory) = display::DisplayHost::directory(s, session) else { return display::More::default() };
+    let (makes, ends) = (editors::tiles(s, session, &directory, roomy), editors::trash(s, session, &directory));
+    display::More { makes, ends, ..Default::default() }
 }
 
 pub fn notice(s: &App, session: &str) -> Option<El> {
@@ -197,12 +209,56 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if s.closing.is_none() {
         editors::go_on(&mut s.display.editors.state);
     }
+    follow(s);
     close(s, tx);
+    let offers = display::offers(s);
+    if offers != s.display.editors.offers {
+        if offers.is_some() {
+            editors::look_again(&mut s.display.editors.state);
+        }
+        s.display.editors.offers = offers;
+    }
     let changed = editors::poll(s, tx);
     for file in editors::typed(&mut s.display.editors.state) {
         display::typing(s, &file);
     }
     changed
+}
+
+/// A new file was kept, by the user or by an agent: its tab has it under another name. What was left of it goes along, also
+/// when no window saw it move.
+fn follow(s: &mut App) {
+    let before = s.display.editors.new.take().unwrap_or_else(|| {
+        let kept = s.kept(NEW).cloned().map(serde_json::from_value::<New>);
+        kept.transpose()
+            .unwrap_or_else(|problem| {
+                s.say(format!(
+                    "What an earlier window kept of the new files under \"{NEW}\" can't be read: {problem}."
+                ));
+                None
+            })
+            .unwrap_or_default()
+    });
+    let mut moved = Vec::new();
+    // A display that isn't here yet may still have them on it.
+    let waits = |session: &String| {
+        let ended = s.store.is_gone(session) || s.store.session(session).is_some_and(|one| one.archived.is_some());
+        !ended && s.display.state.canvases.get(session).is_none()
+    };
+    let mut new: New =
+        before.iter().filter(|(session, _)| waits(session)).map(|(a, b)| (a.clone(), b.clone())).collect();
+    for ((session, tab), file) in display::tabs(s) {
+        if editors::is_new(&file.1) {
+            new.entry(session.clone()).or_default().insert(tab.clone(), file);
+        } else if let Some(old) = before.get(session).and_then(|tabs| tabs.get(tab)).filter(|old| old.0 == file.0) {
+            moved.push((old.clone(), file.1));
+        }
+    }
+    if new != before {
+        s.keep(NEW, serde_json::to_value(&new).expect("all keys are text"));
+    }
+    s.display.editors.new = Some(new);
+    moved.iter().for_each(|(from, to)| editors::words::moved(&mut s.display.editors.state, from, to));
 }
 
 /// Closes the files that are on no display any more. A display that isn't loaded now may still have one, so nothing of its

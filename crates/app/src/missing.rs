@@ -1,0 +1,113 @@
+//! What stands on every page while a program beside the window isn't there: the work tracker, or the one that delivers to
+//! agents. One sentence for both, and what the person can do. The rest is for whoever looks for the reason.
+
+use host::Host as _;
+use look::{Ringed, corner, size, space, text};
+use rune::{El, Tx, col, row};
+
+use crate::app::App;
+use crate::parts::projects;
+
+#[derive(Default)]
+pub struct Part {
+    /// The reasons show.
+    more: bool,
+    /// The sentence that was folded away. Another one shows again.
+    folded: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Missing {
+    pub says: String,
+    /// Why, and where the logs are.
+    pub why: String,
+}
+
+pub fn missing(s: &App) -> Option<Missing> {
+    let (tracker, delivery) = (s.tracker_away(), projects::delivery::away(s));
+    let fails = match (tracker, delivery) {
+        (None, None) => return None,
+        (Some(_), _) => "Reactions, replies, tasks, reminders and messages between agents don't work right now.",
+        (None, Some(_)) => "Reactions and replies don't reach the agents right now.",
+    };
+    // The team starts both, and starts them again.
+    let does = if s.has_team() {
+        "They are started again by themselves."
+    } else {
+        "Open the app from its icon, which starts what they need."
+    };
+    let delivery = delivery.map(|why| format!("The program that delivers to agents {why}."));
+    let reasons: Vec<&str> = tracker.into_iter().chain(delivery.as_deref()).collect();
+    let logs = "The logs are delivery.log and tracker.log in ~/.local/share/projectile-committing.";
+    Some(Missing { says: format!("{fails} {does}"), why: format!("{} {logs}", reasons.join(" ")) })
+}
+
+pub fn view(s: &App) -> Option<El> {
+    let look = s.look();
+    let Missing { says, why } = missing(s)?;
+    let line = |words: String| rune::text(words).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
+    let button = |key: &str, words: &str| {
+        rune::el()
+            .key(key.to_owned())
+            .role("button")
+            .label(words.to_owned())
+            .focusable(true)
+            .shrink_by(0.0)
+            // For a finger all of the row, and with a mouse no higher than a line.
+            .min_h(if look.icon >= size::TOUCH { look.icon } else { 22.0 })
+            .center()
+            .px(space::S)
+            .radius(corner::ROW)
+            .hover(look.hover)
+            .press(look.selected)
+            .ring(look)
+            .child(rune::text(words.to_owned()).font(text::SMALL).color(look.text).wrap().shrink().min_w(0.0))
+    };
+    let around = col().key("missing").w_full().px(space::L).py(space::XS).gap(space::XS).role("status");
+    if s.missing.folded.as_ref() == Some(&says) {
+        let show = button("missing-show", "Some things don't work right now");
+        let show = show.on_press(|s: &mut App, _: &mut Tx| s.missing.folded = None);
+        return Some(around.items_center().child(show));
+    }
+    let more = button("missing-more", if s.missing.more { "Less" } else { "More" });
+    let more = more.expanded(s.missing.more).on_press(|s: &mut App, _: &mut Tx| s.missing.more = !s.missing.more);
+    let folds = says.clone();
+    let fold = button("missing-fold", "Hide")
+        .on_press(move |s: &mut App, _: &mut Tx| s.missing = Part { more: false, folded: Some(folds.clone()) });
+    let first = row().w_full().gap(space::XS).items_center().justify_center();
+    let first = first.child(line(says).shrink().min_w(0.0)).child(more).child(fold);
+    let why = s.missing.more.then(|| line(why).w_full());
+    Some(around.child(first).children(why))
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{AppSpec, Env};
+
+    #[test]
+    fn the_sentence_can_be_folded_away_and_another_one_shows_again() {
+        let mut app = crate::app::tests::app();
+        app.projects.delivery.is_away("isn't running");
+        let size = (900.0, 600.0);
+        let spec = AppSpec {
+            fonts: look::FONTS,
+            families: look::FAMILIES,
+            ..AppSpec::new("test", size, || unreachable!("the state is made above"), crate::view::view)
+        };
+        let mut drawn = spec.with_state(app).headless_runtime(size, Env::new(true, 1.0));
+        drawn.frame(0.0);
+        let shows = "don't reach the agents right now";
+        assert!(host::words(&mut drawn).contains(shows) && !host::words(&mut drawn).contains("delivery.log"));
+        host::click(&mut drawn, "missing-more");
+        assert!(host::words(&mut drawn).contains("isn't running. The logs are delivery.log"));
+        host::click(&mut drawn, "missing-fold");
+        assert!(!host::words(&mut drawn).contains(shows));
+        host::click(&mut drawn, "missing-show");
+        assert!(host::words(&mut drawn).contains(shows));
+
+        host::click(&mut drawn, "missing-fold");
+        drawn.update(|s, _| s.loses_the_tracker("Nobody answers."));
+        drawn.frame(0.1);
+        assert!(host::words(&mut drawn).contains("Reactions, replies, tasks"), "more is missing now");
+    }
+}

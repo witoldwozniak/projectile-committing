@@ -12,6 +12,7 @@ use types::{Outcome, Settings, Store, Time};
 
 use crate::files;
 use crate::phones::Phone;
+use crate::questions::Question;
 
 /// What is dealt with this soon needs no notification: the user is at the computer.
 pub const GRACE: i64 = 4_000;
@@ -40,6 +41,17 @@ impl Note {
     pub fn message(&self) -> String {
         json!({ "about": self.about, "title": self.title, "text": self.text, "opens": self.opens }).to_string()
     }
+}
+
+/// That agents wait until the user says whether they go on. `None` where the settings want no notification.
+pub fn asked(question: &Question, settings: &Settings) -> Option<Note> {
+    let muted = question.home.as_ref().is_some_and(|home| settings.muted.contains(home));
+    (settings.notifications != Notifications::Off && !muted).then(|| Note {
+        about: format!("talk/{}", question.id),
+        title: question.title.into(),
+        text: short(&question.text, TEXT),
+        opens: "home".into(),
+    })
 }
 
 /// That another phone was paired. It comes whatever the settings say, because it may be a stranger's.
@@ -94,8 +106,34 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec
         Some(note(about, None, format!("{provider}: the {limit} is used up"), text, opens))
     });
 
+    let duels = types::blind::waiting(store).into_iter().filter_map(|(record, attempt)| {
+        let Content::Duel(duel) = &record.content else { return None };
+        let home = store.records.get(&duel.project).and_then(|record| match &record.content {
+            Content::Project(project) => Some(project.directory.as_str()),
+            _ => None,
+        });
+        let about = types::blind::note_name(record, attempt);
+        let text = match attempt.map(types::blind::letter) {
+            Some(letter) => format!("Attempt {letter} in a duel needs you."),
+            None => "All attempts in a duel are through, and you choose.".to_owned(),
+        };
+        loud(&home).then(|| note(about, home, "waits for you".into(), text, "home".into()))
+    });
+
+    let tasks = store.questions().into_iter().filter_map(|(record, event, session)| {
+        let home = store.records.get(&event.project).and_then(|record| match &record.content {
+            Content::Project(project) => Some(project.directory.as_str()),
+            _ => None,
+        });
+        let opens = session.map_or_else(|| "home".to_owned(), |session| format!("session/{session}"));
+        let about = types::question_name(record);
+        loud(&home).then(|| note(about, home, "waits for you".into(), event.text.clone(), opens))
+    });
+
     // A thread reports to its coordinator, which tells the user.
     let ended = store.all_conversations().into_iter().filter(|session| session.unread() && !store.works(&session.id));
+    // The user has just compared the attempts of a duel, and the choice shows them as conversations like any other.
+    let ended = ended.filter(|session| !types::blind::is_compared(&store.records, session));
     let ended = ended.filter_map(|session| {
         let idle = session.idle.filter(|idle| *idle >= since)?;
         let title = match session.outcome? {
@@ -122,7 +160,7 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec
         let opens = format!("message/{session}/{}", reminder.on.message);
         note(about, store.home(session), title.to_owned(), text.to_owned(), opens)
     });
-    requests.chain(limits).chain(ended).chain(reminders).collect()
+    requests.chain(limits).chain(duels).chain(tasks).chain(ended).chain(reminders).collect()
 }
 
 /// What each phone was told, kept for the next start.
@@ -241,6 +279,20 @@ mod tests {
 
     fn abouts(due: &[Due]) -> Vec<&str> {
         due.iter().map(|due| due.note.about.as_str()).collect()
+    }
+
+    #[test]
+    fn a_question_about_agents_is_told_as_the_settings_say() {
+        let home = Some("/work/lamp".to_owned());
+        let question =
+            Question { id: "1f".into(), title: "A lot", text: "Go on?".into(), session: "ses_a".into(), home };
+        let told = |notifications, muted: &[&str]| {
+            let muted = muted.iter().map(|home| (*home).to_owned()).collect();
+            super::asked(&question, &Settings { notifications, muted, ..Settings::default() })
+        };
+        assert_eq!(told(Notifications::Everything, &["/work/other"]).unwrap().about, "talk/1f");
+        assert_eq!(told(Notifications::Off, &[]), None);
+        assert_eq!(told(Notifications::Everything, &["/work/lamp"]), None);
     }
 
     #[test]
@@ -363,5 +415,131 @@ mod tests {
     fn a_long_text_is_cut_between_letters() {
         assert_eq!(short("a  b\nc", 9), "a b c");
         assert_eq!(short("żółwżółw", 5), "żółw…");
+    }
+
+    #[test]
+    fn a_worker_that_asks_waits_for_the_user_until_it_works_again() {
+        use types::agents::{Place, Update};
+        use types::tracker::{self, Asks, Author, Event, Happened, Task, TaskState, sample};
+        let worker = || Author::Agent("ses_w".into());
+        let task = |state, session: Option<&str>| {
+            Content::Task(Box::new(Task {
+                project: "project_1".into(),
+                issue: None,
+                goal: "Light it".into(),
+                agent: None,
+                model: None,
+                permissions: None,
+                place: Place::Folder("/work/lamp".into()),
+                check: String::new(),
+                state,
+                session: session.map(str::to_owned),
+                commits: Vec::new(),
+                pull_requests: Vec::new(),
+                position: 1.0,
+            }))
+        };
+        let event = |text: &str, asks| {
+            Content::Event(Event {
+                project: "project_1".into(),
+                task: Some("task_1".into()),
+                who: worker(),
+                what: Happened::Asked,
+                text: text.into(),
+                why: None,
+                asks,
+                leads_to: None,
+                at: 1,
+            })
+        };
+        let store = |state, session, asks| {
+            let mut store = Store::default();
+            let events = [("event_1", "Light it: Red?"), ("event_2", "Light it: Or blue?")];
+            let events =
+                events.into_iter().zip(2..).map(|((id, text), at)| sample(id, worker(), at, event(text, asks)));
+            for record in std::iter::once(sample("task_1", worker(), 1, task(state, session))).chain(events) {
+                store.records.apply(tracker::Update::Record(Box::new(record)));
+            }
+            store
+        };
+        let told = |store: &Store| -> Vec<(String, String)> {
+            wanted(store, &Settings::default(), 0, 10).into_iter().map(|note| (note.text, note.opens)).collect()
+        };
+        let mut waits = store(TaskState::NeedsUser, Some("ses_w"), Some(Asks::Answer));
+        assert_eq!(told(&waits), [("Light it: Or blue?".to_owned(), "session/ses_w".to_owned())], "only the newest");
+        waits.apply(Update::Works { session: "ses_w".into(), works: true });
+        assert_eq!(told(&waits), [], "it was answered");
+        let agrees = store(TaskState::NeedsUser, None, None);
+        assert_eq!(told(&agrees), [("Light it: Or blue?".to_owned(), "home".to_owned())]);
+        assert_eq!(told(&store(TaskState::NeedsUser, Some("ses_w"), None)), [], "an approval says it itself");
+        assert_eq!(told(&store(TaskState::Done, Some("ses_w"), Some(Asks::Answer))), []);
+        let off = Settings { notifications: Notifications::Off, ..Settings::default() };
+        assert!(wanted(&store(TaskState::NeedsUser, None, None), &off, 0, 10).is_empty());
+    }
+
+    #[test]
+    fn a_duel_says_that_it_waits_and_not_whose_an_attempt_is() {
+        use types::agents::Place;
+        use types::tracker::{self, Author, Duel, Task, TaskState, sample};
+        let mut store = Store::default();
+        let mut blind = types::Blind::default();
+        let model = |id: &str| types::ModelChoice { provider: "pond".into(), id: id.into(), effort: None };
+        let duel = Duel {
+            project: "project_1".into(),
+            task: "task_given".into(),
+            attempts: vec!["task_a".into(), "task_b".into()],
+            kind_of_work: "tests".into(),
+            choice: None,
+        };
+        let task = |state, session: &str| {
+            Content::Task(Box::new(Task {
+                project: "project_1".into(),
+                issue: None,
+                goal: "Light it".into(),
+                agent: None,
+                model: None,
+                permissions: None,
+                place: Place::Folder("/work/lamp".into()),
+                check: String::new(),
+                state,
+                session: Some(session.into()),
+                commits: Vec::new(),
+                pull_requests: Vec::new(),
+                position: 1.0,
+            }))
+        };
+        let mut hear = |store: &mut Store, id: &str, content| {
+            let record = sample(id, Author::User, 1, content);
+            let (told, _) = blind.hear_tracker(tracker::Update::Record(Box::new(record)));
+            told.into_iter().for_each(|update| store.records.apply(update));
+        };
+        hear(&mut store, "duel_1", Content::Duel(duel.clone()));
+        hear(&mut store, "task_a", task(TaskState::Done, "ses_duel_a"));
+        hear(&mut store, "task_b", task(TaskState::NeedsUser, "ses_duel_b"));
+        let failed = Session { model: Some(model("heron-2")), title: "Attempt A".into(), ..Session::default() };
+        let failed = Session { id: "ses_duel_a".into(), idle: Some(5), outcome: Some(Outcome::Failed), ..failed };
+        for update in blind.hear(Update::Session(Box::new(failed))) {
+            store.apply(update);
+        }
+        let texts = |store: &Store| -> Vec<String> {
+            wanted(store, &Settings::default(), 0, 10).into_iter().map(|note| note.text).collect()
+        };
+        assert_eq!(texts(&store), ["Attempt B in a duel needs you."], "nothing of one that is through already");
+        let through = sample("task_b", Author::User, 2, task(TaskState::Done, "ses_duel_b"));
+        let (told, _) = blind.hear_tracker(tracker::Update::Record(Box::new(through)));
+        told.into_iter().for_each(|update| store.records.apply(update));
+        assert_eq!(texts(&store), ["All attempts in a duel are through, and you choose."]);
+        // After the choice they are conversations like any other, and the user knows how they ended.
+        let decided = Duel { choice: Some(tracker::Verdict::Tie), ..duel };
+        let (told, said) = blind.hear_tracker(tracker::Update::Record(Box::new(sample(
+            "duel_1",
+            Author::User,
+            9,
+            Content::Duel(decided),
+        ))));
+        told.into_iter().for_each(|update| store.records.apply(update));
+        said.into_iter().for_each(|update| store.apply(update));
+        assert!(store.session("ses_duel_a").unwrap().unread());
+        assert_eq!(texts(&store), [""; 0]);
     }
 }

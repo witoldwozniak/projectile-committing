@@ -29,8 +29,21 @@ pub enum Item {
     Terminal { name: String },
     /// The chat of another session.
     Chat { session: String },
+    /// The results of a duel side by side, by the id of its record. Only the user opens it.
+    Duel { duel: String },
     /// The change that this request would make to a file.
     Asked { request: String, path: String },
+    /// A file that came with a message, or out of a step of it, such as a picture. Only the user opens it.
+    // The first windows that had it called it a picture, and a canvas can still hold one of theirs.
+    #[serde(alias = "picture")]
+    Attached {
+        session: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<String>,
+        /// Which of its files, from 0.
+        at: usize,
+    },
 }
 
 /// Whose sign-ins a web page gets.

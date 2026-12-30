@@ -1,5 +1,7 @@
 // Runs programs for the plugin: with a time limit, without input, and with no secret in what comes back.
 
+import { Forms, merged, type Range } from "./forms.ts"
+
 export type Env = Record<string, string | undefined>
 
 export interface Ran {
@@ -32,10 +34,16 @@ export async function run(command: string[], options: { cwd: string; env: Env; l
 	options.signal?.addEventListener("abort", end, { once: true })
 	try {
 		const most = options.most ?? KEPT
-		const [out, errors] = await Promise.all([text(child.stdout, most), text(child.stderr, most)])
+		const outputs = [new Output(child.stdout, most), new Output(child.stderr, most)] as const
 		await child.exited
+		// What it left behind has no limit.
+		clearTimeout(timer)
+		await through(outputs)
+		const [out, errors] = outputs
 		const hide = options.hide ?? []
-		return { ...(child.exitCode !== null && !late && { exit: child.exitCode }), out: hidden(out.kept, hide), errors: hidden(errors.kept, hide), late, cut: out.cut }
+		// One that was ended may have been in the middle of a word.
+		const whole = child.exitCode !== null && !late
+		return { ...(whole && { exit: child.exitCode! }), out: out.without(hide, whole), errors: errors.without(hide, whole), late, cut: out.cut }
 	} finally {
 		clearTimeout(timer)
 		options.signal?.removeEventListener("abort", end)
@@ -54,45 +62,111 @@ export function json<T>({ out, cut }: Ran): T | undefined {
 /** For what is read whole: nobody writes this much by hand. */
 export const PLENTY = 32 * 1024 * 1024
 
-async function text(stream: ReadableStream<Uint8Array>, most: number) {
-	const decoder = new TextDecoder()
-	let [kept, cut] = ["", false]
-	for await (const piece of stream) {
-		kept += decoder.decode(piece, { stream: true })
-		cut ||= kept.length > most
-		kept = kept.slice(-most)
+/** A shorter part of a secret says nothing, and could stand in any text. */
+const TELLING = 4
+
+/** What a program writes. It is read to its end, also when nobody looks at it any more: whoever writes where nobody reads is
+ * ended by that. */
+class Output {
+	kept = ""
+	cut = false
+	closed = false
+	readonly end: Promise<void>
+	#full = false
+
+	constructor(stream: ReadableStream<Uint8Array>, most: number) {
+		this.end = this.#read(stream, most)
+		// Whoever waits for it hears it. Later nobody does.
+		this.end.catch(() => {})
 	}
-	return { kept, cut }
+
+	async #read(stream: ReadableStream<Uint8Array>, most: number) {
+		const decoder = new TextDecoder()
+		for await (const piece of stream) {
+			if (this.#full) continue
+			this.kept += decoder.decode(piece, { stream: true })
+			this.cut ||= this.kept.length > most
+			this.kept = this.kept.slice(-most)
+		}
+		this.closed = true
+	}
+
+	/** What was kept, with the secrets hidden, also one of which only a part was kept. `whole`: the program ended by itself. */
+	without(secrets: string[], whole: boolean) {
+		const [bytes, forms] = [Buffer.from(this.kept), new Forms(secrets)]
+		const [before, after] = forms.cut(bytes, TELLING)
+		const ranges = forms.find(bytes, true).ranges
+		if (this.cut && before > 0) ranges.push([0, before])
+		if (!(this.closed && whole) && after > 0) ranges.push([bytes.length - after, bytes.length])
+		return replaced(bytes, merged(ranges)).toString()
+	}
+
+	/** Keeps nothing of what comes from now on. */
+	enough() {
+		this.#full = true
+	}
+}
+
+/** How often is waited for output that is still open, and how long each time. Bun has read all that a program wrote before it says
+ * that it ended, as far as run.test.ts can tell. This is for the case that it once hasn't: more than one wait, because after a
+ * moment in which the server did something else, the time is over before anything is read. */
+const WAITS = { times: 8, ms: 25 }
+
+/** Waits until all is read that a program wrote which has ended. Its output stays open when it left another one behind, such as
+ * a watcher that a hook of Git starts, and that one may run for ever. */
+async function through(outputs: readonly Output[]) {
+	const end = Promise.all(outputs.map(({ end }) => end))
+	for (let wait = 0; wait < WAITS.times && !outputs.every(({ closed }) => closed); wait++) await Promise.race([end, Bun.sleep(WAITS.ms)])
+	for (const output of outputs) output.enough()
 }
 
 /** What stands where a secret was. */
 export const HIDDEN = "[hidden]"
 
-/** What has to be hidden for a secret: itself, each line of one with several, and all of these as Base64, which is how a
- * sign-in is sent. Every other changed form of it isn't seen. */
-export function shapes(secret: string): string[] {
-	const lines = secret.split(/\r?\n/).filter((line) => line.trim().length >= 6)
-	const all = [secret, secret.trim(), ...(secret.trim().includes("\n") ? lines : [])]
-	return [...new Set([...all, ...all.flatMap(encoded)])].filter((shape) => shape.length > 0).sort((a, b) => b.length - a.length)
-}
-
-/** Shorter pieces of Base64 could stand in any text. */
-const SHORTEST = 8
-
-/** What a text has in it as Base64, wherever it stands in what was encoded: three bytes become four characters, so there
- * are three ways. The characters at both ends are left out, because they also depend on what stands beside it. */
-function encoded(text: string): string[] {
+/** `text` without the secrets, in all the forms that `forms.ts` knows. For many texts `Forms` is made only once. */
+export function hidden(text: string, secrets: string[] | Forms) {
 	const bytes = Buffer.from(text)
-	const found = [0, 1, 2].map((before) =>
-		Buffer.concat([Buffer.alloc(before), bytes])
-			.toString("base64")
-			.slice(Math.ceil((before * 8) / 6), Math.floor(((before + bytes.length) * 8) / 6)),
-	)
-	// The program `base64` begins a new line after 76 characters.
-	const lines = found[0]!.length > 76 ? found[0]!.match(/.{1,76}/g)! : []
-	return [...found, ...lines].filter((shape) => shape.length >= SHORTEST).flatMap((shape) => [shape, shape.replaceAll("+", "-").replaceAll("/", "_")])
+	const { ranges } = (secrets instanceof Forms ? secrets : new Forms(secrets)).find(bytes, true)
+	return ranges.length === 0 ? text : replaced(bytes, ranges).toString()
 }
 
-export function hidden(text: string, secrets: string[]) {
-	return secrets.flatMap(shapes).sort((a, b) => b.length - a.length).reduce((left, shape) => left.replaceAll(shape, HIDDEN), text)
+/** `value` with the secrets hidden in every text of it, also in what an error holds. Where there is something to hide it is a copy, and
+ * its errors keep their class, because OpenCode tells by that what they say. */
+export function hiddenIn<T>(value: T, forms: Forms): T {
+	const copies = new Map<object, object>()
+	let found = false
+	const of = (one: unknown): unknown => {
+		if (typeof one === "string") {
+			const text = hidden(one, forms)
+			found ||= text !== one
+			return text
+		}
+		if (typeof one !== "object" || one === null) return one
+		const kind = Object.getPrototypeOf(one)
+		// Others, such as a date, aren't whole without what they keep inside. `_tag`: those of the library that OpenCode is made with.
+		if (!Array.isArray(one) && !(one instanceof Error) && kind !== Object.prototype && kind !== null && typeof (one as { _tag?: unknown })._tag !== "string") return one
+		const before = copies.get(one)
+		if (before) return before
+		const copy: object = Array.isArray(one) ? [] : Object.create(kind)
+		copies.set(one, copy)
+		for (const name of Reflect.ownKeys(one)) {
+			const { ...property } = Object.getOwnPropertyDescriptor(one, name)!
+			if ("value" in property) property.value = of(property.value)
+			Object.defineProperty(copy, name, property)
+		}
+		return copy
+	}
+	const all = of(value) as T
+	return found ? all : value
+}
+
+/** `bytes` with `[hidden]` in place of the ranges, which are in order. */
+export function replaced(bytes: Buffer, ranges: Range[]) {
+	const pieces: Buffer[] = []
+	let at = 0
+	for (const [from, to] of ranges) {
+		pieces.push(bytes.subarray(at, from), Buffer.from(HIDDEN))
+		at = to
+	}
+	return Buffer.concat([...pieces, bytes.subarray(at)])
 }

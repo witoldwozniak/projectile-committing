@@ -83,6 +83,17 @@ iPhone keeps them back. When you answer within four seconds, none is sent.
 `projectile-committing-phone phones` lists the paired phones, and `remove NAME` locks one out at once. A pairing ends by
 itself after 400 days.
 
+**To get rid of the phone's part**, stop the team, and then:
+
+```sh
+sudo tailscale serve reset
+rm -f ~/.local/share/projectile-committing/{phones,phone-serve,phone-told,phone-push-key}.json
+rm -f ~/.local/share/projectile-committing/app/bin/projectile-committing-phone
+```
+
+The first line ends everything that Tailscale serves from this computer, so leave it out if there is more than this. No phone
+gets in after that, and the next `bun run install-app` leaves the phone's part out.
+
 ## With a server of your own
 
 In place of Tailscale, a server of your own can sign you in first. The computer opens a tunnel to it, such as `ssh -R
@@ -107,6 +118,8 @@ looked at, so a mistake there isn't enough to get in.
 | Other websites | `Origin` and `Sec-Fetch-Site` have to be our own page's, `Host` one of the addresses, and the cookie is `SameSite=Strict`, `HttpOnly` and `Secure`. WebSockets are refused |
 | A page in an answer | Answers may run nothing (`Content-Security-Policy: sandbox`), and the page loads nothing from elsewhere |
 | Too much of what OpenCode can do | Only the calls in `src/calls.rs` are passed on, only for folders that OpenCode has a project or conversation in, and never those for terminals, commands, sign-ins and settings, nor going back in a conversation, which can change files. A message can bring files, but no address of one: OpenCode would show what is in any file of the user's. Web pages and terminals can't be put on the computer's display. Keys, and whatever else can hold a secret, are taken out of the lists of providers and settings. What is refused stands in the terminal |
+| Too much of what the window keeps | `window.json` also holds what the user typed and didn't send. Only the colors of the projects are taken out of it, for folders that OpenCode has, and what is said about a mistake in the file never quotes it |
+| Too much of what the program that delivers takes | On its socket it takes any answer, also that a new phone is the user's. So `src/questions.rs` hands on one question only, whether agents that write to each other a lot go on, and takes only its two answers. A phone names a question by a random number that counts while that question is open, and never what the other program calls it |
 | Another program that took the tracker's port | The tracker's token goes out only on a connection on which the tracker proved who it is ([format/README.md](../../format/README.md)) |
 | Being used to call others | Notifications go only to the services of Apple, Google, Mozilla and Microsoft |
 
@@ -138,8 +151,13 @@ All are in `~/.local/share/projectile-committing`, for the user only:
 
 ## Notifications
 
-`src/notes.rs` says what is told: what waits for four seconds without being dealt with, and as the window's settings say, what
-failed or finished. That another phone was paired is told whatever they say. A phone can't take one back that was answered elsewhere, so the app closes it when it is opened.
+`src/notes.rs` says what is told: what waits for four seconds without being dealt with, also a Worker's question about its task and whether agents that write to each other a
+lot go on, and as the window's settings say, what
+failed or finished. That another phone was paired is told whatever they say. A phone can't take one back that was answered
+elsewhere, so the app closes it when it is opened.
+
+When the program is stopped while it sends, it ends only once that is written down, so nothing rings again after the next
+start. Killed or crashed in that moment, it sends that one again. Whether agents go on is told again after a start, when it is still open.
 
 ## Work on it
 

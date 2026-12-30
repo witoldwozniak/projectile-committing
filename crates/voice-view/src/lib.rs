@@ -58,9 +58,9 @@ pub struct State {
     restored: bool,
     /// The program has the microphone open.
     microphone: bool,
-    held: bool,
-    /// It was held for as long as one message can be. Until it was let go, it counts for nothing: something may lie on it.
-    stuck: bool,
+    held: Option<By>,
+    /// What was held for as long as one message can be. Until it was let go, it counts for nothing: something may lie on it.
+    stuck: Vec<By>,
     /// Another window listens, for the thread with this name, or without one because the user dictates there.
     elsewhere: Option<Option<String>>,
     /// Whether the settings stand over the bar.
@@ -184,7 +184,7 @@ fn stop<H: VoiceHost>(s: &mut H, session: &str, tx: &mut Tx) {
     voice.listening = None;
     voice.heard = None;
     voice.said.clear();
-    (voice.held, voice.open, voice.unsure, voice.elsewhere) = (false, false, false, None);
+    (voice.held, voice.open, voice.unsure, voice.elsewhere) = (None, false, false, None);
 }
 
 /// Something that the user didn't type. The agent reads it with their next words.
@@ -241,7 +241,7 @@ pub fn hear_voice<H: VoiceHost>(s: &mut H, tell: Tell, tx: &mut Tx) {
         Tell::TooLong => {
             // The key has to be pressed again. One that is still held repeats itself.
             let voice = s.voice_mut();
-            voice.stuck = std::mem::take(&mut voice.held);
+            voice.stuck.extend(voice.held.take());
             s.say("You talked for as long as one message can be. It was sent, and the microphone is closed.".into());
         }
         Tell::Locked => {
@@ -401,12 +401,14 @@ fn start<H: VoiceHost>(s: &mut H, session: &str, text: String) {
     let voice = s.voice_mut();
     voice.agent_knows = true;
     voice.starting.insert(session.to_owned(), Vec::new());
+    let title = s.starts_as(session);
     let prompt = s.message(session, format!("{LISTENED_TO}\n\n{text}"));
     remember(s, session, &prompt);
     s.send(Command::Start(Box::new(Start {
         session: session.to_owned(),
         place: types::agents::Place::Folder(draft.directory),
         parent: None,
+        title,
         permissions: prompt.permissions,
         prompt,
     })));
@@ -506,25 +508,27 @@ pub fn poll<H: VoiceHost>(s: &mut H, tx: &mut Tx) -> bool {
 pub fn key<H: VoiceHost>(s: &mut H, key: &KeyEvent, _: &mut Tx) -> bool {
     let holds = key.key == HOLD && can_hold(s);
     if holds {
-        hold(s, true);
+        hold(s, By::Key);
     }
     holds
 }
 
 /// The same for a key that was let go, from `El::on_key_up` at the root of the window.
 pub fn key_up<H: VoiceHost>(s: &mut H, key: &KeyEvent, _: &mut Tx) -> bool {
-    let counts = key.key == HOLD && (s.voice().held || s.voice().stuck);
-    if counts {
-        hold(s, false);
-        s.voice_mut().stuck = false;
-    }
-    counts
+    let by = if key.key == HOLD {
+        By::Key
+    } else if is_space(key) {
+        By::Space
+    } else {
+        return false;
+    };
+    let_go(s, by)
 }
 
 /// The window got or lost the focus. A key that is let go elsewhere is never told, so that counts as letting go.
 pub fn focus<H: VoiceHost>(s: &mut H, focused: bool) {
-    if !focused {
-        hold(s, false);
+    if !focused && s.voice_mut().held.take().is_some() {
+        s.ask_voice(Ask::Hold { down: false });
     }
 }
 
@@ -533,12 +537,40 @@ fn can_hold<H: VoiceHost>(s: &H) -> bool {
     voice.session.is_some() && voice.setup.as_ref().is_some_and(|setup| setup.choices.hold)
 }
 
-fn hold<H: VoiceHost>(s: &mut H, down: bool) {
-    if down && s.voice().stuck {
+/// What is held to talk. Only letting go of the same ends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    /// [`HOLD`], anywhere in the window.
+    Key,
+    /// Space, while the button has the keyboard.
+    Space,
+    /// The pointer on the button.
+    Pointer,
+}
+
+fn is_space(key: &KeyEvent) -> bool {
+    matches!(&key.key, Key::Text(text) if text == " ")
+}
+
+fn hold<H: VoiceHost>(s: &mut H, by: By) {
+    let voice = s.voice_mut();
+    // A key that is held repeats itself.
+    if voice.held.is_some() || voice.stuck.contains(&by) {
         return;
     }
-    // A key that is held repeats itself.
-    if std::mem::replace(&mut s.voice_mut().held, down) != down {
-        s.ask_voice(Ask::Hold { down });
+    voice.held = Some(by);
+    s.ask_voice(Ask::Hold { down: true });
+}
+
+/// Returns whether it was held.
+fn let_go<H: VoiceHost>(s: &mut H, by: By) -> bool {
+    let voice = s.voice_mut();
+    let was_stuck = voice.stuck.contains(&by);
+    voice.stuck.retain(|stuck| *stuck != by);
+    let held = voice.held == Some(by);
+    if held {
+        voice.held = None;
+        s.ask_voice(Ask::Hold { down: false });
     }
+    held || was_stuck
 }

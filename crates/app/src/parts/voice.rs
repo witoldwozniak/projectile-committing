@@ -16,7 +16,7 @@ use voice_view::{State, VoiceHost};
 use voice_wire::one::{self, Only, Taken, Who};
 use voice_wire::{Ask, Program, State as Now, Tell};
 
-use crate::app::{App, Page};
+use crate::app::App;
 
 /// The program's file, which is installed beside the window's own.
 const PROGRAM: &str = "projectile-committing-voice";
@@ -178,12 +178,13 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     // The text box is back, and with it the keyboard.
     let now = s.voice.state.session().map(str::to_owned);
     let was = std::mem::replace(&mut s.voice.was, now.clone());
-    let back = was.filter(|was| now.is_none() && s.page == Page::Talk && was == s.here());
-    if let Some(here) = back
-        && !super::approvals::waits(s)
+    let back = was.filter(|was| now.is_none() && s.chats().contains(was));
+    if let Some(there) = back
+        && !super::approvals::waits(s, &there)
+        && let Some(draft) = s.text_box.state.draft_mut(&there)
     {
-        s.writing_mut().edit.focused = true;
-        text_box::focus(&here, tx);
+        draft.edit.focused = true;
+        text_box::focus(&there, tx);
     }
     changed
 }
@@ -214,15 +215,12 @@ pub fn end(s: &mut App, tx: &mut Tx) {
     voice_view::end(s, tx);
 }
 
-/// Whether the open thread is switched to voice, so that the bar stands in the place of its text box.
-pub fn is_on(s: &App) -> bool {
-    s.voice.state.session() == Some(s.here())
+/// Whether `session` is switched to voice, so that the bar stands in the place of its text box.
+pub fn is_on(s: &App, session: &str) -> bool {
+    s.voice.state.session() == Some(session)
 }
 
-/// The bar of the open thread.
-pub fn view(s: &App) -> Option<El> {
-    voice_view::view(s, s.here())
-}
+pub use voice_view::view;
 
 /// The line for every place where the bar isn't, while voice is on. With the microphone closed it says so, and otherwise it
 /// is free for [`sign`]. It is there all the time, so that the page doesn't jump whenever a key is held. `bar`: the bar is on

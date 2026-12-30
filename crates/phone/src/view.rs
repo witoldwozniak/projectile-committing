@@ -20,6 +20,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     cx.zoom(s.scale);
     let [top, right, bottom, left] = cx.safe_area();
     let look = &s.look;
+    look::rings(look, cx);
     let page = match s.tab {
         Tab::Home => home(s),
         Tab::Projects => projects_and_channels(s),
@@ -50,24 +51,28 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     projects::with_layers(s, window).children(over)
 }
 
+/// One line about something that is wrong.
+fn alert(s: &App, key: &str, words: String) -> El {
+    let look = &s.look;
+    let words = rune::text(words).font(text::SMALL).color(look.text).wrap_anywhere().grow(1.0).min_w(0.0);
+    row()
+        .key(key.to_owned())
+        .role("alert")
+        .w_full()
+        .min_h(32.0)
+        .shrink_by(0.0)
+        .items_center()
+        .px(space::L)
+        .py(space::XS)
+        .fill(look.raised)
+        .transition(motion::arrive())
+        .child(words)
+}
+
 /// What is wrong, one line each. Only what doesn't mend by itself can be closed.
 fn notes(s: &App) -> Vec<El> {
     let look = &s.look;
-    let line = |key: &str, words: String| {
-        let words = rune::text(words).font(text::SMALL).color(look.text).wrap_anywhere().grow(1.0).min_w(0.0);
-        row()
-            .key(key.to_owned())
-            .role("alert")
-            .w_full()
-            .min_h(32.0)
-            .shrink_by(0.0)
-            .items_center()
-            .px(space::L)
-            .py(space::XS)
-            .fill(look.raised)
-            .transition(motion::arrive())
-            .child(words)
-    };
+    let line = |key: &str, words: String| alert(s, key, words);
     let away = s.unreachable().map(|words| line("unreachable", words));
     let trouble = s.trouble().iter().enumerate().map(|(at, words)| line(&format!("trouble-{at}"), words.clone()));
     let problem = s.problem.clone().map(|words| {
@@ -80,7 +85,7 @@ fn notes(s: &App) -> Vec<El> {
 
 fn tabs(s: &App) -> El {
     let look = &s.look;
-    let waiting = s.store().requests().len();
+    let (waiting, unsure) = (projects::waiting(s), projects::waiting_unsure(s));
     // A reply in the open conversation is on screen, or one touch away.
     let news = s.store().all_conversations().iter().any(|session| {
         matches!(s.state(&session.id), State::NewReply | State::Failed) && s.session() != Some(&session.id)
@@ -104,12 +109,21 @@ fn tabs(s: &App) -> El {
             .child(rune::text(name.to_owned()).font(text::SMALL).color(color))
             .on_press(move |s: &mut App, tx: &mut Tx| s.turn_to(tab, tx))
     };
-    let count = (waiting > 0).then(|| {
-        let number = rune::text(waiting.to_string()).font(text::BADGE).color(look.on_fill);
-        el().min_w(16.0).h(16.0).px(space::XS).radius(8.0).center().fill(look.news).child(number)
+    // As on the icon beside the projects. A phone that was just unlocked doesn't know yet whether there is more.
+    let words = match (waiting, unsure) {
+        (0, false) => None,
+        (0, true) => Some("?".to_owned()),
+        (10.., _) => Some("9+".to_owned()),
+        (_, true) => Some(format!("{waiting}+")),
+        (_, false) => Some(waiting.to_string()),
+    };
+    let count = words.map(|words| {
+        let (fill, color) = if waiting > 0 { (look.news, look.on_fill) } else { (look.muted, look.side) };
+        let number = rune::text(words).font(text::BADGE).color(color).nowrap();
+        el().min_w(16.0).h(16.0).px(space::XS).radius(8.0).center().fill(fill).child(number)
     });
     let dot = news.then(|| el().size(8.0, 8.0).radius(4.0).fill(look.text));
-    let waits = if waiting > 0 { format!("Home, {waiting} wait for you") } else { "Home".to_owned() };
+    let waits = projects::waiting_words(s).map_or_else(|| "Home".to_owned(), |words| format!("Home, {words}"));
     let projects = if news { "Projects, something is new" } else { "Projects" };
     row()
         .key("tabs")
@@ -130,7 +144,7 @@ fn home(s: &App) -> El {
     if s.has_no_projects() {
         return empty(s, NO_PROJECTS).fill(s.look.chat);
     }
-    projects::view_page(s, Places::default()).fill(s.look.chat)
+    projects::view_page(s, Places { duels: duel::glance(s), ..Places::default() }).fill(s.look.chat)
 }
 
 /// The strip of projects, and beside it the channels of one.
@@ -148,7 +162,7 @@ fn projects_and_channels(s: &App) -> El {
 }
 
 fn empty(s: &App, words: &str) -> El {
-    let words = rune::text(words.to_owned()).font(text::BODY).color(s.look.muted);
+    let words = rune::text(words.to_owned()).key("empty").font(text::BODY).color(s.look.muted).wrap();
     col().w_full().h_full().center().padding(space::XL).child(words)
 }
 
@@ -178,6 +192,7 @@ fn chat(s: &App) -> El {
         None if s.writes(session) => text_box::view(s, session),
         None => projects::thread_foot(s, session),
     };
+    let trouble = s.chat_trouble(session).into_iter().enumerate();
     col()
         .key("chat")
         .role("main")
@@ -185,6 +200,7 @@ fn chat(s: &App) -> El {
         .child(heading(s, session))
         .child(look::line_across(look))
         .child(conversation::view(s, session))
+        .children(trouble.map(|(at, words)| alert(s, &format!("chat-trouble-{at}"), words)))
         .child(foot)
 }
 

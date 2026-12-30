@@ -112,6 +112,7 @@ fn shown(at: Time) -> Shown {
     Shown {
         at,
         window: [1000.0, 500.0],
+        larger: 1.0,
         directory: HOME.into(),
         views: vec![
             View { rect: [100.0, 100.0, 400.0, 400.0], what: lines },
@@ -234,6 +235,17 @@ fn a_window_of_another_size_has_no_place() {
     let taller = |more: f32| record([Shown { window: [1000.0, 500.0 - more], ..shown(START) }]);
     assert_eq!(line_of(place_of(THIRD, "circle", &taller(0.6))), (3, 3), "rounded");
     assert_eq!(place_of(THIRD, "circle", &taller(28.0)), Err(Why::Size));
+}
+
+/// Hex measures in the desktop's points, and the window is drawn in larger ones.
+#[test]
+fn a_window_that_is_drawn_larger_is_as_large_as_the_desktop_says() {
+    let drawn = |larger: f32, window: [f32; 2]| record([Shown { larger, window, ..shown(START) }]);
+    let views = |by: f32| [1000.0 / by, 500.0 / by];
+    assert_eq!(place_of(THIRD, "circle", &drawn(1.25, views(1.0))), Err(Why::Size));
+    // Around the third line again: from the left 150 to 400 and from the top 135 to 165, in the larger points.
+    let third = [150.0 / 800.0, 135.0 / 400.0, 400.0 / 800.0, 165.0 / 400.0];
+    assert_eq!(line_of(place_of(third, "circle", &drawn(1.25, views(1.25)))), (3, 3));
 }
 
 #[test]
@@ -560,7 +572,14 @@ fn a_folder_that_cannot_be_read_is_said_once() {
 
 fn window(place: At) -> Window {
     let mut stage = Stage::new(crate::scenes::here::Part::default(), Look::dark(), &recordings::lighthouse(), place);
-    let draft = |session: &str| Draft { session: session.into(), directory: HOME.into(), words: None, unsent: false };
+    let draft = |session: &str| Draft {
+        session: session.into(),
+        directory: HOME.into(),
+        words: None,
+        unsent: false,
+        was_in: None,
+        replaces: false,
+    };
     stage.drafts = vec![draft(ROOT), draft("ses_other")];
     stage.now = START;
     stage.part.record = record([shown(START - 1000)]);

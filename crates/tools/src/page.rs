@@ -2,16 +2,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use look::{Look, Mark, corner, size, space, text};
+use look::{Look, Mark, Ringed, corner, size, space, text};
 use rune::{El, ScrollSpec, Tx, col, el, row, spacer};
 use rune_kit::{Switch, TextInput};
+use serde_json::json;
 use types::{AGENTS_TOKEN, ProjectCommand, Reach, Secret, Setup};
 
-use crate::found::{EnvrcState, Found, Source, Trouble};
+use crate::found::{EnvrcState, Found, Kind, PassState, Source, Trouble};
 use crate::write::{self, Block};
-use crate::{Run, State, ToolsHost, change, change_all, known, rules, secretish};
+use crate::{Run, State, ToolsHost, change, change_all, decide, known, rules, secretish};
 
-const WIDTH: f32 = 960.0;
+pub(crate) const WIDTH: f32 = 960.0;
 pub const REACHES: [(Reach, &str, &str); 4] = [
     (Reach::Freely, "freely", "Freely"),
     (Reach::LookOnly, "look", "Look only"),
@@ -23,22 +24,39 @@ pub const REACHES: [(Reach, &str, &str); 4] = [
 const LIMITS: &[&str] = &[
     "Reading a command's text is a help against mistakes, not a wall. Two limits are firm. A tool that is set to \"Not at all\" is replaced by a program that only says no, wherever a command calls it by its name. And a secret that isn't set here isn't handed over.",
     "Before a command runs, the app looks in its text for the tools above and for what the server's settings deny: also behind `sudo`, `sh -c`, a full path, a pipe or a second line. When the text doesn't say what will run, it asks. A variable further back isn't seen: `B=main; git push origin $B` passes a denial of `git push * main`.",
-    "It doesn't look into files. An agent can write a script and run it, and nothing in that script is compared with these limits. The same goes for recipes, for code in other languages such as Python, which could also change this setup, and for programs that start others by themselves, such as `make`, `tmux` or `git` with a pager of its own.",
+    "It doesn't look into files. An agent can write a script and run it, and nothing in that script is compared with these limits. The same goes for recipes, for code in other languages such as Python, and for programs that start others by themselves, such as `make`, `tmux` or `git` with a pager of its own. Such a script can read and change whatever you can, also the folders of this app with its sign-ins.",
+    "What stands on this page changes only here. When a program changes the file behind it, nothing is taken over, and you are asked. While the app is off, a program could also change what the app remembers, and then nobody notices. Only a sandbox around agents' commands would prevent all of that.",
     "No agent may use OpenCode's own program, because it signs in to the server as the user: it could answer its own approvals. Nor may it use `projectile-committing-phone`, because a phone that it pairs could do the same. A script that starts one of them by its full path still gets around that, and so does a script in `package.json` that does, or a program that reads the server's password by itself, such as OpenCode's own library: `Service.discover()` in `bun -e`.",
     "Agents can't use OpenCode's tools to read the threads of other projects, write to them or start one there. But OpenCode runs their commands as you, so a program could still read files of other projects.",
     "The stricter rule always wins. When a thread asks for everything, it also asks for a tool that is free here, and \"Allow always\" on a request doesn't change what is set here.",
-    "Secrets are hidden in what a command prints, as they are and as Base64. In any other changed form they aren't. An agent can still read every secret its thread was given, and could write it to a file or send it somewhere.",
-    "An automation isn't given secrets, because what it prints can't be kept clean of them. Their variables aren't set there. It is asked for once, when it is made, and goes on also when its tool is limited later.",
+    "Secrets are hidden in what a command prints, as they are and in the forms that programs print by themselves, such as hex and Base64. That is against accidents: changed in another way, or in pieces, they show. An agent can still read every secret its thread was given, and could write it to a file or send it somewhere.",
+    "An automation isn't given secrets, because what it prints can't be kept clean of them. Their variables aren't set there. It is asked for once, when it is made, and goes on also when its tool is limited later. Only one that a Worker made is held back once its task ended.",
+    "Agents use `pass-cli` with their own sign-in, and never with yours: a command that calls it by its path or names its variables is refused, and one that starts a clean shell for it is asked for. One that hides its name, and a script that calls it by its full path, aren't seen.",
     "While a secret can't be read, no command of an agent runs in the project. And files that an allowed `.envrc` loads count at once when they change, without being allowed again.",
 ];
+
+fn page<'a, H: ToolsHost>(s: &'a H, home: Option<&str>) -> Page<'a, H> {
+    Page { s, look: s.look(), home: home.map(str::to_owned), setup: setup_of(s, home), found: found_of(s, home) }
+}
+
+/// The section with the secrets alone, for its scenes.
+pub(crate) fn secrets_of<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
+    page(s, home).secrets()
+}
+
+/// The section with the variables alone, for its scene.
+pub(crate) fn variables_of<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
+    page(s, home).variables()
+}
 
 /// The page for all projects, or for the project in the folder `home`.
 pub fn view<H: ToolsHost>(s: &H, home: Option<&str>) -> El {
     let look = s.look();
-    let page = Page { s, look, home: home.map(str::to_owned), setup: setup_of(s, home), found: found_of(s, home) };
+    let page = page(s, home);
     let sections = [
         page.differs(),
         page.troubles(),
+        page.held(),
         Some(page.tools()),
         Some(page.variables()),
         Some(page.secrets()),
@@ -149,22 +167,77 @@ impl<H: ToolsHost> Page<'_, H> {
         Some(self.alert("setup-problems", lines.collect()))
     }
 
-    /// Something else changed the setup: the user puts it back or keeps it.
+    /// Something else wrote into the setup: the user drops that or takes it over.
     fn differs(&self) -> Option<El> {
         let differs = self.s.differs()?;
         let look = self.look;
-        let back = small_button(look, "put-back", "Put mine back").on_press(|s: &mut H, _: &mut Tx| {
+        let back = small_button(look, "put-back", "Leave mine").on_press(|s: &mut H, _: &mut Tx| {
             s.put_back();
             s.tools_mut().asked.clear();
         });
         let keep = differs.can_stay.then(|| {
-            small_button(look, "keep-it", "Keep what is there now").on_press(|s: &mut H, _: &mut Tx| {
+            small_button(look, "keep-it", "Take it over").on_press(|s: &mut H, _: &mut Tx| {
                 s.keep_it();
                 s.tools_mut().asked.clear();
             })
         });
-        let says = words(differs.says, text::BODY, look.text).w_full().wrap_anywhere();
-        Some(self.alert("setup-differs", vec![says, row().gap(space::S).child(back).children(keep)]))
+        let small = |says: String| words(says, text::SMALL, look.muted).w_full().wrap_anywhere();
+        let says = words(differs.says.clone(), text::BODY, look.text).w_full().wrap_anywhere();
+        // The first ones are in the sentence already.
+        let listed = differs.listed();
+        let listed = listed.iter().skip(if listed.len() > 8 { 0 } else { listed.len() }).cloned().map(small);
+        let about = "Did you edit the file yourself? Then take it over. If not, a program did, maybe one that an agent started. All that it wrote is in ~/.config/projectile-committing/setups.outside.json until you decide.";
+        let buttons = row().gap(space::S).child(back).children(keep);
+        let lines = [says].into_iter().chain(listed).chain([small(about.into()), buttons]);
+        Some(self.alert("setup-differs", lines.collect()))
+    }
+
+    /// Automations of ended tasks: only the user lets them go on.
+    fn held(&self) -> Option<El> {
+        let look = self.look;
+        let home = self.home.as_ref()?;
+        let held = &self.found()?.held;
+        let rows = held.iter().map(|one| {
+            let goal = one.goal.as_ref().map_or("a task that was removed".into(), |goal| format!("the task \"{goal}\""));
+            let kind = match (one.kind, &one.to) {
+                (Kind::Shell, _) => "A command",
+                (Kind::Code, _) => "A script",
+                (Kind::Prompt, Some(_)) => "A message to a conversation",
+                (Kind::Prompt, None) => "A message that starts a new conversation each time. An empty one is still made at each run, until you delete this",
+            };
+            let about = format!("{kind}, {}. Made for {goal}. {}", one.when, one.why);
+            let runs = words(one.runs.clone(), text::CODE, look.text).w_full().wrap_anywhere();
+            let id = one.id.clone();
+            let buttons = if self.s.tools().deleting.as_ref() == Some(&one.id) {
+                let home = home.clone();
+                let delete = small_button(look, &format!("delete-for-good-{id}"), "Delete it for good").on_press({
+                    let id = id.clone();
+                    move |s: &mut H, _: &mut Tx| decide(s, &home, "delete_automation", json!({ "id": id }))
+                });
+                let keep = small_button(look, &format!("keep-automation-{id}"), "Keep it")
+                    .on_press(|s: &mut H, _: &mut Tx| s.tools_mut().deleting = None);
+                let asks = words("This can't be taken back.".into(), text::SMALL, look.waits).nowrap();
+                row().items_center().gap(space::S).child(asks).child(delete).child(keep)
+            } else {
+                let (home, saw) = (home.clone(), json!({ "id": id, "runs": one.runs, "to": one.to, "when": one.when, "why": one.why, "mark": one.mark }));
+                let go = small_button(look, &format!("let-go-{id}"), "Let it go on")
+                    .on_press(move |s: &mut H, _: &mut Tx| decide(s, &home, "let_go", saw.clone()));
+                let key = format!("delete-automation-{id}");
+                let delete = small_button(look, &key, "Delete it")
+                    .on_press(move |s: &mut H, _: &mut Tx| s.tools_mut().deleting = Some(id.clone()));
+                row().items_center().gap(space::S).child(go).child(delete)
+            };
+            col()
+                .key(format!("held-{}", one.id))
+                .w_full()
+                .gap(space::XS)
+                .child(words(one.name.clone(), text::BODY, look.text).w_full().wrap_anywhere())
+                .child(words(about, text::SMALL, look.muted).w_full().wrap_anywhere())
+                .child(col().w_full().fill(look.sunken).radius(corner::ROW).padding(space::S).child(runs))
+                .child(buttons)
+        });
+        let about = "Workers made them for tasks that ended since, or that were given less. They don't run until you let them. One that was running just then goes to its end.";
+        (!held.is_empty()).then(|| self.section("Automations that are held back", about, rows.collect(), None))
     }
 
     fn alert(&self, key: &str, lines: Vec<El>) -> El {
@@ -271,7 +344,7 @@ impl<H: ToolsHost> Page<'_, H> {
                 .label(format!("{name}: {label}"))
                 .a11y_selected(on)
                 .focusable(true)
-                .focus_ring(2.0, 0.0, look.accent)
+                .ring(look)
                 .h(24.0)
                 .px(space::S)
                 .center()
@@ -351,16 +424,44 @@ impl<H: ToolsHost> Page<'_, H> {
             .child(words(file.rsplit('/').next().unwrap_or_default().to_owned(), text::CODE, look.text).nowrap())
             .child(look::mark(look, mark, says))
             .child(spacer());
-        Some(if envrc.state == EnvrcState::Blocked {
-            let folder = file.rsplit_once('/').map_or(".", |(folder, _)| folder);
-            let run = allow(folder);
-            line.child(
-                small_button(look, "envrc-allow", "Read and allow")
-                    .on_press(move |s: &mut H, tx: &mut Tx| s.terminal(run.clone(), tx)),
-            )
-        } else {
-            line
-        })
+        if envrc.state != EnvrcState::Blocked {
+            return Some(line);
+        }
+        let (Some(content), Some(mark)) = (&envrc.text, &envrc.mark) else {
+            let says = "It is too long to be shown here, or it isn't text, so it can't be allowed.";
+            let says = words(says.into(), text::SMALL, look.waits).w_full().wrap();
+            return Some(col().w_full().gap(space::XS).child(line).child(says));
+        };
+        let sees = (file.clone(), mark.clone());
+        // One that changed since is read again.
+        if self.s.tools().reading.as_ref() != Some(&sees) {
+            let read = small_button(look, "envrc-read", "Read and allow");
+            return Some(
+                line.child(read.on_press(move |s: &mut H, _: &mut Tx| s.tools_mut().reading = Some(sees.clone()))),
+            );
+        }
+        let (shown, odd) = plain(content);
+        let careful = (odd > 0).then(|| {
+            let says = format!("Careful: signs in this file that are no plain text: {odd}. They stand here as \\u{{…}}, because they could hide what the file does. Letters with accents look like that too.");
+            words(says, text::SMALL, look.waits).w_full().wrap()
+        });
+        let shown = words(shown, text::CODE, look.text).w_full().wrap_anywhere();
+        let shown =
+            col().key("envrc-text").w_full().fill(look.sunken).radius(corner::ROW).padding(space::S).child(shown);
+        let home = self.found()?.home.clone();
+        let input = json!({ "file": file, "mark": mark });
+        let allow = small_button(look, "envrc-allow", "Allow just this").on_press(move |s: &mut H, _: &mut Tx| {
+            s.tools_mut().reading = None;
+            decide(s, &home, "allow_envrc", input.clone());
+        });
+        let close =
+            small_button(look, "envrc-close", "Not now").on_press(|s: &mut H, _: &mut Tx| s.tools_mut().reading = None);
+        let about = format!(
+            "This is all of {file}. Once you allow it, it runs before each command of an agent here, as you. When it changes, you are asked again, but not when a file changes that it loads."
+        );
+        let about = words(about, text::SMALL, look.muted).w_full().wrap_anywhere();
+        let buttons = row().gap(space::S).child(allow).child(close);
+        Some(col().w_full().gap(space::XS).child(line).children(careful).child(shown).child(about).child(buttons))
     }
 
     fn secrets(&self) -> El {
@@ -391,9 +492,78 @@ impl<H: ToolsHost> Page<'_, H> {
                 Ok(())
             },
         );
-        let about = "Only where each one is in Proton Pass. The app reads it when a thread starts and never stores or shows it. Agents have a sign-in of their own there, made with `pass-cli agent create`, which opens only the vaults you pick.";
-        let add = col().w_full().gap(space::XS).child(add).children(self.agents_token());
+        let about = "Only where each one is in Proton Pass. The app reads it when a thread starts and never stores or shows it. Agents have a sign-in of their own there, which the page \"Set up\" makes. It opens what stands here and nothing else.";
+        let add = col().w_full().gap(space::XS).children(self.sign_in()).child(add).children(self.agents_token());
         self.section("Secrets", about, rows, Some(add))
+    }
+
+    /// How it is with the agents' sign-in at Proton Pass. When something is missing, the way to the page that makes one stands
+    /// here, before a secret that nobody can read stops every command.
+    fn sign_in(&self) -> Option<El> {
+        let look = self.look;
+        let Found { pass, home, .. } = self.found()?;
+        let fields = &self.s.tools().fields;
+        let adds = ["secret-name", "secret-place"].iter().any(|name| !fields.text(name).is_empty());
+        let needed = adds || !self.setup.secrets.is_empty();
+        let small = |says: String, color| words(says, text::SMALL, color).w_full().wrap_anywhere();
+        let closed: Vec<&str> = self
+            .setup
+            .secrets
+            .iter()
+            .filter(|(_, secret)| pass.is_closed(secret.reference()))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let stops = "no command of an agent runs where a secret is set";
+        let warns = match pass.state {
+            PassState::Works if !closed.is_empty() => {
+                let closed = closed.join(", ");
+                format!(
+                    "Agents can't open {closed} yet, and until then {stops}. One click on the page \"Set up\" opens what your projects name."
+                )
+            }
+            PassState::Works if pass.soon => {
+                let ends = pass.ends.as_deref().unwrap_or("a day soon");
+                format!(
+                    "The agents' sign-in at Proton Pass ends on {ends}. After that, {stops}. The page \"Set up\" makes a new one."
+                )
+            }
+            PassState::Works => {
+                let until = pass.ends.as_ref().map_or_else(
+                    || {
+                        "Its end isn't known: a token counts for as long as it was made for, such as 3 months."
+                            .to_owned()
+                    },
+                    |ends| format!("Its token ends on {ends}. The project's timeline says so a week before."),
+                );
+                let says = small(format!("The agents' sign-in at Proton Pass works. {until}"), look.muted);
+                return Some(col().key("pass-works").w_full().gap(space::XS).child(says));
+            }
+            _ if !needed => {
+                let says = "Agents aren't signed in to Proton Pass. They need that once you add a secret.";
+                return Some(small(says.into(), look.muted).key("pass-later"));
+            }
+            _ => {
+                let why = pass.why.as_deref().unwrap_or_default();
+                format!("{why} Until this is done, {stops}. The page \"Set up\" does it.")
+            }
+        };
+        let waits = !self.s.tools().deciding.is_empty();
+        let set_up =
+            small_button(look, "set-up-pass", "Set up").on_press(|s: &mut H, tx: &mut Tx| s.go(host::Place::SetUp, tx));
+        let check = small_button(look, "check-pass", if waits { "Checking…" } else { "Check" });
+        let home = home.clone();
+        let check = check.on_press(move |s: &mut H, _: &mut Tx| {
+            // One at a time.
+            if s.tools().deciding.is_empty() {
+                decide(s, &home, "check_sign_in", json!({}));
+            }
+        });
+        let last = "If you saved a token yourself, press \"Check\". It looks with your own sign-in at Proton Pass whether the token is there and works, and doesn't show it.";
+        let last = words(last.into(), text::SMALL, look.muted).grow(1.0).min_w(0.0).wrap();
+        let last = row().w_full().items_center().gap(space::S).child(set_up).child(check).child(last);
+        let warns = words(warns, text::BODY, look.waits).w_full().wrap_anywhere();
+        let lead = col().key("pass-lead").role("group").w_full().gap(space::S).py(space::S);
+        Some(lead.child(warns).child(last))
     }
 
     /// Where the agents' own sign-in for Proton Pass is. There is one for all projects.
@@ -424,7 +594,7 @@ impl<H: ToolsHost> Page<'_, H> {
             change_all(s, |setups| setups.agents_token = Some(place));
             Ok(())
         });
-        let when = words("It is read when the team starts.".into(), text::SMALL, look.muted);
+        let when = words("The app reads it from there.".into(), text::SMALL, look.muted);
         Some(col().w_full().pt(space::S).child(line).child(when).child(other))
     }
 
@@ -804,21 +974,21 @@ fn named(name: &str) -> Result<String, String> {
     }
 }
 
-/// A word of a shell command that means only itself.
-/// Shows the `.envrc` in `folder`, and allows what was shown.
-pub fn allow(folder: &str) -> Run {
-    Run {
-        name: "Read and allow .envrc".into(),
-        command: format!("set -- {}\n{}", quoted(folder), include_str!("allow.sh")),
-        by_hand: format!(
-            "look at it with `cat -v` and run `direnv allow {}` in a terminal of your own",
-            quoted(folder)
-        ),
+/// An agent can write an `.envrc`, so everything in it that isn't plain text is shown as signs. Also says how many those were.
+fn plain(text: &str) -> (String, usize) {
+    let mut odd = 0;
+    let mut shown = String::with_capacity(text.len());
+    for sign in text.chars() {
+        match sign {
+            '\n' | ' '..='~' => shown.push(sign),
+            '\t' => shown.push_str("    "),
+            _ => {
+                odd += 1;
+                shown.extend(sign.escape_unicode());
+            }
+        }
     }
-}
-
-fn quoted(word: &str) -> String {
-    format!("'{}'", word.replace('\'', "'\\''"))
+    (shown, odd)
 }
 
 pub(crate) fn section(look: &Look, title: &str, about: &str, rows: Vec<El>, add: Option<El>) -> El {
@@ -849,7 +1019,7 @@ pub(crate) fn icon(look: &Look, key: &str, says: &str, sign: &str) -> El {
         .label(says.to_owned())
         .help(says.to_owned())
         .focusable(true)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .size(24.0, 24.0)
         .shrink_by(0.0)
         .center()

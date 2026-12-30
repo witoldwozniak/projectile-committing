@@ -104,6 +104,8 @@ impl Pairing {
         let choice = |id: &str, label: &str| Choice { id: id.into(), label: label.into() };
         let device = format!("\"{}\", paired {}", self.name, day_and_time(self.at));
         let can = match self.access {
+            // Each try can let it in, and the note stays the same meanwhile.
+            Access::No if self.stage == Stage::Keeps => "It sees and does nothing until your answer gets through.",
             Access::No => "It sees and does nothing.",
             Access::Maybe => "It may be able to see and do everything.",
             Access::Yes => "It can see and do everything.",

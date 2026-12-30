@@ -17,6 +17,11 @@ pub const PART: &str = "projects";
 pub struct Kept {
     /// Where each project stands that was moved once, by its folder on the computer. The others come after them.
     pub places: BTreeMap<String, Spot>,
+    /// The color of each project, as the number of its tint. It gets one when it first shows and keeps that wherever it
+    /// goes, because people find a project by its color.
+    pub colors: BTreeMap<String, usize>,
+    /// The projects from before colors were kept have theirs: the one that their names always got.
+    pub colored: bool,
     /// The folders of the strip, by their ids.
     pub folders: BTreeMap<u64, Named>,
     /// What the user did with a finished thread, by its session.
@@ -29,6 +34,8 @@ pub struct Kept {
     pub updates: Updates,
     /// What each task gave when the user had their last word about it, by its id: each part by its name.
     pub agreed: BTreeMap<String, BTreeMap<String, String>>,
+    /// The tasks that the user started and nobody took up since, by their ids. The window can close before that.
+    pub untaken: BTreeSet<String>,
     /// The display is in the center, and the chat on the right.
     pub swapped: bool,
     /// How much of the room the column in the center gets. `None`: as designed.
@@ -145,6 +152,13 @@ impl Target {
 }
 
 impl Item {
+    pub fn projects(self) -> Vec<String> {
+        match self {
+            Item::Project(home) => vec![home],
+            Item::Folder(folder) => folder.projects,
+        }
+    }
+
     fn named(&self) -> Dragged {
         match self {
             Item::Project(home) => Dragged::Project(home.clone()),

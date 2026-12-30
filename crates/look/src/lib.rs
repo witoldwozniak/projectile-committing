@@ -4,6 +4,7 @@
 //! The gallery shows all of it, in the scenes `look` and `look/motion`.
 
 mod elements;
+mod entries;
 pub mod motion;
 pub mod unseen;
 
@@ -13,7 +14,12 @@ use rune::{Color, TextStyle};
 use rune_kit::Kit;
 
 pub use elements::{
-    Mark, badge, button, icon_button, line_across, line_down, mark, picture, project, reaction, wrapping_button,
+    Mark, Ringed, badge, button, icon_button, line_across, line_down, mark, picture, project, reaction, ring_over,
+    ringed_link, rings, wrapping_button,
+};
+
+pub use entries::{
+    CHANGES, DUEL, Kind, TEMPORARY, detail, entries_heading, entry, entry_height, quiet_entry, seldom_entry, tile,
 };
 
 /// The fonts, for `AppSpec::fonts` and `AppSpec::families`: Inter and IBM Plex Mono, both under the SIL Open Font License.
@@ -33,6 +39,8 @@ pub mod corner {
 pub mod size {
     /// Lines between columns, and around the text box.
     pub const LINE: f32 = 1.0;
+    /// The ring around what has the keyboard.
+    pub const RING: f32 = 2.0;
     /// The strip of projects.
     pub const STRIP: f32 = 58.0;
     /// The column of channels.
@@ -112,7 +120,7 @@ pub struct Look {
     pub muted: Color,
     /// Text on [`Self::news`] and on a [`Tint::fill`].
     pub on_fill: Color,
-    /// The line at the open tab, and the ring around what has the keyboard.
+    /// The line at the open tab, and a button that is meant to be pressed. The ring is [`Ringed`].
     pub accent: Color,
     pub link: Color,
     /// Something waits for the user.
@@ -122,6 +130,8 @@ pub struct Look {
     /// The line where new messages begin.
     pub news: Color,
     pub tints: [Tint; 8],
+    /// The color of each [`Kind`] of file, in their order.
+    pub kinds: [Color; Kind::ALL.len()],
     /// How tall a row in a list and a button are: [`size::ROW`], or [`size::TOUCH`] on the phone.
     pub row: f32,
     /// The same for a button with only a picture on it.
@@ -159,6 +169,8 @@ impl Look {
                 (0xa85c48, 0xe7947d),
             ]
             .map(|(fill, name)| Tint { fill: Color::srgb(fill), name: Color::srgb(name) }),
+            // Document, slides, design, sheet, data, whiteboard, 3D build.
+            kinds: [0x6aa9f4, 0xf0974a, 0xb095f5, 0x62c486, 0xf07f83, 0xe884b5, 0xcfa070].map(Color::srgb),
             row: size::ROW,
             icon: 28.0,
         }
@@ -179,6 +191,7 @@ impl Look {
             link: Color::srgb(0x70b6f6),
             done: Color::srgb(0x5fc487),
             tints: dark.tints.map(|tint| Tint { name: tint.name.mix(Color::WHITE, 0.15), ..tint }),
+            kinds: dark.kinds.map(|color| color.mix(Color::WHITE, 0.15)),
             ..dark
         }
     }
@@ -196,6 +209,10 @@ impl Look {
         self.tints[(sum >> 32) as usize % self.tints.len()]
     }
 
+    pub fn kind(&self, kind: Kind) -> Color {
+        self.kinds[kind as usize]
+    }
+
     /// Rune's own parts (text areas, menus, Markdown, diffs) in these colors and corners.
     pub fn kit(&self) -> Arc<Kit> {
         let mut kit = rune_theme_opencode::kit(true).clone();
@@ -206,7 +223,7 @@ impl Look {
         (c.text_base, c.text_muted, c.text_faint, c.text_accent) = (self.text, self.muted, self.muted, self.link);
         (c.icon_base, c.icon_muted, c.icon_faint, c.icon_accent) = (self.text, self.muted, self.muted, self.link);
         (c.border_base, c.border_muted, c.border_strong) = (self.line, self.line, self.muted);
-        (c.border_focus, c.hover) = (self.accent, self.hover);
+        (c.border_focus, c.hover) = (self.text, self.hover);
         for (state, color) in [
             (&mut c.success, self.done),
             (&mut c.warning, self.waits),
@@ -245,7 +262,7 @@ mod tests {
     }
 
     /// How much two colors differ, as WCAG counts it.
-    fn contrast(a: Color, b: Color) -> f32 {
+    pub(crate) fn contrast(a: Color, b: Color) -> f32 {
         // Rune keeps colors in linear light.
         let light = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
         let (a, b) = (light(a), light(b));
@@ -268,5 +285,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The ring shows where the next key goes, so it has to be seen on whatever lies around it or under it.
+    #[test]
+    fn the_ring_is_seen_on_every_ground() {
+        for (name, look) in [("dark", Look::dark()), ("lighter", Look::lighter())] {
+            let plain = [look.side, look.chat, look.selected, look.raised, look.line, look.sunken];
+            let fills = look.tints.map(|tint| tint.fill);
+            for ground in plain.into_iter().chain([look.accent]).chain(fills) {
+                let seen = contrast(look.text, ground);
+                assert!(seen >= 3.0, "{name}: {seen:.1} on {ground:?}");
+            }
+        }
+    }
+
+    /// One place decides what the ring looks like. A part that set its own could be the one that nobody sees.
+    #[test]
+    fn nothing_else_sets_a_ring() {
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("it is in crates/");
+        let mut folders: Vec<_> =
+            std::fs::read_dir(crates).unwrap().map(|one| one.unwrap().path().join("src")).collect();
+        folders.retain(|folder| folder.is_dir() && !folder.starts_with(env!("CARGO_MANIFEST_DIR")));
+        let mut read = 0;
+        while let Some(folder) = folders.pop() {
+            for one in std::fs::read_dir(folder).unwrap() {
+                let path = one.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|end| end == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let at =
+                        text.lines().position(|line| line.contains("focus_ring") && !line.contains("no_focus_ring"));
+                    let at = at.map(|line| line + 1);
+                    assert_eq!(at, None, "{}: use `look::Ringed`", path.display());
+                    read += 1;
+                }
+            }
+        }
+        assert!(read > 100, "it read only {read} files");
     }
 }

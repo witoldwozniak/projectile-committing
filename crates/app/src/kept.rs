@@ -42,6 +42,13 @@ pub fn folder() -> Result<PathBuf, String> {
     Ok(config.ok_or("HOME isn't set, so there is no place for the settings.")?.join("projectile-committing"))
 }
 
+/// The size that the user picked, for the small windows that open without the main one. They have to open whatever is wrong
+/// with the settings, and the main window says that.
+pub fn size() -> Option<u16> {
+    let file = read(&folder().ok()?.join(SETTINGS)).ok()??;
+    settings_of(file).0.size
+}
+
 impl Kept {
     /// Reads what is in `folder`. A file that isn't there yet is empty. One that can't be read is an error, because the
     /// next change would overwrite it. A setting whose value this version doesn't know has the value it starts with, and

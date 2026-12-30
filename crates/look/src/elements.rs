@@ -1,4 +1,5 @@
-use rune::{El, Icon, col, el, icon, row};
+use rune::{El, Icon, LinkPaint, Span, col, el, icon, row};
+use rune_kit::Markdown;
 
 use crate::{Look, Tint, corner, letters, size, space, text};
 
@@ -55,6 +56,54 @@ pub fn icon_button(look: &Look, key: &str, says: &str, glyph: &'static Icon) -> 
         .child(icon(glyph, 16.0).color(look.muted))
 }
 
+/// The one ring that shows what has the keyboard. Nothing else in the app sets one, so that it is always the same and always
+/// in a color that can be seen: [`Look::text`], also on a button that is filled.
+pub trait Ringed {
+    /// Around it, outside.
+    fn ring(self, look: &Look) -> El;
+    /// Along its edge, inside: for what touches the next thing, or is cut off at its edge.
+    fn ring_inside(self, look: &Look) -> El;
+    /// Along its edge too, while something in it has the keyboard that draws no ring, such as a field without a box.
+    fn ring_within(self, look: &Look) -> El;
+}
+
+impl Ringed for El {
+    fn ring(self, look: &Look) -> El {
+        self.focus_ring(size::RING, 0.0, look.text)
+    }
+    fn ring_inside(self, look: &Look) -> El {
+        self.focus_ring(size::RING, -size::RING, look.text)
+    }
+    fn ring_within(self, look: &Look) -> El {
+        self.focus_visible_within_ring(size::RING, -size::RING, look.text)
+    }
+}
+
+/// The ring inside the element with the key `key`, as its last child: for one whose other children reach its edge, and would be
+/// drawn over its own ring. Give that one `no_focus_ring`.
+pub fn ring_over(look: &Look, key: &str) -> El {
+    let over = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+    over.focus_ring_for(key.to_owned(), size::RING, -size::RING, look.text)
+}
+
+/// Gives the same ring to whatever sets none, such as a part of Rune's. Call it in the view of each window.
+pub fn rings<S: 'static>(look: &Look, cx: &mut rune::Cx<S>) {
+    cx.focus_ring(size::RING, 0.0, look.text);
+}
+
+/// Draws the ring around the links to `focused` in `words`, which is where the link with the keyboard leads. Rune draws none
+/// there by itself.
+pub fn ringed_link(words: Markdown, look: &Look, focused: Option<&str>) -> Markdown {
+    let Some(focused) = focused.map(str::to_owned) else { return words };
+    let (link, under, ring) = (look.link, look.selected, (look.text, size::RING));
+    let is = focused.clone();
+    let style = move |to: &str| {
+        let paint = LinkPaint::new().color(link).bg(under);
+        (to == is).then(|| (Span::new(0, 0).color(link).bg(under, size::RING), LinkPaint { ring: Some(ring), ..paint }))
+    };
+    words.link_style(style).link_ring(move |to| (to == focused).then_some(ring))
+}
+
 fn pressable(look: &Look, key: &str, says: &str) -> El {
     el().key(key.to_owned())
         .role("button")
@@ -65,7 +114,7 @@ fn pressable(look: &Look, key: &str, says: &str) -> El {
         .radius(corner::ROW)
         .hover(look.selected)
         .press(look.line)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
 }
 
 /// An emoji under a message, with how many gave it. Add `key` and `on_press`.

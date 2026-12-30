@@ -208,6 +208,7 @@ pub fn night() -> Vec<Record> {
                 what,
                 text: text.into(),
                 why: why.map(str::to_owned),
+                asks: None,
                 leads_to,
                 at: start + after * MINUTE,
             };
@@ -224,6 +225,7 @@ pub fn night() -> Vec<Record> {
                 what: Happened::Wrote,
                 text: "Told #coordinator that the map format has changed.".into(),
                 why: None,
+                asks: None,
                 leads_to: Some(LeadsTo::Message(on)),
                 at: start + 2 * MINUTE,
             };
@@ -281,6 +283,7 @@ pub fn stopped(task: &str) -> Record {
         what: Happened::Failed,
         text: "Stopped it.".into(),
         why: None,
+        asks: None,
         leads_to: None,
         at: now(),
     };
@@ -310,6 +313,7 @@ pub fn gives(task: &str, at: Time, why: &str) -> Record {
         what: Happened::Asked,
         text: "Start it like that?".into(),
         why: Some(why.into()),
+        asks: None,
         leads_to: None,
         at: now() + at * MINUTE,
     };
@@ -369,6 +373,7 @@ pub fn heaps() -> (Vec<Update>, Vec<Record>) {
         what: Happened::Decided,
         text: format!("Decision {at}"),
         why: None,
+        asks: None,
         leads_to: None,
         at: now() - at as Time * MINUTE,
     };

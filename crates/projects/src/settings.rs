@@ -14,6 +14,17 @@ use crate::kept::Program;
 use crate::menu::{self, Of};
 use crate::{ProjectsHost, bits, icons, keep, work};
 
+/// How large everything can be, in percent.
+const SIZES: [(Option<u16>, &str); 8] = [
+    (None, "As the desktop"),
+    (Some(90), "90%"),
+    (Some(100), "100%"),
+    (Some(110), "110%"),
+    (Some(125), "125%"),
+    (Some(150), "150%"),
+    (Some(175), "175%"),
+    (Some(200), "200%"),
+];
 const SOUNDS: [(Sound, &str); 5] = [
     (Sound::Merge, "A merge"),
     (Sound::Question, "A question"),
@@ -28,12 +39,16 @@ fn change<H: ProjectsHost>(s: &mut H, change: impl FnOnce(&mut Settings)) {
     s.change_settings(settings);
 }
 
+/// What the words of a line get at least. A control that leaves less stands below them.
+const WORDS: f32 = 180.0;
+
 /// A row with what is set, a word about it, and the control.
 fn line<H: ProjectsHost>(s: &H, words: &str, note: &str, control: El) -> El {
     let look = s.look();
     let note = (!note.is_empty()).then(|| bits::note(look, note).wrap());
-    let words = col().grow(1.0).min_w(0.0).child(bits::body(look, words)).children(note);
-    row().w_full().min_h(40.0).items_center().gap(space::L).child(words).child(control.shrink_by(0.0))
+    let words = col().grow(1.0).flex_basis(WORDS).min_w(0.0).child(bits::body(look, words)).children(note);
+    let line = row().w_full().min_h(40.0).flex_wrap().items_center().gap(space::L);
+    line.child(words).child(control.shrink_by(1.0).min_w(0.0))
 }
 
 fn turns<H: ProjectsHost>(s: &H, key: &'static str, words: &str, note: &str, of: fn(&mut Settings) -> &mut bool) -> El {
@@ -224,6 +239,14 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
                     |s: &mut H, colors, _| change(s, |settings| settings.colors = colors),
                 ),
             ),
+            line(
+                s,
+                "Size",
+                "Of everything in the window, not only its text.",
+                bits::choice(look, "size", &SIZES, is.size, |s: &mut H, size, _| {
+                    change(s, |settings| settings.size = size);
+                }),
+            ),
             turns(s, "less-motion", "Less motion", "Things fade instead of moving.", |s| &mut s.less_motion),
         ],
     );
@@ -318,6 +341,13 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         vec![
             line(
                 s,
+                "Accounts",
+                "The services whose models answer: signed in with a key, a subscription or Claude Code.",
+                look::button(look, "open-accounts", "Open")
+                    .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Accounts(None), tx)),
+            ),
+            line(
+                s,
                 "What agents have to work with",
                 "Tools, secrets, commands and rules, for all projects. Each project's own is in its menu.",
                 look::button(look, "open-setup", "Open")
@@ -334,7 +364,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
                 s,
                 "go-on",
                 "Go on after a restart",
-                "Of the app, the server or the computer. A command that was running can run twice.",
+                "Of the app, the server or the computer. A command that was running can run twice. When off, a result that \
+                 arrived just then waits until you or another message starts the Coordinator.",
                 |s| &mut s.go_on,
             ),
             turns(s, "updates", "Look for updates", "Nothing is installed by itself.", |s| &mut s.look_for_updates),
@@ -347,6 +378,13 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
             ),
         ],
     );
+    let works = works.children(s.sums_up().map(|on| {
+        let words = "Sum up projects by itself";
+        let switch = bits::switch(look, "sums-up", words, on).on_press(move |s: &mut H, _: &mut Tx| s.sum_up(!on));
+        let note =
+            "A model reads the agents' new reports while Home is open. When off, it does so only when you click.";
+        line(s, words, note, switch)
+    }));
     let projects = s.store().projects.order().iter().map(|home| {
         let name = s.store().projects.name(home);
         let muted = is.muted.contains(home);

@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Lets the tests of another part have a PDF without the process that reads it (`Pdf::stand_in`).
+testing = []
+
 [dependencies]
 host.workspace = true
 look.workspace = true

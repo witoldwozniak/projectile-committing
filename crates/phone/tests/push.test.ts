@@ -1,6 +1,6 @@
 // Notifications, sent to a stand-in for the push service and decrypted as a phone's browser does it (RFC 8291).
 
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
+import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
 import { createPublicKey, verify } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
@@ -13,6 +13,9 @@ beforeAll(async () => {
 	world = await World.start({ rules: [], otherwise: "words", title: "Lamps" })
 })
 afterAll(() => world?.stop())
+// A phone that a failed test left behind would take what the next one is about.
+const listening: { leave(): Promise<unknown> }[] = []
+afterEach(() => Promise.all(listening.splice(0).map((phone) => phone.leave())))
 
 const base64 = (bytes: ArrayBuffer | Uint8Array) => Buffer.from(bytes as Uint8Array).toString("base64url")
 const letters = (text: string) => new TextEncoder().encode(text)
@@ -48,7 +51,9 @@ async function phone(name: string) {
 	const signs = { cookie: answer.headers.get("set-cookie")!.split(";")[0]!, "x-projectile-phone": ((await answer.json()) as { secret: string }).secret }
 	const keys = await browserKeys()
 	const call = (method: string, body?: unknown) => fetch(new URL("phone/push", world.direct), { method, headers: { ...page(), ...signs }, body: JSON.stringify(body) })
-	return { keys, signs, subscribe: (endpoint = `${world.push.url}/${name}`) => call("PUT", { endpoint, p256dh: base64(keys.open), auth: base64(keys.auth) }), leave: () => call("DELETE") }
+	const made = { keys, signs, subscribe: (endpoint = `${world.push.url}/${name}`) => call("PUT", { endpoint, p256dh: base64(keys.open), auth: base64(keys.auth) }), leave: () => call("DELETE") }
+	listening.push(made)
+	return made
 }
 
 const waiting = async (session: string) => {
@@ -65,10 +70,14 @@ test("a request that waits is told once, and one that was answered isn't", async
 	const answered = await world.say("run")
 	const soon = await until("the first request", () => waiting(answered))
 	expect((await allow(answered, soon.id)).ok).toBe(true)
+	// The program is stopped below while the service has the message and hasn't said so.
+	world.push.late = 2_000
 	const session = await world.say("run")
 	const request = await until("the second request", () => waiting(session))
 
 	const message = await until("the notification", () => to("first")[0])
+	await world.unserve()
+	world.push.late = 0
 	const note = await decrypted(first.keys, message.body)
 	expect(note).toEqual({
 		about: `request/${request.id}`,
@@ -80,12 +89,31 @@ test("a request that waits is told once, and one that was answered isn't", async
 	expect(Buffer.from(message.body).toString("latin1")).not.toContain("lighthouse")
 
 	// Neither time nor a restart sends it again, nor the one that was answered.
-	await world.unserve()
 	await world.serve()
 	await Bun.sleep(6_000)
-	expect(to("first").length).toBe(1)
+	const told = to("first").map(async ({ body }) => (await decrypted(first.keys, body)).about)
+	expect({ told: await Promise.all(told), answered: soon.id }).toEqual({ told: [`request/${request.id}`], answered: soon.id })
 	await allow(session, request.id)
 	await first.leave()
+})
+
+test("agents that write a lot are told of once, and whether a new phone is the user's isn't asked", async () => {
+	const asked = await phone("asked")
+	await asked.subscribe()
+	const talk = { key: "talk between ses_a ses_b", kind: "question", title: "Agents write to each other a lot", text: "They started each other 20 times.", opens: { session: "ses_a" }, choices: [{ id: "go_on", label: "Let them go on" }, { id: "stop", label: "Stop" }] }
+	world.delivery.ask({ ...talk, key: "phone 0123", title: "Is this device yours?" })
+	// One that is answered at the computer within four seconds isn't told.
+	world.delivery.ask({ ...talk, key: "talk from ses_c" })
+	await Bun.sleep(1_000)
+	world.delivery.settle("talk from ses_c")
+	world.delivery.ask(talk)
+	await until("the notification", () => to("asked").length > 0)
+	await Bun.sleep(5_000)
+	const told = await Promise.all(to("asked").map(({ body }) => decrypted(asked.keys, body)))
+	expect(told).toEqual([{ about: expect.stringMatching(/^talk\/[0-9a-f]{32}$/), title: talk.title, text: talk.text, opens: "home" }])
+	world.delivery.settle(talk.key)
+	world.delivery.settle("phone 0123")
+	await asked.leave()
 })
 
 test("the push service can check who sends", async () => {
@@ -110,14 +138,15 @@ test("the push service can check who sends", async () => {
 
 test("a phone that doesn't take notifications any more gets none, and a service that isn't known is never called", async () => {
 	const gone = await phone("gone")
+	// Two that are due at the same moment, and the service says it to the first.
+	const sessions = [await world.say("run"), await world.say("run")]
+	const requests = await Promise.all(sessions.map((session) => until("the request", () => waiting(session))))
 	await gone.subscribe()
 	world.push.answers.push(410)
-	const session = await world.say("run")
-	const request = await until("the request", () => waiting(session))
 	await until("the end of its subscription", () => world.log("phone").includes("gone doesn't take notifications any more"))
 	expect(world.command("phones").text).toMatch(/^gone \(paired 0 days ago\)$/m)
 	expect(to("gone").length).toBe(0)
-	await allow(session, request.id)
+	for (const [at, session] of sessions.entries()) await allow(session, requests[at]!.id)
 
 	const other = await phone("other")
 	for (const endpoint of ["https://example.com/x", `http://127.0.0.1:${new URL(world.direct).port}/phone/leave`, "file:///etc/passwd"]) {

@@ -1,13 +1,12 @@
 //! The lists above the text box: what a `/` or an `@` offers while it is typed, and what the buttons open. All of them
 //! are rows that the arrow keys and Enter pick, so there is one place that draws them and one that acts on them.
 
-use host::Insert;
-use look::{Look, corner, size, space, text};
+use look::{Look, Ringed, corner, size, space, text};
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, icon, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
 use types::agents::PermissionMode;
-use types::{Command as Ask, Item, ModelChoice, Time};
+use types::{Command as Ask, Item, ModelChoice, Time, naming};
 
 use crate::commands::{self, Own, What};
 use crate::draft::Rows;
@@ -124,8 +123,8 @@ pub(crate) enum Does {
     ThrowAway(Broken),
     /// Sends what is in the text box now, as the agent works now, or keeps it until that is done.
     Steer(bool),
-    /// Puts this on the clipboard.
-    Copy(String),
+    /// Goes where a provider is connected.
+    Connect,
     /// Leaves everything as it is.
     Nothing,
 }
@@ -278,14 +277,17 @@ fn opened_rows<H: TextBoxHost>(s: &H, open: &Open) -> Vec<Row> {
             let search = words.to_lowercase();
             let said = commands::messages(s, session).into_iter();
             let said = said.filter(|(_, text)| text.to_lowercase().contains(&search));
-            said.map(|(id, text)| Row::new(id, first_line(text), "", Does::Menu(Kind::RewindFiles(id.to_owned()))))
-                .collect()
+            said.map(|(id, text)| {
+                Row::new(id, first_line(&naming::shown(text)), "", Does::Menu(Kind::RewindFiles(id.to_owned())))
+            })
+            .collect()
         }
         Kind::Earlier => {
             let search = words.to_lowercase();
             let said = commands::messages(s, session).into_iter();
             let said = said.filter(|(_, text)| text.to_lowercase().contains(&search));
-            said.map(|(id, text)| Row::new(id, first_line(text), "", Does::Write(text.to_owned()))).collect()
+            said.map(|(id, text)| Row::new(id, first_line(&naming::shown(text)), "", Does::Write(text.to_owned())))
+                .collect()
         }
         Kind::Full => {
             let used = crate::fullness_words(s, session).unwrap_or_default();
@@ -356,6 +358,11 @@ fn shown<H: TextBoxHost>(s: &H, session: &str) -> Option<(Vec<Row>, usize)> {
         None => (typed_rows(s, session)?, state.at),
     };
     chosen(rows, at)
+}
+
+/// Whether a list is open that a button opened. It has the keyboard then.
+pub fn is_open(state: &crate::State) -> bool {
+    state.menu.is_some()
 }
 
 /// Picks what is chosen in the list for what is typed, for the button to send. With a mouse the text box has lost the
@@ -451,7 +458,7 @@ fn question<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
         let mut drawn = draw_row::<H>(look, session, row, false, answer);
         // Nothing in the list has the keyboard, so Tab goes to each of its answers.
         let line = drawn.pop().map(|line| match row.does {
-            Some(_) => line.role("button").focusable(true).press_on_return().focus_ring(2.0, 0.0, look.accent),
+            Some(_) => line.role("button").focusable(true).press_on_return().ring(look),
             None => line,
         });
         drawn.into_iter().chain(line).collect::<Vec<_>>()
@@ -574,7 +581,7 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         Does::Menu(kind) => open(s, session, kind, tx),
         Does::PickFiles => submit::pick_files::<H>(session, tx),
         Does::PutAside => aside::put(s, session),
-        Does::Write(text) => commands::insert(s, session, Insert::Text(text)),
+        Does::Write(text) => commands::write(s, session, &Written::sent(&text)),
         Does::BringBack(name) => aside::bring_back(s, session, &name),
         Does::Rewind(to, files, overwrite) => {
             let session = session.to_owned();
@@ -583,7 +590,7 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         }
         Does::Steer(now) => submit::steer(s, session, now, tx),
         Does::ThrowAway(broken) => aside::throw_away(s, &broken),
-        Does::Copy(words) => tx.copy(words),
+        Does::Connect => s.go(host::Place::Accounts(None), tx),
         Does::Nothing => {}
     }
 }

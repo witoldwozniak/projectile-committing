@@ -11,7 +11,7 @@
 //! editor instead. README.md says why.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use host::Host;
@@ -19,7 +19,7 @@ use rune::{El, KeyEvent, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use types::agents::Waker;
-use types::{Update, tracker};
+use types::{Ticket, Update, tracker};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod builds;
@@ -39,16 +39,17 @@ pub mod sheets;
 pub mod slides;
 mod temporary;
 pub mod whiteboard;
+pub mod words;
 // Editors stay on the computer: the phone's browser has nothing that could serve a page.
 #[cfg(not(target_arch = "wasm32"))]
 mod server;
 
 pub use frame::{File, Keep, Stands};
-pub use new::{FOLDER, buttons, make};
+pub use new::{FOLDER, make, tiles};
 pub use scenes::scenes;
 #[cfg(not(target_arch = "wasm32"))]
 pub use server::Clip;
-pub use temporary::notice;
+pub use temporary::{is_new, look_again, notice, trash};
 
 /// Every editor there is.
 pub const EDITORS: &[&dyn Editor] = &[
@@ -67,6 +68,9 @@ pub const EDITORS: &[&dyn Editor] = &[
 pub trait Editor: Sync {
     /// What one of its files is called, such as "document".
     fn name(&self) -> &'static str;
+
+    /// Its icon and its color.
+    fn kind(&self) -> look::Kind;
 
     /// How the names of its files end, such as ".md". A new one gets the first.
     fn endings(&self) -> &'static [&'static str];
@@ -171,7 +175,7 @@ pub struct State {
     files: BTreeMap<(String, String), File>,
     docs: BTreeMap<(String, String), docs::Doc>,
     #[cfg(not(target_arch = "wasm32"))]
-    server: Option<server::Server>,
+    servers: server::Servers,
     #[cfg(not(target_arch = "wasm32"))]
     pages: BTreeMap<(String, String), server::Page>,
     /// The files that aren't read whole.
@@ -187,6 +191,15 @@ pub struct State {
     /// The same, of files that no editor here opens. The next window gets it again.
     strange: Vec<Unsaved>,
     copies: copies::Copies,
+    /// What was open in pages that are gone, until the user lets go of it.
+    found: Vec<words::Found>,
+    /// Where new files are that were kept, until another one is opened under the old name.
+    moved: BTreeMap<(String, String), String>,
+    /// What files were still asked for when they were closed. Nobody needs to hear that it failed: when a new file is kept, the
+    /// old one is often still being read again after the last save.
+    let_go: BTreeSet<Ticket>,
+    /// Some of it wasn't compared with the files yet.
+    unsettled: bool,
     /// Some of it may still stand in what the window keeps, though it is saved.
     left: bool,
     /// Something changed that wasn't drawn yet.
@@ -340,6 +353,8 @@ fn clipboard<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
 pub fn open<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx) {
     let Some(editor) = editor(path).or(also(path)) else { panic!("no editor for {path}: ask editor() first") };
     let place = (directory.to_owned(), path.to_owned());
+    // Another file has the name of one that was moved.
+    s.editors_mut().moved.remove(&place);
     if s.editors().files.get(&place).is_some_and(|file| !file.is_closing()) {
         return;
     }
@@ -433,11 +448,14 @@ pub fn view<H: EditorsHost>(s: &H, session: &str, directory: &str, path: &str) -
         editor_of(s, session, directory, path)
     };
     // One that was deleted has nothing to keep, and says so itself.
-    if !temporary::is_new(path) || s.editors().file(directory, path).is_some_and(|file| file.is_gone()) {
+    let is_kept = !temporary::is_new(path) || s.editors().file(directory, path).is_some_and(|file| file.is_gone());
+    let keeps = (!is_kept).then(|| temporary::bar(s, session, directory, path));
+    let above: Vec<El> = keeps.into_iter().chain(words::bar(s, directory, path)).collect();
+    if above.is_empty() {
         return editor;
     }
     let editor = rune::col().w_full().h(0.0).grow(1.0).min_h(0.0).child(editor);
-    rune::col().w_full().h_full().child(temporary::bar(s, session, directory, path)).child(editor)
+    rune::col().w_full().h_full().children(above).child(editor)
 }
 
 fn editor_of<H: EditorsHost>(s: &H, session: &str, directory: &str, path: &str) -> El {
@@ -465,7 +483,9 @@ pub fn shows_itself(state: &State, update: &Update) -> bool {
     if state.parts.values().any(|part| part.asked_for(*ticket)) {
         return true;
     }
-    state.files.values().any(|file| file.asked_for(*ticket)) || state.new.iter().any(|new| new.asked_for(*ticket))
+    state.let_go.contains(ticket)
+        || state.files.values().any(|file| file.asked_for(*ticket))
+        || state.new.iter().any(|new| new.asked_for(*ticket))
 }
 
 /// The files that the user changed since this was last asked. Agents leave them alone for a while.
@@ -539,10 +559,26 @@ pub fn to_keep(state: &State) -> Option<Value> {
 
 /// Takes in what an earlier window left, and saves it. Does that once, so call it as soon as there is a connection.
 pub fn restore<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
+    restore_kept(s, tx);
+    words::settle(s);
+}
+
+fn restore_kept<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
     if s.editors().restored.is_some() {
         return;
     }
     s.editors_mut().restored = Some(false);
+    let open = s.kept(words::OPEN).filter(|kept| !kept.is_null()).cloned();
+    match open.map_or(Ok(Vec::new()), serde_json::from_value) {
+        Ok(all) => words::take_in(s.editors_mut(), all),
+        Err(odd) => {
+            return s.say(format!(
+                "What you were in the middle of writing can't be read, so it stays in window.json under \"{}\", and this \
+                 window keeps nothing: {odd}",
+                words::OPEN
+            ));
+        }
+    }
     let kept = s.kept(UNSAVED).filter(|kept| !kept.is_null()).cloned();
     let read = |kept| -> Result<Vec<_>, serde_json::Error> {
         let kept: Vec<Unsaved> = serde_json::from_value(kept)?;
@@ -603,11 +639,16 @@ pub mod copies {
     /// Makes the copy. It can be large, so whoever writes it calls this away from drawing.
     pub type Make = Box<dyn FnOnce() -> Value + Send>;
 
+    /// Under which name a copy has words that were open in a page.
+    const WORDS: &str = "words";
+
     /// What the window has a copy of.
     #[derive(Default)]
     pub struct Copies {
         files: BTreeMap<(String, String), Arc<frame::Left>>,
         strange: usize,
+        words: BTreeMap<(String, String), Vec<words::Words>>,
+        found: Vec<words::Found>,
     }
 
     /// How it stands in the copy. [`Unsaved`] has the text in a text, where the window can't put a long one aside.
@@ -623,12 +664,33 @@ pub mod copies {
         !state.copies.files.is_empty()
             || state.strange.len() != state.copies.strange
             || state.files.values().any(|file| file.unsaved().is_some())
+            || state.found != state.copies.found
+            || words::typed(state) != state.copies.words
     }
 
     /// What changed since this was last asked, by names that stay the same. `None`: it is saved, so the copy can go.
     pub fn changed(state: &mut State) -> Vec<(String, Option<Make>)> {
-        let State { files, strange, copies, .. } = state;
+        let typed = words::typed(state);
+        let State { files, strange, copies, found, .. } = state;
         let mut changed: Vec<(String, Option<Make>)> = Vec::new();
+        for place in copies.words.keys().filter(|place| !typed.contains_key(*place)) {
+            changed.push((format!("words {}\0{}", place.0, place.1), None));
+        }
+        for (place, all) in typed.iter().filter(|(place, all)| copies.words.get(*place) != Some(all)) {
+            let text = files.get(place).map(|file| file.text());
+            let all: Vec<_> = all.iter().map(|words| words::Found::new(place, words.clone(), text)).collect();
+            let (directory, path) = place;
+            // Whoever writes the copy reads the file for it, too.
+            let make = move || json!({ WORDS: all.into_iter().map(words::Found::with_disk).collect::<Vec<_>>() });
+            changed.push((format!("words {directory}\0{path}"), Some(Box::new(make))));
+        }
+        copies.words = typed;
+        if *found != copies.found {
+            copies.found.clone_from(found);
+            let found = found.clone();
+            let make = (!found.is_empty()).then(|| Box::new(move || json!({ WORDS: found })) as Make);
+            changed.push(("found".to_owned(), make));
+        }
         let name = |(directory, path): &(String, String)| format!("file {directory}\0{path}");
         copies.files.retain(|place, _| {
             let stays = files.get(place).is_some_and(|file| file.unsaved().is_some());
@@ -656,7 +718,12 @@ pub mod copies {
     }
 
     /// Takes in the copy of a window that crashed. `Err`: it can't be read.
-    pub fn take_over<H: EditorsHost>(s: &mut H, copy: Value) -> Result<(), String> {
+    pub fn take_over<H: EditorsHost>(s: &mut H, mut copy: Value) -> Result<(), String> {
+        if copy.get(WORDS).is_some() {
+            let all = serde_json::from_value(copy[WORDS].take()).map_err(|why| why.to_string())?;
+            words::take_in(s.editors_mut(), all);
+            return Ok(());
+        }
         let read = if copy["left"].is_string() {
             serde_json::from_value::<Unsaved>(copy).and_then(|one| Ok((serde_json::from_str(&one.left)?, one)))
         } else {
@@ -673,6 +740,9 @@ pub mod copies {
     /// The window has copies of all that isn't saved, so what an earlier one kept of it goes. Otherwise it would come back
     /// beside a later copy.
     pub fn written<H: EditorsHost>(s: &mut H) {
+        if s.kept(words::OPEN).and_then(Value::as_array).is_some_and(|kept| !kept.is_empty()) {
+            s.keep(words::OPEN, json!([]));
+        }
         let kept = s.kept(UNSAVED).and_then(Value::as_array).is_some_and(|kept| !kept.is_empty());
         if kept && s.editors().restored == Some(true) {
             s.keep(UNSAVED, json!([]));
@@ -684,6 +754,14 @@ pub mod copies {
 pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     new::hear(s, update, tx);
     temporary::hear(s, update, tx);
+    match update {
+        // Then no answer comes any more.
+        Update::Connected => s.editors_mut().let_go.clear(),
+        Update::File { ticket, .. } | Update::Done(ticket) | Update::Refused { ticket, .. } => {
+            s.editors_mut().let_go.remove(ticket);
+        }
+        _ => {}
+    }
     s.editors_mut().files.values_mut().for_each(|file| file.hear(update));
     #[cfg(not(target_arch = "wasm32"))]
     s.editors_mut().parts.iter_mut().for_each(|(place, part)| part.hear(place, update));
@@ -702,7 +780,7 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
         changed |= parts::poll(s, tx);
         clipboard(s, tx);
     }
-    temporary::poll(s, tx);
+    changed |= temporary::poll(s, tx);
     let (mut commands, mut back) = (Vec::new(), Vec::new());
     for (place, file) in &mut s.editors_mut().files {
         while let Some(command) = file.next(now) {
@@ -726,7 +804,8 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
         s.say(format!("{path} was closed and couldn't be saved: {why}"));
         s.show_file(None, &directory, &path, tx);
     }
-    s.editors_mut().files.retain(|_, file| !file.is_closed());
+    let State { files, let_go, .. } = s.editors_mut();
+    files.extract_if(.., |_, file| file.is_closed()).for_each(|(_, file)| let_go.extend(file.waits()));
     if s.editors().left && !s.editors().files.values().any(File::is_saving) {
         s.editors_mut().left = false;
         to_keep(s.editors()).into_iter().for_each(|kept| s.keep(UNSAVED, kept));
@@ -762,9 +841,11 @@ fn follow_pages<H: EditorsHost>(s: &mut H) -> bool {
     let fresh = |place: &&(String, String)| !s.editors().pages.contains_key(*place);
     let kept: BTreeMap<_, _> =
         s.editors().files.keys().filter(fresh).map(|place| (place.clone(), parts::kept(s, place))).collect();
-    let State { files, server, pages, .. } = s.editors_mut();
+    let State { files, servers, pages, .. } = s.editors_mut();
     pages.retain(|place, _| files.contains_key(place));
     let (mut changed, mut problems) = (false, Vec::new());
+    // What was open in a page that was lost, and is in its place again.
+    let mut left: Vec<_> = pages.iter().map(|(place, page)| (place.clone(), page.left(false))).collect();
     for (place, file) in files {
         let Some(assets) = file.editor().page() else { continue };
         // Asked first: what a page sends comes before its word that this was all.
@@ -787,7 +868,9 @@ fn follow_pages<H: EditorsHost>(s: &mut H) -> bool {
             let page = pages.get(place).expect("only a page is busy");
             page.ask_to_finish(false);
             if page.is_gone() {
-                problems.push(format!("What was still open in {} is lost: its page is gone.", file.path));
+                let words = page.left(true);
+                problems.push(gone(&file.path, !words.is_empty()));
+                left.push((place.clone(), words));
                 file.heard_out();
             } else {
                 file.unheard();
@@ -796,26 +879,37 @@ fn follow_pages<H: EditorsHost>(s: &mut H) -> bool {
         if !file.is_open() {
             continue;
         }
-        if server.is_none() {
-            match server::Server::start() {
-                Ok(started) => *server = Some(started),
+        if !pages.contains_key(place) {
+            match servers.page(assets, file.turn(), file.text(), waker.clone(), clipboard) {
+                Ok(page) => {
+                    kept.get(place).cloned().into_iter().for_each(|kept| page.keep(kept));
+                    pages.insert(place.clone(), page);
+                }
                 Err(why) => {
                     file.shut(format!("its editor couldn't start: {why}"));
                     continue;
                 }
             }
         }
-        let server = server.as_ref().expect("started above");
-        let page = pages.entry(place.clone());
-        page.or_insert_with(|| {
-            let page = server.page(assets, file.turn(), file.text(), waker.clone(), clipboard);
-            kept.get(place).cloned().into_iter().for_each(|kept| page.keep(kept));
-            page
-        })
-        .show(file.turn(), file.text(), !file.is_on_disk());
+        pages[place].show(file.turn(), file.text(), !file.is_on_disk());
     }
     problems.into_iter().for_each(|problem| s.say(problem));
+    for (place, words) in left {
+        changed |= !words.is_empty();
+        words::found(s.editors_mut(), &place, words);
+    }
     changed
+}
+
+/// The page of the file at `path` is gone, with something open in it. `known`: the window has the words.
+#[cfg(not(target_arch = "wasm32"))]
+fn gone(path: &str, known: bool) -> String {
+    if known {
+        return format!(
+            "What you were writing in {path} isn't in the file. It stands above it when you open it again."
+        );
+    }
+    format!("What was still open in {path} is lost: its page is gone.")
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.

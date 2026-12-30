@@ -140,7 +140,8 @@ the server's variables, because every command of an agent would inherit those.
 - The rules that are on stand in `rules.json` in the data folder. The plugin adds those for all projects and for the
   agent's own to its instructions with each request, so a change holds from the next one on, also in a conversation that
   was made shorter.
-- A post to a project goes to its latest conversation with the agent `coordinator`, and waits until there is one.
+- A post to a project goes to its Coordinator's conversation (`format/README.md` says which one that is), and waits until
+  there is one.
 
 ## Talking to it
 
@@ -153,6 +154,9 @@ sends, and `format/told.json` of each that it gets. The types are in `src/window
 - A window says whether it has the focus and which sessions are on screen, when it opens and with each change. Without
   that, everything goes to the desktop.
 - When a window closes with an approval or a question that nobody answered, that becomes a notification.
+- A Worker that ends its turn with a question for the user makes no request in OpenCode. The user is told of it by the event
+  of its task (`Event::asks_user` in `crates/types/src/tracker.rs`), as with a task that starts only once they agree. It is taken
+  back when the task waits no more.
 - While the screen is locked, nobody looks at a window, whatever it says. Notifications say only which project and thread
   waits then, unless the setting `words_when_locked` is on.
 - A note with `choices` is answered with `chose`.

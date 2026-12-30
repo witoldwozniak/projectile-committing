@@ -15,6 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlink
 import { open } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { basename, dirname, isAbsolute, join } from "node:path"
+import { PLAIN } from "./ours.ts"
 
 /** What a shell gets. */
 export interface Handed {
@@ -40,6 +41,21 @@ export const PREFIX = "projectile-committing-shells-"
 export const PIPE = "projectile-committing-pipe-"
 /** The variable in which the script hands on how it was called. */
 const CALLED = "PROJECTILE_COMMITTING_CALLED"
+/** Where the command runs. */
+export const FOLDER = "PROJECTILE_COMMITTING_FOLDER"
+/** Variables that are meant for the command only. Until it starts they have a name that begins with `KEPT`. */
+const FIRST = /^(LD_\w+|BASH_FUNC_.+|GLIBC_TUNABLES|GCONV_PATH|ENV|BASH_ENV|SHELLOPTS|BASHOPTS|BUN_OPTIONS|BUN_INSPECT_PRELOAD)$/
+const KEPT = "PROJECTILE_COMMITTING_KEPT_"
+/** Those of them that the script itself keeps from `mask.ts`, when they come under their own names. */
+const LEFT = ["BUN_OPTIONS", "BUN_INSPECT_PRELOAD", "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"]
+
+const renamed = <T>(env: Record<string, T>, name: (name: string) => string) => Object.fromEntries(Object.entries(env).map(([old, value]) => [name(old), value]))
+/** The variables for a shell of ours. */
+export const kept = <T>(env: Record<string, T>) => renamed(env, (name) => (FIRST.test(name) ? KEPT + name : name))
+/** Those of them in `env` that aren't the user's own, which are in `base`. */
+export const first = (env: Record<string, unknown>, base: Record<string, unknown>) => Object.keys(env).filter((name) => FIRST.test(name) && env[name] !== base[name])
+/** The same under their own names again, for the command. */
+export const given = <T>(env: Record<string, T>) => renamed(env, (name) => (name.startsWith(KEPT) ? name.slice(KEPT.length) : name))
 /** After its call ended well, a command that runs in the background may still be starting. */
 const STARTING_MS = 30_000
 /** A command that nobody has to say yes to starts at once. */
@@ -66,7 +82,12 @@ export class Shells {
 	 * Only the path exactly as it is written here gets anything. `ended` has to be called when the call ended or was refused. */
 	announce(shell: string, about: Announced, handed: Omit<Handed, "shell">): { path: string; ended: (well: boolean) => void } {
 		const mask = join(import.meta.dir, "mask.ts")
-		const script = this.script("shell", basename(shell), `BUN_BE_BUN=1 PROJECTILE_COMMITTING_SOCKET=${quoted(this.#serving())} ${CALLED}="$0" exec ${quoted(process.execPath)} ${quoted(mask)} "$@"`)
+		// It starts in the root folder, and goes to the command's once all of it is loaded. `env` leaves `PWD` as it is.
+		// After its first variable `env` takes no option any more.
+		const without = LEFT.map((name) => `--unset=${name}`).join(" ")
+		const under = LEFT.map((name) => `\${${name}+${KEPT}${name}="$${name}"}`).join(" ")
+		const bun = [process.execPath, ...PLAIN, mask].map(quoted).join(" ")
+		const script = this.script("shell", basename(shell), `exec /usr/bin/env --chdir=/ ${without} ${under} ${FOLDER}="$(pwd -P)" BUN_BE_BUN=1 PROJECTILE_COMMITTING_SOCKET=${quoted(this.#serving())} ${CALLED}="$0" ${bun} "$@"`)
 		const path = keyed(script)
 		const waiting = { ...about, path, cwd: realpathSync(about.cwd), handed: { shell: Bun.which(shell) ?? shell, ...handed } }
 		this.#waiting.add(waiting)
@@ -74,6 +95,12 @@ export class Shells {
 		const later = (ms: number) => void setTimeout(forget, ms).unref()
 		if (!about.waits) later(AT_ONCE_MS)
 		return { path, ended: (well) => (well ? later(STARTING_MS) : void forget()) }
+	}
+
+	/** Takes back every path that a text names. When a shell can't be started, OpenCode's error says how it was called, and
+	 * an agent reads that. */
+	takeBack(text: string) {
+		if (text.includes(PREFIX)) for (const one of this.#waiting) if (text.includes(one.path)) this.#waiting.delete(one)
 	}
 
 	/** A small program in the folder `set`. */

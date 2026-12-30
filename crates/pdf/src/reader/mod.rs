@@ -17,6 +17,7 @@ use rune::{El, KeyEvent, TextEdit, Tx, Waker, el, row};
 use rune_kit::{FindBar, FindBarAppearance};
 use rune_theme_opencode::icons;
 
+use crate::open::pages_of;
 use crate::process::{End, Heard, Process};
 use crate::viewer::{self, Fit, Spot, Viewer};
 use crate::wire::{Link, Say, To, Why};
@@ -205,6 +206,13 @@ impl Pdf {
         true
     }
 
+    /// As if it had this many pages, on which nothing is to be seen. The tests of another program can't start the process.
+    #[cfg(feature = "testing")]
+    pub fn stand_in(&mut self, pages: usize) {
+        self.bytes = Some(Arc::default());
+        self.show(Process::silent(), vec![[595.0, 842.0]; pages]);
+    }
+
     fn show(&mut self, process: Process, sizes: Vec<[f32; 2]>) {
         self.put(Content::Waiting);
         let sizes = sizes.into_iter().map(|[w, h]| Size::new(w, h)).collect();
@@ -331,7 +339,7 @@ pub fn view<H: PdfHost>(s: &H, key: &str) -> El {
                 viewer::view(
                     look,
                     viewer,
-                    &format!("pdf-pages-{key}"),
+                    &pages_of(key),
                     move |s: &mut H| s.pdf_mut(&mine).and_then(Pdf::viewer_mut),
                     move |s: &mut H, link, tx| leave(s, &asks, &link, tx),
                 )
@@ -447,7 +455,7 @@ fn toggle_find<H: PdfHost>(s: &mut H, key: &str, tx: &mut Tx) {
 
 fn end_find<H: PdfHost>(s: &mut H, key: &str, tx: &mut Tx) {
     s.pdf_mut(key).into_iter().for_each(Pdf::end_find);
-    tx.focus(format!("pdf-pages-{key}"), false);
+    tx.focus(pages_of(key), false);
 }
 
 /// Ctrl+F anywhere in the document opens the search.

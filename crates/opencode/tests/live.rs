@@ -88,11 +88,42 @@ fn the_picked_model_and_effort_answer() {
     let model = Some(types::ModelChoice { provider: "standin".into(), id: "other".into(), effort: None });
     let prompt = Prompt { id: live.opencode.message_id(), text: "Hello".into(), model, ..Prompt::default() };
     let place = types::agents::Place::Folder(directory);
-    let start = types::agents::Start { session: session.clone(), place, parent: None, permissions: None, prompt };
+    let start =
+        types::agents::Start { session: session.clone(), place, parent: None, title: None, permissions: None, prompt };
     live.send(Command::Start(Box::new(start)));
     live.until_quiet(&session);
     let reply = replies(&live, &session)[0];
     assert_eq!((reply.text().as_str(), reply.model.as_ref().unwrap().id.as_str()), ("The other one.", "other"));
+}
+
+/// OpenCode names a conversation after its first message, and only one that has no name.
+#[test]
+fn a_name_that_was_given_stays() {
+    let mut live = start(&turns("Hello", json!([{"text": "One."}, {"text": "Two."}])));
+    let begin = |live: &mut Live, title: Option<&str>| {
+        let (session, directory) = (live.opencode.session_id(), live.folder());
+        live.send(Command::Open { session: session.clone(), directory: directory.clone() });
+        let place = types::agents::Place::Folder(directory);
+        let (title, prompt) = (title.map(str::to_owned), live.prompt("Hello"));
+        let start =
+            types::agents::Start { session: session.clone(), place, parent: None, title, permissions: None, prompt };
+        live.send(Command::Start(Box::new(start)));
+        live.until_quiet(&session);
+        session
+    };
+    let title = |live: &Live, session: &str| live.store.session(session).map(|info| info.title.clone());
+    let general = begin(&mut live, Some("general"));
+    let other = begin(&mut live, None);
+    // By then the first one would have a name, too.
+    live.until("the name of the other one", |live| title(live, &other).as_deref() == Some("A chat"));
+    assert_eq!(title(&live, &general).as_deref(), Some("general"));
+    live.carry_out(Command::Rename { session: other.clone(), title: "Lamps".into() });
+    for session in [&general, &other] {
+        live.say(session, "Hello", When::Now);
+        live.until_quiet(session);
+    }
+    live.until("the new name", |live| title(live, &other).as_deref() == Some("Lamps"));
+    assert_eq!(title(&live, &general).as_deref(), Some("general"));
 }
 
 #[test]
@@ -135,6 +166,226 @@ fn an_approval_and_a_question_are_answered() {
     assert!(steps.iter().all(|step| step.state == StepState::Done), "{steps:#?}");
     assert!(steps[0].output.contains("# Notes") && steps[1].output.contains("Blue"), "{steps:#?}");
     assert_eq!(replies.last().unwrap().text(), "Done.");
+}
+
+/// The agent that answers when nobody picks one is the one that the settings name, and the session has to say so.
+#[test]
+fn a_conversation_that_nobody_picked_an_agent_for_says_who_answers() {
+    let rules = json!({"rules": [{"said": "", "turns": [{"text": "Yes."}], "again": true}]});
+    let lead = "---\nmode: primary\n---\nYou lead.";
+    let settings = json!({"default_agent": "lead"}).to_string();
+    let files = [(".opencode/agents/lead.md", lead), ("opencode.json", &*settings)];
+    let mut live = Live::start(&rules, "project", &files);
+    let agent = |live: &Live, session: &str| {
+        let kept = live.ask("GET", &format!("/api/session/{session}"), &Value::Null)["data"]["agent"].clone();
+        let known = live.store.session(session).unwrap().agent.clone();
+        assert_eq!(kept.as_str(), known.as_deref(), "the window knows what the server has");
+        known
+    };
+    // At once, while the server still loads the folder. And in one that it has never seen, whose own settings name another.
+    let first = live.say_first("Hello");
+    let other = live.project.parent().unwrap().join("other");
+    std::fs::create_dir_all(other.join(".opencode/agents")).unwrap();
+    std::fs::write(other.join(".opencode/agents/guide.md"), "---\nmode: primary\n---\nYou guide.").unwrap();
+    std::fs::write(other.join("opencode.json"), json!({"default_agent": "guide"}).to_string()).unwrap();
+    let done = std::process::Command::new("git").args(["init", "-q"]).current_dir(&other).status().unwrap();
+    assert!(done.success());
+    let begin = |live: &mut Live, said: &str, folder: &std::path::Path, parent, agent: Option<&str>| {
+        let prompt = Prompt { agent: agent.map(str::to_owned), ..live.prompt(said) };
+        let place = types::agents::Place::Folder(folder.to_str().unwrap().to_owned());
+        let session = live.begin(place, parent, None, prompt);
+        live.until("the reply", |live| replies(live, &session).iter().any(|reply| reply.text() == "Yes."));
+        session
+    };
+    let project = live.project.clone();
+    let elsewhere = begin(&mut live, "Elsewhere", &other, None, None);
+    live.until("the first reply", |live| replies(live, &first).iter().any(|reply| reply.text() == "Yes."));
+    assert_eq!(agent(&live, &first).as_deref(), Some("lead"));
+    assert_eq!(agent(&live, &elsewhere).as_deref(), Some("guide"));
+    let picked = begin(&mut live, "Picked", &project, None, Some("build"));
+    assert_eq!(agent(&live, &picked).as_deref(), Some("build"));
+    let thread = begin(&mut live, "Thread", &project, Some(first.clone()), None);
+    assert_eq!(agent(&live, &thread), None, "a thread isn't led by whoever leads the conversation");
+}
+
+/// Without a permission mode nothing else looks at the settings before the conversation begins. The person hears why, until
+/// they did what that says or the reason is gone.
+#[test]
+fn no_agent_is_written_down_while_the_settings_can_not_be_read() {
+    let rules = json!({"rules": [{"said": "Hello", "turns": [{"text": "Yes."}], "again": true}]});
+    let broken = "{\"default_agent\": ";
+    let files = [(".opencode/agents/lead.md", "---\nmode: primary\n---\nYou lead."), ("opencode.json", broken)];
+    let mut live = Live::start(&rules, "project", &files);
+    let (file, project) = (live.project.join("opencode.json"), live.folder());
+    let begin = |live: &mut Live, said: &str, agent: Option<&str>| {
+        let prompt = Prompt { agent: agent.map(str::to_owned), ..live.prompt(said) };
+        let session = live.begin(types::agents::Place::Folder(live.folder()), None, None, prompt);
+        live.until("the reply", |live| replies(live, &session).iter().any(|reply| reply.text() == "Yes."));
+        live.ask("GET", &format!("/api/session/{session}"), &Value::Null)["data"].take()
+    };
+    let words = format!("{} can't be read, so it isn't known who answers in {project}.", file.display());
+    let is_told = |live: &Live, session: &str| {
+        live.store.unanswered_in(session, &project, false).iter().any(|why| why.starts_with(&words))
+    };
+    let id = |info: &Value| info["id"].as_str().unwrap().to_owned();
+    let first = begin(&mut live, "Hello", None);
+    assert!(first["agent"].is_null(), "{first}");
+    live.until("the reason", |live| is_told(live, &id(&first)));
+    // One that has its agent needs no notice.
+    let named = begin(&mut live, "Hello, build", Some("build"));
+    assert_eq!(named["agent"], "build");
+    assert!(!is_told(&live, &id(&named)));
+    // A new conversation without one brings it for all that have none.
+    let second = begin(&mut live, "Hello again", None);
+    live.until("the reason again", |live| is_told(live, &id(&second)) && is_told(live, &id(&first)));
+    // The person picks one there. OpenCode doesn't keep the one that answered last, and nothing is unknown any more.
+    let prompt = Prompt { agent: Some("build".into()), ..live.prompt("Hello, build again") };
+    live.send(Command::Send { session: id(&first), prompt, when: When::Now });
+    live.until("its reply", |live| replies(live, &id(&first)).len() == 2);
+    live.until("the end of it", |live| !is_told(live, &id(&first)));
+    assert!(is_told(&live, &id(&second)), "nobody was picked there");
+    // The server notices a changed file by itself, a moment later.
+    std::fs::write(&file, json!({"default_agent": "lead"}).to_string()).unwrap();
+    live.until("the end of the reason", |live| live.store.unanswered(&project).is_none());
+    assert_eq!(begin(&mut live, "Hello, lead", None)["agent"], "lead");
+}
+
+/// Each device has an adapter of its own, and the person opens the conversation there later.
+#[test]
+fn another_window_says_too_why_nobody_is_known_to_answer() {
+    let rules = json!({"rules": [{"said": "Hello", "turns": [{"text": "Yes."}], "again": true}]});
+    let mut live = Live::start(&rules, "project", &[("opencode.json", "{\"default_agent\": ")]);
+    let project = live.folder();
+    let nameless = live.say_first("Hello");
+    live.until("the reply", |live| replies(live, &nameless).iter().any(|reply| reply.text() == "Yes."));
+    let is_told = |live: &Live, session: &str| !live.store.unanswered_in(session, &project, false).is_empty();
+    live.until("the reason", |live| is_told(live, &nameless));
+    live.new_window();
+    live.until("the conversation", |live| live.store.session(&nameless).is_some());
+    assert!(!is_told(&live, &nameless));
+    live.send(Command::Open { session: nameless.clone(), directory: project.clone() });
+    live.until("the reason there", |live| is_told(live, &nameless));
+    std::fs::write(live.project.join("opencode.json"), "{}").unwrap();
+    live.until("its end", |live| !is_told(live, &nameless));
+}
+
+/// The message waits then, and nobody else would say why.
+#[test]
+fn it_is_said_when_every_agent_is_switched_off() {
+    let off = json!({"agents": {"build": {"disabled": true}, "plan": {"disabled": true}}}).to_string();
+    let mut live = Live::start(&json!({"rules": []}), "project", &[("opencode.json", &*off)]);
+    let project = live.folder();
+    let (place, prompt) = (types::agents::Place::Folder(project.clone()), live.prompt("Hello"));
+    live.begin(place, None, None, prompt);
+    let words = format!(
+        "No agent can answer in {project}: all of them are switched off in the settings ({project}/opencode.json)."
+    );
+    live.until("the reason", |live| {
+        live.store.unanswered(&project).is_some_and(|unanswered| unanswered.why[0].starts_with(&words))
+    });
+}
+
+/// OpenCode takes the message, and nobody ever answers it. So it comes back with the reason, and nothing is begun for it.
+#[test]
+fn a_message_to_an_agent_that_is_switched_off_comes_back() {
+    let rules = json!({"rules": [{"said": "Hello", "turns": [{"text": "Yes."}], "again": true}]});
+    let settings = |off: bool| json!({"agents": {"plan": {"disabled": off}}}).to_string();
+    let mut live = Live::start(&rules, "project", &[("opencode.json", &*settings(false))]);
+    let (file, place) = (live.project.join("opencode.json"), types::agents::Place::Folder(live.folder()));
+    let pick = |live: &Live, said: &str| Prompt { agent: Some("plan".into()), ..live.prompt(said) };
+    let prompt = pick(&live, "Hello");
+    let old = live.begin(place.clone(), None, None, prompt);
+    live.until("the reply", |live| replies(live, &old).iter().any(|reply| reply.text() == "Yes."));
+    std::fs::write(&file, settings(true)).unwrap();
+    live.until("the settings", |live| {
+        let agents = live.ask("GET", &format!("/api/agent?location%5Bdirectory%5D={}", live.folder()), &Value::Null);
+        !agents["data"].as_array().unwrap().iter().any(|agent| agent["id"] == "plan")
+    });
+    let came_back = |live: &mut Live, id: &str| {
+        let is_it =
+            |told: &&types::recordings::Told| matches!(&told.update, Update::NotSent { message, .. } if message == id);
+        live.until("it comes back", |live| live.told.iter().any(|told| is_it(&told)));
+        let Update::NotSent { why, .. } = &live.told.iter().find(is_it).unwrap().update else { unreachable!() };
+        why.words().to_owned()
+    };
+    let words = format!("Nobody would answer: the agent \"plan\" is switched off ({}).", file.display());
+    let prompt = pick(&live, "Hello, new");
+    let (id, new) = (prompt.id.clone(), live.opencode.session_id());
+    let start =
+        types::agents::Start { session: new.clone(), place, parent: None, title: None, permissions: None, prompt };
+    live.send(Command::Start(Box::new(start)));
+    let why = came_back(&mut live, &id);
+    assert!(why.starts_with(&words), "{why}");
+    assert!(live.ask("GET", &format!("/api/session/{new}"), &Value::Null)["data"].is_null(), "nothing was begun");
+    // The agent of a conversation can be switched off later.
+    let id = live.say(&old, "Hello again", When::Now);
+    let why = came_back(&mut live, &id);
+    assert!(why.starts_with(&words), "{why}");
+    // Another one can be picked there.
+    let prompt = Prompt { agent: Some("build".into()), ..live.prompt("Hello, build") };
+    live.send(Command::Send { session: old.clone(), prompt, when: When::Now });
+    live.until("its reply", |live| replies(live, &old).len() == 2 && !live.store.works(&old));
+}
+
+/// Those that were begun before the window named the agent get it with the next message of the person.
+#[test]
+fn a_conversation_from_before_gets_the_agent_with_the_next_message() {
+    // OpenCode drops a switch to the agent of the last whole reply, so there is none before the message of the person.
+    let fails = json!({"fail": {"status": 400, "message": "No"}});
+    let rules = json!({"rules": [
+        {"said": "Do it", "turns": [fails]}, {"said": "Hello", "turns": [{"text": "Yes."}], "again": true},
+    ]});
+    let lead = "---\nmode: primary\n---\nYou lead.";
+    let settings = json!({"default_agent": "lead"}).to_string();
+    let files = [(".opencode/agents/lead.md", lead), ("opencode.json", &*settings)];
+    let mut live = Live::start(&rules, "project", &files);
+    let directory = live.folder();
+    let make = |live: &Live, more: Value| {
+        let mut body = json!({"location": {"directory": directory}});
+        body.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        live.ask("POST", "/api/session", &body)["data"]["id"].as_str().unwrap().to_owned()
+    };
+    let before = make(&live, json!({}));
+    let under = make(&live, json!({"metadata": {"projectile-committing-parent": before}}));
+    let by_agent = make(&live, json!({}));
+    let origin = json!({"text": "Do it", "metadata": {"sessionOrigin": {"sessionID": before}}});
+    live.ask("POST", &format!("/api/session/{by_agent}/prompt"), &origin);
+    live.ask("POST", &format!("/api/experimental/session/{by_agent}/wait"), &Value::Null);
+    for (session, named) in [(before, true), (under, false), (by_agent, false)] {
+        live.send(Command::Open { session: session.clone(), directory: directory.clone() });
+        live.until("the session", |live| live.store.session(&session).is_some());
+        for times in 1..=2 {
+            live.say(&session, &format!("Hello {session}"), When::Now);
+            let yes = |live: &Live| replies(live, &session).iter().filter(|reply| reply.text() == "Yes.").count();
+            live.until("the reply", |live| yes(live) == times && !live.store.works(&session));
+        }
+        let info = live.ask("GET", &format!("/api/session/{session}"), &Value::Null);
+        assert_eq!(info["data"]["agent"].as_str(), named.then_some("lead"), "{info}");
+        let rows = live.ask("GET", &format!("/api/session/{session}/message"), &Value::Null);
+        let of = |kind: &str| rows["data"].as_array().unwrap().iter().filter(|row| row["type"] == *kind).count();
+        assert_eq!(of("agent-switched"), usize::from(named), "it is said once");
+    }
+}
+
+/// The person changes what waits and stops the agent in the same moment. The adapter still has the messages in its hands then.
+#[test]
+fn a_stop_right_after_a_change_leaves_the_messages_waiting() {
+    let mut live = start(&answers(&[("Work", slow(30)), ("", json!({"text": "Yes."}))]));
+    let session = live.say_first("Work");
+    until_text(&mut live, &session);
+    let ids: Vec<String> = ["one", "two"].map(|text| live.say(&session, text, When::Queued)).into();
+    live.until("the server", |live| live.told.iter().filter(|t| matches!(t.update, Update::Sent { .. })).count() == 3);
+    let (message, text) = (ids[0].clone(), "first".to_owned());
+    let change = live.send(Command::Rewrite { session: session.clone(), message, text });
+    let stop = live.send(Command::Stop { session: session.clone() });
+    live.answer(stop);
+    live.answer(change);
+    live.until("the end of the run", |live| !live.store.works(&session));
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    live.listen();
+    let queue = [("first".to_owned(), When::Queued), ("two".to_owned(), When::Queued)];
+    assert_eq!(waiting(&live, &session), queue, "they wait for the person");
+    assert!(!live.store.works(&session));
 }
 
 #[test]
@@ -1049,8 +1300,7 @@ fn full_access_says_when_nothing_holds_what_is_denied_without_a_window() {
     let says = |live: &Live| live.store.trouble.iter().any(|why| why.contains("full access"));
     let session = begin(&mut live, types::agents::PermissionMode::AcceptEdits, "Hello");
     until_said(&mut live, &session, "Yes.");
-    std::thread::sleep(std::time::Duration::from_secs(4));
-    live.listen();
+    listen_on(&mut live);
     assert!(!says(&live));
     let session = begin(&mut live, types::agents::PermissionMode::FullAccess, "Hello there");
     live.until("the warning", says);
@@ -1433,6 +1683,259 @@ fn what_a_restart_cut_off_goes_on_or_waits_as_the_person_chose() {
             live.until("no halt", |live| halted(live).is_none());
         }
     }
+}
+
+/// Puts a message into the inbox as it lies there when OpenCode is killed before the run that reads it begins.
+fn leave(live: &Live, session: &str, kind: &str, body: Value) {
+    let mut body = body;
+    body["resume"] = false.into();
+    live.ask("POST", &format!("/api/session/{session}/{kind}"), &body);
+}
+
+/// Long enough for what shouldn't happen. The window only gets on while it listens.
+fn listen_on(live: &mut Live) {
+    let start = std::time::Instant::now();
+    live.until("the end of the wait", |_| start.elapsed() > std::time::Duration::from_secs(4));
+}
+
+fn unread(live: &Live, session: &str) -> usize {
+    live.ask("GET", &format!("/api/session/{session}/inbox"), &Value::Null)["data"].as_array().unwrap().len()
+}
+
+/// OpenCode says that it has a message, and only then begins the run that reads it.
+#[test]
+fn a_message_that_was_left_unread_when_the_server_ended_is_read_once() {
+    let mut live = start(&answers(&[("Hello", json!({"text": "Heard."})), ("Do it", json!({"text": "Done."}))]));
+    live.carry_out(Command::GoOnAfterRestart(true));
+    let user = json!({"text": "Do it", "metadata": {"projectile-committing-by": "user"}});
+    let program = json!({"text": "Do it", "metadata": {"projectile-committing-by": {"program": "tasks"}}});
+    let letter = json!({"text": "Do it", "metadata": {"projectile-committing-wakes": true}});
+    let queued = json!({"text": "Do it", "delivery": "queue"});
+    let bare = json!({"text": "Do it"});
+    // Whether it wakes the agent.
+    let cases = [
+        ("prompt", &user, true),
+        ("prompt", &bare, true),
+        ("prompt", &queued, true),
+        ("synthetic", &letter, true),
+        ("prompt", &program, false),
+        ("synthetic", &bare, false),
+    ];
+    let mut sessions: Vec<(String, bool, String)> = Vec::new();
+    for (nth, (kind, body, wakes)) in cases.into_iter().enumerate() {
+        let session = live.say_first(&format!("Hello {nth}"));
+        live.until_quiet(&session);
+        let mut body = body.clone();
+        body["text"] = format!("Do it {nth}").into();
+        leave(&live, &session, kind, body.clone());
+        sessions.push((session, wakes, format!("{kind} {body}")));
+    }
+    let more = ["stopped", "rewound", "deleted"].map(|what| {
+        let session = live.say_first(&format!("Hello, to be {what}"));
+        live.until_quiet(&session);
+        leave(&live, &session, "prompt", user.clone());
+        match what {
+            "stopped" => live.carry_out(Command::Stop { session: session.clone() }),
+            "rewound" => {
+                let all = live.ask("GET", &format!("/api/session/{session}/message"), &Value::Null);
+                let first = all["data"].as_array().unwrap().iter().find(|row| row["type"] == "user").unwrap();
+                let body = json!({"messageID": first["id"]});
+                live.ask("POST", &format!("/api/session/{session}/revert/stage"), &body);
+            }
+            _ => drop(live.ask("DELETE", &format!("/api/session/{session}"), &Value::Null)),
+        }
+        (session, what)
+    });
+    // A window that comes, without a new start of the server, wakes nobody.
+    live.new_window();
+    live.carry_out(Command::GoOnAfterRestart(true));
+    listen_on(&mut live);
+    for (session, _, says) in &sessions {
+        assert_eq!(unread(&live, session), 1, "{says}, before the restart");
+    }
+    live.stop_server();
+    live.until("the loss", |live| live.store.offline.is_some());
+    // Another window sees the same at the same time.
+    let mut other = live.another_window();
+    other.send(Command::GoOnAfterRestart(true));
+    live.start_server();
+    let asked = std::cell::RefCell::new(&mut other);
+    live.until("the connection", |live| live.store.offline.is_none());
+    live.until("those to be read that should be", |live| {
+        asked.borrow_mut().poll();
+        sessions
+            .iter()
+            .filter(|(_, wakes, _)| *wakes)
+            .all(|(session, ..)| unread(live, session) == 0 && !live.store.works(session))
+    });
+    listen_on(&mut live);
+    let replies = |session: &str| {
+        let all = live.ask("GET", &format!("/api/session/{session}/message"), &Value::Null);
+        let count = |kind: &str| all["data"].as_array().unwrap().iter().filter(|row| row["type"] == *kind).count();
+        (count("assistant"), count("user") + count("synthetic"))
+    };
+    for (session, wakes, says) in &sessions {
+        // The message was read once, and nothing else was sent.
+        assert_eq!(
+            (replies(session), unread(&live, session)),
+            if *wakes { ((2, 2), 0) } else { ((1, 1), 1) },
+            "{says}"
+        );
+        assert_eq!(live.store.session(session).unwrap().halted, None, "{says}");
+    }
+    for (session, what) in &more[..2] {
+        assert_eq!(replies(session).0, 1, "{what}");
+    }
+    assert!(live.store.session(&more[2].0).is_none(), "deleted");
+}
+
+/// The agent waits for the person, and what lies behind that waits with it.
+#[test]
+fn a_message_behind_an_open_question_or_approval_stays_there() {
+    use types::agents::{PermissionMode, Place};
+    let question = json!({"name": "question", "input": {"questions": [{"header": "Color", "question": "Which color?",
+        "options": [{"label": "Blue", "description": "Like the sea"}]}]}});
+    let shell = json!({"name": "shell", "input": {"command": "ls", "description": "List"}});
+    let rules = [
+        ("Ask", json!({"tools": [question]})),
+        ("List", json!({"tools": [shell]})),
+        // One for each: the stand-in takes the same words for the same call.
+        ("interrupted", json!({"tools": [question]})),
+        ("interrupted", json!({"tools": [question]})),
+        ("Later", json!({"text": "Too early."})),
+    ];
+    for go_on in [true, false] {
+        let mut live = start(&answers(&rules));
+        live.carry_out(Command::GoOnAfterRestart(go_on));
+        let asks = |live: &Live, session: &String| {
+            live.store.requests().iter().any(|request| request.session.as_ref() == Some(session))
+        };
+        let sessions = ["Ask", "List"].map(|text| {
+            let (place, prompt) = (Place::Folder(live.folder()), live.prompt(text));
+            let session = live.begin(place, None, Some(PermissionMode::AskFirst), prompt);
+            live.until("what it asks", |live| asks(live, &session));
+            live.say(&session, "Later", When::Queued);
+            session
+        });
+        live.new_window();
+        live.carry_out(Command::GoOnAfterRestart(go_on));
+        listen_on(&mut live);
+        for session in &sessions {
+            assert_eq!((unread(&live, session), asks(&live, session)), (1, true), "a new window");
+        }
+        let ids = |live: &Live| -> Vec<String> { live.store.requests().iter().map(|asked| asked.id.clone()).collect() };
+        let before = ids(&live);
+        live.stop_server();
+        live.until("the loss", |live| live.store.offline.is_some());
+        live.start_server();
+        // What it asked went with the server. An agent that goes on asks again, and otherwise the person is waited for.
+        // How long that takes depends on the computer.
+        let halted = |live: &Live, session: &String| live.store.session(session).unwrap().halted.clone().map(|h| h.why);
+        if go_on {
+            live.until("new questions", |live| {
+                let asked = ids(live);
+                asked.len() == 2 && asked.iter().all(|id| !before.contains(id))
+            });
+        } else {
+            live.until("the wait for the person", |live| {
+                sessions.iter().all(|session| halted(live, session) == Some(types::Halt::Restart))
+            });
+        }
+        listen_on(&mut live);
+        for session in &sessions {
+            assert_eq!((unread(&live, session), asks(&live, session)), (1, go_on), "a restart, goes on: {go_on}");
+            assert_eq!((halted(&live, session).is_none(), live.store.works(session)), (go_on, go_on));
+        }
+    }
+}
+
+/// Whoever changes what waits puts it in again, and for OpenCode it is new then.
+#[test]
+fn a_message_that_was_changed_after_a_stop_stays_there() {
+    let mut live = start(&answers(&[("Work", slow(30)), ("", json!({"text": "Too early."}))]));
+    live.carry_out(Command::GoOnAfterRestart(true));
+    let sessions = ["text", "order"].map(|change| {
+        let session = live.say_first(&format!("Work on the {change}"));
+        until_text(&mut live, &session);
+        let ids = ["one", "two"].map(|text| live.say(&session, text, When::Queued));
+        // As long as the window hasn't heard that they arrived, a stop takes them back.
+        let is_sent = |live: &Live, id: &String| {
+            live.told.iter().any(|told| matches!(&told.update, Update::Sent { message, .. } if message == id))
+        };
+        live.until("the two", |live| ids.iter().all(|id| is_sent(live, id)));
+        live.carry_out(Command::Stop { session: session.clone() });
+        live.until_quiet(&session);
+        let [one, two] = ids;
+        live.carry_out(match change {
+            "text" => Command::Rewrite { session: session.clone(), message: one, text: "uno".into() },
+            _ => Command::Order { session: session.clone(), messages: vec![two, one] },
+        });
+        session
+    });
+    live.stop_server();
+    live.until("the loss", |live| live.store.offline.is_some());
+    live.start_server();
+    live.until("the connection", |live| live.store.offline.is_none());
+    listen_on(&mut live);
+    for session in &sessions {
+        assert_eq!((unread(&live, session), live.store.works(session)), (2, false));
+    }
+}
+
+/// The program that wakes an agent can end between the two steps of that.
+#[test]
+fn a_wake_up_that_was_cut_off_halfway_is_done_at_the_next_start() {
+    for restart in [false, true] {
+        let mut live = start(&answers(&[("Hello", json!({"text": "Heard."})), ("Do it", json!({"text": "Done."}))]));
+        live.carry_out(Command::GoOnAfterRestart(true));
+        let session = live.say_first("Hello");
+        live.until_quiet(&session);
+        leave(&live, &session, "prompt", json!({"text": "Do it"}));
+        // The first step alone: this window leaves the rest to the person.
+        live.carry_out(Command::GoOnAfterRestart(false));
+        live.stop_server();
+        live.until("the loss", |live| live.store.offline.is_some());
+        live.start_server();
+        live.until("the connection", |live| live.store.offline.is_none());
+        let inbox = format!("/api/session/{session}/inbox");
+        let message = live.ask("GET", &inbox, &Value::Null)["data"][0]["id"].as_str().unwrap().to_owned();
+        live.ask("PATCH", &format!("{inbox}/{message}"), &json!({"delivery": "queue"}));
+        assert_eq!(live.ask("GET", &inbox, &Value::Null)["data"][0]["delivery"], "queue");
+        if restart {
+            live.stop_server();
+            live.until("the loss", |live| live.store.offline.is_some());
+            live.start_server();
+            live.until("the connection", |live| live.store.offline.is_none());
+        }
+        live.new_window();
+        live.carry_out(Command::GoOnAfterRestart(true));
+        live.until("the conversation", |live| live.store.session(&session).is_some());
+        live.until("the message to be read", |live| unread(live, &session) == 0 && !live.store.works(&session));
+        listen_on(&mut live);
+        let all = live.ask("GET", &format!("/api/session/{session}/message"), &Value::Null);
+        let count = |kind: &str| all["data"].as_array().unwrap().iter().filter(|row| row["type"] == *kind).count();
+        assert_eq!((count("user"), count("assistant")), (2, 2), "restart: {restart}");
+    }
+}
+
+#[test]
+fn a_message_that_was_left_unread_waits_when_the_person_wants_that() {
+    let mut live = start(&answers(&[("Hello", json!({"text": "Heard."})), ("Do it", json!({"text": "Done."}))]));
+    live.carry_out(Command::GoOnAfterRestart(false));
+    let session = live.say_first("Hello");
+    live.until_quiet(&session);
+    leave(&live, &session, "prompt", json!({"text": "Do it"}));
+    live.stop_server();
+    live.until("the loss", |live| live.store.offline.is_some());
+    live.start_server();
+    let halted = |live: &Live| live.store.session(&session).unwrap().halted.clone().map(|halted| halted.why);
+    live.until("the wait for the person", |live| halted(live) == Some(types::Halt::Restart));
+    listen_on(&mut live);
+    assert_eq!((unread(&live, &session), live.store.works(&session)), (1, false));
+    live.carry_out(Command::GoOn { session: session.clone(), model: None, at: None });
+    live.until("the answer", |live| said(live, &session).len() == 4 && !live.store.works(&session));
+    assert_eq!(said(&live, &session), ["Hello", "Heard.", "Do it", "Done."]);
+    assert_eq!(halted(&live), None);
 }
 
 #[test]
@@ -2193,7 +2696,7 @@ fn files_are_found_read_written_and_watched() {
     let Update::Refused { why: Refusal::Failed(why), .. } = write(&mut live, "notes.md/no.md", "No\n", None) else {
         panic!("it can't have been written")
     };
-    assert!(why.contains("500"), "{why}");
+    assert_eq!(why, "notes.md/no.md wasn't written: OpenCode couldn't write it there");
 
     let ticket = live.send(Command::Changes { directory, since: Since::LastCommit });
     let Update::Changes { mut changes, .. } = live.answer(ticket) else { panic!("no changes") };
@@ -2274,6 +2777,80 @@ fn a_session_has_terminals() {
     assert_eq!(terminal.name, "Tests");
     live.carry_out(Command::EndTerminal { terminal: terminal.id });
     live.until("its end", |live| terminals(live).len() == 1);
+}
+
+/// Most shells call their terminal by the folder, and a tab would lose it then: it knows the terminal by our name.
+#[test]
+fn a_terminal_keeps_its_name_when_its_shell_calls_itself_something_else() {
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let session = live.say_first("Hello");
+    live.until_quiet(&session);
+    let command = Some("cd / && printf '\\033]2;keeper@tower:/\\007' && touch \"$OLDPWD/said\" && sleep 61".to_owned());
+    live.carry_out(Command::StartTerminal { session: session.clone(), name: "Terminal 1".into(), command });
+    let said = live.project.join("said");
+    live.until("the shell's own title", |_| said.exists());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    // As after a restart of the window.
+    live.send(Command::Terminals { session: session.clone() });
+    let terminals = |live: &Live| live.store.talk(&session).unwrap().terminals.clone();
+    live.until("what runs", |live| terminals(live).iter().any(|one| one.program.as_deref() == Some("sleep")));
+    let terminals = terminals(&live);
+    let [terminal] = &terminals[..] else { panic!("{terminals:?}") };
+    assert_eq!(terminal.name, "Terminal 1");
+    assert_eq!(terminal.folder, live.folder(), "where it was started");
+}
+
+/// The server has a conversation only after its first message.
+#[test]
+fn a_conversation_has_terminals_before_its_first_message() {
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let session = live.opencode.session_id();
+    live.send(Command::Open { session: session.clone(), directory: live.folder() });
+    let command = Some("pwd > where.txt".to_owned());
+    live.carry_out(Command::StartTerminal { session: session.clone(), name: "Terminal 1".into(), command });
+    let terminals = |live: &Live| live.store.talk(&session).map(|talk| talk.terminals.clone()).unwrap_or_default();
+    live.until("the terminal", |live| terminals(live).len() == 1);
+    let where_it_runs = live.project.join("where.txt");
+    live.until("the command", |_| std::fs::read_to_string(&where_it_runs).is_ok_and(|words| words.ends_with('\n')));
+    assert_eq!(std::fs::read_to_string(&where_it_runs).unwrap().trim_end(), live.folder());
+    let before = terminals(&live);
+
+    let (place, prompt) = (types::agents::Place::Folder(live.folder()), live.prompt("Hello"));
+    let start =
+        types::agents::Start { session: session.clone(), place, parent: None, title: None, permissions: None, prompt };
+    live.send(Command::Start(Box::new(start)));
+    live.until_quiet(&session);
+    live.carry_out(Command::StartTerminal { session: session.clone(), name: "Terminal 2".into(), command: None });
+    live.until("both terminals", |live| terminals(live).len() == 2);
+    assert!(before[0].runs && terminals(&live).contains(&before[0]), "it stays with the conversation");
+}
+
+#[test]
+fn what_runs_in_the_terminals_of_all_conversations_is_told() {
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let old = live.say_first("Hello");
+    live.until_quiet(&old);
+    let new = live.opencode.session_id();
+    live.send(Command::Open { session: new.clone(), directory: live.folder() });
+    let running = |live: &mut Live| {
+        let ticket = live.send(Command::Running);
+        let Update::Running { programs, .. } = live.answer(ticket) else { panic!("no answer") };
+        programs.into_iter().map(|one| (one.session, one.terminal, one.program.unwrap())).collect::<Vec<_>>()
+    };
+    assert_eq!(running(&mut live), []);
+    for (session, name, command) in [
+        (&old, "Empty", None),
+        (&old, "Ended", Some("true")),
+        (&old, "Sleeps", Some("sleep 60")),
+        (&new, "New", Some("sleep 61")),
+    ] {
+        let command = command.map(str::to_owned);
+        live.carry_out(Command::StartTerminal { session: session.clone(), name: name.into(), command });
+    }
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let mut found = running(&mut live);
+    found.sort_by_key(|(_, terminal, _)| terminal.clone());
+    assert_eq!(found, [(new, "New".into(), "sleep".into()), (old, "Sleeps".into(), "sleep".into())]);
 }
 
 /// The plugin for tools and project setups, asked as its page asks.
@@ -2396,4 +2973,186 @@ fn the_model_of_each_reply_is_known_also_after_a_change() {
     assert_eq!(known(began[1]).as_deref(), Some("other"));
     // Nobody could be asked, which isn't the same as no reply.
     assert!(matches!(ran("ses_nobody", began[1]), Update::Refused { .. }));
+}
+
+/// Only the window that wrote them knows them, and any other can delete the conversation.
+#[test]
+fn what_nobody_read_comes_back_when_another_window_deletes_the_conversation() {
+    let mut live = start(&answers(&[("Work", slow(20))]));
+    let mut other = live.another_window();
+    let session = live.say_first("Work");
+    until_text(&mut live, &session);
+    let waits = live.say(&session, "Also this", When::Queued);
+    live.until("it waits", |live| {
+        live.store.talk(&session).is_some_and(|talk| talk.waiting.iter().any(|waiting| waiting.message.id == waits))
+            && live.told.iter().any(|told| matches!(&told.update, Update::Sent { message, .. } if *message == waits))
+    });
+    let mut there = types::Store::default();
+    live.until("the conversation in the other window", |_| {
+        other.poll().into_iter().for_each(|update| there.apply(update));
+        there.session(&session).is_some()
+    });
+    other.send(Command::Delete { session: session.clone() });
+    live.until("its end", |live| live.told.iter().any(|told| told.update == Update::Gone(session.clone())));
+    let place = |is: &dyn Fn(&Update) -> bool| live.told.iter().position(|told| is(&told.update));
+    let back: Vec<_> = live
+        .told
+        .iter()
+        .filter_map(|told| match &told.update {
+            Update::NotSent { text, why, .. } => Some((text.as_str(), why.words())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(back, [("Also this", "The conversation was deleted before the agent read it.")]);
+    let gone = place(&|update| *update == Update::Gone(session.clone()));
+    assert!(place(&|update| matches!(update, Update::NotSent { .. })) < gone);
+}
+
+/// OpenCode gives it an id of its own. One that was read stays away.
+#[test]
+fn a_shortcut_that_waits_comes_back_when_its_conversation_is_deleted() {
+    let command = "---\ndescription: Says it\n---\nSay it of $ARGUMENTS";
+    let script = answers(&[("Work", slow(20)), ("", json!({"text": "Yes."}))]);
+    let mut live = Live::start(&script, "project", &[(".opencode/commands/say.md", command)]);
+    let shortcut = |live: &Live, text: &str| Prompt { shortcut: Some("command:say".into()), ..live.prompt(text) };
+    let session = live.say_first("Hello");
+    live.until_quiet(&session);
+    let prompt = shortcut(&live, "the lake");
+    live.send(Command::Send { session: session.clone(), prompt, when: When::Now });
+    live.until("the first shortcut", |live| said(live, &session).len() == 4);
+    live.until_quiet(&session);
+    live.say(&session, "Work", When::Now);
+    live.until("more work", |live| said(live, &session).len() > 5);
+    let prompt = shortcut(&live, "the sea");
+    live.send(Command::Send { session: session.clone(), prompt, when: When::Queued });
+    let waits = |live: &Live| live.store.talk(&session).is_some_and(|talk| !talk.waiting.is_empty());
+    live.until("it waits", waits);
+    live.send(Command::Delete { session: session.clone() });
+    live.until("its end", |live| live.told.iter().any(|told| told.update == Update::Gone(session.clone())));
+    let back = live.told.iter().filter_map(|told| match &told.update {
+        Update::NotSent { text, why, .. } => Some((text.as_str(), matches!(why, Refusal::Unsure(_)))),
+        _ => None,
+    });
+    assert_eq!(back.collect::<Vec<_>>(), [("the sea", true)]);
+}
+
+/// Whether the agent is there can only be asked in the worktree.
+#[test]
+fn a_new_worktree_has_the_agents_of_its_branch_and_goes_when_its_agent_is_missing() {
+    use types::agents::{PermissionMode, Place};
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let git = |live: &Live, args: &[&str]| {
+        let name = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
+        let done = std::process::Command::new("git").args(name).args(args).current_dir(&live.project).output().unwrap();
+        assert!(done.status.success(), "{args:?} {done:?}");
+        String::from_utf8(done.stdout).unwrap()
+    };
+    git(&live, &["checkout", "-q", "-b", "lamps"]);
+    std::fs::create_dir_all(live.project.join(".opencode/agents")).unwrap();
+    std::fs::write(live.project.join(".opencode/agents/lamp.md"), "---\nmode: primary\n---\nWork.\n").unwrap();
+    git(&live, &["add", "."]);
+    git(&live, &["commit", "-q", "-m", "Lamps"]);
+    git(&live, &["checkout", "-q", "-"]);
+    // Git fails while the folder goes in which it keeps them, so that counts as none.
+    let trees = |live: &Live| {
+        let listed = std::process::Command::new("git").args(["worktree", "list"]).current_dir(&live.project).output();
+        let listed = listed.unwrap();
+        if listed.status.success() { String::from_utf8(listed.stdout).unwrap().lines().count() } else { 0 }
+    };
+    let begin = |live: &mut Live, agent: &str| {
+        let place = Place::NewWorktree { of: live.folder(), branch: Some("lamps".into()) };
+        let prompt = Prompt { agent: Some(agent.into()), ..live.prompt("Hello") };
+        live.begin(place, None, Some(PermissionMode::AcceptEdits), prompt)
+    };
+    begin(&mut live, "nobody");
+    live.until("the reason", |live| {
+        live.told.iter().any(|told| {
+            matches!(&told.update, Update::NotSent { why, .. } if why.words().contains("\"nobody\" isn't there"))
+        })
+    });
+    live.until("the end of the worktree", |live| trees(live) == 1);
+
+    // Somebody makes a commit in it before that. Git would remove it all the same.
+    let hook = live.project.join(".git/hooks/post-checkout");
+    let commit = "git -c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false commit";
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, format!("#!/bin/sh\n{commit} -q --allow-empty -m Own\n")).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&hook, mode).unwrap();
+    begin(&mut live, "nobody");
+    live.until("why it stays", |live| {
+        live.told.iter().any(|told| matches!(&told.update, Update::Problem(why) if why.contains("on no branch")))
+    });
+    assert_eq!(trees(&live), 2);
+    std::fs::remove_file(hook).unwrap();
+    let session = begin(&mut live, "lamp");
+    until_said(&mut live, &session, "Yes.");
+    assert_eq!(live.store.session(&session).unwrap().agent.as_deref(), Some("lamp"));
+    assert_eq!(trees(&live), 3);
+}
+
+#[test]
+fn accounts_come_and_go_while_the_server_runs_and_a_key_is_told_to_nobody() {
+    use types::accounts::{Answers, Ask, From, Goes, Key, Told, WayKind};
+    const KEY: &str = "sk-lamp-oil-4711";
+    let mut live = Live::start(&json!({"rules": []}), "project", &[]);
+    let catalog = Command::Catalog { directory: live.folder() };
+    live.send(catalog);
+    let offers = |live: &Live, provider: &str| {
+        let known = live.store.catalog(live.project.to_str().unwrap()).and_then(|known| known.as_ref().ok());
+        known.is_some_and(|known| known.models.iter().any(|one| one.provider == provider))
+    };
+    live.until("the models", |live| offers(live, "standin"));
+    assert!(!offers(&live, "openrouter"));
+    let look = |live: &mut Live, id: &str| {
+        let ticket = live.send(Command::Accounts(Ask::Look));
+        let Update::Accounts { told: Told::Services(all), .. } = live.answer(ticket) else { panic!("no services") };
+        all.into_iter().find(|one| one.id == id).unwrap_or_else(|| panic!("no {id}"))
+    };
+    assert_eq!(look(&mut live, "openrouter").accounts, []);
+    assert!(look(&mut live, "claude-agent").ways.iter().any(|way| way.kind == WayKind::Elsewhere));
+
+    let save =
+        |service: &str| Ask::Save { service: service.into(), key: Key::new(KEY).unwrap(), answers: Answers::new() };
+    live.told.clear();
+    live.carry_out(Command::Accounts(save("openrouter")));
+    live.until("its models", |live| {
+        offers(live, "openrouter") && live.told.iter().any(|told| told.update == Update::AccountsChanged)
+    });
+    let [account] = &look(&mut live, "openrouter").accounts[..] else { panic!("one account") };
+    assert_eq!(account.from, From::Key);
+    // Another service wants to know more first, and there is none of the last name. Both are said, without the key.
+    for service in ["azure", "nonesuch"] {
+        let ticket = live.send(Command::Accounts(save(service)));
+        let Update::Refused { why, .. } = live.answer(ticket) else { panic!("{service} took it") };
+        assert!(!why.words().is_empty());
+    }
+    assert!(!format!("{:?}", live.told).contains(KEY));
+    live.carry_out(Command::Accounts(Ask::Remove { account: account.id.clone() }));
+    live.until("its models to go", |live| !offers(live, "openrouter"));
+    assert_eq!(look(&mut live, "openrouter").accounts, []);
+
+    // Another program is asked again without a second account, and the account keeps its name.
+    let way = look(&mut live, "claude-agent").ways[0].id.clone().expect("a way");
+    live.carry_out(Command::Accounts(Ask::Use { service: "claude-agent".into(), way, answers: Answers::new() }));
+    let [before] = &look(&mut live, "claude-agent").accounts[..] else { panic!("one account") };
+    let again = Ask::Again { service: "claude-agent".into(), account: before.id.clone() };
+    live.carry_out(Command::Accounts(again));
+    let [after] = &look(&mut live, "claude-agent").accounts[..] else { panic!("one account") };
+    assert_eq!((&after.label, after.id == before.id), (&before.label, false));
+
+    // A sign-in in the browser waits, takes no code that is wrong, and can be given up.
+    let ways = look(&mut live, "openai").ways;
+    let way = ways.iter().find(|way| way.id.as_deref() == Some("chatgpt-browser")).expect("a way").id.clone().unwrap();
+    let begin = Ask::Begin { service: "openai".into(), way, answers: Answers::new() };
+    let ticket = live.send(Command::Accounts(begin));
+    let Update::Accounts { told: Told::SignIn(sign_in), .. } = live.answer(ticket) else { panic!("no sign-in") };
+    assert!(sign_in.address.starts_with("https://auth.openai.com/"), "{}", sign_in.address);
+    let (service, id) = ("openai".to_owned(), sign_in.id);
+    let ticket = live.send(Command::Accounts(Ask::HowIs { service: service.clone(), sign_in: id.clone() }));
+    assert_eq!(live.answer(ticket), Update::Accounts { ticket, told: Told::Goes(Goes::Waits) });
+    live.carry_out(Command::Accounts(Ask::Cancel { service: service.clone(), sign_in: id.clone() }));
+    let ticket = live.send(Command::Accounts(Ask::HowIs { service, sign_in: id }));
+    assert!(matches!(live.answer(ticket), Update::Refused { .. }));
+    assert!(!live.log().contains(KEY));
 }

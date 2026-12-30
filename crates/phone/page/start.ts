@@ -9,6 +9,8 @@ declare global {
 		opencodeAuthRejected?: () => void
 		/** From now on the app keeps nothing (`crates/phone/src/web.rs`). */
 		phoneRemoved?: boolean
+		/** What this page is called, and whether another one is open. The app asks for it (`src/web.rs`). */
+		phonePage: { name: string; isOpen: (name: string) => boolean }
 	}
 	interface Navigator {
 		/** Only Safari has it: whether the page was opened from the home screen. */
@@ -280,6 +282,21 @@ async function look(waits = false): Promise<State | undefined> {
 	}
 }
 
+/** Gives this page a name of its own, and finds out which others are open: a page takes the unsent words over that one left
+ * behind that is closed, and leaves those of an open one alone. The browser lets go of a lock when its page ends. */
+async function nameThisPage() {
+	const lock = (name: string) => `projectile-committing/page/${name}`
+	const name = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16).padStart(2, "0")).join("")
+	let open = new Set<string | undefined>()
+	window.phonePage = { name, isOpen: (other) => open.has(lock(other)) }
+	// Without locks every other page counts as closed. Then the words of an open one can be there twice, but never get lost.
+	if (!navigator.locks) return
+	const look = async () => void (open = new Set((await navigator.locks.query()).held?.map((held) => held.name)))
+	navigator.locks.request(lock(name), () => new Promise(() => {}))
+	await look()
+	setInterval(() => look().catch(() => {}), 5000)
+}
+
 async function run() {
 	const worker = "serviceWorker" in navigator ? navigator.serviceWorker : undefined
 	worker?.register(new URL("worker.js", base)).catch((problem) => console.warn("No worker:", problem))
@@ -306,6 +323,7 @@ async function run() {
 
 	show(element("p", "Loading…", { className: "small" }))
 	const app = (await import(new URL("app.js", import.meta.url).href)) as App
+	await nameThisPage().catch((problem) => console.warn("Other pages aren't known:", problem))
 	await app.default({ module_or_path: new URL("app_bg.wasm", import.meta.url) })
 	let rejected = false
 	window.opencodeAuthRejected = () => {
@@ -322,10 +340,10 @@ async function run() {
 	document.addEventListener("visibilitychange", lookForNewer)
 	setInterval(lookForNewer, 60_000)
 	window.addEventListener("waits", async (event) => {
-		const waiting = new Set((event as CustomEvent<string[]>).detail.map((id) => `request/${id}`))
-		navigator.setAppBadge?.(waiting.size).catch(() => {})
+		const { known, waits, all } = (event as CustomEvent<{ known: string[]; waits: string[]; all: number }>).detail
+		navigator.setAppBadge?.(all).catch(() => {})
 		const notes = (await (await worker?.getRegistration(base))?.getNotifications()) ?? []
-		for (const note of notes) if (note.tag.startsWith("request/") && !waiting.has(note.tag)) note.close()
+		for (const note of notes) if (known.some((kind) => note.tag.startsWith(kind)) && !waits.includes(note.tag)) note.close()
 	})
 	window.addEventListener("runepanic", () => {
 		show(element("h1", "The app stopped"), element("p", "Something went wrong in it. Nothing on the computer is lost."), element("button", "Open it again", { onclick: () => location.reload() }))

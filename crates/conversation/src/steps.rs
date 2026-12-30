@@ -1,10 +1,11 @@
 //! What an agent did on the way to its answer: a line for each step, which opens to what went in and what came out.
 
-use look::{Look, corner, motion, size, space, text};
+use host::Beside;
+use look::{Look, Ringed, corner, motion, size, space, text};
 use rune::{El, Icon, Tx, col, el, icon, row};
 use rune_kit::diff::{DiffState, DiffView};
 use rune_theme_opencode::icons as shared;
-use types::{Attachment, Change, Step};
+use types::{Attachment, Change, FileLinks, Item, Step};
 
 use crate::page::Goes;
 use crate::view::{Drawing, fold};
@@ -72,6 +73,7 @@ pub(crate) fn words(step: &Step, goes: Goes) -> String {
     let verb = match (goes, verb(&step.tool)) {
         (Goes::Failed, _) => return format!("Failed: {named}"),
         (Goes::BrokeOff, _) => return format!("Broke off: {named}"),
+        (Goes::Stopped, _) => return format!("Stopped: {named}"),
         _ if titled => return about,
         (_, None) => step.tool.replace('_', " "),
         (Goes::Runs, Some(verb)) => verb.does.to_owned(),
@@ -86,7 +88,7 @@ pub(crate) fn dots(look: &Look) -> El {
     row().shrink_by(0.0).gap(3.0).items_center().children((0..3).map(dot))
 }
 
-pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, goes: Goes) -> El {
+pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &Step, goes: Goes) -> El {
     let look = s.look();
     let key = format!("step-{}-{}", d.session, step.id);
     let room = s.conversation().room(&d.session);
@@ -114,7 +116,7 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, goes: G
         .items_center()
         .radius(corner::ROW)
         .hover(look.hover)
-        .focus_ring(2.0, 0.0, look.accent)
+        .ring(look)
         .child(icon(glyph, 14.0).color(color))
         .child(rune::text(words).font(text::SMALL).color(color).truncate().shrink().min_w(0.0))
         .children((counts != (0, 0)).then(|| lines(look, Some(counts))))
@@ -124,12 +126,12 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, goes: G
             move |s: &mut H, _: &mut Tx| toggle(s, &session, &key, &changes)
         });
     // Why it failed stands there without a click.
-    let why = step.error.as_deref().filter(|_| !open).and_then(|error| error.lines().next());
+    let why = step.error.as_deref().filter(|_| !open && goes != Goes::Stopped).and_then(|error| error.lines().next());
     let why = why.map(|why| {
         let why = rune::text(why.to_owned()).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
         row().w_full().pl(space::XS + 14.0 + space::S).child(why.shrink().min_w(0.0))
     });
-    let inside = room.draws(&key).then(|| details(s, d, step, &key));
+    let inside = room.draws(&key).then(|| details(s, d, reply, step, &key));
     col().w_full().child(line).children(why).child(fold(format!("inside-{key}"), open, inside))
 }
 
@@ -158,7 +160,7 @@ fn toggle<H: ConversationHost>(s: &mut H, session: &str, key: &str, changes: &[C
     }
 }
 
-fn details<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, key: &str) -> El {
+fn details<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &Step, key: &str) -> El {
     let look = s.look();
     let mut parts: Vec<El> = Vec::new();
     if let Some(command) = step.input.get("command").and_then(|command| command.as_str()) {
@@ -181,7 +183,7 @@ fn details<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, key: &str) -> E
         parts.push(code(look, &format!("{key}-error"), error));
     }
     if !step.files.is_empty() {
-        parts.push(files(look, &step.files));
+        parts.push(files(s, d, (reply, Some(step)), &step.files));
     }
     if parts.is_empty() {
         parts.push(rune::text("Nothing more is known about this step.").font(text::SMALL).color(look.muted));
@@ -189,24 +191,87 @@ fn details<H: ConversationHost>(s: &H, d: &Drawing, step: &Step, key: &str) -> E
     col().w_full().pt(space::XS).pb(space::S).gap(space::XS).children(parts)
 }
 
-/// The names of files that came with a message or out of a step.
-pub(crate) fn files(look: &Look, files: &[Attachment]) -> El {
-    let file = |file: &Attachment| {
-        let name = if file.name.trim().is_empty() { &file.mime } else { &file.name };
-        let glyph = if file.mime.starts_with("image/") { &shared::PHOTO } else { &shared::FILE_DOCUMENT };
-        let name = rune::text(name.clone()).font(text::SMALL).color(look.text).truncate();
-        row()
+/// The address of the file called `name` out of `step`, when that is a file in `directory`, the folder of the project.
+fn in_project(name: &str, step: &Step, directory: &str) -> Option<String> {
+    let root = directory.trim_end_matches('/');
+    let path = match name.strip_prefix('/') {
+        Some(_) => name.strip_prefix(root)?.strip_prefix('/')?,
+        // OpenCode's own tool names it from there on. Any other can call what it made as it likes.
+        None if step.tool == "read" => name,
+        None => return None,
+    };
+    // A link can't lead there.
+    if path.is_empty()
+        || [root, path].iter().any(|part| part.contains([':', '\\']))
+        || path.split('/').any(|part| part == "..")
+    {
+        return None;
+    }
+    Some(format!("{root}/{path}").replace('%', "%25").replace('#', "%23"))
+}
+
+/// The files that came with the message, or out of its step. One opens with a click when something can show it, and
+/// otherwise says why not.
+pub(crate) fn files<H: ConversationHost>(
+    s: &H,
+    d: &Drawing,
+    (message, step): (&str, Option<&Step>),
+    files: &[Attachment],
+) -> El {
+    let look = s.look();
+    let how = match s.settings().file_links {
+        FileLinks::Dialog => Beside::Over,
+        FileLinks::Display => Beside::Tab,
+    };
+    let id = step.map(|step| &*step.id);
+    let directory = s.store().session(&d.session).map_or("", |session| &session.directory);
+    let file = |(at, file): (usize, &Attachment)| {
+        // A tool names it by its whole path.
+        let name = file.name.trim().rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(&file.mime);
+        let picture = file.is_picture();
+        // A tool's file as it is now, like a link to it. A picture stays the one of the message, with the others there.
+        let there = step.and_then(|step| in_project(file.name.trim(), step, directory));
+        let there = there.filter(|_| !picture || file.data.is_none());
+        let glyph = if picture { &shared::PHOTO } else { &shared::FILE_DOCUMENT };
+        let words = rune::text(name.to_owned()).font(text::SMALL).color(look.text).truncate();
+        let chip = row()
             .max_w_full()
-            .h(24.0)
+            .h(if picture { dense(look, 24.0) } else { 24.0 })
             .px(space::S)
             .gap(space::XS)
             .items_center()
             .radius(corner::ROW)
             .fill(look.raised)
             .child(icon(glyph, 14.0).color(look.muted))
-            .child(name.shrink().min_w(0.0))
+            .child(words.shrink().min_w(0.0));
+        let chip = chip.key(format!("attached-{message}-{}-{at}", id.unwrap_or_default()));
+        if let (None, Err(why)) = (&there, file.shows()) {
+            return chip.help(why.to_owned());
+        }
+        let item = Item::Attached {
+            session: d.session.to_string(),
+            message: message.to_owned(),
+            step: id.map(str::to_owned),
+            at,
+        };
+        chip.role("button")
+            .label(format!("Show {name}"))
+            .focusable(true)
+            // Whoever clicks only looks, and goes on writing where they were.
+            .keyboard_focus_only()
+            .preserve_focus_on_press(true)
+            .hover(look.selected)
+            .press_scale(motion::PRESSED)
+            .ring(look)
+            .on_press(move |s: &mut H, tx: &mut Tx| {
+                let Item::Attached { session, .. } = &item else { unreachable!("it was made above") };
+                match &there {
+                    Some(link) => s.follow(session, link, None, false, tx),
+                    None => s.show(item.clone(), how, tx),
+                }
+            })
     };
-    row().w_full().flex_wrap().gap(space::XS).children(files.iter().map(file))
+    row().w_full().flex_wrap().gap(space::XS).children(files.iter().enumerate().map(file))
 }
 
 /// Words of a program, as they came.
@@ -250,4 +315,19 @@ fn changes<H: ConversationHost>(s: &H, d: &Drawing, key: &str, diff: &DiffState)
         .clip_rounded(corner::ROW)
         .border(size::LINE, s.look().line)
         .child(view.grow(1.0).min_h(0.0).w_full())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A link can't lead there, so the content of the message is shown.
+    #[test]
+    fn a_folder_with_a_colon_in_its_name_has_no_links_to_its_files() {
+        let step = Step { tool: "read".into(), ..Step::default() };
+        for name in ["docs/pier.pdf", "/work/pier: old/docs/pier.pdf"] {
+            assert_eq!(in_project(name, &step, "/work/pier: old"), None, "{name}");
+        }
+        assert_eq!(in_project("docs/pier.pdf", &step, "/work").as_deref(), Some("/work/docs/pier.pdf"));
+    }
 }

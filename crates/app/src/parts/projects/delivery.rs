@@ -15,7 +15,7 @@ use look::Mark;
 use projects::{Choice, Note};
 use rune::{Tx, Waker};
 
-use crate::app::{App, Page};
+use crate::app::App;
 
 /// How long to wait before the next try, when that program isn't there.
 const AGAIN: Duration = Duration::from_secs(2);
@@ -74,6 +74,11 @@ impl Link {
     #[cfg(test)]
     pub fn has(&mut self, problems: &[(About, &str)]) {
         self.problems = problems.iter().map(|&(about, words)| Problem { about, words: words.into() }).collect();
+    }
+
+    #[cfg(test)]
+    pub fn is_away(&mut self, why: &str) {
+        self.away = Some(why.into());
     }
 
     pub fn say(&self, said: Said) {
@@ -216,16 +221,21 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
-/// The sessions that the user sees: the open one, and those whose requests stand in it.
+/// The sessions that the user sees: those whose chats are on screen, and those whose requests stand in them.
 fn on_screen(s: &App) -> Vec<String> {
-    if s.page != Page::Talk {
-        return Vec::new();
-    }
-    let here = s.here();
+    let chats = s.chats();
     let asked = s.store.requests().iter().filter_map(|request| request.session.as_deref());
-    let asked = asked.filter(|session| s.store.family.descends(session, here));
-    let all: BTreeSet<&str> = asked.chain([here]).collect();
+    let asked = asked.filter(|session| chats.iter().any(|chat| s.store.family.descends(session, chat)));
+    let all: BTreeSet<&str> = asked.chain(chats.iter().map(String::as_str)).collect();
     all.into_iter().map(str::to_owned).collect()
+}
+
+/// That program says `told`, or is gone, without there being one.
+#[cfg(test)]
+pub fn says(s: &mut App, told: Option<Told>, tx: &mut Tx) {
+    let Some(told) = told else { return hear(s, News::Gone, tx) };
+    hear(s, News::There, tx);
+    hear(s, News::Told(told), tx);
 }
 
 fn hear(s: &mut App, news: News, tx: &mut Tx) {
@@ -273,16 +283,15 @@ fn hear(s: &mut App, news: News, tx: &mut Tx) {
     }
 }
 
+/// Why nothing is heard of the program, when that is so.
+pub fn away(s: &App) -> Option<&str> {
+    s.projects.delivery.away.as_deref()
+}
+
 /// What is wrong with what is done with messages. What the window says about itself isn't said again.
 /// `no_tracker`: it says already that the tracker is away.
 pub fn trouble(s: &App, no_tracker: bool) -> Vec<String> {
     let link = &s.projects.delivery;
-    let away = link.away.as_ref().map(|why| {
-        format!(
-            "Nothing that you do with messages, such as a reaction or a reply, reaches the agents at the moment, because \
-             the program that delivers it {why}."
-        )
-    });
     let same = |problem: &&Problem| {
         s.store.offline.as_ref() == Some(&problem.words) || no_tracker && problem.about == About::Tracker
             // Its note says it in the same words, and can be answered.
@@ -297,7 +306,7 @@ pub fn trouble(s: &App, no_tracker: bool) -> Vec<String> {
         };
         format!("{about}The program that delivers to agents says: {}", problem.words)
     };
-    away.into_iter().chain(problems.map(words)).collect()
+    problems.map(words).collect()
 }
 
 fn place(opens: Opens) -> Place {

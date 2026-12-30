@@ -2,11 +2,13 @@
 // does leaves its temporary home.
 
 import { createHmac } from "node:crypto"
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
-import { TOKEN } from "./secrets.ts"
+import { inFront, started } from "../../front/front.ts"
+import { mustRun, onFreePort } from "../../test-port.ts"
+import { marked, TOKEN } from "./ours.ts"
 import type { Rule } from "./tracker.ts"
 
 export const SECRET = "lamp-oil-4711-and-more"
@@ -21,22 +23,40 @@ const examples = join(import.meta.dir, "../../../format/tracker")
 const TOOLS = new Set(readdirSync(examples).filter((file) => file.startsWith("tool-")).map((file) => JSON.parse(readFileSync(join(examples, file), "utf8")).request.body.params.name))
 
 /** Each writes down what it was called with. How it behaves is in the files of `$STANDINS`. */
-const PROGRAMS: Record<string, string> = {
+export const PROGRAMS: Record<string, string> = {
 	gh: `case "$1 $2" in "--version "*) echo "gh version 2.80.0 (2026-01-01)";; "auth status") [ -e "$STANDINS/gh-in" ] || { echo "You are not logged into any GitHub hosts." >&2; exit 1; };; *) echo "gh did: $*";; esac`,
 	cf: `case "$*" in --version) echo 0.9.0;; "auth whoami") echo '{ "authenticated": true }';; *) echo "cf did: $*";; esac`,
 	"proton-drive": `case "$*" in version) echo "proton-drive 1.0.2";; *) echo "drive did: $*";; esac`,
 	protonvpn: `case "$*" in --version) echo "Proton VPN CLI 1.0.0";; info) echo "Account: 'None'";; *) echo "vpn did: $*";; esac`,
 	just: `case "$*" in --version) echo "just 1.48.0";; *--dump*) cat "$PWD/just.json";; *) echo "just did: $*"; [ "$1" != fail ];; esac`,
 	direnv: `if [ "$1" = version ]; then echo 2.37.0; exit; fi
+if [ "$1" = allow ]; then dirname "$2" >> "$STANDINS/allowed"; exit; fi
 [ "$1 $2" = "export json" ] || { echo "direnv did: $*"; exit; }
 grep -qxF "$PWD" "$STANDINS/allowed" 2>/dev/null || { echo "direnv: error $PWD/.envrc is blocked. Run \\\`direnv allow\\\` to approve its content" >&2; exit 1; }
 sed -n 's/^export \\([A-Z_]*\\)=\\(.*\\)$/"\\1": "\\2",/p' .envrc | tr -d '\\n' | sed 's/^/{/; s/,$/}/'`,
+	// With the user's own sign-in it only shows what is in these files, and nothing else may be asked of it.
 	"pass-cli": `[ "$1" = --version ] && { echo "pass-cli 2.1.0"; exit; }
-[ -n "$PROTON_PASS_SESSION_DIR" ] || { echo "this is the user's own sign-in" >&2; exit 9; }
+# The sign-in of agents is in their folder, or in the one beside it where a new token is tried. Every other one is the user's own.
+case "$PROTON_PASS_SESSION_DIR" in
+"$HOME/.local/share/projectile-committing/proton-pass" | "$HOME/.local/share/projectile-committing/proton-pass"-try-*) ;;
+*)
+	echo "$*" >> "$STANDINS/users-own"
+	[ -z "$PROTON_PASS_PERSONAL_ACCESS_TOKEN$PROJECTILE_COMMITTING_PASS_TOKEN" ] || { echo "the agents' token came along" >&2; exit 9; }
+	case "$*" in
+	"item view pass://Agents/projectile-committing-agents/token") cat "$STANDINS/pass-saved" 2>/dev/null || { echo "no such item" >&2; exit 1; };;
+	"agent list --output human") cat "$STANDINS/pass-agents" 2>/dev/null;;
+	*) echo "this is the user's own sign-in" >&2; exit 9;;
+	esac
+	exit;;
+esac
+good=$(cat "$STANDINS/pass-good" 2>/dev/null || echo "${PASS_TOKEN}")
+# So that no test finds the token here.
+mark=$(echo "$good" | sha256sum)
 case "$1 $2" in
-"info ") [ -e "$PROTON_PASS_SESSION_DIR/in" ];;
-"login ") [ "$PROTON_PASS_PERSONAL_ACCESS_TOKEN" = "${PASS_TOKEN}" ] && touch "$PROTON_PASS_SESSION_DIR/in";;
-"item view") [ -n "$PROTON_PASS_AGENT_REASON" ] || exit 2; [ "$3" = "pass://work/lamp/token" ] || { echo "no such item" >&2; exit 1; }; echo "${SECRET}";;
+"info ") [ "$(cat "$PROTON_PASS_SESSION_DIR/in" 2>/dev/null)" = "$mark" ] && echo "- Personal Access Token: lamps";;
+"login ") [ "$PROTON_PASS_PERSONAL_ACCESS_TOKEN" = "$good" ] || { echo "invalid token" >&2; exit 1; }; echo "$mark" > "$PROTON_PASS_SESSION_DIR/in";;
+"logout ") rm -f "$PROTON_PASS_SESSION_DIR/in";;
+"item view") [ "$(cat "$PROTON_PASS_SESSION_DIR/in" 2>/dev/null)" = "$mark" ] || { echo "not signed in" >&2; exit 1; }; [ -n "$PROTON_PASS_AGENT_REASON" ] || exit 2; [ "$3" = "pass://work/lamp/token" ] || { echo "no such item" >&2; exit 1; }; echo "${SECRET}";;
 *) echo "pass did: $*";;
 esac`,
 }
@@ -49,7 +69,11 @@ export class Server {
 	#url = ""
 	#said = 0
 	#service = false
+	#given: Record<string, string> = {}
+	#pass = true
 	readonly rules: { id: string; revision: number; kind: "rule"; fields: Rule }[] = []
+	/** What the plugin told the user in the timeline. */
+	readonly events: { id: string; revision: number; kind: "event"; fields: object }[] = []
 	/** The sessions that the tracker was called for. */
 	readonly callers = new Set<string>()
 
@@ -72,8 +96,9 @@ export class Server {
 		})
 	}
 
-	/** As a `service`, it writes down where it is and how to sign in, and `opencode api` finds it. `agents` is a folder with roles. `settings` are added to those of the server. Without the plugin it is OpenCode as it comes. */
-	static async start({ settings = {}, plugin = true, agents, service = false }: { settings?: object; plugin?: boolean; agents?: string; service?: boolean } = {}) {
+	/** As a `service`, it writes down where it is and how to sign in, and `opencode api` finds it. `agents` is a folder with roles. `settings` are added to those of the server, and `given` to its variables, as team/start.ts does it. Without `pass`
+	 * the agents' token for Proton Pass isn't in its variables, as at the start of the app. Without the plugin it is OpenCode as it comes. */
+	static async start({ settings = {}, plugin = true, agents, service = false, given = {}, pass = true }: { pass?: boolean; given?: Record<string, string>; settings?: object; plugin?: boolean; agents?: string; service?: boolean } = {}) {
 		const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-test-")))
 		const server = new Server(home, [])
 		for (const folder of ["bin", "standins", "config", ".config/projectile-committing", ".local/share/projectile-committing"]) mkdirSync(join(home, folder), { recursive: true })
@@ -90,6 +115,8 @@ export class Server {
 		server.settings({ mcp: { servers: { lamps: { type: "local", command: ["false"], disabled: true } } }, ...settings })
 		writeFileSync(join(home, ".local/share/projectile-committing/tracker.json"), JSON.stringify({ url: `http://127.0.0.1:${server.#tracker.port}`, tokens: { window: "window-token", agents: "agents-token", delivery: "delivery-token" }, proof: PROOF }))
 		server.#service = service
+		server.#given = given
+		server.#pass = pass
 		// A service reads its password here, and the command that finds it does too.
 		if (service) for (const folder of ["config", ".config/opencode"]) {
 			mkdirSync(join(home, folder), { recursive: true })
@@ -125,12 +152,15 @@ export class Server {
 		await this.#serve(true)
 	}
 
-	async #serve(ours: boolean) {
-		const port = 20_000 + Math.floor(Math.random() * 20_000)
+	#serve(ours: boolean) {
+		return onFreePort((port) => this.#serveOn(port, ours))
+	}
+
+	async #serveOn(port: number, ours: boolean) {
 		this.#url = `http://127.0.0.1:${port}`
-		this.#process = Bun.spawn([join(import.meta.dir, "../../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", ...(this.#service ? ["--service"] : []), "--print-logs", "--port", String(port)], {
+		this.#process = Bun.spawn(started([join(import.meta.dir, "../../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", ...(this.#service ? ["--service"] : []), "--print-logs", "--port", String(port)]), {
 			cwd: this.home,
-			env: {
+			env: inFront({
 				PATH: `${join(this.home, "bin")}:${process.env.PATH}`,
 				HOME: this.home,
 				STANDINS: join(this.home, "standins"),
@@ -138,8 +168,8 @@ export class Server {
 				OPENCODE_CONFIG_PROJECT_DISABLE: "1",
 				OPENCODE_DISABLE_MODELS_FETCH: "1",
 				OPENCODE_DISABLE_FREE_MODELS: "1",
-				OPENCODE_SERVER_PASSWORD: PASSWORD,
-				[TOKEN]: PASS_TOKEN,
+				...marked({ OPENCODE_SERVER_PASSWORD: PASSWORD, ...this.#given }),
+				...(this.#pass && { [TOKEN]: PASS_TOKEN }),
 				// Not in opencode.json, so that the model is there when a test breaks that file.
 				OPENCODE_CONFIG_CONTENT: JSON.stringify({
 					update: "disable",
@@ -154,19 +184,21 @@ export class Server {
 						},
 					},
 				}),
-			},
+			}),
 			stdout: Bun.file(join(this.home, "server.log")),
 			stderr: Bun.file(join(this.home, "server-errors.log")),
 		})
+		const said = (file: string) => readFileSync(join(this.home, file), "utf8")
 		await until("the server", async () => {
+			mustRun(this.#process!, port, () => said("server-errors.log"))
 			const plugins = await this.call("GET", "plugin").catch(() => undefined)
 			if (!ours) return plugins?.status === 200
 			const plugin = plugins?.data?.find((one: { id: string }) => one.id === "projectile-committing.setups")
 			if (plugin?.state.status === "failed") throw new Error(`The plugin doesn't load: ${plugin.state.error}`)
 			return plugin?.state.status === "active"
 		}, 30_000).catch((problem) => {
-			const end = (file: string) => readFileSync(join(this.home, file), "utf8").slice(-3000)
-			throw new Error(`${problem.message}. It says:\n${end("server-errors.log")}\n${end("server.log")}`)
+			if (this.#process!.exitCode !== null) throw problem
+			throw new Error(`${problem.message}. It says:\n${said("server-errors.log").slice(-3000)}\n${said("server.log").slice(-3000)}`)
 		})
 	}
 
@@ -190,8 +222,31 @@ export class Server {
 		return folder
 	}
 
-	setups(setups: { general?: object; projects?: Record<string, object> }) {
-		writeFileSync(join(this.home, ".config/projectile-committing/setups.json"), JSON.stringify(setups))
+	/** Where the setup stands for everybody to read. */
+	get setupFile() {
+		return join(this.home, ".config/projectile-committing/setups.json")
+	}
+
+	/** Sets it as the window does. */
+	async setups(setups: { general?: object; projects?: Record<string, object> }) {
+		const before = existsSync(this.setupFile) ? JSON.parse(readFileSync(this.setupFile, "utf8")) : {}
+		return this.rpc("take_setups", { before, setups })
+	}
+
+	/** The user reads the `.envrc` of a project and allows it in the window. */
+	async allow(project: string) {
+		const { file, mark } = (await this.look(project)).envrc
+		return this.rpc("allow_envrc", { file, mark }, project)
+	}
+
+	/** A call of the window, and what it is answered. */
+	async rpc(method: string, input: object, directory = this.home) {
+		let answer: any
+		// The plugin starts for each folder when it's first used.
+		await until("the plugin", async () => (answer = await this.call("POST", `rpc/projectile-committing.setups/${method}?location%5Bdirectory%5D=${encodeURIComponent(directory)}`, { input })).type !== "rpc.unavailable")
+		const { output, ...rest } = answer
+		if (!output) throw new Error(JSON.stringify(rest))
+		return output
 	}
 
 	standin(file: string, text = "") {
@@ -209,13 +264,8 @@ export class Server {
 		return text === "" ? { status: response.status } : { status: response.status, ...JSON.parse(text) }
 	}
 
-	async look(directory: string) {
-		let answer: any
-		// The plugin starts for each folder when it's first used.
-		await until("the plugin", async () => (answer = await this.call("POST", `rpc/projectile-committing.setups/look?location%5Bdirectory%5D=${encodeURIComponent(directory)}`, { input: {} })).type !== "rpc.unavailable")
-		const { output, ...rest } = answer
-		if (!output) throw new Error(JSON.stringify(rest))
-		return output
+	look(directory: string) {
+		return this.rpc("look", {}, directory)
 	}
 
 	async session(directory: string, permissions: { action: string; resource: string; effect: string }[] = [{ action: "*", resource: "*", effect: "allow" }], agent?: string): Promise<string> {
@@ -274,6 +324,16 @@ export class Server {
 		return (await this.call("GET", `session/${session}/context`)).data
 	}
 
+	/** How often the model was asked with `words` as the last thing that somebody said. */
+	asked(words: string) {
+		return this.#model.calls.filter(({ messages }) => messages.findLast(({ role }) => role === "user")?.text === words).length
+	}
+
+	/** Whether the model ever read `words` as something that somebody said. */
+	read(words: string) {
+		return this.#model.calls.some(({ messages }) => messages.some(({ role, text }) => role === "user" && text === words))
+	}
+
 	/** Everything the model was told in its last call. */
 	seen() {
 		return this.#model.calls.at(-1)!.messages.map(({ text }) => text).join("\n")
@@ -305,7 +365,12 @@ export class Server {
 		}
 		if (!TOOLS.has(name)) return answer(`There is no tool ${name}.`, true)
 		if (name === "list" && words.kind === "project") return list([{ id: "project_one", revision: 1, kind: "project", fields: { name: "one", directory: join(this.home, "ruled"), state: "active" } }])
+		if (name === "list" && words.kind === "event") return list(this.events)
 		if (name === "list") return list(this.rules)
+		if (words.kind === "event") {
+			this.events.push({ id: words.id, revision: 1, kind: "event", fields: words.fields })
+			return answer(this.events.at(-1))
+		}
 		if (words.fields.state !== "suggested") return answer("Only the user can switch a rule on or off. Suggest it instead.", true)
 		if (words.fields.against && !this.rules.some(({ id }) => id === words.fields.against)) return answer(`There is no rule ${words.fields.against}.`, true)
 		const record = { id: `rule_${this.rules.length}`, revision: 1, kind: "rule" as const, fields: words.fields }
