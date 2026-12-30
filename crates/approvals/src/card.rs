@@ -135,12 +135,12 @@ pub fn main(look: &Look, button: El) -> El {
 }
 
 /// A line of code in its box: what scrolls gets this low and no lower.
-const LEAST: f32 = 27.0;
+const LEAST: f32 = 28.0;
 /// The same for the line that says who asks.
-const LEAST_HEAD: f32 = 21.0;
+const LEAST_HEAD: f32 = 23.0;
 
 /// How tall the line that says who asks gets before it scrolls: names can be long.
-const HEAD: f32 = 110.0;
+const HEAD: f32 = 124.0;
 
 /// How much of the missing room that line gives, where the other parts give 1: it names the tool, so it goes last.
 const HEAD_GIVES: f32 = 0.05;
@@ -224,7 +224,7 @@ impl Pick<'_> {
     pub fn view<H: ApprovalsHost>(self, look: &Look, press: Option<impl Fn(&mut H, &mut Tx) + 'static>) -> El {
         let edge = if self.square { 3.0 } else { 7.0 };
         let mark = el()
-            .size(14.0, 14.0)
+            .size(16.0, 16.0)
             .shrink_by(0.0)
             .center()
             .radius(edge)
