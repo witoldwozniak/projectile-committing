@@ -5281,6 +5281,31 @@ fn a_new_name_is_written_in_its_field_and_nowhere_else() {
             frames(&mut drawn, 60);
         }
     }
+    // While somebody writes in the list, the window gets too narrow for it, and wide again. It folds once the name is done.
+    for (chat, letter) in [(ROOT, "p"), ("ses_other", "q")] {
+        for width in [640.0, 1000.0] {
+            drawn.set_viewport((1300.0, 900.0), 1.0);
+            frames(&mut drawn, 60);
+            drawn.state.asked.clear();
+            for _ in 0..2 {
+                host::click(&mut drawn, &format!("channel-{chat}"));
+                frames(&mut drawn, 1);
+            }
+            for size in [1300.0, width, 1300.0, width] {
+                drawn.set_viewport((size, 900.0), 1.0);
+                press(&mut drawn, rune::Key::Text(letter.into()));
+                frames(&mut drawn, 20);
+                assert!(has(&drawn, &format!("rename-{chat}")), "{chat} {width} {size}");
+            }
+            press(&mut drawn, rune::Key::Text(format!("{width}")));
+            assert!(renamed(&drawn).is_empty(), "no half of it goes out");
+            press(&mut drawn, rune::Key::Enter);
+            frames(&mut drawn, 20);
+            assert_eq!(renamed(&drawn), [(chat.to_owned(), format!("{}{width}", letter.repeat(4)))]);
+            assert_eq!(texts(&drawn), ["half a thought", "the other one"], "{chat} {width}");
+            assert!(drawn.find(&format!("channel-{chat}")).is_none(), "the list folds now");
+        }
+    }
     // Without room for the channels they close with the first click, over the messages or over the text box.
     for (height, letter) in [(900.0, "a"), (400.0, "b"), (300.0, "c")] {
         for chat in [ROOT, "ses_other"] {
