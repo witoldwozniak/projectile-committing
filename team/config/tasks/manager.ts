@@ -24,6 +24,9 @@ import { type Author, Conflict, idOf, isUser, type Kept, Later, newId, type Proj
 import { look as lookAtUndo, type Look, madeIn, undo } from "./undo.ts"
 import { abroad, added, answered, brief, changed, crossed, goesOn, happened, held, interrupted, line, noticed, nudge, prepared, question, raised, removed, report, result, settled, unanswered, undoing } from "./words.ts"
 
+/** Stands in place of the session that ended its task itself, while it does what the user wrote to it since. */
+const LIFTED = "lifted"
+
 /** How long GitHub may take for an answer. */
 const GITHUB_MS = 30_000
 const SECOND = 1000
@@ -895,12 +898,12 @@ export class Manager {
 	/** Whether a Worker has read something of the user since it ended its task, which was on its way to it at that moment. Their word
 	 * counts more than "done", whenever it arrives. What comes later lifts the hold at once (`spoke`). */
 	async #wrote(task: string, session: string): Promise<boolean> {
-		const late = String((await this.#storage.get(`late:${task}`)) ?? "").split(" ").filter(Boolean)
+		const late = String((await this.#storage.get(`unread:${task}`)) ?? "").split(" ").filter(Boolean)
 		if (late.length === 0) return false
 		// OpenCode says a moment later that it handed them over.
 		for (const end = Date.now() + HANDED_MS; late.every((id) => this.#unread.get(session)?.has(id)); await Bun.sleep(20)) if (Date.now() > end) return false
-		await this.#storage.set(`late:${task}`, "")
-		await this.#storage.set(`over:${task}`, "")
+		await this.#storage.set(`unread:${task}`, "")
+		await this.#storage.set(`over:${task}`, LIFTED)
 		this.#ending.delete(session)
 		return true
 	}
@@ -1325,7 +1328,12 @@ export class Manager {
 		const ended = "This task was ended in the tracker already, and that stays. Stop working on it."
 		const answer = await this.#change(record.id, async (now) => {
 			if (await this.#ended(now)) return { steps: [], answer: ended }
-			if (now.fields.state === "done") return { steps: [], answer: "Your task is done already, and nothing was changed. The Coordinator can have you go on with it." }
+			const closes: Step[] = [
+				{ keep: { key: `over:${now.id}`, value: session } },
+				{ keep: { key: `unread:${now.id}`, value: [...(this.#unread.get(session) ?? [])].join(" ") } },
+			]
+			// The user may have had it do something more.
+			if (now.fields.state === "done") return { steps: closes, answer: "Your task is done already, and nothing was changed. The Coordinator can have you go on with it. End your turn now, with one short sentence." }
 			const set = { state: state as State, ...(pulls.length > 0 && { pull_requests: [...new Set([...(now.fields.pull_requests ?? []), ...pulls])] }) }
 			const goal = line(now.fields.goal)
 			const what = { done: "finished", failed: "failed", needs_user: "asked" }[state] as What
@@ -1337,8 +1345,7 @@ export class Manager {
 					...((await this.duels.isSilent(now.id)) ? [{ keep: { key: `words:${now.id}`, value: { summary: summary.trim(), ...(check && { check: check.trim() }), at: Date.now() } } }] : []),
 					{ change: { as: session, task: now.id, session, set } },
 					{ keep: { key: `question:${now.id}`, value: state === "needs_user" ? "open" : "" } },
-					{ keep: { key: `over:${now.id}`, value: session } },
-					{ keep: { key: `late:${now.id}`, value: [...(this.#unread.get(session) ?? [])].join(" ") } },
+					...closes,
 					event(session, { project: now.fields.project, task: now.id, who: session, what, text: `${goal}: ${state === "needs_user" ? question(summary) : line(summary, 300)}`, why: state === "needs_user" ? undefined : check && line(check, 500), ...(state === "needs_user" && { asks: "answer" as const }), leads_to: pulls[0] ? { pull_request: pulls[0] } : { session } }, id),
 					...(parent ? [{ save: { as: session, id, fields: { to: { session: parent }, text: result({ ...now, fields: { ...now.fields, ...set } }, state, summary, check) } } }] : []),
 				],
@@ -1397,10 +1404,20 @@ export class Manager {
 		return answer ?? "This task was ended in the tracker meanwhile, so it doesn't go on."
 	}
 
+	/** The run is over in which a Worker did what the user wrote to it after the end of its task. From now on it does nothing more
+	 * again, or the next message of another agent would have it work where nobody looks. */
+	async #restsAgain({ id, fields }: Kept<Task>, session: string) {
+		if (fields.state === "working" || (await this.#storage.get(`over:${id}`)) !== LIFTED) return
+		// The next words of the user may be on their way already.
+		await this.#storage.set(`unread:${id}`, [...(this.#unread.get(session) ?? [])].join(" "))
+		await this.#storage.set(`over:${id}`, session)
+	}
+
 	/** A run of `session` is over, and it went well. Asks a Worker that didn't end its task about it, and gives it up after
 	 * some times. */
 	async settle(session: string, busy: boolean) {
 		const record = await this.taskOf(session)
+		if (record && !busy) await this.#restsAgain(record, session)
 		if (!record || record.fields.state !== "working" || busy || this.#waits.get(session)?.size) return
 		if (await this.#storage.get(`start:${record.id}`)) return
 		// The turn before may end just then. When the message came into that turn, `#check` looks after the Worker later.
@@ -1489,7 +1506,8 @@ export class Manager {
 		// The turn before may only end now, and doesn't tell how this one goes (`settle`). What came before isn't counted any more.
 		await this.#storage.set(`sent:${record.id}`, String(Date.now()))
 		await this.#storage.set(`nudged:${record.id}`, "0")
-		await this.#storage.set(`over:${record.id}`, "")
+		// While the task is being ended, `#wrote` sees to it.
+		if (await this.#storage.get(`over:${record.id}`)) await this.#storage.set(`over:${record.id}`, LIFTED)
 		this.#ending.delete(session)
 		if (!(await this.#storage.get(`question:${record.id}`))) return
 		const parent = await this.#parentOf(record)
@@ -1563,7 +1581,11 @@ export class Manager {
 		if (type === "session.execution.started") {
 			this.#waits.delete(session)
 			await this.#answered(session)
-		} else if (type === "session.execution.failed") {
+			return
+		}
+		const worker = await this.harness.session(session)
+		if (worker && !works(worker)) await this.#restsAgain(record, session)
+		if (type === "session.execution.failed") {
 			await this.#failed(record, data.error)
 		} else if (data.reason === "user") await this.#fell(record, "needs_user", "was stopped by the user", "The user stopped the Worker. It goes on when the user says so.", false)
 	}
