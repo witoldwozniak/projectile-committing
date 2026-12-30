@@ -18,6 +18,9 @@ pub enum Pressed {
     Back(Option<String>),
 }
 
+/// How many closed tabs can be opened again.
+const CLOSED: usize = 30;
+
 /// Where the user was before they went to the terminal with its key.
 #[derive(Default)]
 pub struct Before {
@@ -56,6 +59,7 @@ pub fn press<H: DisplayHost>(s: &mut H, key: Shortcut, path: Option<&str>, tx: &
             }
         }
         keys::NEW_TERMINAL => start(s, &session, tx),
+        keys::REOPEN => reopen(s, &session, tx),
         keys::CLOSE => {
             let canvas = s.display().canvases.get(&session);
             let tab = canvas.and_then(|canvas| canvas.sides.get(canvas.front)).map(|side| side.front().clone());
@@ -88,7 +92,25 @@ pub fn open<H: DisplayHost>(s: &mut H, session: &str, tab: &str, item: &Item) {
 /// The user closes the tab `tab`, which has `item`.
 pub fn close<H: DisplayHost>(s: &mut H, session: &str, tab: &str, item: &Item) {
     files::closes(s, session, item);
+    let closed = &mut s.display_mut().closed;
+    closed.retain(|one| *one != (session.to_owned(), item.clone()));
+    closed.push((session.to_owned(), item.clone()));
+    let over = closed.len().saturating_sub(CLOSED);
+    closed.drain(..over);
     crate::ask(s, session, Ask::Close { tab: tab.to_owned() });
+}
+
+/// Opens what the user closed last, where nothing else has it open again.
+pub fn reopen<H: DisplayHost>(s: &mut H, session: &str, tx: &mut Tx) {
+    let state = s.display_mut();
+    let canvas = state.canvases.get(session);
+    let is_open =
+        |item: &Item| canvas.is_some_and(|canvas| canvas.tabs().any(|tab| terminals::is_same(&tab.item, item)));
+    let at = state.closed.iter().rposition(|(of, item)| of == session && !is_open(item));
+    if let Some(at) = at {
+        let (_, item) = state.closed.remove(at);
+        crate::show(s, session, item, host::Beside::Tab, tx);
+    }
 }
 
 /// Starts a terminal under the next free name, and shows it.

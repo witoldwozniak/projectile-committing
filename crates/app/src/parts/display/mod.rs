@@ -59,7 +59,10 @@ impl DisplayHost for App {
         crate::view::chat_beside(self, session)
     }
     fn bring_forward(&mut self) {
-        self.projects.canvas_first = true;
+        super::projects::brings_display(self);
+    }
+    fn corner(&self) -> Vec<El> {
+        super::projects::corner(self)
     }
     fn window(&self) -> Option<[f32; 2]> {
         self.display.window.get()

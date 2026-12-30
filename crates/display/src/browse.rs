@@ -251,10 +251,10 @@ fn found<H: DisplayHost>(s: &H, session: &str, words: &str) -> El {
         let session = session.clone();
         move |s: &mut H, path, tx: &mut Tx| open(s, &session, path, tx)
     })
-    .on_menu(move |s: &mut H, path, at, _: &mut Tx| {
+    .on_menu(move |s: &mut H, path, at, tx: &mut Tx| {
         let is_folder = tree(&s.display().browse).get(path).is_some_and(|node| node.dir);
         let (session, directory) = (session.clone(), s.directory(&session).unwrap_or_default());
-        filing::open(s, filing::Of { session, directory, path: path.to_owned(), is_folder }, [at.x, at.y]);
+        filing::menu::<H>(filing::Of { session, directory, path: path.to_owned(), is_folder }, at, tx);
     })
     .build(s, &s.look().kit());
     col().w_full().h_full().padding(space::S).child(tree.w_full().h_full())

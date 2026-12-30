@@ -524,7 +524,7 @@ fn lost(look: Look) -> Window {
     let mut stage = guide(look);
     let away = types::Session { id: "ses_away".into(), directory: "/work/lighthouse".into(), ..Default::default() };
     stage.store.apply(Update::Session(Box::new(away)));
-    stage.store.apply(Update::MessagesFailed { session: "ses_away".into(), why: "The server didn't answer.".into() });
+    stage.store.apply(Update::MessagesFailed { session: "ses_away".into(), why: "There was no answer.".into() });
     let item = Item::Attached { session: "ses_away".into(), message: "msg_plan".into(), step: None, at: 0 };
     crate::show(&mut stage, ROOT, item, host::Beside::Over, &mut Tx::default());
     poll(&mut stage, &mut Tx::default());
@@ -703,7 +703,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/busy-narrow", "The same in a narrow window", NARROW, busy, draw),
         Scene::new("display/no-plugin", "A server without the plugin", ONE, no_plugin, draw),
         Scene::new("display/files-beside", "The files stay beside the one that is open", ONE, beside_files, draw),
-        Scene::new("display/files-menu", "What can be done with a file in the tree", ONE, menu, draw),
+        Scene::new("display/files-naming", "A file in the tree gets another name", ONE, naming, draw),
         Scene::new("display/files-found", "A file is looked for by its name", ONE, finds, draw),
         Scene::new("display/moves", "What moves. The button does what an agent would", TWO, guide, moves),
         Scene::new("display/dialog", "A file that a link led to, over the window", TWO, dialog, draw),
@@ -729,8 +729,8 @@ fn beside_files(look: Look) -> Window {
     stage
 }
 
-/// What the right mouse button offers, after another file went to the trash.
-fn menu(look: Look) -> Window {
+/// A file gets another name, after another one went to the trash.
+fn naming(look: Look) -> Window {
     let mut stage = beside_files(look);
     let of = |path: &str| filing::Of {
         session: ROOT.into(),
@@ -740,7 +740,8 @@ fn menu(look: Look) -> Window {
     };
     let gone = json!({ "id": "2099-12-31-0a1b2c3d4e5f" });
     filing::answered(&mut stage, &of("src/old.rs"), &filing::Ask::Delete, Ok(&gone), &mut Tx::default());
-    filing::open(&mut stage, of("src/door.rs"), [110.0, 170.0]);
+    let (of, names) = (of("src/door.rs"), filing::Names::Rename);
+    filing::asks_for(&mut stage, of, names, [110.0, 170.0], &mut Tx::default());
     serve(&mut stage);
     stage
 }

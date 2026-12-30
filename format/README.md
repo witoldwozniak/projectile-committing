@@ -281,6 +281,7 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 | `open` | `session`, `tab` | `display/open.json` |
 | `close` | `session`, `tab` | `display/close.json` |
 | `terminal` | `session`, `tab`, `id` | `display/show-terminal.json`, `display/terminal.json` |
+| `move` | `session`, `tab`, `side`, `before` | `display/move.json` |
 | `resize` | `session`, `ratio` | `display/resize.json` |
 | `typing` | `session`, `path` or `tab`, `until` | `display/typing.json`, `display/typing-tab.json` |
 | `beside` | `path` | `display/beside.json` |
@@ -295,14 +296,15 @@ OpenCode's sign-in. Both ends belong to the "Display" part, and nothing in betwe
 
 Each but the last nine answers with the whole display after the call, and a refusal with its reason (`display/refused.json`). The
 examples follow each other in the order `read`, `show`, `show-tab`, `show-beside`, `resize`, `open`, `typing`, `typing-tab`,
-`close`, `show-terminal`, `terminal`. After every change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
+`close`, `show-terminal`, `terminal`, `move`. After every change, the event `rpc.command-center.canvas.changed` brings `{"session", "canvas"}`. `revision` grows with each change, so
 an older answer never undoes a newer event.
 
 A display has at most two `sides`, from left to right, and `ratio` is the left one's share of the width. Each has tabs, of
 which one is `open`. `front` is the side that was used last: new tabs go there, and a window without room for two shows
 all tabs as if they were on one side. A tab says what it shows (`item`), who opened it (`by`, `user` or `agent`), and at
 which revision it was last asked for (`shown`), so that a window knows when to scroll to its lines again. Showing what is
-there already brings its tab forward. With `beside`, a new tab goes to the other side.
+there already brings its tab forward. With `beside`, a new tab goes to the other side. That goes for the window. What an agent
+shows waits behind what is in front, unless the user asked to see it.
 
 A tab of the kind `asked` has what a request that waits for the user would change in a file. The window opens it from the
 request, and agents can't. The plugin keeps only the two names, and the window asks the adapter for the change.

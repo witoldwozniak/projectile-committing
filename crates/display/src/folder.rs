@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rune::{El, Tx, col};
+use rune::{El, PointerPress, Tx, col};
 use rune_kit::{FileNode, Tree, TreeItem, TreeModel};
 use types::Command;
 use types::agents::Entry;
@@ -156,8 +156,9 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         let here = folder.listed.get(&id.1) == Some(&Listed::Here);
         return frame::note(look, if here { "This folder is empty" } else { "Reading the folder…" }, "");
     }
-    let (get, get_mut, toggled, shown, session) = (id.clone(), id.clone(), id.clone(), id.clone(), session.to_owned());
-    let session_of = session.clone();
+    let (get, get_mut, toggled, shown, asked) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+    let (below, session) = (id.clone(), session.to_owned());
+    let (of, of_all) = (session.clone(), session.clone());
     let tree = Tree::new(
         move |s: &H| &s.display().folders.0[&get].tree,
         move |s: &mut H| &mut s.display_mut().folders.0.get_mut(&get_mut).expect("no folder is ever let go of").tree,
@@ -171,20 +172,14 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         s.display_mut().browse.looks(&session, &shown.1);
         browse::open(s, &session, path, tx);
     })
-    .on_menu({
-        let (id, session) = (id.clone(), session_of.clone());
-        move |s: &mut H, path, at, _: &mut Tx| {
-            let is_folder = s.display().folders.0[&id].tree.get(path).is_some_and(|node| node.dir);
-            let (session, directory) = (session.clone(), id.0.clone());
-            filing::open(s, filing::Of { session, directory, path: path.to_owned(), is_folder }, [at.x, at.y]);
-        }
+    .on_menu(move |s: &mut H, path, at: PointerPress, tx: &mut Tx| {
+        let is_folder = s.display().folders.0[&asked].tree.is_branch(path);
+        let (session, directory) = (of.clone(), asked.0.clone());
+        filing::menu::<H>(filing::Of { session, directory, path: path.to_owned(), is_folder }, at, tx);
     })
-    .on_background_menu({
-        let id = id.clone();
-        move |s: &mut H, at, _: &mut Tx| {
-            let (session, directory, path) = (session_of.clone(), id.0.clone(), id.1.clone());
-            filing::open(s, filing::Of { session, directory, path, is_folder: true }, [at.x, at.y]);
-        }
+    .on_background_menu(move |_: &mut H, at, tx: &mut Tx| {
+        let (session, (directory, path)) = (of_all.clone(), below.clone());
+        filing::menu::<H>(filing::Of { session, directory, path, is_folder: true }, at, tx);
     })
     .on_toggle(move |s: &mut H, path, open, _: &mut Tx| {
         if open && let Some(folder) = s.display_mut().folders.0.get_mut(&toggled) {

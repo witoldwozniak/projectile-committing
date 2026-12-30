@@ -2,8 +2,8 @@
 //! "Undo" brings a file back. The display's plugin does it (`team/config/canvas/trash.ts`), and nothing ever takes the place of
 //! something that is there.
 
-use look::{Look, Ringed, corner, motion, size, space, text};
-use rune::{Align, El, ScrollSpec, Side, TextEdit, Tx, col, row};
+use look::{Look, corner, motion, size, space, text};
+use rune::{Align, El, PointerPress, PopupItem, PopupMenu, Side, TextEdit, Tx, col};
 use rune_kit::TextInput;
 use serde_json::{Value, json};
 use types::agents::Refusal;
@@ -26,7 +26,7 @@ pub struct Of {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Names {
+pub enum Names {
     Rename,
     File,
     Folder,
@@ -41,16 +41,18 @@ pub enum Ask {
     File,
 }
 
-pub struct Menu {
+/// The user is asked for a name, where the menu was.
+pub struct Naming {
     of: Of,
     at: [f32; 2],
-    /// The user is asked for a name now, and has typed this.
-    name: Option<(Names, TextEdit)>,
+    names: Names,
+    /// What is typed.
+    name: TextEdit,
 }
 
 #[derive(Default)]
 pub struct Filing {
-    pub(crate) menu: Option<Menu>,
+    pub(crate) naming: Option<Naming>,
     told: Option<(String, Told)>,
 }
 
@@ -74,30 +76,63 @@ impl Of {
     }
 }
 
-pub fn open<H: DisplayHost>(s: &mut H, of: Of, at: [f32; 2]) {
-    s.display_mut().filing.menu = Some(Menu { of, at, name: None });
+/// What can be done with it.
+pub fn menu<H: DisplayHost>(of: Of, at: PointerPress, tx: &mut Tx) {
+    let (is_folder, is_root) = (of.is_folder, of.path.is_empty());
+    let mut menu = PopupMenu::new();
+    if !is_root {
+        menu = menu
+            .item(PopupItem::new("open", if is_folder { "Open as a tab" } else { "Open" }))
+            .item(PopupItem::new("beside", "Open on the other side"))
+            .separator()
+            .item(PopupItem::new("rename", "Rename"))
+            .item(PopupItem::new("trash", "Move to trash"))
+            .separator();
+    }
+    menu = menu.item(PopupItem::new("file", "New file")).item(PopupItem::new("folder", "New folder"));
+    if !is_root {
+        menu = menu
+            .separator()
+            .item(PopupItem::new("message", "Add to the message").enabled(!is_folder))
+            .item(PopupItem::new("copy", "Copy the path"));
+    }
+    let here = [at.x, at.y];
+    tx.popup_menu(menu, at, move |s: &mut H, picked, tx: &mut Tx| {
+        let how = match picked {
+            Some("open") => host::Beside::Tab,
+            Some("beside") => host::Beside::Side,
+            Some("rename") => return asks_for(s, of, Names::Rename, here, tx),
+            Some("trash") => return ask(s, &of, "delete", json!({ "path": of.path }), Ask::Delete),
+            Some("file") => return asks_for(s, of, Names::File, here, tx),
+            Some("folder") => return asks_for(s, of, Names::Folder, here, tx),
+            Some("message") => return s.insert(&of.session, host::Insert::File(of.path), tx),
+            Some("copy") => return tx.copy(of.path),
+            _ => return,
+        };
+        let path = of.path;
+        let item = if is_folder { Item::Folder { path } } else { Item::File { path, lines: None } };
+        crate::show(s, &of.session, item, how, tx);
+    });
 }
 
 fn close<H: DisplayHost>(s: &mut H) {
-    s.display_mut().filing.menu = None;
+    s.display_mut().filing.naming = None;
 }
 
-/// Goes from the choices to the field for a name.
-fn asks_for<H: DisplayHost>(s: &mut H, names: Names, tx: &mut Tx) {
-    let Some(menu) = &mut s.display_mut().filing.menu else { return };
+pub fn asks_for<H: DisplayHost>(s: &mut H, of: Of, names: Names, at: [f32; 2], tx: &mut Tx) {
     let mut name = TextEdit::default();
     if names == Names::Rename {
-        name = TextEdit::new(menu.of.name());
+        name = TextEdit::new(of.name());
         // What stands before the ending is replaced by what is typed.
-        let stem = menu.of.name().rfind('.').filter(|at| *at > 0 && !menu.of.is_folder);
-        (name.anchor, name.focus) = (0, stem.unwrap_or(menu.of.name().len()));
+        let stem = of.name().rfind('.').filter(|at| *at > 0 && !of.is_folder);
+        (name.anchor, name.focus) = (0, stem.unwrap_or(of.name().len()));
     }
-    menu.name = Some((names, name));
+    s.display_mut().filing.naming = Some(Naming { of, at, names, name });
     tx.focus_when_shown(NAME, true);
 }
 
 fn named<H: DisplayHost>(s: &mut H, _: &mut Tx) {
-    let Some(Menu { of, name: Some((names, name)), .. }) = s.display_mut().filing.menu.take() else { return };
+    let Some(Naming { of, names, name, .. }) = s.display_mut().filing.naming.take() else { return };
     let name = name.text.trim().to_owned();
     if name.is_empty() || names == Names::Rename && name == of.name() {
         return;
@@ -189,80 +224,26 @@ pub fn told<H: DisplayHost>(s: &H, session: &str, id: &Id) -> Option<El> {
     Some(discard::said(look, "filed", words, color, undo, known))
 }
 
+/// The field for a name.
 pub fn view<H: DisplayHost>(s: &H) -> Option<El> {
     let look: &Look = s.look();
-    let menu = s.display().filing.menu.as_ref()?;
-    let of = &menu.of;
-    let rows = match &menu.name {
-        Some((names, name)) => vec![field::<H>(look, of, *names, name)],
-        None => choices(s, of),
-    };
-    let [x, y] = menu.at;
-    let view = col().key("files-menu").anchored_rect([x, y, 0.0, 0.0], Side::Bottom, Align::Start, 0.0);
+    let Naming { of, at: [x, y], names, name } = s.display().filing.naming.as_ref()?;
+    let view = col().key("naming").anchored_rect([*x, *y, 0.0, 0.0], Side::Bottom, Align::Start, 0.0);
     let view = view
-        .role("menu")
-        .label("Menu")
-        .focus_group()
-        .min_w(200.0)
-        .max_h(420.0)
-        .scroll(ScrollSpec::default())
-        .padding(space::XS)
+        .padding(space::S)
+        .gap(space::XS)
+        .w(270.0)
         .radius(corner::MENU)
         .fill(look.raised)
         .border(size::LINE, look.line)
         .transition(motion::arrive())
         .focus_return(folder::tree_key(s.display().browse.root(&of.session)))
-        .modal(true, close::<H>)
-        .children(rows);
-    Some(view)
+        .modal(true, close::<H>);
+    let [words, field] = field::<H>(look, of, *names, name);
+    Some(view.child(words).child(field))
 }
 
-/// What a row of the menu does.
-type Act<H> = Box<dyn Fn(&mut H, &mut Tx)>;
-
-fn choices<H: DisplayHost>(s: &H, of: &Of) -> Vec<El> {
-    let look: &Look = s.look();
-    let mut rows = Vec::new();
-    let mut item = |key: &str, words: &str, act: Act<H>| {
-        let name = rune::text(words.to_owned()).font(text::BODY).color(look.text).nowrap();
-        let entry = row().key(format!("files-{key}")).role("menuitem").label(words.to_owned()).focusable(true);
-        let entry = entry.w_full().h(look.row).shrink_by(0.0).items_center().px(space::S).radius(corner::ROW);
-        let entry = entry.hover(look.hover).press(look.selected).ring_inside(look).child(name);
-        rows.push(entry.on_press(move |s: &mut H, tx: &mut Tx| act(s, tx)));
-    };
-    let is_root = of.path.is_empty();
-    if !of.is_folder {
-        let of = of.clone();
-        let open = move |s: &mut H, tx: &mut Tx| {
-            close(s);
-            let item = Item::File { path: of.path.clone(), lines: None };
-            crate::show(s, &of.session, item, host::Beside::Tab, tx);
-        };
-        item("open", "Open", Box::new(open));
-    }
-    if !is_root {
-        item("rename", "Rename", Box::new(|s, tx| asks_for(s, Names::Rename, tx)));
-        let path = format!("{}/{}", of.directory.trim_end_matches('/'), of.path);
-        let copy = move |s: &mut H, tx: &mut Tx| {
-            close(s);
-            tx.copy(path.clone());
-        };
-        item("copy", "Copy path", Box::new(copy));
-    }
-    item("new-file", "New file", Box::new(|s, tx| asks_for(s, Names::File, tx)));
-    item("new-folder", "New folder", Box::new(|s, tx| asks_for(s, Names::Folder, tx)));
-    if !is_root {
-        let of = of.clone();
-        let delete = move |s: &mut H, _: &mut Tx| {
-            close(s);
-            ask(s, &of, "delete", json!({ "path": of.path }), Ask::Delete);
-        };
-        item("delete", "Move to trash", Box::new(delete));
-    }
-    rows
-}
-
-fn field<H: DisplayHost>(look: &Look, of: &Of, names: Names, name: &TextEdit) -> El {
+fn field<H: DisplayHost>(look: &Look, of: &Of, names: Names, name: &TextEdit) -> [El; 2] {
     let words = match (names, of.folder()) {
         (Names::Rename, _) => format!("New name for {}", of.name()),
         (Names::File, "") => "Name of the new file".to_owned(),
@@ -274,13 +255,12 @@ fn field<H: DisplayHost>(look: &Look, of: &Of, names: Names, name: &TextEdit) ->
         .label(words.clone())
         .width(None)
         .on_edit_opt(|s: &mut H| {
-            // A letter can be on its way while the menu closes.
-            let menu = s.display_mut().filing.menu.as_mut();
-            menu.and_then(|menu| menu.name.as_mut()).map(|(_, name)| name)
+            // A letter can be on its way while it closes.
+            s.display_mut().filing.naming.as_mut().map(|naming| &mut naming.name)
         })
         .on_submit(named::<H>)
         .build(&look.kit())
         .key(NAME);
     let words = rune::text(words).font(text::SMALL).color(look.muted).truncate().min_w(0.0);
-    col().key("naming").w(260.0).padding(space::XS).gap(space::XS).child(words).child(field)
+    [words, field]
 }

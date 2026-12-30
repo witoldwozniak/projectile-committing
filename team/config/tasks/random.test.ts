@@ -944,6 +944,43 @@ test("a look that began before a task was added forgets nothing about it", async
 	}
 })
 
+test("a look that still has the ended task doesn't end what the Coordinator has just had go on", async () => {
+	for (const state of ["done", "failed"] as const) {
+		const fake = pretend(`goes on in a look ${state}`, () => 0)
+		const { records, sessions, manager } = fake
+		try {
+			records.save("user", PROJECT, 0, { name: "random", directory: folder, state: "active" })
+			const [started] = await manager.start({ home: folder, starter: COORDINATOR, goal: "x" })
+			if (started?.status !== "fulfilled") throw new Error("It wasn't started.")
+			const { task, session } = started.value
+			await manager.look()
+			await manager.end(session, state, "It is over.", undefined, [])
+			// All tasks were read, and then it goes on, before the look comes to this one.
+			const read = manager.tracker.tasks.bind(manager.tracker)
+			manager.tracker.tasks = async () => {
+				const all = await read()
+				manager.tracker.tasks = read
+				await manager.goOn(folder, COORDINATOR, task, "Once more")
+				return all
+			}
+			const stopped: string[] = []
+			manager.harness.stop = async (id) => void stopped.push(id)
+			await manager.look()
+			await manager.look()
+			expect(stopped).toEqual([])
+			expect(records.records.get(task)!.fields).toMatchObject({ state: "working", session })
+			expect(sessions.has(session)).toBe(true)
+			// Another agent that ends it in the tracker is noticed as before.
+			const now = records.records.get(task)!
+			records.save({ agent: "ses_other" }, task, now.revision, { ...now.fields, state: "done" })
+			await manager.look()
+			expect(stopped).toEqual([session])
+		} finally {
+			await fake.stop()
+		}
+	}
+})
+
 test("a backup that is put back in the middle of a look doesn't outweigh what the user says afterwards", async () => {
 	const fake = pretend("backup", () => 0)
 	const { records } = fake
