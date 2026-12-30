@@ -5,7 +5,7 @@ use types::{Halt, Halted, ModelChoice};
 
 use super::*;
 use crate::calls::{GoOn, Why};
-use crate::halts::{Details, Later, Note, used_up};
+use crate::halts::{Details, Later, Note, no_network, used_up};
 
 /// How often in a row a session goes on by itself after a restart, as OpenCode's own server does it.
 const RESTARTS: u32 = 10;
@@ -36,6 +36,8 @@ pub(crate) struct Halts {
     stopped_blind: HashMap<String, Time>,
     /// The limits that stopped a session, or that OpenCode tries again and again.
     used_up: HashMap<String, types::UsedUp>,
+    /// Sessions whose model can't be reached. The plugin for tasks holds their runs back until it can (team/config/tasks/network.ts).
+    pub no_network: HashSet<String>,
     /// Through whom each session reached its model the last time. The session itself names nobody when that is the one of
     /// the settings.
     providers: HashMap<String, String>,
@@ -205,6 +207,7 @@ impl Opencode {
         self.halts.suspected = None;
         self.halts.cut_off.clear();
         self.halts.unread.clear();
+        self.halts.no_network.clear();
         self.call(None, What::AllDetails { asked: self.sessions.now() });
     }
 
@@ -334,7 +337,7 @@ impl Opencode {
             let before = before.filter(|note| info.idle.get().is_none_or(|idle| idle < note.made));
             let restarts = before.map_or(0, |note| note.restarts) + 1;
             if restarts > RESTARTS {
-                let why = format!("{} was cut off {RESTARTS} times in a row, so it waits for you.", info.title);
+                let why = format!("{} was cut off {RESTARTS} times in a row, so it needs you.", info.title);
                 self.news.push(Update::Problem(why));
                 continue;
             }
@@ -365,6 +368,20 @@ impl Opencode {
     }
 
     pub(super) fn halts_event(&mut self, session: &str, ty: &str, data: &Value) {
+        let waits =
+            ty == "session.retry.scheduled" && StepError::parse(&data["error"]).is_some_and(|error| no_network(&error));
+        // The model answers again, or fails in another way, or the run is over.
+        let is_over = ["text.", "reasoning.", "tool.", "step.", "execution.", "retry."]
+            .iter()
+            .any(|kind| ty.strip_prefix("session.").is_some_and(|ty| ty.starts_with(kind)));
+        let changed = if waits {
+            self.halts.no_network.insert(session.to_owned())
+        } else {
+            is_over && self.halts.no_network.remove(session)
+        };
+        if changed {
+            self.tell_session(session);
+        }
         match ty {
             "session.synthetic" if calls::is_restart(data) => {
                 self.halts.resumed.insert(session.to_owned());
@@ -473,8 +490,7 @@ impl Opencode {
         let later = info.and_then(|info| self.note(info)).and_then(|note| note.later.as_ref());
         if later.and_then(|later| later.tried).is_some_and(|tried| now() - tried >= AT_MOST) {
             self.give_up(session);
-            let why =
-                format!("{title} couldn't go on for a whole day, so it waits for you now. The last reason: {why}");
+            let why = format!("{title} couldn't go on for a whole day, so it needs you now. The last reason: {why}");
             self.news.push(Update::Problem(why));
         } else if is_first {
             let again = " It is tried again, every minute at first, and for a day at most.";

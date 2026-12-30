@@ -64,14 +64,14 @@ impl Own {
     fn says(self) -> &'static str {
         match self {
             Own::Task => "Adds a task to the project",
-            Own::Remind => "Brings the latest message back later",
-            Own::Model => "Picks the provider and the model",
+            Own::Remind => "Reminds you of the latest message later",
+            Own::Model => "Picks the model",
             Own::Effort => "Picks how hard the model thinks",
-            Own::Usage => "Shows limits, tokens and cost",
+            Own::Usage => "Shows limits and cost",
             Own::Compact => "Makes room by summing up the conversation",
             Own::Clear => "Starts a new channel. This one stays in the list",
-            Own::Rewind => "Goes back to an earlier message",
-            Own::Fork => "Goes on in a copy of the conversation",
+            Own::Rewind => "Rewinds to an earlier message",
+            Own::Fork => "Continues in a copy of this conversation",
             Own::Stop => "Stops the agent",
             Own::Open => "Shows a terminal, changes, files, a page or a thread on the display",
         }
@@ -91,7 +91,7 @@ impl Own {
             Own::Stop => (s.store().works(session), "The agent isn't working."),
             Own::Compact | Own::Fork => (has_begun(s, session), "This conversation hasn't begun yet."),
             Own::Rewind => (!messages(s, session).is_empty(), "There is no message to go back to yet."),
-            Own::Remind => (latest(s, session).is_some(), "There is no message to bring back yet."),
+            Own::Remind => (latest(s, session).is_some(), "There is no message to be reminded of yet."),
             _ => (true, ""),
         };
         if fits { Ok(()) } else { Err(why) }
@@ -271,7 +271,7 @@ pub(crate) fn typed<H: TextBoxHost>(s: &mut H, session: &str, own: Own, rest: &W
         if !words.is_empty() {
             let name = own.name();
             let more = "To send this as a message, write something before the slash.";
-            return s.say(format!("/{name} takes nothing behind it. {more}"));
+            return s.say(format!("/{name} is used alone. {more}"));
         }
         s.text_box_mut().draft_mut(session).expect("it was typed there").clear_text();
         return run_own(s, session, own, tx);
@@ -285,7 +285,7 @@ pub(crate) fn typed<H: TextBoxHost>(s: &mut H, session: &str, own: Own, rest: &W
             }
         }
         Some(row) => s.say(format!("{}: {}", row.title, row.says)),
-        None => s.say(format!("/{} has nothing with this name.", own.name())),
+        None => s.say(format!("/{} knows nothing with this name.", own.name())),
     }
 }
 
@@ -318,7 +318,7 @@ pub(crate) fn fits_files<H: TextBoxHost>(s: &mut H, session: &str, does: &Does) 
     let draft = s.text_box().draft(session).expect("it was typed there");
     let fits = draft.files.is_empty() || !matches!(does, Does::Task(_));
     if !fits {
-        s.say("A task can't hold files. Take them off first, or name them with an @.".into());
+        s.say("A task can't have files. Remove them first, or name them with an @.".into());
     }
     fits
 }
@@ -332,7 +332,7 @@ pub(crate) fn task<H: TextBoxHost>(s: &mut H, session: &str, goal: &str) {
     };
     let records = &s.store().records;
     let Some(project) = records.project_at(&home).map(|project| project.id.clone()) else {
-        let why = "The tracker doesn't know this project, so the task wasn't added.";
+        let why = "The task wasn't added, because this project isn't in the list of projects with tasks.";
         return put_back(s, session, Written::plain(&format!("/task {goal}")), why);
     };
     let places = records.of_project(&project).filter_map(|record| match &record.content {
@@ -361,12 +361,12 @@ pub(crate) fn task<H: TextBoxHost>(s: &mut H, session: &str, goal: &str) {
 /// Brings the latest message back `after` that many milliseconds.
 pub(crate) fn remind<H: TextBoxHost>(s: &mut H, session: &str, after: Time, note: &str) {
     let Some(message) = latest(s, session).map(str::to_owned) else {
-        return s.say("There is no message to bring back yet.".into());
+        return s.say("There is no message to be reminded of yet.".into());
     };
     let on = MessageRef { session: session.to_owned(), message };
     let reminder = Reminder { on, at: s.now() + after, note: note.to_owned(), done: false };
     let written = format!("/remind {} {note}", span(after));
-    let done = format!("The latest message comes back in {}.", long(after));
+    let done = format!("You are reminded of the latest message in {}.", long(after));
     save(s, session, Content::Reminder(reminder), written.trim_end().to_owned(), done);
 }
 
@@ -418,7 +418,7 @@ pub(crate) fn long(time: Time) -> String {
 /// What `/open` with `words` can show, with the name of each.
 pub(crate) fn openable<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<(String, &'static str, Item)> {
     let always = [
-        ("terminal", "A terminal in this folder", Item::Terminal { name: "terminal".into() }),
+        ("terminal", "A terminal in this folder", Item::Terminal { name: "terminal".into(), id: None }),
         ("changes", "What changed since the last commit", Item::Changes { since: Since::LastCommit }),
         ("files", "The files of this folder", Item::Folder { path: String::new() }),
     ];

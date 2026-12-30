@@ -513,11 +513,11 @@ pub(crate) fn escape<H: TextBoxHost>(s: &mut H, tx: &mut Tx) {
 /// The keys with Ctrl. They work when nothing has the keyboard too.
 pub(crate) fn shortcut<H: TextBoxHost>(s: &mut H, session: &str, ev: &KeyEvent, tx: &mut Tx) -> bool {
     match ev {
-        ev if keyboard::DICTATE.is(ev) => dictation::toggle(s, session),
-        ev if keyboard::MODEL.is(ev) => menu::open(s, session, Kind::Model, tx),
-        ev if keyboard::EFFORT.is(ev) => menu::open(s, session, Kind::Effort, tx),
-        ev if keyboard::PERMISSIONS.is(ev) => menu::open(s, session, Kind::Permissions, tx),
-        ev if keyboard::ASIDE.is(ev) => aside::toggle(s, session, tx),
+        ev if keyboard::DICTATE.is(ev, tx) => dictation::toggle(s, session),
+        ev if keyboard::MODEL.is(ev, tx) => menu::open(s, session, Kind::Model, tx),
+        ev if keyboard::EFFORT.is(ev, tx) => menu::open(s, session, Kind::Effort, tx),
+        ev if keyboard::PERMISSIONS.is(ev, tx) => menu::open(s, session, Kind::Permissions, tx),
+        ev if keyboard::ASIDE.is(ev, tx) => aside::toggle(s, session, tx),
         _ => return false,
     }
     true

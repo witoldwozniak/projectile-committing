@@ -4,11 +4,11 @@
 use host::Place;
 use look::Mark;
 use rune::Tx;
-use types::{COORDINATOR, Command, Session, State as Doing, Update};
+use types::{COORDINATOR, Command, Session, State as Doing};
 
 use crate::doing::{home_of, state, was_put_away};
 use crate::notes::{self, Note};
-use crate::{ProjectsHost, bits, channels};
+use crate::{ProjectsHost, bits, channels, keep};
 
 /// What it is called at first.
 const FIRST: &str = "general";
@@ -120,17 +120,24 @@ pub fn may_begin<H: ProjectsHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool
     let Some(draft) = s.draft(session).filter(|draft| draft.afresh) else { return true };
     let may = may_begin_afresh(s, &draft.directory, tx);
     if may && let Some(old) = s.store().coordinator(&draft.directory).map(|main| main.id.clone()) {
-        s.projects_mut().succeeds.insert(session.to_owned(), old);
+        keep(s, |kept| _ = kept.succeeds.insert(session.to_owned(), old));
     }
     may
 }
 
-/// A new main channel has begun, so the one before it goes to the archive.
-pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
-    let Update::Session(info) = update else { return };
-    let Some(old) = s.projects_mut().succeeds.remove(&info.id) else { return };
-    let Some(old) = s.store().session(&old).cloned() else { return };
+/// Once a new main channel is there, the one before it goes to the archive. The window that began it can be closed by then, so
+/// any window does it that knows both.
+pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let store = s.store();
+    let mut began = s.projects().kept().succeeds.iter();
+    let both = began.find(|(new, old)| store.session(new).is_some() && store.session(old).is_some());
+    let Some(new) = both.map(|(new, _)| new.clone()) else { return false };
+    // Another window can have done it already, and `keep` reads that first.
+    let mut old = None;
+    keep(s, |kept| old = kept.succeeds.remove(&new));
+    let Some(old) = old.and_then(|old| s.store().session(&old).cloned()) else { return true };
     let title = until(s, &old);
     s.send(Command::Rename { session: old.id.clone(), title });
     channels::put(s, &old.id, true, tx);
+    true
 }

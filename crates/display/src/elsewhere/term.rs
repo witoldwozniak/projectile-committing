@@ -8,7 +8,7 @@ pub fn poll<H: DisplayHost>(_: &mut H, _: &[Seen], _: &mut Tx) -> bool {
     false
 }
 
-pub fn view<H: DisplayHost>(s: &H, _: &str, name: &str) -> El {
+pub fn view<H: DisplayHost>(s: &H, _: &str, name: &str, _: Option<&str>) -> El {
     frame::note(s.look(), name, "Terminals show on the computer only.")
 }
 
@@ -17,17 +17,21 @@ pub fn leads_here(_: &str) -> bool {
     false
 }
 
+pub fn id_at(_: &str) -> Option<String> {
+    None
+}
+
 /// Nobody is attached to one here.
 pub fn title<H: DisplayHost>(_: &H, _: &str) -> Option<String> {
     None
 }
 
-pub fn focus<H: DisplayHost>(_: &H, _: &str, _: &str, _: &mut Tx) -> Focus {
+pub fn focus<H: DisplayHost>(_: &H, _: &str, _: &str, _: Option<&str>, _: &mut Tx) -> Focus {
     Focus::None
 }
 
-pub fn has_keyboard<H: DisplayHost>(_: &H, _: &str, _: &str, _: &Tx) -> bool {
+pub fn has_keyboard<H: DisplayHost>(_: &H, _: &str, _: &str, _: Option<&str>, _: &Tx) -> bool {
     false
 }
 
-pub fn press<H: DisplayHost>(_: &mut H, _: &str, _: &str, _: &KeyEvent, _: &mut Tx) {}
+pub fn press<H: DisplayHost>(_: &mut H, _: &str, _: &str, _: Option<&str>, _: &KeyEvent, _: &mut Tx) {}

@@ -34,6 +34,18 @@ pub fn line(goal: &str) -> String {
     short
 }
 
+/// What an event says after the goal of its task, with which the program for tasks begins it.
+pub fn without_goal(text: &str, goal: &str) -> String {
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (all, goal) = (flat(text), flat(goal));
+    let rest = all.strip_prefix(&goal).or_else(|| {
+        // It cuts a long goal.
+        let (before, rest) = all.split_once('…')?;
+        goal.starts_with(before).then_some(rest)
+    });
+    rest.and_then(|rest| rest.strip_prefix(": ")).unwrap_or(text).to_owned()
+}
+
 /// "1 duel" or "3 duels".
 pub fn count(n: usize, one: &str, more: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {more}") }

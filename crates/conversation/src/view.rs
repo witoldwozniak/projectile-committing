@@ -15,6 +15,7 @@ use types::{
 };
 
 use crate::actions::{self, On};
+use crate::bounds;
 use crate::links::{self, Leads};
 use crate::page::{Goes, Page, Row, Turn, What, is_quiet, said, when};
 use crate::state::{Asks, Kind, Older, Room, Step, Way, Writing};
@@ -175,7 +176,7 @@ fn hidden<H: ConversationHost>(s: &H, session: &str, page: &Page) -> Option<El> 
         (1, false) => "1 message is hidden.".to_owned(),
         (count, false) => format!("{count} messages are hidden."),
     };
-    let words = format!("{words} What is hidden is gone for good once you send the next message.");
+    let words = format!("{words} They are deleted when you send your next message.");
     let back = session.to_owned();
     let words = rune::text(words).font(text::SMALL).color(look.muted).wrap().shrink().min_w(0.0);
     let button = look::button(look, &format!("undo-rewind-{session}"), "Bring them back");
@@ -238,7 +239,7 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
             close(s, tx);
         }
     };
-    let leave = choice("leave-files", "Leave everything as it is", "", look.muted).on_press(leaves.clone());
+    let leave = choice("leave-files", "Cancel", "", look.muted).on_press(leaves.clone());
     let step = |step: Step| {
         move |s: &mut H, _: &mut Tx| {
             if state::can_answer(s, &step.session) {
@@ -246,9 +247,10 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
             }
         }
     };
-    let keeps = if let Way::Back { to, words, .. } = &asks.step.way {
-        let way = Way::Back { to: to.clone(), files: false, words: words.clone() };
-        let row = choice("keep-files", "Only the messages", "The files stay as they are now", look.muted);
+    let keeps = if let Way::Back { to, words, attached, .. } = &asks.step.way {
+        let (to, words, attached) = (to.clone(), words.clone(), attached.clone());
+        let way = Way::Back { to, files: false, words, attached };
+        let row = choice("keep-files", "Keep the files as they are", "Only the messages are removed", look.muted);
         Some(row.on_press(step(Step { way, ..asks.step.clone() })))
     } else {
         None
@@ -602,7 +604,9 @@ fn words<H: ConversationHost>(s: &H, d: &Drawing, id: &str, original: &str, live
 
 fn markdown<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str, live: bool) -> El {
     let view = said_in::<H>(d, id, words).streaming(live);
-    drawn(d, s.conversation().room(&d.session).pace.fade(id, live, s.clock()).into_iter().fold(view, Markdown::reveal))
+    let Some(fade) = s.conversation().room(&d.session).pace.fade(id, live, s.clock()) else { return drawn(d, view) };
+    // A table opens downward, and that too would fall behind.
+    drawn(d, view.reveal(fade).streaming_motion(fade > 0.0))
 }
 
 /// Each text would be a selection of its own. Without that, one goes on across messages.
@@ -627,13 +631,15 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
     let careful: Vec<String> = links::disguised(words).into_iter().map(|(_, leads)| leads).collect();
     let key = format!("text-{id}");
     let link = d.link.as_ref().filter(|(path, _)| path.split('/').any(|part| part == key));
-    look::ringed_link(Markdown::new(words.trim()), &d.look, link.map(|(_, to)| &**to))
+    let words = &*bounds::within(words.trim());
+    look::ringed_link(Markdown::new(words), &d.look, link.map(|(_, to)| &**to))
         .key(key)
         .selectable(true)
         .hard_breaks(true)
         .html_as_text(true)
         .wrap_anywhere(true)
         .scroll_wide(true)
+        .windowed(bounds::is_cut(words))
         // For a pointer that rests on it, and for a screen reader.
         .link_help(|address| Some(format!("Leads to {address}")))
         .on_link_tx(move |s: &mut H, link, tx| {
@@ -665,8 +671,7 @@ fn editor<H: ConversationHost>(s: &H, d: &Drawing, id: &str, writing: &Writing) 
         .build(&d.kit)
         .min_h(look.row)
         .key(format!("edit-{id}"));
-    let about =
-        if writing.saving { "Saving" } else { "Enter saves it and tells the agent. Escape leaves it as it was." };
+    let about = if writing.saving { "Saving" } else { "Enter: save it and tell the agent. Escape: cancel." };
     let about = rune::text(about);
     col()
         .w_full()
@@ -812,7 +817,7 @@ fn suggestion<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str) ->
             .child(line(says).font(text::SMALL).color(look.waits))
             .child(line(other.text).font(text::BODY).color(look.text))
     });
-    let title = rune::text("Suggested rule: keep to this from now on?").font(text::SMALL).color(look.muted);
+    let title = rune::text("Suggested rule. Should agents keep to it from now on?").font(text::SMALL).color(look.muted);
     let project = rule.and_then(|rule| types::rules::project_of(s.store(), rule));
     let here = project.map_or_else(|| "For this project".to_owned(), |(_, name)| format!("For {name}"));
     let button = |name: &str, words: &str, act| small_button(look, &format!("{name}-{id}"), words).on_press(does(act));
@@ -822,8 +827,8 @@ fn suggestion<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str) ->
         .gap(space::XS)
         .child(button("rule-here", &here, |s, session, id| actions::accept_rule(s, session, id, false)))
         .child(button("rule-all", "For all projects", |s, session, id| actions::accept_rule(s, session, id, true)))
-        .children(edit.is_none().then(|| button("rule-edit", "Change the wording", actions::begin_wording)))
-        .child(button("rule-away", "No", actions::wave_away));
+        .children(edit.is_none().then(|| button("rule-edit", "Edit", actions::begin_wording)))
+        .child(button("rule-away", "Dismiss", actions::wave_away));
     col()
         .key(format!("suggestion-{id}"))
         .w_full()
@@ -932,7 +937,7 @@ fn thread<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Option<El> {
     let small = |words: String, color| rune::text(words).font(text::SMALL).color(color);
     let last = rows.iter().rev().find_map(|row| last_of(talk, row));
     let name = rows.first().and_then(|row| at(talk, &row.what)).map(|message| one_line(&now_says(d, message)));
-    let title = rune::text(name.unwrap_or_else(|| "New thread".into())).font(text::NAME).color(look.text);
+    let title = rune::text(name.unwrap_or_else(|| "Replies".into())).font(text::NAME).color(look.text);
     let count = match rows.len() {
         0 => "No replies yet".to_owned(),
         1 => "1 reply".to_owned(),
@@ -942,7 +947,7 @@ fn thread<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Option<El> {
     let news = newest.is_some_and(|reply| room.is_news(talk, id, &reply.id)).then(|| new_mark(look));
     let unsent = (unsent && !open).then(|| small("not sent yet".to_owned(), look.waits).nowrap());
     let says = [news.is_some().then_some("new messages"), unsent.is_some().then_some("a reply that is not sent yet")];
-    let says = says.into_iter().flatten().fold(format!("Thread, {count}"), |all, one| format!("{all}, {one}"));
+    let says = says.into_iter().flatten().fold(format!("Replies, {count}"), |all, one| format!("{all}, {one}"));
     let works = rows.iter().any(|row| matches!(&row.what, What::Turn(turn) if turn.live));
     let arrow = if open { &shared::CHEVRON_DOWN } else { &shared::CHEVRON_RIGHT };
     let (session, toggled, root) = (Rc::clone(&d.session), key.clone(), id.to_owned());
@@ -1098,7 +1103,11 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
         inside.extend(words(s, d, &answer.id, &answer.text(), writes));
     }
     if let Some(retry) = last.and_then(|last| last.retry.as_ref()).filter(|_| turn.live) {
-        let words = format!("Trying again at {}: {}", crate::when::clock(retry.at, d.offset), retry.message);
+        let words = if s.store().session(&d.session).is_some_and(|info| info.no_network) {
+            format!("Waits for the network, and goes on when it is back: {}", retry.message)
+        } else {
+            format!("Trying again at {}: {}", crate::when::clock(retry.at, d.offset), retry.message)
+        };
         inside.push(rune::text(words).font(text::SMALL).color(look.waits).wrap_anywhere());
     }
     // What failed after the answer was written would otherwise be out of sight, and the answer would mislead.
@@ -1107,8 +1116,8 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
         inside.extend(after.iter().map(|(reply, step)| {
             let why = step.error.as_deref().and_then(|error| error.lines().next());
             let why = why.map_or_else(String::new, |why| format!(". {why}"));
-            let how = if turn.goes(talk, reply, step) == Goes::BrokeOff { "broke off" } else { "failed" };
-            failure_line(look, &format!("Then this {how}: {}{why}", steps::name(step)))
+            let how = if turn.goes(talk, reply, step) == Goes::BrokeOff { "was cut off" } else { "failed" };
+            failure_line(look, &format!("This step {how}: {}{why}", steps::name(step)))
         }));
     }
     let failures = turn.failures(talk);
@@ -1118,12 +1127,12 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
     inside.extend(is_refused.then(|| {
         let model = turn.replies(talk).next_back().and_then(|last| last.model.as_ref());
         let service = model.map(|model| model.provider.clone());
-        small_button(look, &format!("accounts-{}", one.key), "Sign in again under \"Accounts\"")
+        small_button(look, &format!("accounts-{}", one.key), "Sign in again under \"AI providers\"")
             .self_start()
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Accounts(service.clone()), tx))
     }));
     if turn.broke_off(talk) {
-        inside.push(failure_line(look, "The answer broke off here."));
+        inside.push(failure_line(look, "The answer was cut off."));
     }
     inside.extend(status(s, talk, turn, doing));
     let mut cards = workers(s, d, talk, turn);
@@ -1183,7 +1192,7 @@ fn status<H: ConversationHost>(s: &H, talk: &Talk, turn: &Turn, doing: Option<Do
             && matches!(last.parts.last(), Some(Part::Text { text }) if !text.trim().is_empty())
     });
     match doing? {
-        Doing::Waits => Some(look::mark(look, Mark::Waits, "Waits for you")),
+        Doing::Waits => Some(look::mark(look, Mark::Waits, "Needs you")),
         _ if writes || runs(talk, turn) => None,
         _ => Some(look::mark(look, Mark::Works, "Thinking")),
     }
@@ -1280,7 +1289,8 @@ fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, labe
             s.conversation_mut().room_mut(&session).toggle(&toggled, now);
         });
     let inside = room.draws(key).then(|| {
-        let words = rune::text(words.trim().to_owned()).font(text::SMALL).color(look.muted).selectable(true);
+        let words =
+            rune::text(look::unpiled(words.trim()).into_owned()).font(text::SMALL).color(look.muted).selectable(true);
         row()
             .w_full()
             .pl(space::XS + size::SMALL_SIGN + space::S)
@@ -1305,10 +1315,13 @@ fn workers<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, turn: &Turn) ->
         let thread = *thread;
         let store = s.store();
         let (mark, words) = match store.state(thread, None) {
-            Doing::Waits => (Mark::Waits, "waits for you"),
-            Doing::Works => (Mark::Works, "works"),
+            Doing::Waits => (Mark::Waits, "needs you"),
+            Doing::Works if store.session(thread).is_some_and(|known| known.no_network) => {
+                (Mark::Quiet, "waiting for the network")
+            }
+            Doing::Works => (Mark::Works, "working"),
             Doing::Failed => (Mark::Failed, "failed"),
-            Doing::Later => (Mark::Quiet, "goes on later"),
+            Doing::Later => (Mark::Quiet, "continues later"),
             _ if store.is_gone(thread) => (Mark::Quiet, "deleted"),
             _ if store.session(thread).is_some_and(|known| known.idle.is_some()) => (Mark::Done, "done"),
             _ => (Mark::Quiet, ""),
@@ -1462,12 +1475,10 @@ fn compaction_row<H: ConversationHost>(s: &H, d: &Drawing, one: &Compaction) -> 
     let room = s.conversation().room(&d.session);
     let open = room.is_open(&key);
     let (words, color) = match (&one.failure, one.state) {
-        (Some(failure), _) => (format!("Making room failed: {}", failure.message), look.failed),
-        (None, StepState::Done) => ("What was said so far was summed up to make room".to_owned(), look.muted),
-        (None, _) if s.store().works(&d.session) => {
-            ("Summing up what was said so far, to make room".to_owned(), look.muted)
-        }
-        (None, _) => ("Summing up what was said so far broke off".to_owned(), look.failed),
+        (Some(failure), _) => (format!("Older messages couldn't be summed up: {}", failure.message), look.failed),
+        (None, StepState::Done) => ("Older messages were summed up to make room".to_owned(), look.muted),
+        (None, _) if s.store().works(&d.session) => ("Summing up older messages to make room".to_owned(), look.muted),
+        (None, _) => ("Summing up older messages was cut off".to_owned(), look.failed),
     };
     let runs = one.failure.is_none() && one.state != StepState::Done && s.store().works(&d.session);
     let (session, toggled) = (Rc::clone(&d.session), key.clone());

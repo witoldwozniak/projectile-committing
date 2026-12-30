@@ -1,13 +1,14 @@
 //! What can be opened and made. It fills an empty display, and "+" shows it above what is there.
 
+use host::keys::{self, Shortcut};
 use look::{Kind, Look, Ringed, space, text};
 use rune::{El, Icon, Tx, col, icon, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
+use types::Item;
 use types::agents::Since;
-use types::{Command, Item};
 
-use crate::{DisplayHost, changes, terminals, web};
+use crate::{DisplayHost, changes, shortcuts, terminals, web};
 
 /// The key of the field for the address of a web page.
 pub const ADDRESS: &str = "display-address";
@@ -117,11 +118,14 @@ fn changed<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> El {
         row().gap(space::S).children(more).children(less)
     });
     let entry = look::entry(look, "open-changes", &says, &look::CHANGES, "Changes", roomy).children(counts);
+    let entry = entry.child(key_of(look, keys::CHANGES));
     opens::<H>(entry, session, Item::Changes { since: Since::LastCommit })
 }
 
 fn files<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> El {
-    let entry = look::entry(s.look(), "open-files", "Files", &icons::FOLDER, "Files", roomy);
+    let look: &Look = s.look();
+    let entry = look::entry(look, "open-files", "Files", &icons::FOLDER, "Files", roomy);
+    let entry = entry.child(key_of(look, keys::FILES));
     opens::<H>(entry, session, Item::Folder { path: String::new() })
 }
 
@@ -131,7 +135,7 @@ fn browser<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> El {
     let session = session.to_owned();
     let field = TextInput::new(&s.display().address)
         .label("Address of a web page")
-        .placeholder("Type an address")
+        .placeholder("Address")
         .plain()
         .width(None)
         .on_edit(|s: &mut H| {
@@ -168,6 +172,13 @@ fn browser<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> El {
         .child(name)
         // The field has room of its own before the words.
         .child(row().grow(1.0).min_w(0.0).ml(-space::S).child(field))
+        .child(look::detail(keys::ADDRESS.shown(), look.muted))
+}
+
+/// The key that does the same as a row, at its right end.
+fn key_of(look: &Look, key: Shortcut) -> El {
+    let words = look::detail(key.shown(), look.muted);
+    row().grow(1.0).min_w(0.0).shrink_by(1000.0).child(rune::spacer()).child(words)
 }
 
 fn line_icon(look: &Look, glyph: &'static Icon) -> El {
@@ -177,18 +188,16 @@ fn line_icon(look: &Look, glyph: &'static Icon) -> El {
 /// Starts a new one, and those that run.
 fn shells<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Vec<El> {
     let look: &Look = s.look();
-    let all = s.store().talk(session).map(|talk| talk.terminals.as_slice()).unwrap_or_default();
-    let next = (1..).map(|at| format!("Terminal {at}")).find(|name| all.iter().all(|one| one.name != *name));
-    let (of, name) = (session.to_owned(), next.expect("there is always a next number"));
+    let of = session.to_owned();
     let new = look::entry(look, "open-terminal", "New terminal", &icons::TERMINAL, "New terminal", roomy);
-    let new = new.on_press(move |s: &mut H, tx: &mut Tx| {
-        s.send(Command::StartTerminal { session: of.clone(), name: name.clone(), command: None });
-        crate::show(s, &of, Item::Terminal { name: name.clone() }, host::Beside::Tab, tx);
-    });
+    let new = new.child(key_of(look, keys::NEW_TERMINAL));
+    let new = new.on_press(move |s: &mut H, tx: &mut Tx| shortcuts::start(s, &of, tx));
+    let latest = shortcuts::latest(s, session).map(|one| &*one.id);
     // What ended, such as a sign-in, stays on its tab.
     let running = terminals::called(s, session).into_iter().filter(|(one, _)| one.runs).map(|(one, name)| {
         let entry = look::quiet_entry(look, &format!("open-terminal-{}", one.id), &format!("Terminal {name}"), &name);
-        opens::<H>(entry, session, Item::Terminal { name: one.name.clone() })
+        let entry = entry.children((latest == Some(&*one.id)).then(|| key_of(look, keys::TERMINAL)));
+        opens::<H>(entry, session, Item::Terminal { name: one.name.clone(), id: Some(one.id.clone()) })
     });
     std::iter::once(new).chain(running).collect()
 }

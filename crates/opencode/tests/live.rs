@@ -2748,6 +2748,95 @@ fn files_are_found_read_written_and_watched() {
     assert!(changes[0].patch.as_ref().unwrap().contains("-Old\n+Newer"));
 }
 
+/// The server loads the folder anew for that, while an agent works in it and a terminal runs.
+#[test]
+fn git_starts_in_a_folder_without_it_and_what_runs_there_goes_on() {
+    use types::agents::Since;
+    let question = json!({"questions": [{"header": "Color", "question": "Which color?",
+        "options": [{"label": "Blue", "description": "Like the sea"}]}]});
+    let script = turns("Ask", json!([{"tools": [{"name": "question", "input": question}]}, {"text": "Asked."}]));
+    let mut script = script;
+    let more = turns("Sleep", json!([slow(6), {"text": "Rested."}]));
+    script["rules"].as_array_mut().unwrap().extend(more["rules"].as_array().unwrap().iter().cloned());
+    let mut live = start(&script);
+    std::fs::remove_dir_all(live.project.join(".git")).unwrap();
+    live.stop_server();
+    live.start_server();
+    live.new_window();
+    live.until("the connection", |live| live.told.iter().any(|told| told.update == Update::Connected));
+    let directory = live.folder();
+    let look = |live: &mut Live, since| {
+        let ticket = live.send(Command::Changes { directory: directory.clone(), since });
+        live.answer(ticket)
+    };
+    let begin = |live: &mut Live| {
+        let ticket = live.send(Command::StartGit { directory: directory.clone() });
+        live.answer(ticket)
+    };
+    let session = live.say_first("Ask");
+    let terminal = Command::StartTerminal { session: session.clone(), name: "Plain".into(), command: None };
+    live.carry_out(terminal);
+    live.until("the terminal", |live| live.store.talk(&session).unwrap().terminals.len() == 1);
+    live.until("the question", |live| !live.store.requests().is_empty());
+    let answer = begin(&mut live);
+    assert!(
+        matches!(&answer, Update::Refused { why: Refusal::Failed(why), .. } if why.contains("Answer it first")),
+        "{answer:?}"
+    );
+    assert!(!live.project.join(".git").exists());
+
+    live.carry_out(Command::Stop { session: session.clone() });
+    live.until("nothing waits", |live| live.store.requests().is_empty());
+    live.until_quiet(&session);
+    live.say(&session, "Sleep", When::Now);
+    live.until("the work", |live| live.store.works(&session));
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(matches!(begin(&mut live), Update::Done(_)));
+    assert!(live.project.join(".git").exists());
+    assert!(live.store.works(&session), "the agent goes on");
+    for since in [Since::LastCommit, Since::MainBranch] {
+        let answer = look(&mut live, since);
+        let Update::Changes { changes, .. } = answer else { panic!("{answer:?}") };
+        let found: Vec<_> = changes.iter().map(|one| (one.path.as_str(), one.change)).collect();
+        assert_eq!(found, [("notes.md", types::ChangeKind::Added)], "nothing is committed");
+    }
+    live.until_quiet(&session);
+    let last = replies(&live, &session).last().copied().cloned().expect("a reply");
+    assert!(last.completed.is_some() && last.failure.is_none(), "{last:?}");
+    let terminals = &live.store.talk(&session).unwrap().terminals;
+    assert!(terminals.len() == 1 && terminals[0].runs, "{terminals:?}");
+    assert!(matches!(begin(&mut live), Update::Done(_)), "a second click changes nothing");
+}
+
+/// Only what waits in the very folder is dropped, so nobody has to answer this one first.
+#[test]
+fn a_question_from_a_folder_below_stays_when_git_starts() {
+    let question = json!({"questions": [{"header": "Color", "question": "Which color?",
+        "options": [{"label": "Blue", "description": "Like the sea"}]}]});
+    let question = json!([{"tools": [{"name": "question", "input": question}]}, {"text": "Asked."}]);
+    let mut live = Live::start(&turns("Ask", question), "project", &[("below/notes.md", "# Notes\n")]);
+    std::fs::remove_dir_all(live.project.join(".git")).unwrap();
+    live.stop_server();
+    live.start_server();
+    live.new_window();
+    live.until("the connection", |live| live.told.iter().any(|told| told.update == Update::Connected));
+    let (directory, prompt) = (live.folder(), live.prompt("Ask"));
+    let session = live.begin(types::agents::Place::Folder(format!("{directory}/below")), None, None, prompt);
+    live.until("the question", |live| !live.store.requests().is_empty());
+    let types::Request { id: asked, ask, .. } = live.store.requests()[0].clone();
+    let Ask::Questions(questions) = ask else { panic!("{ask:?}") };
+    live.carry_out(Command::StartGit { directory });
+    assert!(live.project.join(".git").exists());
+    let known = live.ask("GET", &format!("/api/session/{session}/form"), &Value::Null).to_string();
+    assert!(known.contains(&asked), "{known}");
+    let first = &questions.questions[0];
+    let answer = Answer::Answers(json!({ first.key.clone(): first.options[0].value }));
+    live.carry_out(Command::Answer { request: asked, answer });
+    live.until_quiet(&session);
+    let last = replies(&live, &session).last().copied().cloned().expect("a reply");
+    assert_eq!((last.text().as_str(), &last.failure), ("Asked.", &None));
+}
+
 /// An empty list of the server says nothing by itself. The plugin knows the reason.
 #[test]
 fn nothing_changed_is_only_said_when_somebody_could_look() {
@@ -2773,7 +2862,11 @@ fn nothing_changed_is_only_said_when_somebody_could_look() {
         let ticket = live.send(Command::Changes { directory, since: Since::LastCommit });
         match live.answer(ticket) {
             Update::Changes { changes, .. } => Ok(changes.len()),
-            Update::Refused { why, .. } => Err(why.words().to_owned()),
+            Update::Refused { why, .. } => {
+                let none = matches!(why, Refusal::NoRepository(_));
+                assert_eq!(none, why.words().contains("has no Git"), "only then it can be started");
+                Err(why.words().to_owned())
+            }
             other => panic!("{other:?}"),
         }
     };
@@ -3269,4 +3362,231 @@ fn accounts_come_and_go_while_the_server_runs_and_a_key_is_told_to_nobody() {
     let ticket = live.send(Command::Accounts(Ask::HowIs { service, sign_in: id }));
     assert!(matches!(live.answer(ticket), Update::Refused { .. }));
     assert!(!live.log().contains(KEY));
+}
+
+/// A disk of 1 MB in the project that ends with this. Only the system's own user may make one, as on the computers that
+/// run the checks.
+#[cfg(target_os = "linux")]
+struct SmallDisk(std::path::PathBuf);
+
+#[cfg(target_os = "linux")]
+impl SmallDisk {
+    fn new(at: &std::path::Path) -> SmallDisk {
+        std::fs::create_dir_all(at).unwrap();
+        let mount = ["-t", "tmpfs", "-o", "size=1m,mode=777", "tmpfs"];
+        assert!(as_root("mount", &mount, at), "this test makes a disk, which needs root or sudo without a password");
+        SmallDisk(at.to_owned())
+    }
+
+    /// Leaves room for `rest` bytes.
+    fn fill(&self, rest: u64) {
+        let _ = std::fs::remove_file(self.0.join("filler"));
+        let mut filler = std::fs::File::create(self.0.join("filler")).unwrap();
+        while std::io::Write::write(&mut filler, &[1; 4096]).is_ok_and(|written| written > 0) {}
+        let size = filler.metadata().unwrap().len();
+        filler.set_len(size - rest).unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for SmallDisk {
+    fn drop(&mut self) {
+        as_root("umount", &["-l"], &self.0);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn as_root(program: &str, args: &[&str], at: &std::path::Path) -> bool {
+    let run = |start: &[&str]| {
+        let mut all = start.iter().chain([&program]).chain(args);
+        let first = all.next().expect("a program");
+        std::process::Command::new(first).args(all).arg(at).stderr(std::process::Stdio::null()).status()
+    };
+    [&[][..], &["sudo", "-n"]].iter().any(|start| run(start).is_ok_and(|status| status.success()))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_saved_file_keeps_its_rights_and_its_links() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    // Some shells make other letters out of a backslash.
+    let odd = r"dir\t\0101/back\temp.txt";
+    let files = [("a.sh", "old\n"), ("docs/there.md", "old\n"), ("twin.md", "old\n"), (odd, "old\n")];
+    let mut live = Live::start(&json!({"rules": []}), "project", &files);
+    let at = |live: &Live, path: &str| live.project.join(path);
+    std::fs::set_permissions(at(&live, "a.sh"), std::fs::Permissions::from_mode(0o750)).unwrap();
+    symlink("docs/there.md", at(&live, "link.md")).unwrap();
+    std::fs::hard_link(at(&live, "twin.md"), at(&live, "other twin.md")).unwrap();
+    // What programs note on a file, such as a color. Python is on every computer that runs this.
+    #[cfg(target_os = "linux")]
+    let noted = |live: &Live, code: &str| {
+        let ran =
+            std::process::Command::new("python3").args(["-I", "-c", code]).arg(at(live, "a.sh")).output().unwrap();
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    #[cfg(target_os = "linux")]
+    noted(&live, "import os, sys; os.setxattr(sys.argv[1], 'user.color', b'red')");
+    let directory = live.folder();
+    for path in ["a.sh", "link.md", "twin.md", odd] {
+        let watch = live.send(Command::Watch { directory: directory.clone(), path: path.into() });
+        live.answer(watch);
+        for text in ["new\n", "newer\n"] {
+            let ticket = live.send(Command::Read { directory: directory.clone(), path: path.into() });
+            let Update::File { version, .. } = live.answer(ticket) else { panic!("no file") };
+            let write = Command::Write {
+                directory: directory.clone(),
+                path: path.into(),
+                text: text.into(),
+                from: Some(version),
+            };
+            let ticket = live.send(write);
+            let answer = live.answer(ticket);
+            assert!(matches!(answer, Update::Written { .. }), "{path}: {answer:?}");
+            assert_eq!(std::fs::read_to_string(at(&live, path)).unwrap(), text);
+        }
+    }
+    assert_eq!(std::fs::metadata(at(&live, "a.sh")).unwrap().mode() & 0o777, 0o750);
+    #[cfg(target_os = "linux")]
+    assert_eq!(noted(&live, "import os, sys; print(os.getxattr(sys.argv[1], 'user.color'))"), "b'red'\n");
+    assert!(std::fs::symlink_metadata(at(&live, "link.md")).unwrap().is_symlink());
+    assert_eq!(std::fs::read_to_string(at(&live, "docs/there.md")).unwrap(), "newer\n");
+    assert_eq!(std::fs::read_to_string(at(&live, "other twin.md")).unwrap(), "newer\n", "both names have it");
+    let beside = std::fs::read_dir(at(&live, odd).parent().unwrap()).unwrap().count();
+    assert_eq!(beside, 1, "nothing is left beside it");
+    // It has another file under its name now, and what others do to it is still heard.
+    live.told.clear();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    live.told.clear();
+    std::fs::write(at(&live, "a.sh"), "theirs\n").unwrap();
+    let changed = Update::FileChanged { directory, path: "a.sh".into() };
+    live.until("their change", |live| live.told.iter().any(|told| told.update == changed));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_leaves_the_file_as_it_was() {
+    let mut live = Live::start(&json!({"rules": []}), "project", &[("notes.md", "# Notes\n")]);
+    let disk = SmallDisk::new(&live.project.join("small"));
+    let old = "An old line.\n".repeat(20_000);
+    let file = disk.0.join("a.md");
+    std::fs::write(&file, &old).unwrap();
+    let directory = live.folder();
+    let read = live.send(Command::Read { directory: directory.clone(), path: "small/a.md".into() });
+    let Update::File { version, .. } = live.answer(read) else { panic!("no file") };
+    let new = format!("{}{old}", "New.\n".repeat(2000));
+    let write = |live: &mut Live, path: &str, text: &str, from: Option<&str>| {
+        let (directory, path, text) = (directory.clone(), path.to_owned(), text.to_owned());
+        let ticket = live.send(Command::Write { directory, path, text, from: from.map(str::to_owned) });
+        live.answer(ticket)
+    };
+    let names = || {
+        let all = std::fs::read_dir(&disk.0).unwrap().map(|one| one.unwrap().file_name().into_string().unwrap());
+        all.filter(|name| name != "filler").collect::<Vec<_>>()
+    };
+    for room in [0, 4096, 200 << 10, 258 << 10] {
+        disk.fill(room);
+        let answer = write(&mut live, "small/a.md", &new, Some(&version));
+        let Update::Refused { why: Refusal::Failed(why), .. } = &answer else { panic!("{room}: {answer:?}") };
+        assert!(why.contains("no room"), "{why}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap().len(), old.len(), "with room for {room}");
+        assert_eq!(names(), ["a.md"], "nothing half is left");
+        // A new one isn't there by half either.
+        let answer = write(&mut live, "small/new.md", &new, None);
+        assert!(matches!(answer, Update::Refused { why: Refusal::Failed(_), .. }), "{room}: {answer:?}");
+        assert_eq!(names(), ["a.md"]);
+    }
+    // Nothing can take the place of a file that is mounted by itself, so it is written over, when there is room.
+    let (alone, real) = (live.project.join("mounted.md"), disk.0.join("a.md"));
+    std::fs::write(&alone, "").unwrap();
+    assert!(as_root("mount", &["--bind", real.to_str().unwrap()], &alone));
+    disk.fill(0);
+    let full = write(&mut live, "mounted.md", &new, Some(&version));
+    let kept = std::fs::read_to_string(&real).unwrap().len();
+    std::fs::remove_file(disk.0.join("filler")).unwrap();
+    let written = write(&mut live, "mounted.md", &format!("{old}!"), Some(&version));
+    let now = std::fs::read_to_string(&real).unwrap();
+    std::fs::write(&real, &old).unwrap();
+    assert!(as_root("umount", &[], &alone));
+    assert!(matches!(full, Update::Refused { why: Refusal::Failed(_), .. }), "{full:?}");
+    assert_eq!(kept, old.len());
+    assert!(matches!(written, Update::Written { .. }), "{written:?}");
+    assert_eq!(now, format!("{old}!"));
+    assert!(matches!(write(&mut live, "small/a.md", &new, Some(&version)), Update::Written { .. }));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), new);
+}
+
+#[test]
+fn a_server_that_dies_while_it_saves_leaves_the_file_whole() {
+    let old = "An old line.\n".repeat(4_000_000);
+    let new = format!("A new one.\n{old}");
+    let mut halves = 0;
+    for _ in 0..4 {
+        let mut live = Live::start(&json!({"rules": []}), "project", &[("a.md", &old)]);
+        let (directory, path) = (live.folder(), "a.md".to_owned());
+        let ticket = live.send(Command::Read { directory: directory.clone(), path: path.clone() });
+        let Update::File { version, .. } = live.answer(ticket) else { panic!("no file") };
+        live.send(Command::Write { directory, path: path.clone(), text: new.clone(), from: Some(version) });
+        // It dies as soon as half of something is there, or when that was too fast to be seen.
+        let file = live.project.join(path);
+        let sizes = || {
+            let all = std::fs::read_dir(&live.project).unwrap().filter_map(|one| one.ok()?.metadata().ok());
+            all.filter(|about| about.is_file()).map(|about| about.len() as usize).collect::<Vec<_>>()
+        };
+        let began = std::time::Instant::now();
+        let is_half = loop {
+            let sizes = sizes();
+            if sizes.iter().any(|size| *size > 0 && ![old.len(), new.len()].contains(size)) {
+                break true;
+            }
+            if sizes.contains(&new.len()) {
+                break false;
+            }
+            assert!(began.elapsed() < std::time::Duration::from_secs(30), "nothing is written: {sizes:?}");
+        };
+        live.stop_server();
+        halves += u32::from(is_half);
+        // Its shell may still be moving it.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let now = std::fs::read_to_string(&file).unwrap();
+        assert!(now == old || now == new, "{} bytes of {}", now.len(), new.len());
+    }
+    assert!(halves > 0, "it never died in the middle");
+}
+
+/// All clones of a repository are one project for the server, which has one folder for them.
+#[test]
+fn a_conversation_belongs_to_the_clone_that_it_works_in() {
+    let mut live = start(&turns("Hello", json!([{"text": "Here."}])));
+    let plain = live.folder();
+    let work = std::path::Path::new(&plain).parent().unwrap().to_owned();
+    let git = |arguments: &[&str]| {
+        let ran = std::process::Command::new("git").current_dir(&work).args(arguments).output().unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    };
+    let folder = |name: &str| work.join(name).to_str().unwrap().to_owned();
+    let [clone, of_clone, of_plain] = ["clone", "tree-of-clone", "tree-of-plain"].map(folder);
+    git(&["clone", "-q", &plain, &clone]);
+    git(&["-C", &clone, "worktree", "add", "-q", "--detach", &of_clone]);
+    git(&["-C", &plain, "worktree", "add", "-q", "--detach", &of_plain]);
+    let begin = |live: &mut Live, directory: &String| {
+        let prompt = live.prompt("Hello");
+        let session = live.begin(types::agents::Place::Folder(directory.clone()), None, None, prompt);
+        live.until_quiet(&session);
+        session
+    };
+    let begun = [&plain, &clone, &of_clone, &of_plain].map(|directory| begin(&mut live, directory));
+    let homes = |live: &Live| begun.each_ref().map(|session| live.store.home(session).unwrap_or_default().to_owned());
+    let right = [&plain, &clone, &clone, &plain].map(String::clone);
+    live.until("the server's word about the clone", |live| homes(live) == right);
+    // A window that opens later is told the same.
+    live.new_window();
+    live.until("the same in the next window", |live| homes(live) == right);
+
+    // The folder that the server names is renamed. What was said in it goes with the project, and the clone stays apart.
+    let renamed = folder("renamed");
+    std::fs::rename(&plain, &renamed).unwrap();
+    begin(&mut live, &renamed);
+    live.new_window();
+    let right = [&renamed, &clone, &clone].map(String::clone);
+    live.until("the new name of the folder", |live| homes(live)[..3] == right);
 }

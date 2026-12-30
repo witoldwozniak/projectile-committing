@@ -487,7 +487,7 @@ async function heldBack(first: object) {
 
 test("the held back Worker itself goes on with a goal that was changed meanwhile, and hears it", async () => {
 	const { id, file, session } = await heldBack({ goal: `Second task_way${count + 1}` })
-	expect((await world.events(id)).at(-1)).toMatchObject({ asks: "go_on", text: `Go on like that? Second ${id}` })
+	expect((await world.events(id)).at(-1)).toMatchObject({ asks: "go_on", text: `Continue anyway? Second ${id}` })
 	starts(id)
 	await until("its end", async () => (await world.task(id)).fields.state === "failed")
 	expect((await world.task(id)).fields.session).toBe(session)
@@ -501,7 +501,7 @@ for (const [when, order] of [["before the click", (again: () => void, click: () 
 	test(`a goal that an agent changes a second time ${when} is shown before anything runs`, async () => {
 		const { id, file, session } = await heldBack({ goal: `Second task_way${count + 1}` })
 		order(() => change("agent", id, { goal: `Third ${id}` }), () => starts(id))
-		await until("the second question", async () => (await world.events(id)).at(-1)?.text === `Start it like that? Third ${id}`)
+		await until("the second question", async () => (await world.events(id)).at(-1)?.text === `Start this task? Third ${id}`)
 		await until("the Worker to stop", async () => !(await world.active()).includes(session))
 		expect(await pending(session)).toEqual([])
 		await seen()

@@ -6,8 +6,9 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { BY, type Choice } from "./harness.ts"
-import { Manager, type Started } from "./manager.ts"
+import { Manager, type Started, works } from "./manager.ts"
 import { allows, MODES, type Mode } from "./modes.ts"
+import { Network } from "./network.ts"
 import { policy } from "./policy.ts"
 import { isLater, isUnreachable } from "./tracker.ts"
 import { line } from "./words.ts"
@@ -313,6 +314,20 @@ const plugin: Plugin.Plugin = {
 		await ctx.session.hook("experimental.idle", async ({ sessionID, background }) => {
 			if (!manager.tracker.runs) return
 			await manager.settle(sessionID, background.length > 0).catch((problem) => console.error("tasks: a Worker wasn't asked how its task ended:", words(problem)))
+		})
+
+		// Every conversation waits for the network, also one that has no task.
+		const network = new Network(rules.knock_after_seconds, async (session) => {
+			const now = await manager.harness.session(session)
+			return now !== undefined && works(now)
+		})
+		await ctx.session.hook("model.request", ({ sessionID, model, baseURL }) => network.asks(sessionID, model.providerID, baseURL))
+		await ctx.session.hook("retry", async (event) => {
+			try {
+				if (await network.back(event.sessionID, event.model.providerID, event.error, event.attempt)) event.decision = { retry: true, delay: 0 }
+			} catch (problem) {
+				console.error("tasks: whether a provider can be reached again isn't known, so OpenCode decides:", words(problem))
+			}
 		})
 
 		/** What the project itself says to agents. OpenCode doesn't read it here, because it would also take rights from the

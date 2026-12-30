@@ -19,6 +19,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `guard.rs` | Keeps what is forbidden in force: whether the server has read its settings, files that it can't read, the plugin |
 | `going_back.rs` | Which files a step back, or forward again, would overwrite although the person changed them |
 | `files.rs` | Files, changes and terminals |
+| `save.rs` | Saves a file so that never half of one stands in its place |
 | `running.rs` | What runs in the terminals of all conversations. Not in a browser build |
 | `usage.rs` | Tokens and cost, the limits of subscriptions, new versions and models |
 | `computer.rs` | What only the computer of the window can tell. A browser has none |
@@ -117,6 +118,13 @@ What to know about the rest:
   can't be compared, so it is in `uncompared` too. When the command can't be run, or the shell isn't one that knows `[`,
   the file is in `uncompared` alone: it may exist. **A new file behind a linked folder doesn't say that it ends up
   elsewhere.**
+- **Saving a file:** OpenCode writes over a file in place, so a full disk or a server that dies would leave half of it.
+  So the server gets the new one beside it, as `.projectile-saving-…`, and its shell moves that into the place when it is
+  whole and nobody has changed the file since. The file keeps its rights, its owner and what else is noted on it, and a link stays one. In some
+  cases it is still written in place: a file with several names (hard links), one that is mounted by itself, a folder that
+  can't be written to, an owner that can't be kept, or a server whose shell can't run this. Then the shell looks for room first, if there is one, and
+  a save that breaks off all the same is `Refusal::Unsure`. What a dead server leaves beside a file goes with the next save in that
+  folder that comes at least ten minutes later.
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and
   add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes
@@ -169,6 +177,9 @@ What to know about the rest:
   the empty conversation away. OpenCode gives a shortcut an id of its own. So one comes back too, as `Unsure`, unless
   a list from after it was sent has no message that could be it. While another window changes the order of what waits, a
   list can lack it for a moment. A shortcut that is taken for read then doesn't come back.
+- **Clones of one repository** are one project for the server, which names one folder for all of them. For a conversation
+  that works in another folder the adapter asks which checkout that is (`checkouts.rs`), and says it in
+  `Session::checkout`. When the folder is gone, it says nothing, and the conversation stays with the project.
 - **A new worktree** that no conversation came to is removed again, unless one works in it, it has new or changed files,
   or it may have a commit that is on no branch. For the last two the person hears that it is still there. Files that Git
   ignores don't count, and go with it. The agents of a new worktree of a named branch, and what its settings forbid, are
@@ -251,6 +262,9 @@ What to know about the rest:
   sends nothing twice.
   A message that was changed or moved after a stop is a new one for OpenCode. It is put back with
   `projectile-committing-rests` in its metadata, and nothing wakes the agent for it.
+- **A run without a network** goes on for OpenCode: the plugin for tasks holds each next try back until the provider's address
+  answers (`team/config/tasks/network.ts`). The adapter says so in `Session::no_network`, from OpenCode's word that it tries
+  again until anything else comes of that run. A window that opens in the middle hears of it with the next try.
 - **A server that runs as a service** (`opencode serve --service`, OpenCode's own app) goes on by itself as it starts,
   and has no switch for it. After `GoOnAfterRestart(false)` the adapter stops such runs as soon as it's connected. What
   the agent does before that can't be prevented, and nothing stops it while no window is open.
@@ -310,10 +324,12 @@ thirty seconds. So a model that doesn't exist is refused only after that.
 
 ## The server's password
 
-A program that uses the adapter calls `take_password` as the first thing in `main`. It keeps `OPENCODE_SERVER_PASSWORD` and
-takes it out of the program's variables, so nothing that the program starts gets it. Whatever needs it is given it by name
-(`password`): only a window that the delivery program opens. The system still shows the variables that a program was started
-with (`/proc/<pid>/environ`) to other programs of the same user.
+A program that uses the adapter calls `take_password` as the first thing in `main`. The team hands the password over as the first
+line of the program's input, and says so with the variable `PROJECTILE_COMMITTING_PASSWORD_BY_INPUT`: the system shows the
+variables that a program was started with (`/proc/<pid>/environ`) to other programs of the same user. A window that somebody
+starts by hand takes it from `OPENCODE_SERVER_PASSWORD`. Either way it is no variable any more afterward, so nothing that the
+program starts gets it. Whatever needs it is given it by name (`password`): only a window that the delivery program opens
+without a team.
 
 ## Tests
 

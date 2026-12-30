@@ -47,7 +47,7 @@ describe("layout", () => {
 		expect(close(after("a", "b+"), undefined, user).sides).toEqual([])
 	})
 
-	test("what the user types in stays in front, and an agent can't close it", () => {
+	test("the tab that the user is in stays in front, also when an agent closes it", () => {
 		const typed = after("a", "b")
 		const canvas = show(typed, file("c"), false, agent("2"))
 		expect(seen(canvas)).toEqual(["a B c"])
@@ -55,8 +55,14 @@ describe("layout", () => {
 		// A narrow window shows only the side in front.
 		const beside = show(typed, file("c"), true, agent("2"))
 		expect([seen(beside), beside.front]).toEqual([["a B", "C"], 0])
-		expect(() => close(canvas, "2", agent("2"))).toThrow("The user types in tab 2")
+		const closed = close(canvas, "2", agent("2"))
+		expect(seen(closed)).toEqual(["a B c"])
+		expect(tabs(closed).map((tab) => tab.closed)).toEqual([undefined, true, undefined])
+		expect(describeCanvas(closed)).toContain('tab 2 "b" (closed, but the user was in it, so it stays until they close it) (in front)')
+		// Whoever shows it again has it again.
+		expect(tabs(show(closed, file("b"), false, agent())).some((tab) => tab.closed)).toBe(false)
 		expect(seen(close(canvas, undefined, agent("2")))).toEqual(["B"])
+		expect(seen(close(closed, "2", user))).toEqual(["a C"])
 		expect(seen(close(canvas, "2", user))).toEqual(["a C"])
 		expect(seen(show(typed, file("c"), false, agent()))).toEqual(["a b C"])
 	})
@@ -253,13 +259,28 @@ describe("store", () => {
 		expect(storage.kept.size).toBe(0)
 	})
 
-	test("conversations deleted while nobody listened are forgotten, and no others", async () => {
+	test("conversations deleted while nobody listened are forgotten after a week, and no others", async () => {
 		const storage = slow()
 		for (const key of ["ses_1", "ses_2", "ses_3", "ses_4"]) storage.kept.set(key, EMPTY)
-		const store = new Store(storage, async () => {})
-		await store.forgetUnless(async (session) => session === "ses_3")
-		expect([...storage.kept.keys()]).toEqual(["ses_3"])
-		await expect(store.forgetUnless(() => Promise.reject(new Error("no answer")))).rejects.toThrow("no answer")
-		expect(storage.kept.size).toBe(1)
+		const day = 24 * 60 * 60_000
+		/** The server starts on that day, and knows these. */
+		const starts = async (at: number, ...known: string[]) => {
+			const store = new Store(storage, async () => {})
+			await store.forgetUnless(async (session) => known.includes(session), at * day)
+			return store
+		}
+		const left = () => [...storage.kept.keys()].filter((key) => key.startsWith("ses_"))
+		// None is sent yet in 1, 2 and 4: their displays stay.
+		const store = await starts(1, "ses_3")
+		expect(left()).toEqual(["ses_1", "ses_2", "ses_3", "ses_4"])
+		// 1 gets a message, and 2 another tab.
+		await store.change("ses_2", (canvas) => show(canvas, file("a"), false, user))
+		await starts(5, "ses_1", "ses_3")
+		await starts(8, "ses_1", "ses_3")
+		expect(left()).toEqual(["ses_1", "ses_2", "ses_3"])
+		await starts(12, "ses_1", "ses_3")
+		expect([...storage.kept.keys()]).toEqual(["ses_1", "ses_3"])
+		await expect(new Store(storage, async () => {}).forgetUnless(() => Promise.reject(new Error("no answer")))).rejects.toThrow("no answer")
+		expect(storage.kept.size).toBe(2)
 	})
 })

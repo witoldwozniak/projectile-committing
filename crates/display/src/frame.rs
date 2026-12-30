@@ -8,9 +8,10 @@ use rune_core::time::Instant;
 use rune_kit::{MinApplies, SplitAxis, SplitPane};
 use rune_theme_opencode::icons;
 use types::Item;
+use types::tracker::{Content, Record};
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
-use crate::{DisplayHost, State, attached, changes, files, folder, offers, opened, shown, term, terminals, web};
+use crate::{DisplayHost, State, attached, changes, files, folder, offers, shortcuts, shown, term, terminals, web};
 
 /// The least width in which two things stand beside each other.
 const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
@@ -257,10 +258,9 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         let (session, id, item) = (session.to_owned(), tab.id.clone(), tab.item.clone());
         let close =
             look::icon_button(look, &format!("close-{}", tab.id), &format!("Close {name}"), &icons::CLOSE_SMALL);
-        close.size(look.icon, look.icon).on_press(move |s: &mut H, _: &mut Tx| {
-            files::closes(s, &session, &item);
-            crate::ask(s, &session, Ask::Close { tab: id.clone() });
-        })
+        close
+            .size(look.icon, look.icon)
+            .on_press(move |s: &mut H, _: &mut Tx| shortcuts::close(s, &session, &id, &item))
     };
     let label = row()
         .grow(1.0)
@@ -300,11 +300,7 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .child(col().h_full().grow(1.0).min_w(0.0).child(row().w_full().h(2.0).shrink_by(0.0).fill(line)).child(label))
         .child(look::line_down(look))
         .child(look::ring_over(look, &format!("tab-{}", tab.id)))
-        .on_press(move |s: &mut H, _: &mut Tx| {
-            s.display_mut().canvases.open(&session, &id);
-            crate::ask(s, &session, Ask::Open { tab: id.clone() });
-            opened::by_user(s, &session, &item);
-        })
+        .on_press(move |s: &mut H, _: &mut Tx| shortcuts::open(s, &session, &id, &item))
 }
 
 /// What a card in the chat and the tab of the same thing share, so that one turns into the other (`El::matched`).
@@ -312,6 +308,8 @@ pub fn name_of(item: &Item) -> String {
     match item {
         // At whatever lines.
         Item::File { path, .. } => format!("item-file-{path}"),
+        // The window may learn its id while the tab is there.
+        Item::Terminal { name, .. } => format!("item-terminal-{name}"),
         item => format!("item-{}", serde_json::to_string(item).expect("an item has text keys only")),
     }
 }
@@ -324,12 +322,20 @@ fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item)
         Item::Folder { path } => folder::view(s, session, &(directory, path.clone())),
         Item::Changes { since } => changes::view(s, session, &changes::Id::Since(directory, *since)),
         Item::Web { address, profile } => web::view(s, session, tab.unwrap_or("over"), address, *profile),
-        Item::Terminal { name } => term::view(s, session, name),
+        Item::Terminal { name, id } => term::view(s, session, name, id.as_deref()),
         Item::Chat { session } => s.chat(session),
+        // The page over it shows the same one. Twice under one name, the keyboard and what each has room for would be mixed up.
+        Item::Duel { duel } if tab.is_some() && s.display().shows_whole(duel) => col().w_full().h_full(),
         Item::Duel { duel } => s.duel(duel),
         Item::Attached { .. } => attached::view(s, item),
         Item::Asked { request, path } => changes::view(s, session, &changes::Id::Asked(request.clone(), path.clone())),
     };
+    let closed = tab.is_some_and(|tab| s.display().canvases.is_closed(session, tab)).then(|| {
+        told(s.look(), "The agent closed this. It stays because you were in it, until you close it.").key("closed")
+    });
+    // With a key of its own, it stays the same when the line comes, and keeps the keyboard.
+    let content = col().key("shown").w_full().grow(1.0).min_h(0.0).child(content);
+    let content = col().w_full().h_full().children(closed).child(content);
     shown::placed::<H>(content, shown::key(session, tab))
 }
 
@@ -350,12 +356,27 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
             let host = address.split("://").last().unwrap_or(address);
             host.trim_end_matches('/').to_owned()
         }
-        Item::Terminal { name } => {
-            let called = terminals::called(s, session).into_iter().find(|(one, _)| one.name == *name);
-            called.map_or_else(|| name.clone(), |(_, called)| called)
+        Item::Terminal { name, id } => {
+            let found = terminals::find(s, session, name, id.as_deref()).ok();
+            let mut called = terminals::called(s, session).into_iter();
+            let called = called.find(|(one, _)| found.is_some_and(|found| found.id == one.id));
+            called.map_or_else(|| look::unseen::spelled(name), |(_, called)| called)
         }
         Item::Chat { session } => format!("# {}", s.name(session)),
-        Item::Duel { .. } => "Duel".to_owned(),
+        Item::Duel { duel } => {
+            let records = &s.store().records;
+            let given = |record: &Record| match &record.content {
+                Content::Duel(duel) => records.get(&duel.task),
+                _ => None,
+            };
+            // Several can be open, and only what they are about tells them apart.
+            match records.get(duel).and_then(given).map(|record| &record.content) {
+                Some(Content::Task(task)) => {
+                    format!("Duel: {}", task.goal.split_whitespace().collect::<Vec<_>>().join(" "))
+                }
+                _ => "Duel".to_owned(),
+            }
+        }
         Item::Attached { .. } => attached::title(s.store(), item),
         Item::Asked { path, .. } => last(path),
     }
@@ -400,8 +421,6 @@ pub fn layer<H: DisplayHost>(s: &H) -> Option<El> {
         })
         .w_full()
         .h_full()
-        .max_w(920.0)
-        .max_h(820.0)
         .fill(look.chat)
         .radius(corner::MENU)
         .clip_rounded(corner::MENU)
@@ -410,6 +429,8 @@ pub fn layer<H: DisplayHost>(s: &H) -> Option<El> {
         .child(heading)
         .child(look::line_across(look))
         .child(col().w_full().grow(1.0).min_h(0.0).child(content(s, session, None, item)));
+    // The results of a duel stand side by side, and need all the room there is.
+    let dialog = if matches!(item, Item::Duel { .. }) { dialog } else { dialog.max_w(920.0).max_h(820.0) };
     let ground = col()
         .key("over-ground")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

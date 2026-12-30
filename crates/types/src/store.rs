@@ -320,9 +320,23 @@ impl Store {
         found
     }
 
+    /// Whether some conversations may belong to the project in the folder `home`, and the harness hasn't said it yet.
+    pub fn is_loading(&self, home: &str) -> bool {
+        let unknown = self.sessions().filter(|session| is_conversation(session) && !self.projects.is_placed(session));
+        let unknown: std::collections::HashSet<&String> = unknown.filter_map(|one| one.project.as_ref()).collect();
+        // Mostly there are none, and then nobody looks through all of them.
+        !unknown.is_empty()
+            && (self.projects.at(home).is_some_and(|project| unknown.contains(&project.id))
+                || self
+                    .conversations(home)
+                    .iter()
+                    .any(|one| one.project.as_ref().is_some_and(|id| unknown.contains(id))))
+    }
+
     /// Those of the project in the folder `home`, the latest first.
     pub fn conversations(&self, home: &str) -> Vec<&Session> {
-        self.all_conversations().into_iter().filter(|session| self.projects.home(session) == home).collect()
+        let ours = |session: &&Session| self.projects.home(session) == home && self.projects.is_placed(session);
+        self.all_conversations().into_iter().filter(ours).collect()
     }
 
     /// The Coordinator of the project in the folder `home`: the conversation with that role in the folder itself that was
@@ -351,10 +365,10 @@ impl Store {
     }
 
     /// The folder of the project that `session` belongs to. A thread belongs where its conversation does. `None` for a
-    /// session that the harness doesn't have yet: [`Projects::around`] its folder says it then.
+    /// session that the harness doesn't have yet, or whose clone it hasn't named: [`Projects::around`] its folder says it then.
     pub fn home(&self, session: &str) -> Option<&str> {
         let found = self.session(self.root(session)).or_else(|| self.session(session));
-        found.map(|session| self.projects.home(session))
+        found.filter(|session| self.projects.is_placed(session)).map(|session| self.projects.home(session))
     }
 
     /// Whether the agent works on it, or is about to.

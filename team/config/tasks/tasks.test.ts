@@ -117,7 +117,7 @@ test("a task ends as failed, or as waiting for the user, and the Coordinator can
 	expect(await state(id)).toBe("needs_user")
 	const asked = (await events(id, 2)).at(-1)
 	expect([asked.what, asked.text, asked.why, asked.asks]).toEqual(["asked", `Find the key: ${question}`, undefined, "answer"])
-	const shown = async () => (await world.shown())?.filter(({ title }) => title.startsWith("Waits for you")).map(({ text, session }) => [text.slice(0, 32), session])
+	const shown = async () => (await world.shown())?.filter(({ title }) => title.startsWith("Needs you")).map(({ text, session }) => [text.slice(0, 32), session])
 	if (await world.shown()) await until("the user to be told", async () => (await shown())!.length > 0)
 	const told = [[`Find the key: ${question}`.slice(0, 32), worker]]
 	expect((await shown()) ?? told).toEqual(told)

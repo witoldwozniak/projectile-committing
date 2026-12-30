@@ -157,7 +157,19 @@ fn archive_all<H: ProjectsHost>(s: &mut H, sessions: &[String], title: String, w
         opens: s.place(),
         choices: Vec::new(),
     };
-    notes::show_with_undo(s, note, Undo::Archive { before });
+    notes::show_with_undo(s, note, Undo::Archived(before));
+}
+
+/// Takes an archiving back. `before`: the sessions, each with what the user had done with it.
+pub fn unarchive<H: ProjectsHost>(s: &mut H, before: &[(String, Option<Settled>)]) {
+    keep(s, |kept| {
+        for (session, before) in before {
+            match before {
+                Some(before) => kept.settled.insert(session.clone(), *before),
+                None => kept.settled.remove(session),
+            };
+        }
+    });
 }
 
 /// Puts `session` out of sight, or brings it back.
@@ -285,6 +297,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         ThreadsNote::Late => "The threads didn't load. Asking again.",
         ThreadsNote::Loading => "Loading the threads",
     });
+    // Such as where each one works after the server started anew.
+    let loads = s.store().is_loading(&home).then_some("Loading more conversations\u{2026}");
+    lines.extend(loads.map(|words| Line { el: bits::group(look, words), height: look.row, waits: None }));
     lines.extend(section(s, WORKERS, "Threads", main, &found.workers));
     lines.extend(note.map(|words| Line { el: bits::group(look, words), height: look.row, waits: None }));
     lines.extend(section(s, AWAY, "Archive", main, &found.away));

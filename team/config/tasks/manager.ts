@@ -24,6 +24,9 @@ import { type Author, Conflict, idOf, isUser, type Kept, Later, newId, type Proj
 import { look as lookAtUndo, type Look, madeIn, undo } from "./undo.ts"
 import { abroad, added, answered, brief, changed, crossed, goesOn, happened, held, interrupted, line, noticed, nudge, prepared, question, raised, removed, report, result, settled, unanswered, undoing } from "./words.ts"
 
+/** Stands in place of the session that ended its task itself, while it does what the user wrote to it since. */
+const LIFTED = "lifted"
+
 /** How long GitHub may take for an answer. */
 const GITHUB_MS = 30_000
 const SECOND = 1000
@@ -887,7 +890,7 @@ export class Manager {
 			if (now === "ended") return { effect: this.#spoken.has(session) || this.#spoken.has(found.session) ? "ask" : "deny", why: `${why} Its Worker does nothing more by itself. End your turn.` }
 			// Its session keeps the rules that it began with, so the lower mode is only looked at here.
 			if (now === "less" && found.mode) return { effect: "ask", mode: found.mode, why: `${why} The mode “${found.mode}” holds now, and doesn't allow this step by itself. To end that, stop the task and start it again.` }
-			if (now === "less") return { effect: "ask", why: `${why} So you are asked before each step. To end that, ${why === MISSED ? "use “Go on like that” where it is offered, or " : ""}stop the task and start it again.` }
+			if (now === "less") return { effect: "ask", why: `${why} So you are asked before each step. To end that, ${why === MISSED ? "use “Continue” where it is offered, or " : ""}stop the task and start it again.` }
 			if (Date.now() > end) return { effect: "ask", why: `So you are asked before each step, until it is known whether you took something away from this task: ${why}` }
 		}
 	}
@@ -895,12 +898,12 @@ export class Manager {
 	/** Whether a Worker has read something of the user since it ended its task, which was on its way to it at that moment. Their word
 	 * counts more than "done", whenever it arrives. What comes later lifts the hold at once (`spoke`). */
 	async #wrote(task: string, session: string): Promise<boolean> {
-		const late = String((await this.#storage.get(`late:${task}`)) ?? "").split(" ").filter(Boolean)
+		const late = String((await this.#storage.get(`unread:${task}`)) ?? "").split(" ").filter(Boolean)
 		if (late.length === 0) return false
 		// OpenCode says a moment later that it handed them over.
 		for (const end = Date.now() + HANDED_MS; late.every((id) => this.#unread.get(session)?.has(id)); await Bun.sleep(20)) if (Date.now() > end) return false
-		await this.#storage.set(`late:${task}`, "")
-		await this.#storage.set(`over:${task}`, "")
+		await this.#storage.set(`unread:${task}`, "")
+		await this.#storage.set(`over:${task}`, LIFTED)
 		this.#ending.delete(session)
 		return true
 	}
@@ -1325,7 +1328,12 @@ export class Manager {
 		const ended = "This task was ended in the tracker already, and that stays. Stop working on it."
 		const answer = await this.#change(record.id, async (now) => {
 			if (await this.#ended(now)) return { steps: [], answer: ended }
-			if (now.fields.state === "done") return { steps: [], answer: "Your task is done already, and nothing was changed. The Coordinator can have you go on with it." }
+			const closes: Step[] = [
+				{ keep: { key: `over:${now.id}`, value: session } },
+				{ keep: { key: `unread:${now.id}`, value: [...(this.#unread.get(session) ?? [])].join(" ") } },
+			]
+			// The user may have had it do something more.
+			if (now.fields.state === "done") return { steps: closes, answer: "Your task is done already, and nothing was changed. The Coordinator can have you go on with it. End your turn now, with one short sentence." }
 			const set = { state: state as State, ...(pulls.length > 0 && { pull_requests: [...new Set([...(now.fields.pull_requests ?? []), ...pulls])] }) }
 			const goal = line(now.fields.goal)
 			const what = { done: "finished", failed: "failed", needs_user: "asked" }[state] as What
@@ -1337,8 +1345,7 @@ export class Manager {
 					...((await this.duels.isSilent(now.id)) ? [{ keep: { key: `words:${now.id}`, value: { summary: summary.trim(), ...(check && { check: check.trim() }), at: Date.now() } } }] : []),
 					{ change: { as: session, task: now.id, session, set } },
 					{ keep: { key: `question:${now.id}`, value: state === "needs_user" ? "open" : "" } },
-					{ keep: { key: `over:${now.id}`, value: session } },
-					{ keep: { key: `late:${now.id}`, value: [...(this.#unread.get(session) ?? [])].join(" ") } },
+					...closes,
 					event(session, { project: now.fields.project, task: now.id, who: session, what, text: `${goal}: ${state === "needs_user" ? question(summary) : line(summary, 300)}`, why: state === "needs_user" ? undefined : check && line(check, 500), ...(state === "needs_user" && { asks: "answer" as const }), leads_to: pulls[0] ? { pull_request: pulls[0] } : { session } }, id),
 					...(parent ? [{ save: { as: session, id, fields: { to: { session: parent }, text: result({ ...now, fields: { ...now.fields, ...set } }, state, summary, check) } } }] : []),
 				],
@@ -1397,10 +1404,22 @@ export class Manager {
 		return answer ?? "This task was ended in the tracker meanwhile, so it doesn't go on."
 	}
 
+	/** The run is over in which a Worker did what the user wrote to it after the end of its task. From now on it does nothing more
+	 * again, or the next message of another agent would have it work where nobody looks. One that failed or was stopped
+	 * isn't over in that sense: the window can have it go on, when a limit renews for example, and that message doesn't count as the
+	 * user's. */
+	async #restsAgain({ id, fields }: Kept<Task>, session: string) {
+		if (fields.state === "working" || (await this.#storage.get(`over:${id}`)) !== LIFTED) return
+		// The next words of the user may be on their way already.
+		await this.#storage.set(`unread:${id}`, [...(this.#unread.get(session) ?? [])].join(" "))
+		await this.#storage.set(`over:${id}`, session)
+	}
+
 	/** A run of `session` is over, and it went well. Asks a Worker that didn't end its task about it, and gives it up after
 	 * some times. */
 	async settle(session: string, busy: boolean) {
 		const record = await this.taskOf(session)
+		if (record && !busy) await this.#restsAgain(record, session)
 		if (!record || record.fields.state !== "working" || busy || this.#waits.get(session)?.size) return
 		if (await this.#storage.get(`start:${record.id}`)) return
 		// The turn before may end just then. When the message came into that turn, `#check` looks after the Worker later.
@@ -1489,7 +1508,8 @@ export class Manager {
 		// The turn before may only end now, and doesn't tell how this one goes (`settle`). What came before isn't counted any more.
 		await this.#storage.set(`sent:${record.id}`, String(Date.now()))
 		await this.#storage.set(`nudged:${record.id}`, "0")
-		await this.#storage.set(`over:${record.id}`, "")
+		// While the task is being ended, `#wrote` sees to it.
+		if (await this.#storage.get(`over:${record.id}`)) await this.#storage.set(`over:${record.id}`, LIFTED)
 		this.#ending.delete(session)
 		if (!(await this.#storage.get(`question:${record.id}`))) return
 		const parent = await this.#parentOf(record)
@@ -1611,7 +1631,7 @@ export class Manager {
 				const why = `${this.#asking(now, MISSED)} If you want it like this, the Worker can go on.`
 				return {
 					steps: [
-						event(session, { project: now.fields.project, task: now.id, who: session, what: "asked", asks: "go_on", text: `Go on like that? ${line(now.fields.goal)}`, why, leads_to: { session } }, now.id, now.revision, "go on"),
+						event(session, { project: now.fields.project, task: now.id, who: session, what: "asked", asks: "go_on", text: `Continue anyway? ${line(now.fields.goal)}`, why, leads_to: { session } }, now.id, now.revision, "go on"),
 						{ keep: { key: `shown:${now.id}`, value: this.#seenAs(now) } },
 						{ keep: { key: `held:${now.id}`, value: session } },
 						{ change: { as: session, task: now.id, session, set: { state: "needs_user" } } },
@@ -2250,7 +2270,7 @@ export class Manager {
 			const ask = `${this.#asking(record, what)} Start it again if you want it like this.`
 			// The event first: the window offers to start the task beside the newest question, which must not be an older one.
 			await this.#do(id, [
-				event(as, { project: fields.project, task: id, who: as, what: "asked", text: `Start it like that? ${line(fields.goal)}`, why: ask }, id, record.revision),
+				event(as, { project: fields.project, task: id, who: as, what: "asked", text: `Start this task? ${line(fields.goal)}`, why: ask }, id, record.revision),
 				// Only what they were shown counts, so what an agent changes from here on is shown again. The next step takes it along.
 				{ keep: { key: `shown:${id}`, value: this.#seenAs(record) } },
 				// One with a Worker has its "Start again" in the window as one that failed. Nobody else takes it up meanwhile.
@@ -2393,7 +2413,7 @@ const who = (by: Author) => (isUser(by) ? "the user" : "agent" in by ? `the agen
 const BORN = Date.now() - process.uptime() * 1000
 /** Whether a run goes on, or was cut off by the end of a server. */
 const unfinished = ({ time }: Session) => time.busy !== undefined && (time.idle === undefined || time.busy > time.idle)
-const works = (session: Session) => unfinished(session) && session.time.busy! >= BORN
+export const works = (session: Session) => unfinished(session) && session.time.busy! >= BORN
 /** Its last run ended with an earlier server, or never began before that ended. OpenCode doesn't take it up again. */
 const died = (session: Session) => (unfinished(session) ? session.time.busy! < BORN : session.outcome === undefined ? session.time.created < BORN : session.outcome === "interrupted" && (session.time.idle ?? 0) < BORN)
 

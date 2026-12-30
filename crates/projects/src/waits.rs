@@ -30,6 +30,9 @@ pub enum Waiting<'a> {
     Talk(&'a Record, &'a Task, &'a str),
     /// What the user wrote in a conversation that was deleted. It is in a new one, which nothing else leads to.
     Moved(Draft, Deleted),
+    /// A session that failed or has a message that wasn't sent, in a project that the user took off the list. Elsewhere the
+    /// project says it.
+    Left(&'a str, Doing),
     /// A duel in which the user chooses now, or with the letter of an attempt that can't go on without them. Whose that is
     /// isn't said.
     Duel(&'a Record, &'a Duel, Option<char>),
@@ -59,9 +62,11 @@ pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     });
     all.extend(tasks);
     all.extend(duels(s));
-    let homes = store.projects.order().iter();
+    // What the user wrote isn't lost with a project that they took off the list.
+    let homes = store.projects.order().iter().chain(s.projects().kept().removed.keys());
     let written = homes.flat_map(|home| s.written_in(home));
     all.extend(written.filter_map(|session| doing::moved(s, session)).map(|(draft, was)| Waiting::Moved(draft, was)));
+    all.extend(left(s));
     all.extend(proposed);
     all
 }
@@ -97,6 +102,23 @@ fn together(waiting: Vec<Waiting<'_>>) -> Vec<Waiting<'_>> {
     }
     all.extend(groups.into_iter().map(|(agent, tasks)| Waiting::Proposals(agent, tasks)));
     all
+}
+
+/// Nothing on the list tells of these any more.
+fn left<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
+    let removed = &s.projects().kept().removed;
+    if removed.is_empty() {
+        return Vec::new();
+    }
+    let gone = |info: &&Session| doing::home_of(s, &info.id).is_some_and(|home| removed.contains_key(home));
+    let known = s.store().sessions().filter(|info| info.archived.is_none()).filter(gone).map(|info| &*info.id);
+    let all = known.chain(removed.keys().flat_map(|home| s.written_in(home)));
+    let left = all.filter_map(|session| match doing::state(s, session) {
+        Doing::Unsent => Some(Waiting::Left(session, Doing::Unsent)),
+        Doing::Failed if doing::fresh(s, session) => Some(Waiting::Left(session, Doing::Failed)),
+        _ => None,
+    });
+    left.collect()
 }
 
 /// The approvals and questions. While a Worker is held back, its card stands for each approval of the hold: the card's click
@@ -174,18 +196,18 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
         // The question itself is asked in the threads, by the part "Approvals and questions".
         Waiting::UsedUp(by) => {
             let first = &by.sessions[0].id;
-            let threads = count(by.sessions.len(), "thread waits", "threads wait");
+            let threads = count(by.sessions.len(), "thread", "threads");
             let limit = by.used_up.limit.as_deref();
             let named = limit.map(|limit| format!(" \"{limit}\"")).unwrap_or_default();
-            let renews = by.used_up.renews.map(|at| format!(" It renews {}.", bits::when(s.now(), at)));
+            let renews = by.used_up.renews.map(|at| format!(" It resets {}.", bits::when(s.now(), at)));
             let provider = &by.used_up.provider;
             let words =
-                format!("The limit{named} of {provider} is used up, and {threads}.{}", renews.unwrap_or_default());
+                format!("{provider}: the limit{named} is used up. {threads} stopped.{}", renews.unwrap_or_default());
             let key = format!("limit-{provider}-{}", limit.unwrap_or_default());
             line(s, &key, of(first), words, None, Place::Session(first.clone()))
         }
         Waiting::Restart(info) => {
-            let words = "Stands still after a restart".to_owned();
+            let words = "Stopped by a restart. Open it to continue.".to_owned();
             line(s, &info.id, of(&info.id), words, None, Place::Session(info.id.clone()))
         }
         Waiting::Note(shown) => notes::home_row(s, shown),
@@ -201,11 +223,18 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
             let place = Place::Session(draft.session.clone());
             line(s, &draft.session, (home, None), words, Some(was_in.says()), place)
         }
+        Waiting::Left(session, state) => {
+            let words = if *state == Doing::Unsent { "Your message wasn't sent" } else { "The agent failed" };
+            let place = Place::Session((*session).to_owned());
+            entry(s, session, of(session), words.to_owned(), None, "Open", move |s: &mut H, tx: &mut Tx| {
+                s.go(place.clone(), tx);
+            })
+        }
         Waiting::Duel(record, duel, letter) => {
             let goal = task_of(s, &duel.task).map_or("A duel", |task| &task.goal).to_owned();
             let asks = match letter {
                 Some(letter) => format!("Attempt {letter} needs you"),
-                None => "All attempts are through. Choose the best one".to_owned(),
+                None => "All attempts have finished. Choose the best one".to_owned(),
             };
             let key = letter.map_or_else(|| record.id.clone(), |letter| format!("{}-{letter}", record.id));
             let id = record.id.clone();

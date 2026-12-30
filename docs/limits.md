@@ -29,6 +29,8 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 - A message that OpenCode had taken but not begun to read when it ended is read after the restart, unless it is more than a day
   old or work doesn't go on after a restart in your settings. That needs the app or its program for messages to run on the
   same computer as OpenCode, with Linux.
+- Agents wait for the network as long as it takes, and go on when their provider can be reached again. With a provider that OpenCode
+  reaches through the AI SDK, which are those without a package of OpenCode's own, a run still fails after about a minute and a half.
 - The same can wake an agent for a message that another program put into OpenCode for its next run only, because OpenCode
   doesn't say which ones those are.
 - Two windows that are open on the same question of a Worker can both send an answer when Enter is pressed in both within a
@@ -36,6 +38,8 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 - An agent that takes a task up itself right after your start can choose or replace its role, model and place without a
   warning, such as the project's own folder in place of a worktree. The same goes for a task that was taken up while no
   window was open. Its rights, its goal and its check are always said beside the buttons to start and to stop it.
+- Where an agent runs commands without a question, an attempt in a duel can also write into the worktrees of the others. The
+  comparison shows that as the work of the one whose worktree it is, and nothing says so.
 
 ## The display
 

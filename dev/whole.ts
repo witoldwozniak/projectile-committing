@@ -8,6 +8,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { GitHubStandIn } from "../team/config/tasks/stand-ins.ts"
 import { testPort } from "../team/test-port.ts"
+import { HOLDS } from "./for-tests.ts"
 import { type Rule, standIn, type Turn } from "./model.ts"
 import { PATIENCE_MS, until, Window } from "./window.ts"
 
@@ -129,7 +130,7 @@ async function start(display: string) {
 		// So that the user is asked once.
 		permissions: [{ action: "shell", resource: "gh pr create *", effect: "ask" }],
 	}
-	const child = Bun.spawn([...WITH_THIS, process.execPath, join(import.meta.dir, "../team/start.ts")], {
+	const child = Bun.spawn([...WITH_THIS, process.execPath, "--preload", join(import.meta.dir, "for-tests.ts"), join(import.meta.dir, "../team/start.ts")], {
 		cwd: home,
 		env: {
 			PATH: `${join(home, "bin")}:${process.env.PATH}`,
@@ -142,8 +143,7 @@ async function start(display: string) {
 			...(process.env.VK_ICD_FILENAMES && { VK_ICD_FILENAMES: process.env.VK_ICD_FILENAMES }),
 			PROJECTILE_COMMITTING_PORT: String(await testPort()),
 			PROJECTILE_COMMITTING_GITHUB_API: github.url,
-			OPENCODE_DISABLE_MODELS_FETCH: "1",
-			OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
+			[HOLDS]: JSON.stringify({ OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }),
 		},
 		// Nobody there opens the window again, so the team stops when it closes.
 		stdin: "ignore",
@@ -224,7 +224,7 @@ async function run() {
 	await step("The task starts from Home", async () => {
 		await window.click({ key: "to-home" })
 		await window.answer({ key: `start-${task}` })
-		await window.see({ text: "works", within: `task-${task}` })
+		await window.see({ text: "working", within: `task-${task}` })
 	})
 	await step("An approval", async () => {
 		await window.see({ text: "gh pr create" })
