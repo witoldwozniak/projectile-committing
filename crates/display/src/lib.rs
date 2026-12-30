@@ -119,7 +119,8 @@ enum Asked {
     Write(files::Id),
     List(folder::Id),
     Changes(changes::Id),
-    /// What runs in the terminals of a session, for the list of what can be opened.
+    /// What runs in the terminals of a session, for the list of what can be opened. A phone has none.
+    #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
     Terminals,
     /// The user opened a page of their own in this session.
     Mine(String),

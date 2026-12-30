@@ -7,7 +7,7 @@ use rune_theme_opencode::icons;
 use types::agents::{Since, Terminal};
 use types::{Command, Item};
 
-use crate::{Asked, DisplayHost, changes, request, web};
+use crate::{DisplayHost, changes, web};
 use look::unseen::spelled;
 
 /// The key of the field for the address of a web page.
@@ -48,7 +48,7 @@ pub fn need<H: DisplayHost>(s: &mut H) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     if s.display_mut().terminals.asks(&session) {
-        request(s, Command::Terminals { session }, Asked::Terminals);
+        crate::request(s, Command::Terminals { session }, crate::Asked::Terminals);
     }
 }
 
