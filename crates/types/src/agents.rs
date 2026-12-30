@@ -461,6 +461,9 @@ pub enum Update {
     // Projects and sessions
     /// All that the harness knows.
     Projects(Vec<Project>),
+    /// The newest conversations arrived, each in a [`Update::Session`] before this. There are more, which follow, and then
+    /// [`Update::AllSessions`]. A short list has only that.
+    NewestSessions,
     /// The list of conversations arrived: every one of them was in a [`Update::Session`] before this.
     AllSessions,
     /// A session, new or changed.

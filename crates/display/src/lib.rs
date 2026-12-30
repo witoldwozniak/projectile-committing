@@ -62,7 +62,7 @@ pub use frame::{layer, name_of, parts, view};
 pub use held::{poll as hold, sent, unfocus};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
-pub use offers::{More, can_close, is_open, leave, offers, open as open_empty};
+pub use offers::{More, is_open, leave, offers, open as open_empty};
 pub use opened::{
     Focus, Leaves, Writable, closed_over, is_opening, leaves_keyboard, let_go, opens_page, press, writable,
 };
