@@ -15,6 +15,7 @@ use crate::calls::{Heard, refusal, refused};
 use crate::display;
 use crate::guard::{Shared, is_no_file};
 use crate::reasons::{note, plain};
+use crate::save::{Saved, save};
 use crate::server::encode;
 
 /// How many files a search brings.
@@ -181,6 +182,10 @@ async fn read(server: &Server, shared: &Shared, ticket: Ticket, what: What) -> R
                 let why = format!("it is {now} MB now, and one of more than {most} MB couldn't be opened again.");
                 return Err(Refusal::Failed(format!("{path} wasn't written: {why}")));
             }
+            if !directory.starts_with('/') || path.split('/').any(|part| part == "..") || path.starts_with('/') {
+                let why = format!("{path} can't be written: it isn't in the project's folder.");
+                return Err(Refusal::NotSupported(why));
+            }
             let before = content(server, &directory, &path).await.map_err(|error| unread(&path, &error))?;
             let now = before.as_deref().map(version);
             if now != from {
@@ -194,13 +199,20 @@ async fn read(server: &Server, shared: &Shared, ticket: Ticket, what: What) -> R
                 // One that leads out of the folder isn't there either, says the server, but it would write to it.
                 no_links(server, &directory, &path).await?;
             }
-            if let Err(why) = write(server, &directory, &path, text.as_bytes()).await? {
-                let now = content(server, &directory, &path).await.ok();
-                if now == Some(before) {
-                    return Err(Refusal::Failed(format!("{path} wasn't written: {why}")));
+            match save(server, &directory, &path, before.as_deref(), text.as_bytes()).await? {
+                Saved::Done => {}
+                Saved::Not(why) => return Err(Refusal::Failed(format!("{path} wasn't written: {why}"))),
+                Saved::Changed => {
+                    return Err(Refusal::Changed(format!("{path} was changed since you opened it.")));
                 }
-                if now.flatten().as_deref() != Some(text.as_bytes()) {
-                    return Err(Refusal::Unsure(format!("{path} may not have been written whole: {why}")));
+                Saved::Unclear(why) => {
+                    let now = content(server, &directory, &path).await.ok();
+                    if now == Some(before) {
+                        return Err(Refusal::Failed(format!("{path} wasn't written: {why}")));
+                    }
+                    if now.flatten().as_deref() != Some(text.as_bytes()) {
+                        return Err(Refusal::Unsure(format!("{path} may not have been written whole: {why}")));
+                    }
                 }
             }
             Update::Written { ticket, version: version(text.as_bytes()) }
@@ -406,6 +418,9 @@ pub(crate) fn version(bytes: &[u8]) -> String {
     hash.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// What is said when the server gives no reason.
+pub(crate) const COULD_NOT: &str = "OpenCode couldn't write it there";
+
 /// Why the server didn't take a file, by the client's words for it.
 fn not_taken(said: &str) -> String {
     let status = said.strip_prefix("Upload failed with status ").and_then(|status| status.parse().ok());
@@ -413,7 +428,7 @@ fn not_taken(said: &str) -> String {
         // It only says so when the file can't stand there, such as below another file.
         Some(500) => {
             note(said);
-            return "OpenCode couldn't write it there".to_owned();
+            return COULD_NOT.to_owned();
         }
         Some(status) => WireKind::Status { status, tag: None, message: None },
         None if said.contains("timed out") => WireKind::TimedOut,
@@ -430,18 +445,21 @@ fn not_taken(said: &str) -> String {
 }
 
 /// OpenCode's client sends the bytes of a file only as an upload, to a name in the server's folder for those. The name may
-/// lead out of it, which the server allows: it writes to any path.
+/// lead out of it, which the server allows: it writes to any path. `place` is the whole path, and it is written over what
+/// is there, so [`save`] is for the files of the person.
 ///
 /// The inner error is why the server didn't say that it wrote the file.
-async fn write(server: &Server, directory: &str, path: &str, bytes: &[u8]) -> Result<Result<(), String>, Refusal> {
-    if !directory.starts_with('/') || path.split('/').any(|part| part == "..") || path.starts_with('/') {
-        return Err(Refusal::NotSupported(format!("{path} can't be written: it isn't in the project's folder.")));
-    }
+pub(crate) async fn write(
+    server: &Server,
+    directory: &str,
+    place: &str,
+    bytes: &[u8],
+) -> Result<Result<(), String>, Refusal> {
     let info = server.get("/api/info").await.map_err(|e| refusal(&e))?;
     let folder = info["paths"]["tmp"].as_str().unwrap_or_default();
     // The client puts it into `uploads` there, in a new folder.
     let deep = folder.split('/').filter(|part| !part.is_empty()).count() + 2;
-    let name = format!("{}{}/{path}", "../".repeat(deep), directory.trim_matches('/'));
+    let name = format!("{}{}", "../".repeat(deep), place.trim_start_matches('/'));
     let mut body = bytes;
     let sent = server.upload(directory, &name, &mut body, bytes.len() as u64, &mut |_| true).await;
     let sent = match sent {
@@ -463,9 +481,8 @@ async fn write(server: &Server, directory: &str, path: &str, bytes: &[u8]) -> Re
             return Ok(Err(why));
         }
     };
-    let meant = format!("{}/{path}", directory.trim_end_matches('/'));
-    if sent != meant {
-        return Err(Refusal::Failed(format!("{path} was written to {sent} instead of {meant}.")));
+    if sent != place {
+        return Err(Refusal::Failed(format!("A file was written to {sent} instead of {place}.")));
     }
     Ok(Ok(()))
 }
@@ -519,8 +536,8 @@ pub(crate) async fn has_no_commit_of_its_own(server: &Server, directory: &str) -
     said.is_ok_and(|said| said.is_some_and(|said| said.trim() == "0"))
 }
 
-/// What `command`, which only reads, says in the server's shell. `None`: it didn't come to its end, or may not run.
-async fn shell(server: &Server, directory: &str, command: &str) -> Result<Option<String>, WireError> {
+/// What `command` says in the server's shell. `None`: it didn't come to its end, or may not run.
+pub(crate) async fn shell(server: &Server, directory: &str, command: &str) -> Result<Option<String>, WireError> {
     let query = location_query(Some(directory));
     let body = json!({"command": command, "timeout": 5000});
     let mut info = match server.write("POST", &format!("/api/shell{query}"), Some(body)).await {
