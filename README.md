@@ -52,7 +52,7 @@ You can also leave the team out and only talk with one agent.
 
 **Keeping the overview**
 
-- Tasks: start and stop them on Home, or add your own with `/task`.
+- Tasks: start, stop and add them on Home, or add one with `/task`.
 - [Duels](crates/duel/README.md): several models do the same task. You choose the best without knowing whose it is.
 - [The overview](crates/overview/README.md): a model writes a few sentences about how each project stands. It has no tools, so it can only write.
 - Limits, tokens and cost, by model, project and thread. What a provider doesn't tell is "unknown".
