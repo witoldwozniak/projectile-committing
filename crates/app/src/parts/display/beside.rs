@@ -146,6 +146,40 @@ fn a_question_in_one_chat_leaves_the_keyboard_in_the_other() {
     }
 }
 
+/// An agent that asks is at work, and Escape stops it everywhere else.
+#[test]
+fn escape_goes_back_from_what_always_covers_and_stops_no_agent() {
+    for asks in [HERE, THREAD] {
+        let (mut drawn, asked) = window(THERE, "/work");
+        for id in [HERE, THREAD] {
+            event(&mut drawn, id, "session.execution.started", json!({}));
+        }
+        event(&mut drawn, asks, "permission.asked", approval(asks));
+        let id = format!("per_{asks}");
+        let mut request = drawn.state.store.request(&id).unwrap().clone();
+        let types::Ask::Approval(approval) = &mut request.ask else { panic!("an approval") };
+        let step = json!({"id": "c1", "tool": "shell", "title": "ls", "state": "running", "input": {"command": "ls"}});
+        approval.step = Some(Box::new(serde_json::from_value(step).unwrap()));
+        (approval.can_always, approval.always) = (true, vec!["ls *".into()]);
+        drawn.state.store.apply(types::Update::Asked(request));
+        frame(&mut drawn);
+        if asks == THREAD {
+            click(&mut drawn, &line());
+        }
+        let stops =
+            |drawn: &Runtime<App>| asked.take(&drawn.state.agents).iter().any(|asked| asked.starts_with("stop"));
+        for _ in 0..2 {
+            drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+            click(&mut drawn, &format!("look-always-{id}"));
+            assert!(drawn.find(&format!("always-{id}")).is_some(), "{asks}");
+            press(&mut drawn, Key::Escape);
+            assert!(drawn.find(&format!("always-{id}")).is_none() && !stops(&drawn), "{asks}");
+        }
+        press(&mut drawn, Key::Escape);
+        assert!(stops(&drawn), "{asks}: as everywhere else");
+    }
+}
+
 #[test]
 fn a_question_where_somebody_types_loses_no_word_and_answers_nothing() {
     let (mut drawn, _) = window(THERE, "/work");

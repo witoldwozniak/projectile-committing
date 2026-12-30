@@ -262,7 +262,7 @@ impl Pick<'_> {
 }
 
 /// Everything on a card that somebody decides by goes through this.
-pub use look::unseen::spelled as plain;
+pub use look::unseen::{name, spelled as plain};
 
 #[cfg(test)]
 mod tests {
