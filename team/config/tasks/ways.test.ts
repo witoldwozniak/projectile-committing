@@ -119,8 +119,8 @@ test("when OpenCode was ended", async () => {
 }, LIMIT)
 
 test("when its folder is still prepared", async () => {
-	const [begun, go, setups] = [join(world.home, "prepared"), join(world.home, "go"), join(world.home, ".config/projectile-committing/setups.json")]
-	writeFileSync(setups, JSON.stringify({ projects: { [folder]: { worktree_made: [`echo x >> ${begun}; until [ -e ${go} ]; do sleep 0.1; done`] } } }))
+	const [begun, go] = [join(world.home, "prepared"), join(world.home, "go")]
+	await world.setups({ projects: { [folder]: { worktree_made: [`echo x >> ${begun}; until [ -e ${go} ]; do sleep 0.1; done`] } } })
 	const cells = Object.entries(CHANGES).map(([name, { runs, does }]) => ({ id: `task_way${++count}`, name, runs, does }))
 	for (const { id, name } of cells) {
 		world.work(`Prepared, ${name}`, failed)
@@ -133,7 +133,7 @@ test("when its folder is still prepared", async () => {
 		await seen()
 	} finally {
 		writeFileSync(go, "")
-		rmSync(setups)
+		await world.setups({})
 	}
 	await Bun.sleep(5000)
 	for (const { id, name, runs } of cells) {

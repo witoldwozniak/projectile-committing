@@ -684,7 +684,7 @@ test("a task doesn't get into a project inside its own", async () => {
 	const added = join(outer.folder, "added")
 	await Bun.write(join(added, "x"), "")
 	await world.save("project_added", { name: "added", directory: added, state: "active" })
-	await Bun.write(join(world.home, ".config/projectile-committing/setups.json"), JSON.stringify({ projects: { [inner.folder]: { variables: { INNER: "theirs" } } } }))
+	await world.setups({ projects: { [inner.folder]: { variables: { INNER: "theirs" } } } })
 	const coordinator = await world.session(outer.folder)
 	for (const folder of [inner.folder, added]) expect([folder, await world.use(coordinator, "task_start", { goal: "Look", where: "folder", folder, why: "x" })]).toEqual([folder, expect.stringContaining("isn't in this project")])
 	await Bun.write(join(outer.folder, "part/x"), "")
