@@ -106,6 +106,9 @@ impl Host for Window {
     fn look(&self) -> &Look {
         &self.look
     }
+    fn pages(&self) -> &look::Pages {
+        unreachable!("nothing is drawn here")
+    }
     fn store(&self) -> &Store {
         &self.store
     }

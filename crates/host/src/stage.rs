@@ -26,6 +26,7 @@ pub struct Stage<T> {
     pub now: Time,
     /// What was asked for, in order.
     pub done: Vec<Done>,
+    pub pages: look::Pages,
 }
 
 /// Something that a part asked of the window.
@@ -57,6 +58,7 @@ impl<T> Stage<T> {
             clock: 0.0,
             now,
             done: Vec::new(),
+            pages: look::Pages::default(),
         }
     }
 
@@ -77,6 +79,9 @@ impl<T> Stage<T> {
 impl<T: 'static> Host for Stage<T> {
     fn look(&self) -> &Look {
         &self.look
+    }
+    fn pages(&self) -> &look::Pages {
+        &self.pages
     }
     fn store(&self) -> &Store {
         &self.store
