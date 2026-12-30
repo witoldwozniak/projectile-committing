@@ -213,6 +213,7 @@ impl Opencode {
 
     /// The server's newest sessions, asked for when [`Sessions::now`] was `asked`.
     pub(super) fn learn_all(&mut self, rows: &[Value], asked: u64, look: u64) {
+        let mut news = Vec::new();
         for row in rows {
             let info = theirs::parse_session(row);
             let id = info.id.to_string();
@@ -224,8 +225,9 @@ impl Opencode {
             if info.outcome == theirs::SessionOutcome::Failed && recent && !self.halts.used_up.contains_key(&id) {
                 self.call(None, What::Failure { session: id.clone() });
             }
-            if self.sessions.is_news(&id, asked) { self.take_info(info) } else { self.tell_session(&id) }
+            if self.sessions.is_news(&id, asked) { news.push(info) } else { self.tell_session(&id) }
         }
+        self.take_infos(news);
         self.look(List::Conversations);
         self.guard_all(None);
     }

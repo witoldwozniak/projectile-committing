@@ -194,6 +194,10 @@ pub fn question<H: ProjectsHost>(s: &H, plan: &Plan) -> String {
 
 /// Moves a project to `to`, once what its agents may do holds there.
 pub fn start<H: ProjectsHost>(s: &mut H, what: &Move, to: &str, tx: &mut Tx) {
+    if !s.listed() {
+        // The older ones come later, and would stay behind.
+        return s.say("Nothing was moved. The app is still loading your channels. Try again in a moment.".into());
+    }
     let plan = plan(s, what, to);
     if plan.steps.is_empty() {
         return s.say(format!("The project is in {to} already, so nothing has to be moved."));

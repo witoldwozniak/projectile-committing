@@ -88,6 +88,7 @@ fn call_words(what: &What) -> String {
         What::Context { session } => format!("context {session}"),
         What::Details { session } => format!("details {session}"),
         What::AllDetails { .. } => "details".to_owned(),
+        What::AllSessions { .. } => "older conversations".to_owned(),
         What::Failure { session } => format!("failure {session}"),
         What::Guard { session, .. } => format!("guard {session}"),
         What::Answer { session, .. } => format!("answer {session}"),

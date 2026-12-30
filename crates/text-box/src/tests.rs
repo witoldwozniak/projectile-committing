@@ -3435,6 +3435,22 @@ fn the_keys_do_nothing_in_a_list_without_entries() {
     }
 }
 
+/// In a low window the models scroll. The name of the list and its search stay, and it doesn't lie over the text box.
+#[test]
+fn a_list_without_room_for_all_keeps_its_search_and_leaves_the_text_box() {
+    let mut drawn = draw(window(Look::dark(), HARBOR), (760.0, 260.0), crate::scenes::draw);
+    drawn.update(|s, tx| crate::menu::open(s, HARBOR, Kind::Model, tx));
+    drawn.frame(1.0);
+    let sides = |key: String| {
+        let found = drawn.elements().into_iter().find(|element| element.key.as_deref() == Some(&*key));
+        let [_, y, _, high] = found.unwrap_or_else(|| panic!("{key} is drawn")).rect;
+        (y, y + high)
+    };
+    let (menu, search) = (sides(format!("menu-{HARBOR}")), sides(format!("menu-search-{HARBOR}")));
+    let button = sides(format!("model-{HARBOR}"));
+    assert!(menu.0 >= 0.0 && search.0 > menu.0 && menu.1 <= button.0, "{menu:?} {search:?} {button:?}");
+}
+
 /// The middle of everything with a name that is on screen.
 fn places(drawn: &Drawn, size: (f32, f32)) -> Vec<(f32, f32, String)> {
     let mut places: Vec<(f32, f32, String)> = Vec::new();

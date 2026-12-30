@@ -9,7 +9,7 @@ use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kit::async_task::block_on_fast;
 use opencode_kit::async_task::{AsyncQueue, spawn_boxed_after};
-use opencode_kit::client::{self, Incoming, Request as Read, Server};
+use opencode_kit::client::{self, Incoming, Request as Read, SESSION_INDEX_LIMIT, Server};
 use opencode_kit::model::{self as theirs, Delivery, Pending, SessionInfo, StepError, parse_form, parse_permission};
 use opencode_kit::wire_error::WireError;
 use rune_core::time::{Instant, UNIX_EPOCH, system_now};
@@ -1056,6 +1056,32 @@ impl Opencode {
 
     // What the server says
 
+    /// The conversations `named` were in a list.
+    fn show(&mut self, named: &[String]) {
+        // First who started whom, because nothing in the metadata may contradict that.
+        for info in self.sessions.iter().filter(|info| info.parent.is_some()) {
+            self.family.learn(&info.id, info.parent.as_deref());
+        }
+        named.iter().for_each(|session| self.find_place(session));
+        named.iter().for_each(|session| {
+            self.tell_session(session);
+            self.found(session);
+        });
+    }
+
+    /// The list of all conversations arrived. It was asked for when [`Sessions::now`] was `epoch`.
+    fn take_sessions(&mut self, mut sessions: Vec<SessionInfo>, epoch: u64) {
+        sessions.retain(|info| !info.id.is_empty());
+        let named: Vec<String> = sessions.iter().map(|info| info.id.to_string()).collect();
+        let missing = self.sessions.listed(sessions, epoch);
+        self.show(&named);
+        // This may ask for the next list, which must count as newer than this one.
+        self.listed(List::Conversations);
+        missing.iter().for_each(|session| self.refresh(session));
+        self.news.push(Update::AllSessions);
+        self.sort_out(None);
+    }
+
     /// Takes in one thing that the server said.
     pub(crate) fn take(&mut self, message: Incoming) {
         match message {
@@ -1112,30 +1138,21 @@ impl Opencode {
                 let unknown: Vec<String> = unknown.map(|info| info.id.to_string()).collect();
                 unknown.iter().for_each(|session| self.tell_session(session));
             }
-            Incoming::Sessions { mut sessions, epoch } => {
+            // They stand in the lists at once, and the older ones follow.
+            Incoming::Sessions { mut sessions, epoch } if sessions.len() >= SESSION_INDEX_LIMIT => {
                 sessions.retain(|info| !info.id.is_empty());
                 let named: Vec<String> = sessions.iter().map(|info| info.id.to_string()).collect();
-                let missing = self.sessions.listed(sessions, epoch);
-                // First who started whom, because nothing in the metadata may contradict that.
-                for info in self.sessions.iter().filter(|info| info.parent.is_some()) {
-                    self.family.learn(&info.id, info.parent.as_deref());
-                }
-                named.iter().for_each(|session| self.find_place(session));
-                named.iter().for_each(|session| {
-                    self.tell_session(session);
-                    self.found(session);
-                });
-                // This may ask for the next list, which must count as newer than this one.
-                self.listed(List::Conversations);
-                missing.iter().for_each(|session| self.refresh(session));
-                self.news.push(Update::AllSessions);
-                self.sort_out(None);
+                self.sessions.listed(sessions, epoch);
+                self.show(&named);
+                self.news.push(Update::NewestSessions);
+                self.call(None, What::AllSessions { epoch });
             }
+            Incoming::Sessions { sessions, epoch } => self.take_sessions(sessions, epoch),
             Incoming::Children { parent, sessions } => {
                 self.threads_asked.remove(&parent);
                 self.threads_late.remove(&parent);
                 let named: HashSet<String> = sessions.iter().map(|info| info.id.to_string()).collect();
-                sessions.into_iter().for_each(|info| self.take_info(info));
+                self.take_infos(sessions);
                 // It was deleted while no events came in, or started after the question.
                 let known = self.sessions.iter().filter(|info| info.parent.as_deref() == Some(&*parent));
                 let missing: Vec<String> =
@@ -1475,6 +1492,20 @@ impl Opencode {
                 }
             }
             Heard::Details { session, look, details } => self.learn_details(&session, details, look),
+            Heard::AllSessions { epoch, sessions: Ok(sessions) } => {
+                let failed_before = self.unlisted.contains_key(&List::Conversations);
+                self.take_sessions(sessions, epoch);
+                if failed_before {
+                    // The details of the older ones didn't load either.
+                    self.call(None, What::AllDetails { asked: self.sessions.now() });
+                }
+            }
+            // It is asked for again, from the start.
+            Heard::AllSessions { sessions: Err(error), .. } => {
+                let why = format!("The older conversations didn't load: {}", plain(&error));
+                self.unlisted.insert(List::Conversations, why);
+                self.list_landed(List::Conversations);
+            }
             Heard::AllDetails { asked, look, sessions: Ok(rows) } => self.learn_all(&rows, asked, look),
             Heard::AllDetails { sessions: Err(error), .. } => {
                 let why = format!("Which conversations were cut off isn't known: {}", plain(&error));
@@ -1819,7 +1850,7 @@ impl Opencode {
         let known = self.sessions.get(session).is_some();
         self.sessions.left(session);
         self.guards.unheard.remove(session);
-        self.find_places_under(session);
+        self.find_places_under(&HashSet::from([session.to_owned()]));
         if known {
             if self.requests.iter().any(|r| r.session() == session) {
                 self.read_requests(session.to_owned(), String::new());
@@ -1908,23 +1939,31 @@ impl Opencode {
     }
 
     pub(crate) fn take_info(&mut self, info: SessionInfo) {
+        self.take_infos(vec![info]);
+    }
+
+    /// Takes in several at once. There can be thousands, so nothing here looks at all sessions for each of them.
+    fn take_infos(&mut self, infos: Vec<SessionInfo>) {
+        let (mut named, mut new) = (Vec::new(), HashSet::new());
         // OpenCode's client makes one of an answer that has no session in it. The question stays open and is asked again.
-        if info.id.is_empty() {
-            return;
+        for info in infos.into_iter().filter(|info| !info.id.is_empty()) {
+            let id = info.id.to_string();
+            if self.sessions.get(&id).is_none() {
+                new.insert(id.clone());
+            }
+            if let Some(talk) = self.talks.get_mut(&id) {
+                // It can be moved to another folder, and files that go with a message are named from there.
+                talk.directory = info.directory.to_string();
+            }
+            self.sessions.arrived(info);
+            named.push(id);
         }
-        let id = info.id.to_string();
-        let new = self.sessions.get(&id).is_none();
-        if let Some(talk) = self.talks.get_mut(&id) {
-            // It can be moved to another folder, and files that go with a message are named from there.
-            talk.directory = info.directory.to_string();
+        named.iter().for_each(|session| self.find_place(session));
+        named.iter().for_each(|session| self.tell_session(session));
+        if !new.is_empty() {
+            self.find_places_under(&new);
         }
-        self.sessions.arrived(info);
-        self.find_place(&id);
-        self.tell_session(&id);
-        if new {
-            self.find_places_under(&id);
-        }
-        self.found(&id);
+        named.iter().for_each(|session| self.found(session));
         self.sort_out(None);
     }
 
@@ -1955,11 +1994,12 @@ impl Opencode {
         }
     }
 
-    /// `parent` came or went, so those that want to be shown under it are placed anew.
-    fn find_places_under(&mut self, parent: &str) {
+    /// The `parents` came or went, so those that want to be shown under them are placed anew.
+    fn find_places_under(&mut self, parents: &HashSet<String>) {
         let wants = |info: &&SessionInfo| {
             let details = self.halts.details.get(&*info.id);
-            info.parent.is_none() && details.is_some_and(|details| details.under.as_deref() == Some(parent))
+            let under = details.and_then(|details| details.under.as_ref());
+            info.parent.is_none() && under.is_some_and(|under| parents.contains(under))
         };
         let ids: Vec<String> = self.sessions.iter().filter(wants).map(|info| info.id.to_string()).collect();
         for id in ids {

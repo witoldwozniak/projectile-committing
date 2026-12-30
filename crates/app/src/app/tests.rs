@@ -1586,6 +1586,50 @@ fn what_is_wrong_is_said_once_and_begins_with_what_is_lost() {
     );
 }
 
+/// Each time looks at all of them, so thousands that arrive together froze the window.
+#[test]
+fn conversations_that_arrive_together_are_arranged_together() {
+    let mut app = app();
+    app.lists = (true, true);
+    listen(&mut app);
+    let before = app.arranged;
+    let one = |at: usize| {
+        Update::Session(Box::new(types::Session {
+            id: format!("ses_{at}"),
+            directory: format!("/lamp{}", at % 3),
+            ..types::Session::default()
+        }))
+    };
+    (0..1000).for_each(|at| app.know(one(at)));
+    app.hear_news(&mut Tx::default());
+    assert!((1..=2).contains(&(app.arranged - before)), "{}", app.arranged - before);
+    let mut order = app.store.projects.order().to_vec();
+    order.sort();
+    assert_eq!(order, ["/lamp0", "/lamp1", "/lamp2", "/work"]);
+}
+
+/// The older ones can take a while, or never load.
+#[test]
+fn the_projects_of_the_newest_conversations_do_not_wait_for_the_older_ones() {
+    let shown = |app: &App| {
+        let mut order = app.store.projects.order().to_vec();
+        order.sort();
+        order
+    };
+    let mut app = app();
+    let row = |at: usize, directory: &str| session(&format!("ses_{at}"), None, directory, 1);
+    app.agents.hear(Incoming::Projects(Vec::new()));
+    let newest = (0..500).map(|at| row(at, ["/lamp", "/boat"][at % 2])).collect();
+    hear(&mut app, Incoming::Sessions { sessions: newest, epoch: 0 });
+    assert_eq!(app.lists, (true, false), "these aren't all");
+    assert_eq!(shown(&app), ["/boat", "/lamp", "/work"]);
+    // One that is heard of meanwhile brings its project, and takes it along when it goes.
+    knows(&mut app, row(900, "/bell"));
+    assert_eq!(shown(&app), ["/bell", "/boat", "/lamp", "/work"]);
+    event(&mut app, "session.deleted", json!({"sessionID": "ses_900"}));
+    assert_eq!(shown(&app), ["/boat", "/lamp", "/work"]);
+}
+
 #[test]
 fn a_home_folder_that_nobody_named_is_no_project() {
     let shown = |by_chance: bool| {
@@ -4139,8 +4183,7 @@ fn what_can_not_be_kept_is_said_tried_again_and_asked_about_before_the_window_cl
     assert!(matches!(app.leaves, Some(closing::Leaves::Unkept(_))) && closing::layer(&app).is_some());
     app.poll(app.clock() + 60.0, tx);
     assert!(!closing::ends(&app), "it waits for the person, however long");
-    // A second time means that it may go.
-    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close);
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer, "a second time is no answer");
     // There is room again. Nobody has to change anything for it.
     blocks.iter().for_each(|block| std::fs::remove_dir(block).unwrap());
     app.leaves = None;
@@ -4226,10 +4269,10 @@ fn a_window_that_closes_waits_for_the_files_that_the_user_typed_in() {
 }
 
 #[test]
-fn a_window_does_not_wait_for_ever_and_a_second_time_means_at_once() {
+fn a_window_does_not_wait_for_ever() {
     let mut app = closes_with_a_change(Default::default());
     assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Defer);
-    assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Close);
+    assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Defer);
     for (waited, closes) in [(9, false), (10, true)] {
         app.closing = Some(Instant::now() - Duration::from_secs(waited));
         assert_eq!(closing::ends(&app), closes, "after {waited} seconds");
@@ -4276,7 +4319,8 @@ fn a_window_that_ends_the_team_asks_when_something_runs_in_a_terminal() {
     app.hear(&Update::Running { ticket, programs: vec![runs("Terminal 1", "bun")] }, tx);
     app.poll(0.0, tx);
     assert!(!closing::ends(&app) && closing::layer(&app).is_some());
-    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close, "a second time means at once");
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer, "a second time is no answer");
+    assert!(!closing::ends(&app) && closing::layer(&app).is_some());
 }
 
 #[test]
@@ -4294,7 +4338,7 @@ fn a_window_whose_server_does_not_say_what_runs_asks_too() {
     since(&mut app, long_ago + Duration::from_secs(2));
     app.poll(0.0, tx);
     assert!(matches!(app.leaves, Some(closing::Leaves::Asked(..))) && closing::layer(&app).is_some(), "it says so");
-    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close, "who sees that may close it at once");
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
     let shortcut = rune::KeyEvent { key: rune::Key::Command('k'), mods: rune::Mods { ctrl: true, ..rune::Mods::NONE } };
     let mut other = self::app();
     assert!(crate::on_key(&mut other, &shortcut, tx) && ::projects::covers(&other), "it opens the search");
@@ -4317,9 +4361,98 @@ fn the_question_about_terminals_names_what_runs_and_both_answers_do_what_they_sa
         {
             assert!(words.contains(says), "{says}: {words}");
         }
+        closing::is_read(&drawn.state);
         host::click(&mut drawn, key);
         assert!(drawn.find("closing").is_none() && drawn.state.leaves.is_none());
         assert_eq!((drawn.state.closing.is_some(), closing::ends(&drawn.state)), (ends, ends), "{key}");
+    }
+}
+
+/// What is typed in a web page is nowhere else. Closing it anyway goes on to the question about the terminals.
+#[test]
+fn a_window_asks_before_unsaved_changes_in_web_pages_are_lost() {
+    let asks = |app: &mut App| app.leaves = Some(closing::Leaves::Unsaved(vec!["Order a lamp".into()]));
+    for (key, goes_on) in [("closing-stay", false), ("closing-anyway", true)] {
+        let mut app = closes_with_the_team().0;
+        asks(&mut app);
+        let mut drawn = host::draw(app, (900.0, 700.0), crate::view::view);
+        let words = host::words(&mut drawn);
+        for says in ["A web page has unsaved changes", "Order a lamp", "lost when the app closes"] {
+            assert!(words.contains(says), "{says}: {words}");
+        }
+        // Nobody can have read it yet: a click, Enter and Escape were meant for something else.
+        host::click(&mut drawn, key);
+        for key in [rune::Key::Enter, rune::Key::Escape] {
+            drawn.key(rune::KeyEvent { key, mods: rune::Mods::NONE });
+            drawn.frame(1.0 / 60.0);
+        }
+        assert!(matches!(drawn.state.leaves, Some(closing::Leaves::Unsaved(_))), "{key} was too early");
+        closing::is_read(&drawn.state);
+        host::click(&mut drawn, key);
+        assert!(drawn.state.closing.is_none(), "{key}");
+        assert_eq!(matches!(drawn.state.leaves, Some(closing::Leaves::Asked(..))), goes_on, "{key}");
+    }
+    // The same before the app starts anew for an update.
+    for (key, goes_on) in [("closing-stay", false), ("closing-anyway", true)] {
+        let mut app = app();
+        app.restarting = true;
+        asks(&mut app);
+        let mut drawn = host::draw(app, (900.0, 700.0), crate::view::view);
+        let words = host::words(&mut drawn);
+        assert!(words.contains("Order a lamp") && words.contains("lost when the app restarts"), "{words}");
+        closing::is_read(&drawn.state);
+        host::click(&mut drawn, key);
+        let asked = matches!(drawn.state.leaves, Some(closing::Leaves::Asked(..)));
+        assert_eq!((asked, drawn.state.restarting), (goes_on, goes_on), "{key}");
+    }
+}
+
+/// Whatever it asks: a click, Enter and Escape in the first half second were meant for something else, and "×" once more can
+/// be the second half of a double click.
+#[test]
+fn no_question_of_a_window_that_closes_takes_an_answer_before_it_can_be_read() {
+    let long_ago = || Instant::now() - Duration::from_secs(2);
+    type Asks = fn(&mut App, Instant);
+    let questions: [Asks; 7] = [
+        |app, since| app.leaves = Some(closing::Leaves::Pages(since)),
+        |app, _| app.leaves = Some(closing::Leaves::Unsaved(vec!["Order a lamp".into()])),
+        |app, since| app.leaves = Some(closing::Leaves::Asked(Ticket(0), since)),
+        |app, _| app.leaves = Some(closing::Leaves::Runs(None)),
+        |app, _| app.leaves = Some(closing::Leaves::Builds),
+        |app, _| app.leaves = Some(closing::Leaves::Unkept("The disk is full".into())),
+        |app, since| app.closing = Some(since),
+    ];
+    for (at, asks) in questions.into_iter().enumerate() {
+        // Something is still to be saved, so that the last one stays.
+        let mut app = closes_with_a_change(Default::default());
+        asks(&mut app, long_ago());
+        let mut drawn = host::draw(app, (900.0, 700.0), crate::view::view);
+        let stands = |drawn: &mut rune::Runtime<App>, when: &str| {
+            drawn.frame(1.0 / 60.0);
+            assert!(drawn.find("closing").is_some(), "question {at}, {when}");
+        };
+        ["closing-stay", "closing-anyway"].into_iter().for_each(|key| {
+            host::click(&mut drawn, key);
+            stands(&mut drawn, key);
+        });
+        for key in [rune::Key::Enter, rune::Key::Escape] {
+            drawn.key(rune::KeyEvent { key, mods: rune::Mods::NONE });
+            stands(&mut drawn, "a key");
+        }
+        for when in ["at once", "later"] {
+            drawn
+                .update(|s, tx| assert_eq!(closing::asked(s, tx), rune::CloseResponse::Defer, "question {at}, {when}"));
+            stands(&mut drawn, when);
+            closing::is_read(&drawn.state);
+        }
+        host::click(&mut drawn, "closing-stay");
+        drawn.frame(1.0 / 60.0);
+        assert!(drawn.find("closing").is_none(), "question {at} is answered");
+        // The same one, once more, is new.
+        drawn.update(|s, _| asks(s, long_ago()));
+        drawn.frame(1.0 / 60.0);
+        host::click(&mut drawn, "closing-stay");
+        stands(&mut drawn, "again");
     }
 }
 
@@ -4350,6 +4483,7 @@ fn nothing_behind_the_question_takes_keys_or_clicks() {
         let before = drawn.state.asked.len();
         host::click(&mut drawn, "to-home");
         assert!(drawn.state.page == Page::Talk && drawn.find("closing").is_some(), "a click behind it does nothing");
+        closing::is_read(&drawn.state);
         press(&mut drawn, rune::Key::Enter);
         assert!(drawn.find("closing").is_none() && !closing::ends(&drawn.state), "Enter keeps the window");
         assert_eq!(words(&drawn), "not finished!");
@@ -4357,6 +4491,7 @@ fn nothing_behind_the_question_takes_keys_or_clicks() {
         assert!(!drawn.state.asked[before..].iter().any(sends), "and Enter sends nothing");
         drawn.update(|s, _| comes(s));
         drawn.frame(1.0 / 60.0);
+        closing::is_read(&drawn.state);
         press(&mut drawn, rune::Key::Escape);
         assert!(drawn.find("closing").is_none() && drawn.state.closing.is_none(), "Escape keeps the window");
         press(&mut drawn, rune::Key::Text("?".into()));
@@ -5221,7 +5356,7 @@ fn a_draft_with_large_pictures_can_be_saved_for_later() {
     text_box::save(&mut drawn.state);
     let kept = Kept::read(folder).unwrap().part("text-box").unwrap().to_string();
     let name = &kept[kept.find("draft-").unwrap()..][..74];
-    assert!(drawn.state.kept.kept_file(name).is_ok());
+    assert!(drawn.state.kept.kept_file(name).unwrap().is_some());
 
     // The words come back without the picture, when that is gone or isn't what was kept.
     for broken in [false, true] {
@@ -5241,6 +5376,20 @@ fn a_draft_with_large_pictures_can_be_saved_for_later() {
         press(&mut drawn);
         let file = std::fs::read_dir(drawn.state.kept.folder()).unwrap().map(|file| file.unwrap());
         let file = { file }.find(|file| file.file_name().to_string_lossy().starts_with("draft-")).unwrap().path();
+        // What can't be read for a moment isn't lost.
+        let away = file.with_extension("away");
+        std::fs::rename(&file, &away).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        press(&mut drawn);
+        assert!(drawn.state.text_box.state.draft(ROOT).unwrap().is_empty());
+        let said = drawn.state.problem.take().expect("it says so");
+        assert!(said.starts_with("This draft can't be brought back now, and stays saved: "), "{said}");
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&away, &file).unwrap();
+        press(&mut drawn);
+        assert_eq!(drawn.state.text_box.state.draft(ROOT).unwrap().files.len(), 1);
+        press(&mut drawn);
+
         if broken {
             std::fs::write(&file, "A").unwrap()
         } else {

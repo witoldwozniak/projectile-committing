@@ -17,6 +17,8 @@ const LEAST: f32 = 340.0;
 const CENTER: f32 = 0.55;
 /// How long the cover stays before it fades, in seconds: a frame or two.
 const COVERED: f64 = 0.03;
+/// In a narrow heading this much more gives way before the name does.
+const FIRST: f32 = 1e3;
 /// How far an arrow key moves the line.
 const STEP: f32 = 0.02;
 
@@ -160,8 +162,7 @@ fn to_channels<H: ProjectsHost>(s: &H) -> Option<El> {
 /// What stands over the display while it has the place of the chat of `session`: the way back to that.
 pub fn alone<H: ProjectsHost>(s: &H, session: &str, to_chat: fn(&mut H, &mut Tx)) -> El {
     let look = s.look();
-    let back = look::button(look, "show-chat", "Back to the chat")
-        .fill(look.accent)
+    let back = look::main(look, look::button(look, "show-chat", "Back to the chat"))
         .on_press(move |s: &mut H, tx: &mut Tx| to_chat(s, tx));
     let bar = row().key("heading").w_full().h(size::HEADING).items_center().gap(space::S).px(space::M);
     let name = rune::text(s.name(session)).font(text::HEADING).color(look.text).truncate();
@@ -178,11 +179,12 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
     // A thread says whose it is, and that leads there.
     let from = (root != session).then(|| {
         let name = s.name(&root);
-        let words = bits::note(look, format!("started by #{name}")).truncate();
+        let words = bits::note(look, format!("started by #{name}")).truncate().min_w(0.0).shrink();
         bits::pressable(look, "to-conversation", format!("Open {name}"))
             .h(bits::low(look, size::LOW))
             .px(space::XS)
             .min_w(0.0)
+            .shrink_by(FIRST)
             .child(words)
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(root.clone()), tx))
     });
@@ -210,12 +212,13 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
     let elsewhere = works_in.filter(|folder| s.store().home(session).is_some_and(|home| home != *folder));
     let elsewhere = elsewhere.map(|folder| {
         let short = folder.trim_end_matches('/').rsplit('/').next().unwrap_or(folder);
-        bits::note(look, format!("in {short}")).truncate().help(folder.to_owned()).key("works-in")
+        let words = bits::note(look, format!("in {short}")).truncate().min_w(0.0).shrink_by(FIRST);
+        words.help(folder.to_owned()).key("works-in")
     });
     let renamed = session.to_owned();
     let name = rename::field(s, session, At::Heading).unwrap_or_else(|| {
         let name = rune::text(rename::name(s, session)).font(text::HEADING).color(look.text).truncate();
-        row().key("name").min_w(0.0).child(name).on_double_press(move |s: &mut H, tx: &mut Tx| {
+        row().key("name").min_w(0.0).shrink().child(name).on_double_press(move |s: &mut H, tx: &mut Tx| {
             rename::begin(s, &renamed, At::Heading, None, tx);
         })
     });

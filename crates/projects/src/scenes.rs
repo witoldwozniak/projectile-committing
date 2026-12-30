@@ -62,6 +62,9 @@ impl ProjectsHost for Window {
         true
     }
     fn listed(&self) -> bool {
+        #[cfg(test)]
+        return !self.part.loads;
+        #[cfg(not(test))]
         true
     }
     fn open_duel(&mut self, duel: &str, _: &mut Tx) {

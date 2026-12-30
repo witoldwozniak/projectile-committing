@@ -626,6 +626,21 @@ fn a_project_that_joined_another_one_comes_back_when_its_folder_does() {
     }
 }
 
+/// The older ones come page by page, and nobody would find those that stayed in a folder that is gone.
+#[test]
+fn nothing_moves_before_all_channels_are_here() {
+    let all = Folders::new("loads", &["pier"]);
+    let mut stage = crate::scenes::folder_gone(Look::dark());
+    let what = moves::of(&stage, &folder("Lighthouse"));
+    stage.part.loads = true;
+    moves::start(&mut stage, &what, &all.at("pier"), &mut Tx::default());
+    assert!(sent_to(&stage.done).is_empty());
+    assert!(matches!(stage.done.last(), Some(Done::Said(words)) if words.contains("still loading your channels")));
+    stage.part.loads = false;
+    moves::start(&mut stage, &what, &all.at("pier"), &mut Tx::default());
+    assert!(!sent_to(&stage.done).is_empty());
+}
+
 /// Its own record and picture would be taken for those of another project.
 #[test]
 fn a_project_that_is_there_again_goes_nowhere() {
