@@ -307,6 +307,14 @@ mod tests {
         let answered = || asked.borrow().iter().any(|command| matches!(command, Command::Answer { .. }));
         host::click(&mut drawn, "once-per_waits");
         assert!(!answered(), "it was answered before it could be read");
+        // Nor does what they write next press the button.
+        drawn.state.approvals_mut().shown_for(READ);
+        let space = rune::KeyEvent { key: rune::Key::Text(" ".into()), mods: rune::Mods::default() };
+        drawn.key(space.clone());
+        drawn.frame(FRAME);
+        drawn.key_up(space);
+        drawn.frame(FRAME);
+        assert!(!answered(), "a space answered it");
         drawn.state.approvals_mut().shown_for(READ);
         host::click(&mut drawn, "once-per_waits");
         assert!(answered());

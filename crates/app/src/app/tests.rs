@@ -1194,7 +1194,13 @@ fn a_question_about_files_is_not_said_twice() {
             host::click(&mut drawn, key);
         }
         // Its ticket is the newest, and there aren't many.
-        let why = types::Refusal::Overwrites { why: "Files.".into(), files: vec!["a".into()], unclear: Vec::new() };
+        let why = types::Refusal::Overwrites {
+            why: "Files.".into(),
+            files: vec!["a".into()],
+            unclear: Vec::new(),
+            stays: Vec::new(),
+            nothing: false,
+        };
         let refused = |ticket| Update::Refused { ticket: types::Ticket(ticket), why: why.clone() };
         let ours =
             (0..1000).rev().find(|ticket| crate::parts::conversation::shows_itself(&drawn.state, &refused(*ticket)));
@@ -1390,6 +1396,13 @@ fn what_is_wrong_is_said_once_and_names_who_says_it() {
     let letters = |one: &String| one.starts_with("Reactions and replies may not reach the agents.");
     assert_eq!(all.iter().map(letters).collect::<Vec<_>>(), [true, true, false, false], "{all:?}");
     assert_eq!(all[2], "The program that delivers to agents says: There are no sounds.");
+    app.store.offline = Some("connection refused".into());
+    let ended = "The part of the app that runs the agents stopped. It is started again.";
+    app.projects.delivery.has(&[(About::NoServer, ended)]);
+    assert_eq!(app.trouble(), [ended]);
+    let again = "The part of the app that runs the agents stopped and was started again.";
+    app.projects.delivery.has(&[(About::NewServer, again)]);
+    assert_eq!(app.trouble(), ["connection refused", again]);
     app.projects.delivery.has(&[harness, no_tracker]);
     app.store.offline = Some(gone.into());
     told.borrow_mut().news.push(types::tracker::Update::Offline("The work tracker stopped.".into()));
@@ -5279,6 +5292,31 @@ fn a_new_name_is_written_in_its_field_and_nowhere_else() {
             assert!(has(&drawn, &format!("text-box-{chat}")) && renamed(&drawn).is_empty(), "{chat} {between}");
             // So that the next click is a first one again.
             frames(&mut drawn, 60);
+        }
+    }
+    // While somebody writes in the list, the window gets too narrow for it, and wide again. It folds once the name is done.
+    for (chat, letter) in [(ROOT, "p"), ("ses_other", "q")] {
+        for width in [640.0, 1000.0] {
+            drawn.set_viewport((1300.0, 900.0), 1.0);
+            frames(&mut drawn, 60);
+            drawn.state.asked.clear();
+            for _ in 0..2 {
+                host::click(&mut drawn, &format!("channel-{chat}"));
+                frames(&mut drawn, 1);
+            }
+            for size in [1300.0, width, 1300.0, width] {
+                drawn.set_viewport((size, 900.0), 1.0);
+                press(&mut drawn, rune::Key::Text(letter.into()));
+                frames(&mut drawn, 20);
+                assert!(has(&drawn, &format!("rename-{chat}")), "{chat} {width} {size}");
+            }
+            press(&mut drawn, rune::Key::Text(format!("{width}")));
+            assert!(renamed(&drawn).is_empty(), "no half of it goes out");
+            press(&mut drawn, rune::Key::Enter);
+            frames(&mut drawn, 20);
+            assert_eq!(renamed(&drawn), [(chat.to_owned(), format!("{}{width}", letter.repeat(4)))]);
+            assert_eq!(texts(&drawn), ["half a thought", "the other one"], "{chat} {width}");
+            assert!(drawn.find(&format!("channel-{chat}")).is_none(), "the list folds now");
         }
     }
     // Without room for the channels they close with the first click, over the messages or over the text box.

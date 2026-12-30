@@ -406,6 +406,15 @@ fn no_message_covers_another_or_leaves_the_window() {
     assert!(x < SIZE.0 / 2.0 && width > 60.0, "{x}, {width} wide");
 }
 
+/// Rune takes a time that grows with the square of their number: without a gap, these take more than ten seconds.
+#[test]
+fn many_joined_emoji_dont_hold_up_the_window() {
+    let messages = vec![user("m01", 1, "x"), reply("m02", 2, 9, vec![text(&"👩‍👩‍👧‍👦🏽🇵🇱".repeat(20_000))])];
+    let begun = std::time::Instant::now();
+    run(&mut open(with(Look::dark(), messages, Vec::new())), 2);
+    assert!(begun.elapsed().as_secs_f64() < 5.0, "{:?}", begun.elapsed());
+}
+
 /// A table opens downward, and must not fall behind its rows.
 #[test]
 fn a_fast_table_is_never_far_behind() {
@@ -1501,6 +1510,17 @@ fn a_step_that_returned_only_a_picture_names_it() {
 }
 
 #[test]
+fn what_a_step_said_covers_nothing_else() {
+    let piled = format!("Z{}algo", "\u{301}".repeat(180));
+    let said = types::Step { output: piled, ..step("a", "light_lamp", "", StepState::Done) };
+    let messages = vec![user("m1", 1, "Read."), reply("m2", 1, 1, vec![Part::Step(Box::new(said))])];
+    let mut s = with(Look::dark(), messages, Vec::new());
+    s.part.room_mut(ROOM).open.extend(["turn-m1".to_owned(), format!("step-{ROOM}-a")]);
+    let shown = words(&mut open(s));
+    assert!(shown.contains("algo") && !shown.contains(&"\u{301}".repeat(5)), "{shown}");
+}
+
+#[test]
 fn a_closed_thread_shows_that_something_new_is_in_it() {
     let mut s = chat(Look::dark());
     s.part.room_mut(ROOM).news = None;
@@ -1723,7 +1743,13 @@ fn rewinding_gives_back_the_files_of_the_message_with_its_words() {
 /// Refuses the last command, because it would overwrite files.
 fn overwrites(drawn: &mut Runtime<Window>, files: &[&str], unclear: &[&str]) {
     let own = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
-    let why = Refusal::Overwrites { why: "Files.".into(), files: own(files), unclear: own(unclear) };
+    let why = Refusal::Overwrites {
+        why: "Files.".into(),
+        files: own(files),
+        unclear: own(unclear),
+        stays: Vec::new(),
+        nothing: false,
+    };
     let ticket = Ticket(drawn.state.done.len() as u64);
     drawn.update(|s, tx| tell(s, Update::Refused { ticket, why }, tx));
     run(drawn, 60);
@@ -1731,6 +1757,40 @@ fn overwrites(drawn: &mut Runtime<Window>, files: &[&str], unclear: &[&str]) {
 
 fn back(files: bool, overwrite: bool) -> Done {
     Done::Sent(Command::Rewind { session: ROOM.into(), to: "m08".into(), files, overwrite })
+}
+
+/// The user would believe that they are back, and the next message makes it final.
+#[test]
+fn what_does_not_go_back_is_said_before_the_step() {
+    let asked = |stays: &[&str], files: &[&str], nothing: bool| {
+        let mut drawn = all_of_m08();
+        click(&mut drawn, "do-rewind-m08");
+        run(&mut drawn, 60);
+        click(&mut drawn, "rewind-files");
+        let own = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
+        let (files, stays) = (own(files), own(stays));
+        let why = Refusal::Overwrites { why: "Files.".into(), files, unclear: Vec::new(), stays, nothing };
+        drawn.update(|s, tx| tell(s, Update::Refused { ticket: Ticket(1), why }, tx));
+        run(&mut drawn, 60);
+        let shown = words(&mut drawn);
+        (drawn, shown)
+    };
+    let overwrite = format!("overwrite-{ROOM}");
+    let (mut drawn, shown) = asked(&["local.env"], &[], false);
+    assert!(shown.contains("Some file changes can't be undone") && shown.contains("local.env"), "{shown}");
+    assert!(shown.contains("Undo the other files") && !shown.contains("Overwrite the files"), "{shown}");
+    show_for(&mut drawn, 0.6);
+    click(&mut drawn, &overwrite);
+    assert_eq!(drawn.state.done.last(), Some(&back(true, true)));
+    let (_, shown) = asked(&["local.env"], &["a.rs"], false);
+    assert!(shown.contains("Overwrite the files") && shown.contains("These files stay as they are now"), "{shown}");
+    // Nothing can be taken back, so that isn't offered.
+    let (drawn, shown) = asked(&["a.txt"], &[], true);
+    assert!(
+        shown.contains("The file changes can't be undone") && shown.contains("Keep the files as they are"),
+        "{shown}"
+    );
+    assert!(!has(&drawn, &overwrite));
 }
 
 /// Draws the next frame and puts it on the screen, which a window does by itself.
@@ -1785,7 +1845,7 @@ fn files_are_overwritten_only_after_a_yes() {
         "Cancel",
         "Only the messages",
         "Overwrite the files",
-        "You changed these since",
+        "Changed since",
         "src/map.rs",
         "You or the agent changed these since",
         "Cargo.lock",
@@ -1819,7 +1879,13 @@ fn files_are_overwritten_only_after_a_yes() {
 fn a_question_about_files_that_goes_unanswered_is_said() {
     let said = |drawn: &Runtime<Window>| drawn.state.done.last() == Some(&Done::Said("Files.".into()));
     let refused = |ticket| {
-        let why = Refusal::Overwrites { why: "Files.".into(), files: Vec::new(), unclear: Vec::new() };
+        let why = Refusal::Overwrites {
+            why: "Files.".into(),
+            files: Vec::new(),
+            unclear: Vec::new(),
+            stays: Vec::new(),
+            nothing: false,
+        };
         Update::Refused { ticket: Ticket(ticket), why }
     };
     let mut drawn = asked(&["src/map.rs"], &[]);

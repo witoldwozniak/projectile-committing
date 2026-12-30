@@ -999,6 +999,9 @@ fn never(command: &Command) -> Option<&'static str> {
         Command::StartGit { .. } => Some("Git can't be started from the phone. Do it on the computer."),
         Command::Write { .. } => Some("Files can't be changed from the phone. Do it on the computer."),
         Command::StartTerminal { .. } | Command::EndTerminal { .. } | Command::Running => Some(NO_TERMINALS),
+        Command::Display { method, .. } if method == "discard" => {
+            Some("Files can't be changed from the phone. Do it on the computer.")
+        }
         Command::Display { method, input, .. } if method == "show" => match input["item"]["kind"].as_str() {
             Some("web") => Some("The browser on the display can't be used from the phone. Do it on the computer."),
             Some("terminal") => Some(NO_TERMINALS),
