@@ -218,7 +218,8 @@ export class Trash {
 			if (!there && !committed) throw new Refusal(`Nothing changed in ${JSON.stringify(path)} any more.`)
 			if (committed) await git.checked(path)
 			const noted = await git.noted(path)
-			const id = there && (await this.#throw(root, path, { noted }))
+			// Where Git puts another one in its place, it stays until then: whoever reads it meanwhile has to find one.
+			const id = there && (await this.#throw(root, path, { noted }, committed ? copy : move))
 			try {
 				await git.restore(path, committed)
 				if (id && committed) await this.#note(id, { noted, committed: await print(file) })
@@ -264,10 +265,10 @@ export class Trash {
 		return real !== whole && !isIn(whole, real)
 	}
 
-	async #throw(directory: string, path: string, thrown: Thrown): Promise<string> {
+	async #throw(directory: string, path: string, thrown: Thrown, how = move): Promise<string> {
 		const now = Date.now()
 		// It belongs to no conversation: the user threw it away, wherever they were.
-		const id = await this.#throwAway({ directory, home: this.home, path, session: "", began: true }, now, thrown)
+		const id = await this.#throwAway({ directory, home: this.home, path, session: "", began: true }, now, thrown, how)
 		if (!id) throw new Refusal(`There is no ${JSON.stringify(path)} any more.`)
 		return id
 	}
@@ -356,7 +357,7 @@ export class Trash {
 	}
 
 	/** Returns its name in the trash. `""`: another plugin was faster. `undefined`: it can't go there. */
-	async #throwAway(made: Made, now: number, thrown?: Thrown): Promise<string | undefined> {
+	async #throwAway(made: Made, now: number, thrown?: Thrown, how = move): Promise<string | undefined> {
 		// Without its project there is nowhere to put it, and nobody would look for it there.
 		if (!(await isThere(made.home))) return undefined
 		const id = `${new Date(now).toISOString().slice(0, 10)}-${randomBytes(6).toString("hex")}`
@@ -366,7 +367,7 @@ export class Trash {
 		// First where it came from: a file that nobody knows anything about would stay there for good.
 		await writeFile(join(folder, ABOUT), JSON.stringify({ ...made, at: now, ...(thrown && { thrown, told: now }) } satisfies About))
 		try {
-			await move(join(made.directory, made.path), join(folder, "file"))
+			await how(join(made.directory, made.path), join(folder, "file"))
 		} catch (problem) {
 			await rm(folder, { recursive: true })
 			// OpenCode has this plugin once for each folder, and another one was faster.
@@ -492,11 +493,14 @@ const isThere = (path: string) =>
 		},
 	)
 
+/** A link stays one, wherever it leads. */
+const copy = (from: string, to: string) => cp(from, to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true, preserveTimestamps: true })
+
 /** Also to another disk. */
 async function move(from: string, to: string) {
 	await rename(from, to).catch(async (problem: NodeJS.ErrnoException) => {
 		if (problem.code !== "EXDEV") throw problem
-		await cp(from, to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true, preserveTimestamps: true })
+		await copy(from, to)
 		await rm(from, { recursive: true })
 	})
 }
