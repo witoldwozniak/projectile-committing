@@ -36,16 +36,23 @@ pub struct Part {
     dictates: Dictates,
     /// The thread that was switched to voice in the last frame.
     was: Option<String>,
+    /// The thread that had the card in the last frame.
+    had_card: Option<String>,
 }
 
 impl Part {
-    fn file(&self) -> Result<PathBuf, String> {
+    /// Where the program has to be.
+    fn place(&self) -> Result<PathBuf, String> {
         #[cfg(test)]
         if let Some(instead) = &self.instead {
             return Ok(instead.clone());
         }
         let own = std::env::current_exe().map_err(|why| format!("Voice can't be found: {why}"))?;
-        let file = own.with_file_name(PROGRAM);
+        Ok(own.with_file_name(PROGRAM))
+    }
+
+    fn file(&self) -> Result<PathBuf, String> {
+        let file = self.place()?;
         if file.exists() {
             return Ok(file);
         }
@@ -115,6 +122,11 @@ impl VoiceHost for App {
             }
         }
     }
+    fn lacks_program(&self) -> Option<String> {
+        // When even its own place can't be found, asking the program says why.
+        let place = self.voice.place().ok().filter(|place| !place.exists())?;
+        Some(place.parent().unwrap_or(&place).display().to_string())
+    }
     fn message(&mut self, session: &str, text: String) -> Prompt {
         let text_box::Picked { agent, model, permissions } = text_box::goes_with(self, session);
         Prompt { id: self.message_id(), text, agent, model, permissions, ..Prompt::default() }
@@ -178,7 +190,12 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     // The text box is back, and with it the keyboard.
     let now = s.voice.state.session().map(str::to_owned);
     let was = std::mem::replace(&mut s.voice.was, now.clone());
-    let back = was.filter(|was| now.is_none() && s.chats().contains(was));
+    let back = was.filter(|_| now.is_none());
+    // A press that switched nothing on leaves the keyboard there too, and so does the button that closes the card.
+    let card = s.voice.state.card().map(str::to_owned);
+    let had = std::mem::replace(&mut s.voice.had_card, card.clone());
+    let pressed = if card == had { None } else { card.or(had) };
+    let back = back.or(pressed).filter(|there| s.chats().contains(there));
     if let Some(there) = back
         && !super::approvals::waits(s, &there)
         && let Some(draft) = s.text_box.state.draft_mut(&there)
@@ -220,7 +237,7 @@ pub fn is_on(s: &App, session: &str) -> bool {
     s.voice.state.session() == Some(session)
 }
 
-pub use voice_view::view;
+pub use voice_view::{card, view};
 
 /// The line for every place where the bar isn't, while voice is on. With the microphone closed it says so, and otherwise it
 /// is free for [`sign`]. It is there all the time, so that the page doesn't jump whenever a key is held. `bar`: the bar is on
