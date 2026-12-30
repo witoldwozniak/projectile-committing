@@ -387,7 +387,8 @@ fn older_conversations_follow_the_newest_500() {
     code.hear(Incoming::Sessions { sessions: (10..510).map(row).collect(), epoch });
     assert_eq!(asked.take(&code), ["older conversations"], "the three aren't gone because they are old");
     let news = code.poll();
-    assert!(!news.iter().any(|news| matches!(news, Update::AllSessions)));
+    assert_eq!(news.last(), Some(&Update::NewestSessions), "after the conversations themselves");
+    assert!(!news.contains(&Update::AllSessions));
     news.into_iter().for_each(|update| window.0.apply(update));
     assert!(window.0.session("ses_509").is_some() && window.0.session("ses_2").is_some());
 
@@ -403,7 +404,7 @@ fn older_conversations_follow_the_newest_500() {
     assert!(news.iter().any(|news| matches!(news, Update::AllSessions)));
     news.into_iter().for_each(|update| window.0.apply(update));
     assert!(window.0.trouble.is_empty() && window.0.session("ses_699").is_some());
-    assert_eq!(asked.take(&code), ["lookup ses_0"], "only what isn't on the whole list may be gone");
+    assert_eq!(asked.take(&code), ["details", "lookup ses_0"], "only what isn't on the whole list may be gone");
 }
 
 /// Whatever fails and wherever the person reads of it.

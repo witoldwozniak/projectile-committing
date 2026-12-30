@@ -800,6 +800,31 @@ mod tests {
         assert_eq!(waits(&closes_and_writes, of(FAR)), (near(), Tab::Chat, there));
     }
 
+    /// The older ones can take a while, or never load.
+    #[test]
+    fn projects_do_not_wait_for_the_older_conversations() {
+        let of = |id: &str, directory: &str| {
+            Update::Session(Box::new(types::Session {
+                id: id.into(),
+                directory: directory.into(),
+                ..Default::default()
+            }))
+        };
+        let first = [Update::Connected, Update::Projects(Vec::new()), of("ses_a", "/lamp"), Update::NewestSessions];
+        let recorded = Recorded { says: first.into_iter().collect(), ..Default::default() };
+        let later = recorded.later.clone();
+        let nowhere = Box::new(tracker::Nowhere::default());
+        let mut app =
+            App::new(Box::new(recorded), nowhere, Settings::default(), Box::new(Memory::default()), page("a"));
+        app.poll(0.0, &mut Tx::default());
+        assert_eq!(app.heard.projects.order(), ["/lamp"]);
+        later.borrow_mut().extend([of("ses_b", "/boat"), of("ses_c", "/bell"), of("ses_d", "/buoy")]);
+        app.poll(1.0, &mut Tx::default());
+        let mut order = app.heard.projects.order().to_vec();
+        order.sort();
+        assert_eq!(order, ["/bell", "/boat", "/buoy", "/lamp"]);
+    }
+
     #[test]
     fn a_conversation_that_is_not_on_the_list_is_asked_for() {
         let told = || vec![Update::Connected, Update::Waits(Waits::Known), Update::AllSessions];

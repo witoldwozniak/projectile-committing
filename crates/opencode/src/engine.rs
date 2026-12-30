@@ -1119,6 +1119,7 @@ impl Opencode {
                 let named: Vec<String> = sessions.iter().map(|info| info.id.to_string()).collect();
                 self.sessions.listed(sessions, epoch);
                 self.show(&named);
+                self.news.push(Update::NewestSessions);
                 self.call(None, What::AllSessions { epoch });
             }
             Incoming::Sessions { sessions, epoch } => self.take_sessions(sessions, epoch),
@@ -1470,7 +1471,14 @@ impl Opencode {
                 }
             }
             Heard::Details { session, look, details } => self.learn_details(&session, details, look),
-            Heard::AllSessions { epoch, sessions: Ok(sessions) } => self.take_sessions(sessions, epoch),
+            Heard::AllSessions { epoch, sessions: Ok(sessions) } => {
+                let failed_before = self.unlisted.contains_key(&List::Conversations);
+                self.take_sessions(sessions, epoch);
+                if failed_before {
+                    // The details of the older ones didn't load either.
+                    self.call(None, What::AllDetails { asked: self.sessions.now() });
+                }
+            }
             // It is asked for again, from the start.
             Heard::AllSessions { sessions: Err(error), .. } => {
                 let why = format!("The older conversations didn't load: {}", plain(&error));

@@ -69,8 +69,8 @@ What to know about the rest:
   something, never for deciding what is allowed.** An agent that may run commands can set it: `opencode api post
   /api/session/<id>/prompt` finds a server that runs as a service and signs in by itself, and a skill that comes with
   OpenCode tells agents about that command. So can a plugin of OpenCode, and whoever has the server's password.
-- **The list of conversations** comes in pages of 500. The newest are told at once, and `AllSessions` only after the last
-  page. When a page fails, `Trouble` says so, and the list is read again.
+- **The list of conversations** comes in pages of 500. The newest are told at once with `NewestSessions`, and
+  `AllSessions` comes only after the last page. When a page fails, `Trouble` says so, and the list is read again.
 - **A conversation that isn't on the server's list**, because it is archived, is read after `LookUp`. `Open` alone can't
   tell it from a new one. The details of threads are asked for apart from those of conversations, so many threads push no
   conversation off the list.

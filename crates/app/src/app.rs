@@ -153,6 +153,8 @@ pub struct App {
     pub focused: bool,
     /// Whether all projects and all conversations were listed once.
     pub lists: (bool, bool),
+    /// Whether the newest conversations are here, which is enough to show projects.
+    newest: bool,
     /// How often the projects were put in order.
     #[cfg(test)]
     arranged: usize,
@@ -248,6 +250,7 @@ impl App {
             titled: String::new(),
             focused: false,
             lists: (false, false),
+            newest: false,
             #[cfg(test)]
             arranged: 0,
             gone: Vec::new(),
@@ -701,6 +704,10 @@ impl App {
             Update::Refused { why, .. } => self.says(why.words().to_owned()),
             Update::Projects(_) => {
                 self.lists.0 = true;
+                self.arrange();
+            }
+            Update::NewestSessions => {
+                self.newest = true;
                 self.arrange();
             }
             Update::AllSessions => {
@@ -1325,9 +1332,10 @@ impl App {
         !self.by_chance && self.team.is_none()
     }
 
-    /// Puts the projects in order. That waits until all of them are known: the order stays as it is after that.
+    /// Puts the projects in order. That waits for the newest conversations: the order stays as it is after that, and a
+    /// project with older ones only comes behind the others.
     pub fn arrange(&mut self) {
-        if self.lists != (true, true) {
+        if !self.lists.0 || !(self.lists.1 || self.newest) {
             return;
         }
         #[cfg(test)]

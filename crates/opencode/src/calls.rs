@@ -618,7 +618,9 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         What::Context { session } => vec![fullness(server, session).await],
         What::Details { session } => details(server, shared, session).await.into_iter().collect(),
         What::AllSessions { epoch } => {
-            let sessions = all_conversations(server).await.map(|rows| rows.iter().map(parse_session).collect());
+            let mut rows = Vec::new();
+            let read = all_conversations(server, &mut rows).await;
+            let sessions = read.map(|()| rows.iter().map(parse_session).collect());
             vec![Heard::AllSessions { epoch, sessions }]
         }
         What::AllDetails { asked } => {
@@ -1025,18 +1027,23 @@ fn context(window: &Value) -> Context {
 
 /// `None` when it couldn't be read: the next change of the session asks again.
 /// The conversations and the newest threads. They are asked for apart, because the threads can be so many that they push
-/// the conversations off a list of both.
+/// the conversations off a list of both. When older conversations don't load, the details of the newer ones still count.
 async fn all_details(server: &Server) -> Result<Vec<Value>, WireError> {
-    let mut all = all_conversations(server).await?;
+    let mut all = Vec::new();
+    let read = all_conversations(server, &mut all).await;
+    if all.is_empty() {
+        read?;
+    }
     let known: HashSet<String> = all.iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
     let (newest, _) = some_sessions(server, "/api/session?archived=false&order=desc&limit=500").await?;
     all.extend(newest.into_iter().filter(|row| row["id"].as_str().is_some_and(|id| !known.contains(id))));
     Ok(all)
 }
 
-/// Every conversation that isn't archived, the newest first.
-async fn all_conversations(server: &Server) -> Result<Vec<Value>, WireError> {
-    let (mut all, mut next) = some_sessions(server, SESSION_INDEX_PATH).await?;
+/// Reads every conversation that isn't archived into `all`, the newest first. After an error it has those before that.
+async fn all_conversations(server: &Server, all: &mut Vec<Value>) -> Result<(), WireError> {
+    let (newest, mut next) = some_sessions(server, SESSION_INDEX_PATH).await?;
+    all.extend(newest);
     while let Some(cursor) = next {
         // The cursor stands for the rest of the question too.
         let path = format!("/api/session?limit={SESSION_INDEX_LIMIT}&cursor={}", encode(&cursor));
@@ -1047,7 +1054,7 @@ async fn all_conversations(server: &Server) -> Result<Vec<Value>, WireError> {
         all.extend(older);
         next = further;
     }
-    Ok(all)
+    Ok(())
 }
 
 /// The sessions of one answer, and where the next ones begin if there may be more.
@@ -3068,6 +3075,20 @@ pub(crate) mod tests {
         }
     }
 
+    /// Then nobody knows whether there are more, so it doesn't count as all of them.
+    #[test]
+    fn a_full_page_that_does_not_say_where_the_next_one_begins_is_an_error() {
+        for (count, is_known) in [(499, true), (500, false)] {
+            let rows: Vec<Value> = (0..count).map(|at| json!({"id": format!("ses_{at}")})).collect();
+            let (server, _) = played(move |_, _| Some((200, json!({"data": rows}))));
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            calls(Call { ticket: None, what: What::AllSessions { epoch: 0 } });
+            let heard = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            let Heard::AllSessions { sessions, .. } = heard else { panic!() };
+            assert_eq!(sessions.is_ok(), is_known, "{count}");
+        }
+    }
+
     /// The server gives at most 500 at once, and says where the next ones begin.
     #[test]
     fn the_conversations_are_read_to_the_last_one() {
@@ -3089,6 +3110,24 @@ pub(crate) mod tests {
             // A part of them is not all of them.
             assert_eq!(sessions.ok().map(|sessions| sessions.len()), whole.then_some(1007));
             assert_eq!(asked.lock().unwrap().iter().filter(|words| !words.contains("cursor=d")).count(), 3);
+        }
+    }
+
+    #[test]
+    fn the_details_of_the_newest_conversations_are_known_although_the_older_ones_do_not_load() {
+        for loads in [true, false] {
+            let (server, _) = played(move |_, words| {
+                if !loads || words.contains("cursor=") {
+                    return Some((500, json!({"_tag": "UnknownError", "message": "No."})));
+                }
+                let rows: Vec<Value> = (0..500).map(|at| json!({"id": format!("ses_{at}")})).collect();
+                Some((200, json!({"data": rows, "cursor": {"next": "a"}})))
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            calls(Call { ticket: None, what: What::AllDetails { asked: 0 } });
+            let heard = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            let Heard::AllDetails { sessions, .. } = heard else { panic!() };
+            assert_eq!(sessions.ok().map(|rows| rows.len()), loads.then_some(500));
         }
     }
 

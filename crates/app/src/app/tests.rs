@@ -1580,6 +1580,28 @@ fn conversations_that_arrive_together_are_arranged_together() {
     assert_eq!(order, ["/lamp0", "/lamp1", "/lamp2", "/work"]);
 }
 
+/// The older ones can take a while, or never load.
+#[test]
+fn the_projects_of_the_newest_conversations_do_not_wait_for_the_older_ones() {
+    let shown = |app: &App| {
+        let mut order = app.store.projects.order().to_vec();
+        order.sort();
+        order
+    };
+    let mut app = app();
+    let row = |at: usize, directory: &str| session(&format!("ses_{at}"), None, directory, 1);
+    app.agents.hear(Incoming::Projects(Vec::new()));
+    let newest = (0..500).map(|at| row(at, ["/lamp", "/boat"][at % 2])).collect();
+    hear(&mut app, Incoming::Sessions { sessions: newest, epoch: 0 });
+    assert_eq!(app.lists, (true, false), "these aren't all");
+    assert_eq!(shown(&app), ["/boat", "/lamp", "/work"]);
+    // One that is heard of meanwhile brings its project, and takes it along when it goes.
+    knows(&mut app, row(900, "/bell"));
+    assert_eq!(shown(&app), ["/bell", "/boat", "/lamp", "/work"]);
+    event(&mut app, "session.deleted", json!({"sessionID": "ses_900"}));
+    assert_eq!(shown(&app), ["/boat", "/lamp", "/work"]);
+}
+
 #[test]
 fn a_home_folder_that_nobody_named_is_no_project() {
     let shown = |by_chance: bool| {
