@@ -763,10 +763,15 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
 }
 
 /// Whether `update` says that something didn't work which is said here, so that the window needn't: the changes say it in
-/// their place, and the list of what can be opened leaves out what isn't known.
+/// their place, the list of what can be opened leaves out what isn't known, and a file says that it still isn't saved.
 pub fn shows_itself(state: &State, update: &Update) -> bool {
-    let Update::Refused { ticket, .. } = update else { return false };
-    matches!(state.asked.get(ticket), Some(Asked::Changes(_) | Asked::Terminals(_)))
+    let Update::Refused { ticket, why } = update else { return false };
+    match state.asked.get(ticket) {
+        Some(Asked::Changes(_) | Asked::Terminals(_)) => true,
+        // It is tried again by itself, and the person has heard why it doesn't work.
+        Some(Asked::Write(id)) => state.files.stuck(id) == Some(why.words()),
+        _ => false,
+    }
 }
 
 fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
