@@ -454,7 +454,8 @@ fn a_click_starts_git_where_there_is_none() {
     let ticket = start(&drawn.state).expect("the click");
     assert!(words(&mut drawn).contains("Starting Git…"));
     hears(&mut drawn, Update::Refused { ticket, why: Refusal::Failed("The disk is full.".into()) });
-    assert!(words(&mut drawn).contains("Git didn't start: The disk is full."));
+    let says = words(&mut drawn);
+    assert!(says.lines().any(|line| line == "Git didn't start: The disk is full."), "{says}");
 
     click(&mut drawn, "start-git");
     let again = start(&drawn.state).unwrap();

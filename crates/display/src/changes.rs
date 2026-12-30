@@ -544,9 +544,11 @@ fn no_git<H: DisplayHost>(s: &H, id: &Id, entry: &Changes) -> El {
         let directory = directory.clone();
         button.on_press(move |s: &mut H, _: &mut Tx| start(s, &directory))
     };
-    let why = entry.refused.as_ref().map(|why| frame::warning(look, &format!("Git didn't start: {why}")));
-    let note = frame::note(look, "This folder has no Git, so changes can't be shown", &words).child(button);
-    col().w_full().h_full().children(why).child(note.min_h(0.0).shrink())
+    let why = entry.refused.as_ref().map(|why| {
+        let words = rune::text(format!("Git didn't start: {why}")).font(text::BODY).color(look.failed);
+        words.wrap().max_w(380.0).align(rune::Align::Center).role("alert")
+    });
+    frame::note(look, "This folder has no Git, so changes can't be shown", &words).children(why).child(button)
 }
 
 pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {

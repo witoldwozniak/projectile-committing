@@ -292,6 +292,14 @@ fn no_git(look: Look) -> Window {
     stage
 }
 
+/// The click was refused.
+fn no_git_yet(look: Look) -> Window {
+    let mut stage = no_git(look);
+    let why = "An agent in this folder waits for an answer, and its question would be lost. Answer it first.";
+    stage.display_mut().changes.started("/work/lighthouse", Some(&Refusal::Failed(why.into())));
+    stage
+}
+
 fn code(look: Look) -> Window {
     let lines = Some((14, 20));
     let mut stage = one(look, Item::File { path: "src/lamp.rs".into(), lines });
@@ -590,6 +598,7 @@ pub fn scenes() -> Vec<Scene> {
         ),
         Scene::new("display/changes-comment", "A comment on a changed line", ONE, noted, draw),
         Scene::new("display/changes-unread", "Changes that Git can't look at, and why", ONE, unread, draw),
+        Scene::new("display/changes-git-refused", "Git didn't start there, and why", ONE, no_git_yet, draw),
         Scene::new("display/changes-no-git", "A folder without Git, and the way to start it", ONE, no_git, draw),
         Scene::new("display/asked-parts", "The same in two parts, with hidden characters", ONE, asked_in_parts, draw),
         Scene::new("display/asked-move", "A file that would move over another one", ONE, asked_move, draw),
