@@ -399,6 +399,7 @@ pub fn beside<H: ProjectsHost>(s: &H, width: f32) -> f32 {
 
 /// Hides the channels beside the session, or shows them again. Without room for them there, they come and go over it.
 fn toggle_channels<H: ProjectsHost>(s: &mut H) {
+    rename::ends_in_the_list(s);
     let place = s.place();
     let state = s.projects_mut();
     if state.hidden || !state.narrow.get() {

@@ -172,7 +172,7 @@ impl Shared {
 
     /// Why nothing saves the text before the user does something about it.
     pub fn stuck(&self) -> Option<&str> {
-        let clash = self.clash.as_ref().map(|_| "an agent changed the same lines");
+        let clash = self.clash.as_ref().map(|_| "the same lines also changed in the file");
         let deleted = self.deleted.then_some("the file was deleted");
         deleted.or(self.failed()).or(clash).filter(|_| self.unsaved())
     }

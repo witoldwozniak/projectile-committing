@@ -1983,13 +1983,47 @@ fn what_the_user_types_is_written_over_the_version_it_came_from() {
 #[test]
 fn the_user_is_asked_about_a_line_that_both_changed() {
     let mut drawn = drawn(clash(Look::dark()), LONE);
-    assert!(words(&mut drawn).contains("An agent changed the same lines as you, to this:"));
+    // Nobody knows who it was: an agent, another program, or the user themselves.
+    assert!(words(&mut drawn).contains("The lines you changed also changed in the file, to this:"));
     // Not blind: the agent's lines are there. The user's are in the file.
     assert!(words(&mut drawn).contains("const TURN: Duration = Duration::from_secs(20);"));
     click(&mut drawn, "keep-both");
     let (text, _) = drawn.state.part.files.page(&id("src/lamp.rs")).unwrap();
     assert!(text.contains("from_secs(15)") && text.contains("from_secs(20)"), "{text}");
     assert!(drawn.find("file-question").is_none());
+}
+
+/// With the tree beside a file there is little room for it.
+#[test]
+fn a_question_about_a_file_has_room_for_its_words_and_its_answers() {
+    type Asks = (fn(Look) -> Window, &'static str, &'static [&'static str]);
+    let asks: [Asks; 2] = [
+        (clash, "The lines you changed", &["Keep both", "Keep mine", "Take the file's"]),
+        (deleted_over, "This file was deleted.", &["Make it again", "Discard"]),
+    ];
+    for (stage, question, answers) in asks {
+        for width in [240.0, 320.0, 480.0, 740.0] {
+            let drawn = drawn(stage(Look::dark()), (width, 860.0));
+            let tree = drawn.accessibility_tree();
+            // The words themselves stand behind the whole question, which has them as its name.
+            let place = |words: &str| {
+                let node = tree
+                    .nodes
+                    .iter()
+                    .map(|(_, node)| node)
+                    .rfind(|node| node.value().or(node.label()).is_some_and(|said| said.starts_with(words)));
+                node.and_then(|node| node.bounds()).unwrap_or_else(|| panic!("{words} at {width}"))
+            };
+            let asks = place(question);
+            assert!(asks.x1 - asks.x0 >= 120.0, "at {width} the words have only {asks:?}");
+            for answer in answers {
+                let at = place(answer);
+                assert!(at.x0 >= 0.0 && at.x1 <= f64::from(width), "{answer} at {width} is outside: {at:?}");
+                let apart = at.x0 >= asks.x1 || at.x1 <= asks.x0 || at.y0 >= asks.y1 || at.y1 <= asks.y0;
+                assert!(apart, "{answer} at {width} covers the words: {at:?} {asks:?}");
+            }
+        }
+    }
 }
 
 fn arrives(stage: &mut Window, path: &str, content: &[u8], version: &str) {
@@ -3576,6 +3610,20 @@ fn a_file_in_the_tree_has_a_menu() {
     assert_eq!(picks(&mut drawn, "docs", |_, _, tx| tx.resolve_popup_menu(Some("open"))), Some((docs, false)));
     assert_eq!(picks(&mut drawn, "docs", |_, _, tx| tx.resolve_popup_menu(Some("copy"))), None);
     assert_eq!(drawn.take_copy_request().expect("the path").to_string(), "docs");
+}
+
+/// It closes only when it has said that there is nothing to lose in it.
+#[test]
+fn a_page_that_was_asked_before_it_closed_opens_again() {
+    let page = Item::Web { address: "https://example.org/a".into(), profile: Profile::Agents };
+    let mut stage = shows(Look::dark(), &[&[(page.clone(), true)]]);
+    let tab = stage.part.canvases.get(ROOT).unwrap().tabs().next().unwrap().id.clone();
+    shortcuts::close_asked(&mut stage, ROOT, &tab);
+    assert_eq!(stage.part.closed, [(ROOT.to_owned(), page)]);
+    // Somebody else closed the tab meanwhile.
+    stage.part.closed.clear();
+    shortcuts::close_asked(&mut stage, ROOT, "gone");
+    assert_eq!(stage.part.closed, []);
 }
 
 /// The last one first, and none that is open by now.
