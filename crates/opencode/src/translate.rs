@@ -106,7 +106,7 @@ pub fn session(info: &theirs::SessionInfo, viewed: Option<i64>) -> Session {
         title: info.title.to_string(),
         directory: info.directory.to_string(),
         // The server has to be asked for it (checkouts.rs).
-        checkout: None,
+        checkout: types::Checkout::Own,
         agent: some(info.agent.as_str()),
         model: info.model.as_deref().and_then(choice),
         cost: info.cost,

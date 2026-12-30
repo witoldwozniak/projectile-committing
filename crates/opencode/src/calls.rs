@@ -26,7 +26,7 @@ use types::{Answer, Attachment, Author, Context, ModelChoice, Ticket, Time, Usag
 use crate::accounts;
 use crate::approvals::{self, Rest};
 use crate::authors;
-use crate::checkouts;
+use crate::checkouts::{self, Found};
 use crate::computer::Computer;
 use crate::engine::{PAGE, now};
 use crate::files;
@@ -166,12 +166,19 @@ pub(crate) enum What {
         /// Whether it would allow a change of files, which may have been changed since.
         changes: bool,
     },
-    /// Whether it is known by now who answers in `directory`.
-    /// In which checkouts of the project these folders are.
+    /// In which checkouts of the project these folders are. `main` is the folder that the server has for it.
     Checkouts {
         project: String,
+        main: String,
         directories: Vec<String>,
     },
+    /// The same for one folder, which takes longer. One after the other for each project, in the order they are asked.
+    Checkout {
+        project: String,
+        main: String,
+        directory: String,
+    },
+    /// Whether it is known by now who answers in `directory`.
     WhoAnswers {
         directory: String,
     },
@@ -346,11 +353,11 @@ pub(crate) enum Heard {
         request: String,
         taken: Option<bool>,
     },
-    /// The answer to [`What::Checkouts`]: the main folder for each.
+    /// An answer to [`What::Checkouts`] or [`What::Checkout`].
     Checkouts {
         project: String,
-        directories: Vec<String>,
-        found: Result<Vec<(String, Option<String>)>, WireError>,
+        main: String,
+        found: Result<Found, WireError>,
     },
     /// Files of the settings that can't be read.
     Settings(Looked),
@@ -444,6 +451,7 @@ impl What {
         match self {
             What::Start(new) => Some(&new.session),
             What::GoOn(go_on) => Some(&go_on.session),
+            What::Checkout { project, .. } => Some(project),
             What::Send { session, .. }
             | What::Move { session, .. }
             | What::Requeue { session, .. }
@@ -737,9 +745,17 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             }
             done(ticket, server.cancel_inbox(&session, &message).await)
         }
-        What::Checkouts { project, directories } => {
-            let found = checkouts::find(server, &project, directories.clone()).await;
-            vec![Heard::Checkouts { project, directories, found }]
+        What::Checkouts { project, main, directories } => {
+            let found = checkouts::find(server, computer, &project, &main, directories).await;
+            vec![Heard::Checkouts { project, main, found }]
+        }
+        What::Checkout { project, main, directory } => {
+            let found = checkouts::of(server, &project, &main, &directory).await;
+            let found = found.map(|checkout| {
+                checkouts::keep(computer, &main, &directory, &checkout);
+                Found { known: vec![(directory, checkout)], left: Vec::new() }
+            });
+            vec![Heard::Checkouts { project, main, found }]
         }
         What::WhoAnswers { directory } => {
             let answers = guard::who_answers_now(server, &directory).await;

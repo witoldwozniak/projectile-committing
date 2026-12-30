@@ -17,12 +17,15 @@ use serde_json::{Value, json};
 use types::agents::{
     Agents, Command, PermissionMode, Place, Prompt, Refusal, Start, Ticket, Unanswered, Update, Waiting, Waker, When,
 };
-use types::{Answer, Ask, Author, Context, Ended, Family, Message, Part, ThreadsNote, Time, UserMessage, Waits};
+use types::{
+    Answer, Ask, Author, Checkout, Context, Ended, Family, Message, Part, ThreadsNote, Time, UserMessage, Waits,
+};
 
 use self::halts::Halts;
 use crate::approvals::{self, Rest};
 use crate::calls::{self, Begun, Call, Calls, Heard, Messages, New, Requeue, What};
 use crate::catalog::Reader;
+use crate::checkouts::Found;
 use crate::computer::Computer;
 use crate::display::{self, Question};
 use crate::files;
@@ -245,12 +248,13 @@ pub struct Opencode {
     holds_asked: HashSet<String>,
     /// The folder that the server has for each project.
     projects: HashMap<String, String>,
-    /// The main folder of the checkout that other folders of a project are in, by the project and the folder. `None`: it
-    /// is the project's.
-    checkouts: HashMap<(String, String), Option<String>>,
+    /// The checkouts that other folders of a project are in, by the project and the folder.
+    checkouts: HashMap<(String, String), Checkout>,
     /// Those that the server was asked about since it was reached, whether there are new ones, and why it didn't answer.
     checkouts_asked: HashSet<(String, String)>,
     checkouts_stale: bool,
+    /// Those for which it gave no answer.
+    checkouts_failed: HashSet<(String, String)>,
     checkouts_unknown: Option<String>,
     /// What OpenCode's client leaves out of each approval, and the sessions that were asked about theirs.
     rests: HashMap<String, Rest>,
@@ -397,6 +401,7 @@ impl Opencode {
             checkouts: HashMap::new(),
             checkouts_asked: HashSet::new(),
             checkouts_stale: false,
+            checkouts_failed: HashSet::new(),
             checkouts_unknown: None,
             rests: HashMap::new(),
             ended: HashMap::new(),
@@ -1050,6 +1055,10 @@ impl Opencode {
                 self.projects = projects.iter().map(|one| (one.id.clone(), one.directory.clone())).collect();
                 self.checkouts_stale = true;
                 self.news.push(Update::Projects(projects));
+                // Before that, nobody could say that one works elsewhere.
+                let unknown = self.sessions.iter().filter(|info| self.checkout(info) != Checkout::Own);
+                let unknown: Vec<String> = unknown.map(|info| info.id.to_string()).collect();
+                unknown.iter().for_each(|session| self.tell_session(session));
             }
             Incoming::Sessions { mut sessions, epoch } => {
                 sessions.retain(|info| !info.id.is_empty());
@@ -1317,17 +1326,24 @@ impl Opencode {
                     self.unreadable.insert(directory, unreadable);
                 }
             }
-            Heard::Checkouts { project, directories, found: Ok(found) } => {
-                for (directory, main) in found {
-                    self.checkouts.insert((project.clone(), directory), main);
+            Heard::Checkouts { project, main, found: Ok(Found { known, left }) } => {
+                for directory in left {
+                    let (project, main) = (project.clone(), main.clone());
+                    self.call(None, What::Checkout { project, main, directory });
                 }
-                let there = |info: &&SessionInfo| {
-                    *info.project == *project && directories.iter().any(|one| *one == *info.directory)
-                };
-                let ids: Vec<String> = self.sessions.iter().filter(there).map(|info| info.id.to_string()).collect();
-                ids.iter().for_each(|session| self.tell_session(session));
+                let told: Vec<String> = known.iter().map(|(directory, _)| directory.clone()).collect();
+                self.checkouts.extend(known.into_iter().map(|(folder, is)| ((project.clone(), folder), is)));
+                self.tell_those_in(&project, &told);
             }
-            Heard::Checkouts { found: Err(error), .. } => self.checkouts_unknown = Some(plain(&error)),
+            Heard::Checkouts { project, found: Err(error), .. } => {
+                self.checkouts_unknown = Some(plain(&error));
+                // Its own folder is true in any case, so it stands there, and nothing is out of sight.
+                let open = self.checkouts_asked.iter().filter(|place| place.0 == project);
+                let open: Vec<_> = open.filter(|place| !self.checkouts.contains_key(*place)).cloned().collect();
+                let told: Vec<String> = open.iter().map(|(_, directory)| directory.clone()).collect();
+                self.checkouts_failed.extend(open);
+                self.tell_those_in(&project, &told);
+            }
             Heard::Holds { directory, holds } => match holds {
                 Some(true) => _ = self.open.remove(&directory),
                 Some(false) => _ = self.open.insert(directory),
@@ -1897,8 +1913,7 @@ impl Opencode {
             told.permissions = self.halts.details.get(session).and_then(|details| details.permissions);
             told.halted = self.halted(info);
             told.parent = self.family.parent(session).map(str::to_owned);
-            let place = (info.project.to_string(), info.directory.to_string());
-            told.checkout = self.checkouts.get(&place).cloned().flatten();
+            told.checkout = self.checkout(info);
             self.checkouts_stale = true;
             // What the server says is from the run before this one, which never ended.
             if self.left_at(info).is_some() {
@@ -1914,18 +1929,44 @@ impl Opencode {
         if self.offline || self.link.is_none() || !std::mem::take(&mut self.checkouts_stale) {
             return;
         }
-        let mut new: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for info in self.sessions.iter().filter(|info| self.family.parent(&info.id).is_none()) {
-            let Some(main) = self.projects.get(&*info.project) else { continue };
+        let mut all: Vec<&SessionInfo> =
+            self.sessions.iter().filter(|info| self.family.parent(&info.id).is_none()).collect();
+        // Somebody wants to go to the newest ones first.
+        all.sort_by_key(|info| (std::cmp::Reverse(info.idle.get().max(Some(info.created))), info.id.clone()));
+        let mut new: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for info in all {
             let place = (info.project.to_string(), info.directory.to_string());
-            if *main != place.1 && !self.checkouts_asked.contains(&place) {
-                new.entry(place.0).or_default().insert(place.1);
+            let elsewhere = self.projects.get(&place.0).is_some_and(|main| *main != place.1);
+            if elsewhere && self.checkouts_asked.insert(place.clone()) {
+                new.entry(place.0).or_default().push(place.1);
             }
         }
         for (project, directories) in new {
-            self.checkouts_asked.extend(directories.iter().map(|directory| (project.clone(), directory.clone())));
-            self.call(None, What::Checkouts { project, directories: directories.into_iter().collect() });
+            let main = self.projects[&project].clone();
+            self.call(None, What::Checkouts { project, main, directories });
         }
+    }
+
+    /// The checkout that the conversation `info` works in, as far as the server said it.
+    fn checkout(&self, info: &SessionInfo) -> Checkout {
+        let main = self.projects.get(&*info.project).filter(|_| self.family.parent(&info.id).is_none());
+        if main.is_none_or(|main| *main == *info.directory) {
+            return Checkout::Own;
+        }
+        let place = (info.project.to_string(), info.directory.to_string());
+        match self.checkouts.get(&place) {
+            Some(checkout) => checkout.clone(),
+            None if self.checkouts_failed.contains(&place) => Checkout::In(place.1),
+            None => Checkout::Unknown,
+        }
+    }
+
+    fn tell_those_in(&mut self, project: &str, directories: &[String]) {
+        let there = |info: &&SessionInfo| {
+            *info.project == *project && directories.iter().any(|directory| *directory == *info.directory)
+        };
+        let ids: Vec<String> = self.sessions.iter().filter(there).map(|info| info.id.to_string()).collect();
+        ids.iter().for_each(|session| self.tell_session(session));
     }
 
     fn touch(&mut self, session: &str) {
@@ -2013,7 +2054,7 @@ impl Opencode {
             self.read_problem.iter().chain(unlisted.into_iter().map(|(_, why)| why)).cloned().collect();
         let unknown = self.checkouts_unknown.as_ref().map(|why| {
             format!(
-                "Some conversations may be listed under another copy of their repository, because this failed: {why}"
+                "Some conversations stand under the folder that they work in and not under their project. The server didn't say which project that is: {why}"
             )
         });
         let unreadable: BTreeSet<&String> = self.unreadable.values().flatten().collect();

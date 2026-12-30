@@ -17,10 +17,8 @@ pub struct Session {
     pub title: String,
     /// The folder it works in, which can be a worktree of the project.
     pub directory: String,
-    /// The main folder of the checkout that `directory` is in, when the harness has several checkouts of the repository and
-    /// said which one it is. Clones of one repository are one project for it, and the user works in each on its own.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub checkout: Option<String>,
+    #[serde(skip_serializing_if = "Checkout::is_own")]
+    pub checkout: Checkout,
     /// The agent (or role) that answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
@@ -52,6 +50,26 @@ pub struct Session {
     pub rewound_to: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<String>,
+}
+
+/// The checkout that the folder of a session is in. Clones of one repository are one project for the harness, and the user
+/// works in each on its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Checkout {
+    /// The one in the project's own folder.
+    #[default]
+    Own,
+    /// Another one, by its main folder.
+    In(String),
+    /// The harness hasn't said it yet, or couldn't. An agent may work somewhere else than the user thinks.
+    Unknown,
+}
+
+impl Checkout {
+    fn is_own(&self) -> bool {
+        *self == Checkout::Own
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

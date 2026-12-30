@@ -18,6 +18,7 @@ use types::agents::Place;
 
 use crate::Opencode;
 use crate::calls::{Call, Heard, What};
+use crate::checkouts::Found;
 use crate::display::Question;
 use crate::engine::{LOOKUP, Link};
 use crate::files;
@@ -101,7 +102,8 @@ fn call_words(what: &What) -> String {
         What::LookAgain => "look again".to_owned(),
         What::WorkIn { session, directory } => format!("work in {directory} {session}"),
         What::WhoAnswers { directory } => format!("who answers in {directory}"),
-        What::Checkouts { project, directories } => format!("checkouts of {project}: {}", directories.join(" ")),
+        What::Checkouts { project, directories, .. } => format!("checkouts of {project}: {}", directories.join(" ")),
+        What::Checkout { project, directory, .. } => format!("checkout of {project}: {directory}"),
         What::Stop { session, going, mark, .. } => {
             let going = if going.is_empty() { "" } else { " going on" };
             format!("stop {session}{going}{}", if mark.is_some() { " everywhere" } else { "" })
@@ -162,12 +164,14 @@ impl Opencode {
 
     /// The server says in which checkout of its repository the folder `directory` of `project` is.
     pub fn hear_checkout(&mut self, project: &str, directory: &str, main: Option<&str>) {
-        let found = vec![(directory.to_owned(), main.map(str::to_owned))];
-        self.hear_call(Heard::Checkouts {
-            project: project.into(),
-            directories: vec![directory.into()],
-            found: Ok(found),
-        });
+        let checkout = main.map_or(types::Checkout::Own, |main| types::Checkout::In(main.to_owned()));
+        let found = Found { known: vec![(directory.to_owned(), checkout)], left: Vec::new() };
+        self.hear_call(Heard::Checkouts { project: project.into(), main: String::new(), found: Ok(found) });
+    }
+
+    /// The question about the checkouts of `project` failed.
+    pub fn hear_no_checkouts(&mut self, project: &str, error: WireError) {
+        self.hear_call(Heard::Checkouts { project: project.into(), main: String::new(), found: Err(error) });
     }
 
     /// The server lists what it has when the window opens on it.

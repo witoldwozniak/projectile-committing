@@ -129,6 +129,8 @@ pub struct App {
     pub problem: Option<String>,
     /// Something was said that may not be drawn yet.
     said: bool,
+    /// The title that the window has.
+    titled: String,
     pub missing: crate::missing::Part,
     /// Why agents can't push or merge yet.
     pub no_github: Option<String>,
@@ -220,6 +222,7 @@ impl App {
             opened: Vec::new(),
             problem,
             said: false,
+            titled: String::new(),
             focused: false,
             lists: (false, false),
             gone: Vec::new(),
@@ -396,7 +399,11 @@ impl App {
         // Last, because each of them can give the keyboard to something.
         changed |= keyboard::poll(self, &swapped, tx) | keyboard::link(self, tx);
         // No part has to remember that it said something.
-        changed | std::mem::take(&mut self.said)
+        changed |= std::mem::take(&mut self.said);
+        if changed {
+            self.entitle(tx);
+        }
+        changed
     }
 
     /// A key that nothing with the focus took, and no menu. What isn't on screen doesn't get it.
@@ -547,7 +554,9 @@ impl App {
         let title = Some(info.title.trim().to_owned()).filter(|title| !title.is_empty());
         let home = self.store.home(session).unwrap_or(&info.directory);
         // A conversation can work in a folder of its project. A thread's worktree goes with its task.
-        let stays = info.parent.is_none() && self.store.projects.around(&info.directory) == home;
+        // While it isn't known in which clone it works, only its own folder is sure to be the right one.
+        let placed = self.store.projects.is_placed(info);
+        let stays = info.parent.is_none() && (!placed || self.store.projects.around(&info.directory) == home);
         let folder = if stays { info.directory.clone() } else { home.to_owned() };
         Some(Known { name: title, folder })
     }
@@ -575,10 +584,12 @@ impl App {
             return;
         }
         let is_clone = |draft: &&Draft| {
-            let elsewhere = draft.known().is_some_and(|known| known.folder != draft.directory);
-            elsewhere
-                && self.store.session(&draft.session).is_none()
-                && std::path::Path::new(&draft.directory).join(".git").is_dir()
+            let Some(known) = draft.known().filter(|known| known.folder != draft.directory) else { return false };
+            let own = std::path::Path::new(&draft.directory);
+            let checkout = || own.ancestors().find(|above| above.join(".git").exists());
+            self.store.session(&draft.session).is_none()
+                && checkout()
+                    .is_some_and(|above| above.join(".git").is_dir() && above != std::path::Path::new(&known.folder))
         };
         let clones: Vec<String> =
             self.text_box.state.drafts().filter(is_clone).map(|draft| draft.session.clone()).collect();
@@ -692,6 +703,7 @@ impl App {
 
     fn home_of<'a>(&'a self, draft: &'a Draft) -> &'a str {
         match self.store.session(&draft.session) {
+            Some(session) if !self.store.projects.is_placed(session) => &session.directory,
             Some(session) => self.store.projects.home(session),
             None => draft.known().map_or_else(
                 || self.store.projects.around(&draft.directory),
@@ -1058,17 +1070,29 @@ impl App {
             tx.blur();
         }
         tx.instant();
-        tx.set_title(self.title());
+        self.entitle(tx);
     }
 
-    /// The window's title.
+    fn entitle(&mut self, tx: &mut Tx) {
+        let title = self.title();
+        if self.titled != title {
+            tx.set_title(title.clone());
+            self.titled = title;
+        }
+    }
+
+    /// The window's title. The number in front is how much waits for the user, for whoever sees it in a list of windows.
     pub fn title(&self) -> String {
-        match self.page {
+        let page = match self.page {
             Page::Start => NAME.to_owned(),
             Page::Setup => format!("What agents have to work with - {NAME}"),
             Page::SetUp => format!("Set up - {NAME}"),
             Page::Accounts => format!("Accounts - {NAME}"),
             Page::Talk => format!("{} - {NAME}", self.store.projects.name(self.home())),
+        };
+        match ::projects::waiting(self) {
+            0 => page,
+            waiting => format!("({waiting}) {page}"),
         }
     }
 
@@ -1151,13 +1175,19 @@ impl App {
         unanswered.chain(missing).chain(written.flatten()).chain(approvals::trouble(self, session)).collect()
     }
 
+    /// Whether the person named the folder that the window was started in. The installed app starts each window in its own
+    /// copy, which is no project unless somebody works on it.
+    fn names_folder(&self) -> bool {
+        !self.by_chance && self.team.is_none()
+    }
+
     /// Puts the projects in order. That waits until all of them are known: the order stays as it is after that.
     pub fn arrange(&mut self) {
         if self.lists != (true, true) {
             return;
         }
         // Who starts the app in the folder of a project wants to see it, also one that they took off the list before.
-        if std::mem::take(&mut self.starts) && !self.by_chance {
+        if std::mem::take(&mut self.starts) && self.names_folder() {
             let around = self.store.projects.around(&self.directory).to_owned();
             projects::bring_back(self, &around);
         }
@@ -1167,7 +1197,7 @@ impl App {
         let drafts = drafts.chain(self.opened.iter().cloned());
         let mut open: HashSet<String> = drafts.collect();
         // Named or not, it is a project once the person opened it here or wrote in it.
-        let meant = open.remove(&around) || !self.by_chance;
+        let meant = open.remove(&around) || self.names_folder();
         let mut open: Vec<String> = open.into_iter().collect();
         open.sort_unstable();
         if meant {

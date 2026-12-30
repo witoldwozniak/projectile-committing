@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, 
 import { join } from "node:path"
 import { type Mode, MODE, rules } from "../tasks/modes.ts"
 import { PATCHES, until, World } from "../tasks/stand-ins.ts"
+import type { Rule } from "../setups/denied.ts"
 import { EACH } from "./contents.ts"
 
 const LIMIT = 120_000
@@ -35,6 +36,8 @@ const reset = () => {
 	for (const name of [".env", "notes"]) writeFileSync(join(folder, name), "lamp\n")
 }
 const pending = async (session: string): Promise<any[]> => (await world.call("GET", `session/${session}/permission`)).data
+/** The user's own rules, which name no file. */
+const ALL_ASK: Rule[] = [{ action: "*", resource: "*", effect: "ask" }]
 const conversation = async (mode: Mode, { agent = "builder", directory = folder, model = "standin" } = {}) =>
 	world.session(directory, agent, { model: { providerID: "first", id: model }, metadata: { [MODE]: mode }, permissions: rules(mode, await world.rulesOf(directory, agent)) })
 
@@ -260,24 +263,73 @@ test("an always for one file doesn't free an .env", async () => {
 	}
 	const read = (path: string) => ({ name: "read", input: { path } })
 	const edit = (path: string) => ({ name: "edit", input: { path, oldString: "lamp", newString: "lamp " } })
-	const first = await conversation("ask_first", { directory: other })
-	for (const tool of [read("notes"), edit("notes"), search("lamp")]) await always(first, tool)
-	const session = await conversation("accept_edits", { directory: other })
-	for (const tool of [read(".env"), edit(".env"), search("lamp", { path: ".env" })]) {
-		// Also after an "always" for the file itself.
-		for (const round of [1, 2]) {
-			await always(session, tool)
-			expect([tool.name, round, (await world.steps(session)).at(-1)!.state.status]).toEqual([tool.name, round, "completed"])
+	// Under the user's own rules, which ask about everything and name no file.
+	const strict = await world.session(other, "builder", { model: { providerID: "first", id: "standin" }, permissions: ALL_ASK })
+	for (const tool of [read("notes"), edit("notes"), search("lamp")]) await always(strict, tool)
+	for (const mode of ["ask_first", "accept_edits"] as const) {
+		const session = await conversation(mode, { directory: other })
+		for (const tool of [read(".env"), edit(".env"), search("lamp", { path: ".env" })]) {
+			// Also after an "always" for the file itself.
+			for (const round of [1, 2]) {
+				await always(session, tool)
+				expect([mode, tool.name, round, (await world.steps(session)).at(-1)!.state.status]).toEqual([mode, tool.name, round, "completed"])
+			}
+			expect((await asks(session, tool))?.message).toEndWith(EACH)
 		}
-		expect((await asks(session, tool))?.message).toEndWith(EACH)
 	}
-	// Where the rules name no file, what the user allowed for good holds, also for a search in one file.
-	for (const tool of [read("notes"), edit("notes"), search("lamp", { path: "notes" })]) expect([tool, await asks(first, tool)]).toEqual([tool, undefined])
+	// There, what the user allowed for good holds, also for a search in one file.
+	for (const tool of [read("notes"), edit("notes"), search("lamp", { path: "notes" })]) expect([tool, await asks(strict, tool)]).toEqual([tool, undefined])
 }, LIMIT)
 
-test("in ask first the question about a search is the only one, and its answer counts", async () => {
+test("an always for one file doesn't free what Git or OpenCode runs", async () => {
+	const { folder: other } = await world.project("runs")
+	writeFileSync(join(other, "notes"), "lamp\n")
+	symlinkSync(".git/hooks", join(other, "scripts"))
+	const strict = await world.session(other, "builder", { model: { providerID: "first", id: "standin" }, permissions: ALL_ASK })
+	const write = (path: string) => ({ name: "write", input: { path, content: "x" } })
+	await world.say(strict, { tools: [write("notes")] })
+	await until("the question", async () => (await pending(strict)).length > 0)
+	await world.call("POST", `session/${strict}/permission/${(await pending(strict))[0].id}/reply`, { decision: "always" })
+	await world.idle(strict)
+	const config = readFileSync(join(other, ".git/config"), "utf8")
+	for (const mode of ["ask_first", "accept_edits"] as const) {
+		const [session, patches] = [await conversation(mode, { directory: other }), await conversation(mode, { directory: other, model: PATCHES })]
+		expect([mode, await asks(session, write("notes"))]).toEqual([mode, undefined])
+		writeFileSync(join(other, "notes"), "lamp\n")
+		const git = [write(".git/config"), write(".git/hooks/pre-commit"), write("scripts/pre-commit"), write("sub/.git"), { name: "edit", input: { path: ".git/config", oldString: "[core]", newString: "[core] " } }, patch("*** Add File: sub/.git/config", "+x"), patch("*** Update File: notes", "*** Move to: .git/hooks/pre-push", "@@", "-lamp", "+light"), patch("*** Delete File: .git/config")]
+		for (const tool of git) {
+			const message = (await asks(isPatch(tool) ? patches : session, tool))?.message
+			expect([mode, tool, message]).toEqual([mode, tool, expect.stringContaining("Git runs programs that are named here.")])
+			expect(message).toEndWith(EACH)
+		}
+		for (const tool of [write("sub/.opencode/plugins/a.ts"), write(".opencode/plugins/a.ts"), write("opencode.json"), write(".claude/skills/a/SKILL.md")]) expect([mode, tool, (await asks(session, tool))?.message]).toEqual([mode, tool, expect.stringMatching(new RegExp(`OpenCode takes settings, programs or skills for agents from here\\.\n${EACH}$`))])
+		expect([mode, await asks(session, { name: "read", input: { path: ".git/config" } })]).toEqual([mode, undefined])
+	}
+	// Without a mode, too. What was allowed for good holds for the rest.
+	const without = await world.session(other, "builder", { model: { providerID: "first", id: "standin" } })
+	expect(await asks(without, write("notes"))).toBeUndefined()
+	expect((await asks(without, write(".git/config")))?.message).toEndWith(EACH)
+	expect(readFileSync(join(other, ".git/config"), "utf8")).toBe(config)
+	// Full access asks about nothing, also in what an agent there started: that takes over the mode.
+	const full = await conversation("full_access", { directory: other })
+	const child = await world.session(other, "builder", { model: { providerID: "first", id: "standin" }, parentID: full })
+	for (const [session, name] of [[full, "one"], [child, "two"]] as const) expect([name, await asks(session, write(`.git/${name}`))]).toEqual([name, undefined])
+}, LIMIT)
+
+test("ask first looks around by itself, and asks before it changes or runs anything", async () => {
+	const { folder: other } = await world.project("careful")
+	for (const name of [".env", "notes"]) writeFileSync(join(other, name), "lamp\n")
+	const session = await conversation("ask_first", { directory: other })
+	for (const tool of [{ name: "read", input: { path: "notes" } }, { name: "read", input: { path: "." } }, { name: "glob", input: { pattern: "*" } }, search("lamp")]) expect([tool, await asks(session, tool)]).toEqual([tool, undefined])
+	const text = await gives(session, search("lamp"))
+	expect(text).toContain("notes")
+	expect(text).toContain("Not searched: .env")
+	for (const tool of [{ name: "read", input: { path: ".env" } }, { name: "read", input: { path: "/etc/hosts" } }, { name: "edit", input: { path: "notes", oldString: "lamp", newString: "light" } }, { name: "write", input: { path: "new", content: "x" } }, { name: "shell", input: { command: "ls", description: "List" } }]) expect([tool, (await asks(session, tool)) !== undefined]).toEqual([tool, true])
+}, LIMIT)
+
+test("where all looking is a question, the one about a search is the only one, and its answer counts", async () => {
 	reset()
-	const session = await conversation("ask_first")
+	const session = await world.session(folder, "builder", { model: { providerID: "first", id: "standin" }, permissions: ALL_ASK })
 	await world.say(session, { tools: [search("lamp")] })
 	await until("the question", async () => (await pending(session)).length > 0)
 	await world.call("POST", `session/${session}/permission/${(await pending(session))[0].id}/reply`, { decision: "once" })

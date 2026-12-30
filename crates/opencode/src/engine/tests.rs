@@ -2143,3 +2143,62 @@ fn a_page_from_before_the_end_of_a_tool_does_not_start_it_again() {
     event(&mut code, "session.step.ended", json!({"assistantMessageID": "msg_2", "finish": "tool-calls"}));
     assert_eq!(state(window.hear(&mut code)), StepState::Done);
 }
+
+#[test]
+fn nobody_is_told_where_a_conversation_works_before_the_server_said_it() {
+    use types::Checkout;
+    let (mut opencode, asked) = opencode();
+    let at = |id: &str, directory: &str, created: i64, parent: Option<&str>| {
+        let place = json!({"directory": directory});
+        let time = json!({"created": created, "updated": created});
+        let info = json!({"id": id, "projectID": "p", "location": place, "time": time, "parentID": parent});
+        theirs::parse_session(&info)
+    };
+    let told = |opencode: &mut Opencode| -> Vec<(String, Checkout)> {
+        let sessions = opencode.poll().into_iter().filter_map(|update| match update {
+            Update::Session(info) => Some((info.id, info.checkout)),
+            _ => None,
+        });
+        // The last word about each counts.
+        let last: std::collections::BTreeMap<String, Checkout> = sessions.collect();
+        last.into_iter().collect()
+    };
+    let sessions = vec![
+        at("ses_a", "/plain", 1, None),
+        at("ses_b", "/clone", 2, None),
+        at("ses_c", "/tree", 3, None),
+        at("ses_d", "/thread", 4, Some("ses_a")),
+    ];
+    opencode.hear(Incoming::Sessions { sessions, epoch: 0 });
+    opencode.poll();
+    let plain = parse_project(&json!({"id": "p", "canonical": "/plain", "vcs": "git", "time": {}})).unwrap();
+    opencode.hear(Incoming::Projects(vec![plain.clone()]));
+    let known = |id: &str, checkout: Checkout| (id.to_owned(), checkout);
+    assert_eq!(told(&mut opencode), [known("ses_b", Checkout::Unknown), known("ses_c", Checkout::Unknown)]);
+    let asks = |opencode: &Opencode| -> Vec<String> {
+        asked.take(opencode).into_iter().filter(|asked| asked.starts_with("checkout")).collect()
+    };
+    // The newest first, and no thread: that belongs where its conversation does.
+    assert_eq!(asks(&opencode), ["checkouts of p: /tree /clone"]);
+
+    // Each answer counts when it comes.
+    opencode.hear_checkout("p", "/clone", Some("/clone"));
+    assert_eq!(told(&mut opencode), [known("ses_b", Checkout::In("/clone".into()))]);
+    let error = WireError::new("GET", "/api/location", WireKind::Shape("No.".into()));
+    opencode.hear_no_checkouts("p", error);
+    // Nothing stays out of sight: it stands under its own folder, which is true in any case.
+    let news = opencode.poll();
+    let says = |update: &Update| matches!(update, Update::Trouble(all) if all.iter().any(|one| one.contains("didn't say which project")));
+    assert!(news.iter().any(says), "{news:?}");
+    let stands = |update: &Update| matches!(update, Update::Session(info) if info.id == "ses_c" && info.checkout == Checkout::In("/tree".into()));
+    assert!(news.iter().any(stands), "{news:?}");
+    opencode.hear(Incoming::Projects(vec![plain.clone()]));
+    opencode.poll();
+    assert!(asks(&opencode).is_empty(), "not again and again");
+    // It is asked anew once the server is reached again. What it said before counts until then.
+    opencode.hear(Incoming::Reconnected);
+    opencode.hear(Incoming::Projects(vec![plain]));
+    let now = told(&mut opencode);
+    assert!(now.contains(&known("ses_b", Checkout::In("/clone".into()))), "{now:?}");
+    assert_eq!(asks(&opencode), ["checkouts of p: /tree /clone"]);
+}

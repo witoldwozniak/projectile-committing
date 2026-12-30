@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import type { Rule } from "./denied.ts"
+import { MODES, OWN } from "../tasks/modes.ts"
 import { Server } from "./stand-ins.ts"
 import { isOwn, type Known, refused, type Thread } from "./threads.ts"
 
@@ -32,7 +33,7 @@ async function call(session: string, tool: string, input: object) {
 
 test("an agent reaches no thread that may do more, no other project, and no role that it can't start", async () => {
 	const [one, two] = [server.project("reach-one"), server.project("reach-two")]
-	server.setups({ projects: { [one]: { tools: { gh: "never" } } } })
+	await server.setups({ projects: { [one]: { tools: { gh: "never" } } } })
 	const caller = await server.session(one, ASKS, "worker")
 	const free = await server.session(one, FREE, "worker")
 	const elsewhere = await server.session(two, ASKS, "worker")
@@ -99,13 +100,10 @@ const reach = (caller: ReturnType<typeof thread>, other: Thread) => {
 }
 
 test("the modes of the window are compared, and so is what is denied", async () => {
-	const modes = ["ask_first", "accept_edits", "full_access"]
-	for (const [mine, caller] of modes.entries())
-		for (const [its, mode] of modes.entries()) expect([caller, mode, (await reach(thread({ mode: caller }), thread({ mode }))) === undefined]).toEqual([caller, mode, its <= mine])
+	for (const [mine, caller] of MODES.entries())
+		for (const [its, mode] of MODES.entries()) expect([caller, mode, (await reach(thread({ mode: caller }), thread({ mode }))) === undefined]).toEqual([caller, mode, its <= mine])
 	// The same by their rules alone, as the window writes them (crates/opencode/src/permissions.rs), for a thread without a mode.
-	const asks = [rule("*", "*", "ask"), rule("question", "*", "allow")]
-	const looks = ["read", "glob", "grep", "edit"].map((action) => rule(action, "*", "allow"))
-	const written = [asks, [...asks, looks[0]!, rule("read", "*.env", "ask"), rule("read", "*.env.*", "ask"), rule("read", "*.env.example", "allow"), ...looks.slice(1)], FREE]
+	const written = MODES.map((mode) => OWN[mode])
 	const denies = rule("shell", "gh pr merge *", "deny")
 	for (const [mine, caller] of written.entries())
 		for (const [its, permissions] of written.entries()) expect([mine, its, (await reach(thread({ permissions: [...caller, denies] }), thread({ permissions: [...permissions, denies] }))) === undefined]).toEqual([mine, its, its <= mine])

@@ -2,10 +2,11 @@
 // does leaves its temporary home.
 
 import { createHmac } from "node:crypto"
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
+import { inFront, started } from "../../front/front.ts"
 import { mustRun, onFreePort } from "../../test-port.ts"
 import { marked, TOKEN } from "./ours.ts"
 import type { Rule } from "./tracker.ts"
@@ -29,6 +30,7 @@ export const PROGRAMS: Record<string, string> = {
 	protonvpn: `case "$*" in --version) echo "Proton VPN CLI 1.0.0";; info) echo "Account: 'None'";; *) echo "vpn did: $*";; esac`,
 	just: `case "$*" in --version) echo "just 1.48.0";; *--dump*) cat "$PWD/just.json";; *) echo "just did: $*"; [ "$1" != fail ];; esac`,
 	direnv: `if [ "$1" = version ]; then echo 2.37.0; exit; fi
+if [ "$1" = allow ]; then dirname "$2" >> "$STANDINS/allowed"; exit; fi
 [ "$1 $2" = "export json" ] || { echo "direnv did: $*"; exit; }
 grep -qxF "$PWD" "$STANDINS/allowed" 2>/dev/null || { echo "direnv: error $PWD/.envrc is blocked. Run \\\`direnv allow\\\` to approve its content" >&2; exit 1; }
 sed -n 's/^export \\([A-Z_]*\\)=\\(.*\\)$/"\\1": "\\2",/p' .envrc | tr -d '\\n' | sed 's/^/{/; s/,$/}/'`,
@@ -72,6 +74,9 @@ export class Server {
 	readonly rules: { id: string; revision: number; kind: "rule"; fields: Rule }[] = []
 	/** What the plugin told the user in the timeline. */
 	readonly events: { id: string; revision: number; kind: "event"; fields: object }[] = []
+	/** The id of each that it wanted to tell, and whether the tracker refuses all of them. */
+	readonly said: string[] = []
+	refuses = false
 	/** The sessions that the tracker was called for. */
 	readonly callers = new Set<string>()
 
@@ -156,9 +161,9 @@ export class Server {
 
 	async #serveOn(port: number, ours: boolean) {
 		this.#url = `http://127.0.0.1:${port}`
-		this.#process = Bun.spawn([join(import.meta.dir, "../../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", ...(this.#service ? ["--service"] : []), "--print-logs", "--port", String(port)], {
+		this.#process = Bun.spawn(started([join(import.meta.dir, "../../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", ...(this.#service ? ["--service"] : []), "--print-logs", "--port", String(port)]), {
 			cwd: this.home,
-			env: {
+			env: inFront({
 				PATH: `${join(this.home, "bin")}:${process.env.PATH}`,
 				HOME: this.home,
 				STANDINS: join(this.home, "standins"),
@@ -182,7 +187,7 @@ export class Server {
 						},
 					},
 				}),
-			},
+			}),
 			stdout: Bun.file(join(this.home, "server.log")),
 			stderr: Bun.file(join(this.home, "server-errors.log")),
 		})
@@ -220,8 +225,31 @@ export class Server {
 		return folder
 	}
 
-	setups(setups: { general?: object; projects?: Record<string, object> }) {
-		writeFileSync(join(this.home, ".config/projectile-committing/setups.json"), JSON.stringify(setups))
+	/** Where the setup stands for everybody to read. */
+	get setupFile() {
+		return join(this.home, ".config/projectile-committing/setups.json")
+	}
+
+	/** Sets it as the window does. */
+	async setups(setups: { general?: object; projects?: Record<string, object> }) {
+		const before = existsSync(this.setupFile) ? JSON.parse(readFileSync(this.setupFile, "utf8")) : {}
+		return this.rpc("take_setups", { before, setups })
+	}
+
+	/** The user reads the `.envrc` of a project and allows it in the window. */
+	async allow(project: string) {
+		const { file, mark } = (await this.look(project)).envrc
+		return this.rpc("allow_envrc", { file, mark }, project)
+	}
+
+	/** A call of the window, and what it is answered. */
+	async rpc(method: string, input: object, directory = this.home) {
+		let answer: any
+		// The plugin starts for each folder when it's first used.
+		await until("the plugin", async () => (answer = await this.call("POST", `rpc/projectile-committing.setups/${method}?location%5Bdirectory%5D=${encodeURIComponent(directory)}`, { input })).type !== "rpc.unavailable")
+		const { output, ...rest } = answer
+		if (!output) throw new Error(JSON.stringify(rest))
+		return output
 	}
 
 	standin(file: string, text = "") {
@@ -239,13 +267,8 @@ export class Server {
 		return text === "" ? { status: response.status } : { status: response.status, ...JSON.parse(text) }
 	}
 
-	async look(directory: string) {
-		let answer: any
-		// The plugin starts for each folder when it's first used.
-		await until("the plugin", async () => (answer = await this.call("POST", `rpc/projectile-committing.setups/look?location%5Bdirectory%5D=${encodeURIComponent(directory)}`, { input: {} })).type !== "rpc.unavailable")
-		const { output, ...rest } = answer
-		if (!output) throw new Error(JSON.stringify(rest))
-		return output
+	look(directory: string) {
+		return this.rpc("look", {}, directory)
 	}
 
 	async session(directory: string, permissions: { action: string; resource: string; effect: string }[] = [{ action: "*", resource: "*", effect: "allow" }], agent?: string): Promise<string> {
@@ -348,6 +371,9 @@ export class Server {
 		if (name === "list" && words.kind === "event") return list(this.events)
 		if (name === "list") return list(this.rules)
 		if (words.kind === "event") {
+			this.said.push(words.id)
+			// As the real one (`fits` in tracker/src/records.blood).
+			if (this.refuses || words.id.length > 128 || !/^event_[A-Za-z0-9]+$/.test(words.id)) return answer('The id of an event is "event_" and letters or digits.', true)
 			this.events.push({ id: words.id, revision: 1, kind: "event", fields: words.fields })
 			return answer(this.events.at(-1))
 		}

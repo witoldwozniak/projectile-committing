@@ -156,6 +156,7 @@ pub fn scenes() -> Vec<Scene> {
             draw,
         ),
         Scene::new("projects/usage", "Limits, banked resets, tokens and cost", (1300.0, 900.0), usage, draw),
+        Scene::new("projects/usage-phone", "The same on a phone", (375.0, 1100.0), usage_on_a_phone, page),
         Scene::new("projects/old-limits", "Limits that couldn't be read again", (1300.0, 500.0), old_limits, draw),
         Scene::new("projects/settings", "The settings", (1300.0, 1500.0), settings, draw),
         Scene::new("projects/palette", "The command palette", (1300.0, 800.0), palette, draw),
@@ -172,6 +173,7 @@ pub fn scenes() -> Vec<Scene> {
             clones,
             draw,
         ),
+        Scene::new("projects/loading", "It isn't known yet in which clone some agents work", WINDOW, loading, draw),
         Scene::new(
             "projects/removed",
             "A project was taken off the list while agents work there",
@@ -314,6 +316,20 @@ fn night(look: Look) -> Window {
 
 pub(crate) fn usage(look: Look) -> Window {
     let mut stage = project(look);
+    let model = |provider: &str, provider_name: &str, id: &str, name: &str| types::Model {
+        provider: provider.into(),
+        provider_name: provider_name.into(),
+        id: id.into(),
+        name: name.into(),
+        ..types::Model::default()
+    };
+    let models = vec![
+        model("claude", "Claude", "large", "Large 5.1"),
+        model("claude-api", "Claude through a key", "large", "Large 5.1"),
+        model("chatgpt", "ChatGPT", "wide", "Wide 7"),
+    ];
+    let catalog = Ok(types::Catalog { models, ..types::Catalog::default() });
+    stage.hear(Update::Catalog { directory: sample::folder("Lighthouse"), catalog });
     recordings::usage().into_iter().for_each(|told| match told.update {
         update @ Update::Limits(_) => stage.hear(update),
         Update::Usage { spent, .. } => {
@@ -325,6 +341,18 @@ pub(crate) fn usage(look: Look) -> Window {
         _ => {}
     });
     stage.place = Place::Usage;
+    stage
+}
+
+fn usage_on_a_phone(look: Look) -> Window {
+    let mut stage = usage(look.for_touch());
+    let mut plans = stage.store.plans.clone().expect("the recording has limits");
+    plans.retain(|plan| plan.provider != "garden");
+    // Nothing is used up, and the longest limit lasts.
+    for (limit, percent) in plans[0].limits.iter_mut().zip([42.0, 38.0, 55.0]) {
+        (limit.percent, limit.used_up) = (Some(percent), false);
+    }
+    stage.hear(Update::Limits(plans));
     stage
 }
 
@@ -639,7 +667,7 @@ pub(crate) fn clones(look: Look) -> Window {
         id: id.into(),
         title: title.into(),
         directory: directory.into(),
-        checkout: Some("/copies/garden".into()),
+        checkout: types::Checkout::In("/copies/garden".into()),
         ..of.clone()
     };
     stage.hear(Update::Session(Box::new(at("ses_copy", "coordinator", "/copies/garden"))));
@@ -647,6 +675,17 @@ pub(crate) fn clones(look: Look) -> Window {
     stage.arrange();
     stage.place = Place::Session("ses_tree".into());
     poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// The server started anew, and hasn't said yet where the conversations in worktrees belong.
+pub(crate) fn loading(look: Look) -> Window {
+    let mut stage = clones(look);
+    let mut tree = stage.store.session("ses_tree").expect("it was just told").clone();
+    tree.checkout = types::Checkout::Unknown;
+    stage.hear(Update::Session(Box::new(tree)));
+    stage.place = Place::Session("ses_copy".into());
+    stage.arrange();
     stage
 }
 

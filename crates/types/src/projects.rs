@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Session;
+use crate::{Checkout, Session};
 
 /// A repository that the harness knows.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,10 +75,19 @@ impl Projects {
     /// repository is a project of its own, as is every folder that the user opened as one.
     pub fn home<'a>(&'a self, session: &'a Session) -> &'a str {
         let project = session.project.as_ref().and_then(|id| self.known.iter().find(|p| p.id == *id));
-        let told = session.checkout.as_deref().or(project.map(|p| &*p.directory));
+        let told = match &session.checkout {
+            Checkout::In(checkout) => Some(checkout.as_str()),
+            Checkout::Own | Checkout::Unknown => project.map(|p| &*p.directory),
+        };
         // What the user opened may also hold other repositories, and worktrees that agents made.
         let counts = |opened: &&str| *opened == session.directory || told.is_none_or(|told| is_in(told, opened));
         self.opened(&session.directory).filter(counts).or(told).unwrap_or(&session.directory)
+    }
+
+    /// Whether it is known that `session` works in the project that [`Projects::home`] names. Until then it stands under none:
+    /// its agent may change another clone.
+    pub fn is_placed(&self, session: &Session) -> bool {
+        session.checkout != Checkout::Unknown || self.opened(&session.directory) == Some(&session.directory)
     }
 
     /// The nearest folder around `directory` that the user opened as a project.
@@ -135,8 +144,13 @@ impl Projects {
     /// Shows the projects of `conversations`, the folders in `open` and those that were added, without the removed ones. A new one goes to the end, the latest used first.
     pub fn arrange<'a>(&mut self, conversations: impl Iterator<Item = &'a Session>, open: &[String]) {
         let mut conversations: Vec<&Session> = conversations.collect();
+        conversations.retain(|info| self.is_placed(info));
         conversations.sort_by_key(|info| std::cmp::Reverse(info.active()));
-        self.checkouts = conversations.iter().filter_map(|info| info.checkout.clone()).collect();
+        let checkouts = conversations.iter().filter_map(|info| match &info.checkout {
+            Checkout::In(checkout) => Some(checkout.clone()),
+            Checkout::Own | Checkout::Unknown => None,
+        });
+        self.checkouts = checkouts.collect();
         let added = self.decided.added.iter().map(|folder| self.around(folder).to_owned());
         let homes =
             conversations.iter().map(|info| self.home(info).to_owned()).chain(open.iter().cloned()).chain(added);
@@ -168,6 +182,16 @@ impl Projects {
                 let place = if several.len() == homes.len() { above(home) } else { (*home).clone() };
                 told.insert((*home).clone(), format!("{} ({place})", self.short_name(home)));
             }
+        }
+        // The user may have called another one just that.
+        let taken = |name: &String, home: &String| {
+            self.order.iter().any(|other| other != home && self.short_name(other).to_lowercase() == name.to_lowercase())
+        };
+        let whole: Vec<String> =
+            told.iter().filter(|(home, name)| taken(name, home)).map(|(home, _)| home.clone()).collect();
+        for home in whole {
+            let name = format!("{} ({home})", self.short_name(&home));
+            told.insert(home, name);
         }
         self.told_apart = told;
     }
@@ -227,7 +251,7 @@ mod tests {
         // The harness has one folder for all of them.
         projects.listed(vec![project("p", "/work/plain")]);
         let at = |id: &str, directory: &str, checkout: Option<&str>| Session {
-            checkout: checkout.map(str::to_owned),
+            checkout: checkout.map_or(Checkout::Own, |checkout| Checkout::In(checkout.to_owned())),
             ..session(id, Some("p"), directory, 1)
         };
         let sessions = [
@@ -259,6 +283,12 @@ mod tests {
         projects.arrange([].into_iter(), &open(&["/a/work/app", "/b/work/app"]));
         assert_eq!(names(&projects), ["app (/a/work/app)", "app (/b/work/app)"]);
         assert_eq!(projects.own_name("/a/work/app"), "app", "agents know it by its own");
+        // The user calls another one like that.
+        let given = HashMap::from([("/lamp".to_owned(), "app (work)".to_owned())]);
+        projects.decide(Decided { names: given, ..Decided::default() });
+        projects.arrange([].into_iter(), &open(&["/work/app", "/old/app", "/lamp"]));
+        assert_eq!(names(&projects), ["app (/work/app)", "app (old)", "app (work)"]);
+        projects.decide(Decided::default());
         projects.arrange([].into_iter(), &open(&["/a/work/app"]));
         assert_eq!(names(&projects), ["app"]);
     }

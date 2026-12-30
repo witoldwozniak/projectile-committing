@@ -56,7 +56,8 @@ fn whoever_removes_a_project_hears_of_its_agents_and_still_gets_what_they_ask() 
     let mut drawn = taken_off(home, start(Look::dark()));
     let said = words(&mut drawn);
     assert!(said.contains("still working there") && said.contains("what needs you comes to Home"), "{said}");
-    assert_eq!(waiting(&drawn.state), waits, "nothing that waits is lost");
+    let failed = goings_of(&drawn.state, home, types::State::Failed).len();
+    assert_eq!(waiting(&drawn.state), waits + failed, "nothing that waits is lost, and what failed is said here now");
     assert!(!drawn.state.done.iter().any(|done| matches!(done, Done::Sent(Command::Stop { .. }))));
 }
 
@@ -187,7 +188,7 @@ fn what_the_user_wrote_in_a_removed_project_still_waits_on_home() {
         list::remove(&mut stage, &home, &mut Tx::default());
     }
     assert!(written(&stage));
-    assert_eq!(waiting(&stage), before);
+    assert!(waiting(&stage) >= before);
 }
 
 #[test]
@@ -239,6 +240,7 @@ fn a_folder_is_added_by_its_name() {
     press(&mut drawn, Key::Enter, Mods::NONE);
     assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New(found.clone()))));
     assert!(drawn.state.part.finder.is_none());
+    assert!(!words(&mut drawn).contains("has no Git"), "this folder is in a repository");
 
     // A name that nothing has is refused, and says where it was looked for.
     drawn.update(|s, tx| finder::open(s, Mode::Folder, tx));
@@ -296,6 +298,12 @@ fn a_project_whose_folder_is_gone_says_so_and_goes_on_in_the_new_one() {
     let (old, new) = (folder("Lighthouse"), env!("CARGO_MANIFEST_DIR").to_owned());
     let mut stage = crate::scenes::folder_gone(Look::dark());
     list::rename(&mut stage, &old, "The tower");
+    list::add(&mut stage, &old);
+    // The user isn't in the latest one.
+    let of = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
+    let later = types::Session { id: "ses_later".into(), idle: Some(stage.now), created: stage.now, agent: None, ..of };
+    stage.hear(Update::Session(Box::new(later)));
+    assert_eq!(stage.store.conversations(&old)[0].id, "ses_later");
     let at = homes_of(&stage).iter().position(|home| *home == old);
     let begun: Vec<String> = stage.store.conversations(&old).iter().map(|info| info.id.clone()).collect();
     assert!(!begun.is_empty());
@@ -318,6 +326,7 @@ fn a_project_whose_folder_is_gone_says_so_and_goes_on_in_the_new_one() {
     assert_eq!(stage.store.projects.name(&new), "The tower");
     let kept = stage.part.kept();
     assert!(!kept.places.contains_key(&old) && kept.places.contains_key(&new) && kept.colors.contains_key(&new));
+    assert!(!kept.added.contains_key(&old) && kept.added.contains_key(&new), "the old one doesn't come back");
     assert_eq!(at, Some(0), "it stands first in the sample");
     assert_eq!(kept.shown(&[new.clone(), folder("Harbor")])[0], Item::Project(new), "and still does");
 }
@@ -336,6 +345,36 @@ fn an_old_conversation_can_go_on_in_the_folder_of_its_project() {
     click(&mut drawn, "work-in-project");
     let goes = Command::WorkIn { session: LIGHTHOUSE_COORDINATOR.into(), directory: home };
     assert_eq!(drawn.state.done.last(), Some(&Done::Sent(goes)));
+}
+
+/// A task's worktree goes with it, and nobody is asked to look for that.
+#[test]
+fn a_thread_whose_worktree_is_gone_says_nothing_of_it() {
+    let mut stage = project(Look::dark());
+    let thread = stage.store.sessions().find(|info| info.parent.is_some()).unwrap().clone();
+    let there = types::Session { directory: "/trees/done".into(), ..thread.clone() };
+    stage.hear(Update::Session(Box::new(there)));
+    stage.part.folders.insert("/trees/done".into(), OnDisk::Gone);
+    assert!(folder_note(&stage, &thread.id).is_none());
+}
+
+#[test]
+fn git_can_begin_later_from_the_menu() {
+    for (is, has) in
+        [(OnDisk::There { git: false }, true), (OnDisk::There { git: true }, false), (OnDisk::Unknown, false)]
+    {
+        let mut stage = start(Look::dark());
+        stage.part.folders.insert("/work/garden".into(), is);
+        let mut drawn = drawn(stage);
+        let garden = menu::Of::Project("/work/garden".into());
+        drawn.update(|s, tx| menu::open(s, garden, "project-/work/garden".into(), rune::Side::Right, tx));
+        settle(&mut drawn);
+        assert_eq!(drawn.presented("menu-start-git").is_some(), has, "{is:?}");
+        if has {
+            click(&mut drawn, "menu-start-git");
+            assert_eq!(drawn.state.done.last(), Some(&Done::Said("Starts Git in /work/garden".into())));
+        }
+    }
 }
 
 /// The disk answers later than the letter is typed.
@@ -358,4 +397,62 @@ fn folders_that_are_found_later_are_drawn_at_once() {
         }
     }
     panic!("nothing was drawn: {}", words(&mut drawn));
+}
+
+/// On the list its project would say it.
+#[test]
+fn what_failed_or_was_not_sent_in_a_removed_project_comes_to_home() {
+    let home = folder("Lighthouse");
+    let mut stage = start(Look::dark());
+    let unsent = types::Draft {
+        session: LIGHTHOUSE_COORDINATOR.into(),
+        directory: home.clone(),
+        words: Some("Paint the door.".into()),
+        unsent: true,
+        was_in: None,
+        replaces: false,
+    };
+    stage.drafts.push(unsent);
+    let failed = goings_of(&stage, &home, types::State::Failed);
+    assert!(!failed.is_empty(), "one failed in the sample");
+    let before = waiting(&stage);
+    list::remove(&mut stage, &home, &mut Tx::default());
+    assert_eq!(waiting(&stage), before + 1 + failed.len());
+    let mut drawn = drawn(stage);
+    let said = words(&mut drawn);
+    assert!(said.contains("Your message wasn't sent") && said.contains("The agent failed"), "{said}");
+    click(&mut drawn, &format!("waits-{LIGHTHOUSE_COORDINATOR}"));
+    assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::Session(LIGHTHOUSE_COORDINATOR.into()))));
+    drawn.update(|s, _| list::undo(s, &home));
+    assert_eq!(waiting(&drawn.state), before, "the project says it again");
+}
+
+fn goings_of(s: &Window, home: &str, state: types::State) -> Vec<String> {
+    let ours = s.store.sessions().filter(|info| doing::home_of(s, &info.id) == Some(home));
+    let ours = ours.filter(|info| doing::state(s, &info.id) == state && doing::fresh(s, &info.id));
+    ours.map(|info| info.id.clone()).collect()
+}
+
+#[test]
+fn a_note_with_undo_stays_longer_than_others() {
+    let mut drawn = drawn(start(Look::dark()));
+    drawn.update(|s, tx| list::remove(s, "/work/garden", tx));
+    let seconds = |drawn: &mut Runtime<Window>, seconds: usize| {
+        (0..60 * seconds).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        drawn.presented("undo-removed-/work/garden").is_some()
+    };
+    assert!(seconds(&mut drawn, 18));
+    assert!(!seconds(&mut drawn, 3));
+}
+
+/// Nobody may take a conversation for one of a project before it is known where its agent works.
+#[test]
+fn what_is_not_known_yet_stands_under_no_project() {
+    let mut drawn = drawn(crate::scenes::loading(Look::dark()));
+    let said = words(&mut drawn);
+    assert!(said.contains("Loading more conversations") && !said.contains("paths"), "{said}");
+    let none = |s: &Window, home: &str| !s.store.conversations(home).iter().any(|info| info.id == "ses_tree");
+    assert!(none(&drawn.state, "/work/garden") && none(&drawn.state, "/copies/garden"));
+    assert!(!homes_of(&drawn.state).contains(&"/trees/garden-paths".to_owned()), "nor is it a project");
+    assert!(!drawn.state.store.is_loading("/work/harbor"), "that one is known");
 }

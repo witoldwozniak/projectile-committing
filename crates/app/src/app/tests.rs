@@ -1385,15 +1385,18 @@ fn a_click_on_one_clone_never_opens_a_conversation_of_another() {
     hear(&mut app, Incoming::Projects(vec![parse_project(&plain).unwrap()]));
     let all = vec![there("ses_plain", "/plain"), there("ses_clone", "/clone")];
     hear(&mut app, Incoming::Sessions { sessions: all, epoch: 0 });
-    // At first nobody knows it, and the window remembers the conversation for the wrong project.
+    // At first nobody knows where it belongs, and it stands under no project.
     app.go(Place::Session("ses_clone".into()), &mut Tx::default());
-    assert_eq!(app.home(), "/plain");
+    assert_eq!(app.home(), "/clone");
+    assert!(!app.store.projects.order().contains(&"/clone".to_owned()) && app.store.is_loading("/plain"));
+    assert_eq!(app.store.conversations("/plain").len(), 1);
     app.go(Place::Home, &mut Tx::default());
     app.agents.hear_checkout("p", "/clone", Some("/clone"));
     listen(&mut app);
     let mut order = app.store.projects.order().to_vec();
     order.sort_unstable();
     assert_eq!(order, ["/clone", "/plain", "/work"], "each has an icon");
+    assert!(!app.store.is_loading("/plain"));
     for (home, session) in [("/plain", "ses_plain"), ("/clone", "ses_clone"), ("/plain", "ses_plain")] {
         app.go(Place::Project(home.into()), &mut Tx::default());
         assert_eq!((app.here(), app.home()), (session, home));
@@ -1402,6 +1405,56 @@ fn a_click_on_one_clone_never_opens_a_conversation_of_another() {
     app.go(Place::New("/clone".into()), &mut Tx::default());
     let new = app.here().to_owned();
     assert_eq!((app.directory_of(&new), app.home()), (Some("/clone"), "/clone"));
+}
+
+/// After a start it takes seconds until the server has said where each conversation works, and it may fail to.
+#[test]
+fn until_a_clone_is_known_nobody_is_led_into_it_and_no_words_go_astray() {
+    let begin = || {
+        let mut app = app();
+        let plain = json!({"id": "p", "canonical": "/plain", "vcs": "git", "time": {}});
+        hear(&mut app, Incoming::Projects(vec![parse_project(&plain).unwrap()]));
+        let place = json!({"directory": "/clone"});
+        let time = json!({"created": 9, "updated": 9});
+        let info = json!({"id": "ses_clone", "projectID": "p", "title": "a", "location": place, "time": time});
+        hear(&mut app, Incoming::Sessions { sessions: vec![parse_session(&info)], epoch: 0 });
+        app
+    };
+    let mut app = begin();
+    app.go(Place::Project("/plain".into()), &mut Tx::default());
+    assert_ne!(app.here(), "ses_clone", "its agent works elsewhere, maybe");
+    let here = app.here().to_owned();
+    assert_eq!(app.directory_of(&here), Some("/plain"));
+    // Nor when the window was in it before.
+    app.go(Place::Session("ses_clone".into()), &mut Tx::default());
+    app.go(Place::Project("/plain".into()), &mut Tx::default());
+    assert_ne!(app.here(), "ses_clone");
+    // The server says that it is in the project's own checkout after all.
+    app.agents.hear_checkout("p", "/clone", None);
+    listen(&mut app);
+    app.go(Place::Session("ses_clone".into()), &mut Tx::default());
+    app.go(Place::Home, &mut Tx::default());
+    app.go(Place::Project("/plain".into()), &mut Tx::default());
+    assert_eq!(app.here(), "ses_clone");
+
+    for fails in [false, true] {
+        let mut app = begin();
+        if fails {
+            let why = WireError::new("GET", "/api/worktree", WireKind::Shape("No.".into()));
+            app.agents.hear_no_checkouts("p", why);
+            listen(&mut app);
+            let says = |app: &App| app.trouble().iter().any(|says| says.contains("didn't say which project"));
+            assert!(says(&app), "{:?}", app.trouble());
+            hear(&mut app, Incoming::Reconnected);
+            assert!(!says(&app), "it is asked again");
+        }
+        app.go(Place::Session("ses_clone".into()), &mut Tx::default());
+        app.writing_mut().edit = TextEdit::new("Change the clone");
+        app.note_known();
+        delete(&mut app, "ses_clone");
+        let words = app.text_box.state.drafts().find(|draft| draft.unarrived_text() == "Change the clone");
+        assert_eq!(words.map(|draft| &*draft.directory), Some("/clone"), "failed: {fails}");
+    }
 }
 
 /// What the version before kept for a window with two clones of a repository: the server named only the first one, so the
@@ -1430,6 +1483,30 @@ impl opencode::Computer for Here {
     fn started(&self, _: u32, _: &str) -> Option<types::Time> {
         None
     }
+}
+
+#[test]
+fn only_what_worked_in_a_clone_is_mended() {
+    let folder = crate::kept::tests::nowhere();
+    let at = |name: &str| folder.join(name).to_str().unwrap().to_owned();
+    std::fs::create_dir_all(folder.join("plain/.git")).unwrap();
+    std::fs::create_dir_all(folder.join("clone/.git")).unwrap();
+    std::fs::create_dir_all(folder.join("clone/src")).unwrap();
+    std::fs::create_dir_all(folder.join("plain/src")).unwrap();
+    std::fs::create_dir_all(folder.join("tree")).unwrap();
+    std::fs::write(folder.join("tree/.git"), "gitdir: elsewhere").unwrap();
+    let mut app = app();
+    app.agents = opencode::testing::opencode().0.on_computer(std::sync::Arc::new(Here));
+    for (name, right) in [("clone", "clone"), ("clone/src", "clone/src"), ("tree", "plain"), ("plain/src", "plain")] {
+        let mut draft = Draft::new("ses_old".into(), at(name));
+        draft.begin();
+        draft.know(Known { name: None, folder: at("plain") });
+        app.text_box.state.insert(draft);
+        app.mend_clones();
+        assert_eq!(app.text_box.state.draft("ses_old").unwrap().known().unwrap().folder, at(right), "{name}");
+        app.text_box.state.remove("ses_old");
+    }
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
@@ -1489,17 +1566,26 @@ fn what_the_version_before_kept_goes_to_the_right_clone_and_nothing_is_lost() {
 
 #[test]
 fn a_project_that_was_taken_off_the_list_comes_back_only_for_who_asks_for_it() {
-    let begins = |by_chance: bool| {
+    let begins = |by_chance: bool, team: bool| {
         let mut app = app();
         app.by_chance = by_chance;
+        app.opened_by(team.then(|| crate::team::Team::gone("/nowhere".into())), None);
         let removed = serde_json::json!({ "removed": { "/work": 1, "/lamp": 1 }, "added": { "/new": 1 } });
         host::Host::keep(&mut app, ::projects::PART, removed);
         ::projects::poll(&mut app, &mut Tx::default());
         arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
         app
     };
-    assert_eq!(begins(true).store.projects.order(), ["/new"], "what goes on in one doesn't bring it back");
-    let mut app = begins(false);
+    assert_eq!(begins(true, false).store.projects.order(), ["/new"], "what goes on in one doesn't bring it back");
+    assert_eq!(begins(false, true).store.projects.order(), ["/new"], "the team names a folder that nobody asked for");
+    // Also when it was never on the list.
+    let mut installed = app();
+    installed.opened_by(Some(crate::team::Team::gone("/nowhere".into())), None);
+    arrive(&mut installed, vec![session("ses_a", None, "/lamp", 1)]);
+    assert_eq!(installed.store.projects.order(), ["/lamp"]);
+    knows(&mut installed, session("ses_b", None, "/work", 2));
+    assert!(installed.store.projects.order().contains(&"/work".to_owned()), "somebody works on it");
+    let mut app = begins(false, false);
     assert_eq!(app.store.projects.order(), ["/work", "/new"], "the window was started in it");
     ::projects::add_project(&mut app, "/lamp");
     let mut order = app.store.projects.order().to_vec();
@@ -1548,7 +1634,8 @@ fn the_server_looks_at_folders_anew_only_while_nothing_waits() {
 #[test]
 fn a_moved_project_leaves_nothing_in_the_old_folder() {
     use ::projects::ProjectsHost as _;
-    let (mut app, asked) = asking();
+    // The window was started in it.
+    let (mut app, asked) = asking_in("/old", false);
     let (tracker, told) = Told::new();
     app.tracker = Box::new(tracker);
     arrive(&mut app, vec![session("ses_a", None, "/old", 1)]);
@@ -3329,23 +3416,72 @@ fn a_sign_in_opens_a_terminal_beside_a_conversation() {
     assert!(asked.contains(&format!("terminal {ROOT} Sign in to gh: gh auth login")), "{asked:?}");
 }
 
+/// The plugin stands in for itself here: it writes the files and answers.
 #[test]
-fn a_setup_is_stored_and_a_change_from_elsewhere_is_said() {
+fn a_setup_is_stored_by_the_plugin_and_a_change_from_elsewhere_is_said() {
     use ::tools::ToolsHost as _;
     let (mut app, _, folder) = on_setup();
-    let mut setups = app.setups().clone();
-    setups.general.tools.insert("gh".into(), types::Reach::Never);
+    let example: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../format/setups/take_setups.json")).unwrap();
+    let input = &example["request"]["input"];
+    let [before, wanted] = ["before", "setups"].map(|name| input[name].clone());
+    let put = |name: &str, setups: &serde_json::Value| std::fs::write(folder.join(name), setups.to_string()).unwrap();
+    let asked = |app: &App| {
+        let last = app.asked.iter().rev().find_map(|(ticket, command)| match command {
+            Command::Setups { method, input, .. } if method != "look" => Some((*ticket, method.clone(), input.clone())),
+            _ => None,
+        });
+        last.expect("the plugin was asked")
+    };
+    let answers = |app: &mut App, ticket, answer| {
+        let update = Update::Setups { ticket: Some(ticket), directory: "/".into(), answer };
+        crate::parts::tools::hear(app, &update, &mut Tx::default());
+    };
+    put("setups.json", &before);
+    app.tools = crate::parts::tools::Part::new(&folder);
+    let setups: types::Setups = serde_json::from_value(wanted.clone()).unwrap();
     app.change_setups(setups.clone());
+    // It shows at once, and the file is the plugin's.
     assert_eq!((app.problem.clone(), app.setups()), (None, &setups));
-    let file = folder.join("setups.json");
-    assert!(std::fs::read_to_string(&file).unwrap().contains("never"));
-    std::fs::write(&file, r#"{"general": {"tools": {"gh": "freely"}}}"#).unwrap();
+    let (first, method, sent) = asked(&app);
+    let same = |one: &serde_json::Value| serde_json::from_value::<types::Setups>(one.clone()).unwrap();
+    assert_eq!(method, "take_setups");
+    assert_eq!((same(&sent["before"]), same(&sent["setups"])), (same(&before), same(&wanted)));
+    assert_eq!(std::fs::read_to_string(folder.join("setups.json")).unwrap(), before.to_string());
+    // Two more before it answered: the last one goes when the first is stored, and says what it began from.
+    let mut later = setups.clone();
+    for reach in [types::Reach::Freely, types::Reach::AlwaysAsk] {
+        later.general.tools.insert("cf".into(), reach);
+        app.change_setups(later.clone());
+    }
+    assert_eq!((asked(&app).0, app.setups()), (first, &later));
+    put("setups.json", &wanted);
+    answers(&mut app, first, Ok(json!({})));
+    let (second, _, sent) = asked(&app);
+    assert!(second != first);
+    assert_eq!((same(&sent["before"]), same(&sent["setups"]), app.setups()), (setups.clone(), later.clone(), &later));
+    // One that isn't stored doesn't show, and the user hears why.
+    answers(&mut app, second, Err(types::agents::DisplayRefusal::Refused("It was changed elsewhere.".into())));
+    assert_eq!((app.problem.take().unwrap().as_str(), app.setups()), ("It was changed elsewhere.", &setups));
+
+    put("setups.outside.json", &before);
     app.tools = crate::parts::tools::Part::new(&folder);
     // Wherever the user is.
     app.go(Place::Session(ROOT.into()), &mut Tx::default());
     let said = app.chat_trouble().join(" ");
-    assert!(said.contains("Something other than this app changed") && said.contains("tools > gh"), "{said}");
+    assert!(said.contains("Something outside the app changed") && said.contains("tools > gh"), "{said}");
+    assert_eq!(app.setups(), &setups);
+    // Nothing is changed over it.
+    app.change_setups(later);
+    assert!(app.problem.take().unwrap().contains("Decide about that first"));
+    app.keep_it();
+    assert_eq!(same(&asked(&app).2["setups"]), same(&before));
+    app.tools = crate::parts::tools::Part::new(&folder);
     app.put_back();
+    let (third, method, _) = asked(&app);
+    assert_eq!((method.as_str(), app.setups()), ("leave_setups", &setups));
+    std::fs::remove_file(folder.join("setups.outside.json")).unwrap();
+    answers(&mut app, third, Ok(json!({})));
     assert_eq!((app.setups(), app.tools.trouble()), (&setups, None));
     std::fs::remove_dir_all(folder).unwrap();
 }
@@ -4599,6 +4735,27 @@ fn what_was_typed_is_there_after_a_kill() {
     assert_eq!(edited(&mut next, "a.md").text(), "one\nbefore the kill\n");
 }
 
+/// Whoever looks at a list of windows sees that something waits.
+#[test]
+fn the_title_says_how_much_waits_for_the_user() {
+    let mut app = app();
+    arrive(&mut app, vec![session("ses_a", None, "/work", 1)]);
+    app.open("ses_a", &mut Tx::default());
+    let quiet = app.title();
+    assert!(!quiet.starts_with('('), "{quiet}");
+    let asked = |id: &str| types::Request {
+        id: id.into(),
+        session: Some("ses_a".into()),
+        directory: None,
+        ask: types::Ask::Approval(types::Approval { action: "shell".into(), ..Default::default() }),
+    };
+    for (count, id) in [(1, "per_1"), (2, "per_2")] {
+        app.know(Update::Asked(asked(id)));
+        app.poll(0.0, &mut Tx::default());
+        assert_eq!(app.titled, format!("({count}) {quiet}"));
+    }
+}
+
 /// The first message can be on its way for a while, and the server knows of no conversation yet.
 #[test]
 fn only_the_first_conversation_of_a_project_begins_as_general() {
@@ -4619,7 +4776,19 @@ fn only_the_first_conversation_of_a_project_begins_as_general() {
     assert_eq!(app.name(&next), "New conversation");
     say(&mut app, "And the pier.");
     assert_eq!(begun_as(&app), None);
+    // Two that hold words which nobody sent.
     app.open_new("/elsewhere".into(), &mut Tx::default());
+    app.writing_mut().edit = TextEdit::new("A boat");
+    let written = app.here().to_owned();
+    let later = app.start_draft("/elsewhere".into());
+    for words in ["", "A pier"] {
+        app.text_box.state.draft_mut(&later).unwrap().edit = TextEdit::new(words);
+        assert_eq!((app.starts_as(&written).as_deref(), app.starts_as(&later)), (Some("general"), None), "{words}");
+    }
+    // The first one is empty now, so the one with words is the first that goes out.
+    app.text_box.state.draft_mut(&written).unwrap().edit = TextEdit::new("");
+    assert_eq!((app.starts_as(&written), app.starts_as(&later).as_deref()), (None, Some("general")));
+    app.text_box.state.draft_mut(&written).unwrap().edit = TextEdit::new("A boat");
     say(&mut app, "Something else.");
     assert_eq!(begun_as(&app).as_deref(), Some("general"));
 }
@@ -4703,6 +4872,31 @@ fn a_new_name_is_written_in_its_field_and_nowhere_else() {
             assert!(has(&drawn, &format!("text-box-{chat}")) && renamed(&drawn).is_empty(), "{chat} {between}");
             // So that the next click is a first one again.
             frames(&mut drawn, 60);
+        }
+    }
+    // Without room for the channels they close with the first click, over the messages or over the text box.
+    for (height, letter) in [(900.0, "a"), (400.0, "b"), (300.0, "c")] {
+        for chat in [ROOT, "ses_other"] {
+            drawn.set_viewport((640.0, height), 1.0);
+            frames(&mut drawn, 60);
+            host::click(&mut drawn, "show-channels");
+            frames(&mut drawn, 60);
+            let (x, y) = drawn.find(&format!("channel-{chat}")).unwrap();
+            drawn.state.asked.clear();
+            for _ in 0..2 {
+                drawn.pointer_down(x, y);
+                drawn.pointer_up(x, y);
+                frames(&mut drawn, 3);
+            }
+            press(&mut drawn, rune::Key::Text("N".into()));
+            // Now there is room.
+            drawn.set_viewport((1300.0, 900.0), 1.0);
+            frames(&mut drawn, 30);
+            press(&mut drawn, rune::Key::Text(letter.into()));
+            assert!(has(&drawn, &format!("rename-heading-{chat}")), "{chat} {height}");
+            press(&mut drawn, rune::Key::Enter);
+            assert_eq!(renamed(&drawn), [(chat.to_owned(), format!("N{letter}"))]);
+            assert_eq!(texts(&drawn), ["half a thought", "the other one"], "{chat} {height}");
         }
     }
     assert_eq!(texts(&drawn), ["half a thought", "the other one"]);

@@ -5,13 +5,18 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 
 ## Requests and tasks
 
-- In "accept edits", a link inside the project that leads out is asked about like the place it leads to. That is a help and no
+- In "ask first" and "accept edits", a link inside the project that leads out is asked about like the place it leads to. That is a help and no
   wall: somebody can change the link right after the look, a hard link can't be told from the file, and a server without the
   team's plugins goes by the path as it is written ([more](../team/config/links/README.md)).
-- In "accept edits", a search leaves out files such as `.env`, and one in such a file by its name is asked about, like each
-  change to them. A conversation without a mode lets an agent change them, and an edit tells whether the text that it replaces
-  is in them. "Always allow" for another file doesn't free them, except in "ask first". Whoever has secrets in
-  such a file picks "ask first", and no "Always allow" for reading, editing or searching there.
+- In "ask first" and "accept edits", a search leaves out files such as `.env`, and one in such a file by its name is asked about, like
+  each change to them. "Always allow" for another file doesn't free them there. A conversation without a mode lets an agent
+  change them, and an edit tells whether the text that it replaces is in them. Whoever has secrets in such a file picks a mode.
+- Before an agent changes what Git or OpenCode takes programs, settings or skills from, such as `.git/config`, you are asked each time,
+  but not in "full access". Other files that can run something once somebody uses them, such as `package.json` or a `justfile`, and
+  instructions such as `AGENTS.md` count as any other file ([more](../team/config/links/README.md#what-an-always-doesnt-free)).
+- What agents may use is changed only in the window. When a program changes the file while the app is off, the app asks at the next start,
+  and the stricter of both counts until then. A program that also changes OpenCode's database while the app is off isn't noticed.
+- An `.envrc` counts only once you allowed it on the project's page, also when you ran `direnv allow` in a terminal before.
 - A secret is hidden in what commands and tools print as it is, reversed, as hex, with percent or JSON escapes, and as Base64 or
   Base32. In any other form it shows, also in pieces with something between them. Of one that a hex dump breaks into lines, a piece of up to five letters at the beginning
   or the end can show. A secret of fewer than seven letters isn't found in Base64 and Base32, and one of fewer than four isn't in hex.
@@ -49,5 +54,11 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 
 ## The server
 
+- Hooks and filters that only a repository itself names don't run when the app looks at changes or makes a worktree, so a new
+  worktree has such files as they were committed. What a worktree needs can run from the project's setup. Git LFS works also when
+  only the repository has it. When a repository inside of the project names a program, what isn't committed in it isn't shown.
+  Git that agents and you run isn't touched ([more](../team/front/README.md)).
+- That holds for the server that the app starts. With a server of your own, Git does what the repository says, and settings such
+  as `color.ui=always` spoil what Changes shows.
 - A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to
   exist here too.
