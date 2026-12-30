@@ -67,18 +67,21 @@ echo; echo beside; numbers "$t"; numbers "$n"
 /// Moves the new file `$2` into the place `$1`. `$3` is how large it has to be, and `$4` the sum of the file that is there, or
 /// nothing when there is none. Two windows can do this at the same moment, so whoever compares holds a lock until the new one is
 /// in its place. One that a dead server left counts for two minutes at most.
+///
+/// The shell itself makes the lock, and with `set -C` only when there is none. `mkdir` can't: the one of Ubuntu 26.04 (uutils)
+/// also says that it went well when somebody else made the folder in the same moment.
 const PLACE: &str = r#"
 t=$(printf "$1") && n=$(printf "$2") || exit 1
 gone() { rm -f "$n"; echo; echo "$1"; exit; }
 l="$(dirname "$t")/.projectile-saving-lock-$(printf "%s" "$t" | cksum | cut -d " " -f 1)"
 tries=0
-until mkdir "$l" 2>/dev/null; do
-  [ -n "$(find "$l" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rmdir "$l" 2>/dev/null
+until (set -C; : > "$l") 2>/dev/null; do
+  [ -n "$(find "$l" -maxdepth 0 -mmin +1 2>/dev/null)" ] && rm -f "$l"
   tries=$((tries + 1))
   [ "$tries" -lt 60 ] || gone busy
   sleep 0.05 2>/dev/null || sleep 1
 done
-unlock() { rmdir "$l" 2>/dev/null; }
+unlock() { rm -f "$l"; }
 trap unlock EXIT
 [ "$(($(wc -c < "$n")))" = "$3" ] || gone short
 sync "$n" 2>/dev/null
@@ -327,7 +330,7 @@ mod tests {
         let known = known.arg("-c").arg("printf %s \"$1\" | cksum | cut -d ' ' -f 1");
         let named = known.arg("sh").arg(folder.at("a.md")).output().unwrap();
         let lock = folder.at(&format!("{BESIDE}lock-{}", String::from_utf8(named.stdout).unwrap().trim()));
-        std::fs::create_dir(&lock).unwrap();
+        std::fs::write(&lock, "").unwrap();
         let ran = std::process::Command::new("touch").args(["-t", "202001010000", &lock]).status();
         assert!(ran.unwrap().success());
         let there = std::fs::read_to_string(folder.at("a.md")).unwrap();

@@ -215,8 +215,8 @@ pub fn troubles(s: &App, words: Vec<String>) -> Vec<El> {
     let look = s.look();
     // When the team ended, everything else that is wrong comes from that.
     let missing = missing::view(s).filter(|_| !s.team_ended());
-    let nowhere = s.keyboard.says_nowhere().then(|| {
-        let words = text(crate::keyboard::NOWHERE.to_owned()).font(::look::text::NAME).color(look.waits);
+    let nowhere = s.keyboard.says_nowhere(::display::opens_page(s)).map(|says| {
+        let words = text(says.to_owned()).font(::look::text::NAME).color(look.waits);
         let line = row().key("nowhere").role("alert").w_full().center().px(24.0).py(8.0).fill(look.raised);
         line.child(words.wrap().shrink().min_w(0.0))
     });

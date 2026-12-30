@@ -705,8 +705,13 @@ impl Used {
             }
             Command::Display { session, method, input, .. } => {
                 let display = self.displays.entry(session.clone()).or_default();
-                display.does(&method, &input);
-                let answer = Ok(display.told());
+                let answer = if method == "trash" {
+                    // The window would show an answer that isn't about the trash, whole, over what they click on.
+                    Ok(json!({"folder": "/trash", "days": 7, "files": [], "new": []}))
+                } else {
+                    display.does(&method, &input);
+                    Ok(display.told())
+                };
                 let answer = if self.dice.one_in(20) { Err(DisplayRefusal::Failed("No.".into())) } else { answer };
                 Update::Display { ticket: Some(ticket), session, answer }
             }

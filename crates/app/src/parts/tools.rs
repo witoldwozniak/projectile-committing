@@ -13,6 +13,8 @@ use crate::app::{App, Page};
 const AGENTS: &str = "AGENTS.md";
 /// How often the window looks whether `setups.json` changed.
 const LOOK: Duration = Duration::from_secs(1);
+/// The timer for the next look. No other part of the window has one with this number.
+const NEXT: rune::WakeKey = rune::WakeKey::new(1);
 
 pub struct Part {
     state: State,
@@ -282,7 +284,8 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             tools::changed(s);
         }
     }
-    tx.wake_after(LOOK);
+    // It takes the place of the one that was asked for before.
+    tx.wake_after_key(NEXT, LOOK.saturating_sub(s.tools.looked.map_or(LOOK, |at| at.elapsed())));
     tools::poll(s, tx) | changed
 }
 
@@ -296,5 +299,29 @@ mod tests {
             assert_eq!(decoded(base64), bytes.as_bytes());
         }
         assert_eq!(decoded("+/8="), [0xfb, 0xff]);
+    }
+
+    /// Each look asked for the next one a second later, beside those that were asked for already. So every piece of an agent's
+    /// answer began a chain of its own, and the window woke 57 times a second for minutes afterwards.
+    #[test]
+    fn a_window_that_was_busy_comes_to_rest() {
+        let app = crate::app::tests::app();
+        let size = (900.0, 600.0);
+        let spec = rune::AppSpec {
+            fonts: look::FONTS,
+            families: look::FAMILIES,
+            poll: Some(App::poll),
+            ..rune::AppSpec::new("test", size, || unreachable!("the state is made above"), crate::view::view)
+        };
+        let mut drawn = spec.with_state(app).headless_runtime(size, rune::Env::new(true, 1.0));
+        (0..60).for_each(|_| _ = drawn.frame(0.013));
+        let (mut passed, mut wakes) = (0.0, 0);
+        while passed < 5.0 {
+            // Several that are asked for the same moment come together.
+            let wait = drawn.next_wake().expect("it looks after a file").as_secs_f64().max(0.001);
+            drawn.frame(wait);
+            (passed, wakes) = (passed + wait, wakes + 1);
+        }
+        assert!(wakes <= 15, "it woke {wakes} times in 5 seconds");
     }
 }
