@@ -4,10 +4,10 @@ use std::collections::HashMap;
 
 use rune::{El, Tx, col};
 use rune_kit::{FileNode, Tree, TreeItem, TreeModel};
+use types::Command;
 use types::agents::Entry;
-use types::{Command, Item};
 
-use crate::{Asked, DisplayHost, frame, request};
+use crate::{Asked, DisplayHost, browse, frame, request};
 
 /// The session's folder, and the path of one in it, empty for itself.
 pub type Id = (String, String);
@@ -109,6 +109,10 @@ impl Folder {
             };
         }
         open.iter().for_each(|id| tree.set_expanded(id, true));
+        // The arrow keys go on from there.
+        if let Some(cursor) = self.tree.cursor().filter(|id| tree.get(id).is_some()) {
+            tree.select(cursor);
+        }
         self.tree = tree;
     }
 
@@ -137,6 +141,11 @@ pub fn need<H: DisplayHost>(s: &mut H, id: &Id) {
     }
 }
 
+/// The key of the element that has the keyboard while somebody goes through the tree.
+pub fn tree_key((directory, root): &Id) -> String {
+    format!("tree-{directory}-{root}")
+}
+
 pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
     let look = s.look();
     let Some(folder) = s.display().folders.0.get(id) else { return col() };
@@ -147,7 +156,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         let here = folder.listed.get(&id.1) == Some(&Listed::Here);
         return frame::note(look, if here { "This folder is empty" } else { "Reading the folder…" }, "");
     }
-    let (get, get_mut, toggled, session) = (id.clone(), id.clone(), id.clone(), session.to_owned());
+    let (get, get_mut, toggled, shown, session) = (id.clone(), id.clone(), id.clone(), id.clone(), session.to_owned());
     let tree = Tree::new(
         move |s: &H| &s.display().folders.0[&get].tree,
         move |s: &mut H| &mut s.display_mut().folders.0.get_mut(&get_mut).expect("no folder is ever let go of").tree,
@@ -157,14 +166,17 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
     .row(TreeItem::file)
     .open_on_click(true)
     .on_open(move |s: &mut H, path, tx: &mut Tx| {
-        crate::show(s, &session, Item::File { path: path.to_owned(), lines: None }, host::Beside::Tab, tx);
+        // An agent may have shown this folder.
+        s.display_mut().browse.looks(&session, &shown.1);
+        browse::open(s, &session, path, tx);
     })
     .on_toggle(move |s: &mut H, path, open, _: &mut Tx| {
         if open && let Some(folder) = s.display_mut().folders.0.get_mut(&toggled) {
             folder.listed.entry(path.to_owned()).or_insert(Listed::Old);
         }
     })
-    .build(s, &look.kit());
+    .build(s, &look.kit())
+    .key(tree_key(id));
     col().w_full().h_full().padding(look::space::S).child(tree.w_full().h_full())
 }
 

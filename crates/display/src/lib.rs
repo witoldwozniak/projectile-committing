@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use types::{Command, Item, Profile, Refusal, Ticket, Time, Update, tracker};
 
 mod attached;
+mod browse;
 mod canvas;
 mod changes;
 mod comment;
@@ -73,6 +74,7 @@ pub struct State {
     folders: folder::Folders,
     changes: changes::All,
     discards: discard::Discards,
+    browse: browse::Browse,
     attached: attached::Attached,
     looks: terminals::Looks,
     /// Which terminal each name on a tab means.
@@ -129,6 +131,8 @@ enum Asked {
     Read(files::Id),
     Write(files::Id),
     List(folder::Id),
+    /// Files by a part of their names, in a folder.
+    Find((String, String)),
     Changes(changes::Id),
     /// What changed in a repository inside, by its path.
     Within(changes::Id, String),
@@ -417,10 +421,20 @@ pub fn show_from<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Besi
 }
 
 /// Shows `item` for the user, on the display of `session` or in the dialog.
-pub fn show<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, _: &mut Tx) {
+pub fn show<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, tx: &mut Tx) {
+    if how != Beside::Over {
+        opened::by_user(s, session, &item);
+    }
+    show_only(s, session, item, how, tx);
+}
+
+/// The same, and the keyboard stays where it is.
+fn show_only<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, _: &mut Tx) {
     if how != Beside::Over {
         terminals::shows(s, session, &item);
-        opened::by_user(s, session, &item);
+        if let Item::Folder { path } = &item {
+            s.display_mut().browse.looks(session, path);
+        }
     }
     put_there(s, session, item, how, false);
 }
@@ -700,6 +714,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             state.attached.gap();
             state.files.gap();
             state.folders.gap();
+            state.browse.gap();
             state.changes.gap();
             state.web.gap();
             state.looks.gap();
@@ -753,6 +768,11 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             }
         }
         Update::FileChanged { directory, path } => s.display_mut().files.changed(&(directory.clone(), path.clone())),
+        Update::Found { ticket, paths } => {
+            if let Some(Asked::Find(about)) = s.display_mut().asked.remove(ticket) {
+                s.display_mut().browse.found(about, Ok(paths));
+            }
+        }
         Update::Listed { ticket, entries } => {
             if let Some(Asked::List(id)) = s.display_mut().asked.remove(ticket) {
                 s.display_mut().folders.listed(&id, entries);
@@ -791,6 +811,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             let state = s.display_mut();
             state.changes.gap();
             state.folders.gap();
+            state.browse.gap();
         }
         // It doesn't name its ticket.
         Update::Terminals { session, .. } => {
@@ -817,7 +838,14 @@ pub fn shows_itself(state: &State, update: &Update) -> bool {
     let Update::Refused { ticket, .. } = update else { return false };
     matches!(
         state.asked.get(ticket),
-        Some(Asked::Changes(_) | Asked::Within(..) | Asked::Discard(..) | Asked::StartGit(_) | Asked::Terminals(_))
+        Some(
+            Asked::Changes(_)
+                | Asked::Find(_)
+                | Asked::Within(..)
+                | Asked::Discard(..)
+                | Asked::StartGit(_)
+                | Asked::Terminals(_)
+        )
     )
 }
 
@@ -829,6 +857,7 @@ fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
         Some(Asked::Read(id)) => state.files.unread(&id, why),
         Some(Asked::Write(id)) => state.files.unwritten(&id, why),
         Some(Asked::List(id)) => state.folders.failed(&id, why.words()),
+        Some(Asked::Find(about)) => state.browse.found(about, Err(why.words())),
         Some(Asked::Changes(id)) => {
             state.changes.answered(&id, now);
             state.changes.failed(&id, why);
@@ -871,6 +900,9 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     terminals::keep(s, &seen);
     let mut unmarked = false;
     for seen in &seen {
+        if seen.tab.is_some() && matches!(seen.item, Item::File { .. }) {
+            browse::need(s, &seen.session, &seen.directory, &seen.item);
+        }
         unmarked |= seen.tab.as_ref().is_some_and(|tab| s.display_mut().canvases.sees(&seen.session, tab));
         match &seen.item {
             Item::File { path, lines } if s.edits(&(seen.directory.clone(), path.clone())) => {
@@ -888,7 +920,7 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
                 }
             }
             Item::File { path, .. } => files::need(s, &(seen.directory.clone(), path.clone())),
-            Item::Folder { path } => folder::need(s, &(seen.directory.clone(), path.clone())),
+            Item::Folder { .. } => browse::need(s, &seen.session, &seen.directory, &seen.item),
             Item::Changes { since } => changes::need(s, &changes::Id::Since(seen.directory.clone(), *since), tx),
             Item::Web { .. }
             | Item::Terminal { .. }

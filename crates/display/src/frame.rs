@@ -11,7 +11,9 @@ use types::Item;
 use types::tracker::{Content, Record};
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
-use crate::{DisplayHost, State, attached, changes, files, folder, offers, opened, shown, term, terminals, web};
+use crate::{
+    DisplayHost, State, attached, browse, changes, files, folder, offers, opened, shown, term, terminals, web,
+};
 
 /// The least width in which two things stand beside each other.
 const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
@@ -129,7 +131,12 @@ pub fn parts<H: DisplayHost>(s: &H) -> Vec<String> {
     let fronts = fronts(state, canvas, &session).into_iter();
     let parts = fronts
         .enumerate()
-        .flat_map(|(at, tab)| [strip_key(&session, at), shown::place_key(&format!("{session}/{}", tab.id))]);
+        .flat_map(|(at, tab)| {
+            let place = Some(shown::place_key(&format!("{session}/{}", tab.id)));
+            let place = place.filter(|_| !matches!(tab.item, Item::Folder { .. }));
+            [Some(strip_key(&session, at)), browse::part(s, &session, at, &tab.item), place]
+        })
+        .flatten();
     parts.collect()
 }
 
@@ -169,6 +176,7 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
             },
         )
     });
+    let files = front.and_then(|tab| browse::button(s, at, &tab.item));
     // The tabs scroll when they need more room than there is, and what is beside them stays.
     let scrolled = row().key(strip_key(session, at)).h_full().shrink_by(1.0).min_w(0.0).scroll_x().scroll_x_wheel(true);
     let scrolled = scrolled.children(strip);
@@ -206,6 +214,7 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         .children(beyond)
         .child(row().key("plus").shrink_by(0.0).px(space::XS).child(plus))
         .child(rune::spacer())
+        .children(files.map(|files| row().key("files").shrink_by(0.0).child(files)))
         .children(over.map(|over| row().key("beside").shrink_by(0.0).pr(space::XS).child(over)));
     let empty = tabs.is_empty();
     let is_offering = empty || s.display().plus.get(session) == Some(&at);
@@ -221,7 +230,7 @@ fn side<H: DisplayHost>(s: &H, session: &str, at: usize, tabs: &[&Tab], open: Op
         }
     });
     let content = front.map(|tab| {
-        let content = content(s, session, Some(&tab.id), &tab.item);
+        let content = browse::with_tree(s, session, at, tab, || content(s, session, Some(&tab.id), &tab.item));
         col().w_full().h(0.0).grow(1.0).min_h(0.0).child(content)
     });
     col()
