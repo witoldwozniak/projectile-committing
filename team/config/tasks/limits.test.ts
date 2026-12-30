@@ -44,6 +44,17 @@ test("one Coordinator can't have Workers begin or go on without end", async () =
 	if (world.tracker) expect(await world.use(other, "task_go_on", { task: id, text: "Go on" })).toContain("held back until the user decides")
 }, LIMIT)
 
+test("the limit holds when all are started in one turn", async () => {
+	const { id: project, folder } = await world.project("at-once")
+	const coordinator = await world.session(folder)
+	for (let at = 0; at < 60; at++) world.work(`Begin number ${at}.`, done)
+	await world.say(coordinator, { tools: Array.from({ length: 60 }, (_, at) => ({ name: "task_start", input: { goal: `Begin number ${at}.`, where: "folder", why: "x" } })) })
+	await until("all answers", async () => (await world.steps(coordinator)).filter(({ state }) => ["completed", "error"].includes(state.status)).length === 60, 40_000)
+	const said = (await world.steps(coordinator)).map(({ state }) => JSON.stringify(state))
+	expect(said.filter((one) => one.includes("2 is the limit")).length).toBe(58)
+	expect((await world.records<any>("task")).filter(({ fields }) => fields.project === project).length).toBe(2)
+}, LIMIT)
+
 test("a Worker whose question nobody answers is told so, and not asked whether it is done", async () => {
 	const { folder } = await world.project("unanswered")
 	const [one, two] = [await world.session(folder), await world.session(folder)]

@@ -112,7 +112,9 @@ fn one<H: SetupHost>(s: &H, one: &Row) -> El {
         buttons.push(button.fill(look.selected).on_press(move |s: &mut H, tx: &mut Tx| s.open_page(page, tx)));
     }
     if let Some(says) = one.button.as_ref().filter(|_| changes) {
-        let button = look::button(look, &format!("setup-do-{id}"), says).fill(look.selected);
+        let failed = state.problems.contains_key(id) && one.fields.is_empty();
+        let button =
+            look::button(look, &format!("setup-do-{id}"), if failed { "Try again" } else { says }).fill(look.selected);
         let button = button.disabled(state.is_busy()).opacity(if state.is_busy() { 0.5 } else { 1.0 });
         let id = id.clone();
         buttons.push(button.on_press(move |s: &mut H, _: &mut Tx| act(s, &id)));
