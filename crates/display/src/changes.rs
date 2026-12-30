@@ -5,7 +5,9 @@ use std::collections::HashMap;
 
 use look::{Look, space, text, unseen};
 use rune::{El, Tx, col, row};
-use rune_kit::diff::{DiffRowKind, DiffRowMeta, DiffState, DiffView, LineKind, LineRange, parse};
+use rune_kit::diff::{
+    Annotation, DiffRowKind, DiffRowMeta, DiffState, DiffView, FileDiff, LineKind, LineRange, LineRef, Side, parse,
+};
 use types::agents::Since;
 use types::{Approval, Change, ChangeKind, Command, Item};
 
@@ -579,8 +581,10 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
             .on_comment(move |s: &mut H, lines: LineRange, tx: &mut Tx| {
                 let Some(file) = s.display().changes.state(&commented).files().get(lines.file) else { return };
                 let path = file.new_path.as_ref().or(file.old_path.as_ref()).cloned().unwrap_or_default();
-                comment::begin(s, &session, &path, (lines.start.line, lines.end.line), tx);
+                let old = lines.end.side == Side::Old;
+                comment::begin_on(s, &session, &path, (lines.start.line, lines.end.line), old, tx);
             })
+            .annotation(|s: &H, at: &Annotation| comment::bar(s, &at.id, None).unwrap_or_else(rune::el))
             .build(s, &look.kit())
             .w_full()
             .h_full()
@@ -602,7 +606,44 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
                 .map(|_| frame::warning(look, "A part of this change can't be read here, so it isn't shown.")),
         )
         .child(crate::measured::<H>(col().w_full().grow(1.0).min_h(0.0).child(content), room.clone()))
-        .children(comment::bar(s, session, None))
+        // The line can be gone from the changes, or in another file.
+        .children(comment::bar(s, session, None).filter(|_| !shows_comment(s, session, id)))
+}
+
+/// Whether the comment of `session` stands under its line in the changes `id`.
+fn shows_comment<H: DisplayHost>(s: &H, session: &str, id: &Id) -> bool {
+    s.display().changes.state(id).annotations().iter().any(|at| at.id == session)
+}
+
+/// Puts each comment that somebody writes under the last of its lines, and marks these.
+pub fn place_comments<H: DisplayHost>(s: &mut H) {
+    let state = s.display_mut();
+    for (id, changes) in &mut state.changes.0 {
+        let (Id::Since(directory, _), Some(diff)) = (id, &mut changes.here) else { continue };
+        let here = state.comments.shown(directory);
+        let places: Vec<_> =
+            here.filter_map(|comment| Some((&*comment.session, lines_of(diff.files(), comment)?))).collect();
+        let under: Vec<_> = places.iter().map(|(session, at)| Annotation::new(at.file, at.end, *session)).collect();
+        let marks = places.first().map(|(_, at)| *at);
+        if diff.annotations() != under || (marks.is_some() && diff.selection() != marks) {
+            diff.set_annotations(under);
+            diff.set_selection(marks);
+        }
+    }
+}
+
+/// Where the lines of a comment are among `files`.
+fn lines_of(files: &[FileDiff], comment: &comment::Writing) -> Option<LineRange> {
+    let is_it = |file: &FileDiff| file.new_path.as_ref().or(file.old_path.as_ref()) == Some(&comment.path);
+    let sides = if comment.old { [Side::Old, Side::New] } else { [Side::New, Side::Old] };
+    let (first, last) = comment.lines;
+    files.iter().enumerate().filter(|(_, file)| is_it(file)).find_map(|(at, file)| {
+        let is_there = |line: &LineRef| file.line_text(*line).is_some();
+        // The first of several can be one that went away while the last is a new one.
+        let start = sides.map(|side| LineRef::new(side, first)).into_iter().find(is_there)?;
+        let end = Some(LineRef::new(sides[0], last)).filter(is_there)?;
+        Some(LineRange { file: at, start, end })
+    })
 }
 
 #[cfg(test)]
