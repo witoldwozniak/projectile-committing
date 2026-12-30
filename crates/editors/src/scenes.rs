@@ -334,6 +334,19 @@ mod tests {
     }
 
     #[test]
+    fn what_can_t_be_opened_isn_t_offered_in_place_of_the_user_s() {
+        let mut stage = page(Look::dark());
+        let (turn, mine) =
+            (stage.part.file(FOLDER, BOARD).unwrap().turn(), r#"{"type": "excalidraw", "elements": [ ]}"#);
+        stage.part.file_mut(FOLDER, BOARD).unwrap().change(mine.into(), turn, 0.0);
+        hear(&mut stage, &Update::FileChanged { directory: FOLDER.into(), path: BOARD.into() }, &mut Tx::default());
+        arrives(&mut stage, r#"{"type": "excali"#);
+        let drawn = host::draw(stage, SIZE, board);
+        assert!(drawn.find(&*format!("mine-{FOLDER}/{BOARD}")).is_some());
+        assert!(drawn.find(&*format!("theirs-{FOLDER}/{BOARD}")).is_none());
+    }
+
+    #[test]
     fn what_wasn_t_saved_can_be_discarded() {
         let mut drawn = host::draw(unsaved(Look::dark()), SIZE, doc);
         assert!(host::words(&mut drawn).contains("the disk is full"));

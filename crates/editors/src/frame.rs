@@ -29,6 +29,8 @@ pub struct File {
     pub directory: String,
     pub path: String,
     stands: Stands,
+    /// Whether the other one of [`Stands::Torn`] can be opened. Otherwise the user can't take it: they would be left with nothing.
+    theirs_opens: bool,
     /// The text and the version on disk, as far as is known. The version is `None` when there is no file yet.
     base: (String, Option<String>),
     mine: String,
@@ -164,6 +166,7 @@ impl File {
             directory: directory.to_owned(),
             path: path.to_owned(),
             stands: Stands::Reads,
+            theirs_opens: false,
             base: (String::new(), None),
             mine: String::new(),
             turn: 0,
@@ -205,10 +208,10 @@ impl File {
     pub(crate) fn left(editor: &'static dyn Editor, directory: &str, path: &str, left: Left) -> File {
         let mut file = File::open(editor, directory, path);
         let Left { text, base, version, unsure, torn } = left;
-        file.stands = match torn {
-            Some((why, theirs)) => Stands::Torn { why, theirs, version: version.clone() },
-            None => Stands::Open,
-        };
+        file.stands = Stands::Open;
+        if let Some((why, theirs)) = torn {
+            file.tear(why, theirs, version.clone());
+        }
         (file.mine, file.base, file.unsure) = (text, (base, version), unsure);
         file
     }
@@ -346,7 +349,8 @@ impl File {
         if let (Stands::Shut(why), true) = (&self.stands, self.turn > 0) {
             // A page sent it off just before somebody else made something of the file that can't be opened.
             let (theirs, version) = self.base.clone();
-            self.stands = Stands::Torn { why: why.clone(), theirs, version };
+            let why = why.clone();
+            self.tear(why, theirs, version);
             self.give(text);
             return;
         }
@@ -371,7 +375,7 @@ impl File {
             Err(why) => {
                 // The user picks. A view that is behind can still send more, which then is compared with `text`.
                 let (theirs, version) = self.base.clone();
-                self.stands = Stands::Torn { why, theirs, version };
+                self.tear(why, theirs, version);
                 self.give(text);
             }
         }
@@ -711,6 +715,12 @@ impl File {
         }
     }
 
+    /// The user has to pick.
+    fn tear(&mut self, why: String, theirs: String, version: Option<String>) {
+        self.theirs_opens = self.editor.check(&theirs).is_ok();
+        self.stands = Stands::Torn { why, theirs, version };
+    }
+
     /// The file on disk is `theirs`.
     fn arrived(&mut self, theirs: String, version: String) {
         let checked = self.editor.check(&theirs);
@@ -733,6 +743,7 @@ impl File {
         {
             // The user's text wasn't made from what is on disk, so only they can say what becomes of it.
             (*known, *at) = (theirs.clone(), Some(version.clone()));
+            self.theirs_opens = checked.is_ok();
             self.base = (theirs, Some(version));
             return;
         }
@@ -755,7 +766,7 @@ impl File {
                 self.give(both);
                 self.base = (theirs, Some(version));
             }
-            Err(why) => self.stands = Stands::Torn { why, theirs, version: Some(version) },
+            Err(why) => self.tear(why, theirs, Some(version)),
         }
     }
 }
@@ -800,7 +811,8 @@ pub(crate) fn view<H: EditorsHost>(s: &H, file: &File, editor: impl FnOnce(&H) -
         Stands::Torn { why, .. } => {
             let mine = button("mine", "Keep mine", |file| file.keep(Keep::Mine));
             let theirs = button("theirs", "Take theirs", |file| file.keep(Keep::Theirs));
-            Some(bar("torn", why.clone(), vec![mine, theirs]))
+            let theirs = file.theirs_opens.then_some(theirs);
+            Some(bar("torn", why.clone(), [mine].into_iter().chain(theirs).collect()))
         }
     };
     let blind = file.blind.as_ref().map(|why| {
