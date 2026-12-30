@@ -57,6 +57,10 @@ Notifications and sounds can't have that: the desktop doesn't say what it has sh
 was told, so a restart repeats nothing, apart from what was shown in the few milliseconds before a kill. It also knows what
 is still on the screen (`notifications.json`), and takes it back when it was dealt with.
 
+A reminder counts as told when a window or the desktop showed it. A desktop that can't be reached shows it as soon as it can,
+one that refuses it is asked again each minute, and a window shows it when the user looks at one before that. It stays on Home until the user ticks it off, which also takes
+it back from the screen.
+
 All waiting is counted with a clock that only goes forward. The time of day, which can be set to anything, is used for
 reminders and banked resets, and a time in the file that is still to come counts as now.
 

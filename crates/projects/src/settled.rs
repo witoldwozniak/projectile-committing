@@ -8,7 +8,7 @@ use look::motion;
 use rune::{El, Tx};
 use types::tracker::Content;
 
-use crate::ProjectsHost;
+use crate::{ProjectsHost, steady};
 
 /// How long it is said that a click didn't count, in seconds.
 const SAYS: f64 = 3.0;
@@ -89,10 +89,14 @@ pub fn read<H: ProjectsHost>(s: &H, id: &str) -> bool {
     long_ago(s, s.projects().settled.revisions.get(id).and_then(|(_, since)| *since))
 }
 
-/// A click on a button of `of`, a note or a task, came too soon to be meant for it. It is said there.
-pub fn miss<H: ProjectsHost>(s: &mut H, of: &str) {
+/// A click on `button`, which belongs to `of`, a note or a task, came too soon to be meant for it. It is said there. Whoever
+/// clicks many times in a row doesn't get through with a later one either.
+pub fn miss<H: ProjectsHost>(s: &mut H, of: &str, button: &str) {
     let clock = s.clock();
-    s.projects_mut().settled.missed = Some((of.to_owned(), clock));
+    let settled = &mut s.projects_mut().settled;
+    settled.missed = Some((of.to_owned(), clock));
+    settled.moved.insert(button.to_owned(), clock);
+    steady::free(s, of);
 }
 
 /// What to say beside the buttons of `of` when a click on one didn't count.
