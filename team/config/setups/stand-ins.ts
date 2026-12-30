@@ -74,6 +74,9 @@ export class Server {
 	readonly rules: { id: string; revision: number; kind: "rule"; fields: Rule }[] = []
 	/** What the plugin told the user in the timeline. */
 	readonly events: { id: string; revision: number; kind: "event"; fields: object }[] = []
+	/** The id of each that it wanted to tell, and whether the tracker refuses all of them. */
+	readonly said: string[] = []
+	refuses = false
 	/** The sessions that the tracker was called for. */
 	readonly callers = new Set<string>()
 
@@ -368,6 +371,9 @@ export class Server {
 		if (name === "list" && words.kind === "event") return list(this.events)
 		if (name === "list") return list(this.rules)
 		if (words.kind === "event") {
+			this.said.push(words.id)
+			// As the real one (`fits` in tracker/src/records.blood).
+			if (this.refuses || words.id.length > 128 || !/^event_[A-Za-z0-9]+$/.test(words.id)) return answer('The id of an event is "event_" and letters or digits.', true)
 			this.events.push({ id: words.id, revision: 1, kind: "event", fields: words.fields })
 			return answer(this.events.at(-1))
 		}
