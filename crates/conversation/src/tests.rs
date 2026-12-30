@@ -2072,7 +2072,7 @@ fn a_program_and_an_unknown_agent_do_not_pass_for_somebody_else() {
         assert!(shown(By::Program(name.into())).contains("Sent from another program"));
     }
     let agent = shown(By::Agent("ses_nobody_knows".into()));
-    assert!(agent.lines().any(|line| line == "An agent") && !agent.contains("New conversation"), "{agent}");
+    assert!(agent.lines().any(|line| line == "An agent") && !agent.contains("New channel"), "{agent}");
     // Where only words name it, they say what it is.
     let by = Author::Program("you".into());
     let s = with(Look::dark(), vec![user("m1", 1, "Hello.")], vec![reaction("r1", by, "m1", "👍")]);

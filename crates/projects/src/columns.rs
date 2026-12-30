@@ -139,7 +139,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
 /// Lays the channels over the session, in a window without room for them beside it.
 fn to_channels<H: ProjectsHost>(s: &H) -> Option<El> {
     s.projects().narrow.get().then(|| {
-        look::icon_button(s.look(), "show-channels", "Show the conversations", &bits::CHANNELS)
+        look::icon_button(s.look(), "show-channels", "Show the channels", &bits::CHANNELS)
             .on_press(|s: &mut H, _: &mut Tx| s.projects_mut().channels_over = Some(s.place()))
     })
 }

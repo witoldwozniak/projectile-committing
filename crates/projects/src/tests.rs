@@ -196,13 +196,104 @@ fn the_coordinator_stands_on_top_and_a_click_opens_a_channel() {
     assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_land".into()))]);
 }
 
+/// The conversation `id` of the project "Lighthouse" with another agent than the Coordinator.
+fn beside(id: &str, created: types::Time) -> types::Session {
+    let (directory, agent) = (folder("Lighthouse"), Some("build".to_owned()));
+    types::Session { id: id.into(), title: id.into(), directory, agent, created, ..Default::default() }
+}
+
 #[test]
-fn a_finished_thread_is_put_away_brought_back_and_returns_when_something_happens() {
+fn the_channels_have_a_heading_that_folds_them_and_begins_a_new_one() {
+    let home = folder("Lighthouse");
+    let mut stage = project(Look::dark());
+    let now = stage.now;
+    for (id, created) in [("ses_early", now - 2), ("ses_late", now - 1)] {
+        stage.hear(Update::Session(Box::new(beside(id, created))));
+    }
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let main = format!("channel-{LIGHTHOUSE_COORDINATOR}");
+    let from_top =
+        ["section-channels", &*main, "channel-ses_late", "channel-ses_early", "section-workers", "channel-ses_land"];
+    let places = |drawn: &Runtime<Window>| from_top.map(|key| drawn.find(key).map(|(_, y)| y));
+    let there = places(&drawn);
+    assert!(there.iter().all(Option::is_some) && there.is_sorted_by(|a, b| a < b), "{there:?}");
+    click(&mut drawn, "section-channels");
+    settle(&mut drawn);
+    // The open one stays in sight.
+    let shown = places(&drawn).map(|at| at.is_some());
+    assert_eq!(shown, [true, true, false, false, true, true]);
+    assert_eq!(channels::in_order(&drawn.state, &home)[0], "ses_first_room");
+    drawn.state.done.clear();
+    click(&mut drawn, "new-channel");
+    assert_eq!(drawn.state.done, [Done::Went(Place::New(home))]);
+}
+
+#[test]
+fn the_old_main_channel_gets_a_name_that_is_free_and_an_archived_one_keeps_its_threads_in_sight() {
+    let mut stage = project(Look::dark());
+    let old = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
+    let name = general::until(&stage, &old);
+    assert_eq!(name, format!("{}, until {}", old.title, bits::long_date(stage.now)));
+    for (id, title) in [("ses_one", name.clone()), ("ses_two", format!("{name} (2)"))] {
+        stage.hear(Update::Session(Box::new(types::Session { title, ..beside(id, 1) })));
+    }
+    assert_eq!(general::until(&stage, &old), format!("{name} (3)"));
+    // It was put away in an earlier version, which had no effect while it was the main one.
+    channels::put(&mut stage, LIGHTHOUSE_COORDINATOR, true, &mut Tx::default());
+    let found = channels::channels(&stage, &folder("Lighthouse"));
+    assert!(found.main.as_deref() == Some(LIGHTHOUSE_COORDINATOR) && found.workers.contains(&GUIDE.to_owned()));
+}
+
+/// The first channel stands on top when there is no main one, and it goes like the others.
+#[test]
+fn whatever_is_archived_goes_at_once_and_the_main_channel_can_only_begin_afresh() {
+    let home = folder("Lighthouse");
+    let menu_of = |stage: Window, session: &str| {
+        let mut drawn = drawn(stage);
+        settle(&mut drawn);
+        let (x, y) = drawn.find(&format!("channel-{session}")).unwrap();
+        drawn.secondary_down(x, y);
+        drawn.secondary_up(x, y);
+        settle(&mut drawn);
+        drawn
+    };
+    let mut drawn = menu_of(project(Look::dark()), LIGHTHOUSE_COORDINATOR);
+    assert!(drawn.find("menu-put").is_none());
+    click(&mut drawn, "menu-afresh");
+    assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::Afresh(home.clone()))));
+    // The menu of the project and the palette have it too, with its name.
+    drawn.state.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+    let name = drawn.state.store.session(LIGHTHOUSE_COORDINATOR).unwrap().title.clone();
+    let titles = |s: &Window, words: &str| {
+        let found = finder::found(s, Mode::Commands, words).into_iter();
+        found.map(|one| (one.title, one.note)).collect::<Vec<_>>()
+    };
+    assert!(titles(&drawn.state, "afresh").contains(&(format!("Start #{name} afresh"), "/clear".to_owned())));
+    assert!(titles(&drawn.state, "new channel").contains(&("New channel".to_owned(), String::new())));
+
+    let mut stage = project(Look::dark());
+    let now = stage.now;
+    let main = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
+    stage.hear(Update::Session(Box::new(types::Session { agent: Some("build".into()), ..main })));
+    stage.hear(Update::Session(Box::new(beside("ses_late", now))));
+    let main = |s: &Window| channels::channels(s, &home).main;
+    assert_eq!(main(&stage).as_deref(), Some("ses_late"));
+    let mut drawn = menu_of(stage, "ses_late");
+    assert!(drawn.find("menu-afresh").is_none());
+    click(&mut drawn, "menu-put");
+    settle(&mut drawn);
+    assert_eq!(main(&drawn.state).as_deref(), Some(LIGHTHOUSE_COORDINATOR));
+    assert!(channels::channels(&drawn.state, &home).away.contains(&"ses_late".to_owned()));
+}
+
+#[test]
+fn a_finished_thread_is_archived_restored_and_returns_when_something_happens() {
     let home = folder("Lighthouse");
     let away = |s: &Window| channels::channels(s, &home).away.contains(&"ses_player_guide".to_owned());
     let mut drawn = drawn(project(Look::dark()));
     assert!(!away(&drawn.state));
-    assert!(drawn.find("put-ses_land").is_none(), "one that works can't be put away");
+    assert!(drawn.find("put-ses_land").is_none(), "one that is working can't be archived");
     click(&mut drawn, "put-ses_player_guide");
     settle(&mut drawn);
     assert!(away(&drawn.state));
@@ -212,7 +303,18 @@ fn a_finished_thread_is_put_away_brought_back_and_returns_when_something_happens
     click(&mut drawn, "put-ses_player_guide");
     assert!(!away(&drawn.state));
 
-    // Put away again, it comes back by itself once it has worked.
+    // Whoever hits it by mistake takes it back.
+    settle(&mut drawn);
+    let before = drawn.state.part.kept.settled.clone();
+    click(&mut drawn, "put-ses_player_guide");
+    settle(&mut drawn);
+    assert!(away(&drawn.state) && words(&mut drawn).contains("#player-guide is in the archive"));
+    click(&mut drawn, "offer-0-archived-ses_player_guide");
+    settle(&mut drawn);
+    assert!(!away(&drawn.state) && !words(&mut drawn).contains("is in the archive"));
+    assert_eq!(drawn.state.part.kept.settled, before);
+
+    // Archived again, it comes back by itself once it has worked.
     let mut stage = drawn.state;
     channels::put(&mut stage, "ses_player_guide", true, &mut Tx::default());
     assert!(away(&stage));
@@ -222,7 +324,7 @@ fn a_finished_thread_is_put_away_brought_back_and_returns_when_something_happens
     stage.hear(Update::Works { session: guide.id.clone(), works: false });
     stage.hear(Update::Session(Box::new(types::Session { idle: guide.idle.map(|idle| idle + 1), ..guide })));
     assert!(!away(&stage), "it has something new to say");
-    // Nobody has to put away what has been quiet for long.
+    // Nobody has to archive what has been quiet for long.
     stage.now += 2 * bits::DAY;
     poll(&mut stage, &mut Tx::default());
     stage.place = Place::Session("ses_player_guide".into());
@@ -483,7 +585,7 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     let mut stage = begin();
     stage.store.records.offline = Some("It isn't running.".into());
     let said = words(&mut self::drawn(stage));
-    let (steps, may) = (said.find("Write to an agent"), said.find("A task may wait for you"));
+    let (steps, may) = (said.find("Write to an agent"), said.find("A task may need you"));
     assert!(steps.is_some() && steps < may, "{said}");
 
     // What waits comes first, and later it is as ever.
@@ -569,7 +671,7 @@ fn a_night_becomes_entries_below_a_count_and_above_the_line() {
     assert!(entries.len() < sample::EVENTS / 2, "a task is one entry");
     let line = stage.now - 12 * bits::HOUR;
     let said = timeline::summary(&stage, &entries, line);
-    assert!(said.contains("merged") && said.contains("failed") && said.ends_with("2 wait for you"), "{said}");
+    assert!(said.contains("merged") && said.contains("failed") && said.ends_with("2 need you"), "{said}");
     assert!(words(&mut drawn(stage)).contains("You left off here"));
 }
 
@@ -1151,8 +1253,8 @@ fn a_closed_folder_says_what_waits_in_it_wherever_the_user_is() {
     let mut stage = waits_in_garden(Place::Session("ses_harbor".into()));
     keep(&mut stage, |kept| kept.folder(1, |folder| folder.open = false));
     let drawn = drawn(stage);
-    assert!(says(&drawn, "Outside")[0].contains("1 waits for you"), "{:?}", says(&drawn, "Outside"));
-    assert_eq!(says(&drawn, "Home"), ["Home: 2 wait for you"], "the first room waits too");
+    assert!(says(&drawn, "Outside")[0].contains("1 needs you"), "{:?}", says(&drawn, "Outside"));
+    assert_eq!(says(&drawn, "Home"), ["Home: 2 need you"], "the first room waits too");
 }
 
 #[test]
@@ -1165,10 +1267,10 @@ fn a_muted_project_says_only_that_it_waits() {
         (again.settings, again.part.kept) = (stage.settings.clone(), stage.part.kept.clone());
         let drawn = drawn(again);
         if open {
-            assert_eq!(says(&drawn, "Garden"), ["Garden: 1 waits for you"]);
+            assert_eq!(says(&drawn, "Garden"), ["Garden: 1 needs you"]);
             assert_eq!(says(&drawn, "Harbor"), ["Harbor, muted"]);
         } else {
-            assert_eq!(says(&drawn, "Outside"), ["Outside: 1 waits for you"]);
+            assert_eq!(says(&drawn, "Outside"), ["Outside: 1 needs you"]);
         }
     }
 }
@@ -1226,12 +1328,12 @@ fn a_folded_section_says_what_waits_or_is_new_in_it() {
     let color = |s: &Window| channels::folded(s, &folder("Lighthouse"));
     click(&mut drawn, "section-workers");
     settle(&mut drawn);
-    assert!(says(&drawn, "Workers")[0].ends_with("waits for you"), "{:?}", says(&drawn, "Workers"));
+    assert!(says(&drawn, "Threads")[0].ends_with("needs you"), "{:?}", says(&drawn, "Threads"));
     assert_eq!(color(&drawn.state), (true, true));
     let id = drawn.state.store.requests()[0].id.clone();
     drawn.update(|s, _| s.hear(Update::Answered(id.clone())));
     drawn.frame(0.1);
-    assert!(!says(&drawn, "Workers")[0].contains("waits"));
+    assert!(!says(&drawn, "Threads")[0].contains("waits"));
     assert_eq!(color(&drawn.state), (false, true), "a thread ended that the user hasn't seen");
 }
 
@@ -2079,7 +2181,7 @@ fn a_question_stays_until_it_is_answered_and_stands_on_home_too() {
     let (corner, home) = (format!("note-stop-{key}"), format!("home-stop-{key}"));
     settle(&mut drawn);
     assert!(drawn.find("note-news 4").is_none() && drawn.find(&corner).is_some() && drawn.find(&home).is_some());
-    assert_eq!(says(&drawn, "Home"), ["Home: 3 wait for you"]);
+    assert_eq!(says(&drawn, "Home"), ["Home: 3 need you"]);
     assert!(covers(&drawn.state));
     // Closed, it is still on Home, and stays closed when it comes again.
     click(&mut drawn, &format!("close-note-{key}"));
@@ -2100,7 +2202,7 @@ fn a_question_stays_until_it_is_answered_and_stands_on_home_too() {
     drawn.update(|s, _| take_back_note(s, &key));
     settle(&mut drawn);
     assert!(drawn.find(&home).is_none());
-    assert_eq!(says(&drawn, "Home"), ["Home: 2 wait for you"]);
+    assert_eq!(says(&drawn, "Home"), ["Home: 2 need you"]);
 }
 
 #[test]
@@ -2456,7 +2558,8 @@ fn a_stopped_task_says_whether_its_worker_goes_on() {
         let mut drawn = drawn_in(stage, (1300.0, 3000.0));
         settle(&mut drawn);
         let said = words(&mut drawn);
-        let says = ["is being stopped", "stopped, and its agent works", ", stopped\n"].map(|one| said.contains(one));
+        let says =
+            ["is being stopped", "stopped, and its agent is working", ", stopped\n"].map(|one| said.contains(one));
         (says, drawn.find("start-task_next_0").is_some())
     };
     for before in [None, Some(at - 1)] {
@@ -3515,7 +3618,7 @@ fn a_task_that_waits_for_the_users_word_is_among_what_waits() {
         settle(&mut drawn);
         (says(&drawn, "Home").concat(), words(&mut drawn).contains("Nothing."))
     };
-    assert_eq!(with(tracker::TaskState::NeedsUser), ("Home: 1 waits for you".into(), false));
+    assert_eq!(with(tracker::TaskState::NeedsUser), ("Home: 1 needs you".into(), false));
     assert_eq!(with(tracker::TaskState::Done), ("Home".into(), true));
 }
 
@@ -3531,7 +3634,7 @@ fn what_is_going_on_stands_above_the_projects() {
         let places = ["waits", "tasks", "reports", "projects", "timeline"].map(|key| top(&drawn, key));
         assert!(places.is_sorted(), "{places:?}");
         assert!(top(&drawn, "stop-task_next_1") < 900.0, "what runs is in sight");
-        let shown = drawn.accessibility_tree().nodes.iter().any(|(_, node)| node.label() == Some("land, works"));
+        let shown = drawn.accessibility_tree().nodes.iter().any(|(_, node)| node.label() == Some("land, working"));
         assert_eq!(shown, names_channels);
         let cards = drawn.state.store.projects.order().iter().map(|home| drawn.presented(&format!("card-{home}")));
         assert!(cards.into_iter().all(|card| card.is_some()), "each has its card");
@@ -3807,7 +3910,7 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
         let home = says(&drawn, "Home").concat();
         let number: usize = home.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0);
         let entries: Vec<_> = Vec::new();
-        assert_eq!(timeline::summary(&drawn.state, &entries, 0).contains("for you"), number > 0);
+        assert_eq!(timeline::summary(&drawn.state, &entries, 0).contains(" need"), number > 0);
         assert_eq!(waits::all(&drawn.state).len(), number);
         (number, words(&mut drawn))
     };
@@ -3819,7 +3922,7 @@ fn whatever_waits_for_the_user_is_listed_and_counted() {
         assert!(said.contains(says), "{kind}: {said}");
         assert_eq!(said.contains("Nothing."), *number == 0, "{kind}");
         if kind.starts_with("a task") || kind.starts_with("a start") {
-            assert!(said.contains("Lighthouse: 1 waits for you"), "its project shows it too, {kind}: {said}");
+            assert!(said.contains("Lighthouse: 1 needs you"), "its project shows it too, {kind}: {said}");
         }
     }
     // All kinds that don't share a task or a thread, together.
@@ -3838,8 +3941,8 @@ fn a_question_stands_in_the_thread_of_its_worker() {
     let said = words(&mut drawn);
     assert!(said.contains(sample::QUESTION) && said.contains("#player-guide asks"), "{said}");
     let channel = |drawn: &mut Runtime<Window>| says(drawn, "player-guide").concat();
-    assert!(channel(&mut drawn).contains("player-guide, waits for you"), "{}", channel(&mut drawn));
-    assert_eq!(doing::whole_words(&drawn.state, LIGHTHOUSE_COORDINATOR), "waits for you");
+    assert!(channel(&mut drawn).contains("player-guide, needs you"), "{}", channel(&mut drawn));
+    assert_eq!(doing::whole_words(&drawn.state, LIGHTHOUSE_COORDINATOR), "needs you");
     assert!(answers(&drawn.state, THREAD) && !answers(&drawn.state, "ses_land"));
     assert!(!answers(&drawn.state, LIGHTHOUSE_COORDINATOR), "a conversation has its text box anyway");
     // It waits for the user too, but for "Start again" and not for words.
@@ -3863,11 +3966,11 @@ fn a_question_stands_in_the_thread_of_its_worker() {
     settle(&mut drawn);
     let said = words(&mut drawn);
     assert!(!said.contains(sample::QUESTION) && said.contains("This thread gets its work"), "{said}");
-    assert!(!answers(&drawn.state, THREAD) && channel(&mut drawn).contains("player-guide, works"));
+    assert!(!answers(&drawn.state, THREAD) && channel(&mut drawn).contains("player-guide, working"));
     // The task says the same, before the tracker hears of the answer.
     drawn.update(|s, _| s.place = Place::Home);
     settle(&mut drawn);
-    assert!(says(&drawn, "Choose the lamp").contains(&"Choose the lamp for the first room, works".to_owned()));
+    assert!(says(&drawn, "Choose the lamp").contains(&"Choose the lamp for the first room, working".to_owned()));
 }
 
 /// A long question keeps its lines where it is read, and begins at once where only its beginning is shown.
@@ -3909,7 +4012,7 @@ fn a_worker_that_is_held_back_goes_on_with_one_click() {
         assert!(said.contains(wanted), "{wanted}: {said}");
     }
     assert!(answers(&drawn.state, THREAD), "the user can also write to it");
-    assert!(says(&drawn, "player-guide").concat().contains("player-guide, waits for you"));
+    assert!(says(&drawn, "player-guide").concat().contains("player-guide, needs you"));
 
     // It works while an approval waits. Then it is there all the same, on Home once, and the project counts both.
     let mut stage = crate::scenes::held(Look::dark());
@@ -3926,7 +4029,7 @@ fn a_worker_that_is_held_back_goes_on_with_one_click() {
     assert_eq!(all, 3, "with the approval of the first room");
     let stops = says(&busy, "Stop this task: Choose the lamp").len();
     assert_eq!(stops, 1, "its buttons stand on the card, and not in the list of tasks too");
-    assert!(words(&mut busy).contains("Lighthouse: 3 wait for you"), "{}", words(&mut busy));
+    assert!(words(&mut busy).contains("Lighthouse: 3 need you"), "{}", words(&mut busy));
 
     // The card stands for the approvals of the hold itself, also for a subagent's.
     // Nothing else is left out, and all of it is back when the card is gone.
@@ -4484,7 +4587,7 @@ fn an_agents_duel_hides_no_task_of_the_user_and_the_users_own_counts_what_waits(
         settle(&mut drawn);
         (says(&drawn, "Home").concat(), drawn.find("start-task_next_0").is_some())
     };
-    let one = "Home: 1 waits for you".to_owned();
+    let one = "Home: 1 needs you".to_owned();
     assert_eq!(with(tracker::Author::Agent("ses_any".into()), None), (one.clone(), true), "it is still there to start");
     // What an attempt needs is said under "Duels", and counts all the same.
     assert_eq!(with(tracker::Author::User, Some("ses_duel_1")), (one, false));
@@ -4673,20 +4776,18 @@ fn how_much_waits_is_said_as_a_least_while_nobody_knows_all_of_it() {
                 unsent: false,
                 was_in: Some(types::Deleted::default()),
                 replaces: true,
+                afresh: false,
             })
             .collect();
         assert_eq!((crate::waiting(&stage), crate::waiting_unsure(&stage)), (waits, knows != types::Waits::Known));
         crate::waiting_words(&stage)
     };
     use types::Waits::{Known, Unknown, Unsure};
-    assert_eq!([says(0, Known), says(1, Known)], [None, Some("1 waits for you".into())]);
-    assert_eq!(says(2, Known).unwrap(), "2 wait for you");
+    assert_eq!([says(0, Known), says(1, Known)], [None, Some("1 needs you".into())]);
+    assert_eq!(says(2, Known).unwrap(), "2 need you");
     for knows in [Unknown, Unsure] {
-        assert_eq!(says(0, knows).unwrap(), "something may wait for you");
-        assert_eq!(
-            [says(1, knows).unwrap(), says(2, knows).unwrap()],
-            ["1 or more wait for you", "2 or more wait for you"]
-        );
+        assert_eq!(says(0, knows).unwrap(), "something may need you");
+        assert_eq!([says(1, knows).unwrap(), says(2, knows).unwrap()], ["1 or more need you", "2 or more need you"]);
     }
 }
 
@@ -4806,7 +4907,7 @@ fn nothing_that_happens_meanwhile_ends_the_renaming_but_the_end_of_its_conversat
     settle(&mut drawn);
     channels::put(&mut drawn.state, GUIDE, true, &mut Tx::default());
     settle(&mut drawn);
-    assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field), "it is put away, and that section is folded");
+    assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field), "it is archived, and that section is folded");
     types(&mut drawn, "p");
     drawn.state.done.clear();
     press(&mut drawn, Key::Enter, Mods::NONE);
@@ -4939,14 +5040,22 @@ fn the_first_conversation_of_a_project_is_general() {
         let directory = home.to_owned();
         let session = "ses_new".into();
         let words = Some("Light it".into());
-        stage.drafts.push(types::Draft { session, directory, words, unsent: false, was_in: None, replaces: false });
+        stage.drafts.push(types::Draft {
+            session,
+            directory,
+            words,
+            unsent: false,
+            was_in: None,
+            replaces: false,
+            afresh: false,
+        });
         stage
     };
     let there = |stage: &mut Window, id: &str, directory: &str, more: types::Session| {
         let (id, directory, title) = (id.into(), directory.into(), "Rose bed".into());
         stage.hear(Update::Session(Box::new(types::Session { id, directory, title, created: 1, ..more })));
     };
-    let named = |stage: &Window| crate::starts_as(stage, "ses_new");
+    let named = |stage: &Window| crate::starts_as(stage, "ses_new", false);
     let general = || Some("general".to_owned());
 
     let mut stage = begin();
@@ -5001,6 +5110,14 @@ fn a_double_click_in_the_folded_channels_renames_above_the_chat() {
         }
         settle(&mut drawn);
         assert!(drawn.find("second-click").is_none(), "what is behind it gets the next click");
+        // One right after it, but somewhere else.
+        click(&mut drawn, "show-channels");
+        settle(&mut drawn);
+        click_there(&mut drawn);
+        click(&mut drawn, "show-channels");
+        assert!(drawn.find("channels").is_some() && drawn.find(&format!("rename-heading-{GUIDE}")).is_none());
+        press(&mut drawn, Key::Escape, Mods::NONE);
+        settle(&mut drawn);
     }
 }
 

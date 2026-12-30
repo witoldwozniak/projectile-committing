@@ -12,13 +12,13 @@ use types::{Command, Item, Message, Time};
 
 use crate::bits;
 use crate::doing::{is_away, rests, whole_words, words};
-use crate::{ProjectsHost, channels, columns, home_open, menu, timeline, work};
+use crate::{ProjectsHost, channels, columns, general, home_open, menu, timeline, work};
 
 /// The most that is listed of one kind.
 const MOST: usize = 40;
-const OPENED: &str = "Messages are searched in the conversations that you opened since the window started.";
+const OPENED: &str = "Messages are searched in the channels that you opened since the window started.";
 const NOTHING: &str =
-    "Nothing fits. Messages are searched only in the conversations that you opened since the window started.";
+    "Nothing fits. Messages are searched only in the channels that you opened since the window started.";
 /// How much of a message a result shows.
 const WORDS: usize = 90;
 
@@ -97,7 +97,7 @@ pub enum Act {
 pub struct Found {
     group: &'static str,
     pub title: String,
-    note: String,
+    pub note: String,
     pub act: Act,
     /// It can't be done right now, and `note` says why.
     pub off: bool,
@@ -274,7 +274,7 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
         add("Swap the chat and the display", "Ctrl+\\", Act::Swap);
         if let Some(info) = s.store().session(&here).filter(|info| info.parent.is_some() && rests(s, &info.id)) {
             let away = is_away(s, info);
-            let words = if away { "Bring this thread back" } else { "Put this thread away" };
+            let words = if away { "Restore this thread" } else { "Archive this thread" };
             add(words, "", Act::Put(here.clone(), !away));
         }
         add("Open the changes", "/open changes", Act::Show(Item::Changes { since: Since::LastCommit }));
@@ -283,10 +283,15 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
     }
     if let Some(home) = home_open(s) {
         let muted = s.settings().muted.contains(&home);
-        add("New conversation", "/clear", Act::Go(Place::New(home.clone())));
+        let main = general::afresh(s, &home);
+        let in_main = matches!(s.place(), Place::Session(here) if s.leads(&here) == Some(true)) && main.is_some();
+        add("New channel", if in_main { "" } else { "/clear" }, Act::Go(Place::New(home.clone())));
+        if let Some(words) = main {
+            add(&words, if in_main { "/clear" } else { "" }, Act::Go(Place::Afresh(home.clone())));
+        }
         add(if muted { "Unmute this project" } else { "Mute this project" }, "", Act::Mute(home, !muted));
     }
-    add("Home", "What waits for you", Act::Go(Place::Home));
+    add("Home", "What needs you", Act::Go(Place::Home));
     add("Usage", "/usage", Act::Go(Place::Usage));
     add("Accounts", "Sign in at services with models", Act::Go(Place::Accounts(None)));
     add("Settings", "Ctrl+,", Act::Go(Place::Settings));
@@ -437,9 +442,10 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
         Act::Run(session, id) => s.run_command(&session, &id, tx),
         Act::Swap => columns::swap(s, tx),
         Act::Put(session, true) if !rests(s, &session) => {
-            s.say("This thread works or waits for you, so it can't be put away.".into());
+            s.say("This thread is working or needs you, so it can't be archived.".into());
         }
-        Act::Put(session, away) => channels::put(s, &session, away, tx),
+        Act::Put(session, true) => channels::archive(s, &session, tx),
+        Act::Put(session, false) => channels::put(s, &session, false, tx),
         Act::Mute(home, muted) => menu::mute(s, &home, muted),
         Act::Show(item) => s.show(item, Beside::Tab, tx),
         Act::Terminal(session) => {
@@ -645,7 +651,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     let problem = finder.problem.as_ref().filter(|problem| problem.typed == *query).map(|problem| &*problem.why);
     let hint = match (finder.mode, problem) {
         (_, Some(problem)) => Some(problem),
-        (Mode::Folder, None) => Some("Enter starts a conversation there."),
+        (Mode::Folder, None) => Some("Enter starts a channel there."),
         (Mode::Search, None) if query.trim().is_empty() => Some(OPENED),
         (_, None) if found.is_empty() => Some(NOTHING),
         _ => None,

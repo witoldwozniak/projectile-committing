@@ -149,7 +149,7 @@ fn fits<H: ProjectsHost>(s: &H, entry: &Entry) -> bool {
     filter.project.as_ref().is_none_or(|project| project == entry.project) && entry.events.iter().any(|e| fits(&e))
 }
 
-/// "4 merged, 1 failed, 2 wait for you": how the tasks since `line` stand, and what waits now.
+/// "4 merged, 1 failed, 2 need you": how the tasks since `line` stand, and what waits now.
 pub fn summary<H: ProjectsHost>(s: &H, entries: &[Entry], line: Time) -> String {
     let how = |wanted: &str| {
         entries.iter().filter(|entry| entry.at() > line && entry.ends().map(word) == Some(wanted)).count()
@@ -162,7 +162,7 @@ pub fn summary<H: ProjectsHost>(s: &H, entries: &[Entry], line: Time) -> String 
         (how("stopped"), "stopped"),
         (how("taken back"), "taken back"),
         (how("started"), "still going"),
-        (waits, if waits == 1 { "waits for you" } else { "wait for you" }),
+        (waits, if waits == 1 { "needs you" } else { "need you" }),
     ];
     let said: Vec<String> = said.iter().filter(|(n, _)| *n > 0).map(|(n, words)| format!("{n} {words}")).collect();
     if said.is_empty() { "Nothing new since you looked".to_owned() } else { said.join(", ") }

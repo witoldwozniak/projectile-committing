@@ -97,7 +97,7 @@ impl Sum {
     /// In a few words, the most pressing first.
     pub fn words(&self) -> String {
         let said = [
-            (self.waits, if self.waits == 1 { "waits for you" } else { "wait for you" }),
+            (self.waits, if self.waits == 1 { "needs you" } else { "need you" }),
             (self.unsent, "not sent"),
             (self.failed, "failed"),
             (self.works, "working"),
@@ -224,9 +224,9 @@ fn say<H: ProjectsHost>(s: &H, session: &str, state: Doing) -> (Mark, &'static s
     let thread = s.store().session(session).filter(|info| info.parent.is_some());
     match (state, thread.and_then(|info| info.outcome)) {
         (Doing::Waits, _) if moved(s, session).is_some() => (Mark::Waits, "not sent"),
-        (Doing::Waits, _) => (Mark::Waits, "waits for you"),
+        (Doing::Waits, _) => (Mark::Waits, "needs you"),
         (Doing::Unsent, _) => (Mark::Failed, "not sent"),
-        (Doing::Works, _) => (Mark::Works, "works"),
+        (Doing::Works, _) => (Mark::Works, "working"),
         (Doing::Failed, _) => (Mark::Failed, "failed"),
         (Doing::NewReply, _) => (Mark::Done, "new reply"),
         (Doing::Later, _) => (Mark::Quiet, "goes on later"),

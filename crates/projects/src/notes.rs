@@ -6,10 +6,13 @@ use host::Place;
 use look::{Mark, corner, motion, size, space, text};
 use rune::{El, Tx, col, el, row};
 
-use crate::{ProjectsHost, bits, settled};
+use crate::kept::Settled;
+use crate::{ProjectsHost, bits, keep, settled};
 
 /// How long a note stays that asks nothing, in seconds.
 const STAYS: f64 = 8.0;
+/// The same with a button that there is no other way to.
+const STAYS_WITH_BUTTONS: f64 = 20.0;
 /// The most of these that are on screen. The newest count.
 const MOST: usize = 3;
 
@@ -62,15 +65,45 @@ pub struct Shown {
     closed: bool,
     /// The answer that was given and isn't confirmed yet.
     answer: Option<String>,
+    offers: Vec<Offer>,
+}
+
+/// A button of the window's own on a note. The note goes with the click.
+#[derive(Clone, Debug, PartialEq)]
+enum Offer {
+    /// Its words, and where it leads.
+    Way(String, Place),
+    Undo(Undo),
+}
+
+/// What a note can take back.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Undo {
+    /// The archiving of this session. `before`: what the user had done with it.
+    Archive { session: String, before: Option<Settled> },
 }
 
 pub fn show<H: ProjectsHost>(s: &mut H, note: Note) {
-    let until = s.clock() + STAYS;
+    show_with(s, note, Vec::new());
+}
+
+/// Shows a note about something that the user just did, with a button that takes it back.
+pub fn show_with_undo<H: ProjectsHost>(s: &mut H, note: Note, undo: Undo) {
+    show_with(s, note, vec![Offer::Undo(undo)]);
+}
+
+/// Shows a note with a button for each of `ways`: its words, and where it leads.
+pub fn show_with_ways<H: ProjectsHost>(s: &mut H, note: Note, ways: Vec<(String, Place)>) {
+    show_with(s, note, ways.into_iter().map(|(words, place)| Offer::Way(words, place)).collect());
+}
+
+fn show_with<H: ProjectsHost>(s: &mut H, note: Note, offers: Vec<Offer>) {
+    let until = s.clock() + if offers.is_empty() { STAYS } else { STAYS_WITH_BUTTONS };
     let notes = &mut s.projects_mut().notes.all;
     // A question that is told again stays as the user left it.
     let known = notes.iter().position(|shown| shown.note.key == note.key).map(|at| notes.remove(at));
     let closed = known.is_some_and(|known| known.closed && known.note == note);
-    notes.push(Shown { note, until, closed, answer: None });
+    notes.push(Shown { note, until, closed, answer: None, offers });
     let mut brief = notes.iter().filter(|shown| !shown.note.asks()).count();
     notes.retain(|shown| {
         let goes = !shown.note.asks() && brief > MOST;
@@ -145,13 +178,27 @@ pub fn take_back<H: ProjectsHost>(s: &mut H, key: &str) {
     s.projects_mut().notes.all.retain(|shown| shown.note.key != key);
 }
 
+fn take_up<H: ProjectsHost>(s: &mut H, offer: Offer, tx: &mut Tx) {
+    match offer {
+        Offer::Way(_, place) => s.go(place, tx),
+        Offer::Undo(Undo::Archive { session, before }) => keep(s, |kept| {
+            match before {
+                Some(before) => kept.settled.insert(session, before),
+                None => kept.settled.remove(&session),
+            };
+        }),
+    }
+}
+
 /// Takes away what was there long enough. Returns whether something changed.
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let (clock, place) = (s.clock(), s.place());
     let notes = &mut s.projects_mut().notes.all;
     let before = notes.len();
     // Whoever is there already needs no note.
-    notes.retain(|shown| shown.note.asks() || shown.until > clock && shown.note.opens != place);
+    notes.retain(|shown| {
+        shown.note.asks() || shown.until > clock && (shown.note.opens != place || !shown.offers.is_empty())
+    });
     let brief = notes.iter().filter(|shown| !shown.note.asks());
     if let Some(next) = brief.map(|shown| shown.until).reduce(f64::min) {
         tx.wake_after(std::time::Duration::from_secs_f64((next - clock).max(0.01)));
@@ -185,6 +232,25 @@ fn choices<H: ProjectsHost>(s: &H, shown: &Shown, place: &str) -> Option<El> {
     });
     let missed = settled::missed(s, &note.key).map(|words| bits::note(look, words).color(look.waits));
     note.asks().then(|| row().flex_wrap().items_center().gap(space::S).pt(space::XS).children(buttons).children(missed))
+}
+
+/// The window's own buttons of a note, below one another.
+fn offers<H: ProjectsHost>(s: &H, shown: &Shown) -> Option<El> {
+    let look = s.look();
+    let buttons = shown.offers.iter().enumerate().map(|(at, offer)| {
+        let words = match offer {
+            Offer::Way(words, _) => words,
+            Offer::Undo(_) => "Undo",
+        };
+        let (note, offer) = (shown.note.key.clone(), offer.clone());
+        let button = look::button(look, &format!("offer-{at}-{}", shown.note.key), words);
+        let button = button.min_h(bits::low(look, 28.0)).fill(look.selected);
+        button.on_press(move |s: &mut H, tx: &mut Tx| {
+            close(s, &note);
+            take_up(s, offer.clone(), tx);
+        })
+    });
+    (!shown.offers.is_empty()).then(|| col().items_start().gap(space::XS).pt(space::XS).children(buttons))
 }
 
 /// What a screen reader says of a note. It reads no words inside of one.
@@ -242,7 +308,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
                     .max_lines(if note.asks() { 5 } else { 2 })
                     .wrap_anywhere(),
             )
-            .children(choices(s, shown, "note"));
+            .children(choices(s, shown, "note"))
+            .children(offers(s, shown));
         let (key, opens) = (note.key.clone(), note.opens.clone());
         bits::pressable(look, format!("note-{key}"), label(s, note))
             .w_full()

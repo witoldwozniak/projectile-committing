@@ -95,7 +95,7 @@ fn waits<H: ProjectsHost>(s: &H) -> Vec<El> {
     let unsure = asks::unsure(s);
     let note = match s.store().waits {
         Waits::Unsure => Some("Something else may wait, but the server didn't say."),
-        Waits::Unknown => Some("Looking for what waits for you."),
+        Waits::Unknown => Some("Looking for what needs you."),
         Waits::Known => (rows.is_empty() && unsure.is_none()).then_some("Nothing."),
     };
     rows.extend(note.map(str::to_owned).into_iter().chain(unsure).map(|words| bits::note(look, words)));
@@ -147,7 +147,7 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
         return card.child(head);
     }
     let named = pressing(s, home, goings);
-    let none = named.is_empty().then(|| row().px(space::S).child(bits::note(look, "No conversations yet")));
+    let none = named.is_empty().then(|| row().px(space::S).child(bits::note(look, "No channels yet")));
     let rows = named.into_iter().take(NAMED).map(|(id, state)| {
         let (mark, said) = words(s, id);
         let aside = match s.store().session(id).filter(|_| state == Doing::Idle) {
@@ -220,13 +220,13 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
         let (order, words, color, place) = match (asks::stops(s, record, task), task.state) {
             // One that was stopped just now stays where it was.
             (Some(Stops::Soon), _) => (1, "is being stopped", look.muted, place),
-            (Some(Stops::Not), _) => (1, "stopped, and its agent works", look.waits, place),
-            (None, _) if waiting.contains(&*record.id) => (0, "waits for you", look.waits, place),
+            (Some(Stops::Not), _) => (1, "stopped, and its agent is working", look.waits, place),
+            (None, _) if waiting.contains(&*record.id) => (0, "needs you", look.waits, place),
             (None, TaskState::Working) if asks::left(s, record, task) && !starting => {
                 (1, "nobody started it", look.link, place)
             }
-            (None, TaskState::NeedsUser) if works(task) => (1, "works", look.link, place),
-            (None, TaskState::Working) if task.session.is_some() && !starting => (1, "works", look.link, place),
+            (None, TaskState::NeedsUser) if works(task) => (1, "working", look.link, place),
+            (None, TaskState::Working) if task.session.is_some() && !starting => (1, "working", look.link, place),
             (None, TaskState::Next) if !starting => (2, "next", look.muted, place),
             (None, _) if starting || task.state == TaskState::Working => (1, "is being started", look.link, place),
             // Of those that ended the last one comes first.
@@ -485,7 +485,7 @@ fn reminders<H: ProjectsHost>(s: &H) -> Option<El> {
             content: Content::Reminder(Reminder { done: true, ..(*reminder).clone() }),
             revision: record.revision,
         };
-        let button = look::icon_button(look, &format!("done-{}", record.id), "Done", &bits::PUT_AWAY);
+        let button = look::icon_button(look, &format!("done-{}", record.id), "Done", &bits::DONE);
         let done = goes_away::<H>(button, format!("done-{}", record.id), &record.id, done);
         let due = reminder.at <= s.now();
         let words = bits::when(s.now(), reminder.at);

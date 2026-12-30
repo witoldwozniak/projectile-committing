@@ -148,9 +148,12 @@ What to know about the rest:
   has one or the reason is gone: the adapter looks every five seconds while there is one. Another window finds the
   reason by itself when such a conversation is opened there, apart from an answer that came too late. A thread, a
   session shown under another one, and one that an agent or a program began never get one. A conversation from before
-  this version that the Coordinator has answered already stays under "Other conversations". Begin a new one. (OpenCode
+  this version that the Coordinator has answered already stays among the other channels. Begin a new one. (OpenCode
   drops a switch to the agent that gave the last whole reply. When the person picks that one, the window only knows that
   they did.)
+- **A command that names an agent** gives the session to that one before it goes in, and OpenCode's list of commands
+  doesn't say so. The main channel of a project is found by its agent, so after a command that was sent to the
+  Coordinator the adapter gives the session back to it at once. The first step can still be the other agent's.
 - **A message to an agent that isn't there**, or that the settings switch off, comes back with that reason. OpenCode
   would take it, and nobody would answer. When the server doesn't say for sure that the agent is missing, the message
   goes.

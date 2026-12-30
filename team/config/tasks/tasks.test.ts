@@ -69,6 +69,19 @@ async function events(id: string, count: number) {
 const sessionOf = async (id: string) => (await world.task(id)).fields.session!
 const started = async (coordinator: string, input: object) => idIn(await world.use(coordinator, "task_start", { why: "To try it", where: "folder", ...input }))
 
+test("whoever answers beside the Coordinator knows where tasks are started", async () => {
+	const { folder } = await world.project("beside")
+	const told = async (role: string) => {
+		const before = world.calls.length
+		const session = await world.session(folder, role)
+		await world.say(session)
+		await until(`the ${role} to answer`, async () => world.calls.length > before)
+		await world.idle(session)
+		return world.calls.slice(before).every(({ messages }) => messages.some(({ role, text }) => role === "system" && text.includes("Only the Coordinator starts tasks for Workers")))
+	}
+	expect([await told("build"), await told("coordinator"), await told("builder")]).toEqual([true, false, false])
+}, LIMIT)
+
 test("what a task names has to be there, and nothing is left behind otherwise", async () => {
 	const { folder } = await world.project("wrong")
 	const other = await world.project("elsewhere")

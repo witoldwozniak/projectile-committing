@@ -255,7 +255,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         vec![
             line(
                 s,
-                "Enter, while an agent works",
+                "Enter, while an agent is working",
                 "Ctrl+Enter does the other one.",
                 bits::choice(
                     look,
@@ -337,7 +337,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
     told.extend(sounds);
     let told = section("Notifications and sounds", told);
     let works = section(
-        "While agents work",
+        "While agents are working",
         vec![
             line(
                 s,
@@ -357,7 +357,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
                 s,
                 "stay-awake",
                 "Keep the computer awake",
-                "While an agent works, and a minute longer. The screen may still turn off.",
+                "While an agent is working, and a minute longer. The screen may still turn off.",
                 |s| &mut s.stay_awake,
             ),
             turns(

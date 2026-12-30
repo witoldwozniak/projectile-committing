@@ -113,6 +113,8 @@ pub struct Draft {
     pub was_in: Option<Deleted>,
     /// It begins in place of a conversation that was deleted, as the Coordinator of its project if that has none.
     pub replaces: bool,
+    /// It takes the place of the project's main channel, with its name and its Coordinator, once its first message is there.
+    pub afresh: bool,
 }
 
 /// A conversation or a thread that is no more.

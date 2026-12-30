@@ -275,10 +275,10 @@ mod tests {
     #[test]
     fn a_menu_opens_over_the_app() {
         let mut drawn = drawn(app(Tab::Projects, 1.0), SMALL);
-        assert!(!host::words(&mut drawn).contains("New conversation"));
+        assert!(!host::words(&mut drawn).contains("Mute"));
         host::click(&mut drawn, "project-menu");
         run(&mut drawn, 5);
-        assert!(host::words(&mut drawn).contains("New conversation"), "{}", host::words(&mut drawn));
+        assert!(host::words(&mut drawn).contains("New channel"), "{}", host::words(&mut drawn));
     }
 
     #[test]
@@ -1140,10 +1140,10 @@ mod tests {
             words.lines().rfind(|line| line.starts_with("Home")).unwrap().to_owned()
         };
         assert_eq!(tab(Waits::Known, false), "Home");
-        assert_eq!(tab(Waits::Known, true), "Home, 1 waits for you");
+        assert_eq!(tab(Waits::Known, true), "Home, 1 needs you");
         for waits in [Waits::Unknown, Waits::Unsure] {
-            assert_eq!(tab(waits, false), "Home, something may wait for you");
-            assert_eq!(tab(waits, true), "Home, 1 or more wait for you");
+            assert_eq!(tab(waits, false), "Home, something may need you");
+            assert_eq!(tab(waits, true), "Home, 1 or more need you");
         }
     }
 }

@@ -305,10 +305,10 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
 pub fn unsure<H: ProjectsHost>(s: &H) -> Option<String> {
     let records = &s.store().records;
     if let Some(why) = &records.offline {
-        return Some(format!("A task may wait for you, but the work tracker doesn't say. {why}"));
+        return Some(format!("A task may need you, but the work tracker doesn't say. {why}"));
     }
     let heard = s.projects().asks.heard || records.iter().next().is_some();
-    (!heard).then(|| "Looking for tasks that wait for you.".to_owned())
+    (!heard).then(|| "Looking for tasks that need you.".to_owned())
 }
 
 /// The conversations in which a Worker waits for the user's answer.
@@ -381,7 +381,7 @@ fn ask<H: ProjectsHost>(s: &mut H, home: &str) {
         return s.say(why);
     }
     let Some(session) = coordinator(s, home).map(str::to_owned) else {
-        return s.say("This project has no conversation with a coordinator any more.".into());
+        return s.say("This project has no channel with a Coordinator any more.".into());
     };
     let asked = Asked { at: s.now(), message: None, problem: None };
     let asks = &mut s.projects_mut().asks;
@@ -978,7 +978,7 @@ pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     }
     let (who, words) = match newest(s, record, task) {
         Some((asked, event)) => (name_of(s, &asked.made.by), asked_in(task, event)),
-        None => (format!("#{}", s.name(session)), "It waits for you, and didn't say why.".to_owned()),
+        None => (format!("#{}", s.name(session)), "It needs you, and didn't say why.".to_owned()),
     };
     let words = rune::text(words).selectable(true).font(text::BODY).color(look.text).wrap_anywhere();
     let about = bits::note(look, format!("{who} asks, for the task \u{201c}{}\u{201d}", task.goal));

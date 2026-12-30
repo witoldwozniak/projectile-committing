@@ -797,6 +797,26 @@ fn a_message_with_another_model_waits_here_until_the_turn_is_over() {
     assert_eq!((&*prompt.text, prompt.model, texts(&drawn).len()), ("two", Some(large), 0));
 }
 
+/// What was picked for it is from before the conversation was the main channel, where only the Coordinator answers.
+#[test]
+fn a_message_that_waited_does_not_take_the_main_channel_from_the_coordinator() {
+    for leads in [false, true] {
+        let mut drawn = on(window(Look::dark(), HARBOR));
+        works(&mut drawn);
+        change(&mut drawn, |draft| draft.pick.agent = Some("plan".into()));
+        queues(&mut drawn, "one");
+        change(&mut drawn, |draft| draft.pick = Picked::default());
+        if leads {
+            let store = &drawn.state.store;
+            let known = store.session(HARBOR).unwrap().clone();
+            let (agent, directory) = (Some(types::COORDINATOR.to_owned()), store.home(HARBOR).unwrap().to_owned());
+            hear(&mut drawn, Update::Session(Box::new(Session { agent, directory, ..known })));
+        }
+        turn_ends(&mut drawn, Outcome::Succeeded, true);
+        assert_eq!(sent(&drawn).0.agent.as_deref(), (!leads).then_some("plan"));
+    }
+}
+
 /// The harness has message `prompt`, and the session runs with what it brought.
 fn takes_on(drawn: &mut Drawn, prompt: &Prompt) {
     let known = drawn.state.store.session(HARBOR).unwrap().clone();

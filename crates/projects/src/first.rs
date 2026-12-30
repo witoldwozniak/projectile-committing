@@ -31,7 +31,7 @@ pub fn steps<H: ProjectsHost>(s: &H, provider: Option<El>) -> Vec<El> {
     }
     // A conversation opens without a provider too, and says there what is missing.
     let start = project.cloned().map(|home| {
-        let start = look::button(look, "first-conversation", "Start a conversation").fill(look.accent);
+        let start = look::button(look, "first-conversation", "Write the first message").fill(look.accent);
         start.self_start().press_on_down().on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::New(home.clone()), tx))
     });
     steps.push(("Write to an agent", "Say in your own words what you want done.", start));

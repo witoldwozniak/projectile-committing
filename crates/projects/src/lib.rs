@@ -11,6 +11,7 @@ mod columns;
 mod doing;
 mod finder;
 mod first;
+mod general;
 mod home;
 mod icons;
 pub mod kept;
@@ -43,6 +44,7 @@ pub use channels::view as channels;
 pub use columns::{BOTH, COLUMNS, alone, heading, is_in_display, one, swap, typing_in_display, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, Offered, open as open_finder};
+pub use general::{may_begin_afresh, starts_as};
 pub use icons::{found as found_icon, icon};
 pub use kept::PART;
 pub use notes::{
@@ -89,8 +91,8 @@ pub struct State {
     narrow: std::cell::Cell<bool>,
     /// In such a window, the channels lie over this session.
     channels_over: Option<Place>,
-    /// They closed with a click on this channel, and until then, on the window's clock, a second one renames it.
-    clicked: Option<(String, f64)>,
+    /// The click on a channel that closed them.
+    clicked: Option<channels::Clicked>,
     /// Until when chat and display are covered, on the window's clock.
     covered: Option<f64>,
     /// How far the strip and the channels are scrolled.
@@ -149,6 +151,10 @@ pub trait ProjectsHost: Host {
     /// Shows a duel, to choose in it or to help an attempt. The "Duel" part does it.
     fn open_duel(&mut self, duel: &str, tx: &mut Tx);
 
+    /// Whether `session` is the main channel of its project, or will be once it begins: only the Coordinator answers there, and
+    /// it can't be archived. `None`: nobody knows that the harness has a Coordinator. The "Text box" part says it.
+    fn leads(&self, session: &str) -> Option<bool>;
+
     /// The conversations of the project in the folder `home` that the harness hasn't heard of and that hold something
     /// the person wrote, the latest first.
     fn written_in(&self, home: &str) -> Vec<&str>;
@@ -196,29 +202,15 @@ pub fn waiting_unsure<H: ProjectsHost>(s: &H) -> bool {
     waits::unsure(s)
 }
 
-/// Both in words, such as "2 or more wait for you". `None`: nothing waits, and that is sure.
+/// Both in words, such as "2 or more need you". `None`: nothing waits, and that is sure.
 pub fn waiting_words<H: ProjectsHost>(s: &H) -> Option<String> {
     match (waiting(s), waiting_unsure(s)) {
         (0, false) => None,
-        (0, true) => Some("something may wait for you".to_owned()),
-        (1, false) => Some("1 waits for you".to_owned()),
-        (n, false) => Some(format!("{n} wait for you")),
-        (n, true) => Some(format!("{n} or more wait for you")),
+        (0, true) => Some("something may need you".to_owned()),
+        (1, false) => Some("1 needs you".to_owned()),
+        (n, false) => Some(format!("{n} need you")),
+        (n, true) => Some(format!("{n} or more need you")),
     }
-}
-
-/// What the first conversation of a project is called.
-const FIRST: &str = "general";
-
-/// What the conversation `session` will be called, when nothing was sent from it yet and it is the first of its project. Those
-/// that the user put away don't count.
-pub fn starts_as<H: ProjectsHost>(s: &H, session: &str) -> Option<String> {
-    let store = s.store();
-    if !s.listed() || store.session(session).is_some() {
-        return None;
-    }
-    let others = store.conversations(doing::home_of(s, session)?);
-    others.iter().all(|info| doing::was_put_away(s, info)).then(|| FIRST.to_owned())
 }
 
 /// The conversation that stands on top of the channels of the project in the folder `home`, and the others below it.
@@ -331,7 +323,7 @@ pub fn open<H: ProjectsHost>(s: &H) -> Option<String> {
         Place::Session(session) | Place::Message(tracker::MessageRef { session, .. }) => {
             doing::home_of(s, &session).map(str::to_owned)
         }
-        Place::Project(home) | Place::New(home) => Some(home),
+        Place::Project(home) | Place::New(home) | Place::Afresh(home) => Some(home),
         Place::Home
         | Place::Request(_)
         | Place::Usage
@@ -425,10 +417,10 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
     // On the display, it stands beside that conversation mostly.
     let open = s.place() == Place::Session(root.clone());
     let back = (root != session && !open && s.store().session(&root).is_some()).then(|| {
-        look::button(look, "to-coordinator", "Open the conversation")
+        look::button(look, "to-coordinator", "Open the channel")
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(root.clone()), tx))
     });
-    let words = "This thread gets its work from the conversation that started it.";
+    let words = "This thread gets its work from the channel that started it.";
     let bar = row()
         .key("thread-bar")
         .w_full()
@@ -446,11 +438,12 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
 }
 
 /// Takes in what the store doesn't keep, such as the answer to a command of this part.
-pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
+pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     usage::hear(s, update);
     settings::hear(s, update);
     asks::hear(s, update);
     rename::hear(s, update);
+    general::hear(s, update, tx);
     if let Update::Gone(session) = update {
         finder::gone(s, session);
     }
