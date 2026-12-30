@@ -522,6 +522,16 @@ impl App {
     }
 
     fn know(&mut self, update: Update) {
+        // The question came from a time when nobody was in this new conversation. Now somebody writes there again, or their
+        // first message is on its way. When it's left once more, it is asked for once more.
+        if let Update::Gone(session) = &update
+            && let Some(draft) = self.text_box.state.draft(session)
+            && self.is_new(draft)
+            && (*session == self.open || draft.sending())
+        {
+            self.looked_up.remove(session);
+            return;
+        }
         // A draft of the last window can be for a conversation that isn't on the server's list.
         if let Update::Gone(session) = &update
             && (self.store.session(session).is_some() || self.has_words_for(session))
