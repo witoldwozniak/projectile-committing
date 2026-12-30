@@ -52,7 +52,7 @@ export const EMPTY: Canvas = { revision: 0, next: 1, sides: [], front: 0, ratio:
 /** Something that the one who asked can put right. */
 export class Refusal extends Error {}
 
-/** Who changes the display, and which tabs the user types in. An agent leaves those alone. */
+/** Who changes the display, and which tabs the user is in. An agent leaves those alone. */
 export type Change = { by: "user" } | { by: "agent"; typed: ReadonlySet<string>; limit: number }
 
 export function tabs(canvas: Canvas): Tab[] {
@@ -80,7 +80,7 @@ export function show(canvas: Canvas, item: Item, beside: boolean, change: Change
 	const stays = from >= 0 && (!beside || (change.by === "agent" && change.typed.has(tab.id)))
 	const to = stays ? from : beside && canvas.sides.length > 0 ? 1 - (from >= 0 ? from : canvas.front) : canvas.front
 	const typed = (side: Side | undefined) => side !== undefined && change.by === "agent" && change.typed.has(side.open)
-	// Nothing covers what the user types in: it stays in front, and in front of the other side in a narrow window.
+	// Nothing covers the tab that the user is in: it stays in front, and in front of the other side in a narrow window.
 	const keeps = typed(canvas.sides[canvas.front])
 
 	const sides = canvas.sides.map((side) => ({ ...side, tabs: [...side.tabs] }))
@@ -111,7 +111,7 @@ export function open(canvas: Canvas, id: string): Canvas {
 /** Takes a tab away, or all of them. */
 export function close(canvas: Canvas, id: string | undefined, change: Change): Canvas {
 	const typed = change.by === "agent" ? change.typed : new Set<string>()
-	if (id !== undefined && typed.has(id)) throw new Refusal(`The user types in tab ${id}. Leave it open.`)
+	if (id !== undefined && typed.has(id)) throw new Refusal(`The user is in tab ${id}. Leave it open.`)
 	if (id !== undefined) sideOf(canvas, id)
 	const goes = tabs(canvas).filter((tab) => (id === undefined ? !typed.has(tab.id) : tab.id === id))
 	const sides = canvas.sides.map((side) => ({ ...side, tabs: [...side.tabs] }))

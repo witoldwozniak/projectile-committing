@@ -2834,10 +2834,10 @@ fn read_what_is_kept(before: &mut Window, next: &mut Window) {
     hear(next, &Update::Connected, &mut Tx::default());
 }
 
-/// The plugin hears it with the first letter and then each minute. Agents may cover the tab again 30 seconds after the last
-/// letter, at once when the message is sent, and not while unsent words stand under the user's hands.
+/// The plugin hears it as soon as the keyboard is there, and then each minute. Agents may cover the tab again when it is
+/// elsewhere: 30 seconds after the last letter, or at once when nothing was typed or the message is sent.
 #[test]
-fn agents_leave_the_tab_alone_that_the_user_types_in() {
+fn agents_leave_the_tab_alone_that_the_user_is_in() {
     let mut stage = chat(Look::dark());
     let Item::Chat { session: chat } = thread(&stage) else { unreachable!("it shows a chat") };
     let path = format!("window/display-{ROOT}/side-0/anything/input");
@@ -2852,49 +2852,56 @@ fn agents_leave_the_tab_alone_that_the_user_types_in() {
         });
         calls.map(|until| if until == 0 { 0 } else { until - now }).collect()
     };
-    let hold = |s: &mut Window, path: Option<&str>, types, unsent: bool, after| {
+    let hold = |s: &mut Window, path: Option<&str>, types, after| {
         s.now += after;
-        held::poll(s, path, types, |_, _| unsent, &mut Tx::default());
+        held::poll(s, path, types, &mut Tx::default());
         told(s)
     };
     let (there, gone) = (Some(&*path), Some("window/chat/input"));
     told(&mut stage);
     let nothing = Vec::<i64>::new();
-    assert_eq!(hold(&mut stage, there, false, false, 0), nothing, "they only look at it");
-    assert_eq!(hold(&mut stage, gone, true, false, 0), nothing, "they type elsewhere");
-    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
-    assert_eq!(hold(&mut stage, there, true, true, 1_000), nothing);
-    // They think for an hour over what they wrote.
-    let hour: Vec<i64> = (0..3600).flat_map(|_| hold(&mut stage, there, false, true, 1_000)).collect();
+    assert_eq!(hold(&mut stage, None, false, 0), nothing, "they only look at it");
+    assert_eq!(hold(&mut stage, gone, true, 0), nothing, "they type elsewhere");
+    // They click into it, and out again.
+    assert_eq!(hold(&mut stage, there, false, 0), [90_000]);
+    assert_eq!(hold(&mut stage, None, false, 0), [0]);
+    // They wait for an hour, such as at a prompt.
+    assert_eq!(hold(&mut stage, there, true, 0), [90_000]);
+    assert_eq!(hold(&mut stage, there, true, 1_000), nothing);
+    let hour: Vec<i64> = (0..3600).flat_map(|_| hold(&mut stage, there, false, 1_000)).collect();
     assert_eq!(hour.len(), 60);
     assert!(hour.iter().all(|until| *until == 90_000));
     // They go elsewhere.
-    assert_eq!(hold(&mut stage, gone, true, true, 0), [0]);
-    assert_eq!(hold(&mut stage, gone, true, true, 100_000), nothing);
+    assert_eq!(hold(&mut stage, gone, true, 0), [0]);
+    assert_eq!(hold(&mut stage, gone, true, 100_000), nothing);
     // Back, and gone within 30 seconds.
-    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
-    assert_eq!(hold(&mut stage, gone, false, true, 29_000), nothing);
-    assert_eq!(hold(&mut stage, gone, false, true, 1_000), [0]);
-    // It is sent.
-    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
+    assert_eq!(hold(&mut stage, there, true, 0), [90_000]);
+    assert_eq!(hold(&mut stage, gone, false, 29_000), nothing);
+    assert_eq!(hold(&mut stage, gone, false, 1_000), [0]);
+    // It is sent. They are still there, and leave.
+    assert_eq!(hold(&mut stage, there, true, 0), [90_000]);
     held::sent(&mut stage, "ses_other");
-    assert_eq!(hold(&mut stage, there, false, false, 0), nothing);
+    assert_eq!(hold(&mut stage, gone, false, 0), nothing);
     held::sent(&mut stage, &chat);
-    assert_eq!(hold(&mut stage, there, false, false, 0), [0]);
-    // They take back all that they wrote, and think of a new beginning.
-    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
-    assert_eq!(hold(&mut stage, there, true, false, 0), nothing);
-    assert_eq!(hold(&mut stage, there, false, false, 29_000), nothing);
-    assert_eq!(hold(&mut stage, there, false, false, 1_000), [0]);
+    assert_eq!(hold(&mut stage, there, false, 0), nothing);
+    assert_eq!(hold(&mut stage, gone, false, 0), [0]);
     // A server that started again has forgotten it.
-    assert_eq!(hold(&mut stage, there, true, true, 0), [90_000]);
+    assert_eq!(hold(&mut stage, there, true, 0), [90_000]);
     hear(&mut stage, &Update::Connected, &mut Tx::default());
-    assert_eq!(hold(&mut stage, there, false, true, 1_000), [90_000]);
-    assert_eq!(hold(&mut stage, gone, false, true, 30_000), [0]);
-    // A file is held by its path, so its tab isn't.
+    assert_eq!(hold(&mut stage, there, false, 1_000), [90_000]);
+    assert_eq!(hold(&mut stage, gone, false, 30_000), [0]);
+    // An editor is a tab like the others. What they type there also keeps agents from changing the file, by its path.
     let mut file = one(Look::dark(), a("src/lamp.rs"));
     told(&mut file);
-    assert_eq!(hold(&mut file, there, true, false, 0), nothing);
+    assert_eq!(hold(&mut file, there, false, 0), [90_000]);
+    // A terminal that they opened is theirs before it is ready.
+    let item = Item::Terminal { name: "Terminal 1".into() };
+    let mut opening = one(Look::dark(), item.clone());
+    opened::by_user(&mut opening, ROOT, &item);
+    told(&mut opening);
+    assert_eq!(hold(&mut opening, None, false, 0), [90_000]);
+    opened::let_go(&mut opening);
+    assert_eq!(hold(&mut opening, None, false, 0), [0]);
 }
 
 #[test]

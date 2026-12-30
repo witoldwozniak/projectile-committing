@@ -105,9 +105,9 @@ test("an agent asks for one thing that is there", async () => {
 test("an agent leaves a chat alone that the user types in", async () => {
 	await show({ thread: THREAD })
 	await window("typing", { tab: "1", until: Date.now() + 60_000 })
-	expect(await show({ file: "docs/guide.md" })).toContain("The user types in tab 1, which stays in front")
+	expect(await show({ file: "docs/guide.md" })).toContain("The user is in tab 1, which stays in front")
 	expect((await window("read", {})).sides[0]!.open).toBe("1")
-	await expect(tools.get("canvas_close")!({ tab: "1" })).rejects.toThrow("The user types in tab 1")
+	await expect(tools.get("canvas_close")!({ tab: "1" })).rejects.toThrow("The user is in tab 1")
 	await window("typing", { tab: "1", until: 0 })
 	await show({ file: "docs/guide.md" })
 	expect((await window("read", {})).sides[0]!.open).toBe("2")
@@ -118,9 +118,9 @@ test("an agent leaves a chat alone that the user types in", async () => {
 test("an agent leaves alone what the user types in, until they are done", async () => {
 	await show({ file: "docs/guide.md" })
 	await window("typing", { path: "docs/guide.md", until: Date.now() + 60_000 })
-	expect(await show({ file: "docs/rooms.md" })).toContain("The user types in tab 1, which stays in front")
+	expect(await show({ file: "docs/rooms.md" })).toContain("The user is in tab 1, which stays in front")
 	expect((await window("read", {})).sides[0]!.open).toBe("1")
-	await expect(tools.get("canvas_close")!({ tab: "1" })).rejects.toThrow("The user types in tab 1")
+	await expect(tools.get("canvas_close")!({ tab: "1" })).rejects.toThrow("The user is in tab 1")
 	await tools.get("canvas_close")!({})
 	expect(await shown()).toEqual([{ kind: "file", path: "docs/guide.md" }])
 
@@ -131,8 +131,13 @@ test("an agent leaves alone what the user types in, until they are done", async 
 	await before("edit", { path: "docs/rooms.md" })
 	await before("read", { path })
 
+	// They stop, and the keyboard is still there: the file can be changed, and nothing covers it.
 	await window("typing", { path: "docs/guide.md", until: 0 })
+	await window("typing", { tab: "1", until: Date.now() + 60_000 })
 	await before("edit", { path })
+	await show({ file: "docs/rooms.md" })
+	expect((await window("read", {})).sides[0]!.open).toBe("1")
+	await window("typing", { tab: "1", until: 0 })
 	await show({ file: "docs/rooms.md" })
 	expect((await window("read", {})).sides[0]!.open).toBe("3")
 })

@@ -1344,9 +1344,9 @@ fn the_keyboard_never_leaves_a_dialog() {
     assert_eq!(text(&drawn, HERE), "");
 }
 
-/// Agents hear that somebody types in a chat on the display, also on the card in it, and not when it is in the main one.
+/// Agents hear that somebody is in a chat on the display, also on the card in it, and not when it is in the main one.
 #[test]
-fn agents_hear_in_which_tab_somebody_types() {
+fn agents_hear_in_which_tab_somebody_is() {
     let (mut drawn, asked) = window(THERE, "/work");
     let told = |drawn: &mut Runtime<App>| {
         let asked = asked.take(&drawn.state.agents).into_iter().filter(|asked| asked.contains(" typing "));
@@ -1354,16 +1354,18 @@ fn agents_hear_in_which_tab_somebody_types() {
     };
     click(&mut drawn, &in_text_box(HERE));
     write(&mut drawn, "one");
-    click(&mut drawn, &in_text_box(THERE));
     assert_eq!(told(&mut drawn), []);
-    write(&mut drawn, "Hel");
-    write(&mut drawn, "lo");
+    click(&mut drawn, &in_text_box(THERE));
     assert_eq!(told(&mut drawn), [(true, false)]);
+    write(&mut drawn, "Hello");
     press(&mut drawn, Key::Enter);
-    assert_eq!(told(&mut drawn), [(true, true)], "it is sent");
     event(&mut drawn, THERE, "permission.asked", approval(THERE));
     write(&mut drawn, "And");
-    assert_eq!(told(&mut drawn), [(true, false)]);
+    assert_eq!(told(&mut drawn), [], "they are still there");
+    event(&mut drawn, THERE, "permission.replied", json!({"requestID": format!("per_{THERE}")}));
+    press(&mut drawn, Key::Enter);
+    click(&mut drawn, &in_text_box(HERE));
+    assert_eq!(told(&mut drawn), [(true, true)], "all is sent, and they left");
 }
 
 /// The conversation was deleted while the window had room for the display only.
@@ -2506,4 +2508,131 @@ fn what_an_agent_opens_never_takes_the_keyboard() {
     frames(&mut drawn);
     types(&mut drawn, "two");
     assert_eq!(text(&drawn, HERE), "onetwo");
+}
+
+/// The tab with the terminal, and one with a file that an agent showed, on one side.
+fn terminal_tab(open: &str, revision: u64) -> Value {
+    let terminal = json!({"id": "7", "item": {"kind": "terminal", "name": "Terminal 1"}, "by": "user", "shown": 8});
+    let file = json!({"id": "9", "item": {"kind": "file", "path": "notes.md"}, "by": "agent", "shown": revision});
+    json!([{"open": open, "tabs": [terminal, file]}])
+}
+
+fn terminals(drawn: &mut Runtime<App>, runs: Option<bool>) {
+    let one = |runs| types::agents::Terminal {
+        id: "pty_1".into(),
+        name: "Terminal 1".into(),
+        runs,
+        ..types::agents::Terminal::default()
+    };
+    let update = types::Update::Terminals { session: HERE.into(), terminals: runs.map(one).into_iter().collect() };
+    drawn.update(|s, tx| {
+        s.store.apply(update.clone());
+        super::hear(s, &update, tx);
+    });
+    frames(drawn);
+}
+
+/// They clicked into a terminal, where `sudo` asks for a password. Nothing shows what one types there.
+fn in_terminal() -> (Runtime<App>, Asked) {
+    let (mut drawn, asked) = window(THERE, "/work");
+    drawn.on_key = Some(crate::on_key);
+    drawn.poll = Some(App::poll);
+    frames(&mut drawn);
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "draft");
+    canvas(&mut drawn, 8, terminal_tab("7", 1));
+    terminals(&mut drawn, Some(true));
+    clicks(&mut drawn, "terminal-pty_1");
+    assert!(has_keyboard(&drawn).is_some_and(|(path, _)| path.ends_with("terminal-pty_1")));
+    // Escape would stop it.
+    hears(&mut drawn, HERE, "session.execution.started", json!({}));
+    asked.take(&drawn.state.agents);
+    (drawn, asked)
+}
+
+/// The password is typed. It goes nowhere, the window says so, and a click ends that.
+fn goes_nowhere(drawn: &mut Runtime<App>, asked: &Asked, how: &str) {
+    let has_words = |drawn: &Runtime<App>, words: &str| {
+        drawn.state.text_box.state.drafts().any(|draft| draft.edit.text.contains(words))
+    };
+    // What it said there may have been in a text box that is gone by now.
+    for letter in "hunter1".chars() {
+        types(drawn, &letter.to_string());
+        assert!(!has_words(drawn, &letter.to_string()) || "draft".contains(letter), "{how}: {letter} is in a message");
+    }
+    press(drawn, Key::Enter);
+    press(drawn, Key::Escape);
+    types(drawn, " ");
+    assert!(has_keyboard(drawn).is_none(), "{how}: {:?} has the keyboard", has_keyboard(drawn));
+    let went = asked.take(&drawn.state.agents);
+    assert!(!went.iter().any(|one| one.starts_with("send") || one.starts_with("stop")), "{how}: {went:?}");
+    assert!(host::words(drawn).contains(crate::view::ADRIFT), "{how}: nobody says it");
+    let here = drawn.state.here().to_owned();
+    if drawn.find(&in_text_box(&here)).is_some() {
+        clicks(drawn, &in_text_box(&here));
+        types(drawn, "zz");
+        assert!(text(drawn, &here).ends_with("zz"), "{how}: {}", text(drawn, &here));
+        assert!(!host::words(drawn).contains(crate::view::ADRIFT), "{how}: it still says it");
+    }
+}
+
+#[test]
+fn what_is_typed_for_a_terminal_never_goes_to_the_agent() {
+    type Goes = fn(&mut Runtime<App>);
+    let ways: [(&str, Goes); 8] = [
+        ("a file covers it", |drawn| canvas(drawn, 9, terminal_tab("9", 9))),
+        ("its tab was closed", |drawn| canvas(drawn, 9, json!([]))),
+        ("it is forgotten", |drawn| terminals(drawn, None)),
+        ("an agent asks for something then", |drawn| {
+            canvas(drawn, 9, terminal_tab("9", 9));
+            frames(drawn);
+            event(drawn, HERE, "permission.asked", approval(HERE));
+            drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+        }),
+        ("the window gets narrow and the chat comes to the front", |drawn| {
+            drawn.set_viewport((700.0, 900.0), 1.0);
+            frames(drawn);
+            drawn.state.projects.canvas_first = false;
+        }),
+        ("its conversation is deleted", |drawn| event(drawn, HERE, "session.deleted", json!({}))),
+        ("the server is gone", |drawn| {
+            let update = types::Update::Offline("The server doesn't answer".into());
+            drawn.update(|s, tx| {
+                s.store.apply(update.clone());
+                super::hear(s, &update, tx);
+            });
+            frames(drawn);
+            canvas(drawn, 9, json!([]));
+        }),
+        ("another chat comes", |drawn| {
+            let chat = json!({"id": "11", "item": {"kind": "chat", "session": THERE}, "by": "agent", "shown": 9});
+            canvas(drawn, 9, json!([{"open": "11", "tabs": [chat]}]));
+        }),
+    ];
+    for (how, goes) in ways {
+        for typed in ["", "sudo"] {
+            let (mut drawn, asked) = in_terminal();
+            if !typed.is_empty() {
+                types(&mut drawn, typed);
+            }
+            goes(&mut drawn);
+            goes_nowhere(&mut drawn, &asked, how);
+        }
+    }
+}
+
+/// The letter that is pressed in just the moment in which it goes.
+#[test]
+fn no_letter_slips_through_when_a_terminal_goes() {
+    let keys = [Key::Text("h".into()), Key::Escape, Key::Enter];
+    for (wait, first) in (0..5).flat_map(|wait| keys.iter().map(move |first| (wait, first.clone()))) {
+        let (mut drawn, asked) = in_terminal();
+        let shown = json!({"revision": 9, "next": 10, "sides": terminal_tab("9", 9), "front": 0, "ratio": 0.5});
+        let data = json!({"session": HERE, "canvas": shown});
+        says(&mut drawn, HERE, "rpc.command-center.canvas.changed", data);
+        (0..wait).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        drawn.key(KeyEvent { key: first.clone(), mods: Mods::NONE });
+        _ = drawn.frame(1.0 / 60.0);
+        goes_nowhere(&mut drawn, &asked, &format!("{first:?}, {wait} frames later"));
+    }
 }

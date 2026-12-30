@@ -7,6 +7,9 @@
 //! In a chat it goes to what waits there, or back to where the person typed or read before they answered, or to the text
 //! box. On a page without a chat, and in a dialog, nothing has it then: a space presses nothing, and Tab begins
 //! again. After a button that is gone, Tab goes on in what it stood in.
+//!
+//! What is typed into a terminal or a web page can be a password, and nothing there shows it. So when one of those goes, nothing
+//! has the keyboard until the person goes somewhere themselves, and a line says so.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -43,6 +46,9 @@ pub struct Keyboard {
     /// They wrote in this thread, which works again, so its text box is gone and nothing has the keyboard. The rest goes there, too:
     /// its chat shows what it keeps for the next time that the thread asks.
     writes_on: Option<String>,
+    /// The terminal or the web page that they typed in is gone, or something stands before it. Nothing gets the keyboard or a
+    /// letter until they go somewhere themselves.
+    adrift: bool,
     /// So many frames the field of an answer was looked for since then.
     looked: u8,
     /// The person pressed something since the window was drawn last. When nothing has the keyboard then, they let go of it,
@@ -96,7 +102,7 @@ pub fn heard(window: El) -> El {
             s.keyboard.begins_a_line = false;
             s.keyboard.clicked_in = parts(s).into_iter().filter(|part| tx.is_hovered(part)).collect();
             (s.keyboard.moved, s.keyboard.pressed, s.keyboard.waits_for_a_letter) = (None, None, None);
-            (s.keyboard.is_gone, s.keyboard.writes_on) = (false, None);
+            (s.keyboard.is_gone, s.keyboard.writes_on, s.keyboard.adrift) = (false, None, false);
         })
         .on_key_preview(|s: &mut App, pressed, tx: &mut Tx| {
             s.keyboard.acts.set(true);
@@ -123,6 +129,7 @@ pub fn heard(window: El) -> El {
             s.keyboard.lost = !has && !s.keyboard.acts.get();
             if has {
                 (s.keyboard.waits_for_a_letter, s.keyboard.is_gone, s.keyboard.writes_on) = (None, false, None);
+                s.keyboard.adrift = false;
             }
         })
 }
@@ -148,6 +155,26 @@ impl Keyboard {
     /// The window is about to be drawn.
     pub fn draws(&self) {
         self.acts.set(false);
+    }
+
+    /// Whether what they type goes nowhere, because the terminal or the web page that they typed in is gone.
+    pub fn is_adrift(&self) -> bool {
+        self.adrift
+    }
+
+    /// The same, also in the moment before the window noticed.
+    pub fn is_for_nobody(&self) -> bool {
+        self.adrift || self.lost && self.was_in_screen()
+    }
+
+    /// They went somewhere else.
+    pub fn goes_elsewhere(&mut self) {
+        self.adrift = false;
+    }
+
+    /// Whether they typed into a terminal or a web page in the last frame.
+    fn was_in_screen(&self) -> bool {
+        self.last.as_ref().is_some_and(|(path, _)| ::display::takes_words(path))
     }
 
     /// Whether they may not have seen yet that what they typed in is gone.
@@ -206,7 +233,8 @@ fn hits_enter_again(s: &mut App, pressed: &KeyEvent, tx: &Tx) -> bool {
 /// Tab after a button that is gone, or a field on a page without a chat, goes on in what that stood in. Rune begins at the top
 /// of the window then.
 fn goes_on_from(s: &mut App, pressed: &KeyEvent, tx: &mut Tx) -> bool {
-    let gone = (s.keyboard.waits_for_a_letter.is_some() || s.keyboard.is_gone) && tx.focused_path().is_none();
+    let gone = s.keyboard.waits_for_a_letter.is_some() || s.keyboard.is_gone || s.keyboard.adrift;
+    let gone = gone && tx.focused_path().is_none();
     if !gone || pressed.key != Key::Tab {
         return false;
     }
@@ -240,6 +268,36 @@ fn parts(s: &App) -> Vec<String> {
     let pages = ["window", "setup", "set-up", "accounts"].into_iter().filter(|_| s.page != Page::Talk);
     let columns = pages.chain(::projects::COLUMNS).map(str::to_owned);
     columns.chain(::display::parts(s)).collect()
+}
+
+/// The terminal or the web page that they typed in is gone, whatever took it away: what they type next isn't for an agent.
+pub fn cast_adrift(s: &mut App, tx: &mut Tx) {
+    keep_text_boxes_off(s);
+    if tx.focused_path().is_some() {
+        tx.blur();
+    }
+    let (last, covered) = (s.keyboard.last.take(), s.keyboard.covered);
+    s.keyboard = Keyboard { adrift: true, last, covered, ..Keyboard::default() };
+}
+
+/// No text box takes the keyboard when it is drawn next.
+fn keep_text_boxes_off(s: &mut App) {
+    let drafts = s.text_box.state.drafts().filter(|draft| draft.edit.focused);
+    let focused: Vec<String> = drafts.map(|draft| draft.session.clone()).collect();
+    for chat in focused {
+        s.text_box.state.draft_mut(&chat).expect("it has a draft").edit.focused = false;
+    }
+}
+
+/// Whether the key was for a terminal or a web page that is gone. The keys of the window itself go on working.
+fn goes_nowhere(s: &App, pressed: &KeyEvent, tx: &Tx) -> bool {
+    let is_command = pressed.mods.ctrl || pressed.mods.cmd || matches!(pressed.key, Key::Function(_));
+    s.keyboard.is_for_nobody() && tx.focused_path().is_none() && (!is_command || pressed.key == Key::Enter)
+}
+
+/// The open conversation goes. Whether they typed into a terminal or a web page beside it, or opened one just now.
+pub fn is_in_screen(s: &App, tx: &Tx) -> bool {
+    s.keyboard.adrift || ::display::is_opening(s) || tx.focused_path().is_some_and(::display::takes_words)
 }
 
 /// Asks for the next button in the nearest thing that is still there. Whether there is one shows with the next frame.
@@ -309,6 +367,10 @@ pub fn covered(s: &App) -> bool {
 /// Runs before each frame. In the chats `swapped` something came or went that stands in the text box's place.
 /// Returns whether the keyboard goes somewhere.
 pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
+    if ::display::gave_up(s) {
+        // They pressed "New terminal", and type for that.
+        cast_adrift(s, tx);
+    }
     unseen(s, tx);
     look_on(s, tx);
     notice_menu(s, tx);
@@ -319,6 +381,14 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
         return false;
     }
     let lost = std::mem::take(&mut s.keyboard.lost) && tx.focused_path().is_none();
+    if s.keyboard.adrift {
+        keep_text_boxes_off(s);
+        return false;
+    }
+    if lost && s.keyboard.was_in_screen() {
+        cast_adrift(s, tx);
+        return true;
+    }
     s.keyboard.on_its_way = lost;
     let last = s.keyboard.last.clone();
     if let Some(path) = tx.focused_path() {
@@ -399,6 +469,9 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if goes_on_from(s, ev, tx) {
         return true;
     }
+    if goes_nowhere(s, ev, tx) {
+        return true;
+    }
     if s.page != Page::Talk {
         return false;
     }
@@ -464,20 +537,12 @@ fn unseen(s: &mut App, tx: &Tx) {
     ::display::unfocus(s, path);
 }
 
-/// Agents leave alone what the person types in on the display.
+/// Agents leave alone what the person is in on the display.
 fn hold(s: &mut App, tx: &mut Tx) {
-    let path = tx.focused_path().map(str::to_owned);
-    let writes = std::mem::take(&mut s.keyboard.writes)
-        && path.as_ref().is_some_and(|path| {
-            // Words that are written on a card go into the chat's message.
-            is_place(path, tx) || ::approvals::is_card(path)
-        });
-    // Those of an answer count too, as long as the keyboard is there.
-    let answers = tx.text_focused() && path.as_ref().is_some_and(|path| ::approvals::is_card(path));
-    let unsent = move |s: &App, chat: &str| {
-        answers || s.text_box.state.draft(chat).is_some_and(|draft| !draft.edit.text.trim().is_empty())
-    };
-    ::display::hold(s, path.as_deref(), writes, unsent, tx);
+    // Words that are written on a card go into the chat's message.
+    let path = tx.focused_path().filter(|path| is_place(path, tx) || ::approvals::is_card(path)).map(str::to_owned);
+    let writes = std::mem::take(&mut s.keyboard.writes);
+    ::display::hold(s, path.as_deref(), writes, tx);
 }
 
 /// Whether the keyboard stays where it is although something came or went in the chats `swapped`: where one types or reads,

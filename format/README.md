@@ -307,9 +307,9 @@ the files there, from 0. Agents can't open one either. The plugin keeps only the
 from the message. The kind was called `picture` once, and both sides still understand that.
 
 `typing` says until when the user works on a file, in milliseconds since 1970 and at most ten minutes ahead. Until then
-agents can't change that file with their file tools, cover its tab or close it. For anything else that they type in, such as
-a chat or a terminal, it names the `tab` in place of the `path`, and agents can't cover or close that one. The window says
-so again while it goes on, and a time that has passed ends it. The plugin forgets it when the server restarts.
+agents can't change that file with their file tools, cover its tab or close it. With `tab` in place of `path` it says that the
+user is in that tab, such as a terminal, a chat or an editor: the keyboard is there, and agents can't cover or close it. The
+window says so again while it goes on, and a time that has passed ends it. The plugin forgets it when the server restarts.
 
 `beside` hands out a file for a web page of the project, as `data` in base64. An agent may have written the page, so it gets
 only what is in the project once every link is followed, up to 32 MB, and only what a page without scripts can show: pages,

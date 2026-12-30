@@ -51,7 +51,7 @@ pub use held::{poll as hold, sent, unfocus};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use offers::{More, offers};
-pub use opened::{Focus, is_opening, let_go, press};
+pub use opened::{Focus, gave_up, is_opening, let_go, press};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
 pub use shown::record;
@@ -74,6 +74,8 @@ pub struct State {
     attached: attached::Attached,
     looks: terminals::Looks,
     opened: Option<opened::Opened>,
+    /// A terminal that the user opened never got the keyboard.
+    gave_up: bool,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
     comments: comment::Comments,

@@ -57,21 +57,40 @@ pub fn is_opening<H: DisplayHost>(s: &H) -> bool {
     s.display().opened.is_some()
 }
 
+/// What that is, and in which session.
+pub(crate) fn opening<H: DisplayHost>(s: &H) -> Option<(&String, &Item)> {
+    s.display().opened.as_ref().map(|opened| (&opened.session, &opened.item))
+}
+
+/// Whether a terminal that the user opened never got the keyboard. What they type is still meant for it.
+pub fn gave_up<H: DisplayHost>(s: &mut H) -> bool {
+    std::mem::take(&mut s.display_mut().gave_up)
+}
+
 /// Gives the keyboard to what the user opened, once it is there. Runs before each frame.
 pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     let Some(mut opened) = s.display_mut().opened.take() else { return };
     let (now, item) = (s.clock(), opened.item.clone());
-    let is_front = s.here().as_ref() == Some(&opened.session);
-    if !is_front || opened.ready && (now >= opened.until || has(&item, s, &opened.session, tx) != Some(false)) {
+    if s.here().as_ref() != Some(&opened.session) {
+        return;
+    }
+    let is_terminal = matches!(item, Item::Terminal { .. });
+    let has = opened.ready.then(|| has(&item, s, &opened.session, tx));
+    if has.is_some_and(|has| has != Some(false) || now >= opened.until) {
+        s.display_mut().gave_up = has == Some(Some(false));
         return;
     }
     if !opened.ready {
         match focus(s, &opened.session, &item, tx) {
-            Focus::None => return,
+            Focus::None => {
+                s.display_mut().gave_up = is_terminal;
+                return;
+            }
             Focus::Later if now >= opened.until => {
                 if !opened.held.is_empty() {
                     s.say("What you opened isn't there yet, so what you typed for it is lost.".to_owned());
                 }
+                s.display_mut().gave_up = is_terminal;
                 return;
             }
             Focus::Later => {}

@@ -860,6 +860,7 @@ impl App {
     /// Puts `session` on screen.
     fn bring(&mut self, session: String, tx: &mut Tx) {
         self.page = Page::Talk;
+        self.keyboard.goes_elsewhere();
         let before = self.writing().directory.clone();
         let left = self.writing_mut();
         left.edit.focused = false;
@@ -968,6 +969,7 @@ impl App {
     fn leave_deleted(&mut self, tx: &mut Tx) {
         let Some(instead) = self.instead.take() else { return };
         let gone = self.open.clone();
+        let in_screen = keyboard::is_in_screen(self, tx);
         keyboard::surprises(self, tx);
         if self.page != Page::Talk {
             // Nobody looked at it, so its project opens on whatever is the latest there.
@@ -981,6 +983,9 @@ impl App {
             if self.store.family.parent(&gone).is_some() {
                 self.problem = Some("This thread was deleted.".into());
             }
+        }
+        if in_screen {
+            keyboard::cast_adrift(self, tx);
         }
         self.let_go(&gone);
     }

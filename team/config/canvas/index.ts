@@ -289,10 +289,10 @@ const plugin: Plugin.Plugin = {
 		const change = async (session: string, how: (canvas: Canvas, agent: { by: "agent"; typed: ReadonlySet<string>; limit: number }) => Canvas, item?: Item) => {
 			const typed = new Set<string>()
 			for (const { id, item } of tabs(await store.read(session)))
-				if (item.kind === "file" ? await typing.has(directory, item.path) : typing.hasTab(session, id)) typed.add(id)
+				if (typing.hasTab(session, id) || (item.kind === "file" && (await typing.has(directory, item.path)))) typed.add(id)
 			const changed = (canvas: Canvas) => how(canvas, { by: "agent", typed, limit })
 			const canvas = await (item ? shown(session, item, changed) : store.change(session, changed))
-			const waits = typed.size > 0 ? ` The user types in tab ${[...typed].join(" and ")}, which stays in front until they're done.` : ""
+			const waits = typed.size > 0 ? ` The user is in tab ${[...typed].join(" and ")}, which stays in front until they're done.` : ""
 			return describe(canvas) + waits
 		}
 
@@ -302,7 +302,7 @@ const plugin: Plugin.Plugin = {
 			tools.add({
 				name: "canvas_show",
 				description:
-					"Shows the person something on your canvas, the space beside this conversation in their window. Name one thing: a file of the project (a document, code, a picture, a table or a web page), a folder, the changes in the code, a web page on the internet, a terminal, or the chat of another thread, where the person can talk to it. It opens as a tab, and comes forward when it's already there. The canvas follows files, so changes to them appear by themselves. What the person types in stays in front, and you can't change such a file until they're done. " +
+					"Shows the person something on your canvas, the space beside this conversation in their window. Name one thing: a file of the project (a document, code, a picture, a table or a web page), a folder, the changes in the code, a web page on the internet, a terminal, or the chat of another thread, where the person can talk to it. It opens as a tab, and comes forward when it's already there. The canvas follows files, so changes to them appear by themselves. The tab that the person is in stays in front, so what you show then waits behind it with a mark. You can't change a file that they type in until they're done. " +
 					`The person can also change these files there, and you with your tools for files: ${kinds.map(({ name, endings }) => `${name} (${endings.join(", ")})`).join(", ")}. ` +
 					"Before you write one that isn't a document, have `canvas_look` say how with its `kind`.",
 				options: { codemode: false },

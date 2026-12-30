@@ -55,7 +55,7 @@ describe("layout", () => {
 		// A narrow window shows only the side in front.
 		const beside = show(typed, file("c"), true, agent("2"))
 		expect([seen(beside), beside.front]).toEqual([["a B", "C"], 0])
-		expect(() => close(canvas, "2", agent("2"))).toThrow("The user types in tab 2")
+		expect(() => close(canvas, "2", agent("2"))).toThrow("The user is in tab 2")
 		expect(seen(close(canvas, undefined, agent("2")))).toEqual(["B"])
 		expect(seen(close(canvas, "2", user))).toEqual(["a C"])
 		expect(seen(show(typed, file("c"), false, agent()))).toEqual(["a b C"])

@@ -200,12 +200,20 @@ fn notes(s: &App, session: &str, has_bar: bool) -> Option<El> {
     Some(line.gap(::look::space::S).px(24.0).py(4.0).child(words).children(goes))
 }
 
+/// Where what they type goes when the terminal or the web page that they typed in is gone.
+pub const ADRIFT: &str =
+    "What you typed in isn't in front any more, so what you type now goes nowhere. Click where you want to go on.";
+
 /// What went wrong, one line each. Only what doesn't mend by itself can be closed.
 pub fn troubles(s: &App, words: Vec<String>) -> Vec<El> {
     let look = s.look();
     // When the team ended, everything else that is wrong comes from that.
     let missing = missing::view(s).filter(|_| !s.team_ended());
-    let mut lines: Vec<El> = missing.into_iter().chain(no_github::view(s)).chain(said(look, words)).collect();
+    // Not on a page without a chat, where no message would get what they type either.
+    let adrift = s.keyboard.is_adrift() && s.page == Page::Talk;
+    let adrift = adrift.then(|| said(look, vec![ADRIFT.to_owned()])).into_iter().flatten();
+    let adrift = adrift.map(|line| line.key("adrift"));
+    let mut lines: Vec<El> = adrift.chain(missing).chain(no_github::view(s)).chain(said(look, words)).collect();
     if let Some(problem) = &s.problem {
         let close = ::look::icon_button(look, "close-problem", "Close this message", &icons::CLOSE_SMALL)
             .on_press(|s: &mut App, _: &mut Tx| s.problem = None);
