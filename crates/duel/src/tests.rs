@@ -628,6 +628,19 @@ fn the_table_counts_wins_ties_and_none_and_says_when_that_means_little() {
     }
 }
 
+/// The program for tasks (`team/config/tasks/duels.ts`) says it, and events that were saved before keep its older words.
+#[test]
+fn what_became_of_the_copies_is_said_in_the_old_words_and_in_the_new() {
+    for copy in ["The separate copy", "The worktree"] {
+        let mut window = decided(Look::dark());
+        let text = format!("{copy} of attempt B stays for now");
+        scenes::says(&mut window, "lamp", 1, Happened::Decided, &text, Some("Something in it isn't committed"));
+        let shown = words(&mut draw(window, SIZE, one));
+        assert!(shown.contains(&format!("{text}. Something in it isn't committed")), "{shown}");
+        assert!(!shown.contains("are kept for a week"), "{shown}");
+    }
+}
+
 #[test]
 fn a_duel_whose_models_nobody_knows_and_one_that_an_agent_decided_are_not_counted() {
     let mut window = empty(Look::dark());
@@ -1240,6 +1253,49 @@ fn only_what_the_user_picked_is_kept_and_not_the_rights_that_an_agent_asked_for(
         next.update(|s, _| left.iter().for_each(|field| take_field(&mut s.part.state, field.clone()).unwrap()));
         let wanted = if picks_rights { None } else { Some(AcceptEdits) };
         assert_eq!(next.state.part.state.start.as_ref().unwrap().permissions, wanted);
+    }
+}
+
+/// The Coordinator can lose rights while the dialog is closed, or open.
+#[test]
+fn rights_that_an_agent_asked_for_are_looked_at_until_the_duel_starts() {
+    use types::agents::PermissionMode::*;
+    let rights = |s: &Window| s.part.state.start.as_ref().unwrap().permissions;
+    let loses = |s: &mut Window| {
+        let known = s.store.session("ses_coordinator").unwrap().clone();
+        let talk = types::Session { permissions: Some(AskFirst), ..known };
+        crate::scenes::hear(s, Update::Session(Box::new(talk)));
+    };
+    for (picks, wanted) in [(None, None), (Some(FullAccess), Some(FullAccess))] {
+        for closed in [true, false] {
+            let mut drawn = opens(AcceptEdits, Some(FullAccess));
+            assert_eq!(rights(&drawn.state), Some(AcceptEdits));
+            if let Some(picks) = picks {
+                drawn.state.part.state.start.as_mut().unwrap().permissions = Some(picks);
+            }
+            if closed {
+                drawn.update(start::close);
+            }
+            drawn.update(|s, _| loses(s));
+            if closed {
+                drawn.update(|s, _| start::from_suggestion(s, "duel_bell"));
+                assert_eq!(rights(&drawn.state), wanted, "closed");
+            }
+            read(&mut drawn);
+            click(&mut drawn, "duel-begin");
+            // It started when nothing changed under the user's eyes. Otherwise they read that first.
+            let has_begun = drawn.state.part.state.begins.is_some();
+            assert_eq!(has_begun, closed || picks.is_some(), "{picks:?} {closed}");
+            assert_eq!(rights(&drawn.state), wanted);
+            assert!(picks.is_some() || words(&mut drawn).contains("so it isn't set"));
+            if !has_begun {
+                click(&mut drawn, "duel-begin");
+                assert!(drawn.state.part.state.begins.is_none(), "too soon to have read it");
+                read(&mut drawn);
+                click(&mut drawn, "duel-begin");
+                assert!(drawn.state.part.state.begins.is_some());
+            }
+        }
     }
 }
 
