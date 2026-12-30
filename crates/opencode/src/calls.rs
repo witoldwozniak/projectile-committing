@@ -21,7 +21,7 @@ use rune::Waker;
 use rune_core::time::Instant;
 use serde_json::{Value, json};
 use types::agents::{PermissionMode, Place, Refusal, Terminal, Update, Waiting};
-use types::{Answer, Attachment, Author, Context, ModelChoice, Ticket, Time, UsageOf, UserMessage};
+use types::{Answer, Attachment, Author, COORDINATOR, Context, ModelChoice, Ticket, Time, UsageOf, UserMessage};
 
 use crate::accounts;
 use crate::approvals::{self, Rest};
@@ -239,6 +239,7 @@ pub(crate) enum What {
     Fork {
         session: String,
         before: Option<String>,
+        agent: Option<String>,
     },
     Rewind {
         session: String,
@@ -818,7 +819,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             heard.extend(details(server, shared, session).await);
             heard
         }
-        What::Fork { session, before } => match server.fork_session(&session, before.as_deref()).await {
+        What::Fork { session, before, agent } => match fork(server, &session, before.as_deref(), agent).await {
             Ok(info) => {
                 let session = info.id.to_string();
                 let forked = Update::Forked { ticket: asked_by(), session };
@@ -1181,7 +1182,7 @@ async fn create(
         return Err(Stopped::ByPerson);
     }
     made.is_asked_for = true;
-    let created = server.write("POST", "/api/session", Some(body)).await?;
+    let created = server.write("POST", "/api/session", Some(body.clone())).await?;
     made.is_there = true;
     if created["data"]["location"]["directory"] != *directory {
         // A session with a parent begins in its parent's folder.
@@ -1195,6 +1196,7 @@ async fn create(
         may_be_sent(server, shared, &session, &id).await?;
     }
     post(server, &session, &prompt).await?;
+    stays_coordinator(server, &session, &prompt, body["agent"].as_str()).await;
     let info = server.get(&at(&session, "")).await?;
     Ok((parse_session(&info["data"]), looked, answers))
 }
@@ -1228,6 +1230,21 @@ async fn post(server: &Server, session: &str, prompt: &TheirPrompt) -> Result<()
         command => command,
     };
     server.send_prepared(session, prompt, request).await.map(|_| ())
+}
+
+/// A command in the settings can name an agent, and OpenCode gives the session to that one before the command goes in. When
+/// the message was for the Coordinator, the session goes back to it right away, because the main channel of a project is found
+/// by that role. OpenCode looks who answers before each step, so at most the first one is the other agent's. When the server
+/// doesn't answer in a moment, the session stays as it is and the window shows whose it is.
+async fn stays_coordinator(server: &Server, session: &str, prompt: &TheirPrompt, agent: Option<&str>) {
+    if prompt.command.is_none() || agent != Some(COORDINATOR) {
+        return;
+    }
+    let end = Instant::now() + guard::QUICK;
+    let Some(info) = guard::quick(server, "GET", &at(session, ""), None, end).await else { return };
+    if info["data"]["agent"] != COORDINATOR {
+        guard::quick(server, "POST", &at(session, "/agent"), Some(json!({"agent": COORDINATOR})), end).await;
+    }
 }
 
 async fn send(
@@ -1264,7 +1281,27 @@ async fn send(
         }
     }
     post(server, session, &TheirPrompt { agent: None, model: None, ..prompt.clone() }).await?;
+    stays_coordinator(server, session, prompt, agent).await;
     Ok(looked)
+}
+
+/// The server copies a conversation with its agent, so another one is put in right after that. When that fails, the copy
+/// goes again: with the Coordinator in it, it would be the project's main channel.
+async fn fork(
+    server: &Server,
+    session: &str,
+    before: Option<&str>,
+    agent: Option<String>,
+) -> Result<theirs::SessionInfo, WireError> {
+    let info = server.fork_session(session, before).await?;
+    let Some(agent) = agent else { return Ok(info) };
+    let copy = info.id.to_string();
+    if let Err(problem) = server.switch_agent(&copy, &agent).await {
+        server.delete_session(&copy).await?;
+        return Err(problem);
+    }
+    let info = server.get(&at(&copy, "")).await?;
+    Ok(parse_session(&info["data"]))
 }
 
 /// Gives `session` the agent that OpenCode takes for it anyway, when it is a conversation of the person that has none. When
