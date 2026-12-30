@@ -2,10 +2,7 @@
 //! `team/start.ts` opens the page as a window of its own when the team can't start yet, and says to every window how to start
 //! that program. Only a window has it: it listens nowhere, and agents have no tool for it.
 
-use std::io::{BufRead, BufReader, Write};
-use std::process::{ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::thread;
+use std::sync::mpsc::Receiver;
 
 use host::{Host as _, Place};
 use look::{Look, space, text};
@@ -13,6 +10,7 @@ use rune::{AppSpec, ColorScheme, Cx, El, Tx, Waker, col, row};
 use setup::{Ask, SetupHost, State, Tell, Typed};
 
 use crate::app::{App, NAME, Page};
+use crate::beside::{Named, Program};
 use crate::larger::Small;
 use crate::starting;
 
@@ -20,66 +18,20 @@ use crate::starting;
 const FLAG: &str = "--setup";
 /// How the program ends when the user starts the team there. Success means that they closed the window.
 const STARTS: i32 = 11;
-/// Holds the command of the program, as a list of words in JSON.
-const PROGRAM: &str = "PROJECTILE_COMMITTING_SETUP";
 
 const SIZE: (f32, f32) = (720.0, 720.0);
 
-/// The program, running beside the window. When this is dropped its input ends, and it ends after the step that it is at:
-/// an installation that was cut off could leave the system half changed.
-struct Program {
-    input: ChildStdin,
-    tells: Receiver<Result<Tell, String>>,
-}
-
-impl Program {
-    fn start(command: &str, waker: Waker) -> Result<Program, String> {
-        let words: Vec<String> =
-            serde_json::from_str(command).map_err(|why| format!("{PROGRAM} can't be read: {why}"))?;
-        let (program, args) = words.split_first().ok_or_else(|| format!("{PROGRAM} is empty."))?;
-        let mut child = Command::new(program)
-            .args(args)
-            // Bun would run what the settings in this folder name, and that can be anybody's project.
-            .current_dir("/")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|why| format!("What looks at this computer couldn't start ({program}): {why}"))?;
-        let input = child.stdin.take().expect("its input is a pipe");
-        let output = child.stdout.take().expect("its output is a pipe");
-        let (send, tells) = channel();
-        thread::spawn(move || {
-            for line in BufReader::new(output).lines() {
-                // The line itself is never repeated.
-                let tell = line.map_err(|why| why.to_string());
-                let tell =
-                    tell.and_then(|line| serde_json::from_str(&line).map_err(|_| "a line that isn't known".into()));
-                // Once the window is closed nobody hears it. It is still read to the end: a program that can't write any more
-                // ends, and this one can be in the middle of an installation.
-                if send.send(tell.map_err(|why| format!("What looks at this computer said {why}."))).is_ok() {
-                    waker();
-                }
-            }
-            let ended = child.wait().map_or_else(|why| why.to_string(), |status| status.to_string());
-            send.send(Err(format!("What looks at this computer has ended ({ended}). \"Check again\" starts it anew.")))
-                .ok();
-            waker();
-        });
-        Ok(Program { input, tells })
-    }
-
-    fn ask(&mut self, ask: &Ask) -> Result<(), String> {
-        let mut line = serde_json::to_string(ask).expect("what is asked can be written");
-        line.push('\n');
-        let sent = self.input.write_all(line.as_bytes());
-        sent.map_err(|why| format!("What looks at this computer has ended: {why}."))
-    }
-}
+/// The program. It ends after the step that it is at: an installation that was cut off could leave the system half changed.
+const PROGRAM: Named = Named {
+    what: "What looks at this computer",
+    variable: "PROJECTILE_COMMITTING_SETUP",
+    again: "\"Check again\" starts it anew.",
+};
 
 #[derive(Default)]
 pub struct Part {
     state: State,
-    program: Option<Program>,
+    program: Option<Program<Tell>>,
     /// The command of another program than the one that the team names.
     #[cfg(test)]
     pub instead: Option<String>,
@@ -95,8 +47,7 @@ impl Part {
         if let Some(instead) = &self.instead {
             return Ok(instead.clone());
         }
-        let command = std::env::var(PROGRAM).ok().filter(|command| !command.is_empty());
-        command.ok_or_else(|| {
+        PROGRAM.command().ok_or_else(|| {
             "This window was opened without the team, so it can't look at this computer. Open the app from its icon.".into()
         })
     }
@@ -115,7 +66,7 @@ fn ask<H: SetupHost>(s: &mut H, part: fn(&mut H) -> &mut Part, waker: Option<Wak
     let sent = match &mut own.program {
         Some(program) => program.ask(ask),
         None => own.command().and_then(|command| {
-            let mut program = Program::start(&command, waker.ok_or("The window isn't ready yet.")?)?;
+            let mut program = Program::start(PROGRAM, &command, waker.ok_or("The window isn't ready yet.")?)?;
             if let Some(server) = &server {
                 program.ask(server)?;
             }
@@ -133,12 +84,7 @@ fn ask<H: SetupHost>(s: &mut H, part: fn(&mut H) -> &mut Part, waker: Option<Wak
 /// Takes in what the program says. Returns whether there was anything.
 fn hear<H: SetupHost>(s: &mut H, part: fn(&mut H) -> &mut Part) -> bool {
     let mut any = false;
-    while let Some(program) = &part(s).program {
-        let tell = match program.tells.try_recv() {
-            Ok(tell) => tell,
-            Err(TryRecvError::Empty) => break,
-            Err(TryRecvError::Disconnected) => Err("What looks at this computer has ended.".into()),
-        };
+    while let Some(tell) = part(s).program.as_ref().and_then(Program::heard) {
         any = true;
         match tell {
             Ok(tell) => setup::hear(s, tell),
