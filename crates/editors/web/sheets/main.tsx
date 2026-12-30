@@ -4,11 +4,13 @@ import english from "@univerjs/preset-sheets-core/locales/en-US"
 import { CommandType, LocaleType, createUniver } from "@univerjs/presets"
 import type { ICellData, IWorkbookData } from "@univerjs/presets"
 import { connect, redoWithBoth, stay, tell } from "../frame"
+import { COVER, keepsWhatIsEarly } from "./early"
 import { type Book, type Move, Stored } from "./stored"
 import "./style.css"
 
 stay()
 redoWithBoth("y")
+keepsWhatIsEarly(begins)
 
 const { univerAPI: api } = createUniver({
   locale: LocaleType.EN_US,
@@ -24,6 +26,14 @@ const { univerAPI: api } = createUniver({
 })
 
 const book = () => api.getActiveWorkbook()!
+
+/** Writing can begin: a cell is picked, and the hidden field that Univer types in has the keyboard. */
+function begins() {
+  const sheet = book().getActiveSheet()
+  if (!sheet.getActiveRange()) sheet.getRange("A1").activate()
+  if (!(document.activeElement as HTMLElement | null)?.isContentEditable)
+    document.querySelector<HTMLElement>("[contenteditable=true]")?.focus()
+}
 
 /** The user has changed something since the file was shown. */
 let changedByUser = false
@@ -69,9 +79,7 @@ const changed = connect({
   async begin() {
     // Nothing hears a key before the cells are drawn.
     while (!document.documentElement.dataset.ready) await new Promise((done) => setTimeout(done, 10))
-    const sheet = book().getActiveSheet()
-    if (!sheet.getActiveRange()) sheet.getRange("A1").activate()
-    document.querySelector<HTMLElement>("[contenteditable=true]")?.focus()
+    begins()
   },
   async finish() {
     await api.getActiveWorkbook()?.endEditingAsync(true)
@@ -144,51 +152,6 @@ window.addEventListener(
   },
   true,
 )
-
-/** A click on that gray picture is meant for the cell below it. Without it, what is typed next would replace another cell. */
-let early: MouseEvent | undefined
-const COVER = "[aria-busy=true]"
-
-/** Gives the click to the cells, if they are there. */
-function passOn() {
-  if (!early || !document.documentElement.dataset.ready) return
-  const { clientX, clientY } = early
-  // The cells are there before the gray picture over them is gone.
-  const cells = document.elementsFromPoint(clientX, clientY).find((one) => one.matches("canvas"))
-  if (!cells && !document.querySelector("canvas")) return
-  early = undefined
-  if (!cells) return
-  const at = { clientX, clientY, bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true }
-  cells.dispatchEvent(new PointerEvent("pointerdown", { ...at, buttons: 1 }))
-  cells.dispatchEvent(new PointerEvent("pointerup", at))
-}
-
-function waitForCells() {
-  passOn()
-  if (early) requestAnimationFrame(waitForCells)
-}
-
-window.addEventListener(
-  "mousedown",
-  (event) => {
-    const waits = !!early
-    early = event.button === 0 && (event.target as Element).closest(COVER) ? event : undefined
-    if (early && !waits) requestAnimationFrame(waitForCells)
-  },
-  true,
-)
-for (const kind of ["keydown", "beforeinput"])
-  window.addEventListener(
-    kind,
-    (event) => {
-      passOn()
-      // The cells aren't there yet, and the key would go into another one.
-      if (!early) return
-      event.preventDefault()
-      event.stopImmediatePropagation()
-    },
-    true,
-  )
 
 // The tests wait for this: nothing hears a key before it.
 api.addEvent(api.Event.LifeCycleChanged, ({ stage }) => {

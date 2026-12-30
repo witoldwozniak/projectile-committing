@@ -1,5 +1,5 @@
 // Opening a sheet changes nothing in its file, and a value that can't be calculated here stays.
-import { expect, test } from "@playwright/test"
+import { expect, type Page, test } from "@playwright/test"
 import { open, sleep, stop, turned, until } from "../test"
 
 test.afterAll(stop)
@@ -136,6 +136,65 @@ test("a click before the cells are drawn picks the cell, and the next key doesn'
   await until(() => now()[3]?.[0]?.v === 1, "it is saved")
   expect(now()[0][0]).toMatchObject(cells[0][0])
   await it.close()
+})
+
+/** A sheet that is loading, a click on A4 while its cells are covered, and `press` right after it. */
+async function early(press: (page: Page) => Promise<void>, button: "left" | "right" = "left") {
+  const old = Object.fromEntries([0, 1, 2, 3, 4, 5].map((row) => [row, { 0: { v: `old ${row + 1}` } }]))
+  const it = await open("early.sheet.json", JSON.stringify({ ...JSON.parse(text), sheets: { main: { ...sheet, cellData: old } } }))
+  await it.page.reload({ waitUntil: "commit" })
+  const at = place(3, 0)
+  await it.page.waitForFunction(([x, y]) => !!document.elementFromPoint(x!, y!)?.closest("[aria-busy=true]"), at, { polling: 1 })
+  await it.page.mouse.click(...at, { button })
+  await press(it.page)
+  const now = () => [0, 1, 2, 3, 4, 5].map((row) => it.json().sheets.main.cellData[row]?.[0]?.v)
+  const is = async (...changes: [number, string | undefined][]) => {
+    const all = [0, 1, 2, 3, 4, 5].map((row) => `old ${row + 1}`) as (string | undefined)[]
+    for (const [row, value] of changes) all[row] = value
+    await until(() => JSON.stringify(now()) === JSON.stringify(all), `the cells are ${JSON.stringify(all)}`)
+    await it.close()
+  }
+  return is
+}
+
+for (const wait of [0, 300, 600])
+  for (const key of ["Delete", "Backspace"])
+    test(`${key} ${wait} ms after a click on a loading sheet empties the clicked cell`, async () => {
+      const is = await early(async (page) => {
+        await sleep(wait)
+        await page.keyboard.press(key)
+        // Backspace opens the cell with nothing in it, as in other programs.
+        if (key === "Backspace") await page.keyboard.press("Enter")
+      })
+      await is([3, undefined])
+    })
+
+test("keys that are pressed while a sheet loads all count, in their order", async () => {
+  const is = await early(async (page) => {
+    await page.keyboard.press("ArrowDown")
+    await page.keyboard.type("abcdefghijklmnopqrstuvwxyz", { delay: 60 })
+    await page.keyboard.press("Enter")
+    await page.keyboard.press("Delete")
+  })
+  await is([4, "abcdefghijklmnopqrstuvwxyz"], [5, undefined])
+})
+
+test("what is typed between two clicks on a loading sheet stays in the first cell", async () => {
+  const is = await early(async (page) => {
+    await page.keyboard.type("one")
+    await page.mouse.click(...place(1, 0))
+    await page.keyboard.type("two")
+    await page.keyboard.press("Enter")
+  })
+  await is([3, "one"], [1, "two"])
+})
+
+test("a right click on a loading sheet picks its cell too", async () => {
+  const is = await early(async (page) => {
+    await page.keyboard.type("new")
+    await page.keyboard.press("Enter")
+  }, "right")
+  await is([3, "new"])
 })
 
 /** B1 is the count, and the price in A1 is only known to another program. */
