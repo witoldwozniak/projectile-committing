@@ -4,7 +4,7 @@
 import type { Plugin } from "@opencode/plugin"
 import { last, type Rule } from "../setups/denied.ts"
 import { Manager } from "../tasks/manager.ts"
-import { rules as modeRules } from "../tasks/modes.ts"
+import { modeOf, rules as modeRules } from "../tasks/modes.ts"
 import { closed, EACH, inFile, kept, protects, shown, USUAL } from "./contents.ts"
 import { pathsOf, reaches, SEARCHES, stricter, written } from "./links.ts"
 import { files, search as searchWithout } from "./search.ts"
@@ -15,13 +15,14 @@ const plugin: Plugin.Plugin = {
 		const { directory: folder, project } = ctx.location
 		/** What holds for an agent in a conversation, in OpenCode's order. A Worker whose mode was lowered keeps the rules that it began
 		 * with, so for it those of the lower mode count. */
-		const rulesOf = async (sessionID: string, agent: string | undefined): Promise<Rule[]> => {
+		const holds = async (sessionID: string, agent: string | undefined): Promise<{ rules: Rule[]; full: boolean }> => {
 			const [session, agents] = (await Promise.all([ctx.session.get({ sessionID } as any), ctx.agent.list({ location: { directory: folder } } as any)])) as any[]
 			const id = agent ?? session.agent
 			const found = agents.data.find((one: { id: string }) => one.id === id)
 			if (!found) throw new Error(`There is no agent "${id}".`)
 			const lowered = (await Manager.of().holds(sessionID))?.mode
-			return [...found.permissions, ...(lowered ? modeRules(lowered, found.permissions) : (session.permissions ?? []))]
+			const rules = [...found.permissions, ...(lowered ? modeRules(lowered, found.permissions) : (session.permissions ?? []))]
+			return { rules, full: (lowered ?? modeOf(session.metadata)) === "full_access" }
 		}
 		/** What the agent wrote as the `include` of a search for which OpenCode got another one, for the user to see. */
 		const includes = new Map<unknown, string | undefined>()
@@ -33,8 +34,8 @@ const plugin: Plugin.Plugin = {
 			const step = { action: event.action, paths, metadata: event.metadata, before: event.effect }
 			// Which searches and links there are is known without the rules. What was allowed for good isn't told from what is free.
 			if (!reaches({ action: event.action, paths, ...place, rules: [] }) && SEARCHES.includes(event.action) && !(event.action === "grep" && inFile(paths[0], folder))) return
-			const found = await rulesOf(event.sessionID, event.agent)
-				.then((rules) => [reaches({ action: event.action, paths, ...place, rules }), ...protects(step, { ...place, rules })])
+			const found = await holds(event.sessionID, event.agent)
+				.then(({ rules, full }) => [reaches({ action: event.action, paths, ...place, rules }), ...protects(step, { ...place, rules, full })])
 				.catch((problem) => [{ effect: "ask" as const, why: `What holds for the place that this is about can't be told: ${problem instanceof Error ? problem.message : problem}` }])
 			const strict = found.filter((look) => look !== undefined && look.effect !== "allow")
 			if (strict.length === 0) return
@@ -46,7 +47,7 @@ const plugin: Plugin.Plugin = {
 			editor.update("grep", (tool) => {
 				const search = tool.execute
 				tool.execute = async (input: any, context) => {
-					const rules = await rulesOf(context.sessionID, context.agent)
+					const { rules } = await holds(context.sessionID, context.agent)
 					// One file was asked about by its name, and where searching itself is a question, the user's answer counts.
 					if (inFile(input.path, folder) || last(rules, "grep", input.pattern)?.effect !== "allow" || kept(rules).length === 0) return search(input, context)
 					// OpenCode's own search asks what there is to ask and tells what is wrong with this one. It opens no file, because how long

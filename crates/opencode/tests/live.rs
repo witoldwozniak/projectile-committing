@@ -878,7 +878,7 @@ fn each_permission_mode_asks_for_what_it_should() {
         {"text": "Done."},
     ]);
     for (mode, asks) in [
-        (PermissionMode::AskFirst, &["read", "edit", "shell"][..]),
+        (PermissionMode::AskFirst, &["edit", "shell"][..]),
         (PermissionMode::AcceptEdits, &["shell"]),
         (PermissionMode::FullAccess, &[]),
     ] {
