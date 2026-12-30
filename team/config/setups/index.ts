@@ -282,6 +282,9 @@ const plugin: Plugin.Plugin = {
 				wanted.delete(command)
 				for (const end of want.ends) end(want.well)
 			}
+			/** The servers of OpenCode's settings, and whether they are on there. */
+			const servers = new Map<string, boolean>()
+
 			// "Auto"
 
 			await ctx.agent.transform((editor) =>
@@ -575,8 +578,6 @@ const plugin: Plugin.Plugin = {
 					for (let tries = 0; !through && tries < 100; tries++) await Bun.sleep(20)
 				}))
 			let through = false
-			/** The servers of OpenCode's settings, and whether they are on there. */
-			const servers = new Map<string, boolean>()
 			const switchServers: Parameters<typeof ctx.mcp.transform>[0] = (editor) => {
 				through = true
 				servers.clear()

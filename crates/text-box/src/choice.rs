@@ -336,7 +336,7 @@ pub(crate) fn permissions<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
         ),
         (
             PermissionMode::Auto,
-            "Works without asking. A small model checks commands first and stops dangerous ones, and asks you when it isn't sure",
+            "A small model checks each command. It stops dangerous ones, and asks you when it isn't sure",
         ),
         (PermissionMode::FullAccess, "Runs commands and changes files without asking"),
     ];
