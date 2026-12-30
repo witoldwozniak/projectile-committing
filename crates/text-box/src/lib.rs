@@ -772,6 +772,18 @@ pub fn insert<H: TextBoxHost>(s: &mut H, session: &str, insert: Insert, _: &mut 
     commands::insert(s, session, insert, None);
 }
 
+/// Takes out again what [`insert`] put there, unless the person has changed it.
+pub fn take_out<H: TextBoxHost>(s: &mut H, session: &str, inserted: &Insert) {
+    if let Some(draft) = s.text_box_mut().draft_mut(session) {
+        match inserted {
+            Insert::Text(words) => draft.take_out_words(words),
+            Insert::Attachment(file) => draft.take_out_file(file),
+            // Nobody takes these out.
+            Insert::File(_) | Insert::Comment { .. } => {}
+        }
+    }
+}
+
 /// The same for something about the thread `about`, which has no text box itself. It begins with the thread's name.
 pub fn insert_about<H: TextBoxHost>(s: &mut H, session: &str, about: &str, insert: Insert, _: &mut Tx) {
     commands::insert(s, session, insert, Some(about));
