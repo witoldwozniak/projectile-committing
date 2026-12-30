@@ -303,6 +303,8 @@ export class Manager {
 	readonly #limited = new Set<string>()
 	/** Workers that have ended their task, and when, until their run is over. */
 	readonly #ending = new Map<string, number>()
+	/** Workers whose last run was ended by `#endLate`, and not by the user. */
+	readonly #cutShort = new Set<string>()
 	/** What is known of the tasks whose Workers began here. It is written down a little later, and a kill before that only makes a
 	 * change count as missed. */
 	#followed = new Map<string, Followed>()
@@ -928,12 +930,15 @@ export class Manager {
 		if (!worker || !works(worker)) return false
 		const task = (await this.#workerOf(session))?.task
 		// The Coordinator, or the user, has it go on since.
-		if (task && (await this.#storage.get(`over:${task}`)) !== session) return false
+		if (task && ((await this.#storage.get(`over:${task}`)) !== session || (await this.#task(task))?.fields.state === "working")) return false
 		const since = Math.max(this.#ending.get(session) ?? 0, worker.time.busy!)
 		// The clock may have been set back.
 		if (Math.abs(Date.now() - since) < this.#policy.last_words_seconds * SECOND) return true
 		// The user may have written to it just now.
-		if ((this.#spoken.get(session) ?? 0) <= since && !(task && (await this.#wrote(task, session)))) await this.harness.stop(session)
+		if ((this.#spoken.get(session) ?? 0) <= since && !(task && (await this.#wrote(task, session)))) {
+			this.#cutShort.add(session)
+			await this.harness.stop(session)
+		}
 		return true
 	}
 
@@ -1617,6 +1622,7 @@ export class Manager {
 		if (type === "session.execution.started") {
 			this.#waits.delete(session)
 			this.#limited.delete(session)
+			this.#cutShort.delete(session)
 			await this.#answered(session)
 		} else if (type === "session.execution.failed") {
 			await this.#failed(record, data.error)
@@ -1626,7 +1632,9 @@ export class Manager {
 		} else if (data.reason === "user") {
 			// "Go on" ends a run first that still tries a used-up limit, and what the user wants isn't over then. Otherwise they stopped it.
 			if (!this.#limited.has(session)) await this.#restsAgain(record, session, end, true)
-			await this.#fell(record, "needs_user", "was stopped by the user", "The user stopped the Worker. It goes on when the user says so.", false)
+			// OpenCode calls every end of a run the user's. Whoever has it go on in the moment of that end has to read what really happened.
+			if (this.#cutShort.delete(session)) await this.#fell(record, "needs_user", "was stopped", "The Worker still ran some time after it had ended its task, so its run was ended. It goes on when the user says so.", false)
+			else await this.#fell(record, "needs_user", "was stopped by the user", "The user stopped the Worker. It goes on when the user says so.", false)
 		}
 	}
 
