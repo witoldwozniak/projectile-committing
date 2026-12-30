@@ -18,8 +18,6 @@ const WAITS = 7 * 24 * 60 * 60_000
 
 export class Store {
 	readonly #storage: Storage
-	/** Those that were missing when the plugin started. */
-	readonly #missing = new Set<string>()
 	readonly #changed: (session: string, canvas: Canvas) => Promise<void>
 	/** The last change that was asked for. The next one waits for it, so none is lost. */
 	#last: Promise<unknown> = Promise.resolve()
@@ -38,8 +36,8 @@ export class Store {
 		return this.#inTurn(async () => {
 			const canvas = change(await this.read(session))
 			await this.#storage.set(session, canvas)
-			// Somebody uses it, so the time begins anew with the next start.
-			if (this.#missing.delete(session)) await this.#storage.remove(MISSING + session)
+			// Somebody uses it, so the time begins anew. The plugin of another project may have noted it.
+			await this.#storage.remove(MISSING + session)
 			await this.#changed(session, canvas)
 			return canvas
 		})
@@ -48,7 +46,7 @@ export class Store {
 	forget(session: string): Promise<void> {
 		return this.#inTurn(async () => {
 			await this.#storage.remove(session)
-			if (this.#missing.delete(session)) await this.#storage.remove(MISSING + session)
+			await this.#storage.remove(MISSING + session)
 		})
 	}
 
@@ -56,14 +54,13 @@ export class Store {
 	 * a message is missing too, although it may be open in a window. So a display goes only when that is so for a week. */
 	async forgetUnless(exists: (session: string) => Promise<boolean>, now = Date.now()): Promise<void> {
 		for (const session of await this.#sessions()) {
-			const since = (await this.#storage.get(MISSING + session)) as number | undefined
-			if (since !== undefined) this.#missing.add(session)
 			if (await exists(session)) {
-				if (this.#missing.delete(session)) await this.#storage.remove(MISSING + session)
-			} else if (since === undefined) {
-				this.#missing.add(session)
-				await this.#storage.set(MISSING + session, now)
-			} else if (now - since >= WAITS) await this.forget(session)
+				await this.#storage.remove(MISSING + session)
+				continue
+			}
+			const since = (await this.#storage.get(MISSING + session)) as number | undefined
+			if (since === undefined) await this.#storage.set(MISSING + session, now)
+			else if (now - since >= WAITS) await this.forget(session)
 		}
 	}
 
