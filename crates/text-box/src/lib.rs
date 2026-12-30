@@ -84,7 +84,8 @@ pub struct State {
     small: look::small::Small,
     ears: Box<dyn dictation::Ears>,
     listening: Option<dictation::Listening>,
-    /// Why nothing listens, for the session where the microphone was pressed.
+    /// Why nothing listens, for the session where the microphone was pressed. It goes when the user closes it, dictates again
+    /// or sends a message there.
     deaf: Option<(String, String)>,
     /// A copy of a conversation that is ready, while the user looks at another one.
     copy: Option<String>,
@@ -784,7 +785,10 @@ fn send_button<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
 fn below<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     let look = s.look();
     let came_back = draft.problem.as_ref().filter(|_| !draft.written().is_empty() && draft.changing().is_none());
-    let (words, problem) = if let Some(words) = dictation::words(s, &draft.session) {
+    let dictates = dictation::words(s, &draft.session);
+    // Only this one is over once it was read. The others stand for something that is still wrong.
+    let closes = dictates.as_ref().is_some_and(|(_, problem)| *problem);
+    let (words, problem) = if let Some(words) = dictates {
         words
     } else if let Some(why) = came_back.filter(|_| draft.recalled().is_none()) {
         (why.clone(), true)
@@ -806,7 +810,18 @@ fn below<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     };
     let color = if problem { look.failed } else { look.muted };
     let words = rune::text(words).font(text::SMALL).color(color).wrap().min_w(0.0).shrink();
-    let line = row().key(format!("below-{}", draft.session)).w_full().px(space::S).child(words);
+    let close = closes.then(|| {
+        let session = draft.session.clone();
+        look::icon_button(look, &format!("deaf-close-{session}"), "Close this message", &icons::CLOSE_SMALL)
+            .size(least(look, 24.0), least(look, 24.0))
+            .shrink_by(0.0)
+            .on_press(move |s: &mut H, tx: &mut Tx| {
+                dictation::forget_failure(s, &session);
+                focus(&session, tx);
+            })
+    });
+    let line = row().key(format!("below-{}", draft.session)).w_full().items_center().gap(space::XS).px(space::S);
+    let line = line.child(words).children(close);
     Some(if problem { line.role("alert") } else { line.role("status") })
 }
 

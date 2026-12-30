@@ -132,6 +132,7 @@ fn may_begin<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
 
 /// Empties the text box of `session`, whose message somebody else holds now.
 fn empty<H: TextBoxHost>(s: &mut H, session: &str) {
+    dictation::forget_failure(s, session);
     let draft = s.text_box_mut().draft_mut(session).expect("who sends has a text box");
     draft.take();
     draft.notice = None;
@@ -255,6 +256,7 @@ pub fn send<H: TextBoxHost>(s: &mut H, session: &str, when: When, tx: &mut Tx) -
     let pick = choice::to_send(s, session);
     let runs = s.store().session(session).cloned();
     let prompt = s.text_box_mut().draft_mut(session)?.post(id, pick, runs.as_ref())?;
+    dictation::forget_failure(s, session);
     Some(go(s, session, prompt, when, true, tx))
 }
 
@@ -286,6 +288,7 @@ pub(crate) fn send_again<H: TextBoxHost>(s: &mut H, session: &str, id: u64, tx: 
     }
     let draft = s.text_box_mut().draft_mut(session).expect("it is drawn");
     draft.take_unsent(id).expect("found above");
+    dictation::forget_failure(s, session);
     // It may have been listed when the agent was allowed more.
     let own = pick.within(choice::now(s, session).permissions);
     let pick = own.clone().or(choice::to_send(s, session));

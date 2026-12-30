@@ -96,6 +96,11 @@ pub fn leave<H: TextBoxHost>(s: &mut H) {
     state.ears.discard();
 }
 
+/// Nothing has to say any more why nobody listens for the text box of `session`.
+pub(crate) fn forget_failure<H: TextBoxHost>(s: &mut H, session: &str) {
+    s.text_box_mut().deaf.take_if(|(deaf, _)| deaf == session);
+}
+
 /// Whether the user dictates, into whichever text box.
 pub fn goes_on<H: TextBoxHost>(s: &H) -> bool {
     s.text_box().listening.is_some()
@@ -284,13 +289,24 @@ mod hex {
                 hex_client::Heard::Ready => Heard::Ready,
                 hex_client::Heard::Partial { stable, tentative } => Heard::SoFar(stable + &tentative),
                 hex_client::Heard::Words(words) => Heard::All(words),
-                hex_client::Heard::Failed(problem) => Heard::Failed(match problem.says.as_str() {
-                    hex_client::NOT_RUNNING => "Hex isn't running. Start it to dictate.".into(),
-                    says => format!("{says}."),
-                }),
+                hex_client::Heard::Failed(problem) => Heard::Failed(in_words(&problem.says)),
             });
             wake();
         });
+    }
+
+    /// What `says`, the words of Hex's client, means for the user. What isn't known here stays as it is.
+    fn in_words(says: &str) -> String {
+        match says {
+            hex_client::NOT_RUNNING => "Hex isn't running. Start it to dictate.".into(),
+            // Hex says the same when there is no microphone, when it can't open it, and when nothing comes from it.
+            "Hex couldn't start: microphone-lost" => {
+                "Hex got no sound from a microphone. Check that one is plugged in and that no \
+                 other program is using it, then try again."
+                    .into()
+            }
+            says => format!("{says}."),
+        }
     }
 }
 
@@ -298,12 +314,13 @@ mod hex {
 mod tests {
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
     use std::net::{TcpListener, TcpStream};
+    use std::path::PathBuf;
     use std::sync::mpsc;
 
     use super::*;
 
-    /// Answers one request as Hex does, and returns which one it was.
-    fn answer(mut stream: TcpStream) -> String {
+    /// Answers one request as Hex does. It refuses to start with the code `refuses`.
+    fn answer(mut stream: TcpStream, refuses: Option<&str>) {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut first = String::new();
         reader.read_line(&mut first).unwrap();
@@ -320,16 +337,33 @@ mod tests {
             }
         }
         reader.read_exact(&mut vec![0; length]).unwrap();
-        let what = first.split(' ').nth(1).unwrap().to_owned();
-        let body = match what.as_str() {
-            "/dictations" => r#"{"id":7,"ownerToken":"mine"}"#,
+        let what = first.split(' ').nth(1).unwrap();
+        let refused = refuses.filter(|_| what == "/dictations").map(|code| format!(r#"{{"code":"{code}"}}"#));
+        let status = if refused.is_some() { "409 Conflict" } else { "200 OK" };
+        let body = match what {
+            "/dictations" => refused.as_deref().unwrap_or(r#"{"id":7,"ownerToken":"mine"}"#),
             "/dictations/7/partials" => "data: {\"stable\":\"Light the\",\"tentative\":\" lamb\"}\n\n",
             "/dictations/7/finish" => r#"{"transcript":"Light the lamp."}"#,
             _ => "{}",
         };
-        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
         stream.write_all((head + body).as_bytes()).unwrap();
-        what
+    }
+
+    /// Starts something that answers as Hex does, and returns its folder and the file that says how to reach it.
+    fn stand_in(name: &str, refuses: Option<&'static str>) -> (PathBuf, PathBuf) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let folder = std::env::temp_dir().join(format!("text-box-hex-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("local-api.json");
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(&file, format!(r#"{{"port":{port},"token":"secret"}}"#)).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                std::thread::spawn(move || answer(stream.unwrap(), refuses));
+            }
+        });
+        (folder, file)
     }
 
     /// What is held while something is recorded. It says when it is let go of.
@@ -343,18 +377,7 @@ mod tests {
 
     #[test]
     fn hexs_words_arrive_as_they_are_spoken() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let folder = std::env::temp_dir().join(format!("text-box-hex-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let file = folder.join("local-api.json");
-        let port = listener.local_addr().unwrap().port();
-        std::fs::write(&file, format!(r#"{{"port":{port},"token":"secret"}}"#)).unwrap();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                std::thread::spawn(move || answer(stream.unwrap()));
-            }
-        });
-
+        let (folder, file) = stand_in("speaks", None);
         let (tells, told) = mpsc::channel();
         let (heard, hears) = mpsc::channel();
         let at = folder.clone();
@@ -371,6 +394,22 @@ mod tests {
         work.join().unwrap();
         ended.try_recv().expect("nothing is recorded any more");
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_hex_refuses_with_is_said_in_plain_words_or_as_it_is() {
+        let no_sound = "Hex got no sound from a microphone. Check that one is plugged in and that no other program is \
+                        using it, then try again.";
+        let codes = [("microphone-lost", no_sound), ("lamp-is-out", "Hex couldn't start: lamp-is-out.")];
+        for (code, says) in codes {
+            let (folder, file) = stand_in(code, Some(code));
+            let (_tells, told) = mpsc::channel();
+            let (heard, hears) = mpsc::channel();
+            let wake: Waker = Arc::new(|| {});
+            hex::dictate(None, &file, &folder, &told, &heard, &wake);
+            assert_eq!(hears.try_iter().collect::<Vec<_>>(), [Heard::Failed(says.into())]);
+            std::fs::remove_dir_all(folder).unwrap();
+        }
     }
 
     #[test]
