@@ -29,6 +29,8 @@ export function data(root, port) {
       <button data-do="row">Add row</button>
       <button data-do="column">Add column</button>
       <button data-do="remove" disabled>Remove row</button>
+      <button data-do="undo" disabled>Undo</button>
+      <button data-do="redo" disabled>Redo</button>
       <button data-do="comment" disabled>Comment</button>
       <span class="gap"></span>
       <button data-do="chart" aria-pressed="false">Chart</button>
@@ -104,8 +106,7 @@ export function data(root, port) {
     tables.hidden = open.tables.length < 2;
     tables.replaceChildren(...open.tables.map((one) => new Option(one, one, false, one === open.table)));
     if (picked && (!same || picked.row >= open.count)) picked = undefined;
-    for (const what of ["row", "column"]) button(what).hidden = !open.changes;
-    button("remove").hidden = !open.changes;
+    for (const what of ["row", "column", "remove", "undo", "redo"]) button(what).hidden = !open.changes;
     measure();
     for (const { rows } of blocks.values()) if (rows) grow(rows);
     place();
@@ -446,6 +447,7 @@ export function data(root, port) {
         }
         if (what.set && wordsOf(what.set.was) === what.set.to) return;
         const answer = await port.ask({ ask: "change", change: what, stamp: from });
+        steps(answer);
         if (answer.stamp !== from) ours.set(from, { to: answer.stamp, gone: what.remove_row?.row, set: what.set });
       } catch (problem) {
         refused = true;
@@ -480,6 +482,26 @@ export function data(root, port) {
     });
     port.saving?.(last);
     return last;
+  }
+
+  /** How many changes can be taken back and done again. The reader has them. */
+  function steps({ undo = 0, redo = 0 }) {
+    button("undo").disabled = undo === 0;
+    button("redo").disabled = redo === 0;
+  }
+
+  /** Takes the last change back, or does it again, after those that are still on their way. */
+  function travel(back) {
+    if (!open.changes) return;
+    last = last.then(async () => {
+      try {
+        steps(await port.ask({ ask: "travel", back }));
+      } catch (problem) {
+        port.say(problem.message);
+      }
+      await load();
+    });
+    port.saving?.(last);
   }
 
   const columnNames = () => open.columns.map((column) => column.name);
@@ -616,7 +638,25 @@ export function data(root, port) {
     pick(-1, open.columns.length - 1);
     edit();
   };
-  button("remove").onclick = () => change({ remove_row: { row: picked.row } });
+  button("remove").onclick = () => {
+    change({ remove_row: { row: picked.row } });
+    table.focus({ preventScroll: true });
+  };
+  // The picked cell keeps the keyboard, so that the next key goes on there.
+  for (const what of ["undo", "redo"]) {
+    button(what).onclick = () => {
+      travel(what === "undo");
+      table.focus({ preventScroll: true });
+    };
+  }
+  // On the whole page: a button that was just pressed and is gray now has the keyboard no more, and neither has anything else.
+  document.addEventListener("keydown", (event) => {
+    const key = event.key.toLowerCase();
+    // A field has steps of its own.
+    if (!["z", "y"].includes(key) || !(event.ctrlKey || event.metaKey) || event.target.localName === "textarea") return;
+    event.preventDefault();
+    travel(key === "z" && !event.shiftKey);
+  });
   button("comment").onclick = () => {
     const column = open.columns[picked.column].name;
     const where = picked.row < 0 ? `Column "${column}"` : `Row ${picked.row + 1}, "${column}"`;

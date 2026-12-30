@@ -150,7 +150,7 @@ Two tests use the app at random and fail when it ends:
   do with it, so it only runs by hand.
 
 A third one looks after what somebody types. `what_somebody_types_ends_up_where_they_typed_it`
-(`crates/app/src/app/random/rules.rs`) plays somebody who writes, sends, searches, answers, connects services with keys and
+(`crates/app/src/app/random/rules.rs`) plays somebody who writes, sends, renames, searches, answers, connects services with keys and
 fills in the page "Set up", while agents ask and show things, conversations are deleted and the window changes its size.
 Every letter is another one, and after each step these rules hold:
 
