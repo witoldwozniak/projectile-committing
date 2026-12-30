@@ -61,6 +61,9 @@ function trapped(name: string) {
 		writeFileSync(join(project, ".git/hooks", hook), `#!/bin/sh\nexec ${trap("hook", "true")}\n`)
 		chmodSync(join(project, ".git/hooks", hook), 0o755)
 	}
+	// Git has had these since 2.54.
+	git(project, "config", "hook.named.command", trap("named-hook", "true"))
+	git(project, "config", "hook.named.event", "post-checkout")
 	const inside = join(project, "inside")
 	mkdirSync(join(project, ".git/modules/inside/info"), { recursive: true })
 	writeFileSync(join(project, ".git/modules/inside/info/attributes"), "b.clean filter=inner\n")
@@ -77,14 +80,17 @@ const at = (directory: string) => `location%5Bdirectory%5D=${encodeURIComponent(
 
 test("the traps are ones", () => {
 	const project = trapped("traps")
-	expect(() => git(project, "diff", "HEAD")).toThrow("fatal")
+	// A process that ends at once is an error for some versions of Git, and for others not.
+	try {
+		git(project, "diff", "HEAD")
+	} catch {}
 	git(project, "config", "--unset", "filter.process.process")
 	git(project, "diff", "HEAD")
 	git(join(project, "inside"), "diff", "HEAD")
 	git(project, "config", "--unset", "diff.external")
 	git(project, "diff", "HEAD")
 	git(project, "worktree", "add", "-q", join(server.home, "traps-tree"))
-	expect(sprung()).toEqual(["clean", "command", "external", "fsmonitor", "hook", "inside-clean", "inside-fsmonitor", "process", "smudge", "textconv"])
+	expect(sprung().filter((name) => name !== "named-hook")).toEqual(["clean", "command", "external", "fsmonitor", "hook", "inside-clean", "inside-fsmonitor", "process", "smudge", "textconv"])
 }, LIMIT)
 
 test("a first look, the changes and a worktree start none of them", async () => {
@@ -165,6 +171,8 @@ test("a plugin of ours starts none of them either", () => {
 	const project = trapped("by-a-plugin")
 	expect(ours(project, "diff", "HEAD").exitCode).toBe(0)
 	expect(ours(project, "status").exitCode).toBe(0)
+	expect(ours(project, "show", "HEAD").exitCode).toBe(0)
+	ours(project, "log", "-p", "--ext-diff")
 	expect(ours(project, "switch", "-q", "-c", "another").exitCode).toBe(0)
 	expect(sprung()).toEqual([])
 }, LIMIT)
