@@ -307,6 +307,26 @@ mod tests {
                 .find(|one| one.key.as_ref() == Some(&key) && !one.exiting)
                 .map(|one| one.label.clone().unwrap())
         };
+        // What came while they were at the end isn't new.
+        drawn.update(|s, tx| {
+            let part = types::Part::Text { text: "It turns.\n\n".repeat(60) };
+            let id = "msg_801".into();
+            let reply = types::Reply { id, created: 2, parts: vec![part], ..Default::default() };
+            // No row shows the note that the agent rests.
+            let note = types::Notice { id: "msg_802".into(), ends_turn: true, ..Default::default() };
+            for message in [Message::Reply(Box::new(reply)), Message::Notice(note)] {
+                let news = Update::Message { session: HERE.into(), message: Box::new(message) };
+                s.store.apply(news.clone());
+                hear(s, &news, tx);
+            }
+        });
+        run(&mut drawn, 90);
+        assert_eq!(button(&drawn), None);
+        drawn.wheel(900.0, 400.0, 900.0);
+        run(&mut drawn, 90);
+        assert_eq!(button(&drawn).as_deref(), Some("Jump to the newest"));
+        host::click(&mut drawn, &format!("to-the-end-{HERE}"));
+        run(&mut drawn, 180);
         // Whoever was at the end comes back to the end.
         go(&mut drawn, OTHER);
         go(&mut drawn, HERE);

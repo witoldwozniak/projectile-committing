@@ -17,7 +17,7 @@ use types::{
 use crate::actions::{self, On};
 use crate::bounds;
 use crate::links::{self, Leads};
-use crate::page::{Goes, Page, Row, Turn, What, is_quiet, said, when};
+use crate::page::{Goes, Page, Row, Turn, What, is_quiet, place, said, when};
 use crate::state::{Asks, Kind, Older, Room, Step, Way, Writing};
 use crate::steps::{self, dots, files, lines, step};
 use crate::{ConversationHost, dense, icons, offset, state};
@@ -325,8 +325,11 @@ fn to_the_end<H: ConversationHost>(s: &H, session: &str, new: usize) -> El {
 
 /// How many answers stand below the message `seen`.
 fn new_since(page: &Page, talk: &Talk, seen: &str) -> usize {
-    let below = page.rows.iter().rev().take_while(|row| !row.holds(talk, seen));
-    below.filter(|row| matches!(row.what, What::Turn(_))).count()
+    // By their places, because the message can be one that no row shows.
+    let seen = place(talk, seen);
+    let is_new =
+        |row: &&Row| matches!(&row.what, What::Turn(turn) if turn.replies.first().is_some_and(|at| *at > seen));
+    page.rows.iter().filter(is_new).count()
 }
 
 /// How high an address can be before it scrolls.
