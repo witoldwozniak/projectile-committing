@@ -4956,7 +4956,10 @@ fn can_pick(app: App, session: &str) -> (Vec<String>, App) {
             host::words(&mut drawn)
         }
     };
-    let rows = ["coordinator", "build", "plan"].into_iter().filter(|id| words.lines().any(|line| line == *id));
+    // Behind the name stands what it does.
+    let names =
+        |line: &str, id: &str| line.strip_prefix(id).is_some_and(|does| does.is_empty() || does.starts_with(' '));
+    let rows = ["coordinator", "build", "plan"].into_iter().filter(|id| words.lines().any(|line| names(line, id)));
     let rows = rows.map(str::to_owned).collect();
     drawn.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
     (0..6).for_each(|_| _ = drawn.frame(1.0 / 60.0));
