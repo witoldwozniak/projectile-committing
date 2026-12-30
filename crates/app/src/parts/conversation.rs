@@ -813,6 +813,8 @@ mod tests {
                 asked.take(&drawn.state.agents).iter().any(|asked| *asked == format!("stop {HERE}"))
             };
             assert!(!stops(&drawn));
+            // The question of a window that closes takes no answer before that.
+            crate::closing::is_read(&drawn.state);
             escape(&mut drawn);
             assert!(drawn.find(key).is_none(), "{key} ({at}) is closed");
             assert!(!stops(&drawn), "{key} ({at}): the agent goes on");

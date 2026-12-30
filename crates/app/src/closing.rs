@@ -34,8 +34,8 @@ const LINES: usize = 4;
 pub enum Leaves {
     /// The web pages were asked whether something in them isn't saved.
     Pages(Instant),
-    /// The person decides: these have something. Since when that stands there.
-    Unsaved(Vec<String>, Instant),
+    /// The person decides: these have something.
+    Unsaved(Vec<String>),
     /// The server was asked.
     Asked(Ticket, Instant),
     /// The person decides. `None`: the server didn't say.
@@ -58,20 +58,11 @@ fn sends(s: &App) -> bool {
     s.store.offline.is_none() && s.text_box.state.drafts().any(Draft::sending)
 }
 
-/// The person closes the window. A second time means at once, but it is no answer to the question about web pages: it can be
-/// a double click, and what is lost in a page is gone.
+/// The person closes the window. A second time is no answer to what it asks then: it can be the second half of a double click,
+/// and what is lost is gone. Only the buttons are one.
 pub fn asked(s: &mut App, tx: &mut Tx) -> CloseResponse {
-    match s.leaves {
-        // Nothing was said yet, so a second time can't mean that it may end.
-        Some(Leaves::Asked(_, since)) if since.elapsed() < SAYS => return CloseResponse::Defer,
-        Some(Leaves::Pages(_) | Leaves::Unsaved(..)) => return CloseResponse::Defer,
-        Some(_) => {
-            // They close the window, and don't answer whether the app may start anew.
-            s.restarting = false;
-            return CloseResponse::Close;
-        }
-        None if s.closing.is_some() => return CloseResponse::Close,
-        None => {}
+    if s.leaves.is_some() || s.closing.is_some() {
+        return CloseResponse::Defer;
     }
     asks_pages(s, tx)
 }
@@ -92,7 +83,7 @@ fn pages_said(s: &mut App, unsaved: Vec<String>, tx: &mut Tx) -> CloseResponse {
     if unsaved.is_empty() {
         return after_pages(s, tx);
     }
-    s.leaves = Some(Leaves::Unsaved(unsaved, Instant::now()));
+    s.leaves = Some(Leaves::Unsaved(unsaved));
     CloseResponse::Defer
 }
 
@@ -233,7 +224,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         Some(Leaves::Runs(Some(programs))) if programs.is_empty() && at_work(s).is_empty() => {
             goes_on(s, tx);
         }
-        Some(Leaves::Runs(_) | Leaves::Builds | Leaves::Unkept(_) | Leaves::Unsaved(..)) => return false,
+        Some(Leaves::Runs(_) | Leaves::Builds | Leaves::Unkept(_) | Leaves::Unsaved(_)) => return false,
         Some(Leaves::Pages(_)) => unreachable!("that is above"),
         None => {}
     }
@@ -250,20 +241,38 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 
 /// What the window asks or waits for, above everything else.
 pub fn layer(s: &App) -> Option<El> {
+    let question = question(s);
+    if question.is_none() {
+        s.asks.set(None);
+    }
+    question
+}
+
+fn question(s: &App) -> Option<El> {
     match &s.leaves {
         Some(Leaves::Asked(_, since)) if since.elapsed() >= SAYS => {
             let words = if s.restarting { RESTART } else { "It ends when the app closes." };
             return Some(dialog(s, "Checking what runs in your terminals", Vec::new(), words, goes_on));
         }
         Some(Leaves::Pages(since)) if since.elapsed() >= SAYS => {
-            return Some(dialog(s, "Checking your web pages", Vec::new(), lost_in_pages(s), closes_pages));
+            let words = if s.restarting {
+                "What isn't saved in them is lost when the app restarts."
+            } else {
+                "What isn't saved in them is lost when the app closes."
+            };
+            return Some(dialog(s, "Checking your web pages", Vec::new(), words, closes_pages));
         }
         Some(Leaves::Asked(..) | Leaves::Pages(_)) => return None,
-        Some(Leaves::Unsaved(pages, _)) => {
+        Some(Leaves::Unsaved(pages)) => {
             let title =
                 if let [_] = &**pages { "A web page has unsaved changes" } else { "Web pages have unsaved changes" };
             let lines = pages.iter().map(|page| look::unseen::spelled(page)).collect();
-            return Some(dialog(s, title, lines, lost_in_pages(s), closes_pages));
+            let words = if s.restarting {
+                "They are lost when the app restarts."
+            } else {
+                "They are lost when the app closes."
+            };
+            return Some(dialog(s, title, lines, words, closes_pages));
         }
         Some(Leaves::Runs(programs)) if s.restarting => return ends_with_a_restart(s, programs.as_deref()),
         Some(Leaves::Runs(programs)) => return ends_in_terminals(s, programs.as_deref()),
@@ -342,27 +351,18 @@ fn ends_in_terminals(s: &App, programs: Option<&[Running]>) -> Option<El> {
     Some(dialog(s, title, lines, words, goes_on))
 }
 
-fn lost_in_pages(s: &App) -> &'static str {
-    if s.restarting {
-        "What isn't saved in them is lost when the app restarts."
-    } else {
-        "What isn't saved in them is lost when the app closes."
-    }
+/// Whether a question stands there for so short that no answer can be meant for it.
+fn is_unread(s: &App) -> bool {
+    s.asks.get().is_none_or(|(_, since)| since.elapsed() < TOO_SOON)
 }
 
-/// Whether a question about web pages stands there for so short that no answer can be meant for it.
-fn is_unread(s: &App) -> bool {
-    match &s.leaves {
-        Some(Leaves::Pages(since)) => since.elapsed() < SAYS + TOO_SOON,
-        Some(Leaves::Unsaved(_, since)) => since.elapsed() < TOO_SOON,
-        _ => false,
-    }
+/// As if the person had read the question.
+#[cfg(test)]
+pub fn is_read(s: &App) {
+    s.asks.set(s.asks.get().map(|(title, since)| (title, since - TOO_SOON)));
 }
 
 fn closes_pages(s: &mut App, tx: &mut Tx) {
-    if is_unread(s) {
-        return;
-    }
     if matches!(after_pages(s, tx), CloseResponse::Close) {
         tx.close_window();
     }
@@ -375,7 +375,10 @@ fn stays(s: &mut App, _: &mut Tx) {
     (s.closing, s.leaves, s.restarting) = (None, None, false);
 }
 
-fn dialog(s: &App, title: &str, lines: Vec<String>, words: &str, anyway: fn(&mut App, &mut Tx)) -> El {
+fn dialog(s: &App, title: &'static str, lines: Vec<String>, words: &str, anyway: fn(&mut App, &mut Tx)) -> El {
+    if s.asks.get().is_none_or(|(before, _)| before != title) {
+        s.asks.set(Some((title, Instant::now())));
+    }
     let look: &Look = host::Host::look(s);
     let shown = lines.iter().take(LINES).map(|what| format!("• {what}"));
     let more = (lines.len() > LINES).then(|| format!("and {} more", lines.len() - LINES));
@@ -385,7 +388,12 @@ fn dialog(s: &App, title: &str, lines: Vec<String>, words: &str, anyway: fn(&mut
     // It has the keyboard first, so that Enter, which somebody may have meant for the text box, loses nothing.
     let stay = look::button(look, "closing-stay", "Keep the window open").autofocus().on_press(stays);
     let anyways = if s.restarting { "Restart anyway" } else { "Close anyway" };
-    let close = look::button(look, "closing-anyway", anyways).fill(look.selected).on_press(anyway);
+    let close = look::button(look, "closing-anyway", anyways).fill(look.selected);
+    let close = close.on_press(move |s: &mut App, tx: &mut Tx| {
+        if !is_unread(s) {
+            anyway(s, tx);
+        }
+    });
     let buttons = row().w_full().gap(space::S).child(rune::spacer()).child(stay).child(close);
     let card = col()
         .key("closing")
