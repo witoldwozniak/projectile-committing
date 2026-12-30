@@ -3325,7 +3325,7 @@ fn a_question_stands_in_the_thread_of_its_worker() {
     });
     settle(&mut drawn);
     let said = words(&mut drawn);
-    assert!(!said.contains(sample::QUESTION) && said.contains("This thread gets its work"), "{said}");
+    assert!(!said.contains(sample::QUESTION) && said.contains("Write to #coordinator instead."), "{said}");
     assert!(!answers(&drawn.state, THREAD) && channel(&mut drawn).contains("player-guide, working"));
     // The task says the same, before the tracker hears of the answer.
     drawn.update(|s, _| s.place = Place::Home);
