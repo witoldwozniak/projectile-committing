@@ -48,7 +48,7 @@ pub use choice::now as choice;
 pub use draft::{Draft, Known, Picked, Unsent};
 pub use keep::{Broken, restore, save};
 pub use menu::{Kind, is_open, open};
-pub use provider::view as without_provider;
+pub use provider::is_there as has_provider;
 pub use queue::left;
 pub use scenes::scenes;
 pub use submit::{goes_with, send};
@@ -944,7 +944,7 @@ fn tick<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
-    files::take_in(s)
+    files::take_in(s, tx)
         | dictation::take_in(s)
         | keep::poll(s, tx)
         | submit::send_what_waited(s, tx)

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use types::Time;
+use types::{Decided, Time};
 
 /// The name that it is kept under.
 pub const PART: &str = "projects";
@@ -17,6 +17,14 @@ pub const PART: &str = "projects";
 pub struct Kept {
     /// Where each project stands that was moved once, by its folder on the computer. The others come after them.
     pub places: BTreeMap<String, Spot>,
+    /// When each project was added that the user added. It is shown from then on, also without a conversation.
+    pub added: BTreeMap<String, Time>,
+    /// When each project was taken off the list that isn't there now. It counts more than `added`.
+    pub removed: BTreeMap<String, Time>,
+    /// The names that the user gave to projects. Only the app knows them.
+    pub names: BTreeMap<String, String>,
+    /// The projects with a picture that the user chose, and what tells it from the one before. The window has the picture.
+    pub pictures: BTreeMap<String, String>,
     /// The color of each project, as the number of its tint. It gets one when it first shows and keeps that wherever it
     /// goes, because people find a project by its color.
     pub colors: BTreeMap<String, usize>,
@@ -171,6 +179,31 @@ impl Item {
 const TIGHT: f64 = 1e-6;
 
 impl Kept {
+    /// What the window has to know to list the projects.
+    pub fn decided(&self) -> Decided {
+        let mut added: Vec<(&Time, &String)> = self.added.iter().map(|(home, at)| (at, home)).collect();
+        added.sort_unstable();
+        Decided {
+            added: added.into_iter().map(|(_, home)| home.clone()).collect(),
+            removed: self.removed.keys().cloned().collect(),
+            names: self.names.clone().into_iter().collect(),
+        }
+    }
+
+    /// Takes the project off the list. Where it stands, its name and its color stay for when it is added again.
+    pub fn remove(&mut self, known: &[String], home: &str, now: Time) {
+        self.settle(known);
+        self.removed.insert(home.to_owned(), now);
+    }
+
+    /// An empty name, and its `own`, give it that again.
+    pub fn rename(&mut self, home: &str, own: &str, name: &str) {
+        match name.trim() {
+            name if name.is_empty() || name == own => _ = self.names.remove(home),
+            name => _ = self.names.insert(home.to_owned(), name.to_owned()),
+        }
+    }
+
     /// The strip, from top to bottom, with each project in `known` once.
     pub fn shown(&self, known: &[String]) -> Vec<Item> {
         // Those that never moved come last, in the order that they have.

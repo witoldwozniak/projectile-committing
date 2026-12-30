@@ -246,8 +246,9 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
             }
         }
     };
-    let keeps = if let Way::Back { to, words, .. } = &asks.step.way {
-        let way = Way::Back { to: to.clone(), files: false, words: words.clone() };
+    let keeps = if let Way::Back { to, words, attached, .. } = &asks.step.way {
+        let (to, words, attached) = (to.clone(), words.clone(), attached.clone());
+        let way = Way::Back { to, files: false, words, attached };
         let row = choice("keep-files", "Only the messages", "The files stay as they are now", look.muted);
         Some(row.on_press(step(Step { way, ..asks.step.clone() })))
     } else {

@@ -22,7 +22,7 @@ interface Item {
 
 /** A computer with `pass-cli`, whose vaults are `vaults`, GitHub, and a server that runs. */
 function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = true, gitHub = (_path: string): [number, string?] => [200], breaks = (_command: string): boolean => false, login = "", projects = ["/work/lighthouse"] } = {}) {
-	const w = { vaults, signedIn, ran: [] as string[][], inputs: [] as string[], asked: [] as { address: string; method: string; body?: string; authorization: string }[], taken: undefined as string | undefined, serverTakes: true }
+	const w = { vaults, signedIn, ran: [] as string[][], inputs: [] as string[], asked: [] as { address: string; method: string; body?: string; authorization: string }[], taken: undefined as string | undefined, serverTakes: true, closed: true }
 	const ok = (out = "") => ({ code: 0, out, errors: "" })
 	const fails = (errors: string) => ({ code: 1, out: "", errors })
 	const pass = (args: string[], input: string | undefined, say?: (line: string) => void) => {
@@ -76,7 +76,7 @@ function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = t
 			}
 			if (pathname === "/api/project") return Response.json([{ canonical: "/" }, ...projects.map((canonical) => ({ canonical }))])
 			if (pathname === "/api/integration") return Response.json({ data: [] })
-			if (pathname.endsWith("/version")) return Response.json({ output: { version: 1, github: w.taken !== undefined, agents: { token: false, ends: null, opens: null } } })
+			if (pathname.endsWith("/version")) return Response.json({ output: { version: 1, closed: w.closed, github: w.taken !== undefined, agents: { token: false, ends: null, opens: null } } })
 			if (!w.serverTakes) return Response.json({ message: `refused ${TOKEN}` }, { status: 400 })
 			w.taken = JSON.parse(init.body as string).input.token
 			return Response.json({ output: {} })
@@ -91,6 +91,16 @@ function world({ vaults = { Agents: [] } as Record<string, Item[]>, signedIn = t
 	}
 	return { ...w, w, at, row, click, lines, links }
 }
+
+test("a server that other programs can read is said, and otherwise the page has no line for it", async () => {
+	const { at, w } = world()
+	const closed = async () => (await look(at)).find(({ id }) => id === "closed")
+	expect(await closed()).toBeUndefined()
+	w.closed = false
+	expect(await closed()).toMatchObject({ state: "missing", says: expect.stringContaining("can read the server's password") })
+	at.server = undefined
+	expect(await closed()).toBeUndefined()
+})
 
 test("the pages for providers and tools are linked, and say how many are connected", async () => {
 	const { at, row, ran } = world()
