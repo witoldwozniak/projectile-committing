@@ -143,6 +143,9 @@ entry by entry. So whatever belongs together stands under a key of its own, and 
 has an id. A part that keeps only the keys it knows adds the others again
 (`projects::kept::with_unknown`), and `Kept::take` takes something out for one window alone.
 
+A file of these that is broken is put aside as `<name>.broken-<time>`, and `<name>.last`, how it was before the last change,
+takes its place. What can't be written stays in the window and is written later, so a part never tries again by itself.
+
 What other parts fill or connect later:
 
 - `projects::Places` holds what stands on the start screen below the projects. The app fills only the overview, in
@@ -152,10 +155,8 @@ What other parts fill or connect later:
 - `Command::GoOnAfterRestart` is sent once at the start and with each change of `Settings::go_on`. Before the first one the
   adapter leaves the work alone that a restart cut off.
 
-Two things that are known:
+One thing that is known:
 
-- While `settings.json` can't be read, because somebody broke it by hand while the window was open, a setting that is
-  changed holds only until the window closes. The window says so each time, and never overwrites the file.
 - On Sway, a project icon that is dropped stays where it was. Sway takes the keyboard away from the window just before the
   drop, and Rune then cancels the drag. In KWin it works. On Sway the menu of an icon moves it: "Move up" and "Move down".
 
