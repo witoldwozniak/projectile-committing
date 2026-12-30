@@ -92,8 +92,8 @@ pub fn waits_beside(s: &App, session: &str) -> Option<String> {
     chats.dedup();
     match &chats[..] {
         [] => None,
-        [one] => Some(format!("“{}” waits for you, in its own chat.", s.name(one))),
-        all => Some(format!("{} threads wait for you, in their own chats.", all.len())),
+        [one] => Some(format!("“{}” needs you, in its own chat.", s.name(one))),
+        all => Some(format!("{} threads need you, in their own chats.", all.len())),
     }
 }
 

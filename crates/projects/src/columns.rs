@@ -165,7 +165,7 @@ pub fn heading<H: ProjectsHost>(s: &H, session: &str, to_display: Option<fn(&mut
     // A thread says whose it is, and that leads there.
     let from = (root != session).then(|| {
         let name = s.name(&root);
-        let words = bits::note(look, format!("from #{name}")).truncate();
+        let words = bits::note(look, format!("started by #{name}")).truncate();
         bits::pressable(look, "to-conversation", format!("Open {name}"))
             .h(bits::low(look, size::LOW))
             .px(space::XS)

@@ -33,8 +33,8 @@ pub fn settings<H: VoiceHost>(s: &H) -> El {
     if !setup.listening.installed {
         let about = "Hears when you talk and when you have finished. Everything stays on this computer.";
         let about = format!("{}. {about}", size_of(setup.listening.missing));
-        let row = line(look, "What listens", &about, download::<H>(s, LISTENING, &setup.listening));
-        parts.push(section(look, "First of all", vec![with_licenses(s, LISTENING, &setup.listening, row)]));
+        let row = line(look, "Speech recognition", &about, download::<H>(s, LISTENING, &setup.listening));
+        parts.push(section(look, "Needed first", vec![with_licenses(s, LISTENING, &setup.listening, row)]));
     }
     let mut languages: Vec<&str> = setup.voices.iter().map(|voice| voice.language.as_str()).collect();
     languages.sort_unstable();
@@ -98,9 +98,9 @@ fn entry<H: VoiceHost>(s: &H, voice: &Voice) -> El {
         buttons.push(remove.on_press(move |s: &mut H, _: &mut Tx| s.ask_voice(Ask::Remove { voice: id.clone() })));
     }
     let mut about = match (voice.measured, voice.files.installed) {
-        (Some(measured), _) => {
-            format!("Begins after {:.1} s, {:.1} times as fast as speech", measured.begins, measured.speed)
-        }
+        // One that is too slow says so beside its name.
+        (Some(_), _) if voice.keeps_up == Some(false) => "It can't speak without gaps here".to_owned(),
+        (Some(_), _) => "Fast on this computer".to_owned(),
         (None, true) => "Hear it once to see how fast it is here".to_owned(),
         (None, false) => size_of(voice.files.missing),
     };
@@ -183,7 +183,7 @@ fn listening<H: VoiceHost>(s: &H, setup: &Setup) -> Vec<El> {
         patience.map(|(key, says, one, change)| pick(key, says, choices.patience == one && !choices.hold, change));
     let language = choices.language.as_deref();
     vec![
-        line(look, "Patience", "How long a pause may be until your turn is over", patience.into()),
+        line(look, "Patience", "How long you can pause before your message is sent", patience.into()),
         line(
             look,
             "When you talk",
