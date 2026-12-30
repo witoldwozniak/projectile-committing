@@ -267,6 +267,54 @@ fn a_paste_too_big_for_a_terminal_is_refused_with_a_word_not_lost() {
 }
 
 #[test]
+fn the_other_mouse_button_on_a_terminal_pastes_or_ends_it() {
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
+    poll(&mut stage, &mut Tx::default());
+    let mut drawn = drawn(stage, LONE);
+    let in_menu = |drawn: &mut Runtime<Window>, pick: fn(&mut Window, rune::PopupMenuRequest, &mut Tx)| {
+        drawn.set_on_popup_menu(Some(pick));
+        let (x, y) = drawn.find("terminal-pty_1").expect("the terminal pane is there");
+        drawn.pointer_move(x, y);
+        drawn.secondary_down(x, y);
+        drawn.secondary_up(x, y);
+        (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    // The stand-in program isn't using the mouse, so the other button opens the menu. "Paste" asks for the clipboard,
+    // as Ctrl+Shift+V does.
+    let _ = drawn.take_clipboard_read_requests();
+    in_menu(&mut drawn, |_, _, tx| tx.resolve_popup_menu(Some("paste")));
+    assert_eq!(drawn.take_clipboard_read_requests().len(), 1, "Paste reads the clipboard");
+    // "End it" ends the terminal, as the header button does.
+    in_menu(&mut drawn, |_, _, tx| tx.resolve_popup_menu(Some("end")));
+    assert!(
+        drawn.state.done.iter().any(|done| matches!(done, Done::Sent(Command::EndTerminal { .. }))),
+        "End it ends the terminal: {:?}",
+        drawn.state.done
+    );
+}
+
+#[test]
+fn the_tab_menu_of_a_terminal_brings_it_to_the_front_before_it_pastes() {
+    // The terminal is behind another tab. Pasting into one nobody sees could run a command unseen, so its tab's menu
+    // brings it to the front first, then pastes.
+    let behind = Item::Terminal { name: "Terminal 1".into(), id: None };
+    let mut stage = shows(Look::dark(), &[&[(changes(), true), (behind, false)]]);
+    poll(&mut stage, &mut Tx::default());
+    let mut drawn = drawn(stage, LONE);
+    let front = |drawn: &Runtime<Window>| drawn.state.part.canvases.get(ROOT).unwrap().sides[0].front().id.clone();
+    assert_eq!(front(&drawn), "0", "the terminal's tab (1) starts behind the changes (0)");
+    let _ = drawn.take_clipboard_read_requests();
+    drawn.set_on_popup_menu(Some(|_, _, tx| tx.resolve_popup_menu(Some("paste"))));
+    let (x, y) = drawn.find("tab-1").expect("the terminal's tab is there");
+    drawn.pointer_move(x, y);
+    drawn.secondary_down(x, y);
+    drawn.secondary_up(x, y);
+    (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    assert_eq!(front(&drawn), "1", "its tab came to the front");
+    assert_eq!(drawn.take_clipboard_read_requests().len(), 1, "and then it pasted");
+}
+
+#[test]
 fn the_terminals_are_asked_for_again_after_the_connection_was_lost() {
     let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into(), id: None });
     poll(&mut stage, &mut Tx::default());
