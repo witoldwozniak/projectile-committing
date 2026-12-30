@@ -469,6 +469,8 @@ pub(crate) fn menu<H: ConversationHost>(s: &H, session: &str, kit: &Arc<Kit>) ->
         .w(MENU)
         .max_h(480.0)
         .scroll(rune::ScrollSpec::default())
+        // It says that more follows, also when the last row in sight is a whole one.
+        .scroll_edge_fade(space::XL)
         .padding(space::XS)
         .radius(corner::MENU)
         .fill(look.raised)

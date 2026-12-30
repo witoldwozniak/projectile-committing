@@ -277,7 +277,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         .key("channels")
         .role("navigation")
         .label("Channels")
-        .w(size::CHANNELS)
+        .w(s.projects().channels_wide.0.get())
         .h_full()
         .shrink_by(0.0)
         .fill(look.side);

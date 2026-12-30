@@ -339,18 +339,19 @@ impl Kept {
         Ok(name)
     }
 
-    /// What [`Self::keep_file`] keeps under `name`.
-    pub fn kept_file(&self, name: &str) -> Result<String, String> {
+    /// What [`Self::keep_file`] keeps under `name`. `None`: it isn't there, or something else is. An error only says that it
+    /// can't be read now.
+    pub fn kept_file(&self, name: &str) -> Result<Option<String>, String> {
         // The name comes from a file, so nothing else is read by it.
         if !attached_in(name).contains(name) {
-            return Err(format!("{PARTS} names a file that it can't have: {name}"));
+            return Ok(None);
         }
         let file = self.folder.join(name);
-        let content = fs::read_to_string(&file).map_err(|why| format!("{} can't be read: {why}", file.display()))?;
-        if attached(&content) != name {
-            return Err(format!("{} isn't what was kept in it", file.display()));
+        match fs::read_to_string(&file) {
+            Ok(content) => Ok((attached(&content) == name).then_some(content)),
+            Err(why) if matches!(why.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) => Ok(None),
+            Err(why) => Err(format!("{} can't be read: {why}", file.display())),
         }
-        Ok(content)
     }
 
     /// Removes the files that a change took the last name of. One that stays goes when a window opens ([`sweep`]).
@@ -1186,7 +1187,7 @@ pub mod tests {
         assert_eq!(two.keep_file(None, "a picture"), Ok(name.clone()));
         names(&mut two, "b", Some(&name));
         names(&mut one, "a", None);
-        assert_eq!((there(), one.kept_file(&name).as_deref()), (1, Ok("a picture")));
+        assert_eq!((there(), one.kept_file(&name)), (1, Ok(Some("a picture".into()))));
         names(&mut two, "b", None);
         assert_eq!(there(), 0);
         // It is written again when it went away in between.
@@ -1196,7 +1197,7 @@ pub mod tests {
         // Half of it, or what a failed write left, is no file.
         fs::write(folder.join(&name), "a pic").unwrap();
         one.keep_file(Some(&name), "a picture").unwrap();
-        assert_eq!(one.kept_file(&name).as_deref(), Ok("a picture"));
+        assert_eq!(one.kept_file(&name), Ok(Some("a picture".into())));
         assert!(write_bytes(&folder.join(&name), "x", b"y").is_err());
         #[cfg(unix)]
         {
@@ -1216,9 +1217,9 @@ pub mod tests {
 
         // Only what is as it was, and nothing outside of the folder.
         fs::write(folder.join(&name), "a pic").unwrap();
-        assert!(one.kept_file(&name).unwrap_err().contains("isn't what was kept"));
+        assert_eq!(one.kept_file(&name), Ok(None));
         for odd in ["../secret", "settings.json", &format!("../{name}"), &format!("{name}/../x")] {
-            assert!(one.kept_file(odd).unwrap_err().contains("can't have"), "{odd}");
+            assert_eq!(one.kept_file(odd), Ok(None), "{odd}");
         }
 
         // A window that crashed may have left some. A new one can be of a window that is about to name it.
@@ -1243,7 +1244,10 @@ pub mod tests {
         assert!(halves.iter().all(|half| !folder.join(half).exists()));
         assert!(folder.join("somebody's.new").exists() && folder.join(&just_now).exists());
         fs::remove_file(folder.join(just_now)).unwrap();
-        assert_eq!((there(), next.kept_file(&new).is_ok(), next.kept_file(&used).is_ok()), (2, true, true));
+        assert_eq!(
+            (there(), next.kept_file(&new).unwrap().is_some(), next.kept_file(&used).unwrap().is_some()),
+            (2, true, true)
+        );
         fs::remove_dir_all(folder).unwrap();
     }
 

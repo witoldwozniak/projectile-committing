@@ -1,4 +1,4 @@
-use rune::{El, Icon, LinkPaint, Span, col, el, icon, row};
+use rune::{Color, El, Icon, LinkPaint, Span, col, el, icon, row};
 use rune_kit::Markdown;
 
 use crate::{Look, Tint, corner, letters, size, space, text};
@@ -32,7 +32,51 @@ pub fn button(look: &Look, key: &str, words: &str) -> El {
         .h(look.row)
         .px(space::M)
         .fill(look.raised)
+        .border(size::LINE, look.edge())
         .child(rune::text(words.to_owned()).font(text::BODY).color(look.text).nowrap())
+}
+
+/// Makes `button` the one that does what the user most likely came for. It stays blue under the pointer.
+pub fn main(look: &Look, button: El) -> El {
+    // The ring of the others has the color of this one.
+    button
+        .fill(look.accent)
+        .hover(look.accent.mix(Color::WHITE, 0.12))
+        .press(look.accent)
+        .border(0.0, look.accent)
+        .ring(look)
+}
+
+/// The ground of a few choices beside each other, of which one holds: see [`choice`]. `says` is what is chosen, for a screen
+/// reader.
+pub fn choices(look: &Look, key: &str, says: &str) -> El {
+    row()
+        .key(key.to_owned())
+        .role("radiogroup")
+        .label(says.to_owned())
+        .max_w_full()
+        .flex_wrap()
+        .items_center()
+        .padding(AROUND)
+        .gap(AROUND)
+        .radius(corner::ROW)
+        .fill(look.sunken)
+}
+
+/// How much of the ground of [`choices`] is seen around each.
+const AROUND: f32 = 2.0;
+
+/// One of them. `here`: it holds. Add `on_press`.
+pub fn choice(look: &Look, key: &str, words: &str, here: bool) -> El {
+    let color = if here { look.on_fill } else { look.muted };
+    let cell = pressable(look, key, words)
+        .role("radio")
+        .checked(here)
+        // A finger needs all of it.
+        .h(if look.row >= size::TOUCH { look.row } else { look.row - 2.0 * AROUND })
+        .px(space::M)
+        .child(rune::text(words.to_owned()).font(text::BODY).color(color).nowrap());
+    if here { main(look, cell) } else { cell }
 }
 
 /// The same for words that a narrow place can't hold in one line, as on a phone with large letters: they wrap, and the
@@ -45,6 +89,7 @@ pub fn wrapping_button(look: &Look, key: &str, words: &str) -> El {
         .px(space::M)
         .py(space::XS)
         .fill(look.raised)
+        .border(size::LINE, look.edge())
         .child(label.wrap().align(rune::Align::Center).min_w(0.0).shrink())
 }
 

@@ -62,7 +62,7 @@ pub use frame::{layer, name_of, parts, view};
 pub use held::{poll as hold, sent, unfocus};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
-pub use offers::{More, can_close, is_open, leave, offers, open as open_empty};
+pub use offers::{More, is_open, leave, offers, open as open_empty};
 pub use opened::{
     Focus, Leaves, Writable, closed_over, is_opening, leaves_keyboard, let_go, opens_page, press, writable,
 };
@@ -74,6 +74,8 @@ pub use shown::record;
 pub use terminal::{TerminalConfig, TerminalSession};
 #[cfg(not(target_arch = "wasm32"))]
 pub use web::ime;
+#[cfg(not(target_arch = "wasm32"))]
+pub use web::{ask_all as ask_pages, unsaved as unsaved_pages};
 pub use web::{own_key, own_page};
 
 /// How long to wait before asking again for a display that didn't load.
