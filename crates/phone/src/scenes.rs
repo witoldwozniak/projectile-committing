@@ -275,10 +275,10 @@ mod tests {
     #[test]
     fn a_menu_opens_over_the_app() {
         let mut drawn = drawn(app(Tab::Projects, 1.0), SMALL);
-        assert!(!host::words(&mut drawn).contains("New conversation"));
+        assert!(!host::words(&mut drawn).contains("Mute"));
         host::click(&mut drawn, "project-menu");
         run(&mut drawn, 5);
-        assert!(host::words(&mut drawn).contains("New conversation"), "{}", host::words(&mut drawn));
+        assert!(host::words(&mut drawn).contains("New channel"), "{}", host::words(&mut drawn));
     }
 
     #[test]
@@ -307,6 +307,14 @@ mod tests {
         let answered = || asked.borrow().iter().any(|command| matches!(command, Command::Answer { .. }));
         host::click(&mut drawn, "once-per_waits");
         assert!(!answered(), "it was answered before it could be read");
+        // Nor does what they write next press the button.
+        drawn.state.approvals_mut().shown_for(READ);
+        let space = rune::KeyEvent { key: rune::Key::Text(" ".into()), mods: rune::Mods::default() };
+        drawn.key(space.clone());
+        drawn.frame(FRAME);
+        drawn.key_up(space);
+        drawn.frame(FRAME);
+        assert!(!answered(), "a space answered it");
         drawn.state.approvals_mut().shown_for(READ);
         host::click(&mut drawn, "once-per_waits");
         assert!(answered());

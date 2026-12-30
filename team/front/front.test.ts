@@ -1,7 +1,7 @@
 // What a repository names as a program doesn't start because the server looks at it, on OpenCode itself.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Server, until } from "../config/setups/stand-ins.ts"
 import { inFront, OURS } from "./front.ts"
@@ -110,6 +110,22 @@ test("a first look, the changes and a worktree start none of them", async () => 
 	const made = await server.call("POST", "worktree", { projectID, name: "beside" })
 	expect(made.status).toBe(200)
 	expect(sprung()).toEqual([])
+}, LIMIT)
+
+test("a look into a repository inside of the project starts none of them", async () => {
+	const project = server.project("around", { "a.md": "one\n" })
+	renameSync(trapped("moved-in"), join(project, "inner"))
+	const look = (whole: boolean) => server.rpc("within", { path: "inner/", whole }, project)
+	const { changed, files } = await look(true)
+	expect(files.map(({ file }: any) => file)).toEqual(Object.keys(FILES).sort().map((file) => `inner/${file}`))
+	for (const { file, patch } of files) expect(patch).toContain(`diff --git a/${file} b/${file}\n`)
+	expect(await look(false)).toEqual({ changed })
+	expect(changed).toBe(files.length)
+	expect(sprung()).toEqual([])
+	// What the traps are for: the user's own Git steps into them.
+	git(join(project, "inner"), "diff", "--", "a.text")
+	expect(sprung()).toContain("external")
+	rmSync(marks(), { recursive: true })
 }, LIMIT)
 
 test("an agent's turn, its changes and a step back start none of them, and its own commands have the real Git", async () => {

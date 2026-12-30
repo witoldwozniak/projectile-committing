@@ -740,6 +740,44 @@ fn the_window_ends_with_the_messages_of_the_server() {
     }
 }
 
+/// With a comparison of each message with all others, a window that was open for a day drew six pictures a second.
+#[test]
+fn a_new_piece_of_text_costs_little_in_a_long_conversation() {
+    let mut costs = Vec::new();
+    for messages in [100, 3_000] {
+        let mut code = new();
+        exists(&mut code);
+        let user = |at: usize| theirs::Message::User { id: format!("msg_1{at:05}"), text: "Light it.".into() };
+        code.hear(Incoming::Messages { session: ROOT.into(), messages: (0..messages).map(user).collect() });
+        code.poll();
+        step(&mut code, "msg_2");
+        event(&mut code, "session.text.started", json!({"assistantMessageID": "msg_2", "ordinal": 0}));
+        code.hear(delta("The "));
+        code.poll();
+        _ = ["compared", "translated"].map(work::count);
+        code.hear(delta("lamp"));
+        assert!(code.poll().iter().any(|news| matches!(news, Update::Text { text, .. } if text == "lamp")));
+        assert_eq!(work::count("translated"), 1, "only the one that is being written");
+        costs.push(work::count("compared"));
+    }
+    assert!(costs[1] <= 2 * 3_001, "each message is looked at once or twice: {costs:?}");
+}
+
+#[test]
+fn a_step_far_back_finds_what_is_gone_without_comparing_all_with_all() {
+    let mut code = new();
+    exists(&mut code);
+    let user = |at: usize| theirs::Message::User { id: format!("msg_1{at:05}"), text: "Light it.".into() };
+    code.hear(Incoming::Messages { session: ROOT.into(), messages: (0..3_000).map(user).collect() });
+    code.poll();
+    work::count("compared");
+    event(&mut code, "session.revert.committed", json!({"to": "msg_101500"}));
+    let news = code.poll();
+    let gone = news.iter().filter(|news| matches!(news, Update::MessageGone { .. })).count();
+    assert_eq!(gone, 1_500);
+    assert!(work::count("compared") <= 4 * 3_000);
+}
+
 // Messages and answers on their way
 
 #[test]
@@ -1660,6 +1698,33 @@ fn a_server_that_goes_on_by_itself_is_stopped_when_the_person_does_not_want_that
         event(&mut code, "session.synthetic", json!({"metadata": {"notice": "restart"}}));
         event(&mut code, "session.execution.started", json!({}));
         assert_eq!(asked.has(&code, "stop and keep ses_root"), !go_on);
+    }
+}
+
+#[test]
+fn a_run_whose_model_cannot_be_reached_says_so_until_it_answers() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    let waits = |window: &mut Window, code: &mut Opencode| window.hear(code).session(ROOT).unwrap().no_network;
+    let retry = |kind: &str| json!({"attempt": 2, "at": 5, "error": {"type": kind, "message": "Unable to connect"}});
+    let words = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
+    let claudes = json!({"attempt": 2, "at": 5, "error": {"type": "provider.unknown", "message": words}});
+    event(&mut code, "session.execution.started", json!({}));
+    event(&mut code, "session.retry.scheduled", claudes);
+    assert!(waits(&mut window, &mut code), "Claude Code's own program");
+    for (ty, data) in [
+        ("session.text.started", json!({})),
+        ("session.tool.input.started", json!({})),
+        ("session.execution.interrupted", json!({"reason": "user"})),
+        ("session.retry.scheduled", retry("provider.rate-limit")),
+    ] {
+        event(&mut code, "session.execution.started", json!({}));
+        event(&mut code, "session.retry.scheduled", retry("provider.transport"));
+        assert!(waits(&mut window, &mut code), "{ty}");
+        event(&mut code, "session.usage.updated", json!({}));
+        assert!(waits(&mut window, &mut code), "{ty}: that says nothing about it");
+        event(&mut code, ty, data);
+        assert!(!waits(&mut window, &mut code), "{ty}");
     }
 }
 

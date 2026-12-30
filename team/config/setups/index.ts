@@ -28,6 +28,7 @@ import { first, kept, shells as sharedShells } from "./shells.ts"
 import { refusing, stopping } from "./shims.ts"
 import { look, type Tool } from "./tools.ts"
 import { repository } from "./repository.ts"
+import { NotWithin, within } from "./within.ts"
 import { refused, type Thread } from "./threads.ts"
 import { Tracker } from "./tracker.ts"
 import { worktrees } from "./worktree.ts"
@@ -76,6 +77,7 @@ const RPC = {
 		try_key: { input: { type: "object", properties: { service: text, key: text }, required: ["service", "key"], additionalProperties: false }, output: answer },
 		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		repository: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object", properties: { state: text, says: maybe }, required: ["state", "says"], additionalProperties: false } },
+		within: { input: { type: "object", properties: { path: text, whole: { type: "boolean" } }, required: ["path", "whole"], additionalProperties: false }, output: { type: "object", properties: { changed: { type: "integer" }, files: { type: "array", items: answer } }, required: ["changed"], additionalProperties: false }, errors: { refused: answer } },
 		take_setups: { input: { type: "object", properties: { before: answer, setups: answer }, required: ["before", "setups"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		leave_setups: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		allow_envrc: { input: { type: "object", properties: { file: text, mark: text }, required: ["file", "mark"], additionalProperties: false }, output: answer, errors: { refused: answer } },
@@ -191,6 +193,14 @@ const plugin: Plugin.Plugin = {
 				}
 			},
 			repository: async () => (await repository(directory, process.env)) as any,
+			within: async (input, { error }) => {
+				const { path, whole } = input as { path: string; whole: boolean }
+				try {
+					return (await within(directory, path, whole, process.env)) as any
+				} catch (problem) {
+					throw problem instanceof NotWithin ? error("refused", hidden(problem.message, hiding()), {}) : problem
+				}
+			},
 			version: async () => ({ version: VERSION, closed, github: gitHub() !== undefined, agents: secrets.told }) as any,
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})

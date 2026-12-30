@@ -9,6 +9,8 @@ export type Request =
 	{ kind: "open"; fresh: boolean; token?: string }
 	/** `asks`: not before the user says yes, when something is at work. */
 	| { kind: "stop"; asks?: boolean; token?: string }
+	/** The team has given up on OpenCode's server: try again, or show `why`. The program that delivers asks it for the user. */
+	| { kind: "again" | "why" }
 
 /** Asks for the {@link Work}. */
 const WORKS = { kind: "works" } as const
@@ -128,9 +130,10 @@ function read(text: string): Request | Question {
 	const { kind, fresh, token, window, asks } = given ?? {}
 	const isToken = token === undefined || typeof token === "string"
 	if (kind === "stop" && isToken && (asks === undefined || typeof asks === "boolean")) return { kind, asks, token }
+	if (kind === "again" || kind === "why") return { kind }
 	if (kind === "ends" && typeof window === "number") return { kind, window }
 	if (kind === "open" && typeof fresh === "boolean" && isToken) return { kind, fresh, token }
-	throw new Error("it asks neither for a window, nor for a stop, nor for whether there is work, nor for whether it ends")
+	throw new Error("it asks neither for a window, nor for a stop, nor for whether there is work, nor for whether it ends, nor for the server")
 }
 
 function answer(socket: Socket, take: (request: Request) => void, works: () => Promise<Work>, ends: (window: number) => boolean) {
