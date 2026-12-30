@@ -179,7 +179,7 @@ impl Files {
             version.clone_into(&mut content.from);
             return;
         }
-        let text = std::str::from_utf8(&bytes).ok().filter(|text| !text.contains('\0')).map(str::to_owned);
+        let text = kind::text(&bytes).map(str::to_owned);
         let kind = if another { Kind::Another } else { kind::of(&id.1, text.as_deref()) };
         let raw = if another && text.is_none() { Arc::from(bytes.as_slice()) } else { Arc::default() };
         let picture = (kind == Kind::Picture).then(|| {
@@ -807,11 +807,29 @@ fn took<H: DisplayHost>(s: &mut H, id: &Id) {
     let now = s.now();
     let content = s.display_mut().files.known.get_mut(id).and_then(|known| known.content.as_mut());
     let Some(Content { kind, text: Some(words), .. }) = content else { return };
+    without_nul(&mut words.edit, words.shared.text());
     let text = words.edit.text.clone();
     if text != words.shared.text() {
         words.shared.type_in(text, now);
         words.format(*kind);
     }
+}
+
+/// Takes the sign NUL out of what came into `edit` since it was `before`, such as with a paste. Nobody sees it, and other
+/// programs take a file that has one for no text.
+fn without_nul(edit: &mut TextEdit, before: &str) {
+    let count = |text: &str| text.bytes().filter(|byte| *byte == 0).count();
+    if count(&edit.text) <= count(before) {
+        return;
+    }
+    let same = |(a, b): &(char, char)| a == b;
+    let size = |letters: Vec<(char, char)>| letters.iter().map(|(letter, _)| letter.len_utf8()).sum::<usize>();
+    let start = size(edit.text.chars().zip(before.chars()).take_while(same).collect());
+    let ends = edit.text[start..].chars().rev().zip(before[start..].chars().rev()).take_while(same).collect();
+    let end = edit.text.len() - size(ends);
+    let clean = edit.text[start..end].replace('\0', "");
+    edit.set_selection(start, end);
+    edit.insert(&clean);
 }
 
 /// Puts `text` into the editor as if the user had typed it, for scenes and tests.
