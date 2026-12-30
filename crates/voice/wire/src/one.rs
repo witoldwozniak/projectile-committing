@@ -7,6 +7,7 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Seek, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -91,7 +92,8 @@ pub fn take(path: &Path, who: &Who, patience: Duration, moved: impl Fn(Who) + Se
                     return Ok(Taken::Elsewhere(other));
                 }
                 // It may have just begun, and have no socket yet.
-                let ask = || sockets::connect(&socket(path)).and_then(|mut to| to.write_all(who.written().as_bytes()));
+                let ask =
+                    || UnixStream::connect(socket(path)).and_then(|mut to| to.write_all(who.written().as_bytes()));
                 asked = asked || ask().is_ok();
                 thread::sleep(Duration::from_millis(10));
             }
@@ -111,7 +113,13 @@ pub fn take(path: &Path, who: &Who, patience: Duration, moved: impl Fn(Who) + Se
         Err(why) if why.kind() != ErrorKind::NotFound => return Err(failed(why)),
         _ => {}
     }
-    let listener = sockets::bind(&socket).map_err(failed)?;
+    let listener = match UnixListener::bind(&socket) {
+        Ok(listener) => listener,
+        // The system takes only short paths for a socket. Then nobody can ask, and whoever would hears that this one doesn't
+        // stop.
+        Err(why) if why.kind() == ErrorKind::InvalidInput => return Ok(Taken::Here(Only { asked: None, lock })),
+        Err(why) => return Err(failed(why)),
+    };
     let ended = Arc::new(AtomicBool::new(false));
     let only = Only { asked: Some((ended.clone(), socket.clone())), lock };
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).map_err(failed)?;
@@ -143,7 +151,7 @@ impl Drop for Only {
         if let Some((ended, socket)) = &self.asked {
             ended.store(true, Ordering::SeqCst);
             // It waits for somebody to come.
-            sockets::connect(socket).ok();
+            UnixStream::connect(socket).ok();
             fs::remove_file(socket).ok();
         }
         // Last, so that nobody else has the socket's place before it is free. Closing the file isn't enough: a program that is

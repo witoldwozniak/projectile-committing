@@ -256,7 +256,7 @@ fn ask(socket: &Path, what: &Asked) -> Done {
             Failed { why, unheard }
         }
     };
-    let stream = sockets::connect(socket).map_err(failed(true))?;
+    let stream = UnixStream::connect(socket).map_err(failed(true))?;
     let answer = say(stream, what).map_err(failed(false))?;
     let failed = |why| Err(Failed { why, unheard: false });
     match (what, serde_json::from_str(&answer)) {

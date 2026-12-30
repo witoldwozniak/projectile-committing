@@ -32,7 +32,6 @@ duel = { path = "crates/duel" }
 voice-view = { path = "crates/voice-view" }
 voice-wire = { path = "crates/voice/wire" }
 phone = { path = "crates/phone" }
-sockets = { path = "crates/sockets" }
 types = { path = "crates/types" }
 
 # OpenCode 2.6.7: its shared crates, and the Rune revision they were released with. Change both together: README.md,

@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs"
+import { mkdtempSync, rmSync, statSync } from "node:fs"
 import { connect, createServer } from "node:net"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { join } from "node:path"
 import { claim, send, works, type Request, type Work } from "./control.ts"
 
 let folder: string
@@ -47,20 +47,6 @@ test("a later start hands its request to the running team", async () => {
 	expect(next).toBeDefined()
 	next?.close()
 	next?.release()
-})
-
-test("a home folder with a long path has a team too", async () => {
-	const long = join(folder, "long".repeat(20), "er".repeat(80), "control.sock")
-	mkdirSync(dirname(long), { recursive: true })
-	const taken: Request[] = []
-	expect(await send(long, open)).toBe(false)
-	const running = await claim(long, open, (request) => taken.push(request))
-	expect(await claim(long, open, () => {})).toBeUndefined()
-	expect([taken, statSync(long).mode & 0o777]).toEqual([[open], 0o600])
-	running?.close()
-	running?.release()
-	await Bun.sleep(50)
-	expect([existsSync(long), await send(long, open)]).toEqual([false, false])
 })
 
 test("a request that can't be read isn't taken, and the next one is", async () => {

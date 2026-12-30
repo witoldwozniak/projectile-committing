@@ -130,7 +130,7 @@ impl Questions {
 
     /// Until the connection ends.
     fn listen(&self, folder: &Path) {
-        let Ok(stream) = sockets::connect(&folder.join(SOCKET)) else { return };
+        let Ok(stream) = UnixStream::connect(folder.join(SOCKET)) else { return };
         let ready = stream.set_read_timeout(Some(SILENCE)).and_then(|()| stream.set_write_timeout(Some(PATIENCE)));
         let Ok(write) = ready.and_then(|()| stream.try_clone()) else { return };
         self.state().line = Some(write);

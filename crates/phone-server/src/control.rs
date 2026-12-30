@@ -4,7 +4,7 @@
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -68,7 +68,7 @@ pub fn ask(folder: &Path, ask: &Ask) -> Result<Said, String> {
             known.into()
         }
     };
-    let mut stream = sockets::connect(&socket(folder)).map_err(nobody)?;
+    let mut stream = UnixStream::connect(socket(folder)).map_err(nobody)?;
     let line = serde_json::to_string(ask).expect("all keys are text") + "\n";
     stream.write_all(line.as_bytes()).map_err(|problem| problem.to_string())?;
     let mut answer = String::new();
@@ -79,7 +79,7 @@ pub fn ask(folder: &Path, ask: &Ask) -> Result<Said, String> {
 /// Answers from now on, in a thread of its own. There can be only one program for the phones.
 pub fn listen(folder: &Path, phones: Arc<Mutex<Phones>>, turn: Turn, address: String) -> Result<(), String> {
     let path = socket(folder);
-    if sockets::connect(&path).is_ok() {
+    if UnixStream::connect(&path).is_ok() {
         return Err("The program for the phones is running already.".into());
     }
     let problem = |problem: std::io::Error| format!("{} can't be used: {problem}", path.display());
@@ -88,7 +88,7 @@ pub fn listen(folder: &Path, phones: Arc<Mutex<Phones>>, turn: Turn, address: St
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(problem(error)),
         _ => {}
     }
-    let listener = sockets::bind(&path).map_err(problem)?;
+    let listener = UnixListener::bind(&path).map_err(problem)?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(problem)?;
     let folder = folder.to_owned();
     let serve = move || {
@@ -148,8 +148,6 @@ fn answer(
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::net::UnixListener;
-
     use super::*;
 
     /// What the program that delivers says, in its words.

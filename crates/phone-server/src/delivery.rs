@@ -2,6 +2,7 @@
 //! notification, whether the phone is theirs, and says the answer on our own socket (`control.rs`).
 
 use std::io::{BufRead as _, BufReader, Write as _};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -19,7 +20,7 @@ const PATIENCE: Duration = Duration::from_secs(5);
 
 /// Whether it runs, so the user will be asked about a new phone.
 pub fn runs(folder: &Path) -> bool {
-    sockets::connect(&folder.join(SOCKET)).is_ok()
+    UnixStream::connect(folder.join(SOCKET)).is_ok()
 }
 
 /// Held while the other program is told of a phone, and while its answer about one is dealt with. So it's never told of a
@@ -50,7 +51,7 @@ pub fn start(folder: PathBuf, phones: Arc<Mutex<Phones>>, turn: Turn) {
 /// Returns whether the other program has kept it. It does that before it answers, and takes the same one twice as one.
 fn tell(folder: &Path, phone: &Phone) -> bool {
     // Nobody there. It is told later.
-    let Ok(mut stream) = sockets::connect(&folder.join(SOCKET)) else { return false };
+    let Ok(mut stream) = UnixStream::connect(folder.join(SOCKET)) else { return false };
     let said = json!({ "paired": { "id": phone.id, "name": phone.name, "at": phone.paired } });
     let asked = stream.set_read_timeout(Some(PATIENCE)).and_then(|()| stream.write_all(format!("{said}\n").as_bytes()));
     if asked.is_err() {
@@ -64,7 +65,7 @@ fn tell(folder: &Path, phone: &Phone) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::net::UnixListener;
     use std::sync::mpsc::channel;
 
     use super::*;
