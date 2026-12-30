@@ -14,10 +14,36 @@ use crate::{DisplayHost, changes, shortcuts, terminals, web};
 pub const ADDRESS: &str = "display-address";
 
 /// Says that what was entered as an address leads to no page.
-pub fn wrong_address(look: &Look) -> El {
-    let words = rune::text("This address can't be opened here. Pages of the web can.".to_owned());
+pub fn wrong_address(look: &Look, typed: &str) -> El {
+    let words = if names_somebody(typed) {
+        "This address can't be opened here, because a name or a password stands before the site. Take out what is before the \
+         \u{201c}@\u{201d}. It wasn't sent anywhere."
+    } else {
+        "This address can't be opened here. Pages of the web can."
+    };
+    let words = rune::text(words.to_owned());
     let line = row().key("address-wrong").role("alert").w_full().shrink_by(0.0).px(space::M).py(space::XS);
     line.child(words.font(text::SMALL).color(look.waits).wrap().grow(1.0).min_w(0.0))
+}
+
+/// Whether something stands before the site, such as in "name:password@site". What stands there can let somebody in, and can have
+/// a space or a "/" in it.
+pub fn names_somebody(typed: &str) -> bool {
+    let typed = typed.trim();
+    let before = |words: &str| words.split_once('@').map(|(before, _)| before.to_owned()).filter(|one| !one.is_empty());
+    let site = |words: &str| words.split(['/', '?', '#']).next().unwrap_or_default().to_owned();
+    if let Some((_, rest)) = typed.split_once("://") {
+        return before(&site(rest)).is_some();
+    }
+    let alone = typed.split_whitespace().next().and_then(|word| before(&site(word))).is_some();
+    let colon = typed.split_once(':').filter(|(name, _)| site(name) == *name);
+    let after_colon = colon.and_then(|(_, rest)| before(rest)).is_some_and(|secret| {
+        // A port, or words to look for. With a space it is no address, so it would be looked for.
+        let after = secret.trim_start_matches(|letter: char| letter.is_ascii_digit());
+        let is_port = after.len() < secret.len() && after.starts_with('/') && !secret.contains(' ');
+        !is_port && !secret.starts_with(' ')
+    });
+    alone || after_colon
 }
 
 /// Above something it leaves room for that, and scrolls when it has more.
@@ -64,7 +90,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, is_empty: bool) -> El {
     };
     let open = [
         vec![changed(s, session, is_empty), files(s, session, is_empty), browser(s, session, is_empty)],
-        s.display().is_wrong.then(|| wrong_address(look)).into_iter().collect(),
+        s.display().is_wrong.then(|| wrong_address(look, &s.display().address.text)).into_iter().collect(),
         shells(s, session, is_empty),
         more.opens,
     ];
