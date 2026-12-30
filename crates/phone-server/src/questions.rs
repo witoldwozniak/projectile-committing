@@ -178,10 +178,10 @@ mod tests {
             "key": key,
             "kind": "question",
             "title": TITLE,
-            "text": "They started each other 20 times.",
+            "text": "They set each other to work 20 times.",
             "opens": { "session": "ses_a" },
             "home": "/work/lamp",
-            "choices": [{ "id": "go_on", "label": "Let them go on" }, { "id": "stop", "label": "Stop" }],
+            "choices": [{ "id": "go_on", "label": "Let them continue" }, { "id": "stop", "label": "Stop them" }],
         } })
     }
 
@@ -206,7 +206,7 @@ mod tests {
         let open = hears(&all);
         let [question] = &open[..] else { panic!("{open:?}") };
         assert_eq!(question.session, "ses_harbor");
-        assert!(question.text.contains("started each other 20 times"), "{}", question.text);
+        assert!(question.text.contains("set each other to work 20 times"), "{}", question.text);
         let sent = serde_json::to_string(question).unwrap();
         assert!(!sent.contains("talk between"), "{sent}");
         assert_eq!(hears(&[note("talk from ses_a")]).len(), 1);

@@ -97,6 +97,9 @@ the real one gets:
 - `poll`, before each frame, and `key`, for keys that nothing with the focus took.
 - `scenes`, for the gallery.
 
+Every text that a person reads uses the words of [docs/words.md](../docs/words.md). A test in the gallery looks in every
+scene for the words that nobody should see.
+
 The phone draws the same views with `Look::for_touch`. So whatever can be pressed gets `look.row` or `look.icon` as its
 height, and nothing is reachable only by hovering or a right click.
 

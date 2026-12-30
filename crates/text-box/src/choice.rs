@@ -126,7 +126,7 @@ pub(crate) fn models<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<R
         let used = context.map_or(0, |context| context.used);
         let small = model.holds.filter(|holds| *holds < used);
         let says = match (small, model.holds) {
-            (Some(holds), _) => format!("Holds {}, and this thread has {}", tokens(holds), tokens(used)),
+            (Some(holds), _) => format!("Too small for this conversation ({} of {})", tokens(used), tokens(holds)),
             (None, Some(holds)) => tokens(holds),
             (None, None) => String::new(),
         };
@@ -195,7 +195,7 @@ pub(crate) fn efforts<H: TextBoxHost>(s: &H, session: &str, words: &str) -> Vec<
         checked: now.effort.as_ref() == effort,
         ..Row::new(title.clone(), title, says, Does::Effort(effort.cloned()))
     };
-    let own = row(None, "Default".into(), format!("What {} does by itself", model.name));
+    let own = row(None, "Default".into(), format!("What {} uses by itself", model.name));
     let theirs = model.efforts.iter().map(|effort| row(Some(effort), capital(effort), String::new()));
     [own].into_iter().chain(theirs).filter(|row| row.title.to_lowercase().contains(&search)).collect()
 }
@@ -206,7 +206,7 @@ pub(crate) fn permissions<H: TextBoxHost>(s: &H, session: &str) -> Vec<Row> {
         (PermissionMode::AskFirst, "Asks before commands and changes"),
         (
             PermissionMode::AcceptEdits,
-            "Changes files by itself, except secrets such as .env, and asks before other things",
+            "Asks before commands. Changes files without asking, except secrets such as .env",
         ),
         (PermissionMode::FullAccess, "Runs commands and changes files without asking"),
     ];
@@ -235,8 +235,8 @@ pub(crate) fn nothing<H: TextBoxHost>(s: &H, session: &str, kind: &Kind) -> &'st
     match kind {
         Kind::Model | Kind::Agent if matches!(catalog, Some(Err(_))) => "The models didn't load.",
         Kind::Model | Kind::Agent if catalog.is_none() => "The models are still loading.",
-        Kind::Effort => "This model has no levels of effort.",
-        _ => "Nothing fits.",
+        Kind::Effort => "This model has no effort levels.",
+        _ => "Nothing found.",
     }
 }
 
@@ -269,9 +269,9 @@ fn names<H: TextBoxHost>(s: &H, session: &str, choice: &ModelChoice) -> (String,
 
 pub(crate) fn mode_name(mode: PermissionMode) -> &'static str {
     match mode {
-        PermissionMode::AskFirst => "asks first",
-        PermissionMode::AcceptEdits => "accepts edits",
-        PermissionMode::FullAccess => "full access",
+        PermissionMode::AskFirst => "Ask first",
+        PermissionMode::AcceptEdits => "Accept edits",
+        PermissionMode::FullAccess => "Full access",
     }
 }
 

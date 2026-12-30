@@ -464,7 +464,7 @@ test("a winner that is started again with something else gets a Worker like any 
 		await word("working")
 		await until("another Worker to be through", async () => {
 			// An agent changed it, so the user may be shown what it gives first.
-			if ((await world.events(winner)).at(-1)?.text.startsWith("Start it like that?") && (await state(winner)) !== "working") await word("working")
+			if ((await world.events(winner)).at(-1)?.text.startsWith("Start this task?") && (await state(winner)) !== "working") await word("working")
 			return (await state(winner)) === "done" && (await sessionOf(winner)) !== session
 		})
 		const next = await sessionOf(winner)
