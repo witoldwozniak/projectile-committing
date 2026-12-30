@@ -26,6 +26,7 @@ pub(crate) struct Duels {
     pub state: State,
     pub blind: Blind,
     pub opened: Vec<String>,
+    pub whole: Option<String>,
     revision: u64,
 }
 
@@ -43,6 +44,12 @@ impl DuelHost for Window {
     }
     fn open_duel(&mut self, duel: &str, _: &str, _: &mut Tx) {
         self.part.opened.push(duel.to_owned());
+    }
+    fn compare_duel(&mut self, duel: &str, _: &mut Tx) {
+        self.part.whole = Some(duel.to_owned());
+    }
+    fn is_whole(&self, duel: &str) -> bool {
+        self.part.whole.as_deref() == Some(duel)
     }
     fn project(&self) -> Option<String> {
         Some(HOME.into())
@@ -96,6 +103,9 @@ pub(crate) fn empty(look: Look) -> Window {
         types::Project { id: "p".into(), name: "lighthouse".into(), directory: HOME.into(), ..Default::default() };
     hear(&mut window, Update::Projects(vec![project]));
     window.store.arrange(&[HOME.to_owned()]);
+    let coordinator =
+        types::Session { id: "ses_coordinator".into(), directory: HOME.into(), ..types::Session::default() };
+    hear(&mut window, Update::Session(Box::new(coordinator)));
     let project = Project { name: "lighthouse".into(), directory: HOME.into(), state: ProjectState::Active };
     record(&mut window, PROJECT, Author::User, Content::Project(project));
     let provider = |id: &str, name: &str, subscription| Provider {
@@ -211,6 +221,19 @@ pub(crate) fn state(window: &mut Window, name: &str, at: usize, goal: &str, stat
 }
 
 pub(crate) fn says(window: &mut Window, name: &str, at: usize, what: Happened, text: &str, why: Option<&str>) {
+    says_as(window, "tasks", name, at, what, text, why);
+}
+
+/// The same, made by the conversation `by`. After the choice the program for tasks doesn't sign any more.
+pub(crate) fn says_as(
+    window: &mut Window,
+    by: &str,
+    name: &str,
+    at: usize,
+    what: Happened,
+    text: &str,
+    why: Option<&str>,
+) {
     let event = Event {
         project: PROJECT.into(),
         task: Some(attempt(name, at)),
@@ -223,10 +246,10 @@ pub(crate) fn says(window: &mut Window, name: &str, at: usize, what: Happened, t
         at: BEGAN + 50 * MINUTE,
     };
     let id = format!("event_{name}_{at}_{}", window.part.revision);
-    record(window, &id, Author::Agent("tasks".into()), Content::Event(event));
+    record(window, &id, Author::Agent(by.into()), Content::Event(event));
 }
 
-const GOAL: &str = "Make the lamp turn once every ten seconds, and stop it when the door is open.";
+pub(crate) const GOAL: &str = "Make the lamp turn once every ten seconds, and stop it when the door is open.";
 
 /// All three are through, and one of them failed.
 pub(crate) fn through(window: &mut Window, name: &str, goal: &str) {
@@ -329,6 +352,20 @@ pub(crate) fn decided(look: Look) -> Window {
     window
 }
 
+/// The winner's agent couldn't bring its work to the review.
+pub(crate) fn stuck(look: Look) -> Window {
+    let mut window = decided(look);
+    let id = attempt("lamp", 0);
+    let Some(Content::Task(task)) = window.store.records.get(&id).map(|record| record.content.clone()) else {
+        unreachable!("it was made before")
+    };
+    let task = Task { state: TaskState::Failed, ..*task };
+    record(&mut window, &id, Author::Agent("tasks".into()), Content::Task(Box::new(task)));
+    let words = format!("{GOAL}: GitHub refuses the branch, because it is protected.");
+    says_as(&mut window, &session("lamp", 0), "lamp", 0, Happened::Failed, &words, None);
+    window
+}
+
 /// Several that were decided, one that waits and one that is suggested.
 pub(crate) fn home(look: Look) -> Window {
     let mut window = empty(look);
@@ -396,6 +433,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("duel/runs", runs_about, WIDE, runs, one),
         Scene::new("duel/waits", "All are through, and nobody knows whose they are", WIDE, waits, one),
         Scene::new("duel/decided", "After the choice: whose they were, their time and cost", WIDE, decided, one),
+        Scene::new("duel/stuck", "What the winner said stays, and its work didn't get to the review", WIDE, stuck, one),
         Scene::new(
             "duel/table",
             "The start screen: a suggestion, two duels, and the table",

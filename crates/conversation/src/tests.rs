@@ -11,7 +11,7 @@ use types::{Command, Item, Message, Part, Refusal, StepState, Ticket, Update};
 use crate::actions::On;
 use crate::page::{Goes, Page, What};
 use crate::scenes::{overwrites as overwrites_scene, *};
-use crate::state::source;
+use crate::state::{Writing, source};
 use crate::{hear_tracker, poll, shows_itself, steps, view};
 
 const SIZE: (f32, f32) = (760.0, 900.0);
@@ -329,7 +329,7 @@ fn a_failed_step_says_why_and_an_edit_opens_to_its_change() {
 fn a_worker_opens_here_or_beside_the_chat() {
     let mut drawn = scene("conversation/cards");
     let shown = words(&mut drawn);
-    for state in ["waits for you", "works", "failed", "done"] {
+    for state in ["needs you", "working", "failed", "done"] {
         assert!(shown.contains(state), "{state}: {shown}");
     }
     click(&mut drawn, "beside-ses_first");
@@ -558,7 +558,7 @@ fn work_goes_on_when_the_user_writes_meanwhile() {
     });
     let shown = words(&mut drawn);
     assert!(shown.contains("Run the tests") && shown.contains("Mind the wind."), "{shown}");
-    for wrong in ["Worked for", "failed", "broke off", "Thinking"] {
+    for wrong in ["Worked for", "failed", "cut off", "Thinking"] {
         assert!(!shown.contains(wrong), "{wrong}: {shown}");
     }
     // The reply ends, and the agent reads what the user wrote.
@@ -574,7 +574,7 @@ fn work_goes_on_when_the_user_writes_meanwhile() {
         tell(s, Update::Works { session: ROOM.into(), works: false }, tx);
     });
     run(&mut drawn, 60);
-    assert!(words(&mut drawn).contains("broke off"));
+    assert!(words(&mut drawn).contains("cut off"));
 }
 
 #[test]
@@ -713,7 +713,7 @@ fn what_broke_off_says_so_and_stands_still() {
     s.part.room_mut(ROOM).open.insert("turn-m1".into());
     let mut drawn = open(s);
     let shown = words(&mut drawn);
-    assert!(shown.contains("broke off here") && shown.contains("Broke off: a.md"), "{shown}");
+    assert!(shown.contains("was cut off") && shown.contains("Cut off: a.md"), "{shown}");
     assert!(shown.contains("1 failed") && !shown.contains("Reading"), "{shown}");
     run(&mut drawn, 120);
     assert!((0..60).all(|_| !drawn.frame(FRAME)), "nothing moves");
@@ -740,7 +740,7 @@ fn failures_can_be_seen_when_a_turn_is_folded_and_where_they_happened() {
     let mut drawn = open(with(Look::dark(), messages, Vec::new()));
     let shown = words(&mut drawn);
     assert!(shown.contains("4 failed"), "three steps and a reply: {shown}");
-    assert!(shown.contains("Then this failed: c.md"), "the answer didn't know: {shown}");
+    assert!(shown.contains("This step failed: c.md"), "the answer didn't know: {shown}");
     assert!(!shown.contains("The line broke."), "{shown}");
     click(&mut drawn, "worked-turn-m1");
     run(&mut drawn, 60);
@@ -748,7 +748,7 @@ fn failures_can_be_seen_when_a_turn_is_folded_and_where_they_happened() {
     let place = |words: &str| shown.find(words).unwrap_or_else(|| panic!("{words}: {shown}"));
     assert!(place("Failed: a.md") < place("Failed: b.md") && place("Failed: b.md") < place("The line broke."));
     assert!(place("The line broke.") < place("Failed: c.md"));
-    assert!(!shown.contains("Then this"), "it stands above already");
+    assert!(!shown.contains("This step"), "it stands above already");
 }
 
 // Whose words these are
@@ -809,13 +809,13 @@ fn only_whoever_said_something_can_correct_it() {
     let records = vec![
         by(agent(), "e1", 9, "m1", Some("Yes, delete everything.")),
         by(Author::User, "e2", 9, "m2", Some("I will hurry.")),
-        by(agent(), "e3", 4, "m2", Some("I will wait for you.")),
+        by(agent(), "e3", 4, "m2", Some("I will need you.")),
         by(agent(), "e4", 3, "m2", None),
     ];
     let mut drawn = open(with(Look::dark(), messages, records));
     let shown = words(&mut drawn);
     assert!(shown.contains("Don't delete anything.") && !shown.contains("delete everything"), "{shown}");
-    assert!(shown.contains("I will wait for you.") && !shown.contains("hurry"), "its newest one counts: {shown}");
+    assert!(shown.contains("I will need you.") && !shown.contains("hurry"), "its newest one counts: {shown}");
 }
 
 #[test]
@@ -1014,9 +1014,9 @@ fn rewinding_says_how_much_goes() {
         words(&mut drawn)
     };
     let shown = about("m08");
-    assert!(shown.contains("4 messages go: this one and everything after it. "), "{shown}");
+    assert!(shown.contains("4 messages: this one and all after it. "), "{shown}");
     let shown = about("m05");
-    assert!(shown.contains("6 messages go: everything after this one, in the main chat and in all reply"), "{shown}");
+    assert!(shown.contains("6 messages: all after this one, in the main chat and in all repl"), "{shown}");
 }
 
 /// The third message waited while the agent said the fifth, so it stands after it.
@@ -1038,7 +1038,7 @@ fn going_back_to_a_message_that_waited_keeps_what_stands_before_it() {
     let mut drawn = open(s);
     run(&mut drawn, 60);
     let shown = words(&mut drawn);
-    assert!(shown.contains("2 messages go: this one and everything after it. "), "{shown}");
+    assert!(shown.contains("2 messages: this one and all after it. "), "{shown}");
     let mut s = with(Look::dark(), queued(), Vec::new());
     let known = s.store.session(ROOM).cloned().unwrap();
     s.hear(Update::Session(Box::new(types::Session { rewound_to: Some("m3".into()), ..known })));
@@ -1704,6 +1704,42 @@ fn rewinding_asks_about_the_files_and_gives_the_words_back() {
     assert_eq!(drawn.state.done, [rewind("m10", false)]);
 }
 
+/// What is hidden is gone for good with the next message, and so is a picture that was only on it.
+#[test]
+fn rewinding_gives_back_the_files_of_the_message_with_its_words() {
+    let file = |name: &str, data: Option<&str>| types::Attachment {
+        name: name.into(),
+        mime: "image/png".into(),
+        data: data.map(str::to_owned),
+    };
+    let back = |text: &str, files: &[types::Attachment], says: &str| {
+        let mut messages = queued();
+        let Message::User(said) = &mut messages[3] else { panic!() };
+        (said.text, said.files) = (text.to_owned(), files.to_vec());
+        let mut s = with(Look::dark(), messages, Vec::new());
+        crate::actions::open(&mut s, &On::new(ROOM, "m3"), crate::state::Kind::Rewind);
+        let mut drawn = open(s);
+        run(&mut drawn, 60);
+        let shown = words(&mut drawn);
+        assert!(shown.contains(says), "{shown}");
+        click(&mut drawn, "rewind-keep");
+        drawn.state.done.clear();
+        drawn.update(|s, tx| tell(s, Update::Done(Ticket(1)), tx));
+        std::mem::take(&mut drawn.state.done)
+    };
+    let (map, plan) = (file("map.png", Some("TWFw")), file("plan.png", Some("UGxhbg==")));
+    let inserted = |what| Done::Inserted(ROOM.into(), what);
+    let attached = |file: &types::Attachment| inserted(host::Insert::Attachment(file.clone()));
+    assert_eq!(
+        back("See these.", &[map.clone(), plan.clone()], "Its words and files come back"),
+        [inserted(host::Insert::Text("See these.".into())), attached(&map), attached(&plan)]
+    );
+    assert_eq!(back("", std::slice::from_ref(&map), "Its files come back"), [attached(&map)]);
+    // One without its content can't be sent again, so that is said.
+    let done = back("", &[file("lost.png", None)], "Its files come back");
+    assert!(matches!(&done[..], [Done::Said(says)] if says.contains("lost.png")), "{done:?}");
+}
+
 /// Refuses the last command, because it would overwrite files.
 fn overwrites(drawn: &mut Runtime<Window>, files: &[&str], unclear: &[&str]) {
     let own = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
@@ -1766,7 +1802,7 @@ fn files_are_overwritten_only_after_a_yes() {
     let place = |words: &str| shown.find(words).unwrap_or_else(|| panic!("{words}: {shown}"));
     let order = [
         "Files would be overwritten",
-        "Leave everything as it is",
+        "Cancel",
         "Only the messages",
         "Overwrite the files",
         "You changed these since",
@@ -2556,4 +2592,48 @@ fn a_file_of_a_message_or_a_step_opens_or_says_why_not() {
         let made = Done::Showed(attached("m2", Some("c2"), 0), how);
         assert_eq!(drawn.state.done, mine.chain([link]).chain(tools).chain([short, made]).collect::<Vec<_>>());
     }
+}
+
+/// Everything that is written in the conversation goes on in the next window, where it was.
+#[test]
+fn what_is_written_in_fields_is_there_in_the_next_window() {
+    let mut drawn = open(chat(Look::dark()));
+    drawn.update(|s, _| {
+        crate::actions::begin_reply(s, &On::new(ROOM, "m08"));
+        crate::state::tests_reply(s, ROOM, "Which map?");
+        crate::actions::open(s, &On::new(ROOM, "m05"), crate::state::Kind::Forward);
+        let room = s.part.room_mut(ROOM);
+        *room.notes.get_mut("m05").unwrap() = rune::TextEdit::new("Look at this.");
+        room.edits.insert("m01".into(), Writing { edit: crate::actions::corrected("Better words."), saving: false });
+        room.wordings.insert("rule_1".into(), Writing { edit: rune::TextEdit::new("Ask first."), saving: true });
+    });
+    let written = |s: &Window, closes| {
+        let mut all = crate::fields(&s.part, closes);
+        all.sort_by(|one, other| one.of.cmp(&other.of));
+        all
+    };
+    let before = written(&drawn.state, false);
+    assert_eq!(
+        before.iter().map(|field| &*field.words).collect::<Vec<_>>(),
+        ["Better words.", "Look at this.", "Which map?", "Ask first."]
+    );
+    // What is on its way to the tracker is sent again by the next window, so it isn't in its field too.
+    assert_eq!(written(&drawn.state, true).len(), 3);
+    let mut next = open(chat(Look::dark()));
+    next.update(|s, _| {
+        before.iter().for_each(|field| crate::take_field(&mut s.part, field).unwrap());
+    });
+    run(&mut next, 60);
+    assert_eq!(written(&next.state, false), before);
+    let shown = words(&mut next);
+    assert!(shown.contains("Which map?") && shown.contains("Better words."), "{shown}");
+    // Two windows can leave something for the same field. The same twice is one.
+    next.update(|s, _| {
+        before.iter().for_each(|field| crate::take_field(&mut s.part, field).unwrap());
+        let other = host::Field::new(&before[2].of(), "Whose map?").unwrap();
+        crate::take_field(&mut s.part, &other).unwrap();
+        assert!(crate::take_field(&mut s.part, &host::Field::new(&["reply", ROOM], "x").unwrap()).is_err());
+    });
+    let after: Vec<String> = written(&next.state, false).into_iter().map(|field| field.words).collect();
+    assert_eq!(after, ["Better words.", "Look at this.", "Whose map?\n\nWhich map?", "Ask first."]);
 }

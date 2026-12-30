@@ -33,7 +33,7 @@ mod view;
 mod when;
 
 pub use scenes::scenes;
-pub use state::{State, hear, hear_tracker, poll, seek, sent, shows_itself};
+pub use state::{State, fields, hear, hear_tracker, poll, seek, sent, shows_itself, take_field};
 pub use view::{view, view_key};
 
 /// The window, as this part sees it.

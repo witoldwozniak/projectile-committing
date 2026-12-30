@@ -16,6 +16,7 @@ use types::{
     Agents, Blind, Colors, Command, Deleted, Item, Request, Session, Settings, State, Store, Ticket, Time, Update,
 };
 
+use crate::back;
 use crate::closing;
 use crate::crash;
 use crate::kept::Kept;
@@ -121,6 +122,8 @@ pub struct App {
     directory: String,
     /// [`Launch::by_chance`].
     by_chance: bool,
+    /// The projects weren't listed yet.
+    starts: bool,
     /// The folders that the person opened in this window, which are projects before anything was said there.
     opened: Vec<String>,
     /// The last thing that went wrong outside a conversation.
@@ -132,6 +135,7 @@ pub struct App {
     pub missing: crate::missing::Part,
     /// Why agents can't push or merge yet.
     pub no_github: Option<String>,
+    pub back: back::Back,
     pub setting_up: setting_up::Part,
     /// The person can see the window. The system says so when it changes.
     pub focused: bool,
@@ -208,6 +212,7 @@ impl App {
             tracker_there: Tracked::There,
             missing: crate::missing::Part::default(),
             no_github: None,
+            back: back::Back::default(),
             setting_up: setting_up::Part::default(),
             team: None,
             team_looked: f64::NEG_INFINITY,
@@ -216,6 +221,7 @@ impl App {
             last: HashMap::new(),
             directory: launch.directory.clone(),
             by_chance: launch.by_chance,
+            starts: true,
             opened: Vec::new(),
             problem,
             said: false,
@@ -414,7 +420,7 @@ impl App {
                 || text_box_part::key(self, ev, tx)
                 || conversation::key(self, ev, tx)
                 || display::key(self, ev, tx));
-        taken || projects::key(self, ev, tx)
+        taken || projects::key(self, ev, tx) || back::key(self, ev, tx)
     }
 
     // What is heard
@@ -561,7 +567,9 @@ impl App {
         let title = Some(info.title.trim().to_owned()).filter(|title| !title.is_empty());
         let home = self.store.home(session).unwrap_or(&info.directory);
         // A conversation can work in a folder of its project. A thread's worktree goes with its task.
-        let stays = info.parent.is_none() && self.store.projects.around(&info.directory) == home;
+        // While it isn't known in which clone it works, only its own folder is sure to be the right one.
+        let placed = self.store.projects.is_placed(info);
+        let stays = info.parent.is_none() && (!placed || self.store.projects.around(&info.directory) == home);
         let folder = if stays { info.directory.clone() } else { home.to_owned() };
         Some(Known { name: title, folder })
     }
@@ -572,11 +580,36 @@ impl App {
         if !self.lists.0 {
             return;
         }
+        self.mend_clones();
         let begun = self.text_box.state.drafts().filter(|draft| draft.has_begun());
         let sessions: Vec<String> = begun.map(|draft| draft.session.clone()).collect();
         for session in sessions.iter().filter(|session| self.store.session(session).is_some()) {
             let known = self.known(session).expect("the store has it");
             self.text_box.state.draft_mut(session).expect("it was just there").know(known);
+        }
+    }
+
+    /// For an earlier version a clone of a repository was the first one that the server knew, and that is what a draft
+    /// noted for its conversation in another one. When such a conversation is gone, its words would go to an agent that works
+    /// in the wrong folder. A worktree that belongs to a task has a file in place of the folder `.git`.
+    fn mend_clones(&mut self) {
+        if !self.agents.is_here() {
+            return;
+        }
+        let is_clone = |draft: &&Draft| {
+            let Some(known) = draft.known().filter(|known| known.folder != draft.directory) else { return false };
+            let own = std::path::Path::new(&draft.directory);
+            let checkout = || own.ancestors().find(|above| above.join(".git").exists());
+            self.store.session(&draft.session).is_none()
+                && checkout()
+                    .is_some_and(|above| above.join(".git").is_dir() && above != std::path::Path::new(&known.folder))
+        };
+        let clones: Vec<String> =
+            self.text_box.state.drafts().filter(is_clone).map(|draft| draft.session.clone()).collect();
+        for session in clones {
+            let draft = self.text_box.state.draft_mut(&session).expect("it was just there");
+            let (folder, name) = (draft.directory.clone(), draft.known().and_then(|known| known.name.clone()));
+            draft.know(Known { name, folder });
         }
     }
 
@@ -673,6 +706,7 @@ impl App {
 
     fn home_of<'a>(&'a self, draft: &'a Draft) -> &'a str {
         match self.store.session(&draft.session) {
+            Some(session) if !self.store.projects.is_placed(session) => &session.directory,
             Some(session) => self.store.projects.home(session),
             None => draft.known().map_or_else(
                 || self.store.projects.around(&draft.directory),
@@ -834,7 +868,12 @@ impl App {
     /// Shows a project: the conversation that was last open in it, otherwise its latest one, otherwise one that only holds
     /// what the person wrote, otherwise a new one.
     pub fn open_project(&mut self, home: &str, tx: &mut Tx) {
-        let last = self.last.get(home).filter(|id| self.can_open(id));
+        // At first the server may not have said in which clone of a repository it works.
+        let is_here = |id: &&String| match self.text_box.state.draft(id) {
+            Some(draft) => self.home_of(draft) == home,
+            None => self.store.home(id) == Some(home),
+        };
+        let last = self.last.get(home).filter(|id| self.can_open(id)).filter(is_here);
         let latest = || self.store.conversations(home).first().map(|session| session.id.clone());
         let written = || self.drafts_in(home).first().map(|draft| draft.session.clone());
         match last.cloned().or_else(latest).or_else(written) {
@@ -1044,7 +1083,7 @@ impl App {
             Page::Start => NAME.to_owned(),
             Page::Setup => format!("What agents have to work with - {NAME}"),
             Page::SetUp => format!("Set up - {NAME}"),
-            Page::Accounts => format!("Accounts - {NAME}"),
+            Page::Accounts => format!("AI providers - {NAME}"),
             Page::Talk => format!("{} - {NAME}", self.store.projects.name(self.home())),
         };
         match ::projects::waiting(self) {
@@ -1132,10 +1171,21 @@ impl App {
         unanswered.chain(missing).chain(written.flatten()).chain(approvals::trouble(self, session)).collect()
     }
 
+    /// Whether the person named the folder that the window was started in. The installed app starts each window in its own
+    /// copy, which is no project unless somebody works on it.
+    fn names_folder(&self) -> bool {
+        !self.by_chance && self.team.is_none()
+    }
+
     /// Puts the projects in order. That waits until all of them are known: the order stays as it is after that.
     pub fn arrange(&mut self) {
         if self.lists != (true, true) {
             return;
+        }
+        // Who starts the app in the folder of a project wants to see it, also one that they took off the list before.
+        if std::mem::take(&mut self.starts) && self.names_folder() {
+            let around = self.store.projects.around(&self.directory).to_owned();
+            projects::bring_back(self, &around);
         }
         let shown = |draft: &&Draft| self.store.session(&draft.session).is_some() || self.is_draft(draft);
         let drafts = self.text_box.state.drafts().filter(shown).map(|draft| self.home_of(draft).to_owned());
@@ -1143,12 +1193,13 @@ impl App {
         let drafts = drafts.chain(self.opened.iter().cloned());
         let mut open: HashSet<String> = drafts.collect();
         // Named or not, it is a project once the person opened it here or wrote in it.
-        let meant = open.remove(&around) || !self.by_chance;
+        let meant = open.remove(&around) || self.names_folder();
         let mut open: Vec<String> = open.into_iter().collect();
         open.sort_unstable();
         if meant {
             open.insert(0, around);
         }
+        self.store.projects.decide(projects::decided(self));
         self.store.arrange(&open);
     }
 
@@ -1249,6 +1300,7 @@ impl Host for App {
         self.agents.message_id()
     }
     fn go(&mut self, place: Place, tx: &mut Tx) {
+        back::goes(self, &place);
         // Whoever goes to a conversation wants to see it, also in a window with room for the chat or the display only.
         self.projects.canvas_first = false;
         match place {

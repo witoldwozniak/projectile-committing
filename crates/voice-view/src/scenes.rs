@@ -6,13 +6,15 @@ use rune::{Cx, El, Tx, col, row, spacer};
 use types::recordings;
 use voice_wire::{Ask, Choices, Files, Heard, License, Measured, State as Now, Tell, Voice};
 
-use crate::{State, VoiceHost, hear_voice, settings, sign, switch, view};
+use crate::{State, VoiceHost, card, hear_voice, settings, sign, switch, view};
 
 /// The part, and what it asked of the program.
 #[derive(Default)]
 pub struct Part {
     state: State,
     asked: Vec<Ask>,
+    /// The folder that the program isn't in.
+    lacks: Option<String>,
 }
 
 pub type Window = Stage<Part>;
@@ -35,6 +37,9 @@ impl VoiceHost for Window {
     fn ask_voice(&mut self, ask: Ask) {
         self.part.asked.push(ask);
     }
+    fn lacks_program(&self) -> Option<String> {
+        self.part.lacks.clone()
+    }
 }
 
 pub fn scenes() -> Vec<Scene> {
@@ -52,6 +57,8 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("voice/hold", "A key is held to talk", bar, holding, draw),
         Scene::new("voice/paused", "The user talked for as long as one message can be", bar, paused, draw),
         Scene::new("voice/first", "Voice is switched on for the first time", (760.0, 540.0), first, draw),
+        Scene::new("voice/missing", "The program isn't installed", bar, lacks, lacking),
+        Scene::new("voice/install", "The settings when it isn't installed", (760.0, 260.0), lacks, page),
         Scene::new(
             "voice/settings",
             "The voices, one that is too slow and one about to load",
@@ -233,6 +240,21 @@ fn set(look: Look) -> Window {
     s.part.state.agreeing = Some("kokoro".into());
     tell(&mut s, Tell::Installing { what: "zonos".into(), done: 900_000_000, total: 2_026_000_000 });
     s
+}
+
+/// The button was pressed, and the program isn't there.
+fn lacks(look: Look) -> Window {
+    let mut s = window(look);
+    s.part.lacks = Some("/home/user/.cargo/bin".into());
+    let session = session(&s);
+    switch(&mut s, &session, &mut Tx::default());
+    s
+}
+
+/// The card leads to the settings.
+fn lacking(s: &Window, cx: &mut Cx<Window>) -> El {
+    let Place::Session(session) = &s.place else { return page(s, cx) };
+    col().w_full().h_full().fill(s.look.chat).child(spacer()).children(card(s, session))
 }
 
 fn draw(s: &Window, _: &mut Cx<Window>) -> El {
@@ -870,6 +892,42 @@ mod tests {
         stands(&mut s, &format!("{WHOLE} Thanks."));
         says(&mut s, "Really.", true);
         assert_eq!(sent(&s), [(&*here, "Really.")]);
+    }
+
+    #[test]
+    fn without_the_program_nothing_is_switched_on_and_the_settings_say_how_to_get_it() {
+        let mut s = lacks(Look::dark());
+        let here = session(&s);
+        assert!(s.part.state.session().is_none() && view(&s, &here).is_none() && s.part.asked.is_empty());
+        assert!(card(&s, &here).is_some() && card(&s, "ses_first_room").is_none(), "it stands where it was pressed");
+        // The same button takes the card away, and brings it back.
+        for stands in [false, true] {
+            switch(&mut s, &here, &mut Tx::default());
+            assert_eq!(card(&s, &here).is_some(), stands);
+        }
+        assert!(s.done.is_empty(), "the agent hears nothing of it");
+
+        let mut drawn = host::draw(s, (760.0, 1000.0), page);
+        assert!(words(&mut drawn).contains("cp target/release/projectile-committing-voice '/home/user/.cargo/bin/'"));
+        click(&mut drawn, "voice-look");
+        assert!(words(&mut drawn).contains("isn't installed") && drawn.state.part.asked.is_empty());
+        // It was installed meanwhile, while the window stayed open.
+        drawn.update(|s, _| s.part.lacks = None);
+        click(&mut drawn, "voice-look");
+        assert_eq!(asked(&mut drawn.state), [Ask::Quiet]);
+        assert!(card(&drawn.state, &here).is_none() && !words(&mut drawn).contains("isn't installed"));
+        switch(&mut drawn.state, &here, &mut Tx::default());
+        assert_eq!(drawn.state.part.state.session(), Some(&*here));
+    }
+
+    #[test]
+    fn voice_can_be_left_after_the_program_was_removed() {
+        let mut s = on(Look::dark());
+        let here = session(&s);
+        s.part.lacks = Some("/gone".into());
+        switch(&mut s, &here, &mut Tx::default());
+        assert!(s.part.state.session().is_none() && card(&s, &here).is_none());
+        assert_eq!(s.part.asked.last(), Some(&Ask::Stop));
     }
 
     #[test]
