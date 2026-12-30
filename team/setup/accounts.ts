@@ -125,9 +125,9 @@ const NEW = `${TOKENS}/new?${new URLSearchParams({
 
 export const models: Row = {
 	id: "models",
-	group: "extra",
-	title: "Model providers",
-	why: "Agents answer with the models of a provider: with a key, or signed in with a subscription.",
+	group: "needed",
+	title: "An AI provider",
+	why: "Agents answer with the models of a provider, such as Claude or ChatGPT: with a subscription that you have, or with a key.",
 	async check(at) {
 		if (!at.server) return { state: "unknown", says: "You connect them once the team runs." }
 		const { data } = await server<{ data: { name: string; source?: string; connections: unknown[] }[] }>(at, "integration")
@@ -213,7 +213,7 @@ export const token: Row = {
 	id: "github_token",
 	group: "extra",
 	title: "GitHub for the team",
-	why: "With a token of its own the team pushes branches, opens pull requests and merges them. Without one nothing leaves this computer.",
+	why: "With a token of its own the team pushes branches, opens pull requests and merges them. Without one nothing leaves this computer. It is kept in Proton Pass, where agents' secrets are too, so that this app keeps none itself.",
 	async check(at) {
 		if (!at.server) return { state: "unknown", says: "The team looks for its token when it starts. After that this page says whether there is one." }
 		const { output } = await server<{ output: { github: boolean } }>(at, `${RPC}/version`, {})

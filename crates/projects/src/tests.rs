@@ -397,12 +397,16 @@ fn a_folder_becomes_a_project_by_its_whole_path() {
     assert_eq!(done, [Done::Went(Place::New(format!("{here}/src")))]);
 }
 
-fn with_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
+fn nobody_knows(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
     view_page(s, Places::default()).w_full().h_full()
 }
 
 fn without_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
     view_page(s, Places { provider: Provider::Missing, ..Places::default() }).w_full().h_full()
+}
+
+fn with_provider(s: &Window, _: &mut rune::Cx<Window>) -> rune::El {
+    view_page(s, Places { provider: Provider::Connected, ..Places::default() }).w_full().h_full()
 }
 
 #[test]
@@ -415,7 +419,7 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     let mut drawn = drawn(begin());
     let said = words(&mut drawn);
     assert!(said.contains("First steps") && said.contains("Write to an agent"), "{said}");
-    assert!(!said.contains("Loading") && !said.contains("Nothing."), "{said}");
+    assert!(!said.contains("Loading") && !said.contains("Nothing.") && !said.contains("Looking for tasks"), "{said}");
     assert!(drawn.find("first-conversation").is_none(), "there is no project yet");
     let (x, y) = drawn.find("first-folder").unwrap();
     drawn.pointer_down(x, y);
@@ -431,12 +435,11 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
 
     // Whatever is heard in the first seconds, that button stays where it is, and nothing slips away between its press and
     // the release.
-    let place = |provider: bool, offline: bool| {
+    let place = |provider: fn(&Window, &mut rune::Cx<Window>) -> rune::El, offline: bool| {
         let mut stage = begin();
         stage.store.arrange(&["/work/lamp".into()]);
         stage.store.records.offline = offline.then(|| "It isn't running.".into());
-        let mut drawn = host::draw(stage, (1300.0, 900.0), if provider { without_provider } else { with_provider });
-        assert_eq!(drawn.presented("first-provider").is_some(), provider);
+        let mut drawn = host::draw(stage, (1300.0, 900.0), provider);
         let place = drawn.presented("first-conversation").unwrap().0;
         let card = drawn.presented("open-/work/lamp").unwrap().0;
         let [x, y, w, h] = place;
@@ -445,8 +448,27 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
         assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::New("/work/lamp".into()))));
         (place, card)
     };
-    let all = [(false, false), (true, false), (false, true), (true, true)].map(|(one, other)| place(one, other));
+    let all = [nobody_knows, without_provider, with_provider].map(|one| [place(one, false), place(one, true)]);
+    let all = all.concat();
     assert!(all.iter().all(|one| *one == all[0]), "{all:?}");
+
+    // Connecting comes first, until one is connected.
+    for (view, connected) in [
+        (nobody_knows as fn(&Window, &mut rune::Cx<Window>) -> rune::El, false),
+        (without_provider, false),
+        (with_provider, true),
+    ] {
+        let mut drawn = host::draw(begin(), (1300.0, 900.0), view);
+        let said = words(&mut drawn);
+        let at =
+            ["Connect an AI provider", "Open a folder as a project", "Write to an agent"].map(|step| said.find(step));
+        assert!(at.is_sorted() && at[0].is_some(), "{said}");
+        assert_eq!((drawn.find("first-provider").is_none(), said.contains("Connected")), (connected, connected));
+        if !connected {
+            click(&mut drawn, "first-provider");
+            assert_eq!(drawn.state.done.last(), Some(&Done::Went(Place::Accounts(None))));
+        }
+    }
 
     // Only a mouse does something at the press, and only here. A finger may be about to scroll, and later a card is as ever.
     let middle = |drawn: &Runtime<Window>, key: &str| {

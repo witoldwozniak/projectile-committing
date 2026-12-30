@@ -44,6 +44,20 @@ impl Given {
         }
     }
 
+    /// What is written in the fields, by the question.
+    pub fn written(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.choices.iter().map(|(key, _, choice)| (&**key, &*choice.own.text))
+    }
+
+    /// Puts words that an earlier window left into the field of `question`, if there is one.
+    pub fn write(&mut self, question: &Question, words: &str) {
+        let choice = self.choice_mut(&question.key).filter(|_| writes(question));
+        choice.into_iter().for_each(|choice| {
+            choice.own = TextEdit::new(words);
+            choice.write(question.kind);
+        });
+    }
+
     fn choice(&self, question: &str) -> Option<&Choice> {
         self.choices.iter().find(|(key, ..)| key == question).map(|(.., choice)| choice)
     }

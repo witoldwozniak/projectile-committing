@@ -295,7 +295,7 @@ pub enum Provider {
 /// heading either.
 #[derive(Default)]
 pub struct Places {
-    /// Whether a model can answer. It is one of the first steps, and has no heading of its own.
+    /// Whether an AI provider is connected. It is the first of the first steps, and has no heading of its own.
     pub provider: Provider,
     /// The summary of all projects. The "Overview assistant" part fills it.
     pub overview: Option<El>,

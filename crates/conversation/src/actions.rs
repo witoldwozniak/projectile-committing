@@ -12,7 +12,7 @@ use types::rules::{Contradicted, contradicted, outcome, project_of};
 use types::tracker::{
     Author, Bookmark, Change, Content, Edit, Forward, MessageRef, Reaction, Reminder, Reply, Rule, RuleState, new_id,
 };
-use types::{Command, Message, Prompt, Store, Ticket, Time, naming};
+use types::{Attachment, Command, Message, Prompt, Store, Ticket, Time, naming};
 
 use crate::page::{Marks, Page, count, place, said};
 use crate::state::{Kind, Menu, Saving, Sending, Step, Toggle, Way, Writing, source, thread_fold};
@@ -187,24 +187,34 @@ fn forward<H: ConversationHost>(s: &mut H, on: &On, to: &str) {
     s.conversation_mut().wait_for_save(ticket, Saving::Note { session, message });
 }
 
+/// Where a step back goes to, and what of it comes into the text box.
+struct Back<'a> {
+    to: String,
+    words: Option<String>,
+    attached: &'a [Attachment],
+}
+
 /// The first message that goes when the user goes back to `on`: a message of the user goes too, and its words come back
 /// into the text box, while an answer stays.
-fn goes_first<H: ConversationHost>(s: &H, on: &On) -> Option<(String, Option<String>)> {
+fn goes_first<'a, H: ConversationHost>(s: &'a H, on: &On) -> Option<Back<'a>> {
     let talk = s.store().talk(&on.0.session)?;
     let at = talk.messages.iter().rposition(|message| message.id() == on.0.message)?;
-    if let Message::User(_) = &talk.messages[at] {
-        return Some((on.0.message.clone(), words(s, on).filter(|_| is_mine(s, on))));
+    if let Message::User(said) = &talk.messages[at] {
+        let mine = is_mine(s, on);
+        let attached = if mine { &said.files[..] } else { &[] };
+        return Some(Back { to: on.0.message.clone(), words: words(s, on).filter(|_| mine), attached });
     }
     let after = talk.messages[at + 1..].iter().find(|message| match message {
         Message::Notice(notice) => !notice.text.is_empty(),
         _ => true,
     });
-    after.map(|message| (message.id().to_owned(), None))
+    after.map(|message| Back { to: message.id().to_owned(), words: None, attached: &[] })
 }
 
 fn rewind<H: ConversationHost>(s: &mut H, on: &On, files: bool) {
-    let Some((to, words)) = goes_first(s, on) else { return };
-    go(s, Step { session: on.0.session.clone(), way: Way::Back { to, files, words }, overwrite: false });
+    let Some(Back { to, words, attached }) = goes_first(s, on) else { return };
+    let way = Way::Back { to, files, words, attached: attached.to_vec().into() };
+    go(s, Step { session: on.0.session.clone(), way, overwrite: false });
 }
 
 /// Takes a step back or forth. When it would overwrite files, the harness does nothing, and the person is asked.
@@ -247,7 +257,7 @@ pub(crate) fn corrected(words: &str) -> TextEdit {
 }
 
 /// What the agent reads of a correction: the threads that are still named in it have their ids again.
-fn agent_reads(edit: &TextEdit) -> String {
+pub(crate) fn agent_reads(edit: &TextEdit) -> String {
     let (mut words, mut at) = (String::new(), 0);
     for (piece, id) in edit.pills() {
         words.push_str(&edit.text[at..piece.start]);
@@ -567,7 +577,7 @@ fn reminds<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
 
 fn rewinds<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
     let look = s.look();
-    let Some((to, mine)) = goes_first(s, on) else { return Vec::new() };
+    let Some(Back { to, words, attached }) = goes_first(s, on) else { return Vec::new() };
     let talk = s.store().talk(&on.0.session).expect("the message is in it");
     let from = place(talk, &to);
     let goes = match count(&talk.messages[from..]) {
@@ -577,7 +587,12 @@ fn rewinds<H: ConversationHost>(s: &H, on: &On) -> Vec<El> {
     // A thread is only a way to show the one conversation, so more goes than what stands in it.
     let everywhere = if thread_around(s, on).is_some() { ", in the main chat and in all replies" } else { "" };
     let about = if to == on.0.message { "this one and all after it" } else { "all after this one" };
-    let back = if mine.is_some() { " Its words come back into the text box." } else { "" };
+    let back = match (words.is_some(), attached.is_empty()) {
+        (true, true) => " Its words come back into the text box.",
+        (true, false) => " Its words and files come back into the text box.",
+        (false, false) => " Its files come back into the text box.",
+        (false, true) => "",
+    };
     let about = format!("{goes}: {about}{everywhere}. The agent forgets what was said there.{back}");
     let (keep, back) = (on.clone(), on.clone());
     vec![

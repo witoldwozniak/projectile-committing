@@ -479,7 +479,8 @@ pub(crate) fn overwrites(look: Look) -> Window {
         reply("m04", 5, 9, vec![text("They are lit too.")]),
     ];
     let mut s = with(look, messages, Vec::new());
-    let way = Way::Back { to: "m03".into(), files: true, words: Some("Now the stairs.".into()) };
+    let way =
+        Way::Back { to: "m03".into(), files: true, words: Some("Now the stairs.".into()), attached: Vec::new().into() };
     s.part.room_mut(ROOM).asks = Some(Asks {
         step: Back { session: ROOM.into(), way, overwrite: false },
         files: vec!["docs/stairs.md".into(), "src/lamps.rs".into()],

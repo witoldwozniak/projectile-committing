@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use host::Field;
 use look::{Look, Ringed, corner, size, space, text};
 use rune::{El, TextEdit, Tx, col, row};
 use rune_kit::{TextArea, TextInput};
@@ -21,6 +22,10 @@ const OTHER: &str = "other";
 /// The role that does the work, unless a suggestion names another one.
 const ROLE: &str = "builder";
 const NAME: &str = "duel-start";
+/// The kinds of [`Field`] in the dialog.
+pub(crate) const GOAL: &str = "goal";
+pub(crate) const CHECK: &str = "check";
+pub(crate) const KIND: &str = "kind";
 /// In a window that is lower, a long text would be higher than what is seen of the form.
 const LOW: f32 = 700.0;
 /// So much of the form is always seen. What it uses up scrolls when both don't fit.
@@ -81,7 +86,8 @@ pub fn open<H: DuelHost>(s: &mut H, _: &mut Tx) {
     if let Some(form) = s.duels_mut().kept.remove(&home) {
         return show(s, form);
     }
-    let form = Form {
+    let left = s.duels_mut().left.remove(&home).unwrap_or_default();
+    let mut form = Form {
         place: Place::NewWorktree { of: home.clone(), branch: None },
         goal: TextEdit::new(""),
         check: TextEdit::new(""),
@@ -98,7 +104,16 @@ pub fn open<H: DuelHost>(s: &mut H, _: &mut Tx) {
         problem: None,
         home,
     };
+    left.iter().for_each(|field| form.take(field));
     show(s, form);
+}
+
+/// What is written in `form`. It belongs to the suggestion as the agent has it now, which [`from_suggestion`] looks at.
+pub(crate) fn fields(form: &Form) -> Vec<Field> {
+    let given = form.revisions();
+    let of = form.from.as_ref().unwrap_or(&form.home);
+    let texts = [(GOAL, &form.goal), (CHECK, &form.check), (KIND, &form.kind)];
+    texts.into_iter().filter_map(|(kind, edit)| Field::new(&[kind, of, &given], &edit.text)).collect()
 }
 
 /// Opens it with what an agent suggested, for the user to read and change.
@@ -129,11 +144,16 @@ pub fn from_suggestion<H: DuelHost>(s: &mut H, id: &str) {
         problem: None,
     };
     // What they changed in it the last time, unless the agent suggests something else by now.
-    let form = match s.duels_mut().kept.remove(id) {
+    let left = s.duels_mut().left.remove(id).unwrap_or_default();
+    let mut form = match s.duels_mut().kept.remove(id) {
         Some(kept) if kept.given == form.given => kept,
         Some(_) => Form { is_renewed: true, ..form },
         None => form,
     };
+    // The same for what an earlier window left.
+    for field in left {
+        if field.of[2] == form.revisions() { form.take(&field) } else { form.is_renewed = true }
+    }
     show(s, form);
 }
 
@@ -267,6 +287,37 @@ fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
 }
 
 impl Form {
+    /// [`Self::given`] in one word.
+    fn revisions(&self) -> String {
+        self.given.iter().map(u64::to_string).collect::<Vec<_>>().join("-")
+    }
+
+    /// Whether `field` is one of this dialog's.
+    pub(crate) fn has(&self, field: &Field) -> bool {
+        field.of[1] == *self.from.as_ref().unwrap_or(&self.home) && field.of[2] == self.revisions()
+    }
+
+    fn text(&mut self, field: &Field) -> &mut TextEdit {
+        match &*field.of[0] {
+            GOAL => &mut self.goal,
+            CHECK => &mut self.check,
+            _ => &mut self.kind,
+        }
+    }
+
+    /// Puts back what an earlier window left in one of the texts, in place of what the agent wrote there.
+    fn take(&mut self, field: &Field) {
+        *self.text(field) = TextEdit::new(field.words.clone());
+    }
+
+    /// The same when the user wrote something here since.
+    pub(crate) fn join(&mut self, field: &Field) {
+        let text = self.text(field);
+        let is_focused = text.focused;
+        *text = TextEdit::new(field.before(&text.text));
+        text.focused = is_focused;
+    }
+
     pub(crate) fn kind_of_work(&self) -> &str {
         let own = self.kind.text.trim();
         if own.is_empty() { self.picked } else { own }
@@ -285,7 +336,7 @@ impl Form {
 
 /// Closes the dialog, and keeps what stands in it for the next time. A start that is on its way is taken back: its tasks aren't sent
 /// yet, so nothing has begun.
-fn close<H: DuelHost>(s: &mut H, _: &mut Tx) {
+pub(crate) fn close<H: DuelHost>(s: &mut H, _: &mut Tx) {
     let state = s.duels_mut();
     if let Some(form) = state.start.take().filter(|form| !form.is_empty()) {
         let of = form.from.clone().unwrap_or_else(|| form.home.clone());
