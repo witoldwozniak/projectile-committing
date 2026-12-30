@@ -95,6 +95,19 @@ test("wherever a form is cut into pieces, the same is hidden as in one", () => {
 			expect([name, secret, inPieces(all, secret, () => 1 + next(most))]).toEqual([name, secret, hidden(all.toString(), [secret])])
 		}
 	}
+	// Each line for itself, wherever the secret begins on the first one.
+	for (let before = 0; before < 30; before++) {
+		const secret = "lamp-oil-4711-and-more"
+		for (const way of ["Base64 in lines", "Base32 in lines"]) {
+			const all = Buffer.from(`${WAYS[way]!("x".repeat(before) + secret)}\n`)
+			const said = inPieces(all, secret, (from) => all.indexOf("\n", from) + 1 - from)
+			// A sign or two at each end, the padding and the ends of lines.
+			const beside = WAYS[way]!("x".repeat(before)).length + 12
+			expect([way, before, said, said.replaceAll(HIDDEN, "").length <= beside]).toEqual([way, before, said, true])
+		}
+	}
+	const key = Buffer.from("k\nlamp-oil-4711\n")
+	for (let at = 1; at < key.length; at++) expect(inPieces(key, "k\nlamp-oil-4711", (from) => (from === 0 ? at : key.length))).toBe(`${HIDDEN}\n`)
 	// The end of a piece looks like the beginning of the secret reversed, and stands between the two signs of an escape.
 	const secret = 'nab"cdef\\'
 	const all = Buffer.from(JSON.stringify(`\\${secret}`))
@@ -134,6 +147,9 @@ test("what has nothing of a secret in it stays as it is", () => {
 })
 
 test("the end of a finished line isn't kept back for a secret that it hardly looks like", () => {
-	const forms = new Forms(["lamp-oil-4711"])
-	for (const line of ["listening on port 3000\n", "port 6\n", "took 36 s, 61\n", "\n"]) expect(forms.find(Buffer.from(line), false)).toEqual({ ranges: [], safe: line.length })
+	const next = numbers(5)
+	for (let round = 0; round < 50; round++) {
+		const forms = new Forms([Array.from({ length: 12 + next(30) }, () => SIGNS[next(62)]).join("")])
+		for (const line of ["listening on port 3000\n", "port 6\n", "took 36 s\n", "\n", ...SIGNS.map((sign) => `ends in ${sign}\n`)]) expect(forms.find(Buffer.from(line), false)).toEqual({ ranges: [], safe: Buffer.byteLength(line) })
+	}
 })

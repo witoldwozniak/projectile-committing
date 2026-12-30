@@ -31,6 +31,8 @@ const FITS = 4
 const BETWEEN = 8
 /** So much of a line is looked through for the text that stands beside the digits. */
 const LINE = 4096
+/** The same for Base64 and Base32, which go on over the end of a line. */
+const BEGUN = 4
 /** Shorter pieces of Base64 and Base32 could stand in any text. */
 const SHORTEST = 8
 /** An escape is at most so long: two halves of a sign, as `\ud83d\ude00`. */
@@ -60,7 +62,8 @@ export class Forms {
 		const address = secrets.flatMap((secret) => [secret, secret.replaceAll(" ", "+")]).map((secret) => Buffer.from(secret))
 		this.#readings = [
 			{ words: new Words([...plain, ...reversed]), read: itself },
-			{ words: new Words(plain.flatMap(encoded)), read: together },
+			// Also without the first signs, which can stand on a line before that was let through already.
+			{ words: new Words(plain.flatMap(encoded).flatMap((word) => Array.from({ length: BEGUN }, (_, less) => word.subarray(less)))), read: together },
 			{ words: new Words(address), read: (bytes) => meaning(bytes, PERCENT, percent) },
 			{ words: new Words(plain), read: (bytes) => meaning(bytes, BACKSLASH, backslash) },
 		]
@@ -73,7 +76,10 @@ export class Forms {
 		for (const { words, read } of this.#readings) {
 			const text = read(bytes)
 			for (const [from, to] of words.find(text.bytes)) ranges.push([text.place(from), text.place(to - 1) + text.size(to - 1)])
-			if (!last) safe = Math.min(safe, text.place(words.beginning(text.bytes)))
+			if (last) continue
+			const begins = words.beginning(text.bytes)
+			// A finished line isn't kept back for a sign or two at its end.
+			if (read !== together || bytes.at(-1) !== NEWLINE || text.bytes.length - begins >= BEGUN) safe = Math.min(safe, text.place(begins))
 		}
 		// Between the two signs of `\\` the second would mean something else.
 		let signs = 0
