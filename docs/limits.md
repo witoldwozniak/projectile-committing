@@ -49,5 +49,11 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 
 ## The server
 
+- Hooks and filters that only a repository itself names don't run when the app looks at changes or makes a worktree, so a new
+  worktree has such files as they were committed. What a worktree needs can run from the project's setup. Git LFS works also when
+  only the repository has it. When a repository inside of the project names a program, what isn't committed in it isn't shown.
+  Git that agents and you run isn't touched ([more](../team/front/README.md)).
+- That holds for the server that the app starts. With a server of your own, Git does what the repository says, and settings such
+  as `color.ui=always` spoil what Changes shows.
 - A server on another computer that is reached through a tunnel to this one counts as local, so the directory has to
   exist here too.
