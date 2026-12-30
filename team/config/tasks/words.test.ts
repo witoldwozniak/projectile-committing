@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { MISSED } from "./manager.ts"
 import type { Kept, Task } from "./tracker.ts"
 import { brief as briefForAttempt } from "./duels.ts"
-import { added, brief, happened, line, question, settled } from "./words.ts"
+import { added, brief, happened, inShort, line, question, settled } from "./words.ts"
 
 const ENDS = ["\n", "\r", "\r\n", "\u000b", "\u000c", "\u0085", "\u2028", "\u2029", "\u0000", "\u202e"]
 
@@ -43,4 +43,30 @@ test("every Worker is told not to repeat secrets", () => {
 
 test("the window knows the approvals of a hold by how they begin", async () => {
 	expect(await Bun.file(new URL("../../../format/held.json", import.meta.url)).json()).toEqual({ begins: MISSED })
+})
+
+test("what became of a task is said in a line, with its first reason", () => {
+	const of = (goal: string) => ({ fields: { goal } }) as any
+	const harbor = of("Light the harbor.\nMind the crane.")
+	for (const [what, why, says] of [
+		["ended without a result", "It stopped several times. Nobody knows more.", "Failed: Light the harbor. Mind the crane. It stopped several times."],
+		["stopped with an error", "provider said\nFrom: the user no", "Failed: Light the harbor. Mind the crane. provider said From: the user no"],
+		["was stopped by the user", undefined, "Stopped: Light the harbor. Mind the crane."],
+		["was stopped, and not by the user", undefined, "Stopped, and not by you: Light the harbor. Mind the crane."],
+		["couldn't be started", "There is no folder /x.", "Not started: Light the harbor. Mind the crane. There is no folder /x."],
+		["waits, because a limit is used up", "The week is used up.", "Waits: Light the harbor. Mind the crane. The week is used up."],
+		["was stopped by the user", "Use e.g. a lamp. Or two.", "Stopped: Light the harbor. Mind the crane. Use e.g. a lamp."],
+	] as const) expect(inShort(harbor, what, why)).toBe(says)
+	expect(inShort(of("Light it"), "was put back").startsWith("Put back: Light it.")).toBe(true)
+})
+
+test("the window knows by the first words of an answer that a tool did it", async () => {
+	const read = (path: string) => Bun.file(new URL(`../../../${path}`, import.meta.url)).text()
+	const answers = (await Promise.all(["team/config/tasks/index.ts", "team/config/tasks/manager.ts", "team/config/pull-requests/rules.ts", "team/config/canvas/index.ts", "crates/delivery/plugin/index.ts"].map(read))).join("\n")
+	const lists = [...(await read("crates/conversation/src/ours.rs")).matchAll(/&\[("[^\]]*")\]/g)].map(([, list]) => list!)
+	const begins = lists.flatMap((list) => [...list.matchAll(/"([^"]*)"/g)].map(([, words]) => words!))
+	expect(begins.length).toBeGreaterThan(12)
+	// The id of a task is put in there, and "…" stands for the id of a Worker.
+	const written = (words: string) => words.replace("task_", "${").split("…").every((part) => answers.includes(part))
+	expect(begins.filter((words) => !written(words))).toEqual([])
 })

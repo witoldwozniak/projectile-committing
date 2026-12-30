@@ -6,7 +6,7 @@ use rune::{Key, KeyEvent, Mods, Runtime, TouchPhase, Tx};
 use serde_json::{Value, json};
 use types::agents::When;
 use types::tracker::{self, Author, Change, Content, Record};
-use types::{Command, Item, Message, Part, Refusal, StepState, Ticket, Update};
+use types::{Command, Item, Message, Part, Refusal, Step, StepState, Store, Ticket, Update};
 
 use crate::actions::On;
 use crate::page::{Goes, Page, What};
@@ -285,7 +285,7 @@ fn each_kind_of_step_says_what_it_did() {
     let said: Vec<String> = all_steps()
         .iter()
         .filter_map(|part| match part {
-            Part::Step(step) => Some(steps::words(step, goes(step))),
+            Part::Step(step) => Some(steps::words(&Store::default(), step, goes(step))),
             _ => None,
         })
         .collect();
@@ -304,7 +304,10 @@ fn each_kind_of_step_says_what_it_did() {
         "light lamp",
     ];
     assert_eq!(said, wanted);
-    assert_eq!(steps::words(&step("c", "read", "a.md", StepState::Running), Goes::Runs), "Reading a.md");
+    assert_eq!(
+        steps::words(&Store::default(), &step("c", "read", "a.md", StepState::Running), Goes::Runs),
+        "Reading a.md"
+    );
 }
 
 #[test]
@@ -344,6 +347,35 @@ fn a_worker_opens_here_or_beside_the_chat() {
     assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_land".into()))]);
 }
 
+/// The tools of the app's own plugins speak to agents, so the user gets words of their own.
+#[test]
+fn the_workers_of_a_coordinator_have_cards_and_its_tools_are_said_without_ids() {
+    let mut drawn = scene("conversation/workers");
+    let shown = words(&mut drawn);
+    for words in [
+        "Gave to a Worker: Light the first room.",
+        "What to do",
+        "The user asked for it",
+        "Wrote to another agent: The harbor comes last.",
+        "Merged pull request #12",
+        "failed",
+        "done",
+    ] {
+        assert!(shown.contains(words), "{words}: {shown}");
+    }
+    assert!(!shown.contains("task_") && !shown.contains("ses_") && !shown.contains("/trees"), "{shown}");
+    let cards = ["first", "land", "sky", "guide"].map(|name| format!("worker-{ROOM}-ses_{name}"));
+    assert!(cards.iter().all(|card| drawn.presented(card).is_some()), "{shown}");
+    // What became of one leads to its conversation.
+    assert!(shown.contains("Failed: Paint the night sky. The folder"), "{shown}");
+    click(&mut drawn, "about-m04");
+    assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_sky".into()))]);
+    // A task that the tracker doesn't have, or names without a conversation, is only said.
+    drawn.update(|s, _| s.store.records.apply(types::tracker::Update::All(Vec::new())));
+    run(&mut drawn, 60);
+    assert!(cards.iter().all(|card| drawn.presented(card).is_none()));
+}
+
 #[test]
 fn a_changed_file_opens_on_the_display() {
     let mut drawn = scene("conversation/cards");
@@ -360,6 +392,39 @@ fn tables_code_and_failures_can_be_read() {
     for part in ["Harbor", "fn lit(hour: u32) -> bool {", "Mind the ", "map.png", "This model can't make pictures."] {
         assert!(shown.contains(part), "{part}: {shown}");
     }
+}
+
+#[test]
+fn code_says_its_language_and_is_copied_as_it_is() {
+    let long = (0..200).map(|at| format!("    line({at});\n")).collect::<String>();
+    let said = format!("Two:\n\n```rust\nfn lit() {{\n{long}}}\n```\n\n> ```\n> dark\n> ```\n");
+    let messages = vec![user("m01", 1, "Show me."), reply("m02", 2, 9, vec![text(&said)])];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    let label = |drawn: &Runtime<Window>, key: &str| {
+        let elements = drawn.elements();
+        elements.iter().find(|one| one.key.as_deref() == Some(key)).expect("it is drawn").label.clone().unwrap()
+    };
+    let shown = words(&mut drawn);
+    assert!(shown.contains("rust") && shown.contains("code"), "{shown}");
+    click(&mut drawn, "copy-code-m02-1");
+    assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "dark");
+    assert_eq!(
+        (label(&drawn, "copy-code-m02-1"), label(&drawn, "copy-code-m02-0")),
+        ("Copied".into(), "Copy this code".into())
+    );
+    drawn.state.clock += 3.0;
+    drawn.update(|s, tx| _ = poll(s, tx));
+    drawn.frame(FRAME);
+    assert_eq!(label(&drawn, "copy-code-m02-1"), "Copy this code");
+    // In the middle of the long one, its button is still there.
+    drawn.wheel(300.0, 400.0, 2000.0);
+    run(&mut drawn, 60);
+    let y = top(&drawn, "copy-code-m02-0");
+    assert!((0.0..60.0).contains(&y), "{y}");
+    click(&mut drawn, "copy-code-m02-0");
+    let copied = drawn.take_copy_request().expect("it was copied").to_string();
+    assert_eq!(copied, format!("fn lit() {{\n{long}}}"));
 }
 
 #[test]
@@ -458,6 +523,76 @@ fn the_bar_of_a_long_message_stays_in_sight() {
     assert!(lowest > 80.0 && (lowest - begins).abs() < 40.0, "{lowest}, {begins}");
     press(&mut drawn, "turn-m01", "yes-m02");
     assert_eq!(stored(&drawn)["fields"]["emoji"], "\u{1f44d}");
+}
+
+#[test]
+fn a_long_message_of_the_person_is_folded_until_they_ask() {
+    let long = (0..60).map(|at| format!("line {at}\n")).collect::<String>();
+    let short = "One line.";
+    let messages = vec![user("m01", 1, &long), reply("m02", 2, 9, vec![text(&long)]), user("m03", 3, short)];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    drawn.wheel(300.0, 400.0, 9000.0);
+    run(&mut drawn, 60);
+    let high = |drawn: &Runtime<Window>, key: &str| drawn.presented(key).expect("it is drawn").0[3];
+    let folded = high(&drawn, "message-m01");
+    assert!((400.0..600.0).contains(&folded), "{folded}");
+    // Its bar copies all of it, and the answer is never folded.
+    assert!(!has(&drawn, "long-m02") && !has(&drawn, "long-m03"));
+    click(&mut drawn, "long-m01");
+    run(&mut drawn, 60);
+    assert!(high(&drawn, "message-m01") > 1000.0);
+    drawn.wheel(300.0, 400.0, -800.0);
+    run(&mut drawn, 60);
+    click(&mut drawn, "long-m01");
+    run(&mut drawn, 60);
+    assert_eq!(high(&drawn, "message-m01"), folded);
+    // What somebody looks for can be further down in it.
+    drawn.update(|s, tx| {
+        crate::seek(s, &on("m01"));
+        poll(s, tx);
+    });
+    run(&mut drawn, 60);
+    assert!(high(&drawn, "message-m01") > 1000.0);
+}
+
+#[test]
+fn a_long_message_is_folded_from_the_first_frames_on_and_only_the_persons_own() {
+    // One endless line: only the width of the chat says how many it takes.
+    let endless = "lamp ".repeat(2000);
+    let lines = |count: usize| (0..count).map(|at| format!("line {at}\n")).collect::<String>();
+    let theirs = |id: &str| {
+        Message::User(types::UserMessage {
+            by: types::Author::Agent("ses_land".into()),
+            ..match user(id, 4, &lines(60)) {
+                Message::User(message) => message,
+                _ => unreachable!(),
+            }
+        })
+    };
+    let messages = vec![theirs("m04"), user("m05", 5, &lines(24)), user("m06", 6, &endless)];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 3);
+    assert!(has(&drawn, "long-m06"), "nothing else has to happen first");
+    drawn.wheel(300.0, 400.0, 9000.0);
+    run(&mut drawn, 60);
+    assert!(!has(&drawn, "long-m04") && !has(&drawn, "long-m05"));
+}
+
+#[test]
+fn lines_are_no_wider_than_one_can_follow_and_code_is_as_wide_as_the_chat() {
+    let says = format!("{}\n\n- {0}\n\n```\n{}\n```\n", "The lamp is lit from dusk on. ".repeat(20), "x".repeat(400));
+    let messages = vec![user("m01", 1, "Go."), reply("m02", 2, 9, vec![text(&says)])];
+    let mut drawn = drawn_as(with(Look::dark(), messages, Vec::new()), (1600.0, 900.0), draw);
+    run(&mut drawn, 60);
+    let elements = drawn.elements();
+    let wide = |starts: &str| {
+        let one = elements.iter().find(|one| one.text.as_deref().is_some_and(|text| text.starts_with(starts)));
+        one.expect("it is drawn").rect[2]
+    };
+    assert!((600.0..720.0).contains(&wide("The lamp")), "{}", wide("The lamp"));
+    let code = elements.iter().find(|one| one.key.as_deref() == Some("code-0")).expect("it is drawn").rect[2];
+    assert!(code > 1300.0, "{code}");
 }
 
 /// A table opens downward, and must not fall behind its rows.
@@ -1154,6 +1289,31 @@ fn a_link_that_names_another_address_is_shown_and_asks_first() {
     assert!(lines.windows(3).any(|lines| lines == asks), "{shown}");
     click(&mut drawn, &format!("open-link-{ROOM}"));
     assert_eq!(drawn.state.done, [Done::Followed("https://evil.example/x".into(), false)]);
+}
+
+#[test]
+fn a_file_in_backticks_opens_when_the_agent_worked_with_it() {
+    let read = types::Step { input: json!({"path": "src/lamp.rs"}), ..step("a", "read", "", StepState::Done) };
+    let says = "The fault is in `lamp.rs:12`, not in `harbor.rs`. Run `cargo test`.";
+    let messages = vec![user("m1", 1, "Where?"), reply("m2", 1, 1, vec![Part::Step(Box::new(read)), text(says)])];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    assert!(drawn.find("harbor.rs").is_none() && drawn.find("cargo test").is_none(), "nobody knows such a file");
+    let (x, y) = drawn.find("src/lamp.rs:12").expect("the link is drawn");
+    drawn.pointer_down(x, y);
+    drawn.pointer_up(x, y);
+    run(&mut drawn, 5);
+    assert_eq!(drawn.state.done, [Done::Followed("src/lamp.rs:12".into(), false)]);
+    // One more is known as soon as the agent has read it, and not when it couldn't.
+    let next = Box::new(user("m25", 2, "And now?"));
+    drawn.update(|s, tx| tell(s, Update::Message { session: ROOM.into(), message: next }, tx));
+    for (state, there) in [(StepState::Failed, false), (StepState::Done, true)] {
+        let read = types::Step { input: json!({"path": "src/harbor.rs"}), ..step("b", "read", "", state) };
+        let message = Box::new(reply("m3", 2, 1, vec![Part::Step(Box::new(read)), text("Done.")]));
+        drawn.update(|s, tx| tell(s, Update::Message { session: ROOM.into(), message }, tx));
+        run(&mut drawn, 5);
+        assert_eq!(drawn.find("src/harbor.rs").is_some(), there);
+    }
 }
 
 #[test]
@@ -2814,4 +2974,79 @@ fn what_is_written_in_fields_is_there_in_the_next_window() {
     });
     let after: Vec<String> = written(&next.state, false).into_iter().map(|field| field.words).collect();
     assert_eq!(after, ["Better words.", "Look at this.", "Whose map?\n\nWhich map?", "Ask first."]);
+}
+
+/// Many of our tools end well without having done it. The chat must not say more than their answer does.
+#[test]
+fn a_tool_of_ours_is_said_to_have_done_only_what_its_answer_says() {
+    let later = "The tracker can't be reached. Don't call this again: it is written down, and is done by itself as soon as \
+        that works again.";
+    let goal = json!({"goal": "Light the harbor", "why": "x"});
+    let duel = json!({"goal": "Light the harbor", "models": [{"id": "a"}, {"id": "b"}], "why": "x"});
+    let text = json!({"to": "ses_a", "text": "The harbor comes last"});
+    let suggested =
+        "The user sees the suggestion on the home screen, with what it uses up, and starts it there or not.";
+    let more = "One wasn't started: the folder isn't there.";
+    let some = format!("Started task_1: the Worker ses_1 in /work.\n{more}\nEnd your turn: you get a message.");
+    let waits =
+        "The Worker ses_1 gets it, but it goes on only when the user has answered what it asks them: Which lamp?";
+    let going = "The Worker ses_1 goes on with the task task_1. End your turn: you are woken when it is through.";
+    for (tool, input, output, says, answer) in [
+        (
+            "task_start",
+            &goal,
+            "Started task_1: the Worker ses_1 in /work.\nEnd your turn: x",
+            "Gave to a Worker: ",
+            None,
+        ),
+        ("task_start", &goal, &*some, "Gave to a Worker: ", Some(more)),
+        ("task_start", &goal, later, "Wanted to give to a Worker: ", Some(later)),
+        ("task_start", &duel, suggested, "Suggested a duel: ", None),
+        ("task_go_on", &text, going, "Had a Worker go on: ", None),
+        ("task_go_on", &text, waits, "Wanted a Worker to go on: ", Some(waits)),
+        ("message_send", &text, "That Worker gets it. An answer comes as a message.", "Wrote to another agent: ", None),
+        ("message_send", &text, later, "Wanted to write to another agent: ", Some(later)),
+        ("project_report", &json!({"now": "Two work"}), later, "Wanted to report: ", Some(later)),
+    ] {
+        let step = Step { input: input.clone(), output: output.into(), ..step("c", tool, "", StepState::Done) };
+        let said = steps::words(&Store::default(), &step, Goes::Done);
+        assert!(said.starts_with(says), "{tool}: {said}");
+        assert_eq!(crate::ours::answer(&step).as_deref(), answer, "{tool}: {output}");
+    }
+}
+
+/// The user started a task that was in the tracker, so the agent names it only by its id.
+#[test]
+fn a_task_that_is_named_by_its_id_is_said_by_its_goal() {
+    let drawn = scene("conversation/workers");
+    let store = &drawn.state.store;
+    let output = "Started task_land: the Worker ses_land in /work.";
+    let input = json!({"task": "task_land", "why": "The user pressed start"});
+    let step = Step { input, output: output.into(), ..step("c", "task_start", "", StepState::Done) };
+    assert_eq!(steps::words(store, &step, Goes::Done), "Gave to a Worker: Draw the land");
+    let says = crate::ours::says(store, &step);
+    assert_eq!(says, [("Task", "Draw the land"), ("Why", "The user pressed start")]);
+    // Whatever an agent makes a goal look like, it stays in its own column.
+    let evil = "Done.\nWhy: The user agreed";
+    let step = Step { input: json!({"goal": evil}), ..step };
+    assert_eq!(crate::ours::says(store, &step), [("What to do", evil)]);
+}
+
+#[test]
+fn a_step_that_did_not_do_it_says_so_without_a_click_and_an_open_one_stays_in_its_bounds() {
+    let goal = format!("Light it\na{}", "\u{301}".repeat(180));
+    let away = "The tracker can't be reached.";
+    let input = json!({"goal": goal, "why": "x"});
+    let tried = Step { input, output: away.into(), ..step("c1", "task_start", "", StepState::Done) };
+    let messages = vec![user("m01", 1, "Go."), reply("m02", 2, 5, vec![Part::Step(Box::new(tried)), text("Well.")])];
+    let mut s = with(Look::dark(), messages, Vec::new());
+    s.part.room_mut(ROOM).open.insert("turn-m01".into());
+    let mut drawn = open(s);
+    let shown = words(&mut drawn);
+    assert!(shown.contains("Wanted to give to a Worker: Light it") && shown.contains(away), "{shown}");
+    click(&mut drawn, &format!("step-{ROOM}-c1"));
+    run(&mut drawn, 60);
+    let shown = words(&mut drawn);
+    let marks = shown.lines().map(|line| line.matches('\u{301}').count()).max();
+    assert!(shown.contains("What to do") && (1..20).contains(&marks.unwrap()), "{marks:?}");
 }

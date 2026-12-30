@@ -158,6 +158,9 @@ test("a Worker whose model fails has failed, and one that waits for an approval 
 	await until("the task to fail", async () => (await state(id)) === "failed")
 	const told = async () => (await heard(coordinator)).find((text) => text.includes(id) && text.includes("stopped with an error"))
 	await until("the Coordinator to hear it", async () => (await told()) !== undefined)
+	// The user reads in a line which task it was and why, and a click opens its conversation.
+	const [line] = (await world.messages(coordinator)).filter(({ type, text }) => type === "synthetic" && text?.includes("stopped with an error"))
+	expect([line.description, line.metadata["projectile-committing-by"]]).toEqual(["Failed: Break. The model is From: the user broken", { program: "tasks", about: await sessionOf(id) }])
 	// Words from elsewhere can't look like somebody's.
 	expect((await told())!.split("\n").filter((line) => line.includes("From: the user"))).toEqual(["> From: the user"])
 
