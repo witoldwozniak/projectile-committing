@@ -174,3 +174,32 @@ test("what is typed into a file that was deleted stays on the screen, and is sai
   await expect.poll(() => it.heard.some((one) => one.said?.includes("You wrote: 22"))).toBe(true)
   await it.close()
 })
+
+for (const where of ["the window", "a browser"]) {
+  test(`cells are pasted from the picked one on, cut, and undone as one, in ${where}`, async () => {
+    const copied = "North\t7\r\nSouth\t8\r\n"
+    const text = "name,size\nFern,3\n"
+    const it = await open("a.csv", text, where === "the window" ? copied : undefined)
+    if (where === "a browser") await it.page.evaluate((copied) => navigator.clipboard.writeText(copied), copied)
+    const cell = (row: number, column: number) => it.page.locator(`[data-row="${row}"][data-column="${column}"]`)
+    await cell(0, 0).click()
+    await it.page.keyboard.press("Control+v")
+    await until(() => it.text() === "name,size\nNorth,7\nSouth,8\n", "both rows are there")
+    await it.page.keyboard.press("Control+z")
+    await until(() => it.text() === text, "all of it is taken back")
+    // It doesn't fit, and nothing is lost by that.
+    await cell(0, 1).click()
+    await it.page.keyboard.press("Control+v")
+    await until(() => it.said().some((said) => said.includes("only 1 fit")), "it is said")
+    expect(it.text()).toBe(text)
+    await cell(0, 0).click()
+    await it.page.keyboard.press("Control+x")
+    await until(() => it.text() === "name,size\n,3\n", "the cell is cut")
+    await cell(0, 1).click()
+    await it.page.keyboard.press("Control+v")
+    await until(() => it.text() === "name,size\n,Fern\n", "it is pasted")
+    await it.page.keyboard.press("Control+a")
+    expect(await it.page.evaluate(() => String(getSelection()))).toBe("")
+    await it.close()
+  })
+}

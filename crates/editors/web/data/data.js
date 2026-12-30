@@ -1,6 +1,7 @@
 // Data: the rows of a table, of which only those on the screen are here, and a chart over them. The reader beside the
 // window (`src/data.rs`) has the file. This page asks it.
 
+import { cellsOf } from "./pasted.js";
 import { handOver } from "../slides/comment.js";
 import { draw } from "./chart.js";
 
@@ -428,12 +429,13 @@ export function data(root, port) {
       if (!what) return;
       let refused = false;
       let told = false;
-      const wanted = what.set?.row ?? what.remove_row?.row;
+      const wanted = what.set?.row ?? what.remove_row?.row ?? what.paste?.row;
       const { stamp: from, row: now, rewrote } = along(stamp, wanted, undefined, what.set?.column);
-      const place = what.remove_row ?? (what.set?.row === null ? undefined : what.set);
+      const place = what.remove_row ?? what.paste ?? (what.set?.row === null ? undefined : what.set);
       if (place && now === undefined) {
         // Whoever removes a row twice means it once.
         if (what.set) port.say(`The row was removed. You wrote: ${what.set.to}`);
+        if (what.paste) port.say("The row was removed, so nothing was pasted.");
         return;
       }
       if (place) place.row = now;
@@ -714,17 +716,39 @@ export function data(root, port) {
       pick(picked.row, event.key === "Home" ? 0 : open.columns.length - 1);
     }
     else if (control && event.key.toLowerCase() === "c") navigator.clipboard?.writeText(shownText());
+    else if (control && event.key.toLowerCase() === "x") {
+      navigator.clipboard?.writeText(shownText()).then(empty, () => port.say("The cell couldn't be copied, so it stays."));
+    }
+    // It would mark the words on the buttons too. One cell is picked at a time.
+    else if (control && event.key.toLowerCase() === "a") event.preventDefault();
     else if (event.key === "Enter" || event.key === "F2") {
       event.preventDefault();
       begin();
     } else if (event.key === "Delete" || event.key === "Backspace") {
-      if (!open.changes || picked.row < 0) return;
-      const at = here();
-      if (at.cell === undefined || kindOf(at.cell) !== "odd") put(at, "", false);
+      empty();
     } else if (event.key.length === 1 && !control && !event.altKey) {
       event.preventDefault();
       begin(event.key);
     }
+  });
+  /** Empties the picked cell. */
+  function empty() {
+    if (!open.changes || !picked || picked.row < 0) return;
+    const at = here();
+    if (at.cell === undefined || kindOf(at.cell) !== "odd") put(at, "", false);
+  }
+  table.addEventListener("paste", (event) => {
+    // A field takes the words itself.
+    if (field || !picked) return;
+    event.preventDefault();
+    const text = event.clipboardData.getData("text/plain");
+    if (!text) return port.say("Only text and cells can be pasted into a table.");
+    if (!open.changes) return port.say("This table can't be changed here. Ask the agent.");
+    const rows = cellsOf(text);
+    const at = here();
+    if (rows.length === 1 && rows[0].length === 1) return put(at, rows[0][0]);
+    if (at.row < 0) return port.say("Pick a cell below the names to paste several cells.");
+    change({ paste: { row: at.row, column: at.column, rows } }, at.stamp);
   });
   const shownText = () =>
     picked.row < 0 ? open.columns[picked.column].name : wordsOf(cellAt(picked.row, picked.column) ?? "null");

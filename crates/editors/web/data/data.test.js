@@ -5,6 +5,7 @@ import { expect, test } from "@playwright/test";
 
 import { browser, open, stop } from "../slides/stage.js";
 import { ticks } from "./chart.js";
+import { cellsOf } from "./pasted.js";
 import example from "./example.json" with { type: "json" };
 
 test.afterAll(stop);
@@ -46,6 +47,21 @@ test("a cell is changed, a row removed, and the file has it", async () => {
   expect(file.text).toBe(example.states[2].file);
   expect(await calls("say")).toEqual([]);
   await shut();
+});
+
+test("copied cells are read as spreadsheets write them", () => {
+  for (const [text, cells] of [
+    ["word", [["word"]]],
+    ['"word"', [['"word"']]],
+    ["a\tb\r\nc\td\r\n", [["a", "b"], ["c", "d"]]],
+    ['"two\nlines"\t"say ""hi"""\n', [["two\nlines", 'say "hi"']]],
+    ['"odd" word\tb', [['"odd" word', "b"]]],
+    ["a\t\n\tb", [["a", ""], ["", "b"]]],
+    ["a\n\nb\0", [["a"], [""], ["b"]]],
+    ["a\t", [["a", ""]]],
+    ['"\t', [['"', ""]]],
+  ])
+    expect(cellsOf(text), JSON.stringify(text)).toEqual(cells);
 });
 
 test("undoing and redoing go through the reader, one after the other", async () => {
