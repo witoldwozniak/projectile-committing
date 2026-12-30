@@ -7,7 +7,7 @@ use look::{corner, space, text};
 use rune::{Align, El, Key, TextEdit, Tx, row};
 use types::{Command, Ticket, Update};
 
-use crate::ProjectsHost;
+use crate::{ProjectsHost, general};
 
 /// Where the name stands that turns into a field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +79,11 @@ pub fn ends_in_the_list<H: ProjectsHost>(s: &mut H) {
 
 /// What `session` is called, also while the server doesn't know it yet.
 pub fn name<H: ProjectsHost>(s: &H, session: &str) -> String {
-    state(s).sent.get(session).map_or_else(|| s.name(session), |sent| sent.name.clone())
+    let made = || match s.store().session(session) {
+        Some(info) if general::makes_way(s, session) => general::until(s, info),
+        _ => s.name(session),
+    };
+    state(s).sent.get(session).map_or_else(made, |sent| sent.name.clone())
 }
 
 /// What a name comes to: one line, without the sign that is drawn in front of it.

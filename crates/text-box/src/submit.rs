@@ -3,7 +3,7 @@
 
 use rune::{FileDialogOptions, Key, KeyEvent, Tx};
 use types::agents::{Place, Start, When};
-use types::{Command as Ask, Outcome, Prompt};
+use types::{COORDINATOR, Command as Ask, Outcome, Prompt};
 
 use crate::commands::{self, Own, What};
 use crate::draft::{CHANGES, Draft, Picked, Stands};
@@ -112,10 +112,18 @@ pub fn submit<H: TextBoxHost>(s: &mut H, session: &str, other: bool, tx: &mut Tx
             if when == When::Now && waits_for_the_end(s, session, &pick) {
                 return menu::ask(s, session, Kind::Steer);
             }
+            if !may_begin(s, session, tx) {
+                return;
+            }
             empty(s, session);
             send_with(s, session, message, pick, Origin::Field, when, tx);
         }
     }
+}
+
+/// Whether nothing speaks against a message in `session`, which can be its first.
+fn may_begin<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
+    has_begun(s, session) || s.may_begin(session, tx)
 }
 
 /// Empties the text box of `session`, whose message somebody else holds now.
@@ -231,6 +239,9 @@ pub(crate) fn go_on<H: TextBoxHost>(s: &mut H, session: &str, tx: &mut Tx) {
 
 /// Sends what is in the text box of `session`. Returns the message's id, or `None` when there was nothing to send.
 pub fn send<H: TextBoxHost>(s: &mut H, session: &str, when: When, tx: &mut Tx) -> Option<String> {
+    if s.text_box().draft(session)?.box_is_empty() || !may_begin(s, session, tx) {
+        return None;
+    }
     let id = s.message_id();
     let pick = choice::to_send(s, session);
     let runs = s.store().session(session).cloned();
@@ -255,6 +266,9 @@ pub(crate) fn send_again<H: TextBoxHost>(s: &mut H, session: &str, id: u64, tx: 
         // A command is carried out from the text box, where the user sees what comes of it.
         return bring_unsent(s, session, id, tx);
     };
+    if !may_begin(s, session, tx) {
+        return;
+    }
     let draft = s.text_box_mut().draft_mut(session).expect("it is drawn");
     draft.take_unsent(id).expect("found above");
     // It may have been listed when the agent was allowed more.
@@ -298,6 +312,8 @@ fn post<H: TextBoxHost>(
         pick = Picked::default();
         message.chips.retain(|(_, _, chip)| !matches!(chip, Chip::Shortcut(_)));
     }
+    // What was picked for one that waited can be from before this was the main channel.
+    pick.agent = choice::may_have(s, session, pick.agent.take()).or_else(|| choice::role(s, session));
     let id = s.message_id();
     let runs = s.store().session(session).cloned();
     let draft = s.text_box_mut().draft_mut(session).expect("who sends has a text box");
@@ -319,9 +335,20 @@ pub(crate) fn bring_unsent<H: TextBoxHost>(s: &mut H, session: &str, id: u64, tx
     }
 }
 
-fn go<H: TextBoxHost>(s: &mut H, session: &str, prompt: Prompt, when: When, from_field: bool, tx: &mut Tx) -> String {
+fn go<H: TextBoxHost>(
+    s: &mut H,
+    session: &str,
+    mut prompt: Prompt,
+    when: When,
+    from_field: bool,
+    tx: &mut Tx,
+) -> String {
     let (id, session) = (prompt.id.clone(), session.to_owned());
     s.text_box_mut().draft_mut(&session).expect("who sends has a text box").stopped = false;
+    if prompt.shortcut.is_some() && choice::leads(s, &session) == Some(true) {
+        // A command of the harness's can bring its own agent. That one mustn't take the main channel over.
+        prompt.agent = Some(COORDINATOR.to_owned());
+    }
     // Before it goes out: after a crash it mustn't look like something that nobody sent yet.
     keep::save(s);
     // Whatever is heard of the turn before says nothing about the one that begins with it.

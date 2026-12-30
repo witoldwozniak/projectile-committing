@@ -4,6 +4,7 @@ use look::{size, space, text};
 use rune::{El, Icon, Tx, icon, row};
 use rune_theme_opencode::icons;
 
+use crate::draft::Picked;
 use crate::menu::{Kind, open};
 use crate::{Draft, TextBoxHost, choice, group, keyboard, pressable};
 
@@ -31,7 +32,8 @@ signs! {
 }
 
 struct Pick {
-    kind: Kind,
+    /// What a press opens. `None`: there is nothing to pick.
+    kind: Option<Kind>,
     key: &'static str,
     /// What the button says.
     words: String,
@@ -47,16 +49,25 @@ impl Pick {
     fn wide(&self) -> f32 {
         let words = rune::text::measure(&self.words, &[], text::SMALL, None).0.ceil();
         let least = if self.sign.is_none() { words.min(NAME) } else { words };
-        least + GAP + size::ARROW + 2.0 * space::S
+        let arrow = if self.kind.is_some() { GAP + size::ARROW } else { 0.0 };
+        least + arrow + 2.0 * space::S
     }
 
     fn view<H: TextBoxHost>(self, s: &H, session: &str, small: bool) -> El {
         let look = s.look();
         let Pick { kind, key, words, says, help, sign } = self;
         let here = session.to_owned();
-        let expanded = s.text_box().menu.as_ref().is_some_and(|open| open.session == here && open.kind == kind);
+        let key = format!("{key}-{here}");
         let says = format!("{help}: {says}");
-        let button = pressable(look, &format!("{key}-{here}"))
+        let Some(kind) = kind else {
+            let name = row().key(key).h(look.icon).shrink_by(0.0).items_center().help(says);
+            return match sign.filter(|_| small) {
+                Some(sign) => name.w(look.icon).center().child(icon(sign, size::SIGN).color(look.muted)),
+                None => name.px(space::S).child(rune::text(words).font(text::SMALL).color(look.muted).nowrap()),
+            };
+        };
+        let expanded = s.text_box().menu.as_ref().is_some_and(|open| open.session == here && open.kind == kind);
+        let button = pressable(look, &key)
             .h(look.icon)
             .fill(if expanded { look.selected } else { look.raised })
             .label(says.clone())
@@ -76,18 +87,27 @@ impl Pick {
 fn all<H: TextBoxHost>(s: &H, session: &str) -> Vec<Pick> {
     let now = choice::now(s, session);
     let agents = choice::agents(s, session);
-    let agent = (agents.len() > 1).then(|| {
+    let agent = if choice::leads(s, session) == Some(true) {
+        // Nobody else answers here.
+        let who = Picked { agent: now.agent.clone(), ..Picked::default() };
+        Some((None, "answers", choice::capital(&choice::words(s, session, &who))))
+    } else if agents.len() > 1 {
         let name = agents.into_iter().find(|row| row.checked).map_or_else(|| "Agent".to_owned(), |row| row.title);
-        let (says, help) = (name.clone(), "Agent".to_owned());
-        Pick { kind: Kind::Agent, key: "agent", words: name, says, help, sign: Some(&PERSON) }
+        Some((Some(Kind::Agent), "agent", name))
+    } else {
+        None
+    };
+    let agent = agent.map(|(kind, key, words)| {
+        let says = words.clone();
+        Pick { kind, key, words, says, help: "Agent".into(), sign: Some(&PERSON) }
     });
     let name = choice::model_name(s, session);
     let help = format!("Model ({})", keyboard::MODEL.shown());
-    let model = Pick { kind: Kind::Model, key: "model", words: name.clone(), says: name, help, sign: None };
+    let model = Pick { kind: Some(Kind::Model), key: "model", words: name.clone(), says: name, help, sign: None };
     let effort = (!choice::efforts(s, session, "").is_empty()).then(|| {
         let effort = now.model.and_then(|model| model.effort);
         Pick {
-            kind: Kind::Effort,
+            kind: Some(Kind::Effort),
             key: "effort",
             // While nobody picked one, the button says what is picked there.
             words: effort.clone().unwrap_or_else(|| "Effort".into()),
@@ -98,7 +118,7 @@ fn all<H: TextBoxHost>(s: &H, session: &str) -> Vec<Pick> {
     });
     let mode = now.permissions.map(choice::mode_name);
     let permissions = Pick {
-        kind: Kind::Permissions,
+        kind: Some(Kind::Permissions),
         key: "permissions",
         words: mode.unwrap_or("Permissions").to_owned(),
         says: mode.unwrap_or(choice::DEFAULT_PERMISSIONS).to_owned(),

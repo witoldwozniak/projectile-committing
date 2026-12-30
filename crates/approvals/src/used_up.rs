@@ -159,6 +159,8 @@ pub fn view<H: ApprovalsHost>(s: &H, place: &str, by: &UsedUpBy) -> El {
             .label(name.clone())
             .checked(on)
             .focusable(true)
+            // As for [`card::button`].
+            .preserve_focus_on_press(true)
             .ring(look)
             .w_full()
             .shrink_by(0.0)

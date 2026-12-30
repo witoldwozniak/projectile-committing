@@ -832,6 +832,26 @@ fn a_message_with_another_model_waits_here_until_the_turn_is_over() {
     assert_eq!((&*prompt.text, prompt.model, texts(&drawn).len()), ("two", Some(large), 0));
 }
 
+/// What was picked for it is from before the conversation was the main channel, where only the Coordinator answers.
+#[test]
+fn a_message_that_waited_does_not_take_the_main_channel_from_the_coordinator() {
+    for leads in [false, true] {
+        let mut drawn = on(window(Look::dark(), HARBOR));
+        works(&mut drawn);
+        change(&mut drawn, |draft| draft.pick.agent = Some("plan".into()));
+        queues(&mut drawn, "one");
+        change(&mut drawn, |draft| draft.pick = Picked::default());
+        if leads {
+            let store = &drawn.state.store;
+            let known = store.session(HARBOR).unwrap().clone();
+            let (agent, directory) = (Some(types::COORDINATOR.to_owned()), store.home(HARBOR).unwrap().to_owned());
+            hear(&mut drawn, Update::Session(Box::new(Session { agent, directory, ..known })));
+        }
+        turn_ends(&mut drawn, Outcome::Succeeded, true);
+        assert_eq!(sent(&drawn).0.agent.as_deref(), (!leads).then_some("plan"));
+    }
+}
+
 /// The harness has message `prompt`, and the session runs with what it brought.
 fn takes_on(drawn: &mut Drawn, prompt: &Prompt) {
     let known = drawn.state.store.session(HARBOR).unwrap().clone();
@@ -1548,13 +1568,25 @@ fn command(session: &str, written: &str) -> Drawn {
     drawn
 }
 
+/// It would be the one that was begun last, and so the project's main channel.
+#[test]
+fn a_copy_of_the_coordinators_conversation_has_another_role() {
+    let mut drawn = on(window(Look::dark(), HARBOR));
+    let known = drawn.state.store.session(HARBOR).unwrap().clone();
+    hear(&mut drawn, Update::Session(Box::new(Session { agent: Some(types::COORDINATOR.into()), ..known })));
+    type_in(&mut drawn, "/fork");
+    press(&mut drawn, Key::Enter);
+    let agent = Some("build".to_owned());
+    assert_eq!(last(&drawn), &Done::Sent(Ask::Fork { session: HARBOR.into(), before: None, agent }));
+}
+
 #[test]
 fn commands_do_what_they_say() {
     let here = || HARBOR.to_owned();
     let all = [
         ("/compact", Done::Sent(Ask::Compact { session: here() })),
         ("/stop", Done::Sent(Ask::Stop { session: here() })),
-        ("/fork", Done::Sent(Ask::Fork { session: here(), before: None })),
+        ("/fork", Done::Sent(Ask::Fork { session: here(), before: None, agent: None })),
         ("/clear", Done::Went(Place::New("/work/lighthouse".into()))),
         ("/usage", Done::Went(Place::Usage)),
         ("/open terminal", Done::Showed(Item::Terminal { name: "terminal".into(), id: None }, Beside::Tab)),
@@ -3509,8 +3541,11 @@ fn new_one(mut stage: Window, session: &str) -> Drawn {
         description: "The default agent. Executes tools.".into(),
         for_people: true,
     };
-    catalog.agents.push(known("build", "Build"));
+    catalog.agents.extend([known("build", "Build"), known("plan", "Plan")]);
     stage.hear(Update::Catalog { directory: "/work/lighthouse".into(), catalog: Ok(catalog) });
+    // It is a channel beside the Coordinator's.
+    let main = stage.store.session(SESSION).expect("it is in the recording").clone();
+    stage.hear(Update::Session(Box::new(types::Session { agent: Some(types::COORDINATOR.into()), ..main })));
     let mut draft = Draft::new(session.into(), "/work/lighthouse".into());
     draft.edit = TextEdit::new("Hello");
     stage.part.insert(draft);
@@ -3577,7 +3612,8 @@ fn full_access_that_was_kept_is_ask_first() {
     let kept = serde_json::json!({"picked": {"/work/lighthouse": last}});
     stage.kept.insert("text-box".into(), kept);
     let mut drawn = new_one(stage, "ses_new");
-    let wanted = Picked { permissions: Some(PermissionMode::AskFirst), ..Picked::default() };
+    let wanted =
+        Picked { agent: Some("build".into()), permissions: Some(PermissionMode::AskFirst), ..Picked::default() };
     assert_eq!(begins_with(&mut drawn), wanted, "and nobody has that agent or that model");
 }
 

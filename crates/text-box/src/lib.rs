@@ -46,7 +46,7 @@ mod tests;
 mod window;
 mod written;
 
-pub use choice::now as choice;
+pub use choice::{leads, now as choice};
 pub use draft::{Draft, Known, Picked, Unsent};
 pub use keep::{Broken, restore, save};
 pub use menu::{Kind, is_open, open};
@@ -229,6 +229,11 @@ pub trait TextBoxHost: Host {
         part: &str,
         change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
     ) -> Result<T, String>;
+
+    /// Whether the harness has said which conversations there are.
+    fn knows_all(&self) -> bool {
+        true
+    }
 
     /// Whether the user can only answer in `session`, because somebody else says who works there and with what: the agent,
     /// the model, the effort and the mode stay as they are, and so does what was said.

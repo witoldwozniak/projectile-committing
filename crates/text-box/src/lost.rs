@@ -608,6 +608,16 @@ impl World {
 
     /// Looks for every word, and says which one is wrong.
     fn check(&self) -> Result<(), String> {
+        for draft in self.s.part.drafts() {
+            // What the window shows of it is only looked at, not copied, and has to be the same.
+            let line = |text: String| text.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned);
+            let all = draft.unarrived();
+            let file = all.iter().flat_map(|written| &written.files).next().map(|file| file.name.clone());
+            let words = all.into_iter().find_map(|written| line(written.text)).or(file);
+            if draft.summary().words != words {
+                return Err(format!("{:?} is shown for {words:?}", draft.summary().words));
+            }
+        }
         let places = self.places();
         for word in &self.alive {
             let home = &self.home[word];
