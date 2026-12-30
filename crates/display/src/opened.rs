@@ -47,14 +47,11 @@ pub fn by_user<H: DisplayHost>(s: &mut H, session: &str, item: &Item) {
         _ => false,
     };
     let until = s.clock() + OPENS;
-    let opened = Opened {
-        session: session.to_owned(),
-        item: item.clone(),
-        until,
-        since: SystemTime::now(),
-        held: Vec::new(),
-        ready: false,
-    };
+    // What they pressed while this was still made.
+    let made = s.display_mut().opened.take().filter(|made| made.session == session && made.item == unnamed());
+    let held = made.map(|made| made.held).unwrap_or_default();
+    let opened =
+        Opened { session: session.to_owned(), item: item.clone(), until, since: SystemTime::now(), held, ready: false };
     let state = s.display_mut();
     state.opened = takes.then_some(opened);
     // Whoever looks at a conversation may mean to write in that.
@@ -106,6 +103,19 @@ pub enum Leaves {
 
 pub fn leaves_keyboard<H: DisplayHost>(s: &mut H) -> Option<Leaves> {
     std::mem::take(&mut s.display_mut().leaves_keyboard)
+}
+
+/// The user makes a new file on the display of `session`. It has no name yet, and [`by_user`] comes once it has.
+pub fn makes<H: DisplayHost>(s: &mut H, session: &str) {
+    let until = s.clock() + OPENS;
+    let (since, held) = (SystemTime::now(), Vec::new());
+    let opened = Opened { session: session.to_owned(), item: unnamed(), until, since, held, ready: false };
+    s.display_mut().opened = Some(opened);
+}
+
+/// Stands for a file without a name.
+fn unnamed() -> Item {
+    Item::File { path: String::new(), lines: None }
 }
 
 /// The user went on elsewhere, such as with a click.
@@ -181,6 +191,7 @@ fn focus<H: DisplayHost>(s: &mut H, opened: &Opened, tx: &mut Tx) -> Focus {
     let session = &opened.session;
     match &opened.item {
         Item::Terminal { name, id } => term::focus(s, session, name, id.as_deref(), tx),
+        Item::File { path, .. } if path.is_empty() => Focus::Later,
         Item::Web { address, profile } => web::focus(s, session, address, *profile, opened.since, tx),
         Item::File { path, .. } => {
             let file = (s.directory(session).unwrap_or_default(), path.clone());

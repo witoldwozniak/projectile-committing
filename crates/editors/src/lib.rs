@@ -309,6 +309,12 @@ pub trait EditorsHost: Host {
         });
     }
 
+    /// The user makes a new file on the display of `session`. [`Self::show_file`] comes once it is there, and what they type
+    /// meanwhile is for it. `false`: it couldn't be made.
+    fn makes(&mut self, session: &str, _: bool) {
+        let _ = session;
+    }
+
     /// Shows the file on the display: of `session` if there is one, otherwise wherever the user sees it best. Its folder is
     /// `directory`, which needn't be that of the open session.
     fn show_file(&mut self, session: Option<&str>, directory: &str, path: &str, tx: &mut Tx) {
@@ -382,6 +388,54 @@ pub fn go_to(state: &mut State, directory: &str, path: &str, lines: (u32, u32)) 
         return true;
     }
     state.docs.get_mut(&place).filter(|_| is_open).map(|doc| doc.go_to(lines)).is_some()
+}
+
+/// Whether an editor has the keyboard for its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    /// Not yet. Ask again before the next frame.
+    Later,
+    Has,
+    /// There is nothing to write in.
+    None,
+}
+
+/// Gives the editor of a file that the user opened the keyboard, where they would write first: a new document has its title
+/// selected. Call it before each frame until it isn't [`Focus::Later`] any more, and never for what an agent opens. The page
+/// of an editor in a browser is ready for the keyboard then, and whoever shows it gives it that.
+pub fn focus<H: EditorsHost>(s: &mut H, directory: &str, path: &str, tx: &mut Tx) -> Focus {
+    let place = (directory.to_owned(), path.to_owned());
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(part) = s.editors().parts.get(&place) {
+        return part.focus();
+    }
+    let State { files, docs, .. } = s.editors_mut();
+    let Some(file) = files.get(&place) else { return Focus::Later };
+    match file.stands() {
+        Stands::Reads => return Focus::Later,
+        Stands::Shut(_) => return Focus::None,
+        Stands::Open | Stands::Unsaved(_) | Stands::Torn { .. } => {}
+    }
+    let fresh = file.text() == file.editor().blank();
+    if let Some(doc) = docs.get_mut(&place) {
+        return doc.focus(fresh, &place, tx);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let ready = s.editors().pages.get(&place).is_some_and(|page| page.begin(fresh));
+        if ready { Focus::Has } else { Focus::Later }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = fresh;
+        Focus::None
+    }
+}
+
+/// A key that the user pressed before the editor of the file had the keyboard. Those for a page go there by themselves
+/// ([`State::address`]). Returns whether it was for a file that is drawn here.
+pub fn pressed<H: EditorsHost>(s: &mut H, directory: &str, path: &str, key: &KeyEvent, tx: &mut Tx) -> bool {
+    docs::pressed(s, &(directory.to_owned(), path.to_owned()), key, tx)
 }
 
 /// Whether the file is a link to one outside of its folder, or is behind such a link. An agent can make one, and what the

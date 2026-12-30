@@ -64,7 +64,7 @@ pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use offers::{More, can_close, is_open, leave, offers, open as open_empty};
 pub use opened::{
-    Focus, Leaves, Writable, closed_over, is_opening, leaves_keyboard, let_go, opens_page, press, writable,
+    Focus, Leaves, Writable, closed_over, is_opening, leaves_keyboard, let_go, makes, opens_page, press, writable,
 };
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};

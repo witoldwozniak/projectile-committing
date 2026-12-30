@@ -61,6 +61,11 @@ remove one that holds such files unless the user says so, and an agent that runs
 (`team/config/setups/made.ts`). When the user says so, the app first moves them to the new files of the project's main
 folder. Deleting the folder in another way, such as with `rm` or `git clean -x`, isn't noticed.
 
+**What the user makes or comes to has the keyboard** where they would write first: the title of a new document, presentation
+or design is selected, a sheet starts in A1 and a table in its first cell (`focus` in `src/lib.rs`, `Editor.begin` in
+`web/frame.ts`). What they type while the file is still made is kept for it (`crates/display/src/opened.rs`). What an agent
+opens never takes the keyboard.
+
 **A save that fails** leaves the file as it was. The user hears why, and it is tried again with the next change and every 15
 seconds. When nobody can say what became of a save, the file is read: the beginning of what was saved, alone or over the old
 text, is our own save that broke off and never somebody's change (`types::is_half_written`). The display's own text editor

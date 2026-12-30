@@ -5,7 +5,7 @@ use look::{Look, size, space, text};
 use rune::{El, Icon, Key, KeyEvent, LineFill, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, row};
 use rune_kit::{Markdown, TextArea, TextAreaMetrics};
 
-use crate::{Editor, EditorsHost, File, Stands, merge};
+use crate::{Editor, EditorsHost, File, Focus, Stands, merge};
 
 /// How wide the text gets at most, so that lines stay easy to read.
 const WIDTH: f32 = 760.0;
@@ -97,6 +97,21 @@ impl Doc {
         let start = starts.nth(first - 1)?;
         let end = starts.take((last as usize).saturating_sub(first)).last().unwrap_or_else(|| start.clone());
         Some(start.start..end.end)
+    }
+
+    /// The next key goes into the text: over the title of a fresh one, and otherwise where the caret was.
+    pub fn focus(&mut self, fresh: bool, place: &(String, String), tx: &mut Tx) -> Focus {
+        // Nothing can be written where it reads.
+        if self.reads {
+            return Focus::None;
+        }
+        if fresh {
+            let title = lines(&self.edit.text, 0, 0);
+            let mark = self.edit.text[title.clone()].bytes().take_while(|byte| b"# ".contains(byte)).count();
+            self.edit.set_selection(mark, title.end);
+        }
+        tx.focus_when_shown(key("text", &place.0, &place.1), false);
+        Focus::Has
     }
 
     /// Shows it as it reads.
@@ -311,6 +326,18 @@ pub(crate) fn wrote<H: EditorsHost>(s: &mut H, place: &(String, String), tx: &mu
     file.change(doc.file(), doc.turn.expect("it was drawn"), now);
     state.docs.get_mut(place).into_iter().for_each(|doc| doc.named = None);
     crate::poll(s, tx);
+}
+
+/// A key that was pressed before the text area had the keyboard. Returns whether there is a document at `place`.
+pub(crate) fn pressed<H: EditorsHost>(s: &mut H, place: &(String, String), key: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(doc) = s.editors_mut().docs.get_mut(place) else { return false };
+    let before = doc.edit.text.clone();
+    doc.edit.set_return_inserts_newline(true);
+    doc.edit.key(key, None);
+    if doc.edit.text != before {
+        wrote(s, place, tx);
+    }
+    true
 }
 
 fn acts<H: EditorsHost>(s: &mut H, place: &(String, String), what: Act, tx: &mut Tx) {
