@@ -1,11 +1,12 @@
 //! What the view keeps for itself, and how it changes with what the harness says.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use host::{Field, Insert, Place};
+use look::small::Small;
 use look::{motion, size, space, text};
 use rune::{PresentedOutcome, TextEdit, Tx};
 use rune_kit::diff::DiffState;
@@ -40,6 +41,7 @@ pub struct State {
     blank: Room,
     no_diff: DiffState,
     pub(crate) menu: Option<Menu>,
+    pub(crate) pictures: Pictures,
     /// The files that the agents worked with, by the session, until its messages change. The view is made for each letter
     /// that somebody types, and a long day has many steps.
     files: RefCell<HashMap<String, Rc<Files>>>,
@@ -58,6 +60,71 @@ pub struct State {
     steps: HashMap<Ticket, Step>,
     /// What left the text box since the last [`poll`]: the session, the message, and the key of the field it left.
     sent: Option<(String, String, String)>,
+}
+
+/// The pictures in the rows that are drawn. Only those are read, because a conversation can have hundreds.
+pub(crate) struct Pictures {
+    pub small: Small,
+    /// Where each of them is, by its name.
+    drawn: BTreeMap<String, Attached>,
+}
+
+#[cfg(test)]
+impl Pictures {
+    pub fn names(&self) -> Vec<String> {
+        self.drawn.keys().filter(|name| self.small.knows(name)).cloned().collect()
+    }
+}
+
+impl Default for Pictures {
+    fn default() -> Pictures {
+        Pictures { small: Small::within([400.0, 300.0]), drawn: BTreeMap::new() }
+    }
+}
+
+/// A file of a message, or of a step in it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Attached {
+    pub session: String,
+    pub message: String,
+    pub step: Option<String>,
+    pub at: usize,
+}
+
+impl Attached {
+    /// The name of the picture. Its length tells when the message has another one in its place.
+    pub fn name(&self, file: &Attachment) -> String {
+        let (step, long) = (self.step.as_deref().unwrap_or_default(), file.data.as_ref().map_or(0, String::len));
+        format!("{} {} {step} {} {long}", self.session, self.message, self.at)
+    }
+
+    fn of<'a>(&self, store: &'a Store) -> Option<&'a Attachment> {
+        let messages = &store.talk(&self.session)?.messages;
+        let files = match (messages.iter().rfind(|message| message.id() == self.message)?, &self.step) {
+            (Message::User(message), _) => &message.files,
+            (Message::Reply(reply), Some(step)) => &reply.steps().find(|known| known.id == *step)?.files,
+            _ => return None,
+        };
+        files.get(self.at)
+    }
+}
+
+/// A picture came into the rows that are drawn, or left them.
+pub(crate) fn draws_picture<H: ConversationHost>(s: &mut H, name: &str, picture: Option<Attached>) {
+    let drawn = &mut s.conversation_mut().pictures.drawn;
+    match picture {
+        Some(picture) => _ = drawn.insert(name.to_owned(), picture),
+        None => _ = drawn.remove(name),
+    }
+}
+
+/// Reads the pictures that are drawn. Returns whether one is here that wasn't.
+fn need_pictures<H: ConversationHost>(s: &mut H) -> bool {
+    let mut pictures = std::mem::take(&mut s.conversation_mut().pictures);
+    let names: Vec<String> = pictures.drawn.keys().cloned().collect();
+    let arrived = pictures.small.need(&names, || s.waker(), |name| pictures.drawn[name].of(s.store())?.bytes());
+    s.conversation_mut().pictures = pictures;
+    arrived
 }
 
 /// One session, as it is drawn.
@@ -878,7 +945,7 @@ pub fn poll<H: ConversationHost>(s: &mut H, tx: &mut Tx) -> bool {
     }
     fly(s, tx);
     let sessions: Vec<String> = s.conversation().rooms.keys().cloned().collect();
-    sessions.iter().fold(came, |changed, session| tend(s, session, tx) | changed)
+    sessions.iter().fold(came, |changed, session| tend(s, session, tx) | changed) | need_pictures(s)
 }
 
 /// The window went somewhere else.
