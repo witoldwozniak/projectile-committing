@@ -13,6 +13,8 @@ use super::{Cell, Change, Column, WRITABLE};
 const LOOKED_AT: usize = 1000;
 /// The name of the only column when the values aren't objects.
 const VALUE: &str = "value";
+const NO_ENTRY: &str = "Ask the agent to add an entry: it needs a name of its own.";
+const TOO_LONG: &str = "This row is too long to be changed here. Ask the agent.";
 const KEY: &str = "key";
 
 #[derive(Debug)]
@@ -169,16 +171,62 @@ impl Text {
             }
         }
         match (self.index.shape, change) {
-            (Shape::Csv(between), Change::Set { row, column, to, .. }) => {
-                let number = row.map_or(0, |row| row + 1);
-                self.replace_field(path, &mut text, between, number, *column, to)?;
+            (Shape::Array | Shape::Lines | Shape::Object, Change::Set { row: None, .. }) => {
+                return Err("The names in a JSON file are changed by the agent.".into());
             }
-            (Shape::Csv(between), Change::AddRow) => {
-                let between = char::from(between).to_string();
-                // A row of one empty field would be an empty line, which is no row.
-                let row =
-                    if self.columns.len() < 2 { "\"\"".to_owned() } else { between.repeat(self.columns.len() - 1) };
-                put_line(&mut text, &row);
+            (_, Change::Set { row, column, to, .. }) => {
+                let record = self.record(path, row.map_or(0, |row| row + self.names()))?;
+                let new = self.with_cell(&record.bytes, *column, to)?;
+                text.replace_range(record.at as usize..record.at as usize + record.bytes.len(), &new);
+            }
+            (shape, Change::Paste { row, column, rows }) => {
+                let wide = rows.iter().map(Vec::len).max().unwrap_or_default();
+                let room = self.columns.len().saturating_sub(*column);
+                if wide > room {
+                    return Err(format!(
+                        "This has {wide} columns, and only {room} fit from here on, so nothing was pasted."
+                    ));
+                }
+                let fill = |record: &[u8], cells: &Vec<String>| -> Result<String, String> {
+                    let mut new = String::from_utf8_lossy(record).into_owned();
+                    for (at, to) in cells.iter().enumerate() {
+                        new = self.with_cell(new.as_bytes(), column + at, to)?;
+                    }
+                    Ok(new)
+                };
+                let (over, below) = rows.split_at(rows.len().min(self.count().saturating_sub(*row) as usize));
+                if !below.is_empty() && *row > self.count() {
+                    return Err("This row isn't there any more.".into());
+                }
+                let blank = match shape {
+                    Shape::Csv(between) => self.blank_row(between),
+                    Shape::Array | Shape::Lines => "{}".to_owned(),
+                    Shape::Object if below.is_empty() => String::new(),
+                    Shape::Object => return Err(NO_ENTRY.into()),
+                };
+                let below = below.iter().map(|cells| fill(blank.as_bytes(), cells)).collect::<Result<Vec<_>, _>>()?;
+                let mut whole = String::with_capacity(text.len());
+                let mut from = 0;
+                let records =
+                    self.index.read(path, row + self.names(), over.len()).map_err(|error| error.to_string())?;
+                for (record, cells) in records.iter().zip(over) {
+                    if record.cut {
+                        return Err(TOO_LONG.into());
+                    }
+                    let start = record.at as usize;
+                    whole.push_str(&text[from..start]);
+                    whole.push_str(&fill(&record.bytes, cells)?);
+                    from = start + record.bytes.len();
+                }
+                whole.push_str(&text[from..]);
+                self.add_rows(path, &text, &mut whole, &below)?;
+                text = whole;
+            }
+            (Shape::Object, Change::AddRow) => return Err(NO_ENTRY.into()),
+            (shape, Change::AddRow) => {
+                let row = if let Shape::Csv(between) = shape { self.blank_row(between) } else { "{}".to_owned() };
+                let before = text.clone();
+                self.add_rows(path, &before, &mut text, &[row])?;
             }
             (Shape::Csv(between), Change::AddColumn { name }) => {
                 let mut whole = String::with_capacity(text.len());
@@ -205,22 +253,6 @@ impl Text {
             (Shape::Array | Shape::Lines | Shape::Object, Change::AddColumn { .. }) => {
                 return Err("A JSON file has no columns of its own: each entry has the names it has.".into());
             }
-            (Shape::Lines, Change::AddRow) => put_line(&mut text, "{}"),
-            (Shape::Array, Change::AddRow) => {
-                let end = text.rfind(']').ok_or("the JSON ends in the middle")?;
-                let last = text[..end].trim_end().len();
-                // The new one is laid out like the one before it.
-                let before = self.last(path)?.map(|last| {
-                    let start = last.at as usize;
-                    let line = text[..start].rfind(|c: char| !c.is_whitespace()).map_or(0, |at| at + 1);
-                    text[line..start].to_owned()
-                });
-                let new = before.map_or_else(|| "\n  {}\n".to_owned(), |space| format!(",{space}{{}}"));
-                text.insert_str(last, &new);
-            }
-            (Shape::Object, Change::AddRow) => {
-                return Err("Ask the agent to add an entry: it needs a name of its own.".into());
-            }
             (shape, Change::RemoveRow { row }) => {
                 let record = self.record(path, row + self.names())?;
                 let (mut start, mut end) = (record.at as usize, record.at as usize + record.bytes.len());
@@ -237,81 +269,103 @@ impl Text {
                 }
                 text.replace_range(start..end, "");
             }
-            (_, Change::Set { row: None, .. }) => {
-                return Err("The names in a JSON file are changed by the agent.".into());
-            }
-            (shape, Change::Set { row: Some(row), column, to, .. }) => {
-                let record = self.record(path, *row)?;
-                let bytes = String::from_utf8_lossy(&record.bytes).into_owned();
-                let start = record.at as usize;
-                let name = self.columns.get(*column).ok_or("There is no such column.")?;
-                let (from, until, new) = if shape == Shape::Object {
-                    let (key, at, value) = entry(&record.bytes).ok_or("This entry isn't valid JSON.")?;
-                    if *column == 0 {
-                        let end = bytes[..at].rfind(':').ok_or("This entry isn't valid JSON.")?;
-                        let end = bytes[..end].trim_end().len();
-                        debug_assert!(!key.is_empty() || bytes.starts_with("\"\""));
-                        (0, end, Value::from(to.as_str()).to_string())
-                    } else {
-                        (at, at + value.len(), as_json(to, Some(value)))
-                    }
-                } else if let Some(entries) = entries(&record.bytes) {
-                    match entries.iter().find(|(key, _)| key == name) {
-                        Some((_, raw)) => {
-                            // The value is a part of the record's own bytes.
-                            let at = raw.get().as_ptr() as usize - record.bytes.as_ptr() as usize;
-                            (at, at + raw.get().len(), as_json(to, Some(raw.get())))
-                        }
-                        None => {
-                            let end = bytes.rfind('}').ok_or("This entry isn't valid JSON.")?;
-                            let end = bytes[..end].trim_end().len();
-                            let comma = if entries.is_empty() { "" } else { ", " };
-                            (end, end, format!("{comma}{}: {}", Value::from(name.as_str()), as_json(to, None)))
-                        }
-                    }
-                } else if name == VALUE {
-                    (0, bytes.len(), as_json(to, Some(&bytes)))
-                } else {
-                    return Err("This entry has no names, so nothing can be put there.".into());
-                };
-                text.replace_range(start + from..start + until, &new);
-            }
         }
         Ok(text)
     }
 
-    fn replace_field(
-        &self,
-        path: &Path,
-        text: &mut String,
-        between: u8,
-        number: u64,
-        column: usize,
-        to: &str,
-    ) -> Result<(), String> {
-        let record = self.record(path, number)?;
-        let all = fields(&record.bytes, between);
-        let start = record.at as usize;
-        let mut new = quoted(to, between);
-        // An empty line would be no row.
-        if new.is_empty() && all.len() == 1 {
-            new = "\"\"".to_owned();
+    /// A new row with nothing in it.
+    fn blank_row(&self, between: u8) -> String {
+        // A row of one empty field would be an empty line, which is no row.
+        if self.columns.len() < 2 {
+            "\"\"".to_owned()
+        } else {
+            char::from(between).to_string().repeat(self.columns.len() - 1)
         }
-        match all.get(column) {
-            Some(Field { from, to, .. }) => text.replace_range(start + from..start + to, &new),
-            None => {
-                let missing = char::from(between).to_string().repeat(column + 1 - all.len());
-                text.insert_str(start + record.bytes.len(), &(missing + &new));
-            }
+    }
+
+    /// Puts `rows` behind the last one of `text`. `before` is what the file has, which can only differ in the rows.
+    fn add_rows(&self, path: &Path, before: &str, text: &mut String, rows: &[String]) -> Result<(), String> {
+        if rows.is_empty() {
+            return Ok(());
         }
+        if self.index.shape != Shape::Array {
+            rows.iter().for_each(|row| put_line(text, row));
+            return Ok(());
+        }
+        let end = text.rfind(']').ok_or("the JSON ends in the middle")?;
+        let last = text[..end].trim_end().len();
+        // The new ones are laid out like the one before them.
+        let space = self.last(path)?.map(|last| {
+            let start = last.at as usize;
+            let line = before[..start].rfind(|c: char| !c.is_whitespace()).map_or(0, |at| at + 1);
+            before[line..start].to_owned()
+        });
+        let new = match space {
+            Some(space) => rows.iter().map(|row| format!(",{space}{row}")).collect(),
+            None => format!("\n  {}\n", rows.join(",\n  ")),
+        };
+        text.insert_str(last, &new);
         Ok(())
+    }
+
+    /// The row `record` with `to` in the cell in `column`.
+    fn with_cell(&self, record: &[u8], column: usize, to: &str) -> Result<String, String> {
+        let mut row = String::from_utf8_lossy(record).into_owned();
+        let shape = self.index.shape;
+        if let Shape::Csv(between) = shape {
+            let all = fields(record, between);
+            let mut new = quoted(to, between);
+            // An empty line would be no row.
+            if new.is_empty() && all.len() == 1 {
+                new = "\"\"".to_owned();
+            }
+            match all.get(column) {
+                Some(Field { from, to, .. }) => row.replace_range(*from..*to, &new),
+                None => row.push_str(&(char::from(between).to_string().repeat(column + 1 - all.len()) + &new)),
+            }
+            return Ok(row);
+        }
+        let name = self.columns.get(column).ok_or("There is no such column.")?;
+        let (from, until, new) = if shape == Shape::Object {
+            let (key, at, value) = entry(record).ok_or("This entry isn't valid JSON.")?;
+            if column == 0 {
+                let end = row[..at].rfind(':').ok_or("This entry isn't valid JSON.")?;
+                let end = row[..end].trim_end().len();
+                debug_assert!(!key.is_empty() || row.starts_with("\"\""));
+                (0, end, Value::from(to).to_string())
+            } else {
+                (at, at + value.len(), as_json(to, Some(value)))
+            }
+        } else if let Some(entries) = entries(record) {
+            match entries.iter().find(|(key, _)| key == name) {
+                Some((_, raw)) => {
+                    // The value is a part of the record's own bytes.
+                    let at = raw.get().as_ptr() as usize - record.as_ptr() as usize;
+                    (at, at + raw.get().len(), as_json(to, Some(raw.get())))
+                }
+                // It says nothing about this name, and that stays so.
+                None if to.is_empty() => return Ok(row),
+                None => {
+                    let end = row.rfind('}').ok_or("This entry isn't valid JSON.")?;
+                    let end = row[..end].trim_end().len();
+                    let comma = if entries.is_empty() { "" } else { ", " };
+                    (end, end, format!("{comma}{}: {}", Value::from(name.as_str()), as_json(to, None)))
+                }
+            }
+        } else if name == VALUE {
+            (0, row.len(), as_json(to, Some(&row)))
+        } else {
+            return Err("This entry has no names, so nothing can be put there.".into());
+        };
+        row.replace_range(from..until, &new);
+        Ok(row)
     }
 
     fn record(&self, path: &Path, number: u64) -> Result<Record, String> {
         let found = self.index.read(path, number, 1).map_err(|error| error.to_string())?.into_iter().next();
         let record = found.ok_or("This row isn't there any more.")?;
         if record.cut {
-            return Err("This row is too long to be changed here. Ask the agent.".into());
+            return Err(TOO_LONG.into());
         }
         Ok(record)
     }

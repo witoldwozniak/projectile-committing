@@ -3,6 +3,7 @@
 
 mod app;
 mod back;
+mod beside;
 mod closing;
 mod crash;
 mod fields;
@@ -22,6 +23,7 @@ mod starting;
 mod stopping;
 mod team;
 mod unsaved;
+mod updating;
 mod view;
 
 use std::process::ExitCode;
@@ -94,13 +96,14 @@ fn main() -> ExitCode {
     app.larger = larger::by_plasma();
     app.opened_by(team::Team::new(line), team::says());
     no_github::begin(&mut app, no_github::says());
+    let size = updating::begin(&mut app).unwrap_or((1400.0, 900.0));
     let spec = AppSpec {
         fonts: look::FONTS,
         families: look::FAMILIES,
         setup: Some(App::connect),
         poll: Some(App::poll),
         on_key: Some(on_key),
-        ..AppSpec::new(app.title(), (1400.0, 900.0), || unreachable!("the state is made below"), view::view)
+        ..AppSpec::new(app.title(), size, || unreachable!("the state is made below"), view::view)
     };
     spec.with_state(app)
         // The app is always dark, so its title bar and the system's menus are too.
@@ -110,7 +113,13 @@ fn main() -> ExitCode {
         .on_ime(|s, ime, _| parts::display::ime(s, ime))
         .on_close_request(closing::asked)
         .on_popup_menu(right_click::asked)
-        .on_quit(|s, _| s.quit())
+        .on_quit(|s, _| {
+            s.quit();
+            // Rune ends the process by itself after this, and always as if nothing was wanted.
+            if s.restarting {
+                std::process::exit(updating::RESTARTS);
+            }
+        })
         .run();
     ExitCode::SUCCESS
 }

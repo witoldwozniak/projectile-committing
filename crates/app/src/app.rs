@@ -28,6 +28,7 @@ use crate::parts::{
 use crate::setting_up;
 use crate::team::{self, Team};
 use crate::unsaved::{self, Answered, Unsaved};
+use crate::updating;
 
 /// What the program is called.
 pub const NAME: &str = "Projectile Committing";
@@ -97,16 +98,16 @@ pub struct App {
     pub kept: Kept,
     /// When to try again to write it.
     writes_again: f64,
-    /// What each part keeps.
+    /// What each part keeps. The largest are in boxes, because a test that moves the window a few times has room for 2 MB.
     pub conversation: conversation::Part,
     pub text_box: text_box_part::Part,
     pub approvals: approvals::Part,
     pub keyboard: Keyboard,
-    pub projects: projects::Part,
+    pub projects: Box<projects::Part>,
     pub overview: ::overview::State,
     /// How much larger everything is drawn than the desktop says otherwise.
     pub larger: f32,
-    pub display: display::Part,
+    pub display: Box<display::Part>,
     pub pointing: pointing::Part,
     pub tools: tools::Part,
     pub duels: ::duel::State,
@@ -149,6 +150,9 @@ pub struct App {
     pub no_github: Option<String>,
     pub back: back::Back,
     pub setting_up: setting_up::Part,
+    pub updating: updating::Part,
+    /// The window closes so that the app starts anew.
+    pub restarting: bool,
     /// The person can see the window. The system says so when it changes.
     pub focused: bool,
     /// Whether all projects and all conversations were listed once.
@@ -214,10 +218,10 @@ impl App {
             text_box: text_box_part::Part::default(),
             approvals: approvals::Part::default(),
             keyboard: Keyboard::default(),
-            projects: projects::Part::default(),
+            projects: Box::default(),
             overview: ::overview::State::default(),
             larger: 1.0,
-            display: display::Part::default(),
+            display: Box::default(),
             duels: ::duel::State::default(),
             pointing: pointing::Part::default(),
             crash: crash::Copies::default(),
@@ -229,6 +233,8 @@ impl App {
             no_github: None,
             back: back::Back::default(),
             setting_up: setting_up::Part::default(),
+            updating: updating::Part::default(),
+            restarting: false,
             team: None,
             team_looked: f64::NEG_INFINITY,
             page,
@@ -395,6 +401,7 @@ impl App {
                 all = false;
             }
         }
+        updating::quit(self);
         self.kept.problem.take().into_iter().for_each(|mended| last_words(&mended));
         crash::end(self, all);
     }
@@ -427,6 +434,7 @@ impl App {
         ::duel::poll(self, tx);
         changed |= crash::poll(self, tx) | self.write_again(tx);
         changed |= setting_up::poll(self);
+        changed |= updating::poll(self, tx);
         changed |= pointing::poll(self, tx);
         self.mark_viewed();
         changed |= closing::poll(self, tx);

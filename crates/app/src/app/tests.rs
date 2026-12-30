@@ -1834,7 +1834,7 @@ fn a_chosen_picture_is_copied_and_there_in_the_next_window() {
     std::fs::remove_dir_all(&folder).unwrap();
     app.problem = None;
     // As in the next window: it has only what was kept.
-    app.projects = Default::default();
+    *app.projects = Default::default();
     ::projects::poll(&mut app, &mut Tx::default());
     crate::parts::projects::poll(&mut app, &mut Tx::default());
     assert_eq!((::projects::chosen_pictures(&app).len(), &app.problem), (1, &None));

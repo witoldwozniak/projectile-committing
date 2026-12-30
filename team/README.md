@@ -125,6 +125,25 @@ in between is gone from their conversations. What was in them by then is in `fro
 version. The settings need no copy: a version leaves in them what it doesn't know. Once the new version has started,
 nothing goes back by itself.
 
+### Updates by a click
+
+`update/` finds a newer version, builds it with the new version's own `install.ts --next`, and leaves it for the next start.
+The window starts it and shows what it says ([format/](../format/README.md#updating)).
+
+- **What may be built.** Only a commit of main in this repository whose checks on GitHub all passed, `check.yml` among them.
+  After fetching it over HTTPS, Git has to find it on main's own line, after the version in use: what only came along with a
+  merge, an older version, a tag or a fork's branch called "main" is refused. The address stands in the code.
+- **Where.** In `~/.local/share/projectile-committing/update/source`, a clone that nobody else uses. Each time it is made exactly
+  what the commit is, and Git's settings, hooks and filters count for nothing there. Your own clone isn't touched, and neither is the
+  folder that agents work in.
+- **Who.** Only the window can start it, over its input. No agent has a tool or an address for it.
+- **With what.** With the compilers of the system, and otherwise with its own tools in `update/home` (`tools.ts`): Rust and
+  Blood, whose installers have to have the checksums that stand in the code. Nothing in your home counts for a build. Cargo and others
+  read settings there that can name any program to run, and an agent may be allowed to edit files there without a question. No agent may
+  write into the app's own folder. A program that an agent started with your permission can still write anywhere that you can.
+- **How.** With the lowest priority for processor and disk, and with few of your variables. It ends with the window.
+  `update/update.log` has what the last build wrote.
+
 To run this folder as it is instead, install the window and the program that delivers to agents with
 `cargo install --path ../crates/app --locked` and `cargo install --path ../crates/delivery --locked`, and to talk with
 agents the one for voice with `cargo install --path ../crates/voice --locked`. Build the tracker
@@ -205,6 +224,7 @@ change the tests' workflow file.
 | `rules.ts` | Stops the team when what holds its agents to their rules changes while it runs |
 | `terminals.ts` | What runs in the terminals on the display |
 | `home.ts` | The data folder, and the move from its old name |
+| `update/` | Finds, fetches and builds a newer version |
 | `versions.ts` | The version in use, the one before it and the one that waits |
 | `stand-in-repository.ts` | A small repository for the tests of what installs and updates |
 | `install.ts`, `desktop/` | Puts the app, its icon and its menu entry in place |
