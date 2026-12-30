@@ -951,7 +951,7 @@ fn tick<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
-    files::take_in(s)
+    files::take_in(s, tx)
         | dictation::take_in(s)
         | keep::poll(s, tx)
         | submit::send_what_waited(s, tx)
