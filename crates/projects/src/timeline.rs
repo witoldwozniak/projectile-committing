@@ -11,7 +11,7 @@ use types::tracker::{Author, Content, Event, Happened, LeadsTo, Task};
 
 use crate::bits::{self, count, matches};
 use crate::kept::Looked;
-use crate::{ProjectsHost, keep};
+use crate::{ProjectsHost, home, keep};
 
 /// How many entries come at once.
 const STEP: usize = 30;
@@ -476,7 +476,7 @@ fn filters<H: ProjectsHost>(s: &H, all: &[Entry]) -> El {
 
 fn project_name<H: ProjectsHost>(s: &H, id: &str) -> String {
     match s.store().records.get(id).map(|record| &record.content) {
-        Some(Content::Project(project)) => project.name.clone(),
+        Some(Content::Project(project)) => home::name_of(s, project).to_owned(),
         _ => "A project".to_owned(),
     }
 }

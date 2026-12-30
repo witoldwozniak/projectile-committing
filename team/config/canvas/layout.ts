@@ -7,7 +7,8 @@ export type Item =
 	| { kind: "changes"; since: "last_commit" | "main_branch" }
 	/** With `user`, the address is only a name for it, `page-…`: which page it is, the window alone knows. */
 	| { kind: "web"; address: string; profile?: "user" }
-	| { kind: "terminal"; name: string }
+	/** Agents name it, and the window knows its `id`, which no other terminal can take. */
+	| { kind: "terminal"; name: string; id?: string }
 	| { kind: "chat"; session: string }
 	/** Only the user opens it. */
 	| { kind: "duel"; duel: string }
@@ -25,6 +26,8 @@ export interface Tab {
 	by: Who
 	/** The revision that last showed it. The window goes to the lines again when this grows. */
 	shown: number
+	/** An agent closed it while the user was in it, so it stays until they close it, and the window says so. */
+	closed?: true
 }
 
 export interface Side {
@@ -52,7 +55,7 @@ export const EMPTY: Canvas = { revision: 0, next: 1, sides: [], front: 0, ratio:
 /** Something that the one who asked can put right. */
 export class Refusal extends Error {}
 
-/** Who changes the display, and which tabs the user types in. An agent leaves those alone. */
+/** Who changes the display, and which tabs the user is in. An agent leaves those alone. */
 export type Change = { by: "user" } | { by: "agent"; typed: ReadonlySet<string>; limit: number }
 
 export function tabs(canvas: Canvas): Tab[] {
@@ -61,6 +64,7 @@ export function tabs(canvas: Canvas): Tab[] {
 
 /** Whether two items are the same thing, at other lines maybe. */
 function same(a: Item, b: Item): boolean {
+	if (a.kind === "terminal" && b.kind === "terminal") return a.name === b.name && (a.id === undefined || b.id === undefined || a.id === b.id)
 	const name = (item: Item) => JSON.stringify(item.kind === "file" ? [item.kind, item.path] : [item.kind, Object.entries(item).sort()])
 	return name(a) === name(b)
 }
@@ -71,16 +75,18 @@ function same(a: Item, b: Item): boolean {
  */
 export function show(canvas: Canvas, item: Item, beside: boolean, change: Change): Canvas {
 	const there = tabs(canvas).find((tab) => same(tab.item, item))
-	if (!there && change.by === "agent" && tabs(canvas).filter((tab) => tab.by === "agent").length >= change.limit)
+	if (!there && change.by === "agent" && tabs(canvas).filter((tab) => tab.by === "agent" && !tab.closed).length >= change.limit)
 		throw new Refusal(`You have ${change.limit} tabs open, and that is the most. Close one first. ${describe(canvas)}`)
 	const revision = canvas.revision + 1
-	const tab: Tab = { id: there?.id ?? String(canvas.next), item, by: there?.by ?? change.by, shown: revision }
+	// An agent means the one that is there. The user starts a new one under a name that is free again.
+	const known = change.by === "agent" && item.kind === "terminal" && there ? there.item : item
+	const tab: Tab = { id: there?.id ?? String(canvas.next), item: known, by: there?.by ?? change.by, shown: revision }
 	const from = canvas.sides.findIndex((side) => side.tabs.some(({ id }) => id === tab.id))
 	// An agent doesn't move the tab either.
 	const stays = from >= 0 && (!beside || (change.by === "agent" && change.typed.has(tab.id)))
 	const to = stays ? from : beside && canvas.sides.length > 0 ? 1 - (from >= 0 ? from : canvas.front) : canvas.front
 	const typed = (side: Side | undefined) => side !== undefined && change.by === "agent" && change.typed.has(side.open)
-	// Nothing covers what the user types in: it stays in front, and in front of the other side in a narrow window.
+	// Nothing covers the tab that the user is in: it stays in front, and in front of the other side in a narrow window.
 	const keeps = typed(canvas.sides[canvas.front])
 
 	const sides = canvas.sides.map((side) => ({ ...side, tabs: [...side.tabs] }))
@@ -108,13 +114,14 @@ export function open(canvas: Canvas, id: string): Canvas {
 	return { ...canvas, revision: canvas.revision + 1, sides, front }
 }
 
-/** Takes a tab away, or all of them. */
+/** Takes a tab away, or all of them. One that the user is in stays, and the agent is done with it. */
 export function close(canvas: Canvas, id: string | undefined, change: Change): Canvas {
 	const typed = change.by === "agent" ? change.typed : new Set<string>()
-	if (id !== undefined && typed.has(id)) throw new Refusal(`The user types in tab ${id}. Leave it open.`)
 	if (id !== undefined) sideOf(canvas, id)
-	const goes = tabs(canvas).filter((tab) => (id === undefined ? !typed.has(tab.id) : tab.id === id))
-	const sides = canvas.sides.map((side) => ({ ...side, tabs: [...side.tabs] }))
+	const named = tabs(canvas).filter((tab) => id === undefined || tab.id === id)
+	const goes = named.filter((tab) => !typed.has(tab.id))
+	const stays = (tab: Tab): Tab => (named.includes(tab) && typed.has(tab.id) ? { ...tab, closed: true } : tab)
+	const sides = canvas.sides.map((side) => ({ ...side, tabs: side.tabs.map(stays) }))
 	for (const tab of goes) for (const side of sides) remove(side, tab.id)
 	return tidy({ ...canvas, revision: canvas.revision + 1, sides })
 }
@@ -122,6 +129,13 @@ export function close(canvas: Canvas, id: string | undefined, change: Change): C
 export function resize(canvas: Canvas, ratio: number): Canvas {
 	if (canvas.sides.length < 2) throw new Refusal("Nothing stands side by side on this display any more.")
 	return { ...canvas, revision: canvas.revision + 1, ratio }
+}
+
+/** The window found out which terminal the tab `id` means, which had only its name. It keeps that one. */
+export function found(canvas: Canvas, id: string, terminal: string): Canvas {
+	sideOf(canvas, id)
+	const find = (tab: Tab): Tab => (tab.id === id && tab.item.kind === "terminal" && tab.item.id === undefined ? { ...tab, item: { ...tab.item, id: terminal } } : tab)
+	return { ...canvas, revision: canvas.revision + 1, sides: canvas.sides.map((side) => ({ ...side, tabs: side.tabs.map(find) })) }
 }
 
 /** The file `from` has another name now. Its tab stays where it is. */
@@ -134,7 +148,7 @@ export function renamed(canvas: Canvas, from: string, to: string): Canvas {
 /** What is on the display, for the agent. */
 export function describe(canvas: Canvas): string {
 	const words = (side: Side) =>
-		side.tabs.map((tab) => `tab ${tab.id} ${name(tab.item)}${tab.id === side.open ? " (in front)" : ""}`).join(", ")
+		side.tabs.map((tab) => `tab ${tab.id} ${name(tab.item)}${tab.closed ? " (closed, but the user was in it, so it stays until they close it)" : ""}${tab.id === side.open ? " (in front)" : ""}`).join(", ")
 	if (canvas.sides.length === 0) return "Your canvas is empty."
 	return `On your canvas: ${canvas.sides.map(words).join("; beside it ")}.`
 }
