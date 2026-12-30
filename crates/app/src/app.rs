@@ -562,11 +562,10 @@ impl App {
             return self.text_box.state.draft(session).and_then(Draft::known).cloned();
         };
         let title = Some(info.title.trim().to_owned()).filter(|title| !title.is_empty());
+        // While it isn't known in which clone it works, only its own folder is sure to be the right one.
         let home = self.store.home(session).unwrap_or(&info.directory);
         // A conversation can work in a folder of its project. A thread's worktree goes with its task.
-        // While it isn't known in which clone it works, only its own folder is sure to be the right one.
-        let placed = self.store.projects.is_placed(info);
-        let stays = info.parent.is_none() && (!placed || self.store.projects.around(&info.directory) == home);
+        let stays = info.parent.is_none() && self.store.projects.around(&info.directory) == home;
         let folder = if stays { info.directory.clone() } else { home.to_owned() };
         Some(Known { name: title, folder })
     }

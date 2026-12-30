@@ -1538,6 +1538,9 @@ impl opencode::Computer for Here {
     fn keep(&self, _: &str, _: &str) -> Result<(), String> {
         Ok(())
     }
+    fn checkout_of(&self, _: &str) -> Option<String> {
+        None
+    }
     fn started(&self, _: u32, _: &str) -> Option<types::Time> {
         None
     }

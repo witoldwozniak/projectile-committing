@@ -2767,6 +2767,35 @@ fn git_starts_in_a_folder_without_it_and_what_runs_there_goes_on() {
     assert!(matches!(begin(&mut live), Update::Done(_)), "a second click changes nothing");
 }
 
+/// Only what waits in the very folder is dropped, so nobody has to answer this one first.
+#[test]
+fn a_question_from_a_folder_below_stays_when_git_starts() {
+    let question = json!({"questions": [{"header": "Color", "question": "Which color?",
+        "options": [{"label": "Blue", "description": "Like the sea"}]}]});
+    let question = json!([{"tools": [{"name": "question", "input": question}]}, {"text": "Asked."}]);
+    let mut live = Live::start(&turns("Ask", question), "project", &[("below/notes.md", "# Notes\n")]);
+    std::fs::remove_dir_all(live.project.join(".git")).unwrap();
+    live.stop_server();
+    live.start_server();
+    live.new_window();
+    live.until("the connection", |live| live.told.iter().any(|told| told.update == Update::Connected));
+    let (directory, prompt) = (live.folder(), live.prompt("Ask"));
+    let session = live.begin(types::agents::Place::Folder(format!("{directory}/below")), None, None, prompt);
+    live.until("the question", |live| !live.store.requests().is_empty());
+    let types::Request { id: asked, ask, .. } = live.store.requests()[0].clone();
+    let Ask::Questions(questions) = ask else { panic!("{ask:?}") };
+    live.carry_out(Command::StartGit { directory });
+    assert!(live.project.join(".git").exists());
+    let known = live.ask("GET", &format!("/api/session/{session}/form"), &Value::Null).to_string();
+    assert!(known.contains(&asked), "{known}");
+    let first = &questions.questions[0];
+    let answer = Answer::Answers(json!({ first.key.clone(): first.options[0].value }));
+    live.carry_out(Command::Answer { request: asked, answer });
+    live.until_quiet(&session);
+    let last = replies(&live, &session).last().copied().cloned().expect("a reply");
+    assert_eq!((last.text().as_str(), &last.failure), ("Asked.", &None));
+}
+
 /// An empty list of the server says nothing by itself. The plugin knows the reason.
 #[test]
 fn nothing_changed_is_only_said_when_somebody_could_look() {
