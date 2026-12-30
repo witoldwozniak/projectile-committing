@@ -30,6 +30,11 @@ const NEAR_TOP: f32 = 1500.0;
 const BEHIND: f32 = 400.0;
 /// How many steps of a turn are drawn before one asks for all of them.
 const STEPS: usize = 40;
+/// How many lines of a long message of the person are drawn before one asks for all of it.
+const FOLDED: usize = 20;
+/// How wide words are at most: about 90 letters, which are about half as wide as they are high. Longer lines are hard to
+/// follow. Code and tables can be wider.
+const WIDEST: f32 = 90.0 * 0.48 * text::BODY.size;
 /// Names what the menu of selected words adds.
 const MORE: &str = "more";
 /// The widest that a card gets.
@@ -58,7 +63,7 @@ fn markdown_style(look: &Look, kit: &Kit) -> MarkdownStyle {
     let mut kit = kit.clone();
     kit.c.layer_01 = look.sunken;
     let none = rune::Color::TRANSPARENT;
-    look::markdown(&kit).code_block(none, none).code_block_padding(space::M, space::S)
+    look::markdown(&kit).code_block(none, none).code_block_padding(space::M, space::S).prose_width(WIDEST)
 }
 
 /// The key of the list of the rows in the chat of `session`.
@@ -808,12 +813,39 @@ fn user_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, message: &
         &naming::shown(&message.text),
         false,
     ));
+    // The person knows what they wrote, and the answer to it would stand far below.
+    let room = s.conversation().room(&d.session);
+    let is_mine = said_by(s, d, talk, &message.id) == Some(Author::User);
+    let folds = is_mine && !room.edits.contains_key(&message.id) && is_long(&message.text, room.size.0);
+    let (said, more) = if folds { shortened::<H>(s, d, &message.id, said) } else { (said, None) };
     // On its way it lies over the text box, whose buttons have to work.
     let said = if s.conversation().room(&d.session).flies(&message.id) { said.inert() } else { said };
     let mut inside = vec![heading(s, d, &who, time, &[&message.id]), said];
+    inside.extend(more);
     inside.extend(files);
     inside.extend(below(s, d, &message.id));
     framed(s, d, frame, (&message.id, Some(&message.id), &[]), look::picture(look, &who.name, frame.picture), inside)
+}
+
+/// Whether `words` take more than [`FOLDED`] lines in a chat that is `width` wide.
+fn is_long(words: &str, width: f32) -> bool {
+    // Before the first frame nobody knows the width.
+    let lines =
+        if width > 0.0 { state::height(words, width) / text::BODY.line_height } else { words.lines().count() as f32 };
+    lines > FOLDED as f32
+}
+
+/// The first lines of what a long message says, and the button that opens it.
+fn shortened<H: ConversationHost>(s: &H, d: &Drawing, id: &str, said: El) -> (El, Option<El>) {
+    let (session, fold) = (Rc::clone(&d.session), state::long_fold(id));
+    let open = s.conversation().room(&session).is_open(&fold);
+    let says = if open { "Show less" } else { "Show all of it" };
+    let button = small_button(s.look(), &fold.clone(), says).expanded(open).on_press(move |s: &mut H, _: &mut Tx| {
+        let now = s.clock();
+        s.conversation_mut().room_mut(&session).toggle(&fold, now);
+    });
+    let said = if open { said } else { said.max_h(FOLDED as f32 * text::BODY.line_height).clip_y() };
+    (said, Some(row().pt(space::XS).child(button)))
 }
 
 /// The words of a message of the person, which fly here from where they were written.

@@ -377,6 +377,11 @@ impl Room {
     }
 }
 
+/// The key of a long message of the person, which is open when all of it is drawn.
+pub(crate) fn long_fold(message: &str) -> String {
+    format!("long-{message}")
+}
+
 /// The fold of the reply thread on the message `root`.
 pub(crate) fn thread_fold(root: &str) -> String {
     format!("thread-{root}")
@@ -787,7 +792,7 @@ fn fly<H: ConversationHost>(s: &mut H, tx: &mut Tx) {
 }
 
 /// About how high `words` are among messages that are `width` wide: a letter is about half as wide as it is high.
-fn height(words: &str, width: f32) -> f32 {
+pub(crate) fn height(words: &str, width: f32) -> f32 {
     let beside = 2.0 * space::L + size::PICTURE + space::L;
     let letters = ((width - beside) / (text::BODY.size / 2.0)).max(1.0) as usize;
     let lines: usize = words.lines().map(|line| line.chars().count().div_ceil(letters).max(1)).sum();
@@ -975,7 +980,8 @@ fn sought<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     };
     // In a reply thread, the row of the main chat is the one that the thread is on.
     let around = thread.and_then(|root| page.find(talk, root)).map_or(row, |(row, _)| row);
-    let mut folds: Vec<String> = thread.map(thread_fold).into_iter().collect();
+    // It can be in the part of a long message that isn't drawn.
+    let mut folds: Vec<String> = thread.map(thread_fold).into_iter().chain([long_fold(&message)]).collect();
     if let crate::page::What::Turn(turn) = &row.what
         && turn.answer(talk).is_none_or(|answer| answer.id != message)
     {

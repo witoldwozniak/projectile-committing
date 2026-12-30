@@ -493,6 +493,53 @@ fn the_bar_of_a_long_message_stays_in_sight() {
     assert_eq!(stored(&drawn)["fields"]["emoji"], "\u{1f44d}");
 }
 
+#[test]
+fn a_long_message_of_the_person_is_folded_until_they_ask() {
+    let long = (0..60).map(|at| format!("line {at}\n")).collect::<String>();
+    let short = "One line.";
+    let messages = vec![user("m01", 1, &long), reply("m02", 2, 9, vec![text(&long)]), user("m03", 3, short)];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    drawn.wheel(300.0, 400.0, 9000.0);
+    run(&mut drawn, 60);
+    let high = |drawn: &Runtime<Window>, key: &str| drawn.presented(key).expect("it is drawn").0[3];
+    let folded = high(&drawn, "message-m01");
+    assert!((400.0..600.0).contains(&folded), "{folded}");
+    // Its bar copies all of it, and the answer is never folded.
+    assert!(!has(&drawn, "long-m02") && !has(&drawn, "long-m03"));
+    click(&mut drawn, "long-m01");
+    run(&mut drawn, 60);
+    assert!(high(&drawn, "message-m01") > 1000.0);
+    drawn.wheel(300.0, 400.0, -800.0);
+    run(&mut drawn, 60);
+    click(&mut drawn, "long-m01");
+    run(&mut drawn, 60);
+    assert_eq!(high(&drawn, "message-m01"), folded);
+    // What somebody looks for can be further down in it.
+    drawn.update(|s, tx| {
+        crate::seek(s, &on("m01"));
+        poll(s, tx);
+    });
+    run(&mut drawn, 60);
+    assert!(high(&drawn, "message-m01") > 1000.0);
+}
+
+#[test]
+fn lines_are_no_wider_than_one_can_follow_and_code_is_as_wide_as_the_chat() {
+    let says = format!("{}\n\n- {0}\n\n```\n{}\n```\n", "The lamp is lit from dusk on. ".repeat(20), "x".repeat(400));
+    let messages = vec![user("m01", 1, "Go."), reply("m02", 2, 9, vec![text(&says)])];
+    let mut drawn = drawn_as(with(Look::dark(), messages, Vec::new()), (1600.0, 900.0), draw);
+    run(&mut drawn, 60);
+    let elements = drawn.elements();
+    let wide = |starts: &str| {
+        let one = elements.iter().find(|one| one.text.as_deref().is_some_and(|text| text.starts_with(starts)));
+        one.expect("it is drawn").rect[2]
+    };
+    assert!((600.0..720.0).contains(&wide("The lamp")), "{}", wide("The lamp"));
+    let code = elements.iter().find(|one| one.key.as_deref() == Some("code-0")).expect("it is drawn").rect[2];
+    assert!(code > 1300.0, "{code}");
+}
+
 /// A table opens downward, and must not fall behind its rows.
 #[test]
 fn a_fast_table_is_never_far_behind() {
