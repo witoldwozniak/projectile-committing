@@ -147,24 +147,24 @@ impl Projects {
     }
 
     fn tell_apart(&mut self) {
-        let mut named: HashMap<&str, Vec<&String>> = HashMap::new();
+        let mut named: HashMap<String, Vec<&String>> = HashMap::new();
         for home in &self.order {
-            named.entry(self.short_name(home)).or_default().push(home);
+            named.entry(self.short_name(home).to_lowercase()).or_default().push(home);
         }
-        let alike = named.into_iter().filter(|(_, homes)| homes.len() > 1);
-        let told = alike.flat_map(|(name, homes)| {
-            let above = |home: &str| {
-                folder(home.trim_end_matches('/').rsplit_once('/').map_or("", |(above, _)| above)).to_owned()
-            };
+        let above = |home: &str| {
+            let above = home.trim_end_matches('/').rsplit_once('/').map_or("", |(above, _)| above);
+            folder(above).to_owned()
+        };
+        let mut told = HashMap::new();
+        for homes in named.into_values().filter(|homes| homes.len() > 1) {
             // The folder above says it, unless that has the same name too.
             let several: HashSet<String> = homes.iter().map(|home| above(home)).collect();
-            let short = several.len() == homes.len();
-            homes.into_iter().map(move |home| {
-                let place = if short { above(home) } else { home.clone() };
-                (home.clone(), format!("{name} ({place})"))
-            })
-        });
-        self.told_apart = told.collect();
+            for home in &homes {
+                let place = if several.len() == homes.len() { above(home) } else { (*home).clone() };
+                told.insert((*home).clone(), format!("{} ({place})", self.short_name(home)));
+            }
+        }
+        self.told_apart = told;
     }
 }
 

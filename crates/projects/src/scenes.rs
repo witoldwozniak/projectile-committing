@@ -153,6 +153,13 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/waiting", "The palette while a question waits", (1300.0, 600.0), waiting, draw),
         Scene::new("projects/search", "The search", (1300.0, 800.0), search, draw),
         Scene::new(
+            "projects/clones",
+            "Two clones of one repository, and a chat in a worktree of one",
+            WINDOW,
+            clones,
+            draw,
+        ),
+        Scene::new(
             "projects/removed",
             "A project was taken off the list while agents work there",
             WINDOW,
@@ -576,6 +583,25 @@ fn unfolded(look: Look) -> Window {
     let mut stage = project(look);
     beside(&stage, 700.0);
     stage.part.channels_over = Some(stage.place());
+    stage
+}
+
+/// The harness has one project for both, in the folder of the first one.
+pub(crate) fn clones(look: Look) -> Window {
+    let mut stage = start(look);
+    let of = stage.store.sessions().find(|info| info.directory == "/work/garden").expect("it is in the sample").clone();
+    let at = |id: &str, title: &str, directory: &str| types::Session {
+        id: id.into(),
+        title: title.into(),
+        directory: directory.into(),
+        checkout: Some("/copies/garden".into()),
+        ..of.clone()
+    };
+    stage.hear(Update::Session(Box::new(at("ses_copy", "coordinator", "/copies/garden"))));
+    stage.hear(Update::Session(Box::new(at("ses_tree", "paths", "/trees/garden-paths"))));
+    stage.arrange();
+    stage.place = Place::Session("ses_tree".into());
+    poll(&mut stage, &mut Tx::default());
     stage
 }
 

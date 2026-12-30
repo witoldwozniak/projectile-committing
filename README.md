@@ -147,7 +147,8 @@ none of this was tried for real:
 
 ## Known limits
 
-- Only the newest 500 conversations are listed, and only projects that have one of them.
+- Only the newest 500 conversations are listed. The list of projects has those that have one of them, and those that you
+  added with "+".
 - The search looks through the conversations that you opened since the window started.
 - A new conversation starts with OpenCode's default model, unless the settings name another.
 - A PDF can be read, searched and copied from, and not changed.

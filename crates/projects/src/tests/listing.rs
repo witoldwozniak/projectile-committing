@@ -204,3 +204,22 @@ fn the_picture_that_the_user_chose_comes_first() {
     poll(&mut stage, &mut Tx::default());
     assert_eq!(shown(&stage), Some(own));
 }
+
+/// The harness has one project for all clones. An agent that works in one must not look as if it worked in the other.
+#[test]
+fn two_clones_are_told_apart_and_a_chat_names_a_folder_that_is_not_its_projects() {
+    let mut drawn = drawn(crate::scenes::clones(Look::dark()));
+    let name = |drawn: &Runtime<Window>, home: &str| drawn.state.store.projects.name(home).to_owned();
+    assert_eq!(name(&drawn, "/work/garden"), "Garden (work)");
+    assert_eq!(name(&drawn, "/copies/garden"), "garden (copies)");
+    let ours = |s: &Window, home: &str| -> Vec<String> {
+        s.store.conversations(home).iter().map(|info| info.id.clone()).collect()
+    };
+    assert_eq!(ours(&drawn.state, "/copies/garden").len(), 2);
+    assert!(!ours(&drawn.state, "/work/garden").iter().any(|id| id == "ses_copy" || id == "ses_tree"));
+    let said = words(&mut drawn);
+    assert!(said.contains("in garden-paths"), "{said}");
+    drawn.update(|s, tx| s.go(Place::Session("ses_copy".into()), tx));
+    drawn.frame(1.0 / 60.0);
+    assert!(drawn.presented("works-in").is_none(), "it is the project's own folder");
+}
