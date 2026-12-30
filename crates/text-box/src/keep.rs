@@ -363,9 +363,17 @@ pub fn save<H: TextBoxHost>(s: &mut H) {
     }
 }
 
+/// How it is said that what was written can't be kept. The window takes that back once [`unkept`] says nothing any more.
+pub const UNKEPT: &str = "What you write isn't kept for the time after this window closes.";
+
+/// Why what was written can't be kept, for as long as that is so.
+pub fn unkept(state: &crate::State) -> Option<&str> {
+    state.keeping.failed.as_deref()
+}
+
 fn failed<H: TextBoxHost>(s: &mut H, why: String) {
     if s.text_box_mut().keeping.failed.replace(why.clone()).as_ref() != Some(&why) {
-        s.say(format!("What you write isn't kept for the time after this window closes. {why}"));
+        s.say(format!("{UNKEPT} {why}"));
     }
 }
 

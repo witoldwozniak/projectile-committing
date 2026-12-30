@@ -1,7 +1,7 @@
 // The examples in format/display, tried in their order on OpenCode itself. The window's tests read the same files.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { TestServer } from "../test-server.ts"
 
@@ -31,6 +31,27 @@ test("the plugin answers as the format says", async () => {
 		const text = (await answer.text()).replaceAll(server.home, "/work/lighthouse")
 		expect({ name, status: answer.status, body: JSON.parse(text) }).toMatchObject({ name, ...response })
 	}
+})
+
+test("a folder is made, a file in it gets another name with its tab, and both go to the trash and back", async () => {
+	const call = async (name: string) => {
+		const { request, response } = await Bun.file(join(import.meta.dir, `../../../format/display/${name}.json`)).json()
+		const answer = await server.call("POST", request.path.replace(/^\/api\//, "").replace(encodeURIComponent("/work/lighthouse"), encodeURIComponent(server.home)), request.body)
+		return { answer: { status: answer.status, body: await answer.json() }, response }
+	}
+	const canvas = async (method: string, input: object) => (await server.call("POST", `rpc/command-center.canvas/${method}?location%5Bdirectory%5D=${encodeURIComponent(server.home)}`, { input })).json()
+	const made = await call("folder")
+	expect(made.answer).toEqual(made.response)
+	writeFileSync(join(server.home, "docs/bells/ring.md"), "Ding")
+	await canvas("show", { session: "ses_lighthouse", item: { kind: "file", path: "docs/bells/ring.md" }, beside: false })
+	const renamed = await call("rename")
+	expect(renamed.answer).toEqual(renamed.response)
+	expect(JSON.stringify(await canvas("read", { session: "ses_lighthouse" }))).toContain('"docs/bells/ding.md"')
+	const { answer } = await call("delete")
+	expect(existsSync(join(server.home, "docs/bells"))).toBe(false)
+	const { id } = answer.body.output
+	expect(await canvas("back", { session: "ses_lighthouse", id })).toEqual({ output: { path: "docs/bells" } })
+	expect(readFileSync(join(server.home, "docs/bells/ding.md"), "utf8")).toBe("Ding")
 })
 
 test("what is taken back is in the trash under the name that comes back", async () => {

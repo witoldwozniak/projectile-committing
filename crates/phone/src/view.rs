@@ -201,6 +201,7 @@ fn chat(s: &App) -> El {
         .child(look::line_across(look))
         .child(conversation::view(s, session))
         .children(trouble.map(|(at, words)| alert(s, &format!("chat-trouble-{at}"), words)))
+        .children(approvals::threads(s, session, &directory))
         .child(foot)
 }
 

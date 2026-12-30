@@ -48,7 +48,7 @@ mod written;
 
 pub use choice::{leads, now as choice};
 pub use draft::{Draft, Known, Picked, Unsent};
-pub use keep::{Broken, restore, save};
+pub use keep::{Broken, UNKEPT, restore, save, unkept};
 pub use menu::{Kind, is_open, open};
 pub use provider::is_there as has_provider;
 pub use queue::left;
@@ -770,6 +770,18 @@ fn below<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
 /// Puts something behind what is in the text box of `session`.
 pub fn insert<H: TextBoxHost>(s: &mut H, session: &str, insert: Insert, _: &mut Tx) {
     commands::insert(s, session, insert, None);
+}
+
+/// Takes out again what [`insert`] put there, unless the person has changed it.
+pub fn take_out<H: TextBoxHost>(s: &mut H, session: &str, inserted: &Insert) {
+    if let Some(draft) = s.text_box_mut().draft_mut(session) {
+        match inserted {
+            Insert::Text(words) => draft.take_out_words(words),
+            Insert::Attachment(file) => draft.take_out_file(file),
+            // Nobody takes these out.
+            Insert::File(_) | Insert::Comment { .. } => {}
+        }
+    }
 }
 
 /// The same for something about the thread `about`, which has no text box itself. It begins with the thread's name.

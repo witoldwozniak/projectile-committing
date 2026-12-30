@@ -39,7 +39,9 @@ mode, whose rules may ask about all files and name none, what the user allows fo
 The same holds for a change of what makes a program run, or says what agents may do, when somebody only opens the project or asks
 Git about it (`RUNS` in `contents.ts`, and the rules for `edit` in both modes): anything in a `.git` folder, a `.git` file, a folder whose
 name ends with `.git`, `opencode.json`, and the folders `.opencode`, `.claude` and `.agents`, wherever they are in the project. Reading
-them is free. It holds in a conversation without a mode too: only full access lets an agent change them by itself.
+them is free, except Git's own settings (`.git/config`, also of submodules, worktrees and bare repositories), where the address of a remote
+can hold a password: these ask like an `.env`, in both modes. In a conversation without a mode reading them stays free, but a change is
+asked about there too: only full access lets an agent make one by itself.
 
 ## What stays open
 

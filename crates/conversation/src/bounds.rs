@@ -15,10 +15,19 @@ const DEEPEST: usize = 6;
 /// How many joined emoji stand together without a gap. The time to draw them grows with the square of their number.
 const JOINED: usize = 100;
 
-/// `source` as it is drawn: without marks that pile up on a letter, with no quote deeper than there is room for, and with
-/// gaps that nobody sees in endless rows of emoji.
+/// `source` as it is drawn: like [`plain`], and with no quote deeper than there is room for.
 pub(crate) fn within(source: &str) -> Cow<'_, str> {
-    [look::unpiled, shallow, gapped].into_iter().fold(Cow::Borrowed(source), |source, bound| match source {
+    bounded_by(&[look::unpiled, shallow, gapped], source)
+}
+
+/// Words that aren't Markdown as they are drawn: without marks that pile up on a letter, and with gaps that nobody sees in
+/// endless rows of emoji.
+pub(crate) fn plain(source: &str) -> String {
+    bounded_by(&[look::unpiled, gapped], source).into_owned()
+}
+
+fn bounded_by<'a>(bounds: &[for<'b> fn(&'b str) -> Cow<'b, str>], source: &'a str) -> Cow<'a, str> {
+    bounds.iter().fold(Cow::Borrowed(source), |source, bound| match source {
         Cow::Borrowed(source) => bound(source),
         Cow::Owned(source) => Cow::Owned(bound(&source).into_owned()),
     })
@@ -243,7 +252,8 @@ mod tests {
     fn endless_joined_emoji_get_gaps_between_them_and_nothing_else_does() {
         for one in ["👩‍👩‍👧‍👦", "🇵🇱", "👦🏽", "❤\u{fe0f}‍🔥", "👩‍👩‍👧‍👦🏽🇵🇱😂"]
         {
-            for around in ["", "a", "🇵🇱"] {
+            // With a skin tone before it, the hundredth sign is in the middle of a flag.
+            for around in ["", "a", "🇵🇱", "👦🏽"] {
                 let row = around.to_owned() + &one.repeat(1000);
                 let drawn = within(&row);
                 let parts: Vec<&str> = drawn.split('\u{200b}').collect();

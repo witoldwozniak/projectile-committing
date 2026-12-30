@@ -409,10 +409,55 @@ fn no_message_covers_another_or_leaves_the_window() {
 /// Rune takes a time that grows with the square of their number: without a gap, these take more than ten seconds.
 #[test]
 fn many_joined_emoji_dont_hold_up_the_window() {
-    let messages = vec![user("m01", 1, "x"), reply("m02", 2, 9, vec![text(&"👩‍👩‍👧‍👦🏽🇵🇱".repeat(20_000))])];
-    let begun = std::time::Instant::now();
-    run(&mut open(with(Look::dark(), messages, Vec::new())), 2);
-    assert!(begun.elapsed().as_secs_f64() < 5.0, "{:?}", begun.elapsed());
+    let row = "👩‍👩‍👧‍👦🏽🇵🇱".repeat(20_000);
+    let said = types::Step {
+        output: row.clone(),
+        error: Some(row.clone()),
+        ..step("a", "light_lamp", &row, StepState::Failed)
+    };
+    let other = types::Step { error: Some(row.clone()), ..step("b", "light_lamp", "", StepState::Failed) };
+    let thought = Part::Reasoning { text: row.clone(), started: START, completed: Some(START) };
+    for part in [text(&row), Part::Step(Box::new(said)), Part::Step(Box::new(other)), thought] {
+        let messages = vec![user("m1", 1, "x"), reply("m2", 1, 1, vec![part])];
+        let mut s = with(Look::dark(), messages, Vec::new());
+        let folds = ["turn-m1".to_owned(), format!("step-{ROOM}-a"), "thought-m2-0".into()];
+        s.part.room_mut(ROOM).open.extend(folds);
+        let begun = std::time::Instant::now();
+        run(&mut open(s), 2);
+        assert!(begun.elapsed().as_secs_f64() < 5.0, "{:?}", begun.elapsed());
+    }
+}
+
+#[test]
+fn the_bar_of_a_long_message_stays_in_sight() {
+    let long = (0..120).map(|at| format!("Paragraph {at} of the guide.\n\n")).collect::<String>();
+    let messages = vec![user("m01", 1, "Everything, please."), reply("m02", 2, 9, vec![text(&long)])];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    let bar = |drawn: &Runtime<Window>| {
+        let elements = drawn.elements();
+        let bar = elements.iter().find(|one| one.key.as_deref().is_some_and(|key| key.starts_with("bar-")));
+        bar.expect("it shows").rect
+    };
+    let list = drawn.presented(&format!("rows-{ROOM}")).unwrap().0;
+    assert!(list[1] < -1000.0, "it doesn't fit: {list:?}");
+    drawn.pointer_move(300.0, 400.0);
+    run(&mut drawn, 60);
+    let [_, y, _, high] = bar(&drawn);
+    assert!(y >= 0.0 && y + high < 80.0, "{y}");
+    // On the way up it stays there until the message begins further down, and then stands at its beginning again.
+    let mut lowest = 0_f32;
+    for _ in 0..200 {
+        drawn.wheel(300.0, 400.0, 40.0);
+        run(&mut drawn, 2);
+        let [_, y, ..] = bar(&drawn);
+        assert!(y >= 0.0, "{y}");
+        lowest = lowest.max(y);
+    }
+    let begins = drawn.presented("message-turn-m01").unwrap().0[1];
+    assert!(lowest > 80.0 && (lowest - begins).abs() < 40.0, "{lowest}, {begins}");
+    press(&mut drawn, "turn-m01", "yes-m02");
+    assert_eq!(stored(&drawn)["fields"]["emoji"], "\u{1f44d}");
 }
 
 /// A table opens downward, and must not fall behind its rows.
@@ -1738,6 +1783,71 @@ fn rewinding_gives_back_the_files_of_the_message_with_its_words() {
     // One without its content can't be sent again, so that is said.
     let done = back("", &[file("lost.png", None)], "Its files come back");
     assert!(matches!(&done[..], [Done::Said(says)] if says.contains("lost.png")), "{done:?}");
+}
+
+/// Otherwise they stand in the conversation and in the text box, and are sent twice.
+#[test]
+fn what_a_rewind_gave_back_goes_when_the_messages_come_back() {
+    let words = |text: &str| host::Insert::Text(text.into());
+    let given = words("We changed the map format today. Your map view reads the old one.");
+    for sent in [false, true] {
+        let mut drawn = all_of_m08();
+        click(&mut drawn, "do-rewind-m08");
+        run(&mut drawn, 60);
+        click(&mut drawn, "rewind-files");
+        drawn.update(|s, tx| tell(s, Update::Done(Ticket(1)), tx));
+        assert_eq!(drawn.state.done.last(), Some(&Done::Inserted(ROOM.into(), given.clone())));
+        if sent {
+            // What stood in the text box is gone, and what is written there since is something else.
+            drawn.update(|s, tx| tell(s, Update::Sent { session: ROOM.into(), message: "msg_new".into() }, tx));
+        }
+        drawn.state.done.clear();
+        drawn.update(|s, tx| {
+            crate::actions::undo_rewind(s, ROOM);
+            assert!(!s.done.iter().any(|done| matches!(done, Done::TookOut(..))), "the harness may refuse it");
+            tell(s, Update::Done(Ticket(s.done.len() as u64)), tx);
+        });
+        let took = drawn.state.done.iter().any(|done| *done == Done::TookOut(ROOM.into(), given.clone()));
+        assert_eq!(took, !sent, "{:?}", drawn.state.done);
+    }
+}
+
+/// Another window, or the phone, sends a message: then what was hidden is gone, and the words here are the only ones.
+#[test]
+fn what_a_rewind_gave_back_stays_when_its_message_went_for_good() {
+    let rewound = |s: &mut Window, to: Option<&str>, tx: &mut Tx| {
+        let known = s.store().session(ROOM).unwrap().clone();
+        tell(s, Update::Session(Box::new(types::Session { rewound_to: to.map(str::to_owned), ..known })), tx);
+    };
+    // Whether the news that nothing is hidden any more comes before the own step is done, after it, or from another window.
+    for case in ["before", "after", "elsewhere", "refused"] {
+        let mut drawn = all_of_m08();
+        click(&mut drawn, "do-rewind-m08");
+        run(&mut drawn, 60);
+        click(&mut drawn, "rewind-files");
+        drawn.update(|s, tx| {
+            tell(s, Update::Done(Ticket(1)), tx);
+            // One that is late says how it was before.
+            rewound(s, None, tx);
+            rewound(s, Some("m08"), tx);
+            if case == "elsewhere" {
+                rewound(s, None, tx);
+            }
+            s.done.clear();
+            crate::actions::undo_rewind(s, ROOM);
+            let ticket = Ticket(s.done.len() as u64);
+            if case == "before" || case == "refused" {
+                rewound(s, None, tx);
+            }
+            if case == "refused" {
+                tell(s, Update::Refused { ticket, why: Refusal::Failed("Gone.".into()) }, tx);
+                crate::actions::undo_rewind(s, ROOM);
+            }
+            tell(s, Update::Done(Ticket(s.done.len() as u64)), tx);
+        });
+        let took = drawn.state.done.iter().any(|done| matches!(done, Done::TookOut(..)));
+        assert_eq!(took, ["before", "after"].contains(&case), "{case}: {:?}", drawn.state.done);
+    }
 }
 
 /// Refuses the last command, because it would overwrite files.
