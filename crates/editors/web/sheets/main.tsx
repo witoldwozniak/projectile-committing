@@ -29,12 +29,10 @@ const book = () => api.getActiveWorkbook()!
 let changedByUser = false
 
 /** What the file has for formulas that Univer can't calculate. */
-let stored: Stored
-/** The file as it was shown last. */
-let shown: IWorkbookData | undefined
+let stored: Stored | undefined
 
 /** The whole file as it is saved. */
-const saved = () => stored.fill(book().save() as Book) as IWorkbookData
+const saved = () => stored!.fill(book().save() as Book) as IWorkbookData
 
 type Cells = Record<string, Record<string, ICellData | null> | undefined>
 
@@ -56,9 +54,7 @@ const changed = connect({
       at = { sheet: sheet.getSheetId(), range: sheet.getActiveRange()?.getA1Notation(), row, column }
       api.disposeUnit(book().getId())
     }
-    const copy = structuredClone(data) as IWorkbookData
-    stored = new Stored(copy as Book, first ? undefined : (shown as Book))
-    shown = copy
+    stored = new Stored(structuredClone(data) as Book, stored)
     changedByUser = false
     api.createWorkbook({ locale: LocaleType.EN_US, ...data })
     // Where the user was.
