@@ -134,6 +134,8 @@ pub(crate) enum Way {
         words: Option<String>,
         /// Shared, because a question about the step has it in each of its buttons.
         attached: Arc<[Attachment]>,
+        /// `/rewind` in the text box asked for it. The text box also asks the user what `/rewind` can't do without them.
+        typed: bool,
     },
     Forth,
 }
@@ -604,6 +606,7 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             }
             if let Some((step, Refusal::Overwrites { why, files, unclear, stays, nothing })) = step.zip(Some(why))
                 && s.on_screen(&step.session)
+                && !matches!(step.way, Way::Back { typed: true, .. })
             {
                 let session = step.session.clone();
                 let asks = Asks {

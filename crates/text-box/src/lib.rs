@@ -246,6 +246,10 @@ pub trait TextBoxHost: Host {
         None
     }
 
+    /// `/rewind` goes back to the message `to` with the command `ticket`. Whoever knows who said it puts its words and files
+    /// into the text box once that is done.
+    fn goes_back(&mut self, _session: &str, _to: &str, _files: bool, _ticket: Ticket) {}
+
     /// The message `message` of `session` went out. `from_field`: it left the text box just now, whose key is `text-box-` and
     /// the session. Others waited above it, and can go out by themselves, also in a conversation that isn't on screen.
     fn sent(&mut self, _session: &str, _message: &str, _from_field: bool, _tx: &mut Tx) {}

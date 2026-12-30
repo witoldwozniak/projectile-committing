@@ -1241,6 +1241,61 @@ fn a_question_about_files_is_not_said_twice() {
     assert_eq!(asks(true).as_deref(), Some("Files."));
 }
 
+/// As "Rewind to here" at the message does, and "Bring them back" takes it out again.
+#[test]
+fn rewind_in_the_text_box_gives_the_message_back() {
+    let mut app = app();
+    exists(&mut app);
+    let session = app.open.clone();
+    let picture = types::Attachment { name: "map.png".into(), mime: "image/png".into(), data: Some("TWFw".into()) };
+    let said = types::UserMessage {
+        id: "msg_1".into(),
+        created: Some(1),
+        text: "Paint the lamp.".into(),
+        files: vec![picture.clone()],
+        ..Default::default()
+    };
+    let messages = vec![types::Message::User(said)];
+    app.store.apply(Update::Messages { session: session.clone(), messages, older: false });
+    let mut drawn = host::draw(app, (1400.0, 900.0), crate::view::view);
+    let press = |drawn: &mut rune::Runtime<App>, key: rune::Key| {
+        let key = rune::KeyEvent { key, mods: rune::Mods::NONE };
+        drawn.key(key.clone());
+        drawn.key_up(key);
+        (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    };
+    drawn.update(|app, tx| {
+        app.page = Page::Talk;
+        text_box::insert(app, ROOT, host::Insert::Text("Mine".into()), tx);
+        app.text_box.state.draft_mut(ROOT).unwrap().edit = TextEdit::new("/rewind");
+        app.text_box.state.draft_mut(ROOT).unwrap().edit.focused = true;
+    });
+    drawn.frame(1.0);
+    (0..3).for_each(|_| press(&mut drawn, rune::Key::Enter));
+    let draft = |drawn: &rune::Runtime<App>| {
+        let draft = drawn.state.text_box.state.draft(ROOT).unwrap();
+        (draft.edit.text.clone(), draft.files.len())
+    };
+    assert_eq!(draft(&drawn), (String::new(), 0), "it may still be refused");
+    let hear = |drawn: &mut rune::Runtime<App>| {
+        // The ticket of the step isn't known here, and there aren't many.
+        drawn.update(|app, tx| (0..1000).for_each(|ticket| app.hear(&Update::Done(types::Ticket(ticket)), tx)));
+        drawn.frame(1.0);
+    };
+    hear(&mut drawn);
+    assert_eq!(draft(&drawn), ("Paint the lamp.".to_owned(), 1));
+    drawn.update(|app, tx| {
+        let known = app.store.session(ROOT).unwrap().clone();
+        let hidden = Update::Session(Box::new(types::Session { rewound_to: Some("msg_1".into()), ..known }));
+        app.store.apply(hidden.clone());
+        app.hear(&hidden, tx);
+    });
+    (0..3).for_each(|_| _ = drawn.frame(1.0));
+    host::click(&mut drawn, "undo-rewind-ses_root");
+    hear(&mut drawn);
+    assert_eq!(draft(&drawn), (String::new(), 0));
+}
+
 #[test]
 fn messages_that_could_not_be_read_again_are_said_to_be_missing() {
     let (mut app, asked) = asking();

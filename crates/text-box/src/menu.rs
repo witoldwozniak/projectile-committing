@@ -602,6 +602,7 @@ pub(crate) fn act<H: TextBoxHost>(s: &mut H, session: &str, does: Does, tx: &mut
         Does::Rewind(to, files, overwrite) => {
             let session = session.to_owned();
             let ticket = s.send(Ask::Rewind { session: session.clone(), to: to.clone(), files, overwrite });
+            s.goes_back(&session, &to, files, ticket);
             s.text_box_mut().asked.insert(ticket, Asked::Rewind { session, to });
         }
         Does::Steer(now) => submit::steer(s, session, now, tx),
