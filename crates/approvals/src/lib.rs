@@ -14,7 +14,7 @@ use std::time::Duration;
 use host::{Field, Host, Insert, Place, Scene};
 use look::{Ringed as _, corner, space, text};
 use question::Given;
-use rune::{El, Key, KeyEvent, PresentedOutcome, PressActivation, Tx, col, row};
+use rune::{El, KeyEvent, PresentedOutcome, PressActivation, Tx, col, row};
 use rune_core::time::Instant;
 use types::{Answer, Ask, Automation, Command, Fits, Questions, Refusal, Request, Ticket, Update, UsedUpBy, tracker};
 
@@ -561,9 +561,9 @@ fn asks<H: ApprovalsHost>(s: &H, session: &str, request: &Request, verb: &str, w
     let name = asker(s, request);
     // A thread's request also stands in the conversation that started it.
     let thread = request.session.as_deref().filter(|asker| *asker != session);
-    let thread = thread.map(|thread| card::words(look, format!("in # {}", card::plain(&s.name(thread)))).shrink());
+    let thread = thread.map(|thread| card::words(look, format!("in # {}", card::name(&s.name(thread)))).shrink());
     let color = look.tint(&name).name;
-    let name = card::title(look, card::plain(&name)).color(color);
+    let name = card::title(look, card::name(&name)).color(color);
     row()
         .w_full()
         .shrink_by(0.0)
@@ -627,6 +627,13 @@ fn open_always<H: ApprovalsHost>(s: &mut H, session: &str, request: &str, open: 
     // Where it was scrolled to before says nothing.
     state.ends.remove(&format!("covers-{request}"));
     state.unread();
+    await_frame(s, tx);
+}
+
+/// Escape goes back from what "Always allow" of `request` covers.
+fn close_always<H: ApprovalsHost>(s: &mut H, request: &str, tx: &mut Tx) {
+    s.approvals_mut().always.take_if(|open| open == request);
+    s.approvals_mut().unread();
     await_frame(s, tx);
 }
 
@@ -987,7 +994,7 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         );
         *turn = next;
     }
-    // Out of sight, it would take the next Escape from something else.
+    // Whoever comes back to it reads the request first.
     let is_shown =
         |open: &str| places.values().any(|one| one.request.as_ref().is_some_and(|request| request.id == open));
     always.take_if(|open| !is_shown(open));
@@ -1066,11 +1073,6 @@ fn ask_for_models<H: ApprovalsHost>(s: &mut H) {
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.
-pub fn key<H: ApprovalsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key != Key::Escape || s.approvals_mut().always.take().is_none() {
-        return false;
-    }
-    s.approvals_mut().unread();
-    await_frame(s, tx);
-    true
+pub fn key<H: ApprovalsHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
+    false
 }

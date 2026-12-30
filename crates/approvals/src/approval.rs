@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use types::{Answer, Approval, Automation, Change, ChangeKind, Fits, Item, Moved, Request, Runs};
 
 use crate::card::{self, Card};
-use crate::{ApprovalsHost, Outdated, asks, give, open_always, usable};
+use crate::{ApprovalsHost, Outdated, asks, close_always, give, open_always, usable};
 
 /// How tall the commands get before they scroll, and what the buttons cover.
 const COMMANDS: f32 = 250.0;
@@ -48,20 +48,17 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     let outdated = s.approvals().outdated.get(id).cloned().unwrap_or_default();
     let is_outdated = !outdated.files.is_empty();
     let files = outdated.files.join(", ");
-    let names = card::plain(&files);
+    let names = card::name(&files);
     // Its name as it is, also when it is long: a server for tools can name them as it likes.
-    let tool = || card::code(look, &approval.action).shrink().px(space::XS).fill(look.selected).radius(corner::ROW);
+    let tool = || {
+        card::code(look, &card::name(&approval.action)).shrink().px(space::XS).fill(look.selected).radius(corner::ROW)
+    };
     let (verb, tool) = match (&approval.automation, types::wants(&approval.action)) {
         (Some(automation), _) => (format!("wants to {}", automation.wants()), None),
         (None, Some((_, alone))) => (format!("wants to {alone}"), None),
         (None, None) => ("wants to use".to_owned(), Some(tool())),
     };
     card.head(s, asks(s, session, request, &verb, tool));
-    // The agent's own words for it. What will run stands below them.
-    if let Some(title) = title(approval) {
-        card.add(card::title(look, card::plain(title)).shrink_by(0.0));
-    }
-
     // It is one text to scroll, so nothing of it can be missed.
     let made;
     let evidence = match s.approvals().evidence(session) {
@@ -74,16 +71,22 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     };
     let amount = if evidence.whole { " in all" } else { " here" };
     card.long(s, "commands", COMMANDS, &(evidence.amount.clone() + amount), evidence.view::<H>(look, id));
+    // The agent's own words for it, below what will run and quieter. They must not pass for the app's: whoever talked the agent into
+    // something wrote them too.
+    if let Some(title) = title(approval) {
+        let says = card::note(look, format!("The agent says: “{}”", card::plain(title)));
+        card.add(says.max_lines(2).shrink_by(0.0));
+    }
 
     let store = s.store();
     let of_thread = request.session.as_deref().and_then(|asker| store.session(asker)).map(|asker| &*asker.directory);
     let (says, color) = match (approval.folder.as_deref(), of_thread) {
         (Some(folder), Some(own)) if folder != own => {
-            (format!("In another folder: {}", card::plain(folder)), look.waits)
+            (format!("In another folder: {}", card::name(folder)), look.waits)
         }
-        (Some(folder), _) | (None, Some(folder)) => (format!("In {}", card::plain(folder)), look.muted),
+        (Some(folder), _) | (None, Some(folder)) => (format!("In {}", card::name(folder)), look.muted),
         (None, None) => match &request.directory {
-            Some(folder) => (format!("In {}", card::plain(folder)), look.muted),
+            Some(folder) => (format!("In {}", card::name(folder)), look.muted),
             None => ("The folder isn't known yet".to_owned(), look.waits),
         },
     };
@@ -97,7 +100,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     };
     let mut facts = Vec::new();
     if let Some(automation) = &approval.automation {
-        let when = automation.when.as_deref().map_or_else(|| "Not known".to_owned(), card::plain);
+        let when = automation.when.as_deref().map_or_else(|| "Not known".to_owned(), card::name);
         facts.push(fact("When", card::note(look, when).color(look.waits)));
     }
     let known = approval.step.is_some();
@@ -147,6 +150,11 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     if open {
         facts.push(fact("Always allow", covers(s, request, approval)));
     }
+    let rejects = "Rejects this and the agent's other requests that came with it. The agent stops.";
+    // A finger never sees the hint on the button.
+    if look.icon >= look::size::TOUCH && !open {
+        facts.push(fact("Reject", card::note(look, rejects).color(look.text)));
+    }
     if !facts.is_empty() {
         card.long(s, "covers", COVERS, "", col().w_full().shrink_by(0.0).gap(space::S).children(facts));
     }
@@ -168,9 +176,11 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     };
     if open {
         let always = answer("always", "Always allow", Answer::Always);
-        return card.view::<H>(vec![shows("back", "Back", false), always]);
+        let request = id.to_owned();
+        // An agent that asks is at work, and otherwise the text box hears Escape and stops it.
+        let back = move |s: &mut H, tx: &mut Tx| close_always(s, &request, tx);
+        return card.view::<H>(vec![shows("back", "Back", false), always]).on_escape(back);
     }
-    let rejects = "Rejects this and the agent's other requests that came with it. The agent stops.";
     let mut buttons = vec![answer("reject", "Reject", Answer::Reject).help(rejects)];
     if is_outdated {
         let words = format!("{} changed since you read it. Read it again before you change it.", files);
@@ -197,7 +207,7 @@ fn title(approval: &Approval) -> Option<&str> {
 /// What a shell calls that.
 const TITLE: &str = "description";
 
-/// A longer one would push the command away from the top, so it stands below it with the rest of what was asked.
+/// A longer one stands with the rest of what was asked, and scrolls with it.
 const LONGEST: usize = 120;
 
 /// Whether `resources` say something that `line` doesn't: OpenCode leaves out what stands around the commands of a line, such as a
@@ -343,21 +353,37 @@ fn runs_of(look: &Look, words: &str) -> Vec<El> {
 const TINT: f32 = 0.12;
 
 /// The change without the two lines on top that only name the file once more, some by its full path.
-fn without_index(patch: &str) -> &str {
-    let rest = patch.strip_prefix("Index: ").and_then(|rest| rest.split_once('\n')).map(|(_, rest)| rest);
-    let rest = rest.and_then(|rest| rest.split_once('\n')).filter(|(line, _)| line.chars().all(|c| c == '='));
+fn without_index<'a>(patch: &'a str, path: &str) -> &'a str {
+    let is_line = |line: &str| line.chars().all(|c| c == '=');
+    let rest = patch.strip_prefix("Index: ").and_then(|named| {
+        let rests = after_name(named, path).filter_map(|(_, rest)| rest.strip_prefix('\n')?.split_once('\n'));
+        // The name can be another one than the path, such as where a file was before.
+        let first = named.split_once('\n').and_then(|(_, rest)| rest.split_once('\n'));
+        rests.chain(first).find(|(line, _)| is_line(line))
+    });
     let patch = rest.map_or(patch, |(_, rest)| rest);
     patch.strip_suffix('\n').unwrap_or(patch)
 }
 
 /// The change without the names of the file on top, unless they say something else than what stands above it already.
 fn without_names<'a>(patch: &'a str, path: &str, moves: &[Moved]) -> &'a str {
-    let line = |text: &'a str, sign: &str| text.strip_prefix(sign)?.split_once('\n');
-    let Some((old, rest)) = line(patch, "--- ") else { return patch };
-    let Some((new, rest)) = line(rest, "+++ ") else { return patch };
-    let is = |name: &str| old == name || old.replace('\\', "/").ends_with(&format!("/{}", name.replace('\\', "/")));
     let moved = moves.iter().find(|moved| moved.to == path);
-    if old == new && is(moved.map_or(path, |moved| &moved.from)) { rest } else { patch }
+    let Some(old) = patch.strip_prefix("--- ") else { return patch };
+    let names = after_name(old, moved.map_or(path, |moved| &moved.from));
+    let same = |(old, rest): (&str, &'a str)| rest.strip_prefix("\n+++ ")?.strip_prefix(old)?.strip_prefix('\n');
+    names.filter_map(same).next().unwrap_or(patch)
+}
+
+/// What stands behind `name` at the start of `text`, where it may be a full path, with that path. A name can have line breaks, so
+/// the first one doesn't have to be its end.
+fn after_name<'a>(text: &'a str, name: &str) -> impl Iterator<Item = (&'a str, &'a str)> {
+    // As long as it was: only one letter takes the place of another.
+    let (slashes, name) = (text.replace('\\', "/"), name.replace('\\', "/"));
+    let is_whole = |at: usize| at == 0 || slashes[..at].ends_with('/');
+    let line = slashes.find('\n').unwrap_or(slashes.len());
+    let ends = slashes.match_indices(&*name).map(|(at, _)| at).take_while(|at| *at <= line).filter(|at| is_whole(*at));
+    let ends: Vec<usize> = ends.map(|at| at + name.len()).collect();
+    ends.into_iter().map(|end| text.split_at(end))
 }
 
 /// The lines that `patch` adds or removes, with their sign.
@@ -438,11 +464,11 @@ fn blanks_only(patch: &str) -> bool {
 
 /// What has to be said about the files because the lines of the change don't show it.
 fn unseen(approval: &Approval, outdated: &Outdated) -> Vec<Line> {
-    let plain = |path: &String| card::plain(path);
+    let plain = |path: &String| card::name(path);
     let again = outdated.times > 1 && !outdated.same;
     let again = again.then(|| "The files changed once more, so again nothing was done.".to_owned());
     let outdated = outdated.files.iter().map(|path| {
-        let path = card::plain(path);
+        let path = card::name(path);
         let what = match outdated.times {
             0 | 1 => "was changed after the agent asked, so nothing was done yet",
             _ if outdated.same => "was changed once more, so again nothing was done",
@@ -452,7 +478,7 @@ fn unseen(approval: &Approval, outdated: &Outdated) -> Vec<Line> {
     });
     let outdated = again.into_iter().chain(outdated);
     let uncompared = approval.uncompared.iter().map(|path| {
-        let (new, path) = (may_be_there(approval, path), card::plain(path));
+        let (new, path) = (may_be_there(approval, path), card::name(path));
         match new {
             true => format!("It isn't known whether {path} is there already. If it is, allowing replaces it."),
             false => format!("It isn't known whether {path} was changed after the agent asked."),
@@ -460,11 +486,7 @@ fn unseen(approval: &Approval, outdated: &Outdated) -> Vec<Line> {
     });
     let moves = approval.moves.iter();
     let moves = moves.map(|Moved { from, to }| {
-        format!(
-            "{} is moved to {}. All of its content moves, not only these lines.",
-            card::plain(from),
-            card::plain(to)
-        )
+        format!("{} is moved to {}. All of its content moves, not only these lines.", card::name(from), card::name(to))
     });
     let replaces = approval.replaces.iter().map(plain);
     let replaces = replaces.map(|path| format!("{path} is there already. Allowing replaces it."));
@@ -631,7 +653,7 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> 
     if !approval.message.is_empty() {
         lines.push(Line::Message(approval.message.clone()));
     }
-    let code = |name: &str, value: &str| Line::Code(format!("{name}: {value}"));
+    let code = |name: &str, value: &str| Line::Code(format!("{}: {value}", card::name(name)));
     if let Some(Automation { name, runs, .. }) = &approval.automation {
         lines.push(match runs {
             Some(Runs::Command(command)) => Line::Code(command.clone()),
@@ -639,7 +661,7 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> 
             Some(Runs::Prompt(prompt)) => code("Message", prompt),
             None => Line::Says("It isn't known what it runs.".into()),
         });
-        lines.push(code("Name", name));
+        lines.push(code("Name", &card::name(name)));
     }
 
     let empty = Map::new();
@@ -671,7 +693,7 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> 
         let all_here = is_whole(change) || !missing.contains(&&*change.path);
         let blanks = all_here && change.patch.as_deref().is_some_and(blanks_only);
         let blanks = blanks.then(|| {
-            let path = card::plain(&change.path);
+            let path = card::name(&change.path);
             Line::Says(format!("In {path}, only spaces, tabs or line ends change.").into())
         });
         let mut lines: Vec<Line> = blanks.into_iter().collect();
@@ -684,12 +706,15 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> 
             ChangeKind::Modified | ChangeKind::Repository { .. } => "Changes",
             ChangeKind::Deleted => "Deletes",
         };
-        let patch = patch.as_ref().map_or_else(String::new, |patch| {
-            format!("\n{}", with_blanks(without_names(without_index(patch), path, &approval.moves)))
-        });
-        lines.push(Line::Change(format!("{what}: {path} (+{added} -{removed}){patch}")));
+        let head = format!("{what}: {} (+{added} -{removed})", card::name(path));
+        let patch = patch.as_ref().map(|patch| without_names(without_index(patch, path), path, &approval.moves));
+        // A name with line breaks can hold lines that look like the change. Where it still stands in the patch, nothing is
+        // colored, so that they don't pass for what is added.
+        let odd = |patch: &&str| path.contains('\n') && !patch.starts_with("@@");
+        let whole = format!("{head}{}", patch.map_or_else(String::new, |patch| format!("\n{}", with_blanks(patch))));
+        lines.push(if patch.as_ref().is_some_and(odd) { Line::Code(whole) } else { Line::Change(whole) });
         if !all_here {
-            let path = card::plain(path);
+            let path = card::name(path);
             lines.push(Line::Says(format!("The rest of the change to {path} isn't shown.").into()));
         }
         lines
@@ -712,7 +737,9 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> 
             lines.push(Line::Note(if of_command { "The commands in it:" } else { "It is about:" }));
         }
         let main = (step.is_none() && !of_command) || fits == Fits::Unsure;
-        lines.extend(resources().map(|to| if main { Line::Code(to.clone()) } else { Line::Small(to.clone()) }));
+        // A command can have several lines, and a file has a name.
+        let told = |to: &String| if of_command || approval.action == "shell" { to.clone() } else { card::name(to) };
+        lines.extend(resources().map(|to| if main { Line::Code(told(to)) } else { Line::Small(told(to)) }));
     }
 
     // The changes say what was given to a tool for files.
@@ -739,7 +766,7 @@ pub fn lines(approval: &Approval, fits: Fits, outdated: &Outdated) -> Vec<Line> 
 fn cut(approval: &Approval, name: &str) -> String {
     // A patch can change one file in several parts.
     let parts: Vec<&Change> = changes(approval).iter().filter(|change| change.path == name).collect();
-    let name = card::plain(name);
+    let name = card::name(name);
     if parts.is_empty() {
         return format!("Only the beginning of what is written to {name} is shown here.");
     }
@@ -758,7 +785,7 @@ fn covers<H: ApprovalsHost>(s: &H, request: &Request, approval: &Approval) -> El
     if approval.always.is_empty() {
         return card::note(look, "Not offered: it isn't known what it would allow");
     }
-    let action = card::plain(&approval.action);
+    let action = card::name(&approval.action);
     let (says, patterns) = if approval.always.iter().any(|pattern| pattern == "*") {
         let says = match &*approval.action {
             "shell" => "Every command".to_owned(),
@@ -768,7 +795,7 @@ fn covers<H: ApprovalsHost>(s: &H, request: &Request, approval: &Approval) -> El
         (says, None)
     } else {
         // Two commands of one line can lead to the same one.
-        let patterns: BTreeSet<String> = approval.always.iter().map(|pattern| card::plain(pattern)).collect();
+        let patterns: BTreeSet<String> = approval.always.iter().map(|pattern| card::name(pattern)).collect();
         let patterns = patterns.into_iter().collect::<Vec<_>>().join("\n");
         let every =
             if approval.action == "shell" { "Every command".to_owned() } else { format!("Every use of {action}") };
@@ -776,7 +803,7 @@ fn covers<H: ApprovalsHost>(s: &H, request: &Request, approval: &Approval) -> El
         (says, Some(card::code(look, &patterns).w_full()))
     };
     let project = store.home_of_request(request).map(|home| store.projects.name(home));
-    let project = project.map_or_else(|| "the project".to_owned(), |name| format!("the project {}", card::plain(name)));
+    let project = project.map_or_else(|| "the project".to_owned(), |name| format!("the project {}", card::name(name)));
     let whom = format!(
         "For all agents in {project} and its clones, from now on, also requests that are open now. You can't undo this in the app."
     );

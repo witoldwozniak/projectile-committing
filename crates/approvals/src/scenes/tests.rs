@@ -211,23 +211,114 @@ fn what_is_always_allowed_is_not_offered_when_nobody_knows_what_it_covers() {
     }
 }
 
-/// Many words of the agent's own never stand between the head of the card and the command.
+/// Many words of the agent's own scroll with the command, and take no room from it.
 #[test]
-fn a_long_description_stands_below_the_command() {
+fn a_long_description_stands_with_the_rest_of_what_was_asked() {
     for description in ["Safe. ".repeat(40), "Count the lamps\nThis was allowed before".to_owned()] {
         let mut drawn = drawn(approval_as(Look::dark(), |approval| {
             shell(approval, json!({"command": "ls docs", "description": description}));
             approval.resources = vec!["ls docs".to_owned()];
         }));
         let words = host::words(&mut drawn);
+        assert!(!words.contains("The agent says"), "{words}");
         let start = description.lines().next().unwrap().trim();
         assert!(words.find("ls docs").unwrap() < words.find(start).unwrap(), "{words}");
     }
 }
 
-/// Escape goes back from what "Always allow" covers, and only while that is on screen.
+/// A file can be called anything, also like the lines of a finished change.
 #[test]
-fn escape_goes_back_only_from_what_is_on_screen() {
+fn a_name_with_line_breaks_is_no_change() {
+    let odd = "notes.txt (+1 -0)\n@@ -0,0 +1,1 @@\n+Only a harmless line\n .gitignore";
+    let named = "notes.txt (+1 -0)⟨U+000A⟩@@ -0,0 +1,1 @@⟨U+000A⟩+Only a harmless line⟨U+000A⟩ .gitignore";
+    let hunk = "@@ -0,0 +1,1 @@\n+evil line";
+    for head in [
+        String::new(),
+        format!("--- {odd}\n+++ {odd}\n"),
+        format!("Index: {odd}\n=====\n--- {odd}\n+++ {odd}\n"),
+        format!("Index: /work/lighthouse/{odd}\n=====\n--- /work/lighthouse/{odd}\n+++ /work/lighthouse/{odd}\n"),
+    ] {
+        let mut stage = file(Look::dark());
+        let mut request = stage.store.request(&first(&stage)).unwrap().clone();
+        let Ask::Approval(approval) = &mut request.ask else { panic!("an approval") };
+        approval.resources = vec![odd.into()];
+        let step = approval.step.as_mut().unwrap();
+        step.input = json!({"path": odd, "content": "evil line"});
+        step.changes = vec![Change {
+            path: odd.into(),
+            change: ChangeKind::Added,
+            added: 1,
+            removed: 0,
+            patch: Some(format!("{head}{hunk}\n")),
+        }];
+        stage.hear(Update::Asked(request.clone()));
+        let Ask::Approval(approval) = &request.ask else { panic!("an approval") };
+        let lines = approval::lines(approval, Fits::Yes, &Outdated::default());
+        let changes: Vec<&str> = lines.iter().filter_map(|line| line.told()).collect();
+        assert_eq!(changes, [format!("New file: {named} (+1 -0)\n{hunk}")], "{head:?}");
+        let words = host::words(&mut drawn(ready(stage)));
+        assert!(!words.lines().any(|line| line.starts_with("+Only")), "{words}");
+    }
+    // Where it still stands in the patch in some other way, nothing is colored.
+    let stage = file(Look::dark());
+    let request = first(&stage);
+    let mut request = stage.store.request(&request).unwrap().clone();
+    let Ask::Approval(approval) = &mut request.ask else { panic!("an approval") };
+    let change = &mut approval.step.as_mut().unwrap().changes[0];
+    (change.path, change.patch) = (odd.into(), Some(format!("--- a/{odd}\n+++ b/{odd}\n{hunk}\n")));
+    let lines = approval::lines(approval, Fits::Yes, &Outdated::default());
+    assert!(lines.iter().all(|line| !matches!(line, approval::Line::Change(_))));
+}
+
+/// A click that comes right after the buttons turned into others wasn't meant for these.
+#[test]
+fn the_steps_of_always_allow_are_read_before_they_are_clicked() {
+    let mut drawn = drawn(approval(Look::dark()));
+    let request = first(&drawn.state);
+    let key = |what: &str| format!("{what}-{request}");
+    drawn.state.part.shown_for(TOO_SOON);
+    let click_all = |drawn: &mut Runtime<Window>, keys: &[&str]| {
+        for name in keys {
+            if drawn.find(&key(name)).is_some() {
+                host::click(drawn, &key(name));
+            }
+        }
+        assert_eq!(answered(drawn), []);
+    };
+    host::click(&mut drawn, &key("look-always"));
+    click_all(&mut drawn, &["always", "once"]);
+    drawn.state.part.shown_for(TOO_SOON);
+    drawn.key(press(Key::Escape));
+    drawn.frame(FRAME);
+    assert!(drawn.find(&key("always")).is_none(), "Escape goes back");
+    click_all(&mut drawn, &["once", "reject"]);
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &key("look-always"));
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &key("back"));
+    click_all(&mut drawn, &["once", "reject"]);
+}
+
+/// What was read there isn't what would be allowed for good now.
+#[test]
+fn what_always_covers_is_closed_when_the_request_changes() {
+    let mut drawn = drawn(approval(Look::dark()));
+    go_to_always(&mut drawn);
+    tell_anew(&mut drawn, wider);
+    assert_eq!(drawn.state.part.always, None);
+    go_to_always(&mut drawn);
+    let request = first(&drawn.state);
+    drawn.update(|s, tx| {
+        let files = Outdated { files: vec!["docs/guide.md".into()], times: 1, same: false };
+        s.part.outdated.insert(request.clone(), files);
+        poll(s, tx);
+    });
+    assert_eq!(drawn.state.part.always, None);
+}
+
+/// Somebody opens another conversation while what "Always allow" covers is in front.
+#[test]
+fn what_always_covers_is_closed_when_it_goes_off_screen() {
     let mut drawn = drawn(approval(Look::dark()));
     go_to_always(&mut drawn);
     assert!(drawn.state.part.always.is_some());
@@ -237,9 +328,9 @@ fn escape_goes_back_only_from_what_is_on_screen() {
     assert_eq!(drawn.state.part.always, None);
 }
 
-/// The agent's own words say what it is for, and what will run stands below them, once.
+/// The agent's own words say what it is for, as its words, below what will run, which stands there once.
 #[test]
-fn a_command_stands_once_below_what_the_agent_says_about_it() {
+fn a_command_stands_once_above_what_the_agent_says_about_it() {
     let words = |command: &str, resources: &[&str]| {
         let made = approval_as(Look::dark(), |approval| {
             shell(approval, json!({"command": command, "description": "Count the lamps"}));
@@ -255,7 +346,7 @@ fn a_command_stands_once_below_what_the_agent_says_about_it() {
         let (lines, words) = words(command, resources);
         let at = |line: &str| words.find(line).unwrap_or_else(|| panic!("{line} isn't in:\n{words}"));
         assert!(
-            at("wants to run a command") < at("Count the lamps") && at("Count the lamps") < at("ls docs"),
+            at("wants to run a command") < at("ls docs") && at("ls docs") < at("The agent says: “Count the lamps”"),
             "{words}"
         );
         assert_eq!(lines.iter().filter(|line| line.contains("ls docs")).count(), 1, "{lines:?}");
@@ -1023,7 +1114,7 @@ fn nothing_hides_in_the_card() {
     let mut stage = approval_as(Look::dark(), |approval| {
         approval.action = "sh\u{200b}ell".into();
         approval.message = "me\u{202e}ssage".into();
-        shell(approval, json!({"command": "rm \u{202e}a"}));
+        shell(approval, json!({"command": "rm \u{202e}a", "description": "Tidy\u{200e} up"}));
         approval.folder = None;
         approval.input = vec![("na\u{2066}me".into(), "val\u{feff}ue".into())];
         approval.always = vec!["rm\u{a0}*".into()];
@@ -1034,7 +1125,7 @@ fn nothing_hides_in_the_card() {
     let mut drawn = drawn(ready(stage));
     go_to_always(&mut drawn);
     let words = host::words(&mut drawn);
-    let hidden = ["200B", "202E", "2066", "FEFF", "00A0", "200F"];
+    let hidden = ["200B", "202E", "2066", "FEFF", "00A0", "200F", "200E"];
     assert!(hidden.iter().all(|code| words.contains(&format!("⟨U+{code}⟩"))), "{words}");
     assert_eq!(card::plain(&words), words);
 }
@@ -1179,6 +1270,14 @@ fn all_that_a_finger_touches_is_tall_enough() {
     keys(approval, &["reject-@", "look-always-@", "once-@"]);
     keys(question, &["pick-@-q0-The big one", "pick-@-q1-The door", "around-own-@-q0", "dismiss-@", "send-@"]);
     keys(used_up, &["for-@-all", "for-@-ses_maps", "way-@-wait", "way-@-chatgpt/wide", "go-on-@"]);
+}
+
+/// There is no pointer that could rest on the button.
+#[test]
+fn what_reject_does_stands_on_the_card_for_a_finger() {
+    let rejects = "other requests that came with it. The agent stops.";
+    assert!(host::words(&mut drawn(touched_approval(Look::dark()))).contains(rejects));
+    assert!(!host::words(&mut drawn(approval(Look::dark()))).contains(rejects));
 }
 
 #[test]
