@@ -1835,7 +1835,7 @@ fn an_answer_changes_nothing_about_who_works_there() {
         assert!(drawn.find(&format!("{button}-{THREAD}")).is_none(), "{button}");
     }
     // The keys for the model, the effort and the mode.
-    for key in ['m', 'e', 'a'] {
+    for key in ['m', 'l', 'a'] {
         press_with(&mut drawn, Key::Command(key), CTRL_SHIFT);
         assert!(
             matches!(last(&drawn), Done::Said(why) if why.contains("only when this agent asks")),

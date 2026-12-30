@@ -59,6 +59,9 @@ impl ProjectsHost for App {
     fn projects_mut(&mut self) -> &mut projects::State {
         &mut self.projects.state
     }
+    fn press(&mut self, key: host::keys::Shortcut, tx: &mut Tx) {
+        crate::keys::on_display(self, key, tx);
+    }
     fn focused(&self) -> bool {
         self.focused
     }

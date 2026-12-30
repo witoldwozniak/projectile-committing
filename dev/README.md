@@ -112,7 +112,7 @@ change. So after a change in `look` each change takes as long, until the window 
 
 ## The whole app once
 
-`whole.ts` goes from a new task to a merged change in the real window, with an approval, a comment on a changed line, a
+`whole.ts` opens a folder as a project, and goes from a new task to a merged change in the real window, with an approval, a comment on a changed line, a
 question and a report on Home. Then two models work against each other in a duel, up to the choice. It uses the real start script, OpenCode's server with the team's roles and plugins, the tracker and the
 program that delivers. Only the model, GitHub and Proton Pass are stand-ins. The window is on a virtual screen, and `xdotool`
 moves its pointer and presses its keys. Where a button is, the window says itself, on the inspect socket that Rune has in a
