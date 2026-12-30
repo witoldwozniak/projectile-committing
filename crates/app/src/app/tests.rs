@@ -1281,7 +1281,7 @@ fn a_new_message_leaves_the_one_before_it_until_somebody_closes_that() {
     host::click(&mut drawn, "close-problem");
     assert_eq!(all(&drawn.state), "");
     // Whoever sends a message has seen them.
-    drawn.update(|app, tx| {
+    drawn.update(|app, _| {
         (0..9).for_each(|at| app.say(at.to_string()));
         assert_eq!(all(app), "8 7 6 5 4");
         (0..5).for_each(|at| app.say(format!("{at} {}", "long ".repeat(300))));
