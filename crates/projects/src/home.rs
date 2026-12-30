@@ -179,7 +179,9 @@ pub fn project_of<'a, H: ProjectsHost>(s: &'a H, record: &Record) -> &'a str {
 
 /// What the user calls a project of the tracker.
 pub fn name_of<'a, H: ProjectsHost>(s: &'a H, project: &'a types::tracker::Project) -> &'a str {
-    s.store().projects.given_name(&project.directory).unwrap_or(&project.name)
+    let projects = &s.store().projects;
+    let listed = projects.order().iter().find(|home| **home == project.directory).map(|home| projects.name(home));
+    listed.or_else(|| projects.given_name(&project.directory)).unwrap_or(&project.name)
 }
 
 /// Whether the user took the project of `record` off the list. Then Home has only what needs them there or is worked on.

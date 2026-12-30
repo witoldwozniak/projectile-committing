@@ -1,6 +1,8 @@
 //! Which projects there are: adding one, taking one off the list, and what the user calls it. Nothing here changes a file
 //! or a conversation.
 
+use std::path::Path;
+
 use host::Place;
 use look::Mark;
 use rune::{FileDialogOptions, Tx};
@@ -9,14 +11,21 @@ use crate::bits::count;
 use crate::notes::Undo;
 use crate::{Note, ProjectsHost, doing, home_open, keep, notes};
 
-/// The project in `folder` is on the list from now on, with all that it had when it was there before.
+/// The project in `folder` is on the list from now on, with all that it had when it was there before. A clone and a worktree
+/// are projects of their own. A folder in the middle of one stands for all of it.
 pub fn add<H: ProjectsHost>(s: &mut H, folder: &str) {
-    let (now, home) = (s.now(), s.store().projects.around(folder).to_owned());
+    let checkout = checkout_of(Path::new(folder)).filter(|_| s.same_folders()).and_then(Path::to_str);
+    let (now, home) = (s.now(), checkout.unwrap_or_else(|| s.store().projects.around(folder)).to_owned());
     keep(s, |kept| {
-        kept.removed.remove(folder);
         kept.removed.remove(&home);
-        kept.added.entry(folder.to_owned()).or_insert(now);
+        kept.added.entry(home).or_insert(now);
     });
+}
+
+/// The checkout that `folder` is in. A repository of the home folder, such as one for settings, isn't what is meant.
+fn checkout_of(folder: &Path) -> Option<&Path> {
+    let checkout = folder.ancestors().find(|folder| folder.join(".git").exists())?;
+    (checkout == folder || !host::holds_home(checkout)).then_some(checkout)
 }
 
 /// Takes the project off the list. Its agents continue, and what needs the user there still comes to Home.
@@ -60,7 +69,7 @@ pub fn rename<H: ProjectsHost>(s: &mut H, home: &str, name: &str) {
 /// Shows its folder in the system's program for files.
 pub fn open_folder<H: ProjectsHost>(s: &mut H, home: &str, tx: &mut Tx) {
     // A program could answer to the name of a file that stands there now.
-    if !std::path::Path::new(home).is_dir() {
+    if !Path::new(home).is_dir() {
         return s.say(format!("There is no folder {home} any more."));
     }
     if let Err(why) = tx.open_path(home) {

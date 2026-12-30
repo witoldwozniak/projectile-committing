@@ -125,3 +125,82 @@ fn escape_and_an_empty_name_leave_the_name_as_it_was() {
         assert_eq!(drawn.state.store.projects.name("/work/garden"), "Garden", "{name}");
     }
 }
+
+#[test]
+fn undo_puts_a_project_that_never_moved_back_between_its_neighbors() {
+    let mut stage: Window = host::Stage::new(State::default(), Look::dark(), &[], Place::Home);
+    for folder in ["/a", "/b", "/c"] {
+        list::add(&mut stage, folder);
+        stage.now += 1;
+    }
+    assert_eq!(homes_of(&stage), ["/a", "/b", "/c"]);
+    list::remove(&mut stage, "/b", &mut Tx::default());
+    assert_eq!(homes_of(&stage), ["/a", "/c"]);
+    list::undo(&mut stage, "/b");
+    assert_eq!(homes_of(&stage), ["/a", "/b", "/c"]);
+}
+
+/// What is over there, or could begin, is nobody's business on Home any more. What needs the user is.
+#[test]
+fn home_shows_of_a_removed_project_only_what_needs_the_user_or_is_worked_on() {
+    let with = |home: Option<&str>| {
+        let mut stage = start(Look::dark());
+        if let Some(home) = home {
+            list::remove(&mut stage, home, &mut Tx::default());
+        }
+        stage.part.asks.all = true;
+        // The note about it has the project's name too.
+        stage.part.notes = Default::default();
+        let task = |record: &tracker::Record| match &record.content {
+            tracker::Content::Task(task) => Some((record.id.clone(), task.goal.clone())),
+            _ => None,
+        };
+        let tasks: Vec<_> = stage.store.records.iter().filter_map(task).collect();
+        let mut drawn = drawn_in(stage, (1600.0, 4000.0));
+        // The timeline names some of them too.
+        let listed = tasks.into_iter().filter(|(id, _)| drawn.presented(&format!("task-{id}")).is_some());
+        let listed: Vec<String> = listed.map(|(_, goal)| goal).collect();
+        (listed, words(&mut drawn))
+    };
+    let has = |listed: &[String], goal: &str| listed.iter().any(|one| one == goal);
+    let (next, failed, works) =
+        ("Record the sound of the bell", "Draw the map of the coast", "Paint the sky behind the tower");
+    let (listed, said) = with(None);
+    assert!([next, failed, works].iter().all(|goal| has(&listed, goal)), "{listed:?}");
+    assert_eq!(said.matches("Two Workers draw the land").count(), 2, "both have a report");
+    let (listed, said) = with(Some("/work/garden"));
+    assert!(has(&listed, next) && !has(&listed, failed), "{listed:?}");
+    assert_eq!(said.matches("Two Workers draw the land").count(), 1);
+    let (listed, said) = with(Some("/work/lighthouse"));
+    assert!(!has(&listed, next) && has(&listed, works), "{listed:?}");
+    assert!(said.contains("Which lamp stands in the first room?"), "its report asks something: {said}");
+}
+
+#[test]
+fn what_the_user_wrote_in_a_removed_project_still_waits_on_home() {
+    let mut stage = crate::scenes::moved(Look::dark());
+    let before = waiting(&stage);
+    let written = |stage: &Window| waits::all(stage).iter().any(|one| matches!(one, waits::Waiting::Moved(..)));
+    assert!(written(&stage));
+    let homes = homes_of(&stage);
+    for home in homes {
+        list::remove(&mut stage, &home, &mut Tx::default());
+    }
+    assert!(written(&stage));
+    assert_eq!(waiting(&stage), before);
+}
+
+#[test]
+fn the_picture_that_the_user_chose_comes_first() {
+    let mut stage = start(Look::dark());
+    let shown = |stage: &Window| stage.part.pictures.shown("/work/garden");
+    let own = shown(&stage).expect("the sample has one");
+    let bytes: std::sync::Arc<[u8]> = b"<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'/>"[..].into();
+    chose_picture(&mut stage, "/work/garden", "mark".into(), Some(bytes));
+    poll(&mut stage, &mut Tx::default());
+    let chosen = shown(&stage).expect("it is there");
+    assert_ne!(chosen, own);
+    chose_picture(&mut stage, "/work/garden", String::new(), None);
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(shown(&stage), Some(own));
+}

@@ -17,6 +17,10 @@ pub struct Session {
     pub title: String,
     /// The folder it works in, which can be a worktree of the project.
     pub directory: String,
+    /// The main folder of the checkout that `directory` is in, when the harness has several checkouts of the repository and
+    /// said which one it is. Clones of one repository are one project for it, and the user works in each on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<String>,
     /// The agent (or role) that answers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,

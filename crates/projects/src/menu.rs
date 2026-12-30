@@ -51,7 +51,7 @@ pub fn open<H: ProjectsHost>(s: &mut H, of: Of, from: String, side: Side, tx: &m
     }
     let name = match &of {
         Of::Folder(id) => folder_name(s, *id),
-        Of::Name(home) => s.store().projects.name(home).to_owned(),
+        Of::Name(home) => s.store().projects.short_name(home).to_owned(),
         _ => String::new(),
     };
     let mut name = TextEdit::new(&name);
@@ -155,7 +155,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         }
         Of::Name(home) => {
             let own = s.store().projects.own_name(home);
-            if s.store().projects.name(home) != own {
+            if s.store().projects.short_name(home) != own {
                 let folder = home.clone();
                 let words = format!("Call it \u{201c}{own}\u{201d} again");
                 item("own-name", &words, Box::new(move |s, _| list::rename(s, &folder, "")));
@@ -274,7 +274,9 @@ fn close<H: ProjectsHost>(s: &mut H) {
         Of::Folder(id) if name != folder_name(s, id) => {
             keep(s, |kept| kept.folder(id, |folder| folder.name = name));
         }
-        Of::Name(home) if !name.is_empty() && name != s.store().projects.name(&home) => list::rename(s, &home, &name),
+        Of::Name(home) if !name.is_empty() && name != s.store().projects.short_name(&home) => {
+            list::rename(s, &home, &name)
+        }
         _ => {}
     }
 }

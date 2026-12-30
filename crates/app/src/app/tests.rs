@@ -1346,6 +1346,41 @@ fn a_home_folder_that_nobody_named_is_no_project() {
     assert_eq!(app.store.projects.order(), ["/notes", "/work"]);
 }
 
+/// The server has one project for all clones of a repository, and names one folder for it. Whoever clicks on that one must
+/// not write to an agent that works in another.
+#[test]
+fn a_click_on_one_clone_never_opens_a_conversation_of_another() {
+    let mut app = app();
+    let there = |id: &str, directory: &str| {
+        let info = json!({
+            "id": id, "projectID": "p", "title": id, "location": {"directory": directory},
+            "time": {"created": 1, "updated": 1}
+        });
+        parse_session(&info)
+    };
+    let plain = json!({"id": "p", "canonical": "/plain", "vcs": "git", "time": {}});
+    hear(&mut app, Incoming::Projects(vec![parse_project(&plain).unwrap()]));
+    let all = vec![there("ses_plain", "/plain"), there("ses_clone", "/clone")];
+    hear(&mut app, Incoming::Sessions { sessions: all, epoch: 0 });
+    // At first nobody knows it, and the window remembers the conversation for the wrong project.
+    app.go(Place::Session("ses_clone".into()), &mut Tx::default());
+    assert_eq!(app.home(), "/plain");
+    app.go(Place::Home, &mut Tx::default());
+    app.agents.hear_checkout("p", "/clone", Some("/clone"));
+    listen(&mut app);
+    let mut order = app.store.projects.order().to_vec();
+    order.sort_unstable();
+    assert_eq!(order, ["/clone", "/plain", "/work"], "each has an icon");
+    for (home, session) in [("/plain", "ses_plain"), ("/clone", "ses_clone"), ("/plain", "ses_plain")] {
+        app.go(Place::Project(home.into()), &mut Tx::default());
+        assert_eq!((app.here(), app.home()), (session, home));
+    }
+    // A new conversation begins in the folder whose name is above it.
+    app.go(Place::New("/clone".into()), &mut Tx::default());
+    let new = app.here().to_owned();
+    assert_eq!((app.directory_of(&new), app.home()), (Some("/clone"), "/clone"));
+}
+
 #[test]
 fn a_project_that_was_taken_off_the_list_comes_back_only_for_who_asks_for_it() {
     let begins = |by_chance: bool| {

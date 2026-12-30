@@ -26,6 +26,7 @@ use types::{Answer, Attachment, Author, Context, ModelChoice, Ticket, Time, Usag
 use crate::accounts;
 use crate::approvals::{self, Rest};
 use crate::authors;
+use crate::checkouts;
 use crate::computer::Computer;
 use crate::engine::{PAGE, now};
 use crate::files;
@@ -166,6 +167,11 @@ pub(crate) enum What {
         changes: bool,
     },
     /// Whether it is known by now who answers in `directory`.
+    /// In which checkouts of the project these folders are.
+    Checkouts {
+        project: String,
+        directories: Vec<String>,
+    },
     WhoAnswers {
         directory: String,
     },
@@ -333,6 +339,12 @@ pub(crate) enum Heard {
     Answered {
         request: String,
         taken: Option<bool>,
+    },
+    /// The answer to [`What::Checkouts`]: the main folder for each.
+    Checkouts {
+        project: String,
+        directories: Vec<String>,
+        found: Result<Vec<(String, Option<String>)>, WireError>,
     },
     /// Files of the settings that can't be read.
     Settings(Looked),
@@ -717,6 +729,10 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
                 return vec![refused(ticket, why)];
             }
             done(ticket, server.cancel_inbox(&session, &message).await)
+        }
+        What::Checkouts { project, directories } => {
+            let found = checkouts::find(server, &project, directories.clone()).await;
+            vec![Heard::Checkouts { project, directories, found }]
         }
         What::WhoAnswers { directory } => {
             let answers = guard::who_answers_now(server, &directory).await;

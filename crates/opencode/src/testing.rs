@@ -17,7 +17,7 @@ use types::Ticket;
 use types::agents::Place;
 
 use crate::Opencode;
-use crate::calls::{Call, What};
+use crate::calls::{Call, Heard, What};
 use crate::display::Question;
 use crate::engine::{LOOKUP, Link};
 use crate::files;
@@ -99,6 +99,7 @@ fn call_words(what: &What) -> String {
         },
         What::Send { session, .. } => format!("send {session}"),
         What::WhoAnswers { directory } => format!("who answers in {directory}"),
+        What::Checkouts { project, directories } => format!("checkouts of {project}: {}", directories.join(" ")),
         What::Stop { session, going, mark, .. } => {
             let going = if going.is_empty() { "" } else { " going on" };
             format!("stop {session}{going}{}", if mark.is_some() { " everywhere" } else { "" })
@@ -155,6 +156,16 @@ impl Opencode {
     /// The server describes a session, without having been asked.
     pub fn hear_info(&mut self, info: SessionInfo) {
         self.take_info(info);
+    }
+
+    /// The server says in which checkout of its repository the folder `directory` of `project` is.
+    pub fn hear_checkout(&mut self, project: &str, directory: &str, main: Option<&str>) {
+        let found = vec![(directory.to_owned(), main.map(str::to_owned))];
+        self.hear_call(Heard::Checkouts {
+            project: project.into(),
+            directories: vec![directory.into()],
+            found: Ok(found),
+        });
     }
 
     /// The server lists what it has when the window opens on it.

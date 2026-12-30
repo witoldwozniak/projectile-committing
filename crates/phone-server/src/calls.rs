@@ -70,6 +70,8 @@ const OPENCODE: &[(&str, &str, Care)] = &[
     ("POST", "/api/session/{ses}/compact", Care::None),
     // Its name, whether it is put away, what it may do without asking, and what the app notes on it.
     ("PATCH", "/api/session/{ses}", Care::None),
+    // The folders of a project, to tell its clones apart. The list of projects names one of them already.
+    ("GET", "/api/worktree", Care::None),
     ("POST", "/api/worktree", Care::MakesWorktree),
     // What the display shows: files and changes. They are only read.
     ("GET", "/api/fs/read/**", Care::InFolder),

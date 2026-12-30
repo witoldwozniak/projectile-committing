@@ -43,6 +43,12 @@ impl Pictures {
         (self.cache, self.stale) = (Some(ImageCache::new(waker)), true);
     }
 
+    /// Tells the picture of the project `home` from any other.
+    #[cfg(test)]
+    pub fn shown(&self, home: &str) -> Option<u64> {
+        self.all.get(home).map(|(hash, _)| *hash)
+    }
+
     /// Waits for all of them, for a scene that is drawn once. Returns whether every one could be read.
     pub fn wait(&self) -> bool {
         self.all.values().fold(true, |all, (_, image)| image.wait().is_ok() && all)

@@ -817,7 +817,12 @@ impl App {
     /// Shows a project: the conversation that was last open in it, otherwise its latest one, otherwise one that only holds
     /// what the person wrote, otherwise a new one.
     pub fn open_project(&mut self, home: &str, tx: &mut Tx) {
-        let last = self.last.get(home).filter(|id| self.can_open(id));
+        // At first the server may not have said in which clone of a repository it works.
+        let is_here = |id: &&String| match self.text_box.state.draft(id) {
+            Some(draft) => self.home_of(draft) == home,
+            None => self.store.home(id) == Some(home),
+        };
+        let last = self.last.get(home).filter(|id| self.can_open(id)).filter(is_here);
         let latest = || self.store.conversations(home).first().map(|session| session.id.clone());
         let written = || self.drafts_in(home).first().map(|draft| draft.session.clone());
         match last.cloned().or_else(latest).or_else(written) {

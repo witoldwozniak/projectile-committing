@@ -41,6 +41,10 @@ pub struct Projects {
     /// The person's home folder, when the harness runs beside it.
     home: Option<String>,
     decided: Decided,
+    /// The checkouts that the harness told of, with its conversations.
+    checkouts: HashSet<String>,
+    /// More words for the projects that share their name with another one, so that nobody takes one for the other.
+    told_apart: HashMap<String, String>,
 }
 
 impl Projects {
@@ -67,22 +71,35 @@ impl Projects {
         &self.order
     }
 
-    /// The folder of the project that `session` belongs to. A worktree belongs to its repository.
+    /// The folder of the project that `session` belongs to. A worktree belongs to its checkout, and each clone of a
+    /// repository is a project of its own, as is every folder that the user opened as one.
     pub fn home<'a>(&'a self, session: &'a Session) -> &'a str {
         let project = session.project.as_ref().and_then(|id| self.known.iter().find(|p| p.id == *id));
-        project.map_or(&session.directory, |p| &p.directory)
+        let told = session.checkout.as_deref().or(project.map(|p| &*p.directory));
+        // What the user opened may also hold other repositories, and worktrees that agents made.
+        let counts = |opened: &&str| *opened == session.directory || told.is_none_or(|told| is_in(told, opened));
+        self.opened(&session.directory).filter(counts).or(told).unwrap_or(&session.directory)
+    }
+
+    /// The nearest folder around `directory` that the user opened as a project.
+    fn opened<'a>(&'a self, directory: &str) -> Option<&'a str> {
+        let around = self.decided.added.iter().map(String::as_str);
+        let around =
+            around.filter(|folder| *folder == directory || is_in(folder, directory) && !self.holds_home(folder));
+        around.max_by_key(|folder| folder.len())
+    }
+
+    fn holds_home(&self, folder: &str) -> bool {
+        self.home.as_ref().is_some_and(|home| is_in(folder, home))
     }
 
     /// The folder of the project that `directory` is in, for a conversation the harness doesn't have yet.
     pub fn around<'a>(&'a self, directory: &'a str) -> &'a str {
-        let in_it = |folder: &str, directory: &str| {
-            let rest = directory.strip_prefix(folder.trim_end_matches('/'));
-            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
-        };
-        let holds_home = |p: &&Project| self.home.as_ref().is_some_and(|home| in_it(&p.directory, home));
-        let inside = |p: &&Project| p.directory == directory || in_it(&p.directory, directory) && !holds_home(p);
-        let nearest = self.known.iter().filter(inside).max_by_key(|p| p.directory.len());
-        nearest.map_or(directory, |p| &p.directory)
+        let inside = |folder: &&str| *folder == directory || is_in(folder, directory) && !self.holds_home(folder);
+        let known =
+            self.known.iter().map(|p| &*p.directory).chain(self.checkouts.iter().map(String::as_str)).filter(inside);
+        let known = known.chain(self.opened(directory));
+        known.max_by_key(|folder| folder.len()).unwrap_or(directory)
     }
 
     /// The project in the folder `home`, when the harness has one there.
@@ -90,9 +107,14 @@ impl Projects {
         self.known.iter().find(|p| p.directory == home)
     }
 
-    /// The name that the user gave it in the app, or its own.
+    /// The name that the user gave it in the app, or its own. Where two have the same, it also says which folder it is.
     pub fn name<'a>(&'a self, home: &'a str) -> &'a str {
-        self.decided.names.get(home).map_or_else(|| self.own_name(home), |name| name)
+        self.told_apart.get(home).map_or_else(|| self.short_name(home), |name| name)
+    }
+
+    /// The same without the folder.
+    pub fn short_name<'a>(&'a self, home: &'a str) -> &'a str {
+        self.given_name(home).unwrap_or_else(|| self.own_name(home))
     }
 
     /// The name that the user gave the project in the folder `home`, if they did.
@@ -109,6 +131,7 @@ impl Projects {
     pub fn arrange<'a>(&mut self, conversations: impl Iterator<Item = &'a Session>, open: &[String]) {
         let mut conversations: Vec<&Session> = conversations.collect();
         conversations.sort_by_key(|info| std::cmp::Reverse(info.active()));
+        self.checkouts = conversations.iter().filter_map(|info| info.checkout.clone()).collect();
         let added = self.decided.added.iter().map(|folder| self.around(folder).to_owned());
         let homes =
             conversations.iter().map(|info| self.home(info).to_owned()).chain(open.iter().cloned()).chain(added);
@@ -120,7 +143,35 @@ impl Projects {
                 self.order.push(home);
             }
         }
+        self.tell_apart();
     }
+
+    fn tell_apart(&mut self) {
+        let mut named: HashMap<&str, Vec<&String>> = HashMap::new();
+        for home in &self.order {
+            named.entry(self.short_name(home)).or_default().push(home);
+        }
+        let alike = named.into_iter().filter(|(_, homes)| homes.len() > 1);
+        let told = alike.flat_map(|(name, homes)| {
+            let above = |home: &str| {
+                folder(home.trim_end_matches('/').rsplit_once('/').map_or("", |(above, _)| above)).to_owned()
+            };
+            // The folder above says it, unless that has the same name too.
+            let several: HashSet<String> = homes.iter().map(|home| above(home)).collect();
+            let short = several.len() == homes.len();
+            homes.into_iter().map(move |home| {
+                let place = if short { above(home) } else { home.clone() };
+                (home.clone(), format!("{name} ({place})"))
+            })
+        });
+        self.told_apart = told.collect();
+    }
+}
+
+/// Whether `path` is `folder` or in it.
+fn is_in(folder: &str, path: &str) -> bool {
+    let rest = path.strip_prefix(folder.trim_end_matches('/'));
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
 }
 
 /// The last part of a path.
@@ -166,6 +217,73 @@ mod tests {
     }
 
     #[test]
+    fn each_clone_of_a_repository_is_a_project_with_its_own_worktrees() {
+        let mut projects = Projects::default();
+        // The harness has one folder for all of them.
+        projects.listed(vec![project("p", "/work/plain")]);
+        let at = |id: &str, directory: &str, checkout: Option<&str>| Session {
+            checkout: checkout.map(str::to_owned),
+            ..session(id, Some("p"), directory, 1)
+        };
+        let sessions = [
+            at("a", "/work/plain", None),
+            at("b", "/work/clone", Some("/work/clone")),
+            at("c", "/trees/one", Some("/work/clone")),
+            at("d", "/trees/two", Some("/work/plain")),
+            at("e", "/work/plain/copy/src", Some("/work/plain/copy")),
+        ];
+        let homes = sessions.each_ref().map(|session| projects.home(session));
+        assert_eq!(homes, ["/work/plain", "/work/clone", "/work/clone", "/work/plain", "/work/plain/copy"]);
+        // What isn't sent yet has only its folder.
+        projects.arrange(sessions.iter(), &[]);
+        assert_eq!(projects.around("/work/plain/copy"), "/work/plain/copy");
+        assert_eq!(projects.around("/work/plain/src"), "/work/plain");
+    }
+
+    #[test]
+    fn projects_with_the_same_name_say_where_they_are() {
+        let mut projects = Projects::default();
+        let open = |folders: &[&str]| folders.iter().map(|folder| (*folder).to_owned()).collect::<Vec<_>>();
+        let names = |projects: &Projects| {
+            let mut all: Vec<String> = projects.order().iter().map(|home| projects.name(home).to_owned()).collect();
+            all.sort_unstable();
+            all
+        };
+        projects.arrange([].into_iter(), &open(&["/work/app", "/old/app", "/work/lamp"]));
+        assert_eq!(names(&projects), ["app (old)", "app (work)", "lamp"]);
+        projects.arrange([].into_iter(), &open(&["/a/work/app", "/b/work/app"]));
+        assert_eq!(names(&projects), ["app (/a/work/app)", "app (/b/work/app)"]);
+        assert_eq!(projects.own_name("/a/work/app"), "app", "agents know it by its own");
+        projects.arrange([].into_iter(), &open(&["/a/work/app"]));
+        assert_eq!(names(&projects), ["app"]);
+    }
+
+    #[test]
+    fn a_folder_that_the_user_opened_is_a_project_before_the_harness_says_so() {
+        let mut projects = Projects::default();
+        projects.listed(vec![project("p", "/work/plain")]);
+        projects.at_home_in(Some("/work".into()));
+        let added = ["/work/clone", "/trees", "/work/plain/tree", "/notes", "/"].map(str::to_owned).to_vec();
+        projects.decide(Decided { added, ..Decided::default() });
+        let home =
+            |project: Option<&str>, directory: &str| projects.home(&session("a", project, directory, 1)).to_owned();
+        assert_eq!(home(Some("p"), "/work/clone"), "/work/clone");
+        assert_eq!(home(Some("p"), "/work/plain/tree"), "/work/plain/tree", "a worktree in the project's own folder");
+        assert_eq!(home(Some("p"), "/work/plain/src"), "/work/plain");
+        assert_eq!(
+            home(Some("p"), "/trees/one"),
+            "/work/plain",
+            "an agent made it, and it only is in an opened folder"
+        );
+        assert_eq!(home(None, "/notes/today"), "/notes");
+        assert_eq!(home(None, "/elsewhere"), "/elsewhere", "what holds everything takes in nothing");
+        assert_eq!(projects.around("/work/clone/src"), "/work/clone");
+        assert_eq!(projects.around("/work/plain/tree/src"), "/work/plain/tree");
+        assert_eq!(projects.around("/work/plain/src"), "/work/plain");
+        assert_eq!(projects.around("/elsewhere"), "/elsewhere");
+    }
+
+    #[test]
     fn folders_outside_a_repository_stay_apart() {
         let mut projects = Projects::default();
         let sessions = [session("a", None, "/notes", 2), session("b", None, "/letters", 1)];
@@ -207,8 +325,8 @@ mod tests {
         let mut projects = Projects::default();
         projects.listed(vec![project("p", "/work/app")]);
         let of = |folder: &str| vec![folder.to_owned()];
-        projects.decide(Decided { added: vec!["/new".into(), "/work/app/src".into()], ..Decided::default() });
-        assert_eq!(arranged(&mut projects, &[]), ["/new", "/work/app"], "a folder in a repository stands for it");
+        projects.decide(Decided { added: vec!["/new".into(), "/work/app".into()], ..Decided::default() });
+        assert_eq!(arranged(&mut projects, &[]), ["/new", "/work/app"]);
         let removed = |folder: &str| Decided {
             added: of("/new"),
             removed: of(folder).into_iter().collect(),
