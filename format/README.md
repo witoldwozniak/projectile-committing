@@ -118,7 +118,7 @@ and a `revision`. `tracker/list.json` has one of each kind. The fields are expla
 | `report` | How a project stands. The newest one counts |
 | `reaction` | An emoji on a message |
 | `reply` | Says that one message answers another. All that answer the same one are its reply thread |
-| `bookmark`, `reminder` | On a message. A reminder is `done` when it was due and delivered |
+| `bookmark`, `reminder` | On a message. A reminder is `done` when the user ticked it off. That it came doesn't change it |
 | `edit` | What a message says now, or that it was deleted. The newest one counts |
 | `forward` | A message passed on to another session |
 | `post` | What an agent wrote to another agent, or to a project's main channel |
