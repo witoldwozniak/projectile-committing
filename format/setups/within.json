@@ -1,0 +1,5 @@
+{
+  "about": "What changed in a repository inside of the project since its last commit. OpenCode isn't asked about one, because it would load that folder. The paths begin in the project. Without `whole` only `changed` comes, the number of files.",
+  "request": { "method": "within", "input": { "path": "bell/", "whole": true } },
+  "response": { "output": { "changed": 1, "files": [{ "file": "bell/ring.md", "status": "modified", "additions": 1, "deletions": 1, "patch": "diff --git a/bell/ring.md b/bell/ring.md\nindex 53d4b3b..4372e3e 100644\n--- a/bell/ring.md\n+++ b/bell/ring.md\n@@ -1 +1 @@\n-Ding\n+Dong\n" }] } }
+}

@@ -861,9 +861,10 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                     draft.into_iter().for_each(|draft| draft.take_back(&message, why));
                 }
                 Some(Asked::Rewind { session, to }) => {
-                    if let types::Refusal::Overwrites { files, unclear, .. } = why {
-                        let (files, unclear) = (files.clone(), unclear.clone());
-                        menu::ask(s, &session, Kind::Overwrites { to, files, unclear });
+                    if let types::Refusal::Overwrites { files, unclear, stays, nothing, .. } = why {
+                        let (files, unclear, stays) = (files.clone(), unclear.clone(), stays.clone());
+                        let kind = Kind::Overwrites { to, files, unclear, stays, nothing: *nothing };
+                        menu::ask(s, &session, kind);
                     }
                 }
                 Some(Asked::Fork { .. } | Asked::Withdraw { .. }) | None => {}

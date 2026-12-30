@@ -136,13 +136,17 @@ pub(crate) enum Way {
     Forth,
 }
 
-/// What a step would overwrite.
+/// What a step would overwrite, or leave as it is.
 pub(crate) struct Asks {
     pub step: Step,
-    /// Changed by hand.
+    /// Changed since.
     pub files: Vec<String>,
     /// Nobody can tell who changed them.
     pub unclear: Vec<String>,
+    /// The agent changed them, and they don't go back.
+    pub stays: Vec<String>,
+    /// No file goes back.
+    pub nothing: bool,
     /// The harness's words, for when the question goes without an answer.
     pub why: String,
     /// What the user had gone back over by then.
@@ -590,7 +594,7 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         Update::Refused { ticket, why } => {
             let state = s.conversation_mut();
             let step = state.steps.remove(ticket);
-            if let Some((step, Refusal::Overwrites { why, files, unclear })) = step.zip(Some(why))
+            if let Some((step, Refusal::Overwrites { why, files, unclear, stays, nothing })) = step.zip(Some(why))
                 && s.on_screen(&step.session)
             {
                 let session = step.session.clone();
@@ -598,6 +602,8 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                     step,
                     files: files.clone(),
                     unclear: unclear.clone(),
+                    stays: stays.clone(),
+                    nothing: *nothing,
                     why: why.clone(),
                     rewound: rewound(s.store(), &session),
                     seen: Seen::NotYet,
