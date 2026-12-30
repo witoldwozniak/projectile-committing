@@ -3253,4 +3253,7 @@ fn thinking_is_said_once_and_then_how_long_it_took() {
     let (_, thinking) =
         to_its_end(1, |done| vec![does("a", StepState::Done)].into_iter().chain(done.then(|| think(true))).collect());
     assert_eq!(thinking, [1, 1, 0, 0, 0], "between a step and the next");
+    // The end of the thought is known only at the end of the reply.
+    let (_, thinking) = to_its_end(1, |_| vec![think(false)]);
+    assert_eq!(thinking, [1, 1, 1, 0, 0]);
 }

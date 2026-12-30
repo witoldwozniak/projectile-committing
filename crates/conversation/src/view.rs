@@ -1408,7 +1408,8 @@ fn work<H: ConversationHost>(
         Some(Part::Reasoning { text, started, completed }) => {
             let label = match completed {
                 Some(end) => format!("Thought for {}", crate::when::took(end - started)),
-                None if turn.live && turn.is_last(talk, reply) => "Thinking".to_owned(),
+                // Some models say that a thought ended only at the end of the whole reply.
+                None if turn.live && turn.is_last(talk, reply) && at + 1 == reply.parts.len() => "Thinking".to_owned(),
                 None => "Thought".to_owned(),
             };
             thought(s, d, &format!("thought-{}-{at}", reply.id), text, label)
