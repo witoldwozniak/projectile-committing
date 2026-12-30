@@ -358,6 +358,13 @@ fn one_line(words: &str) -> &str {
     words.strip_suffix("\r\n").or_else(|| words.strip_suffix(['\n', '\r'])).unwrap_or(words)
 }
 
+/// What a paste shows in the question: every character that nobody sees spelled out as its name (`⟨U+202E⟩`), so that a
+/// direction override, a letter without width, or one that steers a terminal can't make the text read as something other
+/// than what would be pasted. Tabs and line breaks stay, so the lines keep their shape.
+fn shown_paste(words: &str) -> String {
+    look::unseen::spelled(&words.replace("\r\n", "\n"))
+}
+
 /// Asks before a paste that may run something.
 fn question<H: DisplayHost>(s: &H, id: &str) -> Option<El> {
     let look: &Look = s.look();
@@ -365,15 +372,7 @@ fn question<H: DisplayHost>(s: &H, id: &str) -> Option<El> {
     let count = one_line(words).lines().count();
     let lines = if count == 1 { "1 line".to_owned() } else { format!("{count} lines") };
     let says = rune::text(format!("Paste {lines}? The program may run them at once."));
-    // Letters that steer a terminal show as their pictures.
-    let shown = |letter: char| match letter {
-        '\n' | '\t' => letter,
-        '\u{7f}' => '\u{2421}',
-        letter if u32::from(letter) < 0x20 => char::from_u32(0x2400 + u32::from(letter)).unwrap_or('?'),
-        letter => letter,
-    };
-    let words: String = words.replace("\r\n", "\n").chars().map(shown).collect();
-    let words = rune::text(words).font(text::CODE).color(look.text).wrap();
+    let words = rune::text(shown_paste(words)).font(text::CODE).color(look.text).wrap();
     let words = col().w_full().px(space::M).pb(space::S).child(words);
     let words =
         col().key("paste-words").w_full().max_h(160.0).scroll(rune::ScrollSpec { stick_bottom: false }).child(words);
@@ -612,6 +611,20 @@ mod tests {
         for runs in ["ls\ncat a", "ls\rcat a", "ls\n\n", "ls\u{3}", "ls\u{1b}[201~"] {
             assert_eq!(judge(runs, false), None, "{runs:?}");
         }
+    }
+
+    #[test]
+    fn the_paste_question_spells_out_letters_nobody_sees() {
+        // A direction override, a zero-width letter, a C1 control, and a terminal escape all become visible, so the text
+        // can't read as something other than what would run.
+        let got = shown_paste("rm -rf \u{202e}dohtem\u{200b} \u{0085}\u{1b}[31m x");
+        for hidden in ['\u{202e}', '\u{200b}', '\u{0085}', '\u{1b}'] {
+            assert!(!got.contains(hidden), "{got:?} still holds {hidden:?}");
+        }
+        assert!(got.contains("⟨U+202E⟩") && got.contains("⟨U+200B⟩") && got.contains("⟨U+0085⟩") && got.contains("⟨U+001B⟩"), "{got}");
+        assert!(got.contains("rm -rf ") && got.contains("dohtem"), "ordinary letters stay: {got}");
+        // Tabs and line breaks keep the lines' shape, and CRLF becomes LF.
+        assert_eq!(shown_paste("ls -l\t.\r\ncat a\n"), "ls -l\t.\ncat a\n");
     }
 
     #[test]
