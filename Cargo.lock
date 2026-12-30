@@ -513,6 +513,7 @@ dependencies = [
  "rune-dbus",
  "serde",
  "serde_json",
+ "sockets",
  "tracker",
  "types",
 ]
@@ -1976,6 +1977,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "sockets",
  "subtle",
  "tokio",
  "tracker",
@@ -2140,6 +2142,7 @@ dependencies = [
  "serde",
  "serde_json",
  "setup",
+ "sockets",
  "text-box",
  "tools",
  "tracker",
@@ -3639,6 +3642,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sockets"
+version = "0.1.0"
+
+[[package]]
 name = "sonora"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4323,6 +4330,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sockets",
 ]
 
 [[package]]

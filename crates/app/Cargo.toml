@@ -27,6 +27,7 @@ setup.workspace = true
 text-box.workspace = true
 tools.workspace = true
 tracker.workspace = true
+sockets.workspace = true
 types.workspace = true
 voice-view.workspace = true
 voice-wire.workspace = true

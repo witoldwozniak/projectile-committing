@@ -155,7 +155,7 @@ the server's variables, because every command of an agent would inherit those.
 The window's end of it is `crates/app/src/parts/projects/delivery.rs`.
 
 Windows connect to `delivery.sock` in the data folder (`~/.local/share/projectile-committing`), which only the user can
-open. Each side sends lines of JSON, and skips what it doesn't know. `format/said.json` has an example of each line that a window
+open. With a long home folder it is reached through that folder, opened (`crates/sockets`). Each side sends lines of JSON, and skips what it doesn't know. `format/said.json` has an example of each line that a window
 sends, and `format/told.json` of each that it gets. The types are in `src/windows.rs`.
 
 - A window says whether it has the focus and which sessions are on screen, when it opens and with each change. Without

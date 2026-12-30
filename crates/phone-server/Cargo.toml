@@ -23,5 +23,6 @@ serde_json.workspace = true
 subtle = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tracker.workspace = true
+sockets.workspace = true
 types.workspace = true
 ureq = "3"

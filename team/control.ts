@@ -1,7 +1,8 @@
 // One team runs at a time. Starting it again asks the running one, through a socket that only this user can open.
 
-import { chmodSync, rmSync } from "node:fs"
+import { chmodSync, closeSync, openSync, rmSync } from "node:fs"
 import { createServer, Socket, type Server } from "node:net"
+import { basename, dirname } from "node:path"
 import { Problem } from "./problem.ts"
 
 export type Request =
@@ -24,6 +25,17 @@ export type Work = "works" | "rests" | "unknown"
 /** How long a start waits for a team that is just stopping. */
 const PATIENCE_MS = 30_000
 
+/** The system takes no longer path for a socket, in bytes. */
+const LONGEST = 107
+
+/** Where the socket at `path` is reached. With a long home folder, that is through its folder, opened (`crates/sockets`). `close` it
+ * once the socket isn't needed any more. */
+function place(path: string) {
+	if (Buffer.byteLength(path) <= LONGEST) return { near: path, close() {} }
+	const folder = openSync(dirname(path), "r")
+	return { near: `/proc/self/fd/${folder}/${basename(path)}`, close: () => closeSync(folder) }
+}
+
 /** Hands the request to the running team. False when none is running. */
 export async function send(path: string, request: Request): Promise<boolean> {
 	const says = await ask(path, request)
@@ -42,6 +54,7 @@ export async function works(path: string): Promise<Work | undefined> {
 /** What the running team says to the request. Nothing when none is running. */
 function ask(path: string, request: Request | Question): Promise<string | undefined> {
 	return new Promise((resolve, reject) => {
+		const { near, close } = place(path)
 		const socket = new Socket()
 		let answer = ""
 		socket.on("connect", () => socket.write(`${JSON.stringify(request)}\n`))
@@ -51,9 +64,12 @@ function ask(path: string, request: Request | Question): Promise<string | undefi
 			if (problem.code === "ENOENT" || problem.code === "ECONNREFUSED") resolve(undefined)
 			else reject(problem)
 		})
-		socket.on("close", () => resolve(answer))
+		socket.on("close", () => {
+			close()
+			resolve(answer)
+		})
 		// Last, because Bun 1.3 can report a missing socket at once.
-		socket.connect(path)
+		socket.connect(near)
 	})
 }
 
@@ -74,8 +90,11 @@ export async function claim(path: string, request: Request, take: (request: Requ
 		if (held) {
 			// Whatever is there belongs to a team that has ended.
 			rmSync(path, { force: true })
-			const server = await listen(createServer((socket) => answer(socket, take, works, ends)), path)
+			const { near, close } = place(path)
+			const server = await listen(createServer((socket) => answer(socket, take, works, ends)), near)
 			chmodSync(path, 0o600)
+			// The end removes the socket by the name that it was opened with.
+			server.on("close", close)
 			return { close: () => void server.close(), release: () => void held.close() }
 		}
 		// The other team is about to listen, or it's stopping.
