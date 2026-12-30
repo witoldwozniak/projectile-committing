@@ -75,7 +75,9 @@ pub fn spelled(text: &str) -> String {
 /// The lines of `text`, counted from 1, that hold characters nobody sees: those that turn the direction of writing, those
 /// without a width, and those that steer a terminal. With them, code can read as something else than what runs.
 pub fn hidden(text: &str) -> Vec<u32> {
-    let odd = |line: &str| letters(line).any(|(_, seen)| seen == Seen::Not);
+    // Most lines have plain letters alone. A file can have 100,000 lines, and this looks at them with each letter typed.
+    let plain = |line: &str| line.bytes().all(|byte| matches!(byte, b'\t' | b' '..=b'~'));
+    let odd = |line: &str| !plain(line) && letters(line).any(|(_, seen)| seen == Seen::Not);
     // A mark at the very start only says how the file is written.
     let lines =
         text.strip_prefix('\u{feff}').unwrap_or(text).split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line));
@@ -85,6 +87,19 @@ pub fn hidden(text: &str) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_line_is_told_from_one_with_something_hidden_by_each_character() {
+        for letter in (0..128).filter_map(char::from_u32).filter(|letter| *letter != '\n') {
+            let line = format!("a{letter}b");
+            let is_hidden = letters(&line).any(|(_, seen)| seen == Seen::Not);
+            assert_eq!(hidden(&line).len(), usize::from(is_hidden), "{letter:?}");
+        }
+        let plain = "let lamp = \"harbor\"; // it is lit".repeat(20);
+        for unseen in ['\u{202e}', '\u{200b}', '\u{1b}', '\0', '\u{7f}'] {
+            assert_eq!(hidden(&format!("{plain}\n{plain}{unseen}\n{plain}")), [2], "{unseen:?}");
+        }
+    }
 
     #[test]
     fn what_nobody_sees_is_spelled_out_and_what_people_write_stays() {

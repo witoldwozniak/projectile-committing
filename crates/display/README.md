@@ -92,8 +92,9 @@ server:
 2. One second after the last key the file is written, if it still is the version that the change was made from.
 3. If it isn't, because a shell command or another program changed it, the file is read again and both changes are brought
    together, line by line.
-4. If both changed the same lines, the user sees the agent's, and is asked whether to keep both, their own or the agent's.
-   Nothing is written until then.
+4. If both changed the same lines, the user sees what is in the file, and is asked whether to keep both, their own or the
+   file's. Nothing is written until then. It doesn't say who changed them, because nobody knows: an agent, another
+   program, or the user with "Discard".
 
 A deleted file is never made again by itself. The text stays, also when nothing in it was
 unsaved, and the user chooses "Make it again" or "Discard" ("Don't show it").
