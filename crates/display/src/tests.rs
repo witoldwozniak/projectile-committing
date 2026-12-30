@@ -729,6 +729,22 @@ fn the_menu_of_a_file_names_makes_and_throws_away() {
     assert!(words(&mut drawn).contains("There is a \u{201c}door.rs\u{201d} already."));
 }
 
+/// A file that got another name is read once more before its tab follows.
+#[test]
+fn that_a_file_is_gone_is_only_said_where_it_was() {
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    stage.part.files.gap();
+    poll(&mut stage, &mut Tx::default());
+    let read = stage.done.iter().rposition(|done| matches!(done, Done::Sent(Command::Read { .. }))).unwrap();
+    let ticket = Ticket(read as u64 + 1);
+    let refused = |why| Update::Refused { ticket, why };
+    let gone = Refusal::NoFile { why: "There is no file src/lamp.rs.".into(), path: "src/lamp.rs".into() };
+    assert!(shows_itself(&stage.part, &refused(gone.clone())));
+    assert!(!shows_itself(&stage.part, &refused(Refusal::Failed("The disk is broken.".into()))));
+    hear(&mut stage, &refused(gone), &mut Tx::default());
+    assert!(stage.part.files.page(&id("src/lamp.rs")).is_none(), "its tab says that there is none");
+}
+
 /// The old name would come back with what is still to be saved.
 #[test]
 fn a_file_with_something_unsaved_keeps_its_name() {

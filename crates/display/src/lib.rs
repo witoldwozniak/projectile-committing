@@ -874,6 +874,9 @@ pub fn shows_itself(state: &State, update: &Update) -> bool {
             | Asked::StartGit(_)
             | Asked::Terminals(_),
         ) => true,
+        // Its tab says so, if it still has one: after another name, or on the way to the trash, the old one is often asked for
+        // once more.
+        Some(Asked::Read(_)) => matches!(why, Refusal::NoFile { .. }),
         // It is tried again by itself, and the person has heard why it doesn't work.
         Some(Asked::Write(id)) => state.files.stuck(id) == Some(why.words()),
         _ => false,
