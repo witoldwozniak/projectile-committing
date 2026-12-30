@@ -794,7 +794,10 @@ fn editor<H: ConversationHost>(s: &H, d: &Drawing, id: &str, writing: &Writing) 
 
 fn user_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, message: &UserMessage, frame: &Frame) -> El {
     let look = s.look();
-    let who = match said_by(s, d, talk, &message.id) {
+    let by = said_by(s, d, talk, &message.id);
+    let long = matches!(by, Some(Author::Program(_))) && is_long_of_program(s, d, message);
+    let is_mine = by == Some(Author::User);
+    let who = match by {
         Some(Author::User) => Who { name: "You".into(), label: None },
         Some(Author::Program(name)) if !name.trim().is_empty() => Who { name, label: Some("Program".into()) },
         Some(Author::Program(_)) | None => Who { name: NOBODY_KNOWS.into(), label: None },
@@ -803,18 +806,23 @@ fn user_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, message: &
     let files = (!message.files.is_empty())
         .then(|| el().w_full().pt(space::XS).child(files(s, d, (&message.id, None), &message.files)));
     let time = message.created.map_or_else(|| "sending".to_owned(), |at| crate::when::clock(at, d.offset));
-    let said = col().key(sent_key(&message.id)).w_full().children(words(
-        s,
-        d,
-        &message.id,
-        &naming::shown(&message.text),
-        false,
-    ));
+    let fold = state::program_fold(&message.id);
+    let open = !long || s.conversation().room(&d.session).is_open(&fold);
+    let text = naming::shown(&message.text);
+    let said = if open { words(s, d, &message.id, &text, false) } else { vec![first_lines(look, &text)] };
+    let turn = long.then(|| {
+        let (session, says) = (Rc::clone(&d.session), if open { "Show less" } else { "Show all of it" });
+        let button = small_button(look, &fold, says).expanded(open).on_press(move |s: &mut H, _: &mut Tx| {
+            let now = s.clock();
+            s.conversation_mut().room_mut(&session).toggle(&fold, now);
+        });
+        row().w_full().pt(space::XS).child(button)
+    });
+    let said = col().key(sent_key(&message.id)).w_full().children(said);
     // The person knows what they wrote, and the answer to it would stand far below.
     let room = s.conversation().room(&d.session);
-    let is_mine = said_by(s, d, talk, &message.id) == Some(Author::User);
     let folds = is_mine && !room.edits.contains_key(&message.id) && is_long(&message.text, room.size.0);
-    let (said, more) = if folds { shortened::<H>(s, d, &message.id, said) } else { (said, None) };
+    let (said, more) = if folds { shortened::<H>(s, d, &message.id, said) } else { (said, turn) };
     // On its way it lies over the text box, whose buttons have to work.
     let said = if s.conversation().room(&d.session).flies(&message.id) { said.inert() } else { said };
     let mut inside = vec![heading(s, d, &who, time, &[&message.id]), said];
@@ -822,6 +830,20 @@ fn user_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, message: &
     inside.extend(files);
     inside.extend(below(s, d, &message.id));
     framed(s, d, frame, (&message.id, Some(&message.id), &[]), look::picture(look, &who.name, frame.picture), inside)
+}
+
+/// Whether what a program wrote takes more room than it is worth to the person: it is meant for the agent. What was
+/// corrected is always shown.
+fn is_long_of_program<H: ConversationHost>(s: &H, d: &Drawing, message: &UserMessage) -> bool {
+    let changed = d.page.marks.get(&message.id).is_some_and(|marks| marks.edit.is_some());
+    let writes = s.conversation().room(&d.session).edits.contains_key(&message.id);
+    !changed && !writes && (message.text.lines().count() > 4 || message.text.chars().count() > 400)
+}
+
+/// The first two lines of a folded message.
+fn first_lines(look: &Look, words: &str) -> El {
+    let words = words.split_whitespace().take(80).collect::<Vec<_>>().join(" ");
+    rune::text(look::plain(&words)).font(text::BODY).color(look.muted).wrap_anywhere().max_lines(2)
 }
 
 /// Whether `words` take clearly more than [`FOLDED`] lines in a chat that is `width` wide.
@@ -1425,7 +1447,7 @@ fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, labe
             s.conversation_mut().room_mut(&session).toggle(&toggled, now);
         });
     let inside = room.draws(key).then(|| {
-        let words = rune::text(bounds::plain(words.trim())).font(text::SMALL).color(look.muted).selectable(true);
+        let words = rune::text(look::plain(words.trim())).font(text::SMALL).color(look.muted).selectable(true);
         row()
             .w_full()
             .pl(space::XS + size::SMALL_SIGN + space::S)

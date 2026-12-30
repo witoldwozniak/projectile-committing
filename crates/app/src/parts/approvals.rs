@@ -142,6 +142,19 @@ pub fn request(s: &App, session: &str) -> Option<El> {
     approvals::view(s, session, s.directory_of(session).unwrap_or_default())
 }
 
+pub fn holds_still(s: &App, session: &str) -> bool {
+    approvals::holds_still(s, session)
+}
+
+/// What stands in `session` where no card stands. It takes no click right after one.
+pub fn after(s: &App, session: &str, foot: El) -> El {
+    approvals::after(s, session, foot, |s, session, tx| {
+        if s.writes_in(session) {
+            ::text_box::focus(session, tx);
+        }
+    })
+}
+
 /// What the threads of `session` wait for, above its text box.
 pub fn threads(s: &App, session: &str) -> Option<El> {
     approvals::threads(s, session, s.directory_of(session).unwrap_or_default())

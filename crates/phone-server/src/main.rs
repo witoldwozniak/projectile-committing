@@ -252,9 +252,10 @@ fn close_to_others() {
 }
 
 fn main() -> ExitCode {
+    // Before the password comes, so that there is no moment in which another program could read it here.
+    close_to_others();
     // SAFETY: nothing ran before this, so there is no other thread.
     unsafe { opencode::take_password() };
-    close_to_others();
     // What this program writes is for the user only, also the socket from its first moment.
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     let args: Vec<String> = std::env::args().skip(1).collect();

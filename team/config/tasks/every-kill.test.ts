@@ -7,8 +7,6 @@ import { until, World } from "./stand-ins.ts"
 /** That many servers share the moments, because each run takes some seconds. */
 const SERVERS = 4
 const LIMIT = 600_000
-/** The writes before and around the count of starts, and one that another look may put in between. */
-const BEFORE_THE_PLAN = 5
 let worlds: World[] = []
 beforeAll(async () => {
 	worlds = await Promise.all(Array.from({ length: SERVERS }, () => World.start({ check_every_seconds: 1, look_every_seconds: 0.3, starts_an_hour: 1000 })))
@@ -72,8 +70,9 @@ test("a task that starts, writes a message and ends", async () => {
 		await until("the task to end, or a kill", async () => said.killed || world.gone || (await done()), 30_000)
 		await Bun.sleep(300)
 		const killed = (await world.wasKilled()) || said.killed
-		// Until its plan is written down, nothing has begun, and the Coordinator's call has failed. The count of starts comes first.
-		if (killed && nth <= BEFORE_THE_PLAN) {
+		// Until its plan is written down, nothing has begun, and the Coordinator's call has failed. The count of starts comes first, and
+		// what another look writes just then.
+		if (killed && !world.wrote("start:")) {
 			await Bun.sleep(1500)
 			if (!(await taskOf(world, goal))) return true
 		}
@@ -114,7 +113,7 @@ test("a question that the Coordinator answers, until the task ends", async () =>
 		await until("the task to end, or a kill", async () => said.killed || world.gone || (await done()), 30_000)
 		await Bun.sleep(300)
 		const killed = (await world.wasKilled()) || said.killed
-		if (killed && nth <= BEFORE_THE_PLAN) {
+		if (killed && !world.wrote("job:", id)) {
 			await Bun.sleep(1500)
 			// The Coordinator's call has failed before anything was written down, so the question is still there for another one.
 			if ((await taskOf(world, goal))!.fields.state === "needs_user") return true
