@@ -621,7 +621,13 @@ mod tests {
         for hidden in ['\u{202e}', '\u{200b}', '\u{0085}', '\u{1b}'] {
             assert!(!got.contains(hidden), "{got:?} still holds {hidden:?}");
         }
-        assert!(got.contains("⟨U+202E⟩") && got.contains("⟨U+200B⟩") && got.contains("⟨U+0085⟩") && got.contains("⟨U+001B⟩"), "{got}");
+        assert!(
+            got.contains("⟨U+202E⟩")
+                && got.contains("⟨U+200B⟩")
+                && got.contains("⟨U+0085⟩")
+                && got.contains("⟨U+001B⟩"),
+            "{got}"
+        );
         assert!(got.contains("rm -rf ") && got.contains("dohtem"), "ordinary letters stay: {got}");
         // Tabs and line breaks keep the lines' shape, and CRLF becomes LF.
         assert_eq!(shown_paste("ls -l\t.\r\ncat a\n"), "ls -l\t.\ncat a\n");
