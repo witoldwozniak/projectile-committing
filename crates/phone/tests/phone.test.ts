@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Locator, Page } from "playwright"
-import { World, placeOf, touch, until, words } from "./world.ts"
+import { World, placeOf, touch, touchWords, until, words } from "./world.ts"
 
 setDefaultTimeout(90_000)
 
@@ -140,7 +140,7 @@ test("a message gets a reaction, and a task is started and stopped", async () =>
 	const { page, context } = await world.paired()
 	await open(page, session)
 	await says(page, "it works")
-	await touch(page, "button", /Hello from the stand-in/)
+	await touchWords(page, /Hello from the stand-in/)
 	await touch(page, "button", "Give a thumbs up")
 	const kept = async (kind: string) => (await world.records(kind))[0]
 	const reaction = await until("the reaction", () => kept("reaction"))
@@ -616,10 +616,15 @@ test("code is drawn in colors", async () => {
 	await open(page, session)
 	expect((await program).status()).toBe(200)
 	// The words of the language are purple, and nothing else in the message is.
-	const code = page.locator("[data-rune-a11y]").getByRole("button", { name: /fn main/ }).first()
+	const code = page.locator("[data-rune-a11y]").getByText(/fn main/).first()
 	await code.waitFor({ state: "attached" })
 	const purple = ([red, green, blue]: Color) => blue > 180 && red > 150 && green < 170
 	await until("colors", async () => (await pixels(code, purple)) > 10)
+	// A screen reader copies it alone, and gets to all that can be done with the message.
+	const button = (name: string) => page.locator("[data-rune-a11y]").getByRole("button", { name }).first()
+	await button("Copy this code").waitFor({ state: "attached" })
+	await button("What can be done with this message").dispatchEvent("click")
+	await page.locator("[data-rune-a11y]").getByRole("menuitem", { name: "Reply" }).or(button("Reply")).first().waitFor({ state: "attached" })
 	await context.close()
 })
 
@@ -676,8 +681,8 @@ test("a file from a link and the display are looked at, and nothing is changed t
 	const session = await world.say("Where is it written?")
 	await open(page, session)
 	await says(page, "the notes")
-	const link = await placeOf(page.locator("[data-rune-a11y]").getByText("In the notes.", { exact: true }).first())
-	await page.touchscreen.tap(link.x + link.width * 0.7, link.y + link.height / 2)
+	const link = await placeOf(page.locator("[data-rune-a11y] a").getByText("the notes", { exact: true }).first())
+	await page.touchscreen.tap(link.x + link.width / 2, link.y + link.height / 2)
 	await says(page, "This link leads to")
 	await touch(page, "button", "Open it")
 	const file = page.locator("[data-rune-a11y]").getByRole("dialog", { name: /notes.md/ })
