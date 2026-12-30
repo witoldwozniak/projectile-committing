@@ -67,9 +67,10 @@ fn sheet(look: &Look, _: &mut Cx<Look>) -> El {
         )
         .child(look::icon_button(look, "icon", "Close", &rune_theme_opencode::icons::CLOSE_SMALL))
         .child(look::badge(look, "Opus"))
+        .child(look::label(look, "Lighthouse"))
         .child(look::reaction(look, "👍", 1))
         .child(look::mark(look, Mark::Waits, "needs you"))
-        .child(look::mark(look, Mark::Works, "works"))
+        .child(look::mark(look, Mark::Works, "working"))
         .child(look::mark(look, Mark::Done, "done"))
         .child(look::mark(look, Mark::Failed, "failed"));
     let line = |items: Vec<El>| row().gap(space::M).children(items);

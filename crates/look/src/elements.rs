@@ -1,5 +1,6 @@
 use rune::{Color, El, Icon, LinkPaint, Span, col, el, icon, row};
 use rune_kit::Markdown;
+use rune_theme_opencode::icons;
 
 use crate::{Look, Tint, corner, letters, size, space, text};
 
@@ -187,14 +188,44 @@ pub enum Mark {
     Quiet,
 }
 
+impl Mark {
+    pub const ALL: [Mark; 5] = [Mark::Waits, Mark::Works, Mark::Done, Mark::Failed, Mark::Quiet];
+
+    /// The sign before its word. What ended well has one, so that it differs from the rest without a color.
+    pub fn sign(self) -> Option<&'static Icon> {
+        (self == Mark::Done).then_some(&icons::CHECK_SMALL)
+    }
+}
+
+impl Look {
+    /// The color of a state, for every view. Only what needs the user and what failed has one: the rest asks nothing of
+    /// them, and is told by its word or its sign.
+    pub fn state(&self, mark: Mark) -> Color {
+        match mark {
+            Mark::Waits => self.waits,
+            Mark::Failed => self.failed,
+            Mark::Works | Mark::Done | Mark::Quiet => self.muted,
+        }
+    }
+}
+
 pub fn mark(look: &Look, mark: Mark, words: &str) -> El {
-    let color = match mark {
-        Mark::Waits => look.waits,
-        Mark::Done => look.done,
-        Mark::Failed => look.failed,
-        Mark::Works | Mark::Quiet => look.muted,
-    };
-    rune::text(words.to_owned()).font(text::SMALL).color(color).nowrap()
+    let color = look.state(mark);
+    let said = rune::text(words.to_owned()).font(text::SMALL).color(color);
+    match mark.sign().filter(|_| !words.is_empty()) {
+        Some(sign) => row()
+            .items_center()
+            .gap(space::XS)
+            .child(icon(sign, size::ARROW).color(color).shrink_by(0.0))
+            .child(said.truncate().shrink().min_w(0.0)),
+        None => said.nowrap(),
+    }
+}
+
+/// The small word behind a name that says where it belongs, such as the project of a task. It is quiet: [`badge`] is for
+/// what a name can't be told without.
+pub fn label(look: &Look, words: &str) -> El {
+    rune::text(words.to_owned()).font(text::SMALL).color(look.muted).nowrap().shrink_by(0.0)
 }
 
 /// The line between two columns.

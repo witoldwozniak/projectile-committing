@@ -23,6 +23,8 @@ The style follows Discord. The picture shows it.
 - Corners are small everywhere: 8 for project icons, 6 for reactions and menus, 4 for rows, buttons and the text box, none for columns and tabs. These are values in one place, so they can be made sharper at once. Only people and agents have round pictures.
 - Messages are dense rows across the whole width, not bubbles: a picture, a colored name, a small label with the model or the project, the time, then the text. A reply shows the message it answers above it, joined by a line. A red line marks where new messages begin.
 - Dark by default: `#121214` for the icons and channels, `#1A1A1E` for the chat, `#2C2C30` for what is selected, `#222327` for the text box and buttons, `#28282D` for lines. A lighter dark set comes with it: `#2C2D31`, `#323339`, `#414248`, `#393A40`, `#3C3D43`.
+- Color is for what asks for the user: yellow for "needs you" and red for "failed", in the list of threads, on Home and on the cards of threads in the chat. A state that asks nothing, such as "working", "done" or "new reply", is grey. No state is told by its color alone: each has its word, and "done" a check mark. In a line that names several states, only the part that needs the user or failed has a color. One place decides this for every view (`Look::state`). The colors of names, of projects' pictures and of added and removed lines say something else, and stay.
+- What says where something belongs, such as the project of a task on Home, is a quiet word behind it, not a label in capitals.
 - Discord's logo, font, icons and sounds aren't used. The font is an open one.
 
 ### How the window moves

@@ -17,8 +17,8 @@ use rune::{Color, TextStyle};
 use rune_kit::{Kit, MarkdownStyle};
 
 pub use elements::{
-    Mark, Ringed, badge, button, choice, choices, icon_button, line_across, line_down, main, mark, picture, project,
-    reaction, ring_over, ringed_link, rings, wrapping_button,
+    Mark, Ringed, badge, button, choice, choices, icon_button, label, line_across, line_down, main, mark, picture,
+    project, reaction, ring_over, ringed_link, rings, wrapping_button,
 };
 pub use page::{Pages, Part, page};
 /// Letters that nobody sees. The types need it too, for the line that says what an agent waits for.
@@ -161,8 +161,9 @@ pub struct Look {
     /// The line at the open tab, and a button that is meant to be pressed. The ring is [`Ringed`].
     pub accent: Color,
     pub link: Color,
-    /// Something waits for the user.
+    /// Something waits for the user. The color of a state comes from [`Look::state`].
     pub waits: Color,
+    /// Lines that were added, and a microphone that hears. No state of a thread or a task has it.
     pub done: Color,
     pub failed: Color,
     /// The line where new messages begin.
@@ -335,6 +336,44 @@ mod tests {
                 let words = [look.text, look.muted, look.link, look.waits, look.done];
                 for color in words.into_iter().chain(look.tints.map(|tint| tint.name)) {
                     assert!(contrast(color, ground) >= 4.5, "{color:?} on {ground:?}: {}", contrast(color, ground));
+                }
+            }
+        }
+    }
+
+    /// Color asks for attention, so only what asks for the user has one. [`Look::state`] decides it for every view.
+    #[test]
+    fn only_what_needs_the_user_and_what_failed_has_a_color() {
+        for look in [Look::dark(), Look::lighter()] {
+            assert_eq!(look.state(Mark::Waits), look.waits);
+            assert_eq!(look.state(Mark::Failed), look.failed);
+            for quiet in [Mark::Works, Mark::Done, Mark::Quiet] {
+                assert_eq!(look.state(quiet), look.muted, "{quiet:?}");
+            }
+            assert!(look.waits != look.failed && look.waits != look.muted && look.failed != look.muted);
+            assert!(![look.waits, look.failed, look.muted].contains(&look.done), "green is for added lines");
+        }
+    }
+
+    /// A state is never told by its color alone. What has the color of another has a sign that the other one hasn't,
+    /// or other words, which `each_state_has_words_of_its_own` in `projects` looks at.
+    #[test]
+    fn what_ended_well_has_a_sign_of_its_own() {
+        assert!(Mark::Done.sign().is_some());
+        for mark in Mark::ALL.into_iter().filter(|mark| *mark != Mark::Done) {
+            assert!(mark.sign().is_none(), "{mark:?}");
+        }
+    }
+
+    /// What needs the user is found at a glance, and the quiet states can still be read. The red of what failed is the
+    /// one of every error, and isn't measured here: on a selected row of the lighter set it has less than 3.
+    #[test]
+    fn every_state_but_the_red_one_can_be_read_on_every_ground() {
+        for look in [Look::dark(), Look::lighter()] {
+            for ground in [look.side, look.chat, look.selected, look.raised, look.sunken] {
+                for mark in Mark::ALL.into_iter().filter(|mark| *mark != Mark::Failed) {
+                    let seen = contrast(look.state(mark), ground);
+                    assert!(seen >= 4.5, "{mark:?} on {ground:?}: {seen}");
                 }
             }
         }

@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use host::Place;
-use look::{corner, motion, size, space, text};
-use rune::{Align, Color, El, TextEdit, Tx, col, el, row, spacer};
+use look::{Mark, corner, motion, size, space, text};
+use rune::{Align, El, TextEdit, Tx, col, el, row, spacer};
 use types::Time;
 use types::tracker::{Author, Content, Duel, Event, Happened, LeadsTo, Record, Task, TaskState, Verdict};
 
@@ -363,15 +363,15 @@ fn follow<H: ProjectsHost>(s: &mut H, place: Place, address: Option<&str>, tx: &
     }
 }
 
-fn color<H: ProjectsHost>(s: &H, event: &Event) -> Color {
-    let look = s.look();
+/// The state that an event tells. Its color and its sign come from that.
+pub(crate) fn tells_state(event: &Event) -> Mark {
     match event.what {
-        Happened::Failed if event.who == Author::User => look.muted,
-        Happened::Merged | Happened::Finished => look.done,
-        Happened::Failed => look.failed,
-        Happened::Asked => look.waits,
-        Happened::Undone | Happened::Decided => look.link,
-        Happened::Started | Happened::Wrote | Happened::Answered => look.muted,
+        // The user stopped it, so nothing failed.
+        Happened::Failed if event.who == Author::User => Mark::Quiet,
+        Happened::Merged | Happened::Finished => Mark::Done,
+        Happened::Failed => Mark::Failed,
+        Happened::Asked => Mark::Waits,
+        Happened::Undone | Happened::Decided | Happened::Started | Happened::Wrote | Happened::Answered => Mark::Quiet,
     }
 }
 
@@ -618,8 +618,8 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
         .items_center()
         .gap(space::S)
         .child(rune::text(title.to_owned()).font(text::NAME).color(look.text).truncate().shrink())
-        .children(is_duel.then(|| look::badge(look, "duel")))
-        .child(look::badge(look, &project_name(s, entry.project)))
+        .children(is_duel.then(|| look::label(look, "duel")))
+        .child(look::label(look, &project_name(s, entry.project)))
         .child(spacer())
         .child(bits::note(look, bits::when(s.now(), last.at)).nowrap());
     // The task's name stands above, so the last thing that happened stands here.
@@ -630,10 +630,10 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
     };
     let says = format!("{title}, {}: {told}", word(how));
     let told = bits::note(look, told).max_lines(2).grow(1.0).shrink().min_w(0.0);
-    let state = rune::text(word(how)).font(text::SMALL).color(color(s, how)).nowrap();
+    let state = look::mark(look, tells_state(how), word(how)).shrink_by(0.0);
     let person = (!own && !is_duel).then_some(person);
-    let below = row().w_full().items_baseline().gap(space::S).child(state).children(person).child(told).children(steps);
-    let mark = el().size(8.0, 8.0).radius(4.0).mt(6.0).shrink_by(0.0).fill(color(s, how));
+    let below = row().w_full().items_start().gap(space::S).child(state).children(person).child(told).children(steps);
+    let mark = el().size(8.0, 8.0).radius(4.0).mt(6.0).shrink_by(0.0).fill(look.state(tells_state(how)));
     let words = col().grow(1.0).min_w(0.0).gap(2.0).child(head).child(below);
     let line = leads(s, last, format!("entry-{}", entry.key), &says)
         .w_full()
@@ -645,7 +645,7 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
         .child(words);
     let inside = open.then(|| {
         let steps = entry.events.iter().enumerate().map(|(at, event)| {
-            let what = rune::text(word(event)).font(text::SMALL).color(color(s, event)).nowrap();
+            let what = look::mark(look, tells_state(event), word(event));
             let words = rune::text(tells(event, title)).font(text::SMALL).color(look.text).wrap();
             leads(s, event, format!("step-{}-{at}", entry.key), &event.text)
                 .w_full()
