@@ -26,9 +26,6 @@ impl ProjectsHost for Window {
     fn folder_is(&self, folder: &str) -> crate::OnDisk {
         self.part.folders.get(folder).copied().unwrap_or_default()
     }
-    fn start_git(&mut self, folder: &str) {
-        self.say(format!("Starts Git in {folder}"));
-    }
     fn folder_moved(&mut self, old: &str, new: &str) {
         self.say(format!("Moved {old} to {new}"));
     }

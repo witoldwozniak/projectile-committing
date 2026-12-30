@@ -134,9 +134,6 @@ impl ProjectsHost for App {
     fn folder_is(&self, folder: &str) -> OnDisk {
         self.projects.folders.known(folder)
     }
-    fn start_git(&mut self, folder: &str) {
-        folders::start_git(self, folder.to_owned());
-    }
     fn folder_moved(&mut self, old: &str, new: &str) {
         self.project_moved(old, new);
         pictures::moved(self, old, new);

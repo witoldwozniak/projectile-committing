@@ -49,7 +49,7 @@ pub use icons::{
     all_chosen as chosen_pictures, chose as chose_picture, found as found_icon, icon, show_chosen as show_picture,
 };
 pub use kept::PART;
-pub use list::{add as add_project, folder_note, git_started, undo as bring_back};
+pub use list::{add as add_project, folder_note, undo as bring_back};
 pub use notes::{
     Choice, Chosen, Note, ask_on_home, asks as asks_in_a_note, choose, chosen as chosen_in_notes, not_passed_on,
     questions, questions_gone, show as show_note, take_back as take_back_note,
@@ -79,6 +79,8 @@ pub struct State {
     paths: paths::Paths,
     /// The system's window for a folder is open.
     picks: bool,
+    /// Where the user started Git, until the answer comes.
+    gits: std::collections::HashMap<types::agents::Ticket, String>,
     timeline: timeline::State,
     usage: usage::State,
     versions: settings::Versions,
@@ -196,9 +198,6 @@ pub trait ProjectsHost: Host {
     fn folder_is(&self, _folder: &str) -> OnDisk {
         OnDisk::Unknown
     }
-
-    /// Makes a Git repository in `folder`, beside the window.
-    fn start_git(&mut self, _folder: &str) {}
 
     /// The project in the folder `old` is in `new` from now on: its record and its picture go with it.
     fn folder_moved(&mut self, old: &str, new: &str);
@@ -512,6 +511,7 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
     settings::hear(s, update);
     asks::hear(s, update);
     rename::hear(s, update);
+    list::hear(s, update);
     if let Update::Gone(session) = update {
         finder::gone(s, session);
     }
@@ -524,7 +524,7 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
 /// Whether `update` refuses something that this part asked by itself, or that a page shows in its place. Then the window
 /// needn't say it too.
 pub fn shows_itself<H: ProjectsHost>(s: &H, update: &Update) -> bool {
-    matches!(update, Update::Refused { ticket, .. } if s.projects().usage.asked_for(*ticket) || s.projects().versions.asked_for(*ticket))
+    matches!(update, Update::Refused { ticket, .. } if s.projects().usage.asked_for(*ticket) || s.projects().versions.asked_for(*ticket) || s.projects().gits.contains_key(ticket))
 }
 
 /// Takes in what the tracker says about a change of this part. New records are in the store already.

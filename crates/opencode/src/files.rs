@@ -48,6 +48,9 @@ pub(crate) enum What {
         directory: String,
         since: Since,
     },
+    StartGit {
+        directory: String,
+    },
     Terminals {
         session: String,
     },
@@ -120,6 +123,15 @@ pub(crate) async fn answer(server: &Server, shared: &Shared, ticket: Option<Tick
             // Nobody asked for it when it's only renewed.
             let watched = watched.map(|_| ticket.map(Update::Done));
             watched.map_err(|e| if is_no_file(&e) { no_file(&path) } else { refusal(&e) })
+        }
+        What::StartGit { directory } => {
+            let path = format!("/api/vcs/init{}", location_query(Some(&directory)));
+            match server.write("POST", &path, None).await {
+                Ok(_) => Ok(ticket.map(Update::Done)),
+                // Somebody was faster.
+                Err(error) if error.status() == Some(409) => Ok(ticket.map(Update::Done)),
+                Err(error) => Err(refusal(&error)),
+            }
         }
         what => {
             let ticket = ticket.expect("only a command asks for this");
@@ -230,7 +242,7 @@ async fn changes(server: &Server, shared: &Shared, directory: &str, since: Since
         let asked = display::ask(display::SETUPS, server, directory, "repository", &json!({})).await.ok();
         if let Some(why) = asked.as_ref().and_then(|answer| unseen(directory, answer)) {
             known().remove(directory);
-            return Err(Refusal::Failed(why));
+            return Err(why);
         }
         if known().contains(directory) {
             return Ok(rows);
@@ -259,19 +271,22 @@ fn unknown(directory: &str) -> String {
 }
 
 /// Why nobody could look, from the plugin's `answer` (`format/setups/repository.json`). `None`: Git can.
-fn unseen(directory: &str, answer: &Value) -> Option<String> {
+fn unseen(directory: &str, answer: &Value) -> Option<Refusal> {
     let says = answer["says"].as_str().unwrap_or_default();
-    Some(match answer["state"].as_str()? {
+    Some(Refusal::Failed(match answer["state"].as_str()? {
         "works" => return None,
+        "none" => {
+            let why = format!("The folder {directory} has no Git, so changes can't be shown.");
+            return Some(Refusal::NoRepository(why));
+        }
         "no_folder" => format!("The folder {directory} isn't there any more."),
         "no_git" => "Git isn't installed, and only Git knows what changed.".into(),
-        "none" => format!("The folder {directory} has no Git, so changes can't be shown."),
         "bare" => format!("{directory} is a repository without files of its own, so there is nothing to compare."),
         "not_yours" => {
             format!("{directory} belongs to another user of this computer, so Git doesn't read it. It says:\n{says}")
         }
         _ => format!("Git can't read the repository in {directory}. It says:\n{says}"),
-    })
+    }))
 }
 
 fn no_file(path: &str) -> Refusal {

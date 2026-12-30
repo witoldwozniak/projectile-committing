@@ -258,7 +258,6 @@ pub(crate) enum What {
         session: String,
         change: Value,
     },
-    LookAgain,
     WorkIn {
         session: String,
         directory: String,
@@ -843,7 +842,6 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         What::Compact { session, id } => done(ticket, server.compact(&session, &id, None).await),
         What::Update { session, change } => done(ticket, server.write("PATCH", &at(&session, ""), Some(change)).await),
         What::Delete { session } => done(ticket, server.delete_session(&session).await),
-        What::LookAgain => done(ticket, server.write("POST", "/api/location/reload", None).await),
         What::WorkIn { session, directory } => {
             let body = json!({"directory": directory});
             done(ticket, server.write("POST", &at(&session, "/move"), Some(body)).await)

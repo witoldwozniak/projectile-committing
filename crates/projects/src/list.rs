@@ -6,7 +6,7 @@ use std::path::Path;
 use host::Place;
 use look::{Mark, corner, size, space, text};
 use rune::{El, FileDialogOptions, Tx, col};
-use types::Command;
+use types::{Command, Update};
 
 use crate::bits::count;
 use crate::notes::Undo;
@@ -109,17 +109,41 @@ pub fn say_without_git<H: ProjectsHost>(s: &mut H, folder: &str) {
     notes::show_with_undo(s, note, Undo::StartGit(folder.to_owned()));
 }
 
-/// Git was started in `folder`. `later`: the harness hears of it once no agent works and nothing waits.
-pub fn git_started<H: ProjectsHost>(s: &mut H, folder: &str, later: bool) {
+/// Starts Git in `folder`, and commits nothing. Only a click of the user does.
+pub fn start_git<H: ProjectsHost>(s: &mut H, folder: &str) {
+    let ticket = s.send(Command::StartGit { directory: folder.to_owned() });
+    s.projects_mut().gits.insert(ticket, folder.to_owned());
+}
+
+pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update) {
+    match update {
+        // An answer that was on its way may never come.
+        Update::Connected => s.projects_mut().gits.clear(),
+        Update::Done(ticket) => {
+            if let Some(folder) = s.projects_mut().gits.remove(ticket) {
+                git_started(s, &folder);
+            }
+        }
+        Update::Refused { ticket, why } => {
+            if let Some(folder) = s.projects_mut().gits.remove(ticket) {
+                let name = s.store().projects.name(&folder).to_owned();
+                s.say(format!("Git didn't start in \u{201c}{name}\u{201d}: {}", why.words()));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn git_started<H: ProjectsHost>(s: &mut H, folder: &str) {
     let name = s.store().projects.name(folder).to_owned();
-    let when = if later { " You see changes once no agent works and nothing needs you." } else { "" };
+    // A note goes where it leads to, and the user wants to read this one wherever they are.
+    let opens = if s.place() == Place::Home { Place::Project(folder.to_owned()) } else { Place::Home };
     let note = Note {
         key: format!("no-git-{folder}"),
         title: format!("Git was started in \u{201c}{name}\u{201d}"),
-        words: format!("All files that are there count as new until the first commit.{when}"),
+        words: "All files that are there count as new until the first commit.".to_owned(),
         mark: Mark::Done,
-        // Whoever is in the project wants to read it too.
-        opens: Place::Home,
+        opens,
         choices: Vec::new(),
     };
     notes::show(s, note);

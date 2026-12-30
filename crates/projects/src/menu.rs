@@ -146,7 +146,11 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
                     }
                     OnDisk::There { git: false } => {
                         let folder = home.clone();
-                        item("start-git", "Start Git", Box::new(move |s: &mut H, _: &mut Tx| s.start_git(&folder)));
+                        item(
+                            "start-git",
+                            "Start Git",
+                            Box::new(move |s: &mut H, _: &mut Tx| list::start_git(s, &folder)),
+                        );
                     }
                     OnDisk::There { git: true } | OnDisk::Unknown => {}
                 }

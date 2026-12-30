@@ -244,7 +244,7 @@ fn undo<H: ProjectsHost>(look: &look::Look, what: &Undo, key: &str) -> El {
         take_back(s, &note);
         match &what {
             Undo::Removed(home) => list::undo(s, home),
-            Undo::StartGit(home) => s.start_git(home),
+            Undo::StartGit(home) => list::start_git(s, home),
         }
     });
     row().pt(space::XS).child(button)

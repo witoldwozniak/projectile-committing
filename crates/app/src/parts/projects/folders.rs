@@ -1,27 +1,21 @@
-//! Looks after the folders of projects on this computer: whether each is there and has Git, and starts Git in one. All of
-//! it happens beside the window, because a disk can be slow or gone.
+//! Looks after the folders of projects on this computer: whether each is there and has Git. It happens beside the window, because a disk can be slow or gone.
 
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::Path;
-use std::process::{Command as Program, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use host::Host as _;
 use projects::OnDisk;
 use rune::Waker;
-use types::Command;
 
 use crate::app::App;
 
 /// How long an answer counts, in seconds. Nothing wakes the window for the next one.
 const COUNTS: f64 = 5.0;
 
-enum Heard {
-    Is(String, OnDisk),
-    /// Git was started there, or why not.
-    Git(String, Result<(), String>),
-}
+/// A folder and how it is.
+type Seen = (String, OnDisk);
 
 pub struct Folders {
     waker: Option<Waker>,
@@ -29,21 +23,12 @@ pub struct Folders {
     /// When each was asked about last, on the window's clock, and those without an answer yet.
     asked: HashMap<String, f64>,
     flying: HashSet<String>,
-    heard: (Sender<Heard>, Receiver<Heard>),
-    /// Git was started in a folder, and the server doesn't know of it yet.
-    tells: bool,
+    heard: (Sender<Seen>, Receiver<Seen>),
 }
 
 impl Default for Folders {
     fn default() -> Folders {
-        Folders {
-            waker: None,
-            known: HashMap::new(),
-            asked: HashMap::new(),
-            flying: HashSet::new(),
-            heard: channel(),
-            tells: false,
-        }
+        Folders { waker: None, known: HashMap::new(), asked: HashMap::new(), flying: HashSet::new(), heard: channel() }
     }
 }
 
@@ -56,12 +41,13 @@ impl Folders {
         self.known.get(folder).copied().unwrap_or_default()
     }
 
-    fn beside(&self, does: impl FnOnce() -> Heard + Send + 'static) {
+    fn look_beside(&self, folder: String) {
         let Some(waker) = self.waker.clone() else { return };
         let heard = self.heard.0.clone();
         std::thread::spawn(move || {
+            let is = look(&folder);
             // The window may be gone by now.
-            if heard.send(does()).is_ok() {
+            if heard.send((folder, is)).is_ok() {
                 waker();
             }
         });
@@ -85,28 +71,10 @@ pub fn poll(s: &mut App) -> bool {
         return false;
     }
     let mut changed = false;
-    while let Ok(heard) = s.projects.folders.heard.1.try_recv() {
-        match heard {
-            Heard::Is(folder, is) => {
-                s.projects.folders.flying.remove(&folder);
-                // Most answers are the same as before, and need no new picture.
-                changed |= s.projects.folders.known.insert(folder, is).unwrap_or_default() != is;
-            }
-            Heard::Git(folder, Ok(())) => {
-                s.projects.folders.known.insert(folder.clone(), OnDisk::There { git: true });
-                s.projects.folders.tells = true;
-                changed = true;
-                projects::git_started(s, &folder, waits(s));
-            }
-            Heard::Git(folder, Err(why)) => {
-                changed = true;
-                s.say(format!("Git couldn't be started in {folder}: {why}"));
-            }
-        }
-    }
-    if s.projects.folders.tells && !waits(s) {
-        s.projects.folders.tells = false;
-        s.send(Command::LookAgain);
+    while let Ok((folder, is)) = s.projects.folders.heard.1.try_recv() {
+        s.projects.folders.flying.remove(&folder);
+        // Most answers are the same as before, and need no new picture.
+        changed |= s.projects.folders.known.insert(folder, is).unwrap_or_default() != is;
     }
     if s.focused {
         let clock = s.clock();
@@ -117,38 +85,11 @@ pub fn poll(s: &mut App) -> bool {
             let due = folders.asked.get(&folder).is_none_or(|at| clock - at >= COUNTS);
             if due && folders.flying.insert(folder.clone()) {
                 folders.asked.insert(folder.clone(), clock);
-                folders.beside(move || {
-                    let is = look(&folder);
-                    Heard::Is(folder, is)
-                });
+                folders.look_beside(folder);
             }
         }
     }
     changed
-}
-
-/// Whether the server must not look at its folders anew: that takes back every question that is open.
-fn waits(s: &App) -> bool {
-    s.store.offline.is_some() || !s.store.requests().is_empty() || s.store.working().next().is_some()
-}
-
-/// Makes a repository in `folder`. No file is added to it.
-pub fn start_git(s: &mut App, folder: String) {
-    s.projects.folders.beside(move || {
-        let mut git = Program::new("git");
-        git.args(["init", "--quiet"]).current_dir(&folder).stdin(Stdio::null());
-        // The user's shell can name another repository, and Git would take that.
-        git.env_remove("GIT_DIR").env_remove("GIT_WORK_TREE").env_remove("OPENCODE_SERVER_PASSWORD");
-        let done = match git.output() {
-            Ok(ran) if ran.status.success() => Ok(()),
-            Ok(ran) => Err(String::from_utf8_lossy(&ran.stderr).trim().to_owned()),
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                Err("Git isn't installed on this computer.".to_owned())
-            }
-            Err(error) => Err(format!("{error}.")),
-        };
-        Heard::Git(folder, done)
-    });
 }
 
 #[cfg(test)]

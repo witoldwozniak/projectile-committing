@@ -286,7 +286,7 @@ fn a_folder_without_git_is_taken_and_git_begins_only_with_a_click() {
     assert!(homes_of(&drawn.state).contains(&path));
     let said = words(&mut drawn);
     assert!(said.contains("has no Git") && said.contains("can't show you what they change"), "{said}");
-    let begins = Done::Said(format!("Starts Git in {path}"));
+    let begins = Done::Sent(Command::StartGit { directory: path.clone() });
     assert!(!drawn.state.done.contains(&begins));
     click(&mut drawn, &format!("undo-no-git-{path}"));
     assert!(drawn.state.done.contains(&begins));
@@ -372,8 +372,36 @@ fn git_can_begin_later_from_the_menu() {
         assert_eq!(drawn.presented("menu-start-git").is_some(), has, "{is:?}");
         if has {
             click(&mut drawn, "menu-start-git");
-            assert_eq!(drawn.state.done.last(), Some(&Done::Said("Starts Git in /work/garden".into())));
+            assert_eq!(
+                drawn.state.done.last(),
+                Some(&Done::Sent(Command::StartGit { directory: "/work/garden".into() }))
+            );
         }
+    }
+}
+
+/// The answer goes to the folder that was clicked, and is said once.
+#[test]
+fn how_starting_git_ended_is_said_once() {
+    let mut drawn = drawn(start(Look::dark()));
+    let starts = |drawn: &mut Runtime<Window>| {
+        drawn.update(|s, _| list::start_git(s, "/work/garden"));
+        types::agents::Ticket(drawn.state.done.len() as u64)
+    };
+    let refused = |ticket| Update::Refused { ticket, why: types::Refusal::Failed("The disk is full.".into()) };
+    let ticket = starts(&mut drawn);
+    assert!(crate::shows_itself(&drawn.state, &refused(ticket)));
+    drawn.update(|s, tx| crate::hear(s, &refused(ticket), tx));
+    let why = "Git didn't start in \u{201c}Garden\u{201d}: The disk is full.";
+    assert_eq!(drawn.state.done.last(), Some(&Done::Said(why.into())));
+    assert!(!crate::shows_itself(&drawn.state, &refused(ticket)));
+    assert!(!words(&mut drawn).contains("Git was started"));
+    for place in [Place::Home, Place::Project("/work/garden".into())] {
+        drawn.update(|s, tx| s.go(place.clone(), tx));
+        let ticket = starts(&mut drawn);
+        drawn.update(|s, tx| crate::hear(s, &Update::Done(ticket), tx));
+        settle(&mut drawn);
+        assert!(words(&mut drawn).contains("Git was started in \u{201c}Garden\u{201d}"), "{place:?}");
     }
 }
 

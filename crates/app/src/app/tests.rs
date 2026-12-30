@@ -1651,40 +1651,28 @@ fn a_project_that_was_taken_off_the_list_comes_back_only_for_who_asks_for_it() {
     assert_eq!(order, ["/lamp", "/new", "/work"]);
 }
 
-/// The folder is looked at again and again, and only what changed draws the window again. Git begins with a click, and the
-/// server hears of it once nothing waits: it takes back every question then.
+/// An agent or a terminal can start Git too, and then nobody is asked to start it.
 #[test]
-fn the_server_looks_at_folders_anew_only_while_nothing_waits() {
+fn git_that_somebody_else_started_is_noticed() {
     use ::projects::{OnDisk, ProjectsHost as _};
     let folder = crate::kept::tests::nowhere();
     std::fs::create_dir_all(&folder).unwrap();
     let home = folder.to_str().unwrap().to_owned();
-    let (mut app, asked) = asking_in(&home, false);
+    let (mut app, _) = asking_in(&home, false);
     arrive(&mut app, vec![session("ses_a", None, &home, 1)]);
-    app.store.offline = None;
-    let until = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
+    let until = |app: &mut App, clock: f64, git: bool| {
         for _ in 0..200 {
-            crate::parts::projects::poll(app, &mut Tx::default());
-            if done(app) {
+            app.poll(clock, &mut Tx::default());
+            if app.folder_is(&home) == (OnDisk::There { git }) {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        panic!("waited too long for {what}");
+        panic!("waited too long for the folder with Git {git}");
     };
-    until(&mut app, "the folder", &|app| app.folder_is(&home) == OnDisk::There { git: false });
-    assert!(!folder.join(".git").exists());
-    app.store.apply(Update::Works { session: "ses_a".into(), works: true });
-    app.start_git(&home);
-    until(&mut app, "Git", &|app| app.folder_is(&home) == OnDisk::There { git: true });
-    assert!(folder.join(".git").is_dir());
-    let looks = |app: &App| asked.take(&app.agents).iter().any(|asked| asked == "look again");
-    assert!(!looks(&app), "an agent works, and what it asks would be taken back");
-    app.store.apply(Update::Works { session: "ses_a".into(), works: false });
-    crate::parts::projects::poll(&mut app, &mut Tx::default());
-    assert!(looks(&app));
-    crate::parts::projects::poll(&mut app, &mut Tx::default());
-    assert!(!looks(&app), "once");
+    until(&mut app, 0.0, false);
+    std::fs::create_dir(folder.join(".git")).unwrap();
+    until(&mut app, 10.0, true);
     std::fs::remove_dir_all(folder).unwrap();
 }
 

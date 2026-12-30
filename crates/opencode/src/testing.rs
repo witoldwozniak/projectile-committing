@@ -99,7 +99,6 @@ fn call_words(what: &What) -> String {
             Place::NewWorktree { of, .. } => format!("start {} in a worktree of {of}", new.session),
         },
         What::Send { session, .. } => format!("send {session}"),
-        What::LookAgain => "look again".to_owned(),
         What::WorkIn { session, directory } => format!("work in {directory} {session}"),
         What::WhoAnswers { directory } => format!("who answers in {directory}"),
         What::Checkouts { project, directories, .. } => format!("checkouts of {project}: {}", directories.join(" ")),

@@ -2095,6 +2095,22 @@ fn an_answer_from_before_a_conversation_was_made_does_not_take_it_away() {
     assert!(code.poll().contains(&Update::Gone(ROOT.into())));
 }
 
+/// The server forgets the questions of a folder when it starts Git there.
+#[test]
+fn git_does_not_start_while_an_agent_waits_there() {
+    let mut code = new();
+    exists(&mut code);
+    code.hear_info(session("ses_waits", None, "/other", 2));
+    event(&mut code, "permission.asked", approval("ses_waits"));
+    code.poll();
+    let ticket = code.send(Command::StartGit { directory: "/other".into() });
+    let refused = |update: &Update| matches!(update, Update::Refused { ticket: about, .. } if *about == ticket);
+    assert!(code.poll().iter().any(refused));
+    let elsewhere = code.send(Command::StartGit { directory: "/work".into() });
+    let refused = |update: &Update| matches!(update, Update::Refused { ticket, .. } if *ticket == elsewhere);
+    assert!(!code.poll().iter().any(refused));
+}
+
 /// Hundreds can rest, and each look takes a while.
 #[test]
 fn a_new_thread_does_not_wait_behind_those_that_rest() {
