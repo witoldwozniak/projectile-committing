@@ -17,6 +17,9 @@ impl ProjectsHost for Window {
     fn sum_up(&mut self, on: bool) {
         self.kept.insert("overview".into(), serde_json::json!({ "only_on_click": !on }));
     }
+    fn stands_on(&self, place: &Place) -> String {
+        if matches!(place, Place::Accounts(_)) { "Harbor Garden Orchard".into() } else { String::new() }
+    }
     fn arrange(&mut self) {
         // What a scene opened without a conversation stays, unless it was taken off the list.
         let open = self.store.projects.order().to_vec();
@@ -166,6 +169,9 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/usage-phone", "The same on a phone", (375.0, 1100.0), usage_on_a_phone, page),
         Scene::new("projects/old-limits", "Limits that couldn't be read again", (1300.0, 500.0), old_limits, draw),
         Scene::new("projects/settings", "The settings", (1300.0, 1500.0), settings, draw),
+        Scene::new("projects/settings-wide", "The settings in three columns", (2400.0, 1000.0), settings, draw),
+        Scene::new("projects/settings-narrow", "The settings in one column", (700.0, 1000.0), settings, draw),
+        Scene::new("projects/settings-found", "What fits the words of a search", (1300.0, 500.0), found, draw),
         Scene::new("projects/palette", "The command palette", (1300.0, 800.0), palette, draw),
         Scene::new("projects/waiting", "The palette while a question waits", (1300.0, 600.0), waiting, draw),
         Scene::new("projects/search", "The search", (1300.0, 800.0), search, draw),
@@ -395,6 +401,12 @@ pub(crate) fn settings(look: Look) -> Window {
     turn_to(&mut stage, Place::Settings);
     stage.place = Place::Settings;
     poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+fn found(look: Look) -> Window {
+    let mut stage = settings(look);
+    settings::look_for(&mut stage, "sound");
     stage
 }
 
@@ -767,6 +779,7 @@ fn notes(look: Look) -> Window {
 
 pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
     s.part.less_motion(cx.is_reduced_motion());
+    s.pages.room(cx.window_size().0 - look::size::STRIP - look::size::LINE);
     let room = crate::beside(s, cx.window_size().0);
     let look = &s.look;
     let empty = |words: &str| {

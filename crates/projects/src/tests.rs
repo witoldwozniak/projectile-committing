@@ -655,8 +655,8 @@ fn home_shows_the_first_steps_until_somebody_wrote() {
     stage.store.waits = types::Waits::Unsure;
     let mut drawn = self::drawn(stage);
     assert!(words(&mut drawn).contains("Something else may wait"));
-    assert!(drawn.find("home/projects").is_none(), "no heading over nothing");
-    assert!(self::drawn(start(Look::dark())).find("home/projects").is_some());
+    assert!(drawn.find("projects").is_none(), "no heading over nothing");
+    assert!(self::drawn(start(Look::dark())).find("projects").is_some());
     assert!(!words(&mut self::drawn(start(Look::dark()))).contains("First steps"));
 }
 
@@ -877,7 +877,7 @@ fn every_switch_on_the_settings_page_changes_its_setting() {
         "go-on",
         "updates",
         "rest",
-        "mute-/work/garden",
+        "notifies-/work/garden",
     ];
     for key in keys {
         let before = drawn.state.settings.clone();
@@ -889,6 +889,130 @@ fn every_switch_on_the_settings_page_changes_its_setting() {
     click(&mut drawn, "all-sounds");
     click(&mut drawn, "sound-Merge");
     assert!(drawn.state.settings.silent.contains(&types::Sound::Merge));
+}
+
+/// The names of the settings that the page shows.
+fn shown(drawn: &Runtime<Window>) -> Vec<String> {
+    let all = drawn.elements();
+    let lines = all.iter().filter(|one| !one.exiting).filter_map(|one| one.key.as_deref());
+    lines.filter_map(|key| key.strip_prefix("setting-")).map(str::to_owned).collect()
+}
+
+fn on_settings(size: (f32, f32)) -> Runtime<Window> {
+    let mut drawn = drawn_in(crate::scenes::settings(Look::dark()), size);
+    settle(&mut drawn);
+    drawn
+}
+
+/// With words of the page, and with those that somebody has in mind who never saw it.
+#[test]
+fn the_settings_are_found_by_many_words() {
+    let mut drawn = on_settings((1300.0, 2400.0));
+    let all = shown(&drawn);
+    assert!(all.len() > 25, "{all:?}");
+    ctrl(&mut drawn, 'f');
+    assert!(drawn.state.part.finder.is_none(), "the field of the page has the keyboard");
+    for (looks_for, finds) in [
+        ("dark mode", vec!["colors"]),
+        ("125%", vec!["size"]),
+        ("ZOOM", vec!["size"]),
+        ("shorter note", vec![]),
+        ("sleep", vec!["stay-awake", "rest"]),
+        ("api key", vec!["accounts"]),
+        ("mcp", vec!["setup"]),
+        ("awake computer", vec!["stay-awake"]),
+        ("gárden /work", vec!["project-/work/garden"]),
+    ] {
+        write(&mut drawn, looks_for);
+        settle(&mut drawn);
+        assert_eq!(shown(&drawn), finds, "{looks_for}");
+        assert_eq!(drawn.find("settings-nothing").is_some(), finds.is_empty(), "{looks_for}");
+        press(&mut drawn, Key::Escape, Mods::NONE);
+        settle(&mut drawn);
+        assert_eq!(shown(&drawn), all, "the first Escape empties it");
+    }
+    // Whoever names a section gets all of it.
+    write(&mut drawn, "versions");
+    settle(&mut drawn);
+    assert!(shown(&drawn).contains(&"updates".to_owned()) && !shown(&drawn).contains(&"size".to_owned()));
+    press(&mut drawn, Key::Escape, Mods::NONE);
+    press(&mut drawn, Key::Escape, Mods::NONE);
+    write(&mut drawn, "zoom");
+    settle(&mut drawn);
+    assert_eq!(shown(&drawn), all, "the second Escape leaves the field");
+    // The page behind a line has it, and what is typed next takes the place of what was.
+    for (looks_for, finds) in [("orchard", vec!["project-/work/orchard", "accounts"]), ("zoom", vec!["size"])] {
+        ctrl(&mut drawn, 'f');
+        write(&mut drawn, looks_for);
+        settle(&mut drawn);
+        let mut shown = shown(&drawn);
+        shown.sort_by_key(|key| key == "accounts");
+        assert_eq!(shown, finds, "{looks_for}");
+    }
+    // Another page opens.
+    ctrl(&mut drawn, 'f');
+    write(&mut drawn, "zoom");
+    drawn.update(|s, _| {
+        turn_to(s, Place::Usage);
+        turn_to(s, Place::Settings);
+    });
+    settle(&mut drawn);
+    assert_eq!(shown(&drawn), all);
+    // Also one that opens without a word to this one.
+    ctrl(&mut drawn, 'f');
+    write(&mut drawn, "orchard");
+    click(&mut drawn, "open-accounts");
+    drawn.update(|s, tx| {
+        s.place = Place::Accounts(None);
+        poll(s, tx);
+        s.place = Place::Settings;
+    });
+    settle(&mut drawn);
+    assert_eq!(shown(&drawn), all);
+}
+
+/// The page and the palette are made of one list, so whatever stands on the one is in the other.
+#[test]
+fn the_palette_finds_each_setting_and_leads_to_it() {
+    let mut drawn = on_settings((1000.0, 420.0));
+    let hits = settings::hits(&drawn.state);
+    for key in shown(&drawn).iter().filter(|key| *key != "versions-refused") {
+        assert!(hits.iter().any(|hit| hit.key == format!("setting-{key}")), "{key}");
+    }
+    assert!(
+        !finder::found(&drawn.state, finder::Mode::Commands, "").iter().any(|found| found.note == "Look and motion")
+    );
+    let mut found = finder::found(&drawn.state, finder::Mode::Commands, "locked");
+    assert_eq!((found.len(), &*found[0].title), (1, "Rest while the screen is locked"));
+    // With and without the letters of other languages, as on the page.
+    for looks_for in ["żoom", "Zoom", "sound off"] {
+        let found = finder::found(&drawn.state, finder::Mode::Commands, looks_for);
+        assert!(found.iter().any(|found| ["Size", "Sounds"].contains(&&*found.title)), "{looks_for}");
+    }
+    let act = found.remove(0).act;
+    let in_sight = |drawn: &Runtime<Window>| drawn.find("setting-rest").is_some_and(|(_, y)| (0.0..420.0).contains(&y));
+    assert!(!in_sight(&drawn));
+    drawn.update(move |s, tx| {
+        finder::run(s, act.clone(), tx);
+        poll(s, tx);
+    });
+    settle(&mut drawn);
+    assert!(in_sight(&drawn) && drawn.state.done.contains(&Done::Went(Place::Settings)));
+}
+
+/// The section that one reads stays, although it stands in another column then.
+#[test]
+fn a_page_that_gets_wider_or_narrower_shows_the_same_section() {
+    let mut drawn = on_settings((900.0, 500.0));
+    drawn.update(|_, tx| tx.scroll_key_to("settings-of-works", 0.0));
+    settle(&mut drawn);
+    let above = |drawn: &Runtime<Window>| drawn.find("setting-accounts").expect("it is drawn").1;
+    assert!((0.0..200.0).contains(&above(&drawn)), "{}", above(&drawn));
+    for wide in [1300.0, 800.0, 1000.0] {
+        drawn.set_viewport((wide, 500.0), 1.0);
+        settle(&mut drawn);
+        assert!((0.0..500.0).contains(&above(&drawn)), "{wide}: {}", above(&drawn));
+    }
 }
 
 /// It is kept with the overview, and the phone has none.
@@ -1863,7 +1987,7 @@ fn what_a_newer_version_kept_outlives_this_window() {
 #[test]
 fn a_click_a_key_or_scrolling_on_home_counts_and_moving_the_pointer_does_not() {
     let there = |act: fn(&mut Runtime<Window>)| {
-        let mut drawn = drawn_in(start(Look::dark()), (1300.0, 500.0));
+        let mut drawn = drawn_in(start(Look::dark()), (1300.0, 260.0));
         let left = drawn.state.part.kept.timeline.last;
         act(&mut drawn);
         drawn.frame(1.0 / 60.0);
@@ -1872,7 +1996,7 @@ fn a_click_a_key_or_scrolling_on_home_counts_and_moving_the_pointer_does_not() {
     assert!(!there(|_| {}));
     assert!(!there(|drawn| {
         (0..20).for_each(|step| {
-            drawn.pointer_move(600.0 + step as f32, 300.0);
+            drawn.pointer_move(600.0 + step as f32, 200.0);
             drawn.frame(1.0 / 60.0);
         });
     }));
@@ -1883,8 +2007,8 @@ fn a_click_a_key_or_scrolling_on_home_counts_and_moving_the_pointer_does_not() {
     }));
     assert!(there(|drawn| press(drawn, Key::Down, Mods::NONE)));
     assert!(there(|drawn| {
-        drawn.pointer_move(700.0, 300.0);
-        drawn.wheel(700.0, 300.0, -120.0);
+        drawn.pointer_move(700.0, 200.0);
+        drawn.wheel(700.0, 200.0, -120.0);
         settle(drawn);
     }));
 }
@@ -2714,20 +2838,23 @@ fn a_double_click_never_stops_another_task() {
 #[test]
 fn a_task_can_be_stopped_while_the_page_moves() {
     // With the pointer beside the button the page moves on.
-    page_grows(true);
-    let mut drawn = page_grows(false);
-    let (x, y) = drawn.find("stop-task_next_0").unwrap();
-    drawn.pointer_down(x, y);
-    drawn.pointer_up(x, y);
-    drawn.frame(1.0 / 60.0);
-    assert_eq!(drawn.state.done.len(), 2, "{:?}", drawn.state.done);
+    // In one column and in three.
+    for wide in [900.0, 1700.0] {
+        page_grows(true, wide);
+        let mut drawn = page_grows(false, wide);
+        let (x, y) = drawn.find("stop-task_next_0").unwrap();
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(1.0 / 60.0);
+        assert_eq!(drawn.state.done.len(), 2, "{:?}", drawn.state.done);
+    }
 }
 
 /// Puts the pointer on the button to stop a task, and away again when it `leaves`. Then the page grows above it.
-fn page_grows(leaves: bool) -> Runtime<Window> {
+fn page_grows(leaves: bool, wide: f32) -> Runtime<Window> {
     let stage = worked_on(tracker::TaskState::Working, vec![]);
     // Lower than the page, so that it scrolls.
-    let mut drawn = drawn_in(stage, (1300.0, 900.0));
+    let mut drawn = drawn_in(stage, (wide, 400.0));
     settle(&mut drawn);
     drawn.update(|_, tx| tx.scroll_into_view("stop-task_next_0"));
     settle(&mut drawn);
@@ -4042,7 +4169,9 @@ fn what_is_going_on_stands_above_the_projects() {
     {
         let mut drawn = drawn_in(stage, (1400.0, 5000.0));
         settle(&mut drawn);
-        let places = ["waits", "tasks", "reports", "projects", "timeline"].map(|key| top(&drawn, key));
+        // Down the first column, and then down the next.
+        let column = |key: &str| drawn.presented(key).unwrap().0[0];
+        let places = ["waits", "tasks", "reports", "projects", "timeline"].map(|key| (column(key), top(&drawn, key)));
         assert!(places.is_sorted(), "{places:?}");
         assert!(top(&drawn, "stop-task_next_1") < 900.0, "what runs is in sight");
         let shown = drawn.accessibility_tree().nodes.iter().any(|(_, node)| node.label() == Some("land, working"));

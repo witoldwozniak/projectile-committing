@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use host::Place;
-use look::{corner, motion, size, space, text};
+use look::{Part, corner, motion, size, space, text};
 use rune::{Color, El, Side, Tx, col, el, row, spacer};
 use types::tracker::{Change, Content, Happened, MessageRef, Record, Reminder, Task, TaskState};
 use types::{Message, State as Doing, Waits};
@@ -29,7 +29,9 @@ const MANY: usize = 6;
 pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     let look = s.look();
     let section = |key: &str, words: &str, content: Vec<El>| {
-        col().key(key.to_owned()).w_full().gap(space::S).child(bits::title(look, words)).children(content)
+        let about = 80.0 + 90.0 * content.len() as f32;
+        let content = col().gap(space::S).child(bits::title(look, words)).children(content);
+        Part { key: key.to_owned(), about, content }
     };
     // What waits is seen even before the first message.
     let first = first::begins(s) && waits::all(s).is_empty();
@@ -75,7 +77,8 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
             };
             let Some(action) = action else { return section(key, title, vec![content]) };
             let head = row().w_full().items_center().gap(space::S).child(bits::title(look, title)).child(spacer());
-            col().key(key).w_full().gap(space::S).child(head.child(action)).child(content)
+            let content = col().gap(space::S).child(head.child(action)).child(content);
+            Part { key: key.to_owned(), about: 200.0, content }
         });
         places.collect::<Vec<_>>()
     };
@@ -87,8 +90,9 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     // It comes and goes in the first seconds, and moves nothing down here.
     // Whoever has no project yet has no task either, and needn't hear that it is looked for.
     let looks = s.store().records.offline.is_some() || !s.store().projects.order().is_empty();
-    all.extend(asks::unsure(s).filter(|_| first && looks).map(|words| bits::note(look, words).wrap()));
-    timeline::watch(s, bits::page(look, "home", all))
+    let unsure = asks::unsure(s).filter(|_| first && looks).map(|words| bits::note(look, words).wrap());
+    all.extend(unsure.map(|words| Part { key: "unsure".into(), about: 20.0, content: col().child(words) }));
+    timeline::watch(s, look::page(look, s.pages(), H::pages, "home", None, None, all))
 }
 
 fn card(look: &look::Look) -> El {

@@ -58,6 +58,7 @@ pub use notes::{
     questions, questions_gone, show as show_note, take_back as take_back_note,
 };
 pub use scenes::scenes;
+pub use settings::More as MoreSettings;
 pub use settings::{delivered as delivered_versions, delivers, rest};
 pub use strip::view as strip;
 
@@ -84,6 +85,7 @@ pub struct State {
     timeline: timeline::State,
     usage: usage::State,
     versions: settings::Versions,
+    settings: settings::Page,
     notes: notes::Notes,
     asks: asks::Asks,
     settled: settled::Settled,
@@ -208,9 +210,14 @@ pub trait ProjectsHost: Host {
     /// Changes that. It is kept with the overview and isn't a field of [`types::Settings`].
     fn sum_up(&mut self, _on: bool) {}
 
-    /// Sections of other parts for the settings page, each with its title.
-    fn more_settings(&self) -> Vec<(&'static str, El)> {
+    /// Sections of other parts for the settings page.
+    fn more_settings(&self) -> Vec<settings::More> {
         Vec::new()
+    }
+
+    /// What is on the page `place` that the settings lead to, in words, so that the search finds it there.
+    fn stands_on(&self, _: &Place) -> String {
+        String::new()
     }
 }
 
@@ -343,6 +350,10 @@ pub fn page<H: ProjectsHost>(s: &H) -> Place {
 
 /// Turns to the page `place`. The window calls it before it shows the start screen.
 pub fn turn_to<H: ProjectsHost>(s: &mut H, place: Place) {
+    let leaves = s.projects().page == Page::Settings && place != Place::Settings;
+    if leaves {
+        settings::leave(s);
+    }
     s.projects_mut().page = match place {
         Place::Usage => Page::Usage,
         Place::Settings => Page::Settings,
@@ -544,7 +555,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= columns::poll(s, tx);
     changed |= finder::poll(s, tx);
     usage::poll(s, tx);
-    changed |= settings::poll(s, tx);
+    changed |= settings::poll(s, tx) | settings::poll_page(s, tx);
     changed |= asks::poll(s, tx);
     changed |= task::poll(s);
     changed |= read_thread(s);
@@ -614,6 +625,8 @@ pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if commands {
         finder::open(s, Mode::Commands, tx);
+    } else if keys::SEARCH.is(ev, tx) && s.place() == Place::Settings && !covered {
+        settings::search(s, tx);
     } else if searches {
         finder::open(s, Mode::Search, tx);
     } else if keys::SETTINGS.is(ev, tx) {
