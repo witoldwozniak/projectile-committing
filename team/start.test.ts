@@ -111,7 +111,10 @@ beforeEach(async () => {
 afterEach(async () => {
 	for (const each of started.splice(0)) {
 		each.kill()
+		// Some of them ignore that on purpose, and a test that failed leaves them behind.
+		const late = setTimeout(() => each.kill("SIGKILL"), 15_000)
 		await each.exited
+		clearTimeout(late)
 	}
 	// A version of the app that another one started belongs to nobody here.
 	for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
@@ -180,8 +183,9 @@ const written = (name: string) => (existsSync(join(home, name)) ? readFileSync(j
 const pids = () => written("pids").split("\n").filter(Boolean).map(Number)
 const windows = () => written("windows").split("\n").filter(Boolean)
 const project = () => join(home, ".local/share/projectile-committing/project")
+/** A single request may get lost while a server just comes up. One that stays silent answers none of them. */
 const serverRuns = () =>
-	fetch(`http://127.0.0.1:${port}`).then(
+	fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(5000) }).then(
 		() => true,
 		() => false,
 	)
@@ -1601,8 +1605,9 @@ test("a new version that waits takes the place of the app when a window asks for
 	expect(await app.exited).toBe(0)
 	expect([commitOf(kept().app), commitOf(kept().old), commitOf(kept().next)]).toEqual(["two", "one", undefined])
 	expect([kept().first, kept().returned].filter((path) => existsSync(path))).toEqual([])
-	// The entry of the menu is the new one's.
-	expect(readFileSync(join(home, ".local/share/applications/app.desktop"), "utf8")).toContain("Icon=two")
+	// The version before leaves as soon as the new one runs, and that one brings its entry into the menu right after.
+	const entry = join(home, ".local/share/applications/app.desktop")
+	await until("the entry of the menu", () => existsSync(entry) && readFileSync(entry, "utf8").includes("Icon=two"))
 	await close("two")
 	expect(written("problems")).toBe("")
 })

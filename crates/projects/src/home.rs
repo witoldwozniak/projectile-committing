@@ -26,6 +26,9 @@ const REPORTS: usize = 3;
 /// With more projects than this, their cards name no channels. The strip has all of them, one click away.
 const MANY: usize = 6;
 
+/// The sections below what needs the user, from top to bottom.
+const ORDER: [&str; 8] = ["timeline", "tasks", "duels", "overview", "projects", "reports", "reminders", "bookmarks"];
+
 pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     let look = s.look();
     let section = |key: &str, words: &str, content: Vec<El>| {
@@ -42,7 +45,7 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
         update: None,
         overview_action: None,
         tasks: places.tasks.or_else(|| tasks(s)).or_else(|| task::can_add(s).then(|| bits::note(look, "None now."))),
-        timeline: places.timeline.or_else(|| timeline::view(s)),
+        timeline: places.timeline.or_else(|| timeline::view(s)).map(|happened| steady::above(s, happened)),
         reports: places.reports.or_else(|| reports(s)),
         bookmarks: places.bookmarks.or_else(|| bookmarks(s)),
         reminders: places.reminders.or_else(|| reminders(s)),
@@ -55,19 +58,7 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     } else {
         vec![section("waits", "Needs you", waits(s))]
     };
-    // What is going on comes before the projects: with many of them it would be out of sight below their cards. Where nobody
-    // wrote a report, there is only the button to ask for one.
-    let written = s.store().records.iter().any(|record| matches!(record.content, Content::Report(_)));
-    let duel = |record: &Record| matches!(&record.content, Content::Duel(duel) if types::blind::is_open(record, duel));
-    let duels = s.store().records.iter().any(duel);
-    let goes_on = |key: &str| match key {
-        "overview" | "tasks" => true,
-        "reports" => written,
-        "duels" => duels,
-        _ => false,
-    };
     all.splice(0..0, update.map(|card| Part { key: "update".into(), about: 220.0, content: col().child(card) }));
-    let (before, after): (Vec<_>, Vec<_>) = places.filled().into_iter().partition(|(key, ..)| goes_on(key));
     let mut filled = |places: Vec<(&'static str, &'static str, El)>| {
         let places = places.into_iter().map(|(key, title, content)| {
             let action = match key {
@@ -82,13 +73,22 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
             let content = col().gap(space::S).child(head.child(action)).child(content);
             Part { key: key.to_owned(), about: 200.0, content }
         });
+        // The button in the heading keeps its place under the pointer, too.
+        let places = places.map(|part| match &*part.key {
+            "tasks" => Part { content: steady::watch::<H>(part.content), ..part },
+            _ => part,
+        });
         places.collect::<Vec<_>>()
     };
-    all.extend(filled(before));
+    // Each has its place, whether it has much in it or little: what needs the user, what came while they were away, what goes
+    // on, and then the rest. A section that went elsewhere would take the others along.
+    let mut sections = filled(places.filled());
     if !projects.is_empty() && !(first && s.store().projects.order().is_empty()) {
-        all.push(section("projects", "Projects", projects));
+        sections.push(section("projects", "Projects", projects));
     }
-    all.extend(filled(after));
+    let place = |part: &Part| ORDER.iter().position(|key| *key == part.key).expect("each section has a place");
+    sections.sort_by_key(place);
+    all.extend(sections);
     // It comes and goes in the first seconds, and moves nothing down here.
     // Whoever has no project yet has no task either, and needn't hear that it is looked for.
     let looks = s.store().records.offline.is_some() || !s.store().projects.order().is_empty();
@@ -289,19 +289,18 @@ impl<'a> Around<'a> {
 /// The tasks that need the user, those that run, what comes next, and what ended not long ago.
 fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
     let around = Around::of(s);
-    // Many that one agent proposes stand above, in one row.
-    let proposed = waits::tasks(s).into_iter().filter_map(|one| match one {
-        waits::Waiting::Proposals(_, tasks) => Some(tasks),
-        _ => None,
-    });
-    let proposed: HashSet<&str> = proposed.flatten().map(|(record, _)| &*record.id).collect();
     let mut all: Vec<Listed> = Vec::new();
     work::did("records");
     let duels = types::blind::parts(&s.store().records);
+    let above = waits::tasks_above(s);
     for record in s.store().records.iter() {
         let Content::Task(task) = &record.content else { continue };
         // All of a duel stands under "Duels": the attempts, also those that lost, and what was given, which nobody starts.
-        if duels.contains_key(&*record.id) || proposed.contains(&*record.id) {
+        if duels.contains_key(&*record.id) {
+            continue;
+        }
+        // It stands above, with what it asks.
+        if above.contains(&*record.id) {
             continue;
         }
         let task: &Task = task;
@@ -325,6 +324,7 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
     let mut found = listed(s);
     let now: Vec<(&Record, &'static str)> = found.iter().map(|listed| (listed.record, listed.words)).collect();
     let order = steady::order(s, &now);
+    let above = waits::tasks_above(s);
     if order.is_empty() {
         return None;
     }
@@ -340,6 +340,7 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
         let Content::Task(task) = &record.content else { unreachable!("only tasks have rows") };
         let (words, color) = match task.state {
             _ if now.is_none() => ("deleted", look.muted),
+            _ if above.contains(&*record.id) => ("needs you", look.waits),
             TaskState::Done => ("finished", look.done),
             TaskState::Failed => ("failed", look.failed),
             _ => ("not in this list any more", look.muted),
@@ -418,7 +419,7 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
         look::button(look, "all-tasks", &format!("Show {left} more"))
             .on_press(|s: &mut H, _: &mut Tx| s.projects_mut().asks.all = true)
     });
-    Some(steady::watch::<H>(card(look).key("task-list")).padding(space::XS).children(rows).children(others))
+    Some(card(look).key("task-list").padding(space::XS).children(rows).children(others))
 }
 
 /// Whether the window has no room for more than the title, the state and the buttons in a row of a task.
@@ -428,7 +429,7 @@ fn is_narrow() -> bool {
 }
 
 /// The button for the menu of the task, for whoever has no other mouse button.
-fn more<H: ProjectsHost>(look: &look::Look, record: &Record, goal: &str) -> El {
+pub fn more<H: ProjectsHost>(look: &look::Look, record: &Record, goal: &str) -> El {
     let key = format!("more-{}", record.id);
     let button = look::icon_button(look, &key, &format!("More about {goal}"), &bits::DOTS);
     menu::button::<H>(button, menu::Of::Task(record.id.clone()), &key)

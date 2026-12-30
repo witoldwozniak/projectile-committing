@@ -22,7 +22,7 @@ import { refused } from "../setups/threads.ts"
 import { agreed, type Given, given, type Raise, rank, type Rights, RIGHTS, same } from "./raised.ts"
 import { type Author, Conflict, idOf, isUser, type Kept, Later, newId, type Project, Refused, type State, type Task, Tracker, Unreachable } from "./tracker.ts"
 import { look as lookAtUndo, type Look, madeIn, undo } from "./undo.ts"
-import { abroad, added, answered, brief, changed, crossed, goesOn, happened, held, interrupted, line, noticed, nudge, prepared, question, raised, removed, report, result, settled, unanswered, undoing } from "./words.ts"
+import { abroad, added, answered, brief, changed, crossed, goesOn, happened, inShort, held, interrupted, line, noticed, nudge, prepared, question, raised, removed, report, result, settled, unanswered, undoing } from "./words.ts"
 
 const HALTED = "The task is done, and the user stopped its Worker, which was doing something more for them. Only the user can have it go on now."
 /** When a run ended, and which messages of the user its agent hadn't read by then. */
@@ -207,7 +207,7 @@ type Step =
 	| { save: { as: string; id: string; fields: object } }
 	/** Changes a task, whatever else was changed in it. With `yields` only the user's word ends it, and not what an agent made of it. */
 	| { change: { as: string; task: string; session?: string; yields?: true; set?: Partial<Task>; add?: { commits: string[]; pull_requests: string[] } } }
-	| { tell: { session: string; id: string; text: string; label: string; wake: boolean } }
+	| { tell: { session: string; id: string; text: string; label: string; wake: boolean; about?: string } }
 	| { keep: { key: string; value: string | Waiting | Undoes | Seen | { summary: string; check?: string; at: number } } }
 
 interface Job {
@@ -303,6 +303,8 @@ export class Manager {
 	readonly #limited = new Set<string>()
 	/** Workers that have ended their task, and when, until their run is over. */
 	readonly #ending = new Map<string, number>()
+	/** Workers whose last run was ended by `#endLate`, and not by the user. */
+	readonly #cutShort = new Set<string>()
 	/** What is known of the tasks whose Workers began here. It is written down a little later, and a kill before that only makes a
 	 * change count as missed. */
 	#followed = new Map<string, Followed>()
@@ -728,7 +730,7 @@ export class Manager {
 			await this.#do(plan.task, [
 				{ change: { as: plan.as, task: plan.task, session, set: { state: "failed" } } },
 				event(plan.as, { project, task: plan.task, who: plan.as, what: "failed", text: `Couldn't start: ${line(plan.fields.goal)}`, why }, plan.task, session, "not started"),
-				...(plan.parent && !plan.starter && !plan.attempt ? [{ tell: { session: plan.parent, id: message(plan.at, plan.task, session, "not started"), text: happened(record, "couldn't be started", why), label: "A task couldn't be started", wake: true } }] : []),
+				...(plan.parent && !plan.starter && !plan.attempt ? [{ tell: { session: plan.parent, id: message(plan.at, plan.task, session, "not started"), text: happened(record, "couldn't be started", why), label: inShort(record, "couldn't be started", why), wake: true, about: session } }] : []),
 			])
 			await this.#storage.remove(key)
 			throw new NotStarted(`The task ${plan.task} couldn't be started, and counts as failed. ${why}`)
@@ -926,12 +928,17 @@ export class Manager {
 	async #endLate(session: string): Promise<boolean> {
 		const worker = await this.harness.session(session)
 		if (!worker || !works(worker)) return false
+		const task = (await this.#workerOf(session))?.task
+		// The Coordinator, or the user, has it go on since.
+		if (task && ((await this.#storage.get(`over:${task}`)) !== session || (await this.#task(task))?.fields.state === "working")) return false
 		const since = Math.max(this.#ending.get(session) ?? 0, worker.time.busy!)
 		// The clock may have been set back.
 		if (Math.abs(Date.now() - since) < this.#policy.last_words_seconds * SECOND) return true
 		// The user may have written to it just now.
-		const task = (await this.#workerOf(session))?.task
-		if ((this.#spoken.get(session) ?? 0) <= since && !(task && (await this.#wrote(task, session)))) await this.harness.stop(session)
+		if ((this.#spoken.get(session) ?? 0) <= since && !(task && (await this.#wrote(task, session)))) {
+			this.#cutShort.add(session)
+			await this.harness.stop(session)
+		}
 		return true
 	}
 
@@ -997,7 +1004,7 @@ export class Manager {
 	}
 
 	/** Starts a session with something that this program says, when it may run. Otherwise the user is asked. */
-	async #wake(session: string, id: string, text: string, label: string): Promise<boolean> {
+	async #wake(session: string, id: string, text: string, label: string, about?: string): Promise<boolean> {
 		const record = await this.taskOf(session)
 		// The user has just stopped it, and an agent may have changed it since. There is nothing to ask them either.
 		if (record && (await this.#ended(record))) return false
@@ -1007,7 +1014,7 @@ export class Manager {
 			return false
 		}
 		// The regular check looks after a Worker, and knows whether it may still work.
-		await this.harness.tell(session, id, text, label, pass, !record)
+		await this.harness.tell(session, id, text, label, pass, !record, about)
 		return true
 	}
 
@@ -1148,10 +1155,10 @@ export class Manager {
 			// Not between the reading and the writing of `#note`.
 			await this.#one(key, () => this.#storage.set(key, value as any))
 		} else if ("tell" in step) {
-			const { session, id, text, label, wake } = step.tell
+			const { session, id, text, label, wake, about } = step.tell
 			if (!(await this.harness.session(session))) return true
-			if (wake) await this.#wake(session, id, text, label)
-			else await this.harness.tell(session, id, text, label)
+			if (wake) await this.#wake(session, id, text, label, about)
+			else await this.harness.tell(session, id, text, label, undefined, false, about)
 		} else if ("save" in step) {
 			const { as, id, fields } = step.save
 			if (await this.duels.takes(id, fields)) return true
@@ -1493,7 +1500,7 @@ export class Manager {
 				steps: task.fields.session !== session || !["working", "needs_user"].includes(task.fields.state) || (await this.#ended(task)) ? [] : [
 					event(session, { project: task.fields.project, task: id, who: session, what: "asked", text: `${line(task.fields.goal)}: ${what}`, why: reason, leads_to: { session } }, id, cut, "cut"),
 					{ change: { as: session, task: id, session, set: { state: "needs_user" } } },
-					...(parent ? [{ tell: { session: parent, id: message(Number(cut), id, "cut"), text: happened(task, what, reason), label: `A task ${what}`, wake: false } }] : []),
+					...(parent ? [{ tell: { session: parent, id: message(Number(cut), id, "cut"), text: happened(task, what, reason), label: inShort(task, what, reason), wake: false, about: session } }] : []),
 					{ keep: { key: `cut:${id}`, value: cut } },
 				],
 				answer: undefined,
@@ -1551,7 +1558,7 @@ export class Manager {
 				{ change: { as: session, task: now.id, session, set: { state: "working" } } },
 				// Without the answer, which may be a password. And not by whom: an agent with a shell can write there too.
 				event(session, { project: now.fields.project, task: now.id, who: session, what: "answered", text: `${line(now.fields.goal)}: answered in the Worker's conversation`, leads_to: { session } }, id, "answered"),
-				...(parent ? [{ tell: { session: parent, id: message(Date.now(), id, "answered"), text: answered(now), label: "A question was answered", wake: false } }] : []),
+				...(parent ? [{ tell: { session: parent, id: message(Date.now(), id, "answered"), text: answered(now), label: `Answered: ${line(now.fields.goal, 80)}`, wake: false, about: session } }] : []),
 			],
 			answer: undefined,
 		}))
@@ -1569,7 +1576,7 @@ export class Manager {
 				steps: [
 					{ change: { as: session, task: now.id, session, set: { state } } },
 					event(session, { project: now.fields.project, task: now.id, who: session, what: state === "failed" ? "failed" : "asked", text: `${line(now.fields.goal)}: ${what}`, why: line(why, 500), leads_to: { session } }, id),
-					...(parent ? [{ tell: { session: parent, id: message(Date.now(), id), text: happened(now, what, why), label: `A task ${what}`, wake } }] : []),
+					...(parent ? [{ tell: { session: parent, id: message(Date.now(), id), text: happened(now, what, why), label: inShort(now, what, why), wake, about: session } }] : []),
 				],
 				answer: undefined,
 			}
@@ -1615,6 +1622,7 @@ export class Manager {
 		if (type === "session.execution.started") {
 			this.#waits.delete(session)
 			this.#limited.delete(session)
+			this.#cutShort.delete(session)
 			await this.#answered(session)
 		} else if (type === "session.execution.failed") {
 			await this.#failed(record, data.error)
@@ -1624,7 +1632,9 @@ export class Manager {
 		} else if (data.reason === "user") {
 			// "Go on" ends a run first that still tries a used-up limit, and what the user wants isn't over then. Otherwise they stopped it.
 			if (!this.#limited.has(session)) await this.#restsAgain(record, session, end, true)
-			await this.#fell(record, "needs_user", "was stopped by the user", "The user stopped the Worker. It goes on when the user says so.", false)
+			// OpenCode calls every end of a run the user's. Whoever has it go on in the moment of that end has to read what really happened.
+			if (this.#cutShort.delete(session)) await this.#fell(record, "needs_user", "was stopped", "The Worker still ran some time after it had ended its task, so its run was ended. It goes on when the user says so.", false)
+			else await this.#fell(record, "needs_user", "was stopped by the user", "The user stopped the Worker. It goes on when the user says so.", false)
 		}
 	}
 
@@ -1792,7 +1802,7 @@ export class Manager {
 			// The user can follow it in both projects.
 			...(other ? [event(session, { project: other.id, who: session, what: "wrote", text: `From the project ${line(project.fields.name, 60)}: ${line(text, 300)}`, why: why && line(why, 500), leads_to: { session } }, id, "there")] : []),
 			// The Coordinator hears of what Workers settle, and isn't woken for it.
-			...(own && !other && worker && listens && listens !== target ? [{ tell: { session: listens, id: message(Date.now(), id, "settled"), text: settled(session, target, text, why), label: "Settled without you", wake: false } }] : []),
+			...(own && !other && worker && listens && listens !== target ? [{ tell: { session: listens, id: message(Date.now(), id, "settled"), text: settled(session, target, text, why), label: `Settled between two Workers: ${line(text, 120)}`, wake: false, about: target } }] : []),
 		])
 		return `${other ? "Its Coordinator gets it, with who sent it." : isCoordinator ? "The Coordinator gets it." : "That Worker gets it."}${rests ? " It has ended its task, so it only answers and does no more work. Only the Coordinator can have it go on, with `task_go_on`." : ""} An answer comes as a message, so don't wait for it.`
 	}
@@ -2144,7 +2154,7 @@ export class Manager {
 				this.#do(id, [
 					// The user's own event is in the timeline already.
 					...(word?.stopped ? [] : [event(session, { project: fields.project, task: id, who: session, what: state === "done" ? "finished" : state === "next" ? "decided" : "failed", text: `${line(fields.goal)}: ${what}`, why, leads_to: { session } }, id, revision, "stopped")]),
-					...(parent ? [{ tell: { session: parent, id: message(word?.at ?? record.changed.at, id, word?.revision ?? revision, "stopped"), text: happened(record, what, why), label: `A task ${what}`, wake: true } }] : []),
+					...(parent ? [{ tell: { session: parent, id: message(word?.at ?? record.changed.at, id, word?.revision ?? revision, "stopped"), text: happened(record, what, why), label: inShort(record, what), wake: true, about: session } }] : []),
 					{ keep: { key: `stop:${id}`, value: "told" } },
 					// What it was held back with is over too.
 					{ keep: { key: `held:${id}`, value: "" } },
@@ -2186,7 +2196,7 @@ export class Manager {
 					await this.#do(task, [
 						// Without the task, which isn't there any more.
 						event(session, { project, who: session, what: "failed", text: `${line(worker.title ?? task)}: its Worker was stopped`, why, leads_to: { session } }, task, session, "removed"),
-						...(typeof parent === "string" ? [{ tell: { session: parent, id: message(worker.time.busy!, task, session, "removed"), text: removed(task, session, worker.title ?? "", why), label: "A Worker was stopped", wake: false } }] : []),
+						...(typeof parent === "string" ? [{ tell: { session: parent, id: message(worker.time.busy!, task, session, "removed"), text: removed(task, session, worker.title ?? "", why), label: `Stopped: ${line(worker.title ?? "a Worker", 80)}`, wake: false, about: session } }] : []),
 					])
 				}
 				await this.#storage.remove(`made:${task}`)

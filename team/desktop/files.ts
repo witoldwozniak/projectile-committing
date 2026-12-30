@@ -37,6 +37,7 @@ export const START = [
 	"update/power.ts",
 	"update/run.ts",
 	"update/source.ts",
+	"update/tools.ts",
 ]
 
 /** The program behind the menu entry. It finds the window that was installed with it before any other. Last it looks where

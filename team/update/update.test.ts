@@ -1,9 +1,10 @@
 // The updater with the real installer, a small stand-in repository, and a stand-in for GitHub's answers.
 
 import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { isKept, Kept, names } from "../config/setups/guard.ts"
 import { computer } from "../needs.ts"
 import { REPOSITORY } from "../repository.ts"
 import { StandInRepository } from "../stand-in-repository.ts"
@@ -59,6 +60,8 @@ beforeEach(() => {
 		env: { ...repository.env, RUSTC_WRAPPER: "/bad/wrapper", BUN_OPTIONS: "--preload=/bad.ts" },
 		github: { api: "https://api.example.com", get: gitHub },
 		address: repository.folder,
+		sources: repository.sources(),
+		system: repository.env.PATH,
 	}
 	updates = new Updates(world, (tell) => told.push(tell), true)
 })
@@ -98,9 +101,9 @@ test("an update is found, built beside the app in use, and waits", async () => {
 	expect(ended()).toEqual({ tell: "ended", problem: undefined })
 	expect([says(places(app()).app), says(places(app()).next)]).toEqual(["one", "three"])
 	expect(built(places(app()).next)).toEqual({ commit: three, changed: false, from: folders(app()).source })
-	expect(steps()[0]).toMatchObject({ step: 1, of: 4, says: "Getting the new version from GitHub" })
-	expect(steps()).toContainEqual({ tell: "step", step: 2, of: 4, says: "Building the app", done: 2, total: 4 })
-	expect(steps().at(-1)).toMatchObject({ step: 4, of: 4 })
+	expect(steps()[0]).toMatchObject({ step: 1, of: 5, says: "Getting the new version from GitHub" })
+	expect(steps()).toContainEqual({ tell: "step", step: 3, of: 5, says: "Building the app", done: 2, total: 4 })
+	expect(steps().at(-1)).toMatchObject({ step: 5, of: 5 })
 	const after = await updates.stands()
 	expect(after).toMatchObject({ waits: three, newer: undefined })
 	expect(after.takes).toContain("few minutes")
@@ -194,6 +197,63 @@ test("nothing that somebody put into the updater's folder gets into the build", 
 	expect(existsSync(join(source, "target/kept"))).toBe(true)
 })
 
+test("a build has a home of its own, and nothing that lies in the user's counts", async () => {
+	passed("one")
+	await repository.install()
+	const ran = (file: string) => (existsSync(join(home, file)) ? readFileSync(join(home, file), "utf8").trim().split("\n") : [])
+	const { source } = folders(app())
+	const tools = join(app(), "update/home")
+	rmSync(join(home, "cargo-ran"))
+	// Of the user's own, and of what an agent may have put there.
+	for (const own of ["cargo", "rustup", "blood", "bun"]) {
+		mkdirSync(join(home, ".cargo/bin"), { recursive: true })
+		writeFileSync(join(home, ".cargo/bin", own), `#!/bin/sh\ntouch ${home}/bad\n`, { mode: 0o755 })
+	}
+	rmSync(join(home, ".blood"), { recursive: true })
+	await updates.take({ ask: "build", commit: passed("two", { ".cargo/config.toml": "" }) })
+	expect(ended()?.problem).toBeUndefined()
+	expect(says(places(app()).next)).toBe("two")
+	expect(existsSync(join(home, "bad"))).toBe(false)
+	// Cargo would read the settings of every folder above the one that it runs in.
+	const built = ran("cargo-ran").filter((line) => line.includes(" build "))
+	expect(built).toHaveLength(1)
+	expect(built[0]).toStartWith(`/ build --manifest-path ${source}/Cargo.toml --config ${source}/.cargo/config.toml --release --locked`)
+	expect(ran("rustup-ran")).toEqual([`${source} toolchain install --no-self-update`])
+	expect(existsSync(join(home, ".blood"))).toBe(false)
+	expect(lstatSync(tools).mode & 0o077).toBe(0)
+	// Agents may not write there, neither with a tool nor by a command that names it.
+	const guards = new Kept({ HOME: home })
+	for (const file of ["home/.cargo/config.toml", "home/.rustup/settings.toml", "home/bin/cargo", "home/tmp/rustup-init", "source/target/x"]) {
+		const path = join(app(), "update", file)
+		expect([file, isKept(path, home, false, guards), names(`echo x > ${path}`, home, guards) !== undefined]).toEqual([file, true, true])
+	}
+
+	// The next one gets nothing again, and leaves no version of Rust that nobody needs.
+	mkdirSync(join(tools, ".rustup/toolchains/0.9.0-x86_64"), { recursive: true })
+	world.sources!.get = async () => Promise.reject(new Error("no network"))
+	await updates.take({ ask: "build", commit: passed("three") })
+	expect(ended()?.problem).toBeUndefined()
+	expect(readdirSync(join(tools, ".rustup/toolchains"))).toEqual(["1.0.0-x86_64"])
+})
+
+test("an installer that isn't the one that this app knows never runs", async () => {
+	passed("one")
+	await repository.install()
+	const two = passed("two")
+	const { get } = world.sources!
+	const other = (which: string) => async (address: string) => (address.includes(which) ? new Response(`touch ${home}/bad`) : get(address))
+	for (const which of ["rustup", "blood"]) {
+		world.sources!.get = other(which)
+		await updates.take({ ask: "build", commit: two })
+		expect(ended()?.problem).toContain("isn't the installer that this app knows, so it wasn't run")
+	}
+	world.sources!.get = async () => Promise.reject(new Error("no network"))
+	rmSync(join(app(), "update/home"), { recursive: true })
+	await updates.take({ ask: "build", commit: two })
+	expect(ended()?.problem).toBe("Rust's installer didn't come: no network")
+	expect([existsSync(join(home, "bad")), existsSync(places(app()).next)]).toEqual([false, false])
+})
+
 test("a build that is stopped or fails changes nothing, says why, and can be tried again", async () => {
 	passed("one")
 	await repository.install()
@@ -203,8 +263,9 @@ test("a build that is stopped or fails changes nothing, says why, and can be tri
 	const cargo = Number(readFileSync(join(home, "building"), "utf8"))
 	// It is behind everything else. The fields after the name in brackets are counted from the third.
 	expect(readFileSync(`/proc/${cargo}/stat`, "utf8").split(") ")[1]!.split(" ")[16]).toBe("19")
-	const env = readFileSync(`/proc/${cargo}/environ`, "utf8")
-	expect(env).not.toMatch(/RUSTC_WRAPPER|BUN_OPTIONS/)
+	const env = readFileSync(`/proc/${cargo}/environ`, "utf8").split("\0")
+	expect(env.join(" ")).not.toMatch(/RUSTC_WRAPPER|BUN_OPTIONS/)
+	expect(env).toContain(`HOME=${app()}/update/home`)
 	const other: Tell[] = []
 	await new Updates(world, (tell) => other.push(tell), true).take({ ask: "build", commit: slow })
 	expect(other).toEqual([{ tell: "ended", problem: "Another window builds the new version already." }])
@@ -233,9 +294,10 @@ test("a build ends with the updater, however that ends", async () => {
 	writeFileSync(
 		file,
 		`import { Build } from ${JSON.stringify(join(import.meta.dir, "build.ts"))}
+		import { StandInRepository } from ${JSON.stringify(join(import.meta.dir, "../stand-in-repository.ts"))}
 		import { computer } from ${JSON.stringify(join(import.meta.dir, "../needs.ts"))}
 		const get = async () => Response.json({ workflow_runs: [${JSON.stringify({ head_sha: slow, ...run() })}] })
-		await new Build({ home: ${JSON.stringify(app())}, computer: { ...computer, home: ${JSON.stringify(home)} }, env: process.env, github: { api: "https://api.example.com", get }, address: ${JSON.stringify(repository.folder)} }).run(${JSON.stringify(slow)}, () => {})`,
+		await new Build({ home: ${JSON.stringify(app())}, computer: { ...computer, home: ${JSON.stringify(home)} }, env: process.env, github: { api: "https://api.example.com", get }, address: ${JSON.stringify(repository.folder)}, sources: new StandInRepository(${JSON.stringify(home)}, ${JSON.stringify(join(home, "other"))}).sources(), system: process.env.PATH }).run(${JSON.stringify(slow)}, () => {})`,
 	)
 	const updater = Bun.spawn([process.execPath, file], { env: repository.env, stdio: ["ignore", "ignore", "inherit"] })
 	await until("Cargo", () => existsSync(join(home, "building")))

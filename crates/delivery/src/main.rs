@@ -50,7 +50,6 @@ fn main() -> ExitCode {
     close_to_others();
     // SAFETY: nothing ran before this, so there is no other thread.
     unsafe { opencode::take_password() };
-    close_to_others();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => run(),

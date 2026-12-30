@@ -6,7 +6,7 @@ import type { Computer } from "../needs.ts"
 import { Problem } from "../problem.ts"
 import { claude, closed, models, protonPass, token, tools } from "./accounts.ts"
 import { agents } from "./agents.ts"
-import { blood, compilers, rust } from "./builds.ts"
+import { compilers } from "./builds.ts"
 import { claudeUpdate } from "./claude.ts"
 import { git } from "./git.ts"
 import { passCli } from "./pass.ts"
@@ -105,7 +105,7 @@ export interface Row {
 }
 
 /** In the order in which they stand in the window. */
-export const ROWS: Row[] = [uses, git, models, passCli(), protonPass, token, agents, claude, claudeUpdate, tools, closed, sound, compilers, rust, blood]
+export const ROWS: Row[] = [uses, git, models, passCli(), protonPass, token, agents, claude, claudeUpdate, tools, closed, sound, compilers]
 
 /** The click on a button, with what was typed. */
 export interface Do {

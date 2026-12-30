@@ -3,12 +3,11 @@
 // it. When its input ends, it ends a build that goes on: what was built is kept.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { hold, teamName } from "../control.ts"
 import { HOME } from "../home.ts"
-import { buildPath, computer, forBuilding, missing, blood, plan } from "../needs.ts"
+import { computer, forBuilding, missing, plan } from "../needs.ts"
 import { Problem } from "../problem.ts"
 import { built, isInstalled, places, type Built, type Returned } from "../versions.ts"
 import { Build, folders, hasPhone, takes, type Step, type World } from "./build.ts"
@@ -107,7 +106,7 @@ export class Updates {
 		const found = kept(home, installed)
 		const waits = existsSync(place.next) ? built(place.next)?.commit : undefined
 		const failed = existsSync(place.returned) ? (JSON.parse(readFileSync(place.returned, "utf8")) as Returned) : undefined
-		const { tooLittle } = plan(computer, join(folders(home).source, "target"), hasPhone(home))
+		const { tooLittle } = plan(computer, join(folders(home).source, "target"), hasPhone(home), true)
 		return {
 			installed,
 			newer: found?.newer?.commit === waits ? undefined : found?.newer,
@@ -117,7 +116,7 @@ export class Updates {
 			problem,
 			why: found?.why ?? [],
 			notes: [tooLittle && `The disk is too full for a build. ${tooLittle}`, battery()].filter((note) => note !== undefined),
-			lacks: missing(computer) !== "" || !blood(computer) ? true : undefined,
+			lacks: missing(computer, false) !== "" ? true : undefined,
 			takes: takes(this.world),
 		}
 	}
@@ -145,7 +144,7 @@ export class Updates {
 if (import.meta.main) {
 	// A window that crashed reads nothing any more. The end of the input says so.
 	process.stdout.on("error", () => {})
-	const updates = new Updates({ home: HOME, computer: forBuilding(computer), env: { ...process.env, PATH: buildPath(homedir(), process.env.PATH) }, github: gitHub }, (tell) => void process.stdout.write(`${JSON.stringify(tell)}\n`))
+	const updates = new Updates({ home: HOME, computer: forBuilding(computer), env: process.env, github: gitHub }, (tell) => void process.stdout.write(`${JSON.stringify(tell)}\n`))
 	const goes = new Set<Promise<void>>()
 	for await (const line of createInterface({ input: process.stdin })) {
 		// Not one after the other: "stop" comes while a build goes on.

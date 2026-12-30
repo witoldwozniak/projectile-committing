@@ -2574,6 +2574,8 @@ fn what_is_typed_while_the_window_gets_narrow_goes_where_the_cursor_was() {
         let mut drawn = in_window(app, (1300.0, 800.0));
         let frames = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
         frames(&mut drawn);
+        host::click(&mut drawn, "show-display");
+        frames(&mut drawn);
         host::click(&mut drawn, key);
         write(&mut drawn, "one");
         frames(&mut drawn);
@@ -2601,6 +2603,8 @@ fn whatever_has_the_keyboard_keeps_it_when_the_window_changes_its_width() {
         event(&mut app, CHANGED, json!({"session": ROOT, "canvas": canvas}));
         let mut drawn = in_window(app, (1300.0, 800.0));
         let frames = |drawn: &mut rune::Runtime<App>| (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        frames(&mut drawn);
+        host::click(&mut drawn, "show-display");
         frames(&mut drawn);
         drawn.update(|_, tx| tx.focus(key, false));
         frames(&mut drawn);
@@ -4356,6 +4360,9 @@ fn a_capture_of_a_deleted_conversation_waits_in_the_one_that_is_open_then() {
 fn what_lies_over_the_window_keeps_marks_from_a_place() {
     let app = app();
     let mut drawn = host::draw(app, (1200.0, 800.0), draw);
+    assert!(drawn.state.display.hidden.get(), "an empty one is closed");
+    host::click(&mut drawn, "show-display");
+    drawn.frame(1.0 / 60.0);
     assert_eq!((drawn.state.display.window.get(), drawn.state.display.hidden.get()), (Some([1200.0, 800.0]), false));
     drawn.update(|app, tx| ::projects::open_finder(app, ::projects::Mode::Commands, tx));
     drawn.frame(1.0 / 60.0);
@@ -4798,6 +4805,118 @@ fn a_window_asks_before_it_closes_with_a_field_that_has_no_copy() {
     within(&mut app, 0.0, |app| crate::crash::unkept(app).is_some());
     assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Defer);
     assert!(matches!(app.leaves, Some(closing::Leaves::Unkept(_))));
+}
+
+/// Somebody pastes a few screenshots, and closes the window before they send them.
+#[test]
+fn pasted_pictures_are_there_in_the_next_window_however_large_they_are() {
+    let mut app = app();
+    exists(&mut app);
+    let folder = app.kept.folder().to_owned();
+    let tx = &mut Tx::default();
+    let picture = |name: &str, size: usize| types::Attachment {
+        name: name.into(),
+        mime: "image/png".into(),
+        data: Some(name[..1].repeat(size)),
+    };
+    let all = [picture("A.png", 7 << 20), picture("B.png", 9 << 20), picture("C.png", 100)];
+    let files = |app: &App| -> Vec<types::Attachment> {
+        app.text_box.state.draft(ROOT).unwrap().files.iter().map(|file| file.file.clone()).collect()
+    };
+    let there = || {
+        let all = std::fs::read_dir(&folder).unwrap().map(|file| file.unwrap());
+        all.filter(|file| file.file_name().to_string_lossy().starts_with("draft-")).collect::<Vec<_>>()
+    };
+    for file in &all {
+        text_box::insert(&mut app, ROOT, host::Insert::Attachment(file.clone()), tx);
+    }
+    text_box::save(&mut app);
+    assert_eq!(there().len(), 2);
+    let written = |file: &std::fs::DirEntry| file.metadata().unwrap().modified().unwrap();
+    let before: Vec<_> = there().iter().map(written).collect();
+    // Each word that is typed writes the drafts again, and no picture.
+    text_box::insert(&mut app, ROOT, host::Insert::Text("See these.".into()), tx);
+    text_box::save(&mut app);
+    assert_eq!(there().iter().map(written).collect::<Vec<_>>(), before);
+    assert!(std::fs::metadata(folder.join("window.json")).unwrap().len() < 10_000);
+    app.quit();
+
+    let after = |app: App| window_with(Conversation::New(ROOT.into()), as_if_it_crashed(app));
+    let mut next = after(app);
+    assert_eq!((files(&next), next.problem.take()), (all.to_vec(), None));
+    next.text_box.state.remove(ROOT);
+    text_box::save(&mut next);
+    assert!(there().is_empty(), "nobody has them any more");
+    next.text_box.state.insert(Draft::new(ROOT.into(), "/work".into()));
+
+    // One that is gone is named.
+    text_box::insert(&mut next, ROOT, host::Insert::Attachment(all[0].clone()), tx);
+    text_box::save(&mut next);
+    there().iter().for_each(|file| std::fs::remove_file(file.path()).unwrap());
+    let mut last = after(next);
+    assert!(files(&last).is_empty());
+    assert!(last.problem.take().is_some_and(|said| said.contains("A.png")));
+}
+
+/// Ctrl+S, and again in the empty text box.
+#[test]
+fn a_draft_with_large_pictures_can_be_saved_for_later() {
+    let mut app = app();
+    exists(&mut app);
+    let folder = app.kept.folder().to_owned();
+    let data = Some("A".repeat(5 << 20));
+    let picture = types::Attachment { name: "A.png".into(), mime: "image/png".into(), data };
+    text_box::insert(&mut app, ROOT, host::Insert::Attachment(picture.clone()), &mut Tx::default());
+    app.page = Page::Talk;
+    app.writing_mut().edit.focused = true;
+    let mut drawn = host::draw(app, (1400.0, 900.0), crate::view::view);
+    let mut save_for_later = || {
+        let key = rune::KeyEvent { key: rune::Key::Command('s'), mods: rune::Mods { ctrl: true, ..rune::Mods::NONE } };
+        drawn.key(key.clone());
+        drawn.key_up(key);
+        drawn.frame(1.0);
+        let kept = drawn.state.kept.part("text-box").map(Value::to_string).unwrap_or_default();
+        let in_it = kept.contains("draft-") && kept.len() < 10_000;
+        let files = &drawn.state.text_box.state.draft(ROOT).unwrap().files;
+        (files.iter().map(|file| file.file.clone()).collect::<Vec<_>>(), in_it, drawn.state.problem.clone())
+    };
+    assert_eq!(save_for_later(), (Vec::new(), true, None));
+    let (files, _, problem) = save_for_later();
+    assert_eq!((files, problem), (vec![picture.clone()], None));
+    // Nobody needs the file for a moment. With the next save the draft has it again.
+    text_box::save(&mut drawn.state);
+    let kept = Kept::read(folder).unwrap().part("text-box").unwrap().to_string();
+    let name = &kept[kept.find("draft-").unwrap()..][..74];
+    assert!(drawn.state.kept.kept_file(name).is_ok());
+
+    // The words come back without the picture, when that is gone or isn't what was kept.
+    for broken in [false, true] {
+        drawn.state.problem = None;
+        drawn.state.text_box.state.remove(ROOT);
+        let mut draft = Draft::new(ROOT.into(), "/work".into());
+        (draft.edit, draft.edit.focused) = (TextEdit::new("See this."), true);
+        drawn.state.text_box.state.insert(draft);
+        text_box::insert(&mut drawn.state, ROOT, host::Insert::Attachment(picture.clone()), &mut Tx::default());
+        let press = |drawn: &mut rune::Runtime<App>| {
+            let key =
+                rune::KeyEvent { key: rune::Key::Command('s'), mods: rune::Mods { ctrl: true, ..rune::Mods::NONE } };
+            drawn.key(key.clone());
+            drawn.key_up(key);
+            drawn.frame(1.0);
+        };
+        press(&mut drawn);
+        let file = std::fs::read_dir(drawn.state.kept.folder()).unwrap().map(|file| file.unwrap());
+        let file = { file }.find(|file| file.file_name().to_string_lossy().starts_with("draft-")).unwrap().path();
+        if broken {
+            std::fs::write(&file, "A").unwrap()
+        } else {
+            std::fs::remove_file(&file).unwrap()
+        }
+        press(&mut drawn);
+        let draft = drawn.state.text_box.state.draft(ROOT).unwrap();
+        assert_eq!((draft.edit.text.as_str(), draft.files.len()), ("See this.", 0), "{broken}");
+        assert!(drawn.state.problem.as_ref().is_some_and(|said| said.contains("A.png")), "{broken}");
+    }
 }
 
 #[test]

@@ -1,13 +1,14 @@
 // Builds an update with the installer of the new version, beside the app that is in use.
 
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { PLAIN } from "../config/setups/ours.ts"
-import { blood, BLOOD, missing, plan, type Computer } from "../needs.ts"
+import { missing, plan, type Computer } from "../needs.ts"
 import { Problem } from "../problem.ts"
 import { built, places } from "../versions.ts"
 import { isCommit, mustHavePassed, type GitHub } from "./github.ts"
 import { fetchSource, GIT, type Run } from "./source.ts"
+import { getTools, tidyTools, toolVariables, type Sources } from "./tools.ts"
 
 /** How far it is. */
 export interface Step {
@@ -26,8 +27,10 @@ export interface World {
 	computer: Computer
 	env: Record<string, string | undefined>
 	github: GitHub
-	/** Another place to fetch from, only for the tests. */
+	/** Another place to fetch from, other installers and other programs of the system, only for the tests. */
 	address?: string
+	sources?: Sources
+	system?: string
 }
 
 export const folders = (home: string) => ({
@@ -36,8 +39,9 @@ export const folders = (home: string) => ({
 	took: join(home, "update/took.json"),
 })
 
-/** What a build needs of the user's variables. Any other could have it build something else, such as a wrapper of Cargo. */
-const TAKES = ["HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "http_proxy", "https_proxy", "no_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "CARGO_HOME", "RUSTUP_HOME"]
+/** What a build needs of the user's variables. Any other could have it build something else, such as a wrapper of Cargo. The home,
+ * and with it all settings, is one of its own (`tools.ts`). */
+const TAKES = ["USER", "LOGNAME", "LANG", "LC_ALL", "http_proxy", "https_proxy", "no_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"]
 
 /** So much of what a program wrote is looked through when it failed. */
 const LAST = 20_000
@@ -51,6 +55,8 @@ const END_MS = 5000
 export class Build {
 	#child: Bun.Subprocess | undefined
 	#stopped = false
+	/** Variables that are known only once the source is there. */
+	#more: Record<string, string> = {}
 
 	constructor(
 		readonly world: World,
@@ -84,18 +90,20 @@ export class Build {
 		const file = openSync(log, "w", 0o600)
 		const began = Date.now()
 		try {
-			const lacks = [missing(computer), blood(computer) ? "" : `Blood ${BLOOD}, which a part of the app is written in, isn't installed.`].filter(Boolean)
-			if (lacks.length > 0) throw new Problem(lacks.join("\n"))
-			const { tooLittle } = plan(computer, join(source, "target"), hasPhone(home))
+			const lacks = missing(computer, false)
+			if (lacks) throw new Problem(lacks)
+			const { tooLittle } = plan(computer, join(source, "target"), hasPhone(home), true)
 			if (tooLittle) throw new Problem(`The disk is too full. ${tooLittle}`)
 			const first = !existsSync(join(source, "target/release/projectile-committing"))
 			// Those of the installer, and this one.
-			let step: Step = { step: 1, of: hasPhone(home) ? 5 : 4, says: "Getting the new version from GitHub" }
+			let step: Step = { step: 1, of: hasPhone(home) ? 6 : 5, says: "Getting the new version from GitHub" }
 			say(step)
 			// What was found may be a while ago.
 			await mustHavePassed(commit, github)
 			const run: Run = (command, cwd) => this.#start(command, cwd, file, () => {})
 			await fetchSource(source, commit, built(places(home).app)?.commit, run, address)
+			say((step = { ...step, step: 2, says: "Getting what it is built with" }))
+			this.#more = await getTools(join(home, "update"), source, computer, run, this.world.sources)
 			const { code } = await this.#start([process.execPath, ...PLAIN, join(source, "team/install.ts"), "--next"], "/", file, (line) => {
 				const next = progress(line, step)
 				if (next) say((step = next))
@@ -103,6 +111,7 @@ export class Build {
 			if (code !== 0) throw new Problem(reason(readFileSync(log, "utf8").slice(-LAST)))
 			if (built(places(home).next)?.commit !== commit) throw new Problem("The build ended well, but the new version isn't there.")
 			this.#tidies(join(source, "target"))
+			tidyTools(join(home, "update"), this.#more.RUSTUP_TOOLCHAIN!)
 			writeFileSync(took, JSON.stringify({ ...tookBefore(home), [first ? "first" : "again"]: Date.now() - began }))
 		} catch (problem) {
 			if (this.#stopped) throw new Problem("Stopped. What was built is kept, so the next time goes on from there.")
@@ -125,7 +134,8 @@ export class Build {
 	/** Runs a program and all that it starts behind everything else that the computer does. */
 	async #start(command: string[], cwd: string, log: number, hear: (line: string) => void) {
 		if (this.#stopped) throw new Problem("Stopped.")
-		const env = { ...Object.fromEntries(TAKES.map((name) => [name, this.world.env[name]])), ...GIT }
+		const { home, env: users, system } = this.world
+		const env = { ...Object.fromEntries(TAKES.map((name) => [name, users[name]])), ...GIT, ...toolVariables(join(home, "update"), dirname(dirname(dirname(home))), system), ...this.#more }
 		// The last one ends it with this process, which a crash of the window can end.
 		const child = Bun.spawn(["nice", "-n", "19", "ionice", "-c", "3", "setpriv", "--pdeathsig", "TERM", ...command], { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: true })
 		this.#child = child
@@ -140,7 +150,7 @@ export class Build {
 				for (const each of lines.map((line) => Bun.stripANSI(line))) {
 					hear(each)
 					// Cargo says how far it is many times a second.
-					if (!BUILDING.test(each)) writeSync(log, `${each}\n`)
+					if (!GOES_ON.test(each)) writeSync(log, `${each}\n`)
 				}
 			}
 			if (line) writeSync(log, `${Bun.stripANSI(line)}\n`)
@@ -170,12 +180,15 @@ export function takes({ home }: World): string {
 /** Cargo's line about how far it is. */
 const BUILDING = /^\s*Building \[[=> ]*\]\s*(\d+)\/(\d+)/
 
+/** All its lines of that kind, also about a download. */
+const GOES_ON = /^\s*[A-Z][a-z]+ \[[=> ]*\]/
+
 /** What a line of the installer means for how far it is. */
 export function progress(line: string, now: Step): Step | undefined {
 	const step = /^== Step (\d+) of (\d+): /.exec(line)
-	// Its first step is the second here: before that comes the download. What the installer calls it stays in the log: that names
+	// Its first step is the third here: before that come the download and the tools. What the installer calls it stays in the log: that names
 	// programs that nobody has to know.
-	if (step) return { step: Number(step[1]) + 1, of: Number(step[2]) + 1, says: "Building the app" }
+	if (step) return { step: Number(step[1]) + 2, of: Number(step[2]) + 2, says: "Building the app" }
 	const parts = BUILDING.exec(line)
 	if (!parts || (now.done === Number(parts[1]) && now.total === Number(parts[2]))) return
 	return { ...now, done: Number(parts[1]), total: Number(parts[2]) }

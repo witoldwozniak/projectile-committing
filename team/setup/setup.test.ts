@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { BLOOD, computer } from "../needs.ts"
+import { computer, SYSTEM } from "../needs.ts"
 import { author } from "./git.ts"
 import { passCli } from "./pass.ts"
 import { DNF, PKEXEC } from "./programs.ts"
@@ -325,46 +325,18 @@ test("it answers each line in order and ends with its input", async () => {
 test("what builds updates comes as packages, and keeps nobody from starting", async () => {
 	const { at, ran } = having([...USES, "cc"], { settings: ADA, installs: { code: 0, adds: ["clang", "ld.lld"], errors: "" } })
 	at.computer.version = () => "clang version 22.1.0"
+	const { which } = at.computer
+	const looked = new Set<string | undefined>()
+	at.computer.which = (program, path) => (["cc", "clang", "ld.lld"].includes(program) && looked.add(path), which(program))
 	expect(await lacks(at)).toBe(false)
 	expect((await rowOf(at, "compilers")).says).toBe("Missing: Clang 16 or newer, the linker `lld`.")
 	expect(await click(at, "compilers")).toBeUndefined()
 	expect(ran.filter(([program]) => program === PKEXEC)).toEqual([[PKEXEC, "--disable-internal-agent", DNF, "install", "-y", "clang", "lld"]])
 	expect((await rowOf(at, "compilers")).state).toBe("there")
 	at.computer.version = () => "clang version 14.0.0"
+	// One that an agent may have put into the user's own folders builds nothing.
+	expect([...looked]).toEqual([SYSTEM])
 	const old = await rowOf(at, "compilers")
 	expect([old.state, old.button]).toEqual(["missing", undefined])
 	expect(old.says).toContain("too old")
-})
-
-test("Rust comes with rustup beside another one, and is found where a terminal would find it", async () => {
-	const { at, ran, has } = having([...USES, "cargo"], { settings: ADA, installs: { code: 0, adds: ["rustup-init"], errors: "" } })
-	const cargo = join(at.computer.home, ".cargo/bin/cargo")
-	let set = false
-	const { exists } = at.computer
-	at.computer.exists = (path) => (path === cargo ? set : !path.startsWith(join(at.computer.home, ".cargo")) && exists(path))
-	at.computer.complains = (program) => (program === cargo ? "toolchain isn't installed" : "error: no such command")
-	const { run } = at
-	at.run = async (command, say, how) => {
-		if (command[0] !== "rustup-init") return run(command, say, how)
-		expect([has.has("rustup-init"), how?.env]).toEqual([true, { RUSTUP_INIT_SKIP_PATH_CHECK: "yes" }])
-		set = true
-		return { code: 0, out: "", errors: "" }
-	}
-	const { shows, says } = await rowOf(at, "rust")
-	expect(says).toContain("The Rust at /usr/bin/cargo stays as it is")
-	expect(shows).toContain("dnf install -y rustup.")
-	expect(shows).toContain("rustup-init -y --no-modify-path")
-	expect(await click(at, "rust")).toBeUndefined()
-	expect(ran.filter(([program]) => program === PKEXEC).at(-1)?.at(-1)).toBe("rustup")
-	expect((await rowOf(at, "rust")).state).toBe("there")
-})
-
-test("Blood comes from its own installer, and only from the one that is known", async () => {
-	const { at } = having(USES, { settings: ADA })
-	at.computer.home = home
-	at.computer.exists = (path) => existsSync(path)
-	at.fetch = async () => new Response("echo another")
-	expect((await rowOf(at, "blood")).shows).toContain("raw.githubusercontent.com/anomalyco/blood")
-	expect(await click(at, "blood")).toContain("isn't the installer that this app knows")
-	expect(existsSync(join(home, `.blood/toolchains/v${BLOOD}/blood`))).toBe(false)
 })

@@ -1,6 +1,8 @@
 //! From where to where the user goes in the window, so that what comes into sight comes from the side where its button lies:
 //! from below when that is further down on the strip or in the list of channels.
 
+use std::cmp::Ordering;
+
 use host::Place;
 use look::motion::From;
 
@@ -40,17 +42,27 @@ struct Lies {
 
 fn lies<H: ProjectsHost>(s: &H, place: &Place) -> Option<Lies> {
     let page = |down, behind| Some(Lies { part: 2, down, behind });
-    let project = |home: &str, behind| strip::lies(s, home).map(|down| Lies { part: 1, down, behind });
     match place {
         Place::Home => Some(Lies { part: 0, down: 0.0, behind: 0 }),
         Place::Usage => page(0.0, 0),
         Place::Settings => page(1.0, 0),
         Place::SetUp | Place::Accounts(_) | Place::Setup(None) => page(1.0, 1),
-        Place::Setup(Some(home)) => project(home, 1),
-        Place::Project(home) | Place::New(home) | Place::Afresh(home) => project(home, 0),
-        Place::Session(session) => project(doing::home_of(s, session)?, 0),
-        Place::Message(message) => project(doing::home_of(s, &message.session)?, 0),
-        Place::Request(_) => None,
+        _ => {
+            let (home, behind) = project(s, place)?;
+            strip::lies(s, home).map(|down| Lies { part: 1, down, behind })
+        }
+    }
+}
+
+/// The project that a place belongs to, also when it isn't on the strip, and whether its settings stand there: they lie
+/// behind the project.
+fn project<'a, H: ProjectsHost>(s: &'a H, place: &'a Place) -> Option<(&'a str, u8)> {
+    match place {
+        Place::Setup(Some(home)) => Some((home, 1)),
+        Place::Project(home) | Place::New(home) | Place::Afresh(home) => Some((home, 0)),
+        Place::Session(session) => Some((doing::home_of(s, session)?, 0)),
+        Place::Message(message) => Some((doing::home_of(s, &message.session)?, 0)),
+        _ => None,
     }
 }
 
@@ -67,13 +79,16 @@ pub fn went<H: ProjectsHost>(s: &mut H) {
     let Some(from) = s.projects_mut().travel.at.replace(to.clone()).filter(|from| *from != to) else { return };
     let (before, now) = (lies(s, &from), lies(s, &to));
     let mut travel = Travel { at: Some(to.clone()), when: s.clock(), ..Travel::default() };
-    if let (Some(before), Some(now)) = (before, now) {
-        let is_same = (before.part, before.down) == (now.part, now.down);
-        travel.within = is_same && before.behind == now.behind;
-        travel.from = if travel.within {
-            channel(s, &from, &to)
-        } else if is_same {
-            Some(if now.behind > before.behind { From::Right } else { From::Left })
+    travel.within = project(s, &from).is_some_and(|before| project(s, &to) == Some(before));
+    if travel.within {
+        travel.from = channel(s, &from, &to);
+    } else if let (Some(before), Some(now)) = (before, now) {
+        travel.from = if (before.part, before.down) == (now.part, now.down) {
+            match now.behind.cmp(&before.behind) {
+                Ordering::Greater => Some(From::Right),
+                Ordering::Less => Some(From::Left),
+                Ordering::Equal => None,
+            }
         } else {
             Some(if now > before { From::Below } else { From::Above })
         };

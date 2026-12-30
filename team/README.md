@@ -94,9 +94,11 @@ The team ends about 15 seconds after the last window is closed, when nothing wor
 reminder that comes due later is shown at the next start.
 
 The app is a copy in `~/.local/share/projectile-committing/app`. After a `git pull`, run `bun install` and
-`bun run install-app` again. To remove it, delete that folder, `dev.witoldwozniak.projectile-committing.desktop` in
-`~/.local/share/applications`, and `dev.witoldwozniak.projectile-committing.svg` in
-`~/.local/share/icons/hicolor/scalable/apps`.
+`bun run install-app` again. To remove it, run
+`bun run uninstall-app`. It says first what goes and what stays, and does nothing without a yes. Then it ends the app, takes it and
+its entry in the app menu away, and asks for each part of what you made whether it may go too: your conversations and sign-ins,
+your settings, and what can be made again. Without a second yes it stays. It follows no link, and leaves each folder alone that
+isn't provably the app's.
 What the installation downloaded for building stays in `~/.blood` and `~/.cache/seer`.
 
 ### A new version takes its place
@@ -135,8 +137,12 @@ The window starts it and shows what it says ([format/](../format/README.md#updat
   what the commit is, and Git's settings, hooks and filters count for nothing there. Your own clone isn't touched, and neither is the
   folder that agents work in.
 - **Who.** Only the window can start it, over its input. No agent has a tool or an address for it.
-- **How.** With the lowest priority for processor and disk, and with few of your variables, so that a wrapper of Cargo for example
-  isn't used. It ends with the window. `update/update.log` has what the last build wrote.
+- **With what.** With the compilers of the system, and otherwise with its own tools in `update/home` (`tools.ts`): Rust and
+  Blood, whose installers have to have the checksums that stand in the code. Nothing in your home counts for a build. Cargo and others
+  read settings there that can name any program to run, and an agent may be allowed to edit files there without a question. No agent may
+  write into the app's own folder. A program that an agent started with your permission can still write anywhere that you can.
+- **How.** With the lowest priority for processor and disk, and with few of your variables. It ends with the window.
+  `update/update.log` has what the last build wrote.
 
 To run this folder as it is instead, install the window and the program that delivers to agents with
 `cargo install --path ../crates/app --locked` and `cargo install --path ../crates/delivery --locked`, and to talk with
