@@ -558,6 +558,7 @@ impl Service {
                 }
                 self.known().seen = self.memory.now.seen.max(revision);
                 self.take_back_answered();
+                self.tell_questions(now);
                 self.saving.clear();
                 self.write_rules(now);
             }
@@ -579,6 +580,7 @@ impl Service {
                 }
                 self.known().seen = self.memory.now.seen.max(revision);
                 self.take_back_answered();
+                self.tell_questions(now);
                 self.write_rules(now);
             }
             tracker::News::Offline(why) => {
@@ -651,7 +653,7 @@ impl Service {
             // The user knows what they did, and was told of this program's own already.
             && ![Author::User, Author::Program(NAME.into())].contains(&record.made.by)
         {
-            self.tell_event(&record.id, event, now);
+            self.tell_event(&record.id, event, false, now);
         }
     }
 
@@ -1784,14 +1786,27 @@ impl Service {
         }
     }
 
-    fn tell_event(&mut self, id: &str, event: &Event, now: Time) {
+    /// Tells what is asked about tasks. The question can be there before the task says that it waits, so it isn't told as news.
+    fn tell_questions(&mut self, now: Time) {
+        let asked = self.records.questions().into_iter();
+        let asked: BTreeMap<String, Event> =
+            asked.map(|(record, event, _)| (record.id.clone(), event.clone())).collect();
+        self.known().questions.retain(|id| asked.contains_key(id));
+        for (id, event) in asked {
+            if self.wall - event.at < policy::STALE && self.known().questions.insert(id.clone()) {
+                self.tell_event(&id, &event, true, now);
+            }
+        }
+    }
+
+    /// `asks`: it waits for a word of the user about its task.
+    fn tell_event(&mut self, id: &str, event: &Event, asks: bool, now: Time) {
         let role = event.task.as_ref().and_then(|task| self.blind.role(task));
         let task = event.task.as_ref().and_then(|task| self.task(task));
         let kind = match event.what {
             // A duel that is suggested or waits for the choice, and a question of an attempt.
             Happened::Asked if role.is_some() => Kind::Question,
-            // It may have been answered before this program heard of it.
-            Happened::Asked if task.is_some_and(|task| event.asks_user(task)) => Kind::Question,
+            Happened::Asked if asks => Kind::Question,
             // They come all at once, and the duel says it for them.
             Happened::Finished | Happened::Failed if role == Some(Role::Attempt) => return,
             Happened::Merged => Kind::Merge,
@@ -1907,16 +1922,14 @@ impl Service {
         let asks = |id: &str| {
             let record = self.records.get(id)?;
             match &record.content {
-                Content::Event(event) if event.what == Happened::Asked => {
-                    Some((event, event.task.as_ref()?, record.revision))
-                }
+                Content::Event(event) if event.what == Happened::Asked => Some((event.task.as_ref()?, record.revision)),
                 _ => None,
             }
         };
-        let Some((event, task, since)) = asks(id) else { return false };
+        let Some((task, since)) = asks(id) else { return false };
         // Only what the user was told can take its place: every agent can write an event about any task.
         let shown = self.memory.now.shown.keys().filter_map(|key| asks(asked_by(key)?.0));
-        if shown.into_iter().any(|(_, other, at)| other == task && at > since) {
+        if shown.into_iter().any(|(other, at)| other == task && at > since) {
             return false;
         }
         let Some(now) = self.task(task) else { return false };
@@ -1930,7 +1943,7 @@ impl Service {
             Some(Role::Given) => true,
             Some(Role::Attempt) => now.state == TaskState::NeedsUser,
             Some(Role::Lost) => false,
-            None => event.asks_user(now),
+            None => self.records.questions().iter().any(|(record, ..)| record.id == id),
         }
     }
 

@@ -1001,7 +1001,7 @@ fn never(command: &Command) -> Option<&'static str> {
         Command::StartGit { .. } => Some("Git can't be started from the phone. Do it on the computer."),
         Command::Write { .. } => Some("Files can't be changed from the phone. Do it on the computer."),
         Command::StartTerminal { .. } | Command::EndTerminal { .. } | Command::Running => Some(NO_TERMINALS),
-        Command::Display { method, .. } if method == "discard" => {
+        Command::Display { method, .. } if ["discard", "delete", "rename", "folder"].contains(&&**method) => {
             Some("Files can't be changed from the phone. Do it on the computer.")
         }
         Command::Display { method, input, .. } if method == "show" => match input["item"]["kind"].as_str() {
@@ -1138,6 +1138,9 @@ impl Host for App {
     }
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx) {
         text_box::insert(self, session, insert, tx);
+    }
+    fn take_out(&mut self, session: &str, inserted: &Insert) {
+        text_box::take_out(self, session, inserted);
     }
     fn follow(&mut self, session: &str, link: &str, in_file: Option<&str>, other: bool, tx: &mut Tx) {
         display::follow(self, session, link, in_file, other, tx);

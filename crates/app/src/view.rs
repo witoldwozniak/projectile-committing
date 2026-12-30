@@ -177,6 +177,8 @@ pub fn foot_key(session: &str) -> String {
 /// that is switched to voice, because the microphone stays open.
 fn foot(s: &App, session: &str) -> El {
     let request = approvals::request(s, session);
+    // They stand above whatever else is there, so nobody is kept from writing.
+    let threads = approvals::threads(s, session);
     let write = || if s.writes_in(session) { text_box::view(s, session) } else { projects::thread_foot(s, session) };
     let voice = voice::view(s, session);
     // Above the text box it is drawn there.
@@ -192,7 +194,8 @@ fn foot(s: &App, session: &str) -> El {
     let foot = rune::col().key(foot_key(session)).w_full().min_h(0.0).shrink().children(beside);
     // Only a text box has the button that asks for voice.
     let no_voice = if writes { voice::card(s, session) } else { None };
-    foot.children(go_on).children(notes(s, session, has_bar)).children(request).children(no_voice).children(foot_of)
+    let foot = foot.children(go_on).children(threads);
+    foot.children(notes(s, session, has_bar)).children(request).children(no_voice).children(foot_of)
 }
 
 /// That notes about the thread `session`, such as comments on its changes, wait in the message to another conversation.
@@ -217,6 +220,9 @@ fn notes(s: &App, session: &str, has_bar: bool) -> Option<El> {
     Some(line.gap(::look::space::S).px(24.0).py(4.0).child(words).children(goes))
 }
 
+/// How high the messages before the newest one can be before they scroll.
+const EARLIER: f32 = 240.0;
+
 /// What went wrong, one line each. Only what doesn't mend by itself can be closed.
 pub fn troubles(s: &App, words: Vec<String>) -> Vec<El> {
     let look = s.look();
@@ -229,13 +235,22 @@ pub fn troubles(s: &App, words: Vec<String>) -> Vec<El> {
     });
     let nowhere = nowhere.into_iter();
     let mut lines: Vec<El> = nowhere.chain(missing).chain(no_github::view(s)).chain(said(look, words)).collect();
-    if let Some(problem) = &s.problem {
-        let close = ::look::icon_button(look, "close-problem", "Close this message", &icons::CLOSE_SMALL)
-            .on_press(|s: &mut App, _: &mut Tx| s.problem = None);
-        // It stays the same line when another one comes above it, and whoever is on its button stays there.
-        let line = |line: El| line.key("problem").child(close.clone());
-        lines.extend(said(look, vec![problem.clone()]).into_iter().map(line));
+    // It stays the same line when another one comes above it, and whoever is on its button stays there.
+    let line = |at: usize, problem: &String| {
+        let of = if at == 0 { String::new() } else { format!("-{at}") };
+        let close = ::look::icon_button(look, &format!("close-problem{of}"), "Close this message", &icons::CLOSE_SMALL)
+            .on_press(move |s: &mut App, _: &mut Tx| s.closes(at));
+        said(look, vec![problem.clone()])
+            .into_iter()
+            .map(move |line| line.shrink_by(0.0).key(format!("problem{of}")).child(close.clone()))
+    };
+    // The newest is the closest to where the person writes. However long the others are, there is room to write.
+    if !s.earlier.is_empty() {
+        let earlier = s.earlier.iter().enumerate().rev().flat_map(|(at, problem)| line(at + 1, problem));
+        let earlier = rune::col().key("earlier-problems").w_full().max_h(EARLIER).min_h(40.0).children(earlier);
+        lines.push(earlier.scroll(rune::ScrollSpec::default()));
     }
+    lines.extend(s.problem.iter().flat_map(|problem| line(0, problem)));
     lines
 }
 

@@ -1089,7 +1089,15 @@ fn channels_come_from_where_they_stand_in_the_list() {
     use look::motion::From;
     let mut stage = project(Look::dark());
     travel::poll(&mut stage);
+    let hidden = "ses_not_listed";
+    stage.hear(Update::Session(Box::new(types::Session {
+        id: hidden.into(),
+        parent: Some(LIGHTHOUSE_COORDINATOR.into()),
+        directory: folder("Lighthouse"),
+        ..Default::default()
+    })));
     let all = channels::in_order(&stage, "/work/lighthouse");
+    assert!(!all.iter().any(|one| one == hidden));
     let mut go = |place: Place| {
         stage.place = place;
         went(&mut stage);
@@ -1099,12 +1107,28 @@ fn channels_come_from_where_they_stand_in_the_list() {
     go(at(0));
     assert_eq!(go(at(1)), (true, Some(From::Below)));
     assert_eq!(go(at(0)), (true, Some(From::Above)));
+    // A thread that the list doesn't show lies behind its conversation.
+    assert_eq!(go(Place::Session(hidden.into())), (true, Some(From::Right)));
+    assert_eq!(go(at(0)), (true, Some(From::Left)));
     assert_eq!(go(Place::Setup(Some("/work/lighthouse".into()))), (false, Some(From::Right)));
     assert_eq!(go(at(0)), (false, Some(From::Left)));
     assert_eq!(go(Place::New("/work/museum".into())), (false, Some(From::Below)));
     assert_eq!(go(Place::Settings), (false, Some(From::Below)));
     assert_eq!(go(Place::Accounts(None)), (false, Some(From::Right)));
+    // Both lie behind the settings, side by side.
+    assert_eq!(go(Place::SetUp), (false, None));
     assert_eq!(go(Place::Home), (false, Some(From::Above)));
+    // The channels of a project that was taken off the strip come like those of the others.
+    go(at(0));
+    list::remove(&mut stage, "/work/lighthouse", &mut Tx::default());
+    stage.place = at(1);
+    went(&mut stage);
+    assert!(strip::lies(&stage, "/work/lighthouse").is_none());
+    assert_eq!((stage.part.travel.within, stage.part.travel.from), (true, Some(From::Below)));
+    // What comes a moment later, such as a folder that opens, comes for another reason.
+    assert!(travel::now(&stage).is_some());
+    stage.clock += 1.5;
+    assert!(travel::now(&stage).is_none());
 }
 
 #[test]
@@ -5873,5 +5897,78 @@ fn a_worker_without_a_network_says_that_it_waits_for_it() {
         });
         assert!(row, "{says}");
         stage = drawn.state;
+    }
+}
+
+/// Whoever says that the task failed ends the turn well, so for the harness it succeeded.
+#[test]
+fn a_thread_stands_as_its_task_does() {
+    use tracker::{Content, Happened, TaskState};
+    use types::Outcome;
+    let stopped = |by: tracker::Author| {
+        let mut event = sample::gives("task_next_0", 1, "Stopped it.");
+        let Content::Event(content) = &mut event.content else { panic!("it is an event") };
+        content.what = Happened::Failed;
+        event.made.by = by;
+        vec![event]
+    };
+    let agent = tracker::Author::Agent("ses_a".into());
+    let sum = |failed, done| doing::Sum { failed, done, ..doing::Sum::default() };
+    for (state, ran, events, says, counts) in [
+        (TaskState::Done, Outcome::Succeeded, vec![], "done", sum(0, 1)),
+        (TaskState::Failed, Outcome::Succeeded, vec![], "failed", sum(1, 0)),
+        (TaskState::Failed, Outcome::Succeeded, stopped(agent), "failed", sum(1, 0)),
+        (TaskState::Failed, Outcome::Succeeded, stopped(tracker::Author::User), "stopped", sum(0, 1)),
+        (TaskState::Failed, Outcome::Failed, stopped(tracker::Author::User), "stopped", sum(0, 1)),
+        (TaskState::Working, Outcome::Failed, vec![], "failed", sum(1, 0)),
+    ] {
+        let id = "ses_worker";
+        let mut stage = waiting_task(|task| (task.state, task.session) = (state, Some(id.into())), events);
+        let mut info = stage.store.session("ses_player_guide").unwrap().clone();
+        info.id = id.into();
+        (info.outcome, info.idle, info.viewed) = (Some(ran), Some(stage.now()), None);
+        stage.hear(Update::Session(Box::new(info.clone())));
+        assert_eq!(doing::words(&stage, id).1, says, "{state:?} {ran:?}");
+        let home = doing::home_of(&stage, id).unwrap().to_owned();
+        let going = doing::Goings::from([(&*home, vec![(&info, doing::state(&stage, id))])]);
+        let shown = doing::sums(&stage, &going)[&home];
+        assert_eq!((shown.failed, shown.done), (counts.failed, counts.done), "{state:?} {ran:?}");
+    }
+}
+
+/// While an agent waits for an approval its run goes on, so for the harness it works.
+#[test]
+fn a_task_that_waits_for_an_approval_says_so_and_counts_once() {
+    use tracker::{Content, Happened, TaskState};
+    let id = "ses_first_room";
+    for asks in [true, false] {
+        let mut started = sample::gives("task_next_0", 1, "Started it.");
+        let Content::Event(event) = &mut started.content else { panic!("it is an event") };
+        (event.what, event.asks, event.text) = (Happened::Started, None, "Started it.".into());
+        let mut stage = worked_on(TaskState::NeedsUser, vec![started]);
+        let known: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+        for request in known {
+            stage.hear(Update::Answered(request));
+        }
+        stage.hear(Update::Works { session: id.into(), works: true });
+        let before = waiting(&stage);
+        if asks {
+            stage.hear(Update::Asked(types::Request { session: Some(id.into()), ..types::recordings::approval() }));
+        }
+        let entries = timeline::entries(&stage);
+        let entry = entries.iter().filter(|entry| entry.events.iter().any(|event| event.text == "Started it."));
+        assert_eq!(entry.count(), 1);
+        let said = timeline::summary(&stage, &entries, 0);
+        assert!(!said.contains("still going"), "{said}");
+        assert_eq!(waiting(&stage), before + usize::from(asks));
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let row = |state: &str| {
+            let tree = drawn.accessibility_tree();
+            tree.nodes.iter().any(|(_, node)| {
+                node.label().is_some_and(|label| label.ends_with(&format!(", {state}")) && label.contains("lamp"))
+            })
+        };
+        assert!(row(if asks { "needs you" } else { "working" }), "asks: {asks}");
     }
 }

@@ -7,6 +7,7 @@ use host::Field;
 use look::{Look, Ringed, corner, size, space, text};
 use rune::{El, TextEdit, Tx, col, row};
 use rune_kit::{TextArea, TextInput};
+use serde::{Deserialize, Serialize};
 use types::agents::{PermissionMode, Place};
 use types::tracker::{self, Author, Change, Content, Duel, Event, Happened, Task, TaskState, new_id};
 use types::{Catalog, Command, Model, ModelChoice, Refusal, Ticket};
@@ -26,6 +27,7 @@ const NAME: &str = "duel-start";
 pub(crate) const GOAL: &str = "goal";
 pub(crate) const CHECK: &str = "check";
 pub(crate) const KIND: &str = "kind";
+pub(crate) const PICKS: &str = "picks";
 /// In a window that is lower, a long text would be higher than what is seen of the form.
 const LOW: f32 = 700.0;
 /// So much of the form is always seen. What it uses up scrolls when both don't fit.
@@ -53,6 +55,37 @@ pub struct Form {
     /// The rights that an agent asked for and the project's Coordinator doesn't have. The user can give them.
     too_much: Option<PermissionMode>,
     problem: Option<String>,
+    /// What was picked when it opened, by the agent or by nobody.
+    first: Picks,
+}
+
+/// What is picked in the dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Picks {
+    /// One of [`KINDS`]. `None`: the user wrote a kind of their own, which is a text.
+    kind: Option<String>,
+    permissions: Option<PermissionMode>,
+    models: Vec<ModelChoice>,
+}
+
+/// What the user picked themselves. The next window gets it as the words of a [`Field`]. What an agent suggested isn't in
+/// it: that is looked at anew each time, because the rights of the project's Coordinator can be others by then.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Own {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permissions: Option<Rights>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    models: Option<Vec<ModelChoice>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Rights {
+    AsCoordinator,
+    Own(PermissionMode),
 }
 
 /// A duel that is being written down. The tracker takes its record first, and each id once: when it refuses it, such as
@@ -102,18 +135,22 @@ pub fn open<H: DuelHost>(s: &mut H, _: &mut Tx) {
         given: Vec::new(),
         is_renewed: false,
         problem: None,
+        first: Picks { kind: Some(OTHER.into()), permissions: None, models: Vec::new() },
         home,
     };
     left.iter().for_each(|field| form.take(field));
     show(s, form);
 }
 
-/// What is written in `form`. It belongs to the suggestion as the agent has it now, which [`from_suggestion`] looks at.
+/// What is written and picked in `form`. It belongs to the suggestion as the agent has it now, which [`from_suggestion`] looks at.
 pub(crate) fn fields(form: &Form) -> Vec<Field> {
     let given = form.revisions();
     let of = form.from.as_ref().unwrap_or(&form.home);
     let texts = [(GOAL, &form.goal), (CHECK, &form.check), (KIND, &form.kind)];
-    texts.into_iter().filter_map(|(kind, edit)| Field::new(&[kind, of, &given], &edit.text)).collect()
+    let texts = texts.into_iter().filter_map(|(kind, edit)| Field::new(&[kind, of, &given], &edit.text));
+    let picks = Some(form.own()).filter(|own| *own != Own::default());
+    let picks = picks.map(|picks| serde_json::to_string(&picks).expect("it has nothing that JSON can't say"));
+    texts.chain(picks.and_then(|picks| Field::new(&[PICKS, of, &given], &picks))).collect()
 }
 
 /// Opens it with what an agent suggested, for the user to read and change.
@@ -126,7 +163,7 @@ pub fn from_suggestion<H: DuelHost>(s: &mut H, id: &str) {
     // An agent can write anything into a suggestion.
     let fits = given.permissions.is_some_and(|asked| far(asked) <= coordinator(s, &project.directory).map_or(0, far));
     let picked = KINDS.into_iter().find(|kind| duel.kind_of_work.trim().eq_ignore_ascii_case(kind));
-    let form = Form {
+    let mut form = Form {
         home: project.directory.clone(),
         goal: TextEdit::new(given.goal.clone()),
         check: TextEdit::new(given.check.clone()),
@@ -142,7 +179,9 @@ pub fn from_suggestion<H: DuelHost>(s: &mut H, id: &str) {
         given: revisions,
         is_renewed: false,
         problem: None,
+        first: Picks { kind: None, permissions: None, models: Vec::new() },
     };
+    form.first = form.picks();
     // What they changed in it the last time, unless the agent suggests something else by now.
     let left = s.duels_mut().left.remove(id).unwrap_or_default();
     let mut form = match s.duels_mut().kept.remove(id) {
@@ -286,6 +325,11 @@ fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
     s.duels_mut().begins = Some(Begins { ticket, duel: id, home, rest, from });
 }
 
+/// What is picked in a [`PICKS`]. `Err`: nobody can read it.
+pub(crate) fn picks_in(field: &Field) -> Result<Own, String> {
+    serde_json::from_str(&field.words).map_err(|why| format!("what was picked for a duel: {why}"))
+}
+
 impl Form {
     /// [`Self::given`] in one word.
     fn revisions(&self) -> String {
@@ -307,15 +351,56 @@ impl Form {
 
     /// Puts back what an earlier window left in one of the texts, in place of what the agent wrote there.
     fn take(&mut self, field: &Field) {
+        if field.of[0] == PICKS {
+            return self.pick(field);
+        }
         *self.text(field) = TextEdit::new(field.words.clone());
     }
 
     /// The same when the user wrote something here since.
     pub(crate) fn join(&mut self, field: &Field) {
+        if field.of[0] == PICKS {
+            return self.pick(field);
+        }
         let text = self.text(field);
         let is_focused = text.focused;
         *text = TextEdit::new(field.before(&text.text));
         text.focused = is_focused;
+    }
+
+    fn picks(&self) -> Picks {
+        let kind = self.kind.text.trim().is_empty().then(|| self.picked.to_owned());
+        Picks { kind, permissions: self.permissions, models: self.models.clone() }
+    }
+
+    fn own(&self) -> Own {
+        let (now, first) = (self.picks(), &self.first);
+        Own {
+            kind: now.kind.filter(|kind| first.kind.as_ref() != Some(kind)),
+            permissions: (now.permissions != first.permissions)
+                .then(|| now.permissions.map_or(Rights::AsCoordinator, Rights::Own)),
+            models: (now.models != first.models).then_some(now.models),
+        }
+    }
+
+    /// Puts back what an earlier window left picked. What the user picked here since then stays.
+    fn pick(&mut self, field: &Field) {
+        let now = self.picks();
+        let Ok(before) = picks_in(field) else { return };
+        let known = before.kind.and_then(|before| KINDS.into_iter().find(|kind| *kind == before));
+        if let Some(kind) = known.filter(|_| now.kind == self.first.kind) {
+            (self.picked, self.kind) = (kind, TextEdit::new(""));
+        }
+        if let Some(rights) = before.permissions.filter(|_| now.permissions == self.first.permissions) {
+            self.permissions = match rights {
+                Rights::AsCoordinator => None,
+                Rights::Own(mode) => Some(mode),
+            };
+        }
+        if let Some(models) = before.models.filter(|_| now.models == self.first.models) {
+            self.models = models;
+            self.models.truncate(MOST);
+        }
     }
 
     pub(crate) fn kind_of_work(&self) -> &str {
