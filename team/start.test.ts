@@ -314,7 +314,7 @@ test("agents get their own sign-in for Proton Pass, and nothing else does", asyn
 	expect(written("mcp-env")).toContain("HOME=")
 	expect(written("mcp-env")).not.toMatch(/pst_agents|pat_1|PASS_TOKEN|PASS_AGENTS/)
 	const [server] = running("opencode", `--port\0${port}\0`)
-	expect(readFileSync(`/proc/${server}/environ`, "utf8")).not.toMatch(/pst_agents|pat_1/)
+	expect(startedWith(server!)).not.toMatch(/pst_agents|pat_1/)
 	const files = readdirSync(home, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.parentPath !== join(home, "bin")).map((entry) => join(entry.parentPath, entry.name))
 	expect(files.filter((path) => /pst_agents|pat_1/.test(readFileSync(path, "latin1")) && path !== join(home, "signed-in"))).toEqual([])
 })
@@ -561,7 +561,7 @@ test("agents get nothing that sets up this computer", async () => {
 	start("--desktop")
 	await until("the window", () => windows().length === 1)
 	const [server] = running("opencode", `--port\0${port}\0`)
-	expect(readFileSync(`/proc/${server}/environ`, "utf8")).not.toMatch(/PROJECTILE_COMMITTING_SETUP|setup\/run/)
+	expect(startedWith(server!)).not.toMatch(/PROJECTILE_COMMITTING_SETUP|setup\/run/)
 	// What the server loads: roles, tools and commands.
 	for (const file of new Bun.Glob("**/*.{ts,json,md}").scanSync({ cwd: join(import.meta.dir, "config") })) {
 		if (/node_modules|\.test\.ts$/.test(file)) continue
@@ -730,6 +730,18 @@ test("a phone's program that can't be started doesn't end the team, and starts a
 })
 
 /** The programs whose command line has these words. */
+/** What the server was started with. Only who may read everything reads that: to all others it is closed. */
+function startedWith(server: string) {
+	let text: string
+	try {
+		text = readFileSync(`/proc/${server}/environ`, "utf8")
+	} catch (problem) {
+		if ((problem as NodeJS.ErrnoException).code === "EACCES") return ""
+		throw problem
+	}
+	if (process.getuid!() !== 0) throw new Error("Another program of the user can read what the server was started with.")
+	return text
+}
 const running = (...words: string[]) => readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && words.every((word) => commandOf(pid).includes(word)))
 
 test("nothing is left of a team that was killed, and the next one starts", async () => {
