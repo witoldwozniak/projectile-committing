@@ -1,0 +1,15 @@
+{
+  "lockfileVersion": 1,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "stand-in",
+      "dependencies": {
+        "nothing": "file:./config/nothing",
+      },
+    },
+  },
+  "packages": {
+    "nothing": ["nothing@file:config/nothing", {}],
+  }
+}

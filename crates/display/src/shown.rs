@@ -153,7 +153,7 @@ fn thing<H: DisplayHost>(s: &H, seen: &crate::Seen) -> Option<Thing> {
         // The address of the user's own page is known here, and goes no further.
         Item::Web { profile: Profile::User, .. } => What::Page { address: None },
         Item::Web { address, profile: Profile::Agents } => What::Page { address: Some(address.clone()) },
-        Item::Terminal { name } => What::Terminal { name: name.clone() },
+        Item::Terminal { name, .. } => What::Terminal { name: name.clone() },
         Item::Chat { .. } => What::Chat,
         // It is neither the file as it is nor what changed already, and `What` has no name for it.
         Item::Asked { .. } => return None,
