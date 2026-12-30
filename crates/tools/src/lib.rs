@@ -262,7 +262,7 @@ mod tests {
     use types::tracker::{Change, Content, RuleState};
 
     const HOME: &str = "/work/lighthouse";
-    const SIZE: (f32, f32) = (1100.0, 3000.0);
+    const SIZE: (f32, f32) = (1100.0, 3600.0);
 
     fn page(view: fn(&Window, &mut rune::Cx<Window>) -> rune::El) -> Runtime<Window> {
         draw(stage(Look::dark()), SIZE, view)

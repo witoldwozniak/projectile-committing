@@ -870,10 +870,7 @@ fn what_a_card_asks_is_whole_on_a_phone() {
         let ends = |[x, _, w, _]: [f32; 4]| x + w;
         assert!(ends(here).max(ends(stop)).max(ends(start)) <= width, "{width}: {here:?} {stop:?} {start:?}");
         let is_beside = stop[1] < here[1] + here[3];
-        assert!(
-            is_beside == (width >= 375.0) || width == 320.0,
-            "the buttons go below it for want of room, at {width}"
-        );
+        assert!(is_beside == (width >= 600.0), "the buttons go below it for want of room, at {width}");
     }
 }
 

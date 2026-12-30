@@ -205,13 +205,13 @@ fn input<H: SetupHost>(s: &H, one: &Row, field: &Field, does: bool) -> El {
         .on_submit(move |s: &mut H, _: &mut Tx| act(s, &id))
         .build(&look.kit())
         .key(format!("setup-{}-{}", one.id, field.id));
-    col().w_full().max_w(420.0).gap(space::XS).child(label).child(input.w_full().min_h(look.row))
+    col().w_full().max_w(480.0).gap(space::XS).child(label).child(input.w_full().min_h(look.row))
 }
 
 /// What the user does before the button, with a number each.
 fn steps<H: SetupHost>(s: &H, one: &Row) -> El {
     let each = one.steps.iter().enumerate().map(|(at, step)| {
-        let number = words(&format!("{}.", at + 1)).color(s.look().muted).w(16.0).shrink_by(0.0);
+        let number = words(&format!("{}.", at + 1)).color(s.look().muted).w(20.0).shrink_by(0.0);
         let step = words(step).color(s.look().text).wrap_anywhere().selectable(true).grow(1.0).min_w(0.0);
         row().role("listitem").w_full().items_start().gap(space::S).child(number).child(step)
     });

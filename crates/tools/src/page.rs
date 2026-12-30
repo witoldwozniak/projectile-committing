@@ -141,7 +141,7 @@ impl<H: ToolsHost> Page<'_, H> {
         };
         let mut line = row().w_full().h(size::HEADING).shrink_by(0.0).items_center().gap(space::S).px(space::XL);
         if let Some(home) = &self.home {
-            line = line.child(look::project(look, self.s.store().projects.name(home), 22.0));
+            line = line.child(look::project(look, self.s.store().projects.name(home), 26.0));
         }
         line.child(rune::text(title).role("heading").font(text::HEADING).color(look.text).truncate())
     }
@@ -332,7 +332,7 @@ impl<H: ToolsHost> Page<'_, H> {
                 .a11y_selected(on)
                 .focusable(true)
                 .ring(look)
-                .h(24.0)
+                .h(size::LOW)
                 .px(space::S)
                 .center()
                 .radius(corner::ROW)
@@ -959,7 +959,7 @@ pub(crate) fn section(look: &Look, title: &str, about: &str, rows: Vec<El>, add:
 }
 
 pub(crate) fn line(_: &Look, key: &str) -> El {
-    row().key(format!("line-{key}")).w_full().min_h(26.0).items_center().gap(space::S)
+    row().key(format!("line-{key}")).w_full().min_h(size::LOW).items_center().gap(space::S)
 }
 
 pub(crate) fn words(words: String, style: rune::TextStyle, color: rune::Color) -> El {
@@ -967,7 +967,7 @@ pub(crate) fn words(words: String, style: rune::TextStyle, color: rune::Color) -
 }
 
 pub(crate) fn small_button(look: &Look, key: &str, says: &str) -> El {
-    look::button(look, key, says).h(24.0).px(space::S)
+    look::button(look, key, says).h(size::LOW).px(space::S)
 }
 
 /// A button with a sign on it.
@@ -979,7 +979,7 @@ pub(crate) fn icon(look: &Look, key: &str, says: &str, sign: &str) -> El {
         .help(says.to_owned())
         .focusable(true)
         .ring(look)
-        .size(24.0, 24.0)
+        .size(size::LOW, size::LOW)
         .shrink_by(0.0)
         .center()
         .radius(corner::ROW)

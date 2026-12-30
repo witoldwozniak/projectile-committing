@@ -282,7 +282,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         let folder = home.clone();
         let head = amount(s, format!("usage-{home}"), &project.name, told, 0.0)
             .expanded(open)
-            .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, 12.0))
+            .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, size::ARROW))
             .on_press(move |s: &mut H, _: &mut Tx| {
                 s.projects_mut().usage.open = (!open).then(|| folder.clone());
                 if !open {
@@ -309,16 +309,16 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
         let left = value.map_or("unknown".to_owned(), |value| format!("{:.0}% left", 100.0 - value));
         let renews =
             limit.renews.map_or("renews: unknown".to_owned(), |at| format!("renews {}", bits::when(s.now(), at)));
-        let name = bits::body(look, limit.name.clone()).truncate().w(150.0).shrink_by(0.0);
+        let name = bits::body(look, limit.name.clone()).truncate().w(170.0).shrink_by(0.0);
         row()
             .w_full()
-            .h(bits::low(look, 26.0))
+            .h(bits::low(look, size::LOW))
             .items_center()
             .gap(space::M)
             .child(name)
             .child(el().grow(1.0).child(bar(look, value, 6.0)))
-            .child(bits::body(look, left).nowrap().w(70.0).shrink_by(0.0))
-            .child(bits::note(look, renews).nowrap().w(130.0).shrink_by(0.0))
+            .child(bits::body(look, left).nowrap().w(82.0).shrink_by(0.0))
+            .child(bits::note(look, renews).nowrap().w(152.0).shrink_by(0.0))
     });
     let none = plan.limits.is_empty().then(|| bits::note(look, "The provider doesn't tell its limits."));
     let ours = plan.resets.is_none();
@@ -334,7 +334,7 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
     let dates = resets.into_iter().enumerate().map(|(at, reset)| {
         let date = rune::text(bits::date(reset.until)).font(text::SMALL).color(look.text).nowrap();
         let chip = row()
-            .h(bits::low(look, 24.0))
+            .h(bits::low(look, size::LOW))
             .items_center()
             .gap(space::XS)
             .px(space::S)
@@ -343,7 +343,7 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
         let (provider, gone) = (plan.provider.clone(), reset.clone());
         let remove = ours.then(|| {
             look::icon_button(look, &format!("drop-reset-{}-{at}", plan.provider), "Remove", &bits::CLOSE)
-                .size(bits::low(look, 18.0), bits::low(look, 18.0))
+                .size(bits::low(look, 22.0), bits::low(look, 22.0))
                 .on_press(move |s: &mut H, _: &mut Tx| {
                     let mut settings = s.settings().clone();
                     if let Some(resets) = settings.resets.get_mut(&provider)
@@ -368,8 +368,8 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
             .placeholder("2027-01-31", look.muted)
             .color(look.text)
             .caret(look.text, look.accent)
-            .w(110.0)
-            .h(bits::low(look, 24.0))
+            .w(128.0)
+            .h(bits::low(look, size::LOW))
             .align_y(Align::Center)
             .px(space::S)
             .radius(corner::ROW)
@@ -383,7 +383,7 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
             })
             .on_submit(|s: &mut H, _: &mut Tx| enter(s));
         let save = look::button(look, "save-reset", "Save")
-            .h(bits::low(look, 24.0))
+            .h(bits::low(look, size::LOW))
             .fill(look.selected)
             .on_press(|s: &mut H, _: &mut Tx| enter(s));
         row().items_center().gap(space::S).child(field).child(save).children(wrong)
@@ -391,7 +391,7 @@ fn view_plan<H: ProjectsHost>(s: &H, plan: &Plan) -> El {
     let provider = plan.provider.clone();
     let add = (ours && field.is_none()).then(|| {
         look::button(look, &format!("add-reset-{provider}"), "Enter a banked reset")
-            .h(bits::low(look, 24.0))
+            .h(bits::low(look, size::LOW))
             .fill(look.selected)
             .on_press(move |s: &mut H, tx: &mut Tx| {
                 s.projects_mut().usage.entering = Some((provider.clone(), TextEdit::new("")));
@@ -564,7 +564,7 @@ fn by_model<H: ProjectsHost>(s: &H, name: &str) -> El {
             .items_center()
             .gap(space::M)
             .px(space::S)
-            .child(bits::body(look, named(&spent.model)).truncate().w(190.0).shrink_by(0.0))
+            .child(bits::body(look, named(&spent.model)).truncate().w(216.0).shrink_by(0.0))
             .child(row().grow(1.0).items_center().child(bar))
             .child(bits::note(look, format!("{} tokens", short(total.tokens))).nowrap().help(parts))
             .child(bits::body(look, total.money()).nowrap())

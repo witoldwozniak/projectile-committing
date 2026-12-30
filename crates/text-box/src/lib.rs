@@ -459,7 +459,7 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
         let glyph = if file.mime.starts_with("image/") { &icons::PHOTO } else { &icons::FILE_DOCUMENT };
         let (session, name) = (draft.session.clone(), file.name.clone());
         let remove = look::icon_button(look, &format!("remove-{session}-{at}"), "Take it off", &icons::CLOSE_SMALL)
-            .size(least(look, 20.0), least(look, 20.0))
+            .size(least(look, 24.0), least(look, 24.0))
             .on_press(move |s: &mut H, tx: &mut Tx| {
                 let Some(draft) = s.text_box_mut().draft_mut(&session) else { return };
                 // Another one may be in its place, such as after the first of two quick clicks.
@@ -481,7 +481,7 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
             .radius(corner::ROW)
             .fill(look.selected)
             .transition(look::motion::pop())
-            .child(icon(glyph, 14.0).color(look.muted))
+            .child(icon(glyph, size::SMALL_SIGN).color(look.muted))
             .child(rune::text(file.name.clone()).font(text::SMALL).color(look.text).truncate().shrink())
             .child(rune::text(files::size(file)).font(text::SMALL).color(look.muted).nowrap())
             .child(remove)
@@ -559,11 +559,11 @@ fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
 
 fn small_button(look: &Look, key: &str, words: &str) -> El {
     let words = rune::text(words.to_owned()).font(text::SMALL).color(look.text).truncate().min_w(0.0).shrink();
-    pressable(look, key).h(least(look, 24.0)).px(space::XS).child(words)
+    pressable(look, key).h(least(look, size::LOW)).px(space::XS).child(words)
 }
 
 fn glyph_button(look: &Look, key: &str, says: &str, glyph: &'static Icon, color: Color) -> El {
-    let glyph = icon(glyph, 16.0).color(color);
+    let glyph = icon(glyph, size::SIGN).color(color);
     pressable(look, key)
         .size(look.icon, look.icon)
         .shrink_by(0.0)
@@ -611,7 +611,7 @@ fn fullness<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     let says = fullness_words(s, session)?;
     let here = session.to_owned();
     let words = rune::text(words).font(text::SMALL).color(color).nowrap();
-    let button = pressable(look, &format!("full-{session}")).h(least(look, 24.0)).shrink_by(0.0).px(space::XS);
+    let button = pressable(look, &format!("full-{session}")).h(least(look, size::LOW)).shrink_by(0.0).px(space::XS);
     let open = move |s: &mut H, tx: &mut Tx| menu::open(s, &here, Kind::Full, tx);
     Some(button.label(says.clone()).help(says).child(words).on_press(open))
 }

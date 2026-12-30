@@ -927,7 +927,7 @@ fn a_long_address_does_not_push_its_host_out_of_sight() {
         let mut drawn = drawn_as(s, size, draw);
         run(&mut drawn, 60);
         let ([_, y, _, h], _) = drawn.presented(&format!("leads-to-{ROOM}")).unwrap();
-        assert!(y >= 0.0 && h < 400.0, "{size:?}: {y} {h}");
+        assert!(y >= 0.0 && h < 420.0, "{size:?}: {y} {h}");
         let host = top(&drawn, &format!("host-{ROOM}"));
         let opens = top(&drawn, &format!("open-link-{ROOM}"));
         assert!(host > y && host < opens && opens < y + h, "{size:?}: {host} {opens}");

@@ -477,7 +477,7 @@ fn kind<H: DuelHost>(s: &H, form: &Form) -> El {
         let button = if here { button.fill(look.selected) } else { button };
         button.on_press(move |s: &mut H, _: &mut Tx| change(s, |form| form.kind = TextEdit::new(kind)))
     });
-    let input = row().w(180.0).child(input.w_full());
+    let input = row().w(200.0).child(input.w_full());
     row().w_full().flex_wrap().items_center().gap(space::XS).children(options).child(input)
 }
 
