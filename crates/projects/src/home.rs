@@ -50,7 +50,7 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     let mut all = if first {
         vec![section("first", "First steps", first::steps(s, provider))]
     } else {
-        vec![section("waits", "Waits for you", waits(s))]
+        vec![section("waits", "Needs you", waits(s))]
     };
     // What is going on comes before the projects: with many of them it would be out of sight below their cards. Where nobody
     // wrote a report, there is only the button to ask for one.
@@ -78,7 +78,9 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     }
     all.extend(filled(after));
     // It comes and goes in the first seconds, and moves nothing down here.
-    all.extend(asks::unsure(s).filter(|_| first).map(|words| bits::note(look, words).wrap()));
+    // Whoever has no project yet has no task either, and needn't hear that it is looked for.
+    let looks = s.store().records.offline.is_some() || !s.store().projects.order().is_empty();
+    all.extend(asks::unsure(s).filter(|_| first && looks).map(|words| bits::note(look, words).wrap()));
     timeline::watch(s, bits::page(look, "home", all))
 }
 
@@ -94,7 +96,7 @@ fn waits<H: ProjectsHost>(s: &H) -> Vec<El> {
     let unsure = asks::unsure(s);
     let note = match s.store().waits {
         Waits::Unsure => Some("Something else may wait, but the server didn't say."),
-        Waits::Unknown => Some("Looking for what waits for you."),
+        Waits::Unknown => Some("Looking for what needs you."),
         Waits::Known => (rows.is_empty() && unsure.is_none()).then_some("Nothing."),
     };
     rows.extend(note.map(str::to_owned).into_iter().chain(unsure).map(|words| bits::note(look, words).wrap()));
@@ -235,16 +237,16 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
         // The plugin for tasks puts the session in once an agent has it.
         let (order, words, color, place) = match (asks::stops(s, record, task), task.state) {
             // One that was stopped just now stays where it was.
-            (Some(Stops::Soon), _) => (1, "is being stopped", look.muted, place),
-            (Some(Stops::Not), _) => (1, "stopped, and its agent works", look.waits, place),
-            (None, _) if waiting.contains(&*record.id) => (0, "waits for you", look.waits, place),
+            (Some(Stops::Soon), _) => (1, "stopping…", look.muted, place),
+            (Some(Stops::Not), _) => (1, "stopped, but its agent still works", look.waits, place),
+            (None, _) if waiting.contains(&*record.id) => (0, "needs you", look.waits, place),
             (None, TaskState::Working) if asks::left(s, record, task) && !starting => {
-                (1, "nobody started it", look.link, place)
+                (1, "not started", look.link, place)
             }
-            (None, TaskState::NeedsUser) if works(task) => (1, "works", look.link, place),
-            (None, TaskState::Working) if task.session.is_some() && !starting => (1, "works", look.link, place),
-            (None, TaskState::Next) if !starting => (2, "next", look.muted, place),
-            (None, _) if starting || task.state == TaskState::Working => (1, "is being started", look.link, place),
+            (None, TaskState::NeedsUser) if works(task) => (1, "working", look.link, place),
+            (None, TaskState::Working) if task.session.is_some() && !starting => (1, "working", look.link, place),
+            (None, TaskState::Next) if !starting => (2, "not started", look.muted, place),
+            (None, _) if starting || task.state == TaskState::Working => (1, "starting…", look.link, place),
             // Of those that ended the last one comes first.
             (None, _) if asks::ended(s, record, task) => {
                 let stopped = users.get(&*record.id).is_some_and(|(what, _)| *what == Happened::Failed);
@@ -380,7 +382,7 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
             );
         let parts = [
             part("Now", &report.now, look.muted),
-            part("Waits for you", &report.waits, look.waits),
+            part("Needs you", &report.waits, look.waits),
             part("Next", &report.next, look.muted),
         ];
         let card = card(look).key(format!("report-{}", record.id)).padding(space::M).gap(space::XS);

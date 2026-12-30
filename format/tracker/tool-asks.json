@@ -25,7 +25,7 @@
               "agent": "ses_first_room"
             },
             "what": "asked",
-            "text": "Go on like that? Put a lamp into the second room",
+            "text": "Continue anyway? Put a lamp into the second room",
             "why": "A change of this task was missed. It gives edits without asking now",
             "asks": "go_on",
             "leads_to": {
@@ -49,7 +49,7 @@
         "content": [
           {
             "type": "text",
-            "text": "{\"id\":\"event_2\",\"revision\":24,\"changed_from\":0,\"made\":{\"by\":{\"agent\":\"ses_first_room\"},\"at\":1798468584000},\"changed\":{\"by\":{\"agent\":\"ses_first_room\"},\"at\":1798468584000},\"kind\":\"event\",\"fields\":{\"project\":\"project_1\",\"task\":\"task_1\",\"who\":{\"agent\":\"ses_first_room\"},\"what\":\"asked\",\"text\":\"Go on like that? Put a lamp into the second room\",\"why\":\"A change of this task was missed. It gives edits without asking now\",\"asks\":\"go_on\",\"leads_to\":{\"session\":\"ses_first_room\"},\"at\":1798468583500}}"
+            "text": "{\"id\":\"event_2\",\"revision\":24,\"changed_from\":0,\"made\":{\"by\":{\"agent\":\"ses_first_room\"},\"at\":1798468584000},\"changed\":{\"by\":{\"agent\":\"ses_first_room\"},\"at\":1798468584000},\"kind\":\"event\",\"fields\":{\"project\":\"project_1\",\"task\":\"task_1\",\"who\":{\"agent\":\"ses_first_room\"},\"what\":\"asked\",\"text\":\"Continue anyway? Put a lamp into the second room\",\"why\":\"A change of this task was missed. It gives edits without asking now\",\"asks\":\"go_on\",\"leads_to\":{\"session\":\"ses_first_room\"},\"at\":1798468583500}}"
           }
         ]
       }

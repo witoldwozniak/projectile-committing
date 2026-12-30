@@ -94,7 +94,8 @@ impl ProjectsHost for App {
         let covered = if super::approvals::waits(self, session) {
             Some("Answer what waits here first.")
         } else {
-            (self.voice.state.session() == Some(session)).then_some("Choose “Write instead” first: voice is on here.")
+            (self.voice.state.session() == Some(session))
+                .then_some("Choose “Switch to typing” first: voice is on here.")
         };
         // A thread gets its work from its Coordinator and has no text box, so only what needs none is left.
         let writes = self.store.family.parent(session).is_none();
@@ -266,12 +267,10 @@ pub fn taskbar(s: &App) -> El {
 }
 
 fn provider(s: &App) -> Provider {
-    let known = s.directory_of(s.here()).and_then(|directory| s.store.catalog(directory)?.as_ref().ok());
-    match known {
-        Some(catalog) if !catalog.models.is_empty() => Provider::Connected,
-        // The first list of a server that is starting can be empty.
-        _ if ::text_box::without_provider(s, s.here()).is_some() => Provider::Missing,
-        _ => Provider::Unknown,
+    match ::text_box::has_provider(s, s.here()) {
+        Some(true) => Provider::Connected,
+        Some(false) => Provider::Missing,
+        None => Provider::Unknown,
     }
 }
 

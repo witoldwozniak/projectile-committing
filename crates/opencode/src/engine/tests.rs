@@ -1112,6 +1112,43 @@ fn a_waiting_message_that_is_changed_never_looks_read_with_its_old_text() {
     assert_eq!(talk.waiting.iter().map(|waiting| &*waiting.message.text).collect::<Vec<_>>(), ["New"]);
 }
 
+/// The agent can read a message before the server has said that it took it. Every list was asked for before that then, so none of
+/// them can tell, and none comes after.
+#[test]
+fn a_message_that_is_read_as_soon_as_it_is_sent_does_not_wait_for_good() {
+    for list_comes_last in [false, true] {
+        let (mut code, mut window) = (new(), Window::default());
+        exists(&mut code);
+        code.hear_call(Heard::Page { session: ROOT.into(), asked: 1, messages: page_of(Vec::new(), None) });
+        event(&mut code, "session.execution.started", json!({}));
+        let id = code.message_id();
+        let prompt = Prompt { id: id.clone(), text: "Second".into(), ..Prompt::default() };
+        code.send(Command::Send { session: ROOT.into(), prompt, when: When::Now });
+        let waits = |window: &Window| window.0.talk(ROOT).unwrap().waiting.len();
+        window.hear(&mut code);
+        assert_eq!(waits(&window), 1);
+        event(&mut code, "session.inbox.enqueued", json!({"inboxID": id}));
+        let asked = code.talks.get_mut(ROOT).unwrap().ask();
+        let row = Waiting {
+            message: UserMessage { id: id.clone(), text: "Second".into(), ..UserMessage::default() },
+            when: When::Now,
+        };
+        let list = |code: &mut Opencode| {
+            code.hear_call(Heard::Queue { session: ROOT.into(), asked, waiting: Ok(vec![row.clone()]) });
+        };
+        if !list_comes_last {
+            list(&mut code);
+        }
+        event(&mut code, "session.inbox.delivered", json!({"inboxID": id}));
+        if list_comes_last {
+            list(&mut code);
+        }
+        code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+        window.hear(&mut code);
+        assert_eq!(waits(&window), 0, "the list comes last: {list_comes_last}");
+    }
+}
+
 /// The server is down, or stopped the message: it is in the text box again, and nowhere else.
 #[test]
 fn a_changed_message_that_comes_back_to_the_person_does_not_wait_any_more() {
@@ -1731,7 +1768,7 @@ fn what_never_gets_through_is_tried_less_often_and_then_waits_for_the_person() {
         let news = code.poll();
         let said = news.iter().find_map(|news| if let Update::Problem(why) = news { Some(why) } else { None }).unwrap();
         let ends = tried == Some(30 * hour);
-        let words = if ends { "waits for you" } else { "tried again" };
+        let words = if ends { "needs you" } else { "tried again" };
         assert!(said.contains(words) && said.contains("doesn't have it"), "{said}");
         assert_eq!(asked.has(&code, "forget ses_root"), ends);
         code.halts.told_ago(20);
