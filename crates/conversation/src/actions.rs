@@ -213,8 +213,17 @@ fn goes_first<'a, H: ConversationHost>(s: &'a H, on: &On) -> Option<Back<'a>> {
 
 fn rewind<H: ConversationHost>(s: &mut H, on: &On, files: bool) {
     let Some(Back { to, words, attached }) = goes_first(s, on) else { return };
-    let way = Way::Back { to, files, words, attached: attached.to_vec().into() };
+    let way = Way::Back { to, files, words, attached: attached.to_vec().into(), typed: false };
     go(s, Step { session: on.0.session.clone(), way, overwrite: false });
+}
+
+/// The text box went back to the message `to` with the command `ticket`. Once that is done, the words and the files of the
+/// message are in the text box, as after a step back at the message itself.
+pub fn went_back<H: ConversationHost>(s: &mut H, session: &str, to: &str, files: bool, ticket: Ticket) {
+    let on = On::new(session, to);
+    let Some(Back { to, words, attached }) = goes_first(s, &on) else { return };
+    let way = Way::Back { to, files, words, attached: attached.to_vec().into(), typed: true };
+    s.conversation_mut().wait_for_step(ticket, Step { session: session.to_owned(), way, overwrite: false });
 }
 
 /// Takes a step back or forth. When it would overwrite files, the harness does nothing, and the person is asked.

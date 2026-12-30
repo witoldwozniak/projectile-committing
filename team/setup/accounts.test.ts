@@ -97,7 +97,7 @@ test("a server that other programs can read is said, and otherwise the page has 
 	const closed = async () => (await look(at)).find(({ id }) => id === "closed")
 	expect(await closed()).toBeUndefined()
 	w.closed = false
-	expect(await closed()).toMatchObject({ state: "missing", says: expect.stringContaining("can read the server's password") })
+	expect(await closed()).toMatchObject({ state: "missing", says: expect.stringContaining("can read the app's password") })
 	at.server = undefined
 	expect(await closed()).toBeUndefined()
 })
@@ -324,7 +324,7 @@ test("a team that doesn't take the token gets it at its next start, and the answ
 	const { click, w, vaults } = world()
 	w.serverTakes = false
 	const problem = await click("github_token", { token: TOKEN })
-	expect(problem).toContain("counts from the next start")
+	expect(problem).toContain("works from the next start")
 	expect(problem).not.toContain("lampoil")
 	expect(vaults.Agents!.length).toBe(1)
 })
