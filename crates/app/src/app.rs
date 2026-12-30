@@ -1,6 +1,7 @@
 //! The window as a whole: which page and which session is open, and what goes between the harness and the parts. What a
 //! part draws and does is in `parts/`.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write as _;
 use std::time::{Duration, Instant};
@@ -169,6 +170,8 @@ pub struct App {
     pub closing: Option<Instant>,
     /// What closing the window would end in terminals.
     pub leaves: Option<closing::Leaves>,
+    /// The title of what it asks or says then, and since when that is on screen.
+    pub asks: Cell<Option<(&'static str, Instant)>>,
     /// The menu of the other mouse button on text: `right_click.rs`.
     pub right_click: Option<rune::PopupMenuRequest>,
     /// What was asked of the harness, for a test that answers it.
@@ -258,6 +261,7 @@ impl App {
             waker: None,
             closing: None,
             leaves: None,
+            asks: Cell::default(),
             right_click: None,
             #[cfg(test)]
             asked: Vec::new(),
