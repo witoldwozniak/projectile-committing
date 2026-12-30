@@ -87,6 +87,8 @@ pub struct Talk {
     tools: HashMap<String, u64>,
     /// Who wrote the messages like the user's, by id, where anything says so.
     authors: HashMap<String, Author>,
+    /// The sessions that messages of programs are about.
+    about: HashMap<String, String>,
     /// Why the messages didn't load.
     pub load_problem: Option<String>,
     /// A message was sent at this moment of [`Runs`], so a run is expected to start after it.
@@ -133,6 +135,7 @@ impl Talk {
             ended: HashMap::new(),
             tools: HashMap::new(),
             authors: HashMap::new(),
+            about: HashMap::new(),
             load_problem: None,
             expected: None,
             unheard: HashSet::new(),
@@ -259,7 +262,8 @@ impl Talk {
     }
 
     /// These are the authors of some messages.
-    pub fn learn_authors(&mut self, authors: HashMap<String, Author>) {
+    pub fn learn_authors(&mut self, authors: HashMap<String, Author>, about: HashMap<String, String>) {
+        self.about.extend(about);
         self.authors.extend(authors);
     }
 
@@ -270,6 +274,9 @@ impl Talk {
         if let types::Message::User(message) = &mut message {
             let named = self.authors.get(&message.id).cloned();
             message.by = named.unwrap_or_else(|| authors::by_text(&message.text, parent));
+        }
+        if let types::Message::Notice(notice) = &mut message {
+            notice.about = self.about.get(&notice.id).cloned();
         }
         message
     }

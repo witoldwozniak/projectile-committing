@@ -10,7 +10,7 @@ use types::{Attachment, Change, FileLinks, Item, Step};
 use crate::bounds;
 use crate::page::Goes;
 use crate::view::{Drawing, fold};
-use crate::{ConversationHost, dense};
+use crate::{ConversationHost, dense, ours};
 
 /// The most lines of output that are drawn. The newest matter most.
 const LINES: usize = 200;
@@ -42,13 +42,16 @@ fn verb(tool: &str) -> Option<Verb> {
         "canvas_show" | "display_open" => (&shared::OUTLINE_BROWSER_ANNOTATE, "Showing you", "Showed you"),
         "canvas_close" | "display_close" => (&shared::OUTLINE_BROWSER_ANNOTATE, "Closing", "Closed"),
         "canvas_look" | "display_look" => (&shared::EYE, "Looking at your display", "Looked at your display"),
-        _ => return None,
+        _ => ours::verb(tool)?,
     };
     Some(Verb { glyph, does, did })
 }
 
 /// What the step is about, when its title doesn't say it.
 fn about(step: &Step) -> String {
+    if let Some(about) = ours::about(step) {
+        return about;
+    }
     if !step.title.trim().is_empty() {
         return step.title.trim().to_owned();
     }
@@ -164,6 +167,13 @@ fn toggle<H: ConversationHost>(s: &mut H, session: &str, key: &str, changes: &[C
 fn details<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &Step, key: &str) -> El {
     let look = s.look();
     let mut parts: Vec<El> = Vec::new();
+    let says = if ours::verb(&step.tool).is_some() { ours::says(step) } else { Vec::new() };
+    // Then the answer is for the agent.
+    let is_ours = !says.is_empty();
+    for (at, words) in says.iter().enumerate() {
+        let words = rune::text(words.clone()).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
+        parts.push(row().key(format!("{key}-says-{at}")).w_full().child(words.shrink().min_w(0.0)));
+    }
     if let Some(command) = step.input.get("command").and_then(|command| command.as_str()) {
         parts.push(code(look, &format!("{key}-command"), &format!("$ {command}")));
     } else if let Some(prompt) = step.input.get("prompt").and_then(|prompt| prompt.as_str()) {
@@ -177,7 +187,7 @@ fn details<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &Step, ke
         parts.push(changes(s, d, key, diff));
     } else if let Some(content) = step.input.get("content").and_then(|content| content.as_str()) {
         parts.push(code(look, &format!("{key}-content"), content));
-    } else if !step.output.trim().is_empty() {
+    } else if !is_ours && !step.output.trim().is_empty() {
         parts.push(code(look, &format!("{key}-output"), step.output.trim_end()));
     }
     if let Some(error) = &step.error {

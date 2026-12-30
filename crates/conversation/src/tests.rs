@@ -344,6 +344,35 @@ fn a_worker_opens_here_or_beside_the_chat() {
     assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_land".into()))]);
 }
 
+/// The tools of the app's own plugins speak to agents, so the user gets words of their own.
+#[test]
+fn the_workers_of_a_coordinator_have_cards_and_its_tools_are_said_without_ids() {
+    let mut drawn = scene("conversation/workers");
+    let shown = words(&mut drawn);
+    for words in [
+        "Gave to a Worker: Light the first room.",
+        "What to do: Draw the land.",
+        "Why: The user asked for it",
+        "Wrote to another agent: The harbor comes last.",
+        "Merged pull request #12",
+        "failed",
+        "done",
+    ] {
+        assert!(shown.contains(words), "{words}: {shown}");
+    }
+    assert!(!shown.contains("task_") && !shown.contains("ses_") && !shown.contains("/trees"), "{shown}");
+    let cards = ["first", "land", "sky", "guide"].map(|name| format!("worker-{ROOM}-ses_{name}"));
+    assert!(cards.iter().all(|card| drawn.presented(card).is_some()), "{shown}");
+    // What became of one leads to its conversation.
+    assert!(shown.contains("Failed: Paint the night sky. The folder"), "{shown}");
+    click(&mut drawn, "about-m04");
+    assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_sky".into()))]);
+    // A task that the tracker doesn't have, or names without a conversation, is only said.
+    drawn.update(|s, _| s.store.records.apply(types::tracker::Update::All(Vec::new())));
+    run(&mut drawn, 60);
+    assert!(cards.iter().all(|card| drawn.presented(card).is_none()));
+}
+
 #[test]
 fn a_changed_file_opens_on_the_display() {
     let mut drawn = scene("conversation/cards");

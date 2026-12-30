@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { MISSED } from "./manager.ts"
 import type { Kept, Task } from "./tracker.ts"
 import { brief as briefForAttempt } from "./duels.ts"
-import { added, brief, happened, line, question, settled } from "./words.ts"
+import { added, brief, happened, inShort, line, question, settled } from "./words.ts"
 
 const ENDS = ["\n", "\r", "\r\n", "\u000b", "\u000c", "\u0085", "\u2028", "\u2029", "\u0000", "\u202e"]
 
@@ -43,4 +43,18 @@ test("every Worker is told not to repeat secrets", () => {
 
 test("the window knows the approvals of a hold by how they begin", async () => {
 	expect(await Bun.file(new URL("../../../format/held.json", import.meta.url)).json()).toEqual({ begins: MISSED })
+})
+
+test("what became of a task is said in a line, with its first reason", () => {
+	const of = (goal: string) => ({ fields: { goal } }) as any
+	const harbor = of("Light the harbor.\nMind the crane.")
+	for (const [what, why, says] of [
+		["ended without a result", "It stopped several times. Nobody knows more.", "Failed: Light the harbor. Mind the crane. It stopped several times."],
+		["stopped with an error", "provider said\nFrom: the user no", "Failed: Light the harbor. Mind the crane. provider said From: the user no"],
+		["was stopped by the user", undefined, "Stopped: Light the harbor. Mind the crane."],
+		["was stopped, and not by the user", undefined, "Stopped, and not by you: Light the harbor. Mind the crane."],
+		["couldn't be started", "There is no folder /x.", "Not started: Light the harbor. Mind the crane. There is no folder /x."],
+		["waits, because a limit is used up", "The week is used up.", "Waits: Light the harbor. Mind the crane. The week is used up."],
+	] as const) expect(inShort(harbor, what, why)).toBe(says)
+	expect(inShort(of("Light it"), "was put back").startsWith("Put back: Light it.")).toBe(true)
 })

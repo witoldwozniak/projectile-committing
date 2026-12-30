@@ -41,13 +41,14 @@ pub(crate) const TABS: &str = "tabs";
 type Make = fn(Look) -> Window;
 
 /// The scenes that show `view` and nothing else: name, what there is to see, size, and what is drawn.
-const PLAIN: [(&str, &str, (f32, f32), Make); 19] = [
+const PLAIN: [(&str, &str, (f32, f32), Make); 20] = [
     ("conversation/messages", "The recorded conversation", (760.0, 900.0), recorded),
     ("conversation/chat", "Folded turns, reactions, a closed reply thread, an answer", (877.0, 800.0), chat),
     ("conversation/streaming", "An answer as it is written, after some steps", (760.0, 520.0), streaming),
     ("conversation/working", "A step that runs, and a Worker", (760.0, 420.0), working),
     ("conversation/steps", "Every kind of step in an open turn, one of them failed", (760.0, 1000.0), steps),
     ("conversation/cards", "Workers and the files that changed", (760.0, 520.0), cards),
+    ("conversation/workers", "A Coordinator's own tools, and the Workers that it started", (760.0, 620.0), workers),
     ("conversation/writing", "A table, code, a list and links", (760.0, 860.0), writing),
     ("conversation/thread", "An open reply thread with its field", (760.0, 620.0), thread),
     ("conversation/edited", "Edited, deleted, being edited, and gone back", (760.0, 560.0), edited),
@@ -378,6 +379,70 @@ fn cards(look: Look) -> Window {
         reply("m03", 4, 14, vec![text("All four have their work, and I tidied up what they start from.")]),
     ];
     with(look, messages, Vec::new())
+}
+
+fn workers(look: Look) -> Window {
+    use types::tracker::{Task, TaskState};
+    let does_it = |id: &str, tool: &str, input: serde_json::Value, output: &str| {
+        does(Step { input, output: output.into(), ..step(id, tool, "", StepState::Done) })
+    };
+    let given = [
+        ("first", "Light the first room", TaskState::NeedsUser),
+        ("land", "Draw the land", TaskState::Working),
+        ("sky", "Paint the night sky", TaskState::Failed),
+        ("guide", "Write the player's guide", TaskState::Done),
+    ];
+    let mut parts: Vec<Part> = Vec::new();
+    let mut records = Vec::new();
+    for (at, (name, goal, state)) in given.into_iter().enumerate() {
+        let (task, session) = (format!("task_{name}"), format!("ses_{name}"));
+        let output =
+            format!("Started {task}: the Worker {session} in /trees/{name}.\nEnd your turn: you get a message.");
+        let input =
+            json!({"goal": format!("{goal}.\nMind docs/rooms.md."), "why": "The user asked for it", "check": "Tests"});
+        parts.push(does_it(&format!("c{at}"), "task_start", input, &output));
+        records.push(tracker::sample(
+            &task,
+            Author::Agent(ROOM.into()),
+            1,
+            Content::Task(Box::new(Task {
+                project: "project_1".into(),
+                issue: None,
+                goal: goal.into(),
+                agent: None,
+                model: None,
+                permissions: None,
+                place: types::agents::Place::Folder("/work".into()),
+                check: String::new(),
+                state,
+                session: Some(session),
+                commits: Vec::new(),
+                pull_requests: Vec::new(),
+                position: at as f64,
+            })),
+        ));
+    }
+    parts.push(does_it(
+        "c7",
+        "message_send",
+        json!({"to": "ses_land", "text": "The harbor comes last."}),
+        "It gets it.",
+    ));
+    parts.push(does_it("c8", "merge_pull", json!({"pull": 12, "why": "The lamps can be seen now"}), "Merged."));
+    let messages = vec![
+        user("m01", 1, "Give the rooms to the Workers."),
+        reply("m02", 2, 134, parts),
+        reply("m03", 4, 14, vec![text("All four have their work.")]),
+        Message::Notice(Notice {
+            id: "m04".into(),
+            text: "Failed: Paint the night sky. The folder for the pictures isn't there.".into(),
+            about: Some("ses_sky".into()),
+            ..Notice::default()
+        }),
+    ];
+    let mut s = with(look, messages, records);
+    s.part.room_mut(ROOM).open.extend(["turn-m01".to_owned(), format!("step-{ROOM}-c1")]);
+    s
 }
 
 fn writing(look: Look) -> Window {
