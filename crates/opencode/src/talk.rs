@@ -265,6 +265,7 @@ impl Talk {
 
     /// `message` in our types. `parent` is the session that this one reports to.
     pub fn told(&self, message: &Message, parent: Option<&str>) -> types::Message {
+        crate::work::did("translated");
         let mut message = crate::translate::message(message);
         if let types::Message::User(message) = &mut message {
             let named = self.authors.get(&message.id).cloned();

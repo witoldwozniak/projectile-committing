@@ -33,6 +33,7 @@ mod terminal;
 pub mod testing;
 mod translate;
 mod usage;
+mod work;
 
 pub use computer::Computer;
 pub use engine::Opencode;

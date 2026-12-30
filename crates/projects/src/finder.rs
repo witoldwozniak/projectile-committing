@@ -247,7 +247,13 @@ impl Index {
         // These are only looked for: without words there would be far too many.
         let said = |all: &[Entry]| -> Vec<Found> {
             let all = all.iter().filter(|_| !words.is_empty()).filter(fits).take(MOST);
-            all.map(|entry| Found { title: around(&entry.found.title, &query), ..entry.found.clone() }).collect()
+            // Not from a copy of the whole entry, which can have a very long text.
+            let cut = |entry: &Entry| {
+                let Found { group, title, note, act, off } = &entry.found;
+                let title = around(title, &entry.lower, &query);
+                Found { group, title, note: note.clone(), act: act.clone(), off: *off }
+            };
+            all.map(cut).collect()
         };
         let (commands, places) = (named(&self.commands), named(&self.places));
         let (messages, happened) = (said(&self.messages), said(&self.happened));
@@ -387,24 +393,50 @@ fn messages<H: ProjectsHost>(s: &H) -> Vec<Entry> {
     all
 }
 
-/// The part of `text` where the first of the words stands, in one line.
-fn around(text: &str, query: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+/// The part of `text` where the first of the words stands, in one line. `lower` begins with the text in lowercase. Each row
+/// that is found asks for it with every letter that is typed, and a text can be a log of 100,000 lines. So it is walked
+/// through once, only as far as the word, and only what is shown is copied.
+fn around(text: &str, lower: &str, query: &str) -> String {
     let word = query.split_whitespace().next().unwrap_or_default().to_lowercase();
-    let letters: Vec<char> = line.chars().collect();
-    if letters.len() <= WORDS {
-        return line;
-    }
+    let hit = lower.find(&word).unwrap_or(0);
     // Counted in letters, because lowercase can be longer in bytes.
-    let lower: Vec<String> = letters.iter().map(|c| c.to_lowercase().collect()).collect();
-    let starts = |at: &usize| lower[*at..].concat().starts_with(&word);
-    let hit = (0..letters.len()).find(starts).unwrap_or(0);
-    let from = hit.saturating_sub(WORDS / 3).min(letters.len() - WORDS);
-    let cut: String = letters[from..from + WORDS].iter().collect();
+    let mut passed = 0;
+    let mut letters = text.char_indices().filter(|(_, letter)| {
+        work::did("letter");
+        passed += letter.to_lowercase().map(char::len_utf8).sum::<usize>();
+        passed > hit
+    });
+    // The word can also stand in what isn't part of the text.
+    let at = letters.next().map_or(0, |(at, _)| at);
+    let (before, after) = text.split_at(at);
+    // One more than there is room for says that there is more.
+    let mut before: Vec<char> = in_one_line(before.trim_start().chars().rev()).take(WORDS + 1).collect();
+    let after: Vec<char> = in_one_line(after.trim().chars()).take(WORDS + 1).collect();
+    before.reverse();
+    // A third of the room is for what comes before, and more when little comes after.
+    let room = (WORDS / 3).max(WORDS.saturating_sub(after.len())).min(before.len());
+    let ends = after.len() > WORDS - room;
+    let from = before.len() - room;
+    let cut: String = before[from..].iter().chain(after.iter().take(WORDS - room)).collect();
     // Not in the middle of a word.
     let cut = if from > 0 { cut.split_once(' ').map_or(cut.as_str(), |(_, rest)| rest) } else { &cut };
-    let (before, after) = (if from > 0 { "…" } else { "" }, if from + WORDS < letters.len() { "…" } else { "" });
-    format!("{before}{}{after}", cut.trim())
+    format!("{}{}{}", if from > 0 { "…" } else { "" }, cut.trim(), if ends { "…" } else { "" })
+}
+
+/// The letters with one space for each gap between words.
+fn in_one_line(mut letters: impl Iterator<Item = char>) -> impl Iterator<Item = char> {
+    let mut next = None;
+    std::iter::from_fn(move || {
+        if let Some(letter) = next.take() {
+            return Some(letter);
+        }
+        let letter = letters.next()?;
+        if !letter.is_whitespace() {
+            return Some(letter);
+        }
+        next = letters.find(|letter| !letter.is_whitespace());
+        next.map(|_| ' ')
+    })
 }
 
 /// What the tracker knows: events, tasks, reports and bookmarks.
@@ -688,12 +720,50 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
 mod tests {
     use super::*;
 
+    /// The same without a care for time.
+    fn plainly(text: &str, query: &str) -> String {
+        let letters: Vec<char> = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
+        if letters.len() <= WORDS {
+            return letters.iter().collect();
+        }
+        let lower: Vec<String> = letters.iter().map(|c| c.to_lowercase().collect()).collect();
+        let hit = (0..letters.len()).find(|at| lower[*at..].concat().starts_with(query)).unwrap_or(0);
+        let from = hit.saturating_sub(WORDS / 3).min(letters.len() - WORDS);
+        let cut: String = letters[from..from + WORDS].iter().collect();
+        let cut = if from > 0 { cut.split_once(' ').map_or(cut.as_str(), |(_, rest)| rest) } else { &cut };
+        let (before, after) = (if from > 0 { "…" } else { "" }, if from + WORDS < letters.len() { "…" } else { "" });
+        format!("{before}{}{after}", cut.trim())
+    }
+
     #[test]
     fn a_long_message_is_cut_around_the_word() {
         let long = format!("{} İstanbul LAMP {}", "ż".repeat(200), "and more ".repeat(30));
-        let cut = around(&long, "lamp");
+        let cut = around(&long, &long.to_lowercase(), "lamp");
         assert!(cut.contains("LAMP") && cut.starts_with('…') && cut.ends_with('…'), "{cut}");
         assert!(cut.chars().count() <= WORDS + 2);
-        assert_eq!(around("a\nshort  one", "one"), "a short one");
+        assert_eq!(around("a\nshort  one", "a\nshort  one", "one"), "a short one");
+        // What was found is beside the text, such as the name of its thread.
+        assert_eq!(around("a short one", "a short one #rooms", "rooms"), "a short one");
+    }
+
+    #[test]
+    fn wherever_the_word_stands_the_same_is_shown_as_by_the_plain_way() {
+        let mut dice = host::random::Dice::new(7);
+        let pieces = ["ż", "İ", "ab", "Lamp", "lam", " ", "  ", "\n", "\t", "word", "longerword", "😀", "É"];
+        for _ in 0..3_000 {
+            let text: String = (0..dice.upto(90)).map(|_| dice.of(&pieces)).collect();
+            for query in ["lamp", "ż", "é", "nowhere"] {
+                assert_eq!(around(&text, &text.to_lowercase(), query), plainly(&text, query), "{query} in {text:?}");
+            }
+        }
+    }
+
+    /// A pasted log stopped the window for ten seconds, with each letter that was typed.
+    #[test]
+    fn a_word_at_the_end_of_a_long_text_is_found_in_one_walk() {
+        let text = format!("{}^", "2026-12-30 01:02:03 status 200\n".repeat(2_000));
+        work::count("letter");
+        assert!(around(&text, &text.to_lowercase(), "^").ends_with("200 ^"));
+        assert!(work::count("letter") <= text.len());
     }
 }
