@@ -314,6 +314,12 @@ fn a_button_does_only_what_was_read() {
     enter(&mut drawn);
     enter(&mut drawn);
     assert_eq!(drawn.state.asked, []);
+    // Whoever goes on pressing it reads nothing.
+    for _ in 0..7 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        enter(&mut drawn);
+        assert_eq!(drawn.state.asked, []);
+    }
     // The same rows again change nothing.
     std::thread::sleep(std::time::Duration::from_millis(600));
     drawn.update(|s, _| hear(s, other()));

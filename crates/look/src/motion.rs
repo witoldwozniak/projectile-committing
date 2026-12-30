@@ -7,12 +7,25 @@
 //! `cargo run -p gallery -- look/motion` shows each of them, and README.md in `crates/` says how to draw one as a row of
 //! pictures.
 
+use std::time::Duration;
+
 use rune::{Beat, LoopSpec, Sequence, Spring, SpringPair, Stagger, Transition};
 
 // What the user clicks has to be what they saw.
 
 /// A click this soon after something appeared or moved was meant for what stood there before it.
-pub const TOO_SOON: std::time::Duration = std::time::Duration::from_millis(500);
+pub const TOO_SOON: Duration = Duration::from_millis(500);
+
+/// Whether a click or a key at `now` counts on something that has been there `since` then, which is `stood` ago. One that comes
+/// too soon begins that time anew. Otherwise somebody who goes on clicking while one thing takes the place of another would
+/// soon hit one that they haven't read. Any clock will do.
+pub fn press_counts<T>(since: &mut T, now: T, stood: Duration) -> bool {
+    let counts = stood >= TOO_SOON;
+    if !counts {
+        *since = now;
+    }
+    counts
+}
 
 // What the user touches gives way. It happens all the time, so it is short and quiet.
 

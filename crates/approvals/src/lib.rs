@@ -2,7 +2,8 @@
 //! crate belongs to the "Approvals and questions" part of docs/plan.md.
 //!
 //! A wrong click costs the most here. So what is allowed, where and for how long always stands in the card, nothing in it
-//! is cut without a line that says so, and a click counts only when the card has been there for [`TOO_SOON`].
+//! is cut without a line that says so, and a click counts only when the card has been there for [`TOO_SOON`] and nobody
+//! clicked in that time.
 //!
 //! Whoever shows it calls [`poll`] before each frame and draws [`view`]. There is nothing else to remember.
 
@@ -192,6 +193,17 @@ impl State {
         self.now() >= since + TOO_SOON
     }
 
+    /// Somebody clicked, or pressed a key on what stands in `session`. When that came too soon to be meant for it, the time for
+    /// reading begins anew: whoever goes on clicking while one card follows another reads none of them.
+    fn hurried(&mut self, session: &str) {
+        let now = self.now();
+        // Before the first frame with it there is nothing to begin anew.
+        if let Some(since) = self.places.get_mut(session).and_then(|stands| stands.since.as_mut()) {
+            let stood = now.saturating_duration_since(*since);
+            look::motion::press_counts(since, now, stood);
+        }
+    }
+
     /// Nobody has read what stands there, as far as is known.
     fn unread(&mut self) {
         self.turn += 1;
@@ -369,6 +381,13 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<E
     let foot = col().key(format!("waits-in-{session}")).instant_changes().w_full().min_h(0.0).shrink().fill(look.chat);
     let place = session.to_owned();
     let foot = foot.on_layout(move |s: &mut H, [_, y, _, h]| s.approvals_mut().room(&place).foot = Some((y, h)));
+    let (clicked, pressed) = (session.to_owned(), session.to_owned());
+    // Any click in the window counts as one, also beside the buttons.
+    let foot = foot.on_any_press(move |s: &mut H, _, _, _| s.approvals_mut().hurried(&clicked));
+    let foot = foot.on_key_preview(move |s: &mut H, _, _: &mut Tx| {
+        s.approvals_mut().hurried(&pressed);
+        false
+    });
     if !s.approvals().low(session) {
         return Some(foot.gap(space::XS).padding(space::S).children(line).child(card));
     }
