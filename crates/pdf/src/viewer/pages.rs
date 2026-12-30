@@ -11,7 +11,7 @@ use super::camera::{BAR_W, BAR_W_HOT, Camera};
 use super::tiles::{self, Colors, Shown, preview};
 use crate::address;
 use crate::process::End;
-use crate::wire::Tile;
+use crate::wire::{Missing, Tile};
 
 /// So many matches, places of the selection and links are drawn at once, on all pages together. Each is an element, and a
 /// frame has to be done in time. No ordinary text has that many on screen.
@@ -123,7 +123,10 @@ pub fn page<S: 'static>(
         let button = look::button(look, &format!("pdf-again-{at}-{key}"), "Try again").fill(look.selected);
         let button = button.on_press(move |s: &mut S, _: &mut Tx| again(s, at));
         e = e.child(note(why(*end)).key("trouble").child(button));
-    } else if read.is_some_and(|read| read.cut) || viewer.tiles.iter().any(|(tile, shown)| tile.page == at && shown.cut)
+    } else if read.is_some_and(|read| read.missing == Some(Missing::Damaged)) {
+        e = e.child(note("The file is damaged, so something is missing on this page.").key("damaged"));
+    } else if read.is_some_and(|read| read.missing.is_some())
+        || viewer.tiles.iter().any(|(tile, shown)| tile.page == at && shown.cut)
     {
         e = e.child(note("This page is too much to draw, so something is missing here.").key("cut"));
     }

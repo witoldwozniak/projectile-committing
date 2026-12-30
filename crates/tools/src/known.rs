@@ -55,6 +55,11 @@ pub fn start(name: &str) -> Reach {
     of(name).map_or(Reach::AlwaysAsk, |known| known.start)
 }
 
+/// What holds agents when nobody set `name`: the plugin doesn't limit a tool that isn't known.
+pub fn limit(name: &str) -> Reach {
+    of(name).map_or(Reach::Freely, |known| known.start)
+}
+
 /// How far agents may go with `name` in a setup.
 pub fn reach(setup: &Setup, name: &str) -> Reach {
     setup.tools.get(name).copied().unwrap_or_else(|| start(name))

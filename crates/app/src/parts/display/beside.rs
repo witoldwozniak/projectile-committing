@@ -496,6 +496,21 @@ fn show_pdf(drawn: &mut Runtime<App>, revision: u64) -> String {
     format!("pdf-pages-{key}")
 }
 
+/// Ctrl+F means the document as long as somebody reads or searches it, also in the field of its own search.
+#[test]
+fn whoever_searches_in_a_pdf_stays_in_it() {
+    let (mut drawn, _) = window(THERE, "/work");
+    let pages = show_pdf(&mut drawn, 2);
+    click(&mut drawn, &pages);
+    for time in 1..=3 {
+        let mods = rune::Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..rune::Mods::NONE };
+        drawn.key(KeyEvent { key: Key::Command('f'), mods });
+        frame(&mut drawn);
+        assert!(!::projects::covers(&drawn.state), "time {time}");
+        assert!(drawn.find(&pages.replacen("pages", "words", 1)).is_some());
+    }
+}
+
 /// A space pages on only in what has the keyboard, so it says where that is. A button would be pressed by it.
 #[test]
 fn whoever_reads_a_pdf_goes_on_there() {
@@ -870,7 +885,9 @@ fn a_picture_of_a_chat_that_is_not_open_has_its_messages_read() {
     drawn.update(|s, _| s.store.apply(types::Update::Messages { session: THREAD.into(), messages, older: false }));
     frame(&mut drawn);
     let words = host::words(&mut drawn);
-    assert!(words.contains("Plan.svg") && !words.contains("can't be"), "{words}");
+    // The folder "/work" can't be found on this computer, and the window says that too.
+    let fails = ["can't be shown", "can't be read"].iter().any(|says| words.contains(says));
+    assert!(words.contains("Plan.svg") && !fails, "{words}");
     drawn.state.agents.hear_event("session.deleted", &json!({"sessionID": THREAD}));
     canvas(&mut drawn, 3, json!([]));
     canvas(&mut drawn, 4, sides);

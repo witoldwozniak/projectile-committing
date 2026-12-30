@@ -20,6 +20,8 @@ rune.workspace = true
 reader-core = { git = "https://github.com/anomalyco/darkline", rev = "da0b75fad2b03d26a1127d401b5fce95c11bcbe6", default-features = false, features = ["threads", "system-fonts"] }
 # Says what of a page can't be unpacked. It is one of those libraries.
 hayro-syntax = "0.9"
+# Says whether something that is packed breaks off. The tests pack files with it that are made to do harm.
+flate2 = "1"
 # With the bar of the search.
 rune-kit = { workspace = true, features = ["extra-widgets"] }
 rune-theme-opencode.workspace = true
@@ -34,7 +36,3 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4"
 seccompiler = "0.5"
-
-[dev-dependencies]
-# Packs the files that are made to do harm.
-flate2 = "1"
