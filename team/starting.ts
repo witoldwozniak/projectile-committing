@@ -2,7 +2,7 @@
 // `crates/app/src/starting.rs`.
 
 /** So soon there is a window, either the app's or this one. */
-const SHOWS_MS = 1700
+const SHOWS_MS = 1200
 /** The app's own window takes a moment to draw, and this one stays until then. */
 const LEAVES_MS = 700
 /** How the program ends when this side ended it. Another end than 0 or this means that it couldn't say anything. */
