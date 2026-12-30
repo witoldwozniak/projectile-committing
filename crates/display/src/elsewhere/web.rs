@@ -48,6 +48,14 @@ pub fn view<H: DisplayHost>(s: &H, _: &str, _: &str, address: &str, profile: Pro
     note.child(open.on_press(move |s: &mut H, tx: &mut Tx| s.open_outside(&to, tx)))
 }
 
+pub fn title<H: DisplayHost>(_: &H, _: &str, _: &str) -> Option<String> {
+    None
+}
+
+pub fn address_of<H: DisplayHost>(_: &H, _: &str, _: &str) -> Option<String> {
+    None
+}
+
 pub fn own_key<H: DisplayHost>(_: &mut H, _: &str, _: &rune::KeyEvent, _: &mut rune::Tx) -> bool {
     false
 }

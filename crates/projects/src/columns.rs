@@ -57,6 +57,8 @@ pub fn view<H: ProjectsHost>(s: &H, room: f32, chat: El, display: El) -> El {
         .pin(Some(-3.0), Some(0.0), None, Some(0.0))
         .w(7.0)
         .cursor(Cursor::ResizeColumn)
+        .hover(look.accent)
+        .press(look.accent)
         .on_drag(move |s: &mut H, drag, tx: &mut Tx| {
             match drag.phase {
                 Phase::Down if drag.clicks == 2 => {

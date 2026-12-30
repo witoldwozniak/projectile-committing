@@ -52,8 +52,8 @@ fn main() -> ExitCode {
     rune::set_app_id(APP_ID);
     if let Some(problem) = notice::asked(args) {
         return match problem {
-            Ok(message) => {
-                notice::show(message);
+            Ok(problem) => {
+                notice::show(problem);
                 ExitCode::SUCCESS
             }
             Err(problem) => {
