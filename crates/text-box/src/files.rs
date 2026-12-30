@@ -323,6 +323,11 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
     text
 }
 
+/// How large a file is, or that nobody knows.
+pub(crate) fn about(file: &Attached) -> String {
+    if file.is_unread() { "can't be read now".to_owned() } else { size(file) }
+}
+
 /// How large a file is, from its base64.
 pub fn size(file: &Attachment) -> String {
     let data = file.data.as_deref().unwrap_or_default();

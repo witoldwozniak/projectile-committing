@@ -532,7 +532,7 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
             });
         let key = format!("file-{}-{}", draft.session, file.name);
         if let Some(small) = small {
-            let about = format!("{}, {}", file.name, files::size(file));
+            let about = format!("{}, {}", file.name, files::about(file));
             let remove = remove.fill(look.raised).pin(None, Some(2.0), Some(2.0), None);
             return small.key(key).label(about.clone()).help(about).transition(look::motion::pop()).child(remove);
         }
@@ -550,7 +550,7 @@ fn attached<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
             .transition(look::motion::pop())
             .child(icon(glyph, size::SMALL_SIGN).color(look.muted))
             .child(rune::text(file.name.clone()).font(text::SMALL).color(look.text).truncate().shrink())
-            .child(rune::text(files::size(file)).font(text::SMALL).color(look.muted).nowrap())
+            .child(rune::text(files::about(file)).font(text::SMALL).color(look.muted).nowrap())
             .child(remove)
     });
     let reading = (reading > 0).then(|| {

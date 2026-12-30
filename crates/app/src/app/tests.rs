@@ -4886,6 +4886,38 @@ fn pasted_pictures_are_there_in_the_next_window_however_large_they_are() {
     assert!(last.problem.take().is_some_and(|said| said.contains("A.png")));
 }
 
+/// The words come back in any case, and the picture as soon as it can be read.
+#[test]
+fn a_window_that_opens_keeps_a_picture_that_can_not_be_read_yet() {
+    let mut app = app();
+    exists(&mut app);
+    let data = Some("A".repeat(5 << 20));
+    let picture = types::Attachment { name: "A.png".into(), mime: "image/png".into(), data };
+    app.writing_mut().edit = TextEdit::new("See this.");
+    text_box::insert(&mut app, ROOT, host::Insert::Attachment(picture.clone()), &mut Tx::default());
+    text_box::save(&mut app);
+    let kept = std::fs::read_dir(app.kept.folder()).unwrap().map(|file| file.unwrap());
+    let file = { kept }.find(|file| file.file_name().to_string_lossy().starts_with("draft-")).unwrap().path();
+    let away = file.with_extension("away");
+    std::fs::rename(&file, &away).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    app.quit();
+    // Twice, because the first of them keeps it anew.
+    let next = window_with(Conversation::New(ROOT.into()), as_if_it_crashed(app));
+    let next = window_with(Conversation::New(ROOT.into()), as_if_it_crashed(next));
+    let content = |app: &App| {
+        let draft = app.text_box.state.draft(ROOT).unwrap();
+        assert_eq!((draft.edit.text.as_str(), draft.files.len()), ("See this.", 1));
+        draft.files[0].data.clone()
+    };
+    assert_eq!((content(&next), next.problem.clone()), (None, None));
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&away, &file).unwrap();
+    let mut next = next;
+    [1.0, 20.0].into_iter().for_each(|now| _ = next.poll(now, &mut Tx::default()));
+    assert!(content(&next) == picture.data);
+}
+
 /// Ctrl+S, and again in the empty text box.
 #[test]
 fn a_draft_with_large_pictures_can_be_saved_for_later() {
@@ -4940,13 +4972,26 @@ fn a_draft_with_large_pictures_can_be_saved_for_later() {
         std::fs::rename(&file, &away).unwrap();
         std::fs::create_dir(&file).unwrap();
         press(&mut drawn);
-        assert!(drawn.state.text_box.state.draft(ROOT).unwrap().is_empty());
-        let said = drawn.state.problem.take().expect("it says so");
-        assert!(said.starts_with("This draft can't be brought back now, and stays saved: "), "{said}");
+        let content = |drawn: &rune::Runtime<App>| {
+            let draft = drawn.state.text_box.state.draft(ROOT).unwrap();
+            assert_eq!((draft.edit.text.as_str(), draft.files.len()), ("See this.", 1));
+            draft.files[0].data.clone()
+        };
+        assert_eq!(content(&drawn), None);
+        assert!(host::words(&mut drawn).contains("can't be read now"));
+        let kept = drawn.state.kept.part("text-box").unwrap();
+        assert_eq!(kept["aside"].as_object().map_or(0, |aside| aside.len()), 0, "it is there once");
+        assert!(kept.to_string().contains(file.file_name().unwrap().to_str().unwrap()), "or its file would go");
+        // It doesn't go out without the picture.
+        drawn.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE });
+        drawn.frame(1.0);
+        assert_eq!(content(&drawn), None);
+        assert!(drawn.state.problem.take().is_some_and(|said| said.starts_with("A.png can't be read now.")));
         std::fs::remove_dir(&file).unwrap();
         std::fs::rename(&away, &file).unwrap();
-        press(&mut drawn);
-        assert_eq!(drawn.state.text_box.state.draft(ROOT).unwrap().files.len(), 1);
+        let later = if broken { 200.0 } else { 100.0 };
+        [later, later + 20.0].into_iter().for_each(|now| drawn.update(|s, tx| _ = s.poll(now, tx)));
+        assert!(content(&drawn) == picture.data, "it is read as soon as it can be");
         press(&mut drawn);
 
         if broken {

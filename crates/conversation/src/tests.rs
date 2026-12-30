@@ -871,7 +871,12 @@ fn a_file_that_the_agent_can_not_have_changed_is_not_said_to_be_its_work() {
         patch: None,
     };
     let edit = types::Step { changes: vec![change], ..step("b", "edit", "guide.md", StepState::Done) };
-    let unnamed = step("b", "edit", "guide.md", StepState::Failed);
+    let failed = |tool: &str, error: &str| types::Step {
+        error: Some(error.into()),
+        ..step("b", tool, "guide.md", StepState::Failed)
+    };
+    let half = failed("patch", "Failed to write b.md: No space. Completed before failure: M guide.md");
+    let unnamed = step("b", "edit", "guide.md", StepState::Done);
     let shown = |steps: Vec<types::Step>| {
         let parts = steps.into_iter().map(|step| Part::Step(Box::new(step))).chain([text("Done.")]).collect();
         let mut answer = reply("m2", 1, 1, parts);
@@ -882,11 +887,16 @@ fn a_file_that_the_agent_can_not_have_changed_is_not_said_to_be_its_work() {
     let read = || step("a", "read", "guide.md", StepState::Done);
     let nothing = shown(vec![read()]);
     assert!(!nothing.contains("changed") && !nothing.contains("mine.md"), "{nothing}");
+    // One that was refused, or failed, did nothing.
+    for tool in ["edit", "write", "patch"] {
+        let nothing = shown(vec![read(), failed(tool, "The user refused it.")]);
+        assert!(!nothing.contains("changed") && !nothing.contains("mine.md"), "{tool}: {nothing}");
+    }
     let one = shown(vec![read(), edit.clone()]);
     assert!(one.contains("1 file changed") && !one.contains("mine.md"), "{one}");
     // Nobody knows what these did.
     for unclear in
-        [step("c", "shell", "Tidy up", StepState::Done), step("c", "lamps_light", "", StepState::Done), unnamed]
+        [step("c", "shell", "Tidy up", StepState::Done), step("c", "lamps_light", "", StepState::Done), unnamed, half]
     {
         let both = shown(vec![edit.clone(), unclear]);
         assert!(both.contains("2 files changed") && both.contains("mine.md"), "{both}");

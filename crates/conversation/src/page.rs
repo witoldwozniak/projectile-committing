@@ -569,7 +569,11 @@ fn may_change_more(step: &Step) -> bool {
     match step.tool.as_str() {
         "read" | "glob" | "grep" | "list" | "search" | "codesearch" | "webfetch" | "websearch" | "question"
         | "skill" | "todowrite" | "todo" => false,
-        // One that failed may have done a part of it.
+        // The harness says what a patch did before it failed. Any other edit that failed did nothing.
+        "patch" | "apply_patch" if step.state == StepState::Failed => {
+            step.error.as_ref().is_some_and(|error| error.contains("Completed before failure"))
+        }
+        "write" | "edit" | "multiedit" if step.state == StepState::Failed => false,
         "write" | "edit" | "patch" | "apply_patch" | "multiedit" => step.changes.is_empty(),
         _ => true,
     }
