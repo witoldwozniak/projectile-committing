@@ -37,7 +37,9 @@ pub struct Keyboard {
     /// They wrote in the message of this chat when they clicked last.
     wrote_in: Option<String>,
     /// What they could write in on the display then.
-    saw: Vec<(String, Option<String>, types::Item)>,
+    saw: Vec<::display::Writable>,
+    /// They closed a tab from within a message. Until then, what comes to the front is there because of that.
+    closed: Option<f64>,
     /// The parts of the window in which they clicked last, by their keys, the smallest one last.
     clicked_in: Vec<String>,
     /// They pressed a button, and it is gone. The first letter goes into the message of this chat, and nothing else does.
@@ -109,7 +111,7 @@ pub fn heard(window: El) -> El {
             ::display::let_go(s);
             let in_foot = s.chats().iter().any(|chat| tx.is_hovered(&foot_key(chat)));
             (s.keyboard.clicked, s.keyboard.presses, s.keyboard.looks) = (Some(in_foot), None, None);
-            s.keyboard.saw = ::display::writable(s);
+            (s.keyboard.saw, s.keyboard.closed) = (::display::writable(s), None);
             // Also when they click through several tabs.
             let waits = s.keyboard.waits_for_a_letter.take();
             s.keyboard.wrote_in = s.keyboard.place.as_ref().and_then(message_of).or(waits);
@@ -368,11 +370,18 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     if let Some(leaves) = ::display::leaves_keyboard(s) {
         stays_in_message(s, leaves);
     }
-    if s.keyboard.waits_for_a_letter.is_some() && ::display::writable(s).iter().any(|one| !s.keyboard.saw.contains(one))
+    if let Some(saw) = ::display::closed_over(s) {
+        let in_message = s.keyboard.place.as_ref().and_then(message_of).is_some() && tx.text_focused();
+        s.keyboard.closed = in_message.then(|| tx.clock() + ANSWERS);
+        s.keyboard.saw = saw;
+    }
+    s.keyboard.closed.take_if(|until| tx.clock() >= *until);
+    if (s.keyboard.waits_for_a_letter.is_some() || s.keyboard.closed.is_some())
+        && ::display::writable(s).iter().any(|one| !s.keyboard.saw.contains(one))
     {
         // Something came to the front that may be what they type for, such as a page with its cursor in a field for a password.
         goes_nowhere(s, tx);
-        s.keyboard.waits_for_a_letter = None;
+        (s.keyboard.waits_for_a_letter, s.keyboard.closed) = (None, None);
     }
     if ::display::is_opening(s) && !covered(s) {
         // What they opened gets it, and until then nothing else does.
@@ -596,6 +605,9 @@ fn hold(s: &mut App, tx: &mut Tx) {
     let writes = std::mem::take(&mut s.keyboard.writes);
     ::display::hold(s, path.as_deref(), writes, tx);
 }
+
+/// So many seconds the display may take to close a tab.
+const ANSWERS: f64 = 3.0;
 
 /// The chat in whose message `place` is.
 fn message_of(place: &Place) -> Option<String> {

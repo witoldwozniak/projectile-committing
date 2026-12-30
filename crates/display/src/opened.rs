@@ -62,9 +62,23 @@ pub fn by_user<H: DisplayHost>(s: &mut H, session: &str, item: &Item) {
     state.leaves_keyboard = (!takes && !has_chats).then_some(Leaves::ToAnyChat);
 }
 
+/// Its session, its tab, and what it is.
+pub type Writable = (String, Option<String>, Item);
+
+/// Closes the tab `tab` for the user. What comes to the front then may be what they type for next.
+pub fn close<H: DisplayHost>(s: &mut H, session: &str, tab: &str) {
+    s.display_mut().closes_over = Some(writable(s));
+    crate::ask(s, session, crate::Ask::Close { tab: tab.to_owned() });
+}
+
+/// What they could write in when they closed a tab just now.
+pub fn closed_over<H: DisplayHost>(s: &mut H) -> Option<Vec<Writable>> {
+    s.display_mut().closes_over.take()
+}
+
 /// What the user sees on the display and could write in: pages, terminals and files with an editor or a page. A page can show a cursor
 /// in a field of its own although it has no keyboard.
-pub fn writable<H: DisplayHost>(s: &H) -> Vec<(String, Option<String>, Item)> {
+pub fn writable<H: DisplayHost>(s: &H) -> Vec<Writable> {
     let takes = |seen: &crate::Seen| match &seen.item {
         Item::Terminal { .. } | Item::Web { .. } => true,
         Item::File { path, .. } => {

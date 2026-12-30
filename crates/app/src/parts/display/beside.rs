@@ -2769,8 +2769,8 @@ fn whoever_was_in_a_message_is_nowhere_when_something_to_write_in_comes_to_the_f
         json!({"kind": "terminal", "name": "Terminal 1"}),
         json!({"kind": "file", "path": "guide.md"}),
     ] {
-        // Behind what they close, and shown by an agent a moment later.
-        for is_later in [false, true] {
+        // Behind what they close with a click or a key, and shown by an agent a moment later.
+        for (is_later, with_key) in [(false, false), (false, true), (true, false)] {
             let behind = tab("9", item.clone());
             let (mut drawn, asked) = window(THERE, "/work");
             drawn.on_key = Some(crate::on_key);
@@ -2779,7 +2779,12 @@ fn whoever_was_in_a_message_is_nowhere_when_something_to_write_in_comes_to_the_f
             canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [next, file]}]));
             clicks(&mut drawn, &in_text_box(HERE));
             types(&mut drawn, "Half a");
-            clicks(&mut drawn, "close-7");
+            if with_key {
+                drawn.key(KeyEvent { key: Key::Command('w'), mods: Mods::CTRL });
+                frames(&mut drawn);
+            } else {
+                clicks(&mut drawn, "close-7");
+            }
             canvas(&mut drawn, 9, json!([{"open": next["id"], "tabs": [next]}]));
             if is_later {
                 canvas(&mut drawn, 10, json!([{"open": "9", "tabs": [other, behind]}]));

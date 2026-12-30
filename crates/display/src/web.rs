@@ -837,7 +837,7 @@ fn closes<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         }
     }
     for (session, tab, opener) in ends {
-        crate::ask(s, &session, Ask::Close { tab });
+        opened::close(s, &session, &tab);
         // A window for a sign-in, say. They go on where they came from.
         if let Some(opener) = opener {
             let canvas = s.display().canvases.get(&session);
@@ -870,7 +870,7 @@ fn closing<H: DisplayHost>(s: &H, session: &str, tab: &str, open: &Open) -> Opti
     });
     let (session, tab) = (session.to_owned(), tab.to_owned());
     let close = look::button(look, "web-close", "Close it").on_press(move |s: &mut H, _: &mut Tx| {
-        crate::ask(s, &session, Ask::Close { tab: tab.clone() });
+        opened::close(s, &session, &tab);
     });
     let words = rune::text(words.to_owned()).font(text::BODY).color(look.text).wrap();
     Some(question(look, "web-closing").child(words.w_full()).child(answers(vec![close, stay])))

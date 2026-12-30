@@ -58,7 +58,9 @@ pub use held::{poll as hold, sent, unfocus};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use offers::{More, offers};
-pub use opened::{Focus, Leaves, is_opening, leaves_keyboard, let_go, opens_page, press, writable};
+pub use opened::{
+    Focus, Leaves, Writable, closed_over, is_opening, leaves_keyboard, let_go, opens_page, press, writable,
+};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
 pub use shortcuts::{Pressed, press as shortcut};
@@ -86,6 +88,7 @@ pub struct State {
     names: terminals::Names,
     opened: Option<opened::Opened>,
     leaves_keyboard: Option<opened::Leaves>,
+    closes_over: Option<Vec<opened::Writable>>,
     /// The terminal that the user typed into last, by its id, in each session.
     used: HashMap<String, String>,
     before: shortcuts::Before,

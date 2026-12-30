@@ -95,7 +95,7 @@ pub fn close<H: DisplayHost>(s: &mut H, session: &str, tab: &str, item: &Item) {
     closed.push((session.to_owned(), item.clone()));
     let over = closed.len().saturating_sub(CLOSED);
     closed.drain(..over);
-    crate::ask(s, session, Ask::Close { tab: tab.to_owned() });
+    opened::close(s, session, tab);
     opened::closed(s, item);
 }
 
