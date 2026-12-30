@@ -20,6 +20,7 @@ mod table;
 mod tests;
 
 use std::collections::{BTreeSet, HashMap};
+use std::time::Duration;
 
 use host::{Field, Host};
 use rune::{El, TextEdit, Tx};
@@ -98,6 +99,12 @@ pub trait DuelHost: Host {
     /// tracker may not have it yet.
     fn open_duel(&mut self, duel: &str, home: &str, tx: &mut Tx);
 
+    /// Shows the duel on the whole page, to compare what came out.
+    fn compare_duel(&mut self, duel: &str, tx: &mut Tx);
+
+    /// Whether it has the whole page.
+    fn is_whole(&self, duel: &str) -> bool;
+
     /// The folder of the project that is open, for a new duel.
     fn project(&self) -> Option<String>;
 }
@@ -130,14 +137,31 @@ fn event<'a, H: DuelHost>(s: &'a H, task: &str, fits: impl Fn(&tracker::Event) -
     events.filter(|(_, event)| fits(event)).max_by_key(|(revision, _)| *revision).map(|(_, event)| event)
 }
 
-/// Shows the duel on the display of its project.
+/// Shows the duel: on the whole page when there is something to compare, and on the display of its project while the
+/// attempts work.
 pub fn open<H: DuelHost>(s: &mut H, id: &str, tx: &mut Tx) {
+    if crate::duel(s, id)
+        .is_some_and(|(record, duel)| !types::blind::is_open(record, duel) || compare::are_through(s, duel))
+    {
+        return s.compare_duel(id, tx);
+    }
     let project = crate::duel(s, id).and_then(|(_, duel)| s.store().records.get(&duel.project));
     let home = match project.map(|record| &record.content) {
         Some(Content::Project(project)) => project.directory.clone(),
         _ => String::new(),
     };
     s.open_duel(id, &home, tx);
+}
+
+/// The duel that the event `event` is about.
+pub fn told_in<'a, H: Host>(s: &'a H, event: &str) -> Option<&'a str> {
+    let records = &s.store().records;
+    let Content::Event(event) = &records.get(event)?.content else { return None };
+    let task = event.task.as_ref()?;
+    records.iter().find_map(|record| match &record.content {
+        Content::Duel(duel) if duel.task == *task || duel.attempts.contains(task) => Some(&*record.id),
+        _ => None,
+    })
 }
 
 /// Runs before each frame. Asks for what the duels on screen need by now.
@@ -260,9 +284,12 @@ fn stands<H: DuelHost>(el: El, name: String) -> El {
     })
 }
 
-/// Whether it stood there long enough for the user to have read it.
-fn was_read<H: DuelHost>(s: &H, name: &str) -> bool {
-    s.duels().since.get(name).is_some_and(|since| s.clock() - since >= look::motion::TOO_SOON.as_secs_f64())
+/// Whether it stood there long enough for the user to have read it. A press that comes too soon begins that anew.
+fn was_read<H: DuelHost>(s: &mut H, name: &str) -> bool {
+    let now = s.clock();
+    let Some(since) = s.duels_mut().since.get_mut(name) else { return false };
+    let stood = Duration::from_secs_f64((now - *since).max(0.0));
+    look::motion::press_counts(since, now, stood)
 }
 
 fn choose<H: DuelHost>(s: &mut H, id: &str, verdict: Verdict) {

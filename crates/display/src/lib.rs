@@ -73,6 +73,8 @@ pub struct State {
     changes: changes::All,
     attached: attached::Attached,
     looks: terminals::Looks,
+    /// Which terminal each name on a tab means.
+    names: terminals::Names,
     opened: Option<opened::Opened>,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
@@ -86,6 +88,8 @@ pub struct State {
     went: HashMap<(String, Option<String>), Went>,
     /// The address that the user writes for a new page.
     address: rune::TextEdit,
+    /// It was entered, and no page of the web has it.
+    is_wrong: bool,
     web: web::Web,
     #[cfg(not(target_arch = "wasm32"))]
     terminals: term::Terminals,
@@ -369,6 +373,17 @@ pub fn chats<H: DisplayHost>(s: &H) -> Vec<String> {
     seen(s).into_iter().filter_map(chat).collect()
 }
 
+/// The duels that are on screen: in the dialog, or in front on the display when that `is_drawn`.
+pub fn duels<H: DisplayHost>(s: &H, is_drawn: bool) -> Vec<String> {
+    let front = if is_drawn { seen(s) } else { Vec::new() };
+    let over = s.display().over.iter().map(|(_, item)| item.clone());
+    let duel = |item: Item| match item {
+        Item::Duel { duel } => Some(duel),
+        _ => None,
+    };
+    front.into_iter().map(|seen| seen.item).chain(over).filter_map(duel).collect()
+}
+
 /// Shows `item`, which stands in the chat of `session`, where the user sees it: on the display that is on screen, also when
 /// the chat is a thread's on that display. A thread can work in a folder of its own, and there the same path is another
 /// file, so that comes in the dialog.
@@ -396,6 +411,7 @@ pub fn show_from<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Besi
 /// Shows `item` for the user, on the display of `session` or in the dialog.
 pub fn show<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, _: &mut Tx) {
     if how != Beside::Over {
+        terminals::shows(s, session, &item);
         opened::by_user(s, session, &item);
     }
     put_there(s, session, item, how, false);
@@ -419,7 +435,8 @@ fn put_there<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, 
     s.bring_forward();
     let mine = matches!(item, Item::Web { profile: Profile::User, .. });
     let item = match item {
-        Item::Web { address, profile: Profile::User } => {
+        // One that has its name moves with it, such as to the other side.
+        Item::Web { address, profile: Profile::User } if !address.starts_with(NAME) => {
             let new = format!("{NAME}{}", s.message_id());
             let page = Mine { session: session.to_owned(), address, passing };
             Item::Web { address: s.display_mut().mine.name(page, new), profile: Profile::User }
@@ -461,6 +478,11 @@ impl State {
     /// Whether the dialog lies over the window, and what is under it can't be read.
     pub fn has_dialog(&self) -> bool {
         self.over.is_some()
+    }
+
+    /// Whether that dialog shows this duel, which has the whole page then.
+    pub fn shows_whole(&self, duel: &str) -> bool {
+        matches!(&self.over, Some((_, Item::Duel { duel: shown })) if shown == duel)
     }
 
     /// The address that a tab with `item` opens: where its page was last. `None`: another window knows it.
@@ -592,7 +614,9 @@ impl Pages {
 
     /// The address that `name` stands for, or itself when it is one. `None`: another window knows it.
     fn address<'a>(&'a self, name: &'a str) -> Option<&'a str> {
-        if name.starts_with(NAME) { self.0.get(name).map(|page| &*page.address) } else { Some(name) }
+        let address = if name.starts_with(NAME) { &*self.0.get(name)?.address } else { name };
+        // A name is no address, and must not get to the web as one.
+        (!address.starts_with(NAME)).then_some(address)
     }
 
     /// Those that the next window may still show.
@@ -812,6 +836,7 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     offers::need(s, tx);
     terminals::look(s, tx);
     let seen = seen(s);
+    terminals::keep(s, &seen);
     let mut unmarked = false;
     for seen in &seen {
         unmarked |= seen.tab.as_ref().is_some_and(|tab| s.display_mut().canvases.sees(&seen.session, tab));
@@ -1061,12 +1086,30 @@ fn left<H: DisplayHost>(s: &mut H) {
         return;
     }
     s.display_mut().files.left = false;
-    match s.display().files.stuck_names() {
+    match s.display().files.undecided() {
         names if names.is_empty() => {
             to_keep(s).into_iter().for_each(|(part, kept)| s.keep(part, kept));
         }
-        names => s.say(format!("What you typed last time isn't saved yet. Decide under \"+\": {}", names.join(", "))),
+        files => {
+            let words = undecided(s, &files);
+            s.say(words);
+        }
     }
+}
+
+/// Names the `files` that wait for the user, each with its project when that is another one: "+" lists only those of the project
+/// that is open.
+fn undecided<H: DisplayHost>(s: &H, files: &[files::Id]) -> String {
+    let projects = &s.store().projects;
+    let home = |directory: &str| projects.around(directory).to_owned();
+    let here = s.here().and_then(|session| s.directory(&session)).map(|directory| home(&directory));
+    let named = files.iter().map(|(directory, path)| {
+        let of = home(directory);
+        if here.as_ref() == Some(&of) { path.clone() } else { format!("{path} in the project {}", projects.name(&of)) }
+    });
+    let named: Vec<String> = named.collect();
+    let there = if named.iter().zip(files).any(|(name, (_, path))| name != path) { " of their project" } else { "" };
+    format!("What you typed last time isn't saved yet. Decide under \"+\"{there}: {}", named.join(", "))
 }
 
 /// Asks to be drawn again at `at`, for something that changes with time alone.

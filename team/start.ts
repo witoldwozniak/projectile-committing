@@ -15,6 +15,7 @@ import { author as readAuthor } from "./setup/git.ts"
 import { lacks } from "./setup/rows.ts"
 import { here } from "./setup/run.ts"
 import { inTerminals } from "./terminals.ts"
+import { endFirstStart, finishChange, intoMenu, isInstalled, lives, places, putInPlace, readNote, startsAnew, WATCHED, writeNote, type Returned } from "./versions.ts"
 
 /** Where Proton Pass keeps the GitHub token of the team. The item has the program's old name, because whoever set the
  * team up made it. */
@@ -56,6 +57,10 @@ const SILENT_MS = Number(process.env.PROJECTILE_COMMITTING_SILENT_MS ?? 60_000)
 const LEAVES_MS = 15_000
 /** How the window that asks whether to stop ends when the user says yes (`crates/app/src/stopping.rs`). Closing it is 0. */
 const STOPS = 10
+/** How a window ends when the user wants the app to start again, such as in a new version. */
+const RESTARTS = 12
+/** A window that is open for so long has started. */
+const STAYS_MS = 3000
 /** How long the user has to stop the team without a question, when that can't be asked. */
 const SURE_MS = 60_000
 /** How long the server may take to say what is at work, before the question comes without that. */
@@ -74,6 +79,17 @@ const TRACKER_MS = Number(process.env.PROJECTILE_COMMITTING_TRACKER_MS ?? 5000)
 const WINDOW_LOGS = 5
 /** How much of a program's error output a message holds. */
 const ERRORS = 2000
+
+/** This is the installed app, which can have a new version waiting. */
+const installed = desktop && isInstalled(import.meta.dir)
+/** Somebody watches whether this version starts, and brings the one before back when it doesn't. */
+let first = installed && process.env[WATCHED] !== undefined
+const watched = first ? lives() : undefined
+/** The first start can bring the data along to a new layout, which takes longer with much of it. */
+const READY_MS = first ? 15 * 60_000 : 60_000
+/** After this long, the user hears that the first start goes on. */
+const FIRST_SAYS_MS = 10_000
+delete process.env[WATCHED]
 
 type Env = Record<string, string | undefined>
 
@@ -155,23 +171,76 @@ async function start(signal?: AbortSignal, before?: (password: string) => Promis
 }
 
 /** Opens a window of the team that runs already, or starts the team and stays until it's stopped. */
-async function team(first: Request) {
+async function team(request: Request) {
 	need("projectile-committing", "Install it with `cargo install --path . --locked` in the folder above.")
 	need("projectile-committing-delivery", "Install it with `cargo install --path crates/delivery --locked` in the folder above.")
 	const running = new Team()
-	const claimed = await claim(control, first, (request) => running.take(request), () => running.works(), (window) => running.endsWith(window))
+	const claimed = await claim(control, request, (request) => running.take(request), () => running.works(), (window) => running.endsWith(window))
 	if (!claimed) {
 		console.log("The team runs already. Its window opens.")
 		return
 	}
-	for (const signal of ENDS) process.on(signal, () => running.stop())
-	try {
-		running.take(first)
-		await running.run(() => claimed.close())
-	} finally {
-		// Before a problem is shown, so that the next start doesn't wait for that window.
+	let released = false
+	const release = () => {
+		if (released) return
+		released = true
+		claimed.close()
 		claimed.release()
 	}
+	/** Whether the new version that waits, or the one before, runs now instead of this one. */
+	const makesWay = async (args: string[]) => {
+		if (!installed || !existsSync(places().next)) return false
+		const why = await putInPlace(args, release)
+		if (why === undefined) return true
+		running.say(why)
+		return false
+	}
+	const args = request.kind === "open" && request.fresh ? ["--new"] : []
+	try {
+		// One that didn't start isn't tried a second time: it is gone from there.
+		if (installed && !first && finishChange()) {
+			release()
+			return startsAnew(args)
+		}
+		if (!first && (await makesWay(args))) return
+		for (const signal of ENDS) process.on(signal, () => running.stop())
+		if (first) {
+			const late = setTimeout(() => first && void notify("The new version starts", "The first time can take a few minutes, because it may have to bring your data along."), FIRST_SAYS_MS)
+			late.unref()
+		}
+		const back = returned()
+		if (back) running.say(back)
+		running.take(request)
+		await running.run(() => claimed.close())
+		if (!running.restarts || (await makesWay([]))) return
+		release()
+		startsAnew()
+	} finally {
+		// Before a problem is shown, so that the next start doesn't wait for that window.
+		release()
+	}
+}
+
+/** This version runs, so the one before isn't needed any more. */
+function hasStarted() {
+	if (!first) return
+	first = false
+	watched?.()
+	endFirstStart()
+	try {
+		intoMenu(places().app)
+	} catch (problem) {
+		console.error(`The entry in the app menu can't be changed: ${(problem as Error).message}`)
+	}
+}
+
+/** Why the version before this one is back, to be said once. */
+function returned() {
+	const file = places().returned
+	const found = installed ? readNote<Returned>(file) : undefined
+	if (!found || found.said) return
+	writeNote(file, { ...found, said: true } satisfies Returned)
+	return `The new version of the app didn't start, so the one before is back. ${found.restored ? "The new one had changed how your data is kept, so that is as it was before, and what agents did in between is gone from their conversations. " : ""}What it said: ${found.why}`
 }
 
 /** The server and its windows. The agents keep working while no window is open. */
@@ -202,6 +271,9 @@ class Team {
 	#stopsUntil = 0
 	/** Nobody can type Enter anymore. */
 	#inputEnded = false
+
+	/** A window asked for the app to start again. */
+	restarts = false
 
 	stop() {
 		this.#end.resolve()
@@ -244,6 +316,7 @@ class Team {
 	async #setUp(signal: AbortSignal) {
 		if (!(await lacks(here))) return true
 		this.#settingUp = true
+		// This window says nothing about whether the team starts, so a new version hasn't started yet.
 		const code = await codeOf(["projectile-committing", "--setup"], signal)
 		this.#settingUp = false
 		// 0: the user closed it. It ends otherwise when they start the team there (`crates/app/src/setting_up.rs`), and also when it
@@ -263,12 +336,12 @@ class Team {
 		await ready(server, password, signal)
 		ran = true
 		if (pass) await handOver(pass, password, signal)
-		this.#says = says
+		if (says) this.say(says)
 		this.#noGitHub = noGitHub
 		// After the server, because it looks for that at once. The system ends it when this process is killed.
 		if (existsSync(PHONE)) {
 			if (Bun.which("projectile-committing-phone")) void this.#keep(["setpriv", "--pdeathsig", "TERM", "projectile-committing-phone", "serve"], join(home, "phone.log"), password, false).catch(this.#end.reject)
-			else this.#say("The phone can't connect, because its program isn't installed. `bun run install-app --phone` installs it.")
+			else this.say("The phone can't connect, because its program isn't installed. `bun run install-app --phone` installs it.")
 		}
 		this.#password = password
 		for (const request of this.#early.splice(0)) this.take(request)
@@ -305,7 +378,7 @@ class Team {
 				})
 			} catch (problem) {
 				if (needed) throw problem
-				if (!said) this.#say(`\`${name}\` can't be started: ${(problem as Error).message}`)
+				if (!said) this.say(`\`${name}\` can't be started: ${(problem as Error).message}`)
 				said = true
 				await Bun.sleep(wait)
 				wait = Math.min(wait * 2, 30_000)
@@ -317,7 +390,7 @@ class Team {
 			if (Date.now() - started >= 60_000) [wait, ended] = [1000, 0]
 			// The window notices by itself when the one that delivers is missing.
 			if (++ended === SOON_ENDS && !needed && !said && !this.#ending) {
-				this.#say(`\`${name}\` ends right after its start. The reason is in ${log}.`)
+				this.say(`\`${name}\` ends right after its start. The reason is in ${log}.`)
 				said = true
 			}
 			if (!this.#ending) await Bun.sleep(wait)
@@ -377,7 +450,10 @@ class Team {
 			})
 			this.#says = undefined
 			this.#windows.add(child)
+			const stays = setTimeout(hasStarted, STAYS_MS)
 			code = await child.exited
+			clearTimeout(stays)
+			if (code === 0 || code === RESTARTS) hasStarted()
 			errors = written === undefined ? "" : lastWords(written)
 		} finally {
 			if (written !== undefined) closeSync(written)
@@ -385,14 +461,24 @@ class Team {
 		if (errors) console.error(errors)
 		// Closed by `run`, because the team ends.
 		if (!this.#windows.delete(child)) return false
+		if (code === RESTARTS) {
+			this.restarts = true
+			this.stop()
+			return false
+		}
 		// A window that crashed doesn't end the work of the agents. Signing out ends a window too, maybe before this process.
 		const ended = child.signalCode !== null && ENDS.includes(child.signalCode)
+		if (code !== 0 && !ended && first) {
+			// The version before comes back, and says it.
+			this.#end.reject(new Problem("Its window stopped with an error."))
+			return false
+		}
 		if (code !== 0 && !ended) await tell(`The window stopped with an error.${desktop ? `\n\n${errors}` : ""}`)
 		return true
 	}
 
 	/** Has the next window say this too. */
-	#say(what: string) {
+	say(what: string) {
 		this.#says = [this.#says, what].filter(Boolean).join(" ")
 	}
 
@@ -404,7 +490,7 @@ class Team {
 			const why = `What a window writes when it crashes can't be kept: ${(problem as Error).message}`
 			if (!this.#logless) {
 				console.error(why)
-				this.#say(why)
+				this.say(why)
 			}
 			this.#logless = true
 		}
@@ -792,7 +878,7 @@ async function hasGitHub(password: string) {
 
 /** Waits for the server, and makes sure that it has the roles and their tools. OpenCode itself starts without them. */
 async function ready(server: Bun.Subprocess, password: string, signal?: AbortSignal) {
-	const end = Date.now() + 60_000
+	const end = Date.now() + READY_MS
 	let last: unknown
 	while (Date.now() < end) {
 		signal?.throwIfAborted()
@@ -813,7 +899,7 @@ async function ready(server: Bun.Subprocess, password: string, signal?: AbortSig
 		}
 		await Bun.sleep(250)
 	}
-	throw new Problem(`The server isn't ready after a minute. ${last}\nIts log is in ${log}`)
+	throw new Problem(`The server isn't ready after ${READY_MS / 60_000} minutes. ${last}\nIts log is in ${log}`)
 }
 
 /** What each conversation has cost. A subscription shows as 0. */
@@ -873,7 +959,8 @@ async function output(stream: ReadableStream<Uint8Array>) {
 /** Shows a message where the person looks: in the terminal, or in a window of its own. */
 async function tell(message: string) {
 	console.error(message)
-	if (!desktop) return
+	// The version before says it, and nobody waits for a window here.
+	if (!desktop || first) return
 	const shown = (await codeOf(["projectile-committing", "--problem", message])) === 0
 	// What keeps the team's window from opening may keep this one from opening too.
 	if (!shown) await notify("Projectile Committing has a problem", message, "--urgency=critical")

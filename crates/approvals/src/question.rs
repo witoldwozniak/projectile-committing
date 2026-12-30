@@ -10,7 +10,7 @@ use crate::card::{self, Card, Pick};
 use crate::{ApprovalsHost, asks, give, usable};
 
 /// How tall the questions get before they scroll.
-const QUESTIONS: f32 = 400.0;
+const QUESTIONS: f32 = 450.0;
 
 /// What stands in the card of a request that a duel holds back, and what stands there when that lasts.
 const HELD: &str = "What it is could tell whose an attempt in your duel is. It is shown by itself as soon as it is known who asks \

@@ -158,9 +158,15 @@ priv fn check_private(path: str) needs { std.sys.Fs } fails { std.sys.IoError, S
     }
 }
 
-/// Stops the server when the system or a person asks for it. The call that is being answered gets its answer.
-layer Stopping(signals: view std.sys.SignalWatcher): http.Ticker needs { std.sys.Signals } {
+/// The exit code for a tracker that stops because its records are wedged ([`Wedged`]), so that the program which started it
+/// can tell this apart from a clean stop and start it anew, with a longer wait each time while the disk is still full.
+pub const WEDGED_EXIT: u8 = 75
+
+/// Stops the server when the system or a person asks for it, or when the records are wedged and only a new start will mend
+/// them. The call that is being answered gets its answer, which for a wedged store is an error, never a false success.
+layer Stopping(signals: view std.sys.SignalWatcher): http.Ticker needs { std.sys.Signals, Wedged } {
     fn on_tick(_now_ms: u64) -> http.TickAction {
+        if Wedged.yes() { return .Stop }
         match (try std.sys.Signals.try_recv(signals)) {
             .Ok(.None) => .Continue
             // Without a way to hear of signals it couldn't be stopped cleanly later either.
@@ -190,7 +196,7 @@ priv fn serve(listener: std.os.Fd)
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Wedged.Switch } {
         let options = cli.try_parse_env_as<Options>("projectile-committing-tracker", "0.1.0") catch {
             usage => return cli.report(move usage)
         }
@@ -220,7 +226,14 @@ pub fn main() -> u8 {
                 write_note(beside, Note { history: Store.history()?, revision: Store.latest()? })
                 serve(listener)?
             }
-            0
+            // The server stops when the records are wedged, too: say so and leave a code the delivery program knows, so it
+            // starts a new tracker. The file is whole, so the new one has every record.
+            if Wedged.yes() {
+                std.sys.Stdio.eprintln("The tracker stops: the records can't be used until it is started again (the disk was full). Starting it anew mends it, with every record.")
+                WEDGED_EXIT
+            } else {
+                0
+            }
         } catch {
             Stop { message } => report("$access can't be used: $message.")
             StoreError { message, .. } => report(message)

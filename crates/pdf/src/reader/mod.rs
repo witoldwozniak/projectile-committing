@@ -401,10 +401,16 @@ fn bar<H: PdfHost>(look: &Look, viewer: &Viewer, key: &str, finding: bool) -> El
         .px(space::S)
         .child(button("before", "Page before", &icons::CHEVRON_LEFT, |v| v.go_to(v.page().saturating_sub(1))))
         .child(button("next", "Next page", &icons::CHEVRON_RIGHT, |v| v.go_to(v.page() + 1)))
-        .child(words(format!("Page {} of {}", viewer.page() + 1, viewer.pages())).key(format!("pdf-page-{key}")))
+        .child(
+            words(format!("Page {} of {}", viewer.page() + 1, viewer.pages()))
+                .truncate()
+                .shrink()
+                .min_w(0.0)
+                .key(format!("pdf-page-{key}")),
+        )
         .child(el().grow(1.0))
         .child(button("smaller", "Smaller", &icons::MINUS, Viewer::zoom_out))
-        .child(words(format!("{:.0} %", viewer.zoom() * 100.0)))
+        .child(words(format!("{:.0} %", viewer.zoom() * 100.0)).truncate().shrink().min_w(0.0))
         .child(button("larger", "Larger", &icons::PLUS, Viewer::zoom_in))
         .child(fit)
         .child(if finding { find.fill(look.selected) } else { find })

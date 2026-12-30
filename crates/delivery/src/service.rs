@@ -2266,7 +2266,7 @@ fn about(part: &str) -> About {
 /// The name under which the tracker knows this program.
 const NAME: &str = "delivery";
 /// What the key of a notice begins with that tells of an event, before the id of that.
-const EVENT: &str = "event ";
+pub const EVENT: &str = "event ";
 /// The same for a reminder.
 const REMINDER: &str = "reminder ";
 /// And for a question about a task that is in no duel.

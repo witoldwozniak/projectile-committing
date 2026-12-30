@@ -7,10 +7,11 @@ use look::{motion, size, space, text};
 use rune::{PresentedOutcome, TextEdit, Tx};
 use rune_kit::diff::DiffState;
 use types::tracker::{self, MessageRef, RuleState};
-use types::{Command, Item, Message, Refusal, Store, Talk, Ticket, Time, Update};
+use types::{Command, Item, Message, Part, Refusal, Store, Talk, Ticket, Time, Update};
 
 use crate::actions::{agent_reads, corrected, remove};
 use crate::links::Leads;
+use crate::pace::Pace;
 use crate::page::{Page, Source, is_after, is_older, is_quiet, place as place_of, running};
 use crate::{ConversationHost, offset};
 
@@ -61,6 +62,8 @@ pub(crate) struct Room {
     fresh: HashMap<String, f64>,
     /// The messages that fly here from the text box, and since when.
     flying: HashMap<String, f64>,
+    /// How fast the answer comes that is written now.
+    pub pace: Pace,
     /// How wide and how high the messages are drawn.
     pub size: (f32, f32),
     /// The message under the pointer.
@@ -546,6 +549,9 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             let talk = s.store().talk(session);
             let new = newest.zip(talk).is_none_or(|(newest, talk)| is_after(talk, message.id(), newest));
             let state = s.conversation_mut();
+            if let Message::Reply(reply) = &**message {
+                state.room_mut(session).pace.comes(&reply.id, &reply.text(), clock);
+            }
             read.iter().for_each(|id| {
                 state.replies.remove(id);
             });
@@ -557,6 +563,15 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                 });
                 // The files may have changed since, so a yes would be to something else.
                 give_up(s, session);
+            }
+        }
+        Update::Text { session, message, text, .. } => {
+            s.conversation_mut().room_mut(session).pace.comes(message, text, clock);
+        }
+        // After a pause without a connection, all that was missed is in one of these.
+        Update::Part { session, message, content, .. } => {
+            if let Part::Text { text } = &**content {
+                s.conversation_mut().room_mut(session).pace.comes(message, text, clock);
             }
         }
         Update::Older { session, .. } => s.conversation_mut().room_mut(session).older = Older::Arrived,

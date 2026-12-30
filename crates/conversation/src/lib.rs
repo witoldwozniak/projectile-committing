@@ -5,6 +5,7 @@
 //! |---|---|
 //! | `page.rs` | What makes one row: turns, reply threads, the red line, and what the tracker knows about a message |
 //! | `view.rs` | The rows, drawn |
+//! | `pace.rs` | How the words of an answer appear while it is written, however fast it comes |
 //! | `steps.rs` | What an agent did on the way to its answer |
 //! | `links.rs` | Finds links that name another address than the one they lead to |
 //! | `actions.rs` | The bar over a message, its menus, and what they store and send |
@@ -19,6 +20,7 @@ use types::tracker::MessageRef;
 mod actions;
 mod icons;
 mod links;
+mod pace;
 mod page;
 mod scenes;
 mod state;
