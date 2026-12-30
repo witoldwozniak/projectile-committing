@@ -120,6 +120,7 @@ fn saves(s: &mut App, tx: &mut Tx) -> CloseResponse {
     display::quit(s, tx);
     if let Some(why) = unkept(s) {
         s.leaves = Some(Leaves::Unkept(why));
+        fades(s, tx);
         return CloseResponse::Defer;
     }
     if waits_for(s).is_empty() {
@@ -137,6 +138,21 @@ pub fn ends(s: &App) -> bool {
 
 /// Closes the window when there is nothing to wait for any more. Returns whether something changed that is drawn.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let changed = look_after(s, tx);
+    fades(s, tx);
+    changed
+}
+
+/// Lets what the window asks fade in and out also when nobody clicked, such as when the server has answered. It has its place
+/// from the start, because its buttons can be clicked at once.
+fn fades(s: &mut App, tx: &mut Tx) {
+    let asks = layer(s).is_some();
+    if std::mem::replace(&mut s.asks_to_close, asks) != asks {
+        tx.animated();
+    }
+}
+
+fn look_after(s: &mut App, tx: &mut Tx) -> bool {
     match &s.leaves {
         Some(Leaves::Asked(_, since)) if since.elapsed() < TELLS => {
             tx.wake_after(Duration::from_millis(50));

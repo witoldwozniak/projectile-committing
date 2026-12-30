@@ -165,6 +165,8 @@ pub struct App {
     pub closing: Option<Instant>,
     /// What closing the window would end in terminals.
     pub leaves: Option<closing::Leaves>,
+    /// Whether it asked about that when it was looked at last.
+    pub asks_to_close: bool,
     /// The menu of the other mouse button on text: `right_click.rs`.
     pub right_click: Option<rune::PopupMenuRequest>,
     /// What was asked of the harness, for a test that answers it.
@@ -252,6 +254,7 @@ impl App {
             waker: None,
             closing: None,
             leaves: None,
+            asks_to_close: false,
             right_click: None,
             #[cfg(test)]
             asked: Vec::new(),

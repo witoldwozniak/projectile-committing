@@ -80,7 +80,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         }
         Page::Talk => projects::columns(s, room, |alone| chat(s, alone), || display::view(s)),
     };
-    let page = ::projects::comes(s, page.w_full().grow(1.0).min_h(0.0));
+    let page = page.w_full().grow(1.0).min_h(0.0);
+    // Of a conversation only the messages come.
+    let page = if s.page == Page::Talk { page } else { ::projects::comes(s, page) };
     let bar = s.chats().iter().any(|session| voice::is_on(s, session));
     let line = voice::line(s, bar);
     let (duel, closing) = (::duel::layer(s), closing::layer(s));
@@ -505,6 +507,77 @@ mod tests {
             assert_eq!(drawn.presented(key).unwrap(), (drawn.presented(key).unwrap().0, 1.0));
             assert!(drawn.presented(key).unwrap().0[1].abs() < 0.1);
         }
+    }
+
+    /// Whoever aims at the text box, a card or a channel in the first frame hits it: only the messages glide.
+    #[test]
+    fn around_the_messages_everything_stands_in_its_place_from_the_first_frame() {
+        let mut drawn = talks("");
+        drawn.update(|s, _| {
+            // Nothing more is to come of what is there.
+            s.lists = (true, true);
+            for (id, home) in [("ses_there", "/work"), ("ses_here", "/work"), ("ses_far", "/far")] {
+                s.agents.hear_info(opencode::testing::session(id, None, home, 1));
+                s.agents.hear(opencode::testing::Incoming::Messages { session: id.into(), messages: Vec::new() });
+            }
+            let asks = types::Request {
+                id: "per_1".into(),
+                session: Some("ses_there".into()),
+                ..types::recordings::approval()
+            };
+            s.store.apply(types::Update::Asked(asks));
+        });
+        looks(&mut drawn);
+        // Where each element stands that isn't a message or on the strip, and how much of it is seen.
+        let around = |drawn: &Runtime<App>| {
+            let all = drawn.elements().into_iter().filter(|one| !one.exiting && !one.path.contains("/room-of-"));
+            let all = all.filter(|one| one.path.contains("/columns/") || one.path.contains("/channels-side/"));
+            all.map(|one| (one.path, (one.rect, one.opacity))).collect::<std::collections::BTreeMap<_, _>>()
+        };
+        for (on, has, comes) in [
+            ("to-home", None, false),
+            ("project-/work", Some("text-box-ses_here"), true),
+            ("channel-ses_there", Some("per_1"), true),
+            ("channel-ses_here", Some("text-box-ses_here"), true),
+            ("project-/far", Some("text-box-ses_far"), true),
+            ("to-settings", None, false),
+            ("project-/work", Some("text-box-ses_here"), true),
+        ] {
+            host::click(&mut drawn, on);
+            let first = around(&drawn);
+            let messages = |drawn: &Runtime<App>| {
+                let key = format!("messages-{}", drawn.state.here());
+                comes.then(|| drawn.presented(&key).expect("they are there").0[1])
+            };
+            let from = messages(&drawn);
+            settle(&mut drawn);
+            let rests = around(&drawn);
+            for (path, stands) in &rests {
+                if let Some(was) = first.get(path) {
+                    assert_eq!(was, stands, "after {on}: {path}");
+                }
+            }
+            assert!(
+                has.is_none_or(|has| first.keys().any(|path| path.contains(has))),
+                "{on}: {has:?} is there at once"
+            );
+            assert!(!comes || from != messages(&drawn), "{on}: the messages glide");
+        }
+    }
+
+    /// Nobody clicked for it: it comes when the server has answered, or when saving takes long.
+    #[test]
+    fn the_question_before_the_window_closes_fades_in_in_its_place() {
+        let mut drawn = talks("");
+        drawn.update(|s, tx| {
+            s.leaves = Some(crate::closing::Leaves::Runs(None));
+            s.poll(1.0, tx);
+        });
+        drawn.frame(1.0 / 60.0);
+        let (place, seen) = drawn.presented("closing-anyway").expect("it can be clicked at once");
+        assert!((0.0..0.9).contains(&seen), "{seen}");
+        settle(&mut drawn);
+        assert_eq!(drawn.presented("closing-anyway"), Some((place, 1.0)));
     }
 
     #[test]

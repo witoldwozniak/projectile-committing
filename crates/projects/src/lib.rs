@@ -360,16 +360,17 @@ impl Places {
 /// The window shows something else now: see [`comes`]. It has to call this each time, once [`Host::place`] says where.
 pub use travel::went;
 
-/// Lets `page` come into sight from the side where its button lies on the strip.
+/// Lets `page` come into sight from the side where its button lies on the strip. A conversation has [`messages_come`].
 pub fn comes<H: ProjectsHost>(s: &H, page: El) -> El {
     motion::comes(page, travel::now(s).and_then(|travel| travel.from))
 }
 
-/// The same for the messages of a conversation, when another one of the same project was there before.
+/// The same for the messages of a conversation. Only they glide: around them stands what the user aims at right away, such as
+/// the text box, the buttons and the list of the channels, and nothing of that moves under the pointer.
 pub fn messages_come<H: ProjectsHost>(s: &H, messages: El) -> El {
     match travel::now(s) {
-        Some(travel) if travel.within => motion::comes(messages, travel.from),
-        _ => messages,
+        Some(travel) => motion::comes(messages, travel.from),
+        None => messages,
     }
 }
 
@@ -466,9 +467,9 @@ pub fn side<H: ProjectsHost>(s: &H) -> El {
     let look = s.look();
     let mut side = row().h_full().shrink_by(0.0).child(strip::view(s)).child(look::line_down(look));
     if open(s).is_some() && !s.projects().narrow.get() {
-        // Its ground is there at once, or it would lie over the strip while it glides.
-        let list =
-            motion::comes(col().key("channels-come").h_full().child(channels::view(s)), Some(motion::From::Left));
+        // Its ground is there at once, or it would lie over the strip while it glides. With a conversation all of it is.
+        let list = col().key("channels-come").h_full().child(channels::view(s));
+        let list = if travel::now(s).is_some() { list } else { motion::comes(list, Some(motion::From::Left)) };
         let ground = col().key("channels-side").h_full().shrink_by(0.0).fill(look.side).clip_x();
         side = side.child(ground.child(list)).child(look::line_down(look).child(edge::<H>(look)));
     }
