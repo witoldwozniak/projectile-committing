@@ -123,7 +123,8 @@ impl Projects {
 
     /// The same without the folder.
     pub fn short_name<'a>(&'a self, home: &'a str) -> &'a str {
-        self.given_name(home).unwrap_or_else(|| self.own_name(home))
+        let of_app = || is_own(home).then_some("Projectile Committing");
+        self.given_name(home).or_else(of_app).unwrap_or_else(|| self.own_name(home))
     }
 
     /// The name that the user gave the project in the folder `home`, if they did.
@@ -198,6 +199,12 @@ fn is_in(folder: &str, path: &str) -> bool {
     rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
 }
 
+/// Whether `home` is the folder that this app has its own code in, to change it with its agents (`team/home.ts`). It is
+/// called "project" there, which says nothing to anybody.
+pub fn is_own(home: &str) -> bool {
+    home.trim_end_matches('/').ends_with("/projectile-committing/project")
+}
+
 /// The last part of a path.
 fn folder(path: &str) -> &str {
     path.rsplit(['/', '\\']).find(|name| !name.is_empty()).unwrap_or(path)
@@ -230,6 +237,15 @@ mod tests {
         assert_eq!(projects.around("/home/me/notes"), "/home/me/notes");
         assert_eq!(projects.around("/home/me/lamp/src"), "/home/me/lamp");
         assert_eq!(projects.around("/home/me"), "/home/me", "whoever means it gets it");
+    }
+
+    #[test]
+    fn the_folder_of_the_app_has_its_name_and_no_other_does() {
+        let mut projects = Projects::default();
+        let own = "/home/me/.local/share/projectile-committing/project";
+        projects.listed(vec![project("project", own), project("project", "/work/project")]);
+        assert_eq!(projects.name(own), "Projectile Committing");
+        assert_eq!(projects.name("/work/project"), "project");
     }
 
     #[test]

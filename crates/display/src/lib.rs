@@ -34,6 +34,7 @@ mod scenes;
 mod shared;
 mod shortcuts;
 mod shown;
+mod tabs;
 #[cfg(not(target_arch = "wasm32"))]
 mod term;
 mod terminals;
@@ -85,6 +86,9 @@ pub struct State {
     /// The terminal that the user typed into last, by its id, in each session.
     used: HashMap<String, String>,
     before: shortcuts::Before,
+    /// What the user closed, by its session, the last one at the end.
+    closed: Vec<(String, Item)>,
+    dragged: tabs::Dragged,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
     comments: comment::Comments,
@@ -277,6 +281,11 @@ pub trait DisplayHost: Host {
 
     /// The user opened something on the display. A window with room for one column shows the display now.
     fn bring_forward(&mut self) {}
+
+    /// What the window puts at the right end of the row of tabs, such as a button that hides the display.
+    fn corner(&self) -> Vec<El> {
+        Vec::new()
+    }
 
     /// The size of the window's content in the last frame, in the points that things are drawn in.
     fn window(&self) -> Option<[f32; 2]>;

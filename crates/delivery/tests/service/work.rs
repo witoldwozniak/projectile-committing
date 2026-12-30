@@ -1,8 +1,9 @@
 //! What happens while agents work.
 
 use delivery::desktop::News;
+use delivery::policy;
 use delivery::service::Heard;
-use delivery::windows::{About, Problem, Told};
+use delivery::windows::{self, About, Problem, Said, Server, Told};
 use types::{Command, Message, Part, Reply, Session, Settings, Step, StepState, Ticket, Update, Versions};
 
 use crate::world::{Did, World, all, asks, session};
@@ -240,6 +241,60 @@ fn a_window_gets_a_sign_of_life_every_ten_seconds() {
     world.signs();
     world.pass(600_000);
     assert_eq!(world.signs(), 60);
+}
+
+#[test]
+fn a_server_that_ended_is_said_in_one_line_until_a_while_after_the_next_one_runs() {
+    let mut world = World::new(Settings::default());
+    world.window(1, true, &[]);
+    let last = |world: &mut World| {
+        let told = world.done().into_iter().rev().find_map(|did| match did {
+            Did::Told(1, Told::Wrong(problems)) => Some(problems),
+            _ => None,
+        });
+        told.map(|problems| problems.into_iter().map(|problem| problem.about).collect::<Vec<_>>())
+    };
+    let says = |world: &mut World, server| world.hear(Heard::Windows(windows::News::Said(7, Said::Server(server))));
+    last(&mut world);
+    world.agents(vec![Update::Offline("connection refused".into())]);
+    assert_eq!(last(&mut world), Some(vec![About::Agents]));
+    says(&mut world, Server::Ended);
+    assert_eq!(last(&mut world), Some(vec![About::NoServer]));
+    says(&mut world, Server::Back);
+    // Nobody has reached the new one yet.
+    assert_eq!(last(&mut world), Some(vec![About::Agents, About::NewServer]));
+    says(&mut world, Server::Ended);
+    world.pass(policy::SERVER_SAID);
+    assert_eq!(last(&mut world), Some(vec![About::NoServer]));
+    world.done();
+    says(&mut world, Server::GivenUp);
+    // The user decides, in each window, also in one that comes later.
+    let note = |did: &[Did], who| {
+        did.iter().any(|did| matches!(did, Did::Told(to, Told::Note(note)) if *to == who && note.choices.len() == 2))
+    };
+    assert!(note(&world.done(), 1));
+    world.window(2, false, &[]);
+    assert!(note(&world.done(), 2));
+    for (choice, why) in [("why", true), ("again", false)] {
+        world.hear(Heard::Windows(windows::News::Said(
+            2,
+            Said::Chose { key: "no server".into(), choice: choice.into() },
+        )));
+        let did = world.done();
+        // It can be answered again after "More".
+        assert_eq!((did.contains(&Did::Server { why }), note(&did, 2)), (true, why));
+    }
+    says(&mut world, Server::Ended);
+    assert!(world.done().contains(&Did::Told(2, Told::NoteGone("no server".into()))));
+    says(&mut world, Server::Fails);
+    says(&mut world, Server::Back);
+    world.window(3, false, &[]);
+    assert!(!note(&world.done(), 3));
+    world.arrive(Vec::new());
+    world.pass(policy::SERVER_SAID - 1);
+    assert_eq!(last(&mut world), Some(vec![About::NewServer]));
+    world.pass(1);
+    assert_eq!(last(&mut world), Some(Vec::new()));
 }
 
 #[test]

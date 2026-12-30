@@ -524,7 +524,7 @@ fn lost(look: Look) -> Window {
     let mut stage = guide(look);
     let away = types::Session { id: "ses_away".into(), directory: "/work/lighthouse".into(), ..Default::default() };
     stage.store.apply(Update::Session(Box::new(away)));
-    stage.store.apply(Update::MessagesFailed { session: "ses_away".into(), why: "The server didn't answer.".into() });
+    stage.store.apply(Update::MessagesFailed { session: "ses_away".into(), why: "There was no answer.".into() });
     let item = Item::Attached { session: "ses_away".into(), message: "msg_plan".into(), step: None, at: 0 };
     crate::show(&mut stage, ROOT, item, host::Beside::Over, &mut Tx::default());
     poll(&mut stage, &mut Tx::default());

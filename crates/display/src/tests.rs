@@ -1933,12 +1933,22 @@ fn links_open_where_the_settings_say() {
     }
     let mail = follows("mailto:keeper@example.org", WebLinks::Display, FileLinks::Dialog, false);
     assert_eq!(mail.done, [Done::Followed("mailto:keeper@example.org".to_owned(), true)]);
-    // A file over the window, so the display stays as it is, or as a tab.
+    // Out of a document on the display as a tab beside it, whatever the setting says.
     let rooms = Item::File { path: "docs/rooms.csv".into(), lines: Some((2, 2)) };
-    let over = follows("rooms.csv:2", WebLinks::Display, FileLinks::Dialog, false);
-    assert_eq!((over.part.over.as_ref().map(|(_, item)| item), over.done.len()), (Some(&rooms), 0));
-    let tab = follows("rooms.csv:2", WebLinks::Display, FileLinks::Display, false);
-    assert_eq!(asked(&tab)[0].1["item"], serde_json::to_value(&rooms).unwrap());
+    for file in [FileLinks::Dialog, FileLinks::Display] {
+        let tab = follows("rooms.csv:2", WebLinks::Display, file, false);
+        assert_eq!(asked(&tab)[0].1["item"], serde_json::to_value(&rooms).unwrap());
+        assert!(tab.part.over.is_none());
+    }
+    // Out of a message, or a document in the dialog, over the window, so the display stays as it is.
+    for (in_file, link) in [(None, "docs/rooms.csv:2"), (Some("docs/guide.md"), "rooms.csv:2")] {
+        let mut stage = guide(Look::dark());
+        stage.settings.file_links = FileLinks::Dialog;
+        stage.part.over = in_file.map(|path| (ROOT.to_owned(), a(path)));
+        stage.done.clear();
+        follow(&mut stage, ROOT, link, in_file, false, &mut Tx::default());
+        assert_eq!((stage.part.over.as_ref().map(|(_, item)| item), stage.done.len()), (Some(&rooms), 0));
+    }
     // Anywhere else is refused, and said.
     let out = follows("file:///etc/passwd", WebLinks::Display, FileLinks::Dialog, false);
     assert!(matches!(&out.done[..], [Done::Said(why)] if why.contains("/etc/passwd")));
@@ -2402,7 +2412,15 @@ fn a_terminal_of_a_new_conversation_opens_at_once_and_stays() {
     let terminals = stage.store.talk(ROOT).unwrap().terminals.clone();
     let (session, directory) = (ROOT.to_owned(), talk.directory.clone());
     stage.hear(Update::Gone(ROOT.into()));
-    stage.drafts.push(types::Draft { session, directory, words: None, unsent: false, was_in: None, replaces: false });
+    stage.drafts.push(types::Draft {
+        session,
+        directory,
+        words: None,
+        unsent: false,
+        was_in: None,
+        replaces: false,
+        afresh: false,
+    });
     stage.hear(Update::Terminals { session: ROOT.into(), terminals });
     poll(&mut stage, &mut Tx::default());
     assert!(term::is_open(&stage, "pty_1"), "nobody ended it");
@@ -3593,6 +3611,168 @@ fn what_an_agent_shows_behind_another_tab_is_marked_until_it_is_seen() {
     drawn.update(|s, _| s.part.canvases.open(ROOT, "1"));
     drawn.frame(1.0 / 60.0);
     assert_eq!(tabs(&mut drawn).len(), 1);
+}
+
+/// The menu of the other mouse button on a tab. `pick` picks in it.
+fn in_menu_of(drawn: &mut Runtime<Window>, tab: &str, pick: fn(&mut Window, rune::PopupMenuRequest, &mut Tx)) {
+    drawn.state.done.clear();
+    drawn.set_on_popup_menu(Some(pick));
+    let (x, y) = drawn.find(tab).expect("the tab is there");
+    drawn.pointer_move(x, y);
+    drawn.secondary_down(x, y);
+    drawn.secondary_up(x, y);
+    (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+}
+
+#[test]
+fn a_tab_has_a_menu_and_closes_with_the_middle_button() {
+    let files = &[&[(a("docs/guide.md"), true), (a("src/lamp.rs"), false), (changes(), false)][..]];
+    let mut drawn = drawn(shows(Look::dark(), files), LONE);
+    let tab = |drawn: &Runtime<Window>, at: usize| {
+        let id = drawn.state.part.canvases.get(ROOT).unwrap().sides[0].tabs[at].id.clone();
+        (format!("tab-{id}"), id)
+    };
+    let ((guide, first), (lamp, second), (_, third)) = (tab(&drawn, 0), tab(&drawn, 1), tab(&drawn, 2));
+    let closed = |drawn: &Runtime<Window>| -> Vec<String> {
+        let closes = asked(&drawn.state).into_iter().filter(|(method, _)| method == "close");
+        closes.map(|(_, input)| input["tab"].as_str().unwrap().to_owned()).collect()
+    };
+    in_menu_of(&mut drawn, &lamp, |_, _, tx| tx.resolve_popup_menu(Some("copy")));
+    assert_eq!(drawn.take_copy_request().expect("the path").to_string(), "src/lamp.rs");
+    in_menu_of(&mut drawn, &lamp, |_, _, tx| tx.resolve_popup_menu(Some("close")));
+    assert_eq!(closed(&drawn), std::slice::from_ref(&second));
+    in_menu_of(&mut drawn, &guide, |_, _, tx| tx.resolve_popup_menu(Some("others")));
+    assert_eq!(closed(&drawn), [second.clone(), third]);
+    in_menu_of(&mut drawn, &lamp, |_, _, tx| tx.resolve_popup_menu(Some("beside")));
+    let (method, input) = asked(&drawn.state).pop().unwrap();
+    assert_eq!((&*method, &input["beside"], &input["item"]["path"]), ("show", &json!(true), &json!("src/lamp.rs")));
+    // The wheel closes it, and goes nowhere first.
+    drawn.state.done.clear();
+    let (x, y) = drawn.find(&guide).unwrap();
+    drawn.pointer_move(x, y);
+    drawn.button_down(x, y, rune::PointerButton::Middle);
+    drawn.button_up(x, y, rune::PointerButton::Middle);
+    drawn.frame(1.0 / 60.0);
+    assert_eq!(closed(&drawn), [first]);
+    assert!(asked(&drawn.state).iter().all(|(method, _)| method != "open"));
+}
+
+/// Presses the tab `tab`, and lets it go over `to`.
+fn drags(drawn: &mut Runtime<Window>, tab: &str, to: &str) -> Option<Value> {
+    drawn.state.done.clear();
+    let (x, y) = drawn.find(tab).expect("the tab is there");
+    drawn.pointer_move(x, y);
+    drawn.pointer_down(x, y);
+    for step in 1..6 {
+        drawn.pointer_move(x + 4.0 * step as f32, y);
+        drawn.frame(1.0 / 60.0);
+    }
+    let (x, y) = drawn.find(to).unwrap_or_else(|| panic!("nothing is dropped on {to}"));
+    drawn.pointer_move(x, y);
+    drawn.frame(1.0 / 60.0);
+    drawn.pointer_up(x, y);
+    (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    assert!(drawn.find("half").is_none(), "it is offered only while something is dragged");
+    let asked = asked(&drawn.state);
+    assert!(asked.iter().all(|(method, _)| method == "move"), "a drag is no click: {asked:?}");
+    asked.into_iter().next().map(|(_, input)| input)
+}
+
+#[test]
+fn tabs_are_dragged_to_another_place_and_to_the_other_side() {
+    let files = &[&[(a("docs/guide.md"), true), (a("src/lamp.rs"), false), (changes(), false)][..]];
+    let mut row = drawn(shows(Look::dark(), files), (1400.0, 800.0));
+    let id = |drawn: &Runtime<Window>, side: usize, at: usize| {
+        drawn.state.part.canvases.get(ROOT).unwrap().sides[side].tabs[at].id.clone()
+    };
+    let (first, second, third) = (id(&row, 0, 0), id(&row, 0, 1), id(&row, 0, 2));
+    let tab = |id: &str| format!("tab-{id}");
+    let moves = |tab: &str, side: usize, before: Option<&str>| {
+        let mut moves = json!({"session": ROOT, "tab": tab, "side": side});
+        before.into_iter().for_each(|before| moves["before"] = before.into());
+        Some(moves)
+    };
+    // To the left it takes the place of that one, and to the right too.
+    assert_eq!(drags(&mut row, &tab(&third), &tab(&first)), moves(&third, 0, Some(&first)));
+    assert_eq!(drags(&mut row, &tab(&first), &tab(&second)), moves(&first, 0, Some(&third)));
+    assert_eq!(drags(&mut row, &tab(&first), &tab(&third)), moves(&first, 0, None));
+    assert_eq!(drags(&mut row, &tab(&first), "end-of-tabs-0"), moves(&first, 0, None));
+    assert_eq!(drags(&mut row, &tab(&second), "half"), moves(&second, 1, None));
+    assert_eq!(drags(&mut row, &tab(&second), &tab(&second)), None);
+    // Between two sides.
+    let sides = &[&[(a("docs/guide.md"), true), (a("docs/rooms.csv"), false)][..], &[(a("src/lamp.rs"), true)]];
+    let mut both = drawn(shows(Look::dark(), sides), (1400.0, 800.0));
+    let (guide, lamp) = (id(&both, 0, 0), id(&both, 1, 0));
+    assert_eq!(drags(&mut both, &tab(&guide), &tab(&lamp)), moves(&guide, 1, Some(&lamp)));
+    assert_eq!(drags(&mut both, &tab(&guide), "end-of-tabs-1"), moves(&guide, 1, None));
+}
+
+#[test]
+fn a_file_in_the_tree_has_a_menu() {
+    let mut drawn = drawn(one(Look::dark(), Item::Folder { path: String::new() }), LONE);
+    let row = |drawn: &Runtime<Window>, name: &str| {
+        let is = |one: &rune::ElementInfo| one.text.as_deref() == Some(name);
+        let [x, y, wide, high] = drawn.elements().into_iter().find(is).unwrap_or_else(|| panic!("no {name}")).rect;
+        (x + wide / 2.0, y + high / 2.0)
+    };
+    let picks = |drawn: &mut Runtime<Window>, name: &str, pick: fn(&mut Window, rune::PopupMenuRequest, &mut Tx)| {
+        drawn.state.done.clear();
+        drawn.set_on_popup_menu(Some(pick));
+        let (x, y) = row(drawn, name);
+        drawn.pointer_move(x, y);
+        drawn.secondary_down(x, y);
+        drawn.secondary_up(x, y);
+        (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        asked(&drawn.state).pop().map(|(_, input)| (input["item"].clone(), input["beside"] == true))
+    };
+    let docs = json!({"kind": "folder", "path": "docs"});
+    assert_eq!(picks(&mut drawn, "docs", |_, _, tx| tx.resolve_popup_menu(Some("open"))), Some((docs, false)));
+    assert_eq!(picks(&mut drawn, "docs", |_, _, tx| tx.resolve_popup_menu(Some("copy"))), None);
+    assert_eq!(drawn.take_copy_request().expect("the path").to_string(), "docs");
+}
+
+/// The last one first, and none that is open by now.
+#[test]
+fn closed_tabs_open_again() {
+    let mut stage =
+        shows(Look::dark(), &[&[(a("docs/guide.md"), true), (a("src/lamp.rs"), false), (changes(), false)]]);
+    let tabs: Vec<Tab> = stage.part.canvases.get(ROOT).unwrap().tabs().cloned().collect();
+    tabs.iter().for_each(|tab| shortcuts::close(&mut stage, ROOT, &tab.id, &tab.item));
+    // Only the first is still there.
+    let first = json!({"id": tabs[0].id, "item": tabs[0].item, "by": "user", "shown": 1});
+    let sides = json!([{"open": tabs[0].id, "tabs": [first]}]);
+    let canvas = json!({"revision": 90, "next": 91, "front": 0, "ratio": 0.5, "sides": sides});
+    hear(&mut stage, &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) }, &mut Tx::default());
+    let mut reopens = || {
+        stage.done.clear();
+        assert_eq!(shortcut(&mut stage, keys::REOPEN, None, &mut Tx::default()), Pressed::Done);
+        asked(&stage).pop().map(|(_, input)| input["item"].clone())
+    };
+    assert_eq!(reopens(), Some(serde_json::to_value(changes()).unwrap()));
+    assert_eq!(reopens(), Some(serde_json::to_value(a("src/lamp.rs")).unwrap()));
+    assert_eq!(reopens(), None);
+}
+
+#[test]
+fn a_row_without_room_has_a_list_of_all_tabs() {
+    let files = ["docs/guide.md", "src/lamp.rs", "docs/rooms.csv", "docs/map.svg", "plan.md", "notes.md"];
+    let tabs: Vec<(Item, bool)> = files.iter().enumerate().map(|(at, path)| (a(path), at == 0)).collect();
+    let mut wide = drawn(shows(Look::dark(), &[&tabs]), (1400.0, 800.0));
+    let mut narrow = drawn(shows(Look::dark(), &[&tabs]), (420.0, 800.0));
+    for drawn in [&mut wide, &mut narrow] {
+        (0..5).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    }
+    assert!(wide.find("all-tabs-0").is_none());
+    let last = narrow.state.part.canvases.get(ROOT).unwrap().sides[0].tabs[5].id.clone();
+    narrow.set_on_popup_menu(Some(|_, menu, tx| {
+        assert_eq!(menu.menu().entries().len(), 6);
+        tx.resolve_popup_menu(Some("5"));
+    }));
+    narrow.state.done.clear();
+    click(&mut narrow, "all-tabs-0");
+    (0..5).for_each(|_| _ = narrow.frame(1.0 / 60.0));
+    assert_eq!(last, "5", "the scenes number them from 0");
+    assert_eq!(narrow.state.part.canvases.get(ROOT).unwrap().sides[0].open, last);
 }
 
 #[test]

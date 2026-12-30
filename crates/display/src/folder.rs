@@ -2,10 +2,10 @@
 
 use std::collections::HashMap;
 
-use rune::{El, Tx, col};
+use rune::{El, PointerPress, PopupItem, PopupMenu, Tx, col};
 use rune_kit::{FileNode, Tree, TreeItem, TreeModel};
-use types::Command;
 use types::agents::Entry;
+use types::{Command, Item};
 
 use crate::{Asked, DisplayHost, browse, frame, request};
 
@@ -156,7 +156,8 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         let here = folder.listed.get(&id.1) == Some(&Listed::Here);
         return frame::note(look, if here { "This folder is empty" } else { "Reading the folder…" }, "");
     }
-    let (get, get_mut, toggled, shown, session) = (id.clone(), id.clone(), id.clone(), id.clone(), session.to_owned());
+    let (get, get_mut, toggled, shown, asked) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+    let (session, of) = (session.to_owned(), session.to_owned());
     let tree = Tree::new(
         move |s: &H| &s.display().folders.0[&get].tree,
         move |s: &mut H| &mut s.display_mut().folders.0.get_mut(&get_mut).expect("no folder is ever let go of").tree,
@@ -170,6 +171,10 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
         s.display_mut().browse.looks(&session, &shown.1);
         browse::open(s, &session, path, tx);
     })
+    .on_menu(move |s: &mut H, path, at: PointerPress, tx: &mut Tx| {
+        let is_folder = s.display().folders.0[&asked].tree.is_branch(path);
+        menu::<H>(&of, path, is_folder, at, tx);
+    })
     .on_toggle(move |s: &mut H, path, open, _: &mut Tx| {
         if open && let Some(folder) = s.display_mut().folders.0.get_mut(&toggled) {
             folder.listed.entry(path.to_owned()).or_insert(Listed::Old);
@@ -177,6 +182,28 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, id: &Id) -> El {
     })
     .build(s, &look.kit());
     col().w_full().h_full().padding(look::space::S).child(tree.w_full().h_full())
+}
+
+/// The menu of the other mouse button on a file or a folder.
+fn menu<H: DisplayHost>(session: &str, path: &str, is_folder: bool, at: PointerPress, tx: &mut Tx) {
+    let menu = PopupMenu::new()
+        .item(PopupItem::new("open", if is_folder { "Open as a tab" } else { "Open" }))
+        .item(PopupItem::new("beside", "Open on the other side"))
+        .separator()
+        .item(PopupItem::new("message", "Add to the message").enabled(!is_folder))
+        .item(PopupItem::new("copy", "Copy the path"));
+    let (session, path) = (session.to_owned(), path.to_owned());
+    tx.popup_menu(menu, at, move |s: &mut H, picked, tx: &mut Tx| {
+        let how = match picked {
+            Some("open") => host::Beside::Tab,
+            Some("beside") => host::Beside::Side,
+            Some("message") => return s.insert(&session, host::Insert::File(path), tx),
+            Some("copy") => return tx.copy(path),
+            _ => return,
+        };
+        let item = if is_folder { Item::Folder { path } } else { Item::File { path, lines: None } };
+        crate::show(s, &session, item, how, tx);
+    });
 }
 
 #[cfg(test)]
