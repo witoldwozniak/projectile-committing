@@ -388,6 +388,9 @@ pub(crate) fn bar<H: ConversationHost>(s: &H, on: &On, marks: Option<&Marks>) ->
         .key(on.key("bar"))
         // Half above the message, so that it ends where the words begin.
         .pin(None, Some(-look.icon / 2.0), Some(space::L), None)
+        // A long message can begin far above what is in sight.
+        .sticky_top(space::XS)
+        .stuck_shadow(rune::Shadow { y: 2.0, blur: 10.0, color: rune::Color::BLACK.alpha(0.4), ..Default::default() })
         .padding(2.0)
         .radius(corner::MENU)
         .fill(look.raised)
