@@ -16,6 +16,7 @@
 			}
 		},
 		{ "package": "./links" },
+		{ "package": "./claude-names" },
 		{ "package": "./canvas", "options": { "panes": 6, "trash_days": 7 } },
 		{
 			"package": "./tasks",
