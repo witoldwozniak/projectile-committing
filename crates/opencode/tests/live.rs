@@ -766,6 +766,34 @@ fn going_back_says_which_files_stay_as_they_are() {
     assert_eq!(std::fs::read_to_string(file(&live, "local.env")).unwrap(), "new\n");
 }
 
+/// A thread has steps of its own, and they don't go back with those of the agent that started it.
+#[test]
+fn going_back_names_what_a_thread_changed() {
+    let write = |path: &str| json!({"tools": [{"name": "write", "input": {"path": path, "content": "new\n"}}]});
+    let start_thread = json!({"tools": [{"name": "subagent", "input":
+        {"agent": "general", "description": "Write", "prompt": "In the thread"}}]});
+    let rules = json!({"rules": [
+        {"said": "Hello", "turns": [{"text": "Hi."}]},
+        {"said": "In the thread", "turns": [write("thread.md"), {"text": "Thread done."}]},
+        {"said": "<background-result", "turns": [{"text": "I heard."}], "again": true},
+        {"said": "Begin", "turns": [write("own.md"), start_thread, {"text": "Started."}]},
+    ]});
+    let mut live = start(&rules);
+    let session = live.say_first("Hello");
+    until_said(&mut live, &session, "Hi.");
+    let to = live.say(&session, "Begin", When::Now);
+    until_said(&mut live, &session, "I heard.");
+    let (own, thread) = (live.project.join("own.md"), live.project.join("thread.md"));
+    let back = |overwrite| Command::Rewind { session: session.clone(), to: to.clone(), files: true, overwrite };
+    let ticket = live.send(back(false));
+    let answer = live.answer(ticket);
+    let Update::Refused { why: Refusal::Overwrites { stays, nothing, .. }, .. } = &answer else { panic!("{answer:?}") };
+    assert_eq!((&stays[..], *nothing), (&["thread.md".to_owned()][..], false));
+    live.carry_out(back(true));
+    live.until("the step back", |live| live.store.session(&session).unwrap().rewound_to.is_some());
+    assert!(!own.exists() && thread.exists(), "as it was said");
+}
+
 /// Changes that are gone from view by now: between two turns, and while the agent worked.
 #[test]
 fn going_back_says_what_was_changed_in_the_meantime() {

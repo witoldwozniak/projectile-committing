@@ -110,7 +110,7 @@ pub async fn by_rewind(server: &Server, session: &str, to: &str) -> Result<Lost,
     let rows = after(server, session, to).await?;
     let info = server.get(&format!("/api/session/{session}")).await?["data"].take();
     let (turns, unclear) = turns(&rows, &info);
-    let (stays, nothing) = stays(&rows, &info);
+    let (stays, nothing) = stays(&rows, &info, &threads(server, &rows, &info).await?);
     let mut lost = Lost { unclear, stays, nothing, ..Lost::default() };
     let mut held: HashMap<String, Held> = HashMap::new();
     for Turn { users, files } in turns.into_iter().filter(|turn| !turn.files.is_empty()) {
@@ -227,19 +227,63 @@ fn turns(rows: &[Value], info: &Value) -> (Vec<Turn>, BTreeSet<String>) {
     (turns, unclear)
 }
 
-/// The files that a tool of the agent says it changed, and that the server never saw change. They are outside of what it
-/// watches with Git: ignored, in a repository inside of this one, or in a folder without Git. And whether no file goes back
-/// although the agent may have changed some.
-fn stays(rows: &[Value], info: &Value) -> (BTreeSet<String>, bool) {
-    let steps = || rows.iter().filter(|row| row["type"] == "assistant");
-    let seen: HashSet<&str> = steps().flat_map(touched).collect();
-    let stays: BTreeSet<String> =
-        steps().flat_map(|row| named(row, info)).filter(|file| !seen.contains(file.as_str())).collect();
-    // Without Git the server doesn't look at the folder at all, and nobody knows what a command did.
-    let looked = steps().any(|row| row["snapshot"].is_object());
-    let ran = || steps().flat_map(tools).any(|tool| tool["name"] == "shell" && tool["state"]["status"] != "error");
+/// What a thread did since the message that the person goes back to, with what the server says about its session.
+type Thread = (Vec<Value>, Value);
+
+/// The files that the agent or its `threads` changed, and that the server never saw change in a step of the agent itself. A
+/// tool names them, but they are outside of what the server watches with Git: ignored, in a repository inside of this one,
+/// or in a folder without Git. Or a thread changed them, which has steps of its own, and those don't go back. And whether no
+/// file goes back although some may have been changed.
+fn stays(rows: &[Value], info: &Value, threads: &[Thread]) -> (BTreeSet<String>, bool) {
+    let steps =
+        |rows: &'_ [Value]| -> Vec<Value> { rows.iter().filter(|row| row["type"] == "assistant").cloned().collect() };
+    let own = steps(rows);
+    let seen: HashSet<&str> = own.iter().flat_map(touched).collect();
+    let theirs: Vec<(Vec<Value>, &Value)> = threads.iter().map(|(rows, info)| (steps(rows), info)).collect();
+    let named_by = own.iter().flat_map(|row| named(row, info));
+    let theirs_named = theirs.iter().flat_map(|(rows, info)| {
+        rows.iter().flat_map(|row| named(row, info).into_iter().chain(touched(row).map(str::to_owned)))
+    });
+    let stays: BTreeSet<String> = named_by.chain(theirs_named).filter(|file| !seen.contains(file.as_str())).collect();
+    // Without Git the server doesn't look at the folder at all, and nobody knows what a command did. Also one that was
+    // stopped, which counts as an error, may have changed something.
+    let looked = own.iter().any(|row| row["snapshot"].is_object());
+    let ran = || {
+        own.iter().chain(theirs.iter().flat_map(|(rows, _)| rows)).flat_map(tools).any(|tool| tool["name"] == "shell")
+    };
     let nothing = seen.is_empty() && (!stays.is_empty() || !looked && ran());
     (stays, nothing)
+}
+
+/// The threads that were given work in `rows`, and theirs, with what they did since then. One that works in another folder,
+/// such as a copy of the project, has nothing to do with the files here.
+async fn threads(server: &Server, rows: &[Value], info: &Value) -> Result<Vec<Thread>, WireError> {
+    let since = rows.first().and_then(|row| row["time"]["created"].as_i64()).unwrap_or(0);
+    let named = |rows: &[Value]| -> Vec<String> {
+        let calls = rows.iter().flat_map(tools).filter(|tool| tool["name"] == "subagent");
+        calls.filter_map(|tool| tool["state"]["metadata"]["sessionID"].as_str().map(str::to_owned)).collect()
+    };
+    let (mut found, mut known) = (Vec::new(), HashSet::new());
+    let mut next = named(rows);
+    while let Some(id) = next.pop() {
+        if !known.insert(id.clone()) {
+            continue;
+        }
+        let session = match server.get(&format!("/api/session/{id}")).await {
+            Ok(mut answer) => answer["data"].take(),
+            // It was deleted, so nobody knows what it did.
+            Err(error) if matches!(error.kind, WireKind::Status { .. }) => continue,
+            Err(error) => return Err(error),
+        };
+        // All of them: none has an empty id.
+        let mut theirs = after(server, &id, "").await?;
+        theirs.retain(|row| row["time"]["created"].as_i64().is_none_or(|created| created >= since));
+        next.extend(named(&theirs));
+        if session["location"]["directory"] == info["location"]["directory"] {
+            found.push((theirs, session));
+        }
+    }
+    Ok(found)
 }
 
 /// The calls of tools in the step `row`.
@@ -485,7 +529,7 @@ mod tests {
     fn what_the_server_never_saw_change_does_not_go_back() {
         let info = json!({"location": {"directory": "/work"}});
         let found = |rows: &[Value]| {
-            let (files, nothing) = stays(rows, &info);
+            let (files, nothing) = stays(rows, &info, &[]);
             (files.into_iter().collect::<Vec<_>>().join(" "), nothing)
         };
         let known = step("1", "x", "y", &["a"], ("write", "a"));
@@ -509,8 +553,19 @@ mod tests {
         assert_eq!(found(&[without("write", "completed")]), ("a".into(), true));
         assert_eq!(found(&[without("write", "error")]), (String::new(), false), "it changed nothing");
         assert_eq!(found(&[without("shell", "completed")]), (String::new(), true), "nobody knows what it did");
+        assert_eq!(found(&[without("shell", "error")]), (String::new(), true), "it was stopped halfway");
         assert_eq!(found(&[without("read", "completed")]), (String::new(), false));
         assert_eq!(found(&[step("1", "x", "x", &[], ("shell", ""))]), (String::new(), false), "the server looked");
+        // A thread has steps of its own. What a step of the agent saw too goes back with that.
+        let thread = |rows: Vec<Value>| [(rows, info.clone())];
+        let both = |rows: &[Value], theirs: Vec<Value>| {
+            let (files, nothing) = stays(rows, &info, &thread(theirs));
+            (files.into_iter().collect::<Vec<_>>().join(" "), nothing)
+        };
+        let own = step("1", "x", "y", &["a", "seen"], ("write", "a"));
+        let theirs = ["seen", "b", "made by a command"].map(|file| step("2", "x", "y", &[file], ("shell", "")));
+        assert_eq!(both(std::slice::from_ref(&own), theirs.to_vec()), ("b made by a command".into(), false));
+        assert_eq!(both(&[], vec![without("shell", "completed")]), (String::new(), true), "without Git");
         // Whoever was told of one file wasn't told of another, nor that nothing goes back.
         let lost = |files: &[&str], nothing| Lost {
             stays: files.iter().map(|file| (*file).to_owned()).collect(),
