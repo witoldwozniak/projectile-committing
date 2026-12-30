@@ -48,6 +48,8 @@ pub(crate) struct Halts {
     cut_off: HashSet<String>,
     /// Sessions that should have gone to work on a message when the server ended, with that message.
     pub unread: HashMap<String, String>,
+    /// Messages that left an inbox since the connection was made, until the answer about those comes, which can be older.
+    out: Option<HashSet<String>>,
     /// What was read since the connection was made.
     read: HashSet<List>,
     looked: bool,
@@ -207,6 +209,7 @@ impl Opencode {
         self.halts.suspected = None;
         self.halts.cut_off.clear();
         self.halts.unread.clear();
+        self.halts.out = Some(HashSet::new());
         self.halts.no_network.clear();
         self.call(None, What::AllDetails { asked: self.sessions.now() });
     }
@@ -276,8 +279,9 @@ impl Opencode {
     }
 
     pub(super) fn learn_unread(&mut self, left: Vec<(String, String)>) {
+        let out = self.halts.out.take().unwrap_or_default();
         for (session, message) in left {
-            if self.sessions.get(&session).is_some_and(|info| self.rests(info)) {
+            if !out.contains(&message) && self.sessions.get(&session).is_some_and(|info| self.rests(info)) {
                 self.halts.unread.insert(session.clone(), message);
                 self.tell_session(&session);
             }
@@ -287,6 +291,7 @@ impl Opencode {
 
     /// `message` isn't in the inbox of `session` any more, or was put there again.
     pub(super) fn is_out(&mut self, session: &str, message: &str) {
+        self.halts.out.iter_mut().for_each(|out| _ = out.insert(message.to_owned()));
         if self.halts.unread.get(session).is_some_and(|unread| unread == message) {
             self.halts.unread.remove(session);
             self.tell_session(session);

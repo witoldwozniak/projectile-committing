@@ -387,7 +387,7 @@ fn section<H: ProjectsHost>(
     let shown = sessions.iter().filter(|id| open || stays(id));
     let rows = shown.map(|id| {
         let line = line(s, id, main, name == AWAY);
-        Line { el: line.el.transition(motion::arrive()), ..line }
+        Line { el: motion::unfolds(line.el), ..line }
     });
     let new = (name == CHANNELS).then(|| {
         look::icon_button(look, "new-channel", "New channel", &bits::PLUS).on_press(|s: &mut H, tx: &mut Tx| {

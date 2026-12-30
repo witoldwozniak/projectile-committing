@@ -217,8 +217,9 @@ pub(crate) fn put_aside<H: TextBoxHost>(s: &mut H, written: &Written) -> Result<
     })
 }
 
-/// Takes the draft `name` out of those that were put aside, and names its files that nobody has any more. `None`: another
-/// window has taken it already.
+/// The draft `name` of those that were put aside, and the names of its files that nobody has any more. It is taken out, unless
+/// one of its files can't be read now: that file goes with the last draft that names it, so [`drop_aside`] follows once
+/// another one does. `None`: another window has taken it already.
 pub(crate) fn take_aside<H: TextBoxHost>(s: &mut H, name: &str) -> Result<Option<(Written, Vec<String>)>, String> {
     let taken = change(s, |kept| {
         let written: Result<Written, String> = one(kept.aside.get(name)?);
@@ -231,21 +232,56 @@ pub(crate) fn take_aside<H: TextBoxHost>(s: &mut H, name: &str) -> Result<Option
     if !has_files {
         return Ok(Some((written, Vec::new())));
     }
-    let (mut left, mut lost) = (Vec::new(), Vec::new());
-    for mut file in std::mem::take(&mut written.files) {
-        let taken = take_stored(s, &mut file);
-        // One that can't be read may still be where it came from.
-        if fill(&mut file, &mut lost) {
-            left.push(file);
-        } else if let Err(why) = taken {
-            // The next try may read it, so the draft stays where it is.
-            return Err(format!("This draft can't be brought back now, and stays saved: {why}"));
-        }
-    }
-    written.files = left;
+    let mut lost = Vec::new();
+    written.files.retain_mut(|file| {
+        take_stored(s, file);
+        fill(file, &mut lost)
+    });
+    let stays = written.files.iter().any(Attached::is_unread);
     // Another window may have taken it meanwhile.
-    let is_ours = change(s, |kept| kept.aside.remove(name).is_some())?;
+    let is_ours =
+        change(s, |kept| if stays { kept.aside.contains_key(name) } else { kept.aside.remove(name).is_some() })?;
     Ok(is_ours.then_some((written, lost)))
+}
+
+/// The draft `name` that was put aside is in the text box of `session` now, with files that can't be read. Once it is kept
+/// there, it goes.
+pub(crate) fn drop_aside<H: TextBoxHost>(s: &mut H, session: &str, name: &str) -> Result<(), String> {
+    s.text_box_mut().keeping.note(session);
+    save(s);
+    match &s.text_box().keeping.failed {
+        Some(why) => Err(why.clone()),
+        None => change(s, |kept| _ = kept.aside.remove(name)),
+    }
+}
+
+/// Tries once more to read the files in the draft of `session` that couldn't be read. Returns whether one was, or is lost.
+pub(crate) fn read_again<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
+    let Some(mut draft) = s.text_box_mut().drafts.remove(session) else { return false };
+    let (mut lost, mut read) = (Vec::new(), false);
+    for files in draft.all_files() {
+        files.retain_mut(|file| {
+            let was = file.is_unread();
+            if was {
+                take_stored(s, file);
+            }
+            let stays = !was || fill(file, &mut lost);
+            read |= was && !file.is_unread();
+            stays
+        });
+    }
+    s.text_box_mut().drafts.insert(session.to_owned(), draft);
+    if !lost.is_empty() {
+        s.text_box_mut().keeping.note(session);
+        s.say(missing(&lost));
+    }
+    read
+}
+
+/// What to say when `files` can't go out, because one of them can't be read.
+pub(crate) fn unread(files: &[Attached]) -> Option<String> {
+    let name = &files.iter().find(|file| file.is_unread())?.name;
+    Some(format!("{name} can't be read now. The app goes on trying. To send the message without it, take it off."))
 }
 
 /// What has to be written.
@@ -256,6 +292,8 @@ pub(crate) struct Keeping {
     /// When it was last looked for drafts of windows that closed, and whether another window has some.
     looked: Option<f64>,
     others: bool,
+    /// When files that couldn't be read are tried again.
+    reads: Option<f64>,
     /// Drafts of others that this window took in. They are kept with its own from the next time on.
     taken: Vec<String>,
     /// Drafts that can't be read and were told of.
@@ -279,6 +317,7 @@ impl Default for Keeping {
             is_open: window::is_open,
             looked: None,
             others: false,
+            reads: None,
             taken: Vec::new(),
             told: BTreeSet::new(),
             changed: BTreeSet::new(),
@@ -298,12 +337,35 @@ impl Keeping {
     }
 }
 
+/// Tries now and then to read the files that couldn't be read. Returns whether one was.
+fn reads<H: TextBoxHost>(s: &mut H, now: f64, tx: &mut Tx) -> bool {
+    let state = s.text_box_mut();
+    let with = state.drafts.values_mut().filter_map(|draft| {
+        let is_unread = draft.all_files().flatten().any(|file| file.is_unread());
+        is_unread.then(|| draft.session.clone())
+    });
+    let with: Vec<String> = with.collect();
+    let due = state.keeping.reads.filter(|_| !with.is_empty());
+    // They were tried just before they came here.
+    let next = due.filter(|due| now < *due).unwrap_or(now + LOOK);
+    state.keeping.reads = (!with.is_empty()).then_some(next);
+    if with.is_empty() {
+        return false;
+    }
+    tx.wake_after(Duration::from_secs_f64(next - now));
+    if due.is_none_or(|due| now < due) {
+        return false;
+    }
+    with.iter().filter(|session| read_again(s, session)).count() > 0
+}
+
 /// Keeps what changed a moment ago. Returns whether something is drawn that wasn't.
 pub(crate) fn poll<H: TextBoxHost>(s: &mut H, tx: &mut Tx) -> bool {
     let now = s.clock();
     let keeping = &s.text_box().keeping;
     let due = keeping.looked.is_none_or(|looked| now >= looked + LOOK);
     let restored = due && restore(s);
+    let restored = reads(s, now, tx) || restored;
     let keeping = &s.text_box().keeping;
     // A window that is alone isn't woken for it. It looks when something happens in it.
     if let Some(looked) = keeping.looked.filter(|_| keeping.others) {
@@ -499,8 +561,7 @@ pub fn restore<H: TextBoxHost>(s: &mut H) -> bool {
     let mut lost = Vec::new();
     for (name, mut saved) in left {
         s.text_box_mut().keeping.taken.push(name);
-        // One that can't be read may still be where it came from. Otherwise it is told of below.
-        saved.all_files().for_each(|file| _ = take_stored(s, file));
+        saved.all_files().for_each(|file| take_stored(s, file));
         let session = saved.session.clone();
         let state = s.text_box_mut();
         state.keeping.note(&session);
@@ -541,15 +602,20 @@ pub(crate) fn missing(lost: &[String]) -> String {
     format!("These files of a draft couldn't be kept while the window was closed. Add them again: {names}")
 }
 
-/// Puts the content back into `file` from the file of its own.
-fn take_stored<H: TextBoxHost>(s: &H, file: &mut Attached) -> Result<(), String> {
-    if let (None, Some(name)) = (&file.file.data, &file.stored.0) {
-        file.file.data = s.kept_file(name)?;
+/// Puts the content back into `file` from the file of its own. When that can't be read now, it stays named. When it is
+/// gone, it doesn't.
+fn take_stored<H: TextBoxHost>(s: &H, file: &mut Attached) {
+    if let (None, Some(name)) = (&file.file.data, &file.stored.0)
+        && let Ok(found) = s.kept_file(name)
+    {
+        if found.is_none() {
+            file.stored = Stored(None);
+        }
+        file.file.data = found;
     }
-    Ok(())
 }
 
-/// Reads a file again that was kept by its path only. Returns whether it is here.
+/// Reads a file again whose content isn't here, from where it came from. Returns whether it is here, or may be read later.
 fn fill(file: &mut Attached, lost: &mut Vec<String>) -> bool {
     if file.file.data.is_some() {
         return true;
@@ -558,6 +624,7 @@ fn fill(file: &mut Attached, lost: &mut Vec<String>) -> bool {
     let read = file.path.as_ref().map(|path| FileHandle::from_path(path).read_bytes());
     match read {
         Some(Ok(bytes)) => file.file.data = Some(files::base64(&bytes)),
+        Some(Err(_)) | None if file.is_unread() => return true,
         Some(Err(_)) | None => lost.push(file.file.name.clone()),
     }
     file.file.data.is_some()

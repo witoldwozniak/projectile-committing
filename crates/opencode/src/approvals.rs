@@ -15,6 +15,7 @@ use crate::calls::refusal;
 use crate::files;
 use crate::going_back::EDITS;
 use crate::guard::Shared;
+use crate::kinds::Kinds;
 use crate::outdated::{self, Found};
 use crate::translate;
 
@@ -162,7 +163,10 @@ async fn whole(server: &Server, session: &str, approval: &Value) -> Rest {
 
 /// The call `id` in `message`, with what it would change in files.
 fn step(message: &Value, id: &str, about: &Value) -> Option<Step> {
-    let Message::Reply(reply) = translate::message(&parse_message(message)?) else { return None };
+    let Message::Reply(reply) = translate::message(&parse_message(message)?, &Kinds::of(std::slice::from_ref(message)))
+    else {
+        return None;
+    };
     let mut step = reply.steps().find(|step| step.id == id)?.clone();
     let changes = changes(about);
     if !changes.is_empty() {

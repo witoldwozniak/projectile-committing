@@ -30,7 +30,7 @@ The style follows Discord. The picture shows it.
 The window should feel alive. Motion shows where something came from, where it went and who is at work.
 
 - **Things turn into each other.** A file's card in the chat grows into its tab on the display and shrinks back into it. A thread opens out of its message, a menu out of its button. When chat and display swap, both glide across.
-- **A page comes from its button's side.** What is further down on the strip or in the list of channels comes from below, and what lies behind a page from the right. It is there from the first frame, so whoever clicks or types reaches it at once. What both screens have, such as the strip and the channels, stays still, and the strip's bar glides to the new button.
+- **A page comes from its button's side.** What is further down on the strip or in the list of channels comes from below, and what lies behind a page from the right. It is there from the first frame, so whoever clicks or types reaches it at once. What both screens have, such as the strip and the channels, stays still, and the strip's bar glides to the new button. In a conversation nothing that can be clicked moves by itself: only the messages glide in, and the text box, the cards, the heading and the channels stand in their place. A whole page may glide in, for at most a third of a second.
 - **Messages arrive.** A sent message flies from the text box to its place. A streamed answer grows smoothly and not line by line. A finished turn folds itself into its one line.
 - **Agents look present.** One that thinks, runs a command or waits for the user moves in a way of its own, small enough to ignore and clear enough to read from the channel list.
 - **What the user touches answers.** Icons, buttons and rows give way under the pointer. Reactions pop, a dragged icon pushes the others aside, and a merged change or a finished task gets a small celebration.
@@ -112,6 +112,19 @@ Everything runs on the user's computer, so agents could use whatever is installe
 - The setup is kept with the app's data and not in the project. So nothing private gets into a repository, and an agent can't give itself more rights by editing a file. A button writes the harmless lines into the project for others to use.
 
 These limits stop accidents. They are not a wall: they look at the command's text, and an agent with full access can get around them. An agent can also read every secret that its thread was given.
+
+#### Auto
+
+A fourth permission beside "Ask first", "Accept edits" and "Full access". Agents work without requests, and a small model looks at what could do harm before it runs ([why](decisions/0006-commands-see-everything-and-a-small-model-checks-them.md)).
+
+- **What comes first:** what the setup forbids or asks for. The small model can't lift it, and neither can a word in a message.
+- **What isn't checked:** reading, changes inside the project, and commands that the app knows only to look. Changes to what Git or OpenCode takes programs and settings from are checked.
+- **What it checks:** every other command and tool. It stops deleting what was there before and can't be brought back, sending private things out, running what was just downloaded, force pushes and discarding work that isn't committed, publishing and deploying, changes to the whole computer, and turning a guard off. The list is a file of its own, in words that a person can read and change.
+- **What it is told:** what the user wrote, and what the agent did and is about to do. Not what tools gave back, and not the agent's own reasons, so that a text in a file can't talk it into anything.
+- **When it stops something:** the agent hears why and can go another way. The chat shows it in one line with "Allow it". After three in a row, or twenty in a conversation, the user is asked instead.
+- **When it isn't sure, gives no clear answer or can't be reached:** the user is asked. Nothing runs unchecked.
+- **Which model:** the smallest one of a provider that is connected, and the settings let the user pick. What it uses stands in "Usage" as a line of its own.
+- It lowers the risk and is no wall. The page "Environment" says so.
 
 ### Provider, model and effort
 
@@ -400,7 +413,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 
 - Problem: the window needs conversations, live messages, requests, models and actions without knowing OpenCode.
 - Check: against a real OpenCode server with the stand-in model, tests start a session with a chosen model, stream a reply, queue a message, send one into a running turn, stop, answer an approval and a question, fork, go back to an earlier message and undo that, load a conversation of more than 80 messages in pages, start a session in each permission mode, go back with and without restoring files, add a message that the user didn't type with and without starting the agent, read usage, limits and how full a context is, tell a used-up limit from other failures and go on after it with the same or another provider, read the limits of a Claude and a ChatGPT subscription and the banked resets of the second from recorded answers, list new versions, and go on with an interrupted conversation after a server restart, also when that is switched off, in which case it waits for the user.
-- Scope: OpenCode only. No second harness. Each permission mode is a set of OpenCode's permission rules: ask first (before commands and changes), accept edits, or full access. There is no "Auto", because OpenCode has nothing like it.
+- Scope: OpenCode only. No second harness. Each permission mode is a set of OpenCode's permission rules: ask first (before commands and changes), accept edits, or full access. OpenCode has nothing like "Auto", so a plugin of ours does its checks.
 - Pointers: `opencode-kit`'s `client/wire.rs`; `crates/types/src/agents.rs` for the interface; `crates/opencode/README.md` for what is still refused; `crates/opencode/tests/live.rs`.
 - Carries out: OpenCode Server runs the agents.
 - Order: after Foundation.
