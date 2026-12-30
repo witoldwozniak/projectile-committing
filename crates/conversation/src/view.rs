@@ -27,8 +27,6 @@ const NEAR_TOP: f32 = 1500.0;
 const BEHIND: f32 = 400.0;
 /// How many steps of a turn are drawn before one asks for all of them.
 const STEPS: usize = 40;
-/// How long a new word takes to appear, in seconds.
-const WORD: f32 = 0.18;
 /// Names what the menu of selected words adds.
 const MORE: &str = "more";
 /// The widest that a card gets.
@@ -590,14 +588,13 @@ fn words<H: ConversationHost>(s: &H, d: &Drawing, id: &str, original: &str, live
             let words = said_in::<H>(d, id, text);
             std::iter::once(drawn(d, words)).chain(disguised(look, text)).collect()
         }
-        None => std::iter::once(markdown::<H>(d, id, original, live)).chain(disguised(look, original)).collect(),
+        None => std::iter::once(markdown(s, d, id, original, live)).chain(disguised(look, original)).collect(),
     }
 }
 
-fn markdown<H: ConversationHost>(d: &Drawing, id: &str, words: &str, live: bool) -> El {
+fn markdown<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str, live: bool) -> El {
     let view = said_in::<H>(d, id, words).streaming(live);
-    let view = if live { view.reveal(WORD) } else { view };
-    drawn(d, view)
+    drawn(d, s.conversation().room(&d.session).pace.fade(id, live, s.clock()).into_iter().fold(view, Markdown::reveal))
 }
 
 /// Each text would be a selection of its own. Without that, one goes on across messages.
@@ -1476,7 +1473,7 @@ fn compaction_row<H: ConversationHost>(s: &H, d: &Drawing, one: &Compaction) -> 
         });
     let inside = room
         .draws(&key)
-        .then(|| el().w_full().pl(space::MESSAGE - space::L).child(markdown::<H>(d, &one.id, &one.summary, false)));
+        .then(|| el().w_full().pl(space::MESSAGE - space::L).child(markdown(s, d, &one.id, &one.summary, false)));
     let row = col().key(format!("message-{}", one.id)).w_full().px(space::L).py(space::XS);
     row.child(line).child(fold(format!("inside-{key}"), open, inside))
 }

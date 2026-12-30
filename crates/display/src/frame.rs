@@ -335,7 +335,9 @@ fn content<H: DisplayHost>(s: &H, session: &str, tab: Option<&str>, item: &Item)
     let closed = tab.is_some_and(|tab| s.display().canvases.is_closed(session, tab)).then(|| {
         told(s.look(), "The agent closed this. It stays because you were in it, until you close it.").key("closed")
     });
-    let content = col().w_full().h_full().children(closed).child(content.grow(1.0).min_h(0.0));
+    // With a key of its own, it stays the same when the line comes, and keeps the keyboard.
+    let content = col().key("shown").w_full().grow(1.0).min_h(0.0).child(content);
+    let content = col().w_full().h_full().children(closed).child(content);
     shown::placed::<H>(content, shown::key(session, tab))
 }
 
