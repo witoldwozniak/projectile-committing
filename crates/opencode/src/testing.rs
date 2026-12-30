@@ -208,6 +208,11 @@ impl Opencode {
         self.outstanding()
     }
 
+    /// Whether work goes on after a restart. `None`: the window hasn't said it.
+    pub fn goes_on(&self) -> Option<bool> {
+        self.halts.go_on
+    }
+
     /// It's time to ask again for what wasn't answered.
     pub fn alarm_rings(&mut self) {
         self.ask_again();

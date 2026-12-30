@@ -11,12 +11,14 @@ mod keyboard;
 mod keys;
 mod larger;
 mod launch;
+mod memory;
 mod missing;
 mod no_github;
 mod notice;
 mod parts;
 mod right_click;
 mod setting_up;
+mod starting;
 mod stopping;
 mod team;
 mod unsaved;
@@ -44,6 +46,7 @@ fn main() -> ExitCode {
     if pdf::is_reader() {
         return pdf::read_for_the_window();
     }
+    memory::goes_back();
     let args = rune::extra_args();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{}", launch::USAGE);
@@ -64,6 +67,10 @@ fn main() -> ExitCode {
     }
     if let Some(works) = stopping::asked(args) {
         stopping::ask(works);
+        return ExitCode::SUCCESS;
+    }
+    if starting::asked(args) {
+        starting::open();
         return ExitCode::SUCCESS;
     }
     if setting_up::asked(args) {

@@ -120,9 +120,15 @@ afterEach(async () => {
 
 function program(name: string, script: string) {
 	const path = join(home, "bin", name)
+	// The window that says what a slow start waits for writes down what it hears. It has a button when a test wants that.
+	const starting = `if [ "$1" = --starting ]; then
+		if [ -e "$HOME/closes" ]; then exit; fi
+		[ ! -e "$HOME/skips" ] || { rm "$HOME/skips"; sleep 0.5; echo without; }
+		cat >> "$HOME/starting"; exit 14
+	fi\n`
 	// Those that the team tells the password hear it as they start.
 	const hears = script.includes("$OPENCODE_SERVER_PASSWORD") ? '[ -z "$PROJECTILE_COMMITTING_PASSWORD_BY_INPUT" ] || read -r OPENCODE_SERVER_PASSWORD\n' : ""
-	writeFileSync(path, `#!/bin/sh\n${hears}${script}\n`)
+	writeFileSync(path, `#!/bin/sh\n${name === "projectile-committing" ? starting : ""}${hears}${script}\n`)
 	chmodSync(path, 0o755)
 }
 
@@ -685,11 +691,65 @@ test("a server that can't be started again says why", async () => {
 	await until("the next server", () => saidOfServer().at(-1) === "back")
 }, 60_000)
 
-test("a second click during the start opens a second window", async () => {
+test("however often somebody clicks during the start, one window opens", async () => {
 	start("--desktop")
 	await until("the socket", () => existsSync(join(home, ".local/share/projectile-committing/control.sock")))
+	for (let click = 0; click < 3; click++) expect(await start("--desktop").exited).toBe(0)
+	await until("the window", () => windows().length === 1)
+	await Bun.sleep(1000)
+	expect(windows().length).toBe(1)
+})
+
+/** What the window heard that says what the start waits for. */
+const steps = () => written("starting").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)).map((line) => line.step ?? line)
+
+test("a start that waits for Proton Pass says so soon, and goes on without it when the user wants that", async () => {
+	program("pass-cli", `echo "$*" >> "$HOME/asked"; exec sleep 60`)
+	writeFileSync(join(home, "skips"), "")
+	const began = Date.now()
+	start("--desktop")
+	await until("the word", () => steps().length > 0)
+	expect(Date.now() - began).toBeLessThan(3000)
+	expect(steps()[0]).toEqual({ says: expect.stringContaining("Proton Pass"), without: "Go on without it" })
+	await until("the window", () => windows().length === 1)
+	// The second item isn't asked for any more.
+	expect(written("asked").trim().split("\n").length).toBe(1)
+	expect(steps().at(-1)).toEqual({ says: "The agents get ready." })
+})
+
+test("Proton Pass has one limit for all that is asked there", async () => {
+	program("pass-cli", `echo "$*" >> "$HOME/asked"; exec sleep 60`)
+	program("projectile-committing", `echo "$PROJECTILE_COMMITTING_NO_GITHUB" >> "$HOME/windows"; exec sleep 60`)
+	start("--desktop", { PROJECTILE_COMMITTING_PASS_MS: "1000" })
+	await until("the window", () => windows().length === 1)
+	expect(written("asked").trim().split("\n").length).toBe(1)
+	expect(windows()[0]).toContain("Proton Pass didn't answer in time")
+})
+
+test("closing the window that says what a start waits for ends it", async () => {
+	program("pass-cli", "exec sleep 60")
+	writeFileSync(join(home, "closes"), "")
+	expect(await Promise.race([start("--desktop").exited, Bun.sleep(10_000)])).toBe(0)
+	expect([windows(), written("problems"), await serverRuns()]).toEqual([[], "", false])
+})
+
+test("a click while the app is set up brings that window to the front", async () => {
+	rmSync(join(home, ".gitconfig"))
+	writeFileSync(join(home, "set-up"), 'read line; echo "$line" > "$HOME/front"; exit 0')
+	const team = start("--desktop")
+	await until("the window", () => written("setups") !== "")
 	expect(await start("--desktop").exited).toBe(0)
-	await until("both windows", () => windows().length === 2)
+	expect(await team.exited).toBe(0)
+	expect(written("front")).toBe('"front"\n')
+})
+
+test("a first start without the internet says that it is needed once", async () => {
+	rmSync(project(), { recursive: true })
+	// Git says nothing for minutes when nobody answers.
+	program("git", `case "$*" in *clone*) exec sleep 60;; esac; exec ${Bun.which("git")} "$@"`)
+	expect(await Promise.race([start("--desktop", { HTTPS_PROXY: "http://127.0.0.1:1", https_proxy: "http://127.0.0.1:1", NO_PROXY: "", no_proxy: "" }).exited, Bun.sleep(20_000)])).toBe(1)
+	expect(written("problems")).toStartWith("The first start needs the internet once")
+	expect(existsSync(project())).toBe(false)
 })
 
 test("a problem during a start from the app menu gets a window of its own", async () => {
@@ -1493,6 +1553,7 @@ function version(name: string, where: "app" | "next", does = "") {
 	mkdirSync(join(folder, "bin"))
 	writeFileSync(join(folder, "bin/projectile-committing"), `#!/bin/sh
 	if [ "$1" = --problem ]; then printf '%s\n' "$2" >> "$HOME/problems"; exit; fi
+	if [ "$1" = --starting ]; then cat >> "$HOME/starting"; exit 14; fi
 	if [ "$1" = --setup ]; then echo x >> "$HOME/setups"; . "$HOME/set-up"; fi
 	echo "${name} $(printf %s "$PROJECTILE_COMMITTING_SAYS" | tr '\\n' ' ')" >> "$HOME/versions"
 	echo $PPID > "$HOME/team-of-${name}"

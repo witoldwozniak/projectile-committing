@@ -63,6 +63,7 @@ fn alone(command: String) -> Runtime<Window> {
         part,
         waker: Some(std::sync::Arc::new(|| {})),
         start,
+        lines: None,
     };
     let mut drawn = window().with_state(state).headless_runtime(SIZE, Env::new(true, 1.0));
     drawn.update(|s, _| setup::check(s));
