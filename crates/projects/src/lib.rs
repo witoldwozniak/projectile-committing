@@ -11,6 +11,7 @@ mod columns;
 mod doing;
 mod finder;
 mod first;
+mod general;
 mod home;
 mod icons;
 pub mod kept;
@@ -31,6 +32,7 @@ mod usage;
 mod waits;
 mod work;
 
+use host::keys::{self, Shortcut};
 use host::{Host, Place, Scene};
 use look::size;
 use rune::{El, Key, KeyEvent, Tx, row};
@@ -44,6 +46,7 @@ pub use channels::view as channels;
 pub use columns::{BOTH, COLUMNS, alone, heading, is_in_display, one, swap, typing_in_display, view as columns};
 pub use doing::{going_on, working};
 pub use finder::{Mode, Offered, open as open_finder};
+pub use general::{may_begin, may_begin_afresh, starts_as};
 pub use icons::{
     all_chosen as chosen_pictures, chose as chose_picture, found as found_icon, icon, show_chosen as show_picture,
 };
@@ -89,12 +92,15 @@ pub struct State {
     share: Option<f32>,
     /// Less motion is asked for, by the system or by the setting. The window says so with each frame.
     still: std::cell::Cell<bool>,
-    /// The window has no room for the channels beside a session. It says how wide it is with each frame.
+    /// The channels don't stand beside a session: the window has no room for them, or the user hid them. It says how wide it is
+    /// with each frame.
     narrow: std::cell::Cell<bool>,
+    /// The user hid them, also where there is room.
+    hidden: bool,
     /// In such a window, the channels lie over this session.
     channels_over: Option<Place>,
-    /// They closed with a click on this channel, and until then, on the window's clock, a second one renames it.
-    clicked: Option<(String, f64)>,
+    /// The click on a channel that closed them.
+    clicked: Option<channels::Clicked>,
     /// Until when chat and display are covered, on the window's clock.
     covered: Option<f64>,
     /// How far the strip and the channels are scrolled.
@@ -136,6 +142,9 @@ pub trait ProjectsHost: Host {
     fn projects(&self) -> &State;
     fn projects_mut(&mut self) -> &mut State;
 
+    /// Does what this key of the display does. The palette offers it too.
+    fn press(&mut self, _key: Shortcut, _tx: &mut Tx) {}
+
     /// Whether the window has the focus, so that the user sees what is on it.
     fn focused(&self) -> bool;
 
@@ -152,6 +161,10 @@ pub trait ProjectsHost: Host {
 
     /// Shows a duel, to choose in it or to help an attempt. The "Duel" part does it.
     fn open_duel(&mut self, duel: &str, tx: &mut Tx);
+
+    /// Whether `session` is the main channel of its project, or will be once it begins: only the Coordinator answers there, and
+    /// it can't be archived. `None`: nobody knows that the harness has a Coordinator. The "Text box" part says it.
+    fn leads(&self, session: &str) -> Option<bool>;
 
     /// The conversations of the project in the folder `home` that the harness hasn't heard of and that hold something
     /// the person wrote, the latest first.
@@ -216,20 +229,6 @@ pub fn waiting_words<H: ProjectsHost>(s: &H) -> Option<String> {
         (n, false) => Some(format!("{n} need you")),
         (n, true) => Some(format!("{n} or more need you")),
     }
-}
-
-/// What the first conversation of a project is called.
-const FIRST: &str = "general";
-
-/// What the conversation `session` will be called, when nothing was sent from it yet and it is the first of its project. Those
-/// that the user put away don't count.
-pub fn starts_as<H: ProjectsHost>(s: &H, session: &str) -> Option<String> {
-    let store = s.store();
-    if !s.listed() || store.session(session).is_some() {
-        return None;
-    }
-    let others = store.conversations(doing::home_of(s, session)?);
-    others.iter().all(|info| doing::was_put_away(s, info)).then(|| FIRST.to_owned())
 }
 
 /// The conversation that stands on top of the channels of the project in the folder `home`, and the others below it.
@@ -365,7 +364,7 @@ pub fn open<H: ProjectsHost>(s: &H) -> Option<String> {
         Place::Session(session) | Place::Message(tracker::MessageRef { session, .. }) => {
             doing::home_of(s, &session).map(str::to_owned)
         }
-        Place::Project(home) | Place::New(home) => Some(home),
+        Place::Project(home) | Place::New(home) | Place::Afresh(home) => Some(home),
         Place::Home
         | Place::Request(_)
         | Place::Usage
@@ -382,9 +381,21 @@ use open as home_open;
 /// fold, and a button in the heading lays them over the session.
 pub fn beside<H: ProjectsHost>(s: &H, width: f32) -> f32 {
     let room = width - STRIP - CHANNELS;
-    let narrow = room < BOTH;
+    let narrow = s.projects().hidden || room < BOTH;
     s.projects().narrow.set(narrow);
     if narrow { width - STRIP } else { room }
+}
+
+/// Hides the channels beside the session, or shows them again. Without room for them there, they come and go over it.
+fn toggle_channels<H: ProjectsHost>(s: &mut H) {
+    let place = s.place();
+    let state = s.projects_mut();
+    if state.hidden || !state.narrow.get() {
+        state.hidden = !state.hidden;
+        state.channels_over = None;
+    } else {
+        state.channels_over = if state.channels_over.as_ref() == Some(&place) { None } else { Some(place) };
+    }
 }
 
 /// Whether the folded channels lie over the session. They go once another one is open.
@@ -463,7 +474,7 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
         words += &format!(" Write to #{} instead.", s.name(&root));
     }
     let back = (root != session && !open && s.store().session(&root).is_some()).then(|| {
-        look::button(look, "to-coordinator", "Open the conversation")
+        look::button(look, "to-coordinator", "Open the channel")
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(root.clone()), tx))
     });
     let bar = row()
@@ -521,6 +532,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
         s.projects_mut().channels_over = None;
     }
     changed |= channels::poll(s, tx);
+    changed |= general::poll(s, tx);
     changed |= icons::give_colors(s);
     changed |= icons::poll(s);
     changed |= timeline::poll(s, tx);
@@ -585,18 +597,22 @@ fn read_thread<H: ProjectsHost>(s: &mut H) -> bool {
 pub fn key<H: ProjectsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let talks = matches!(s.place(), Place::Session(_));
     // What is behind the palette or a menu doesn't move.
-    let open = s.projects().finder.is_some() || s.projects().menu.is_some();
-    if open && !ev.is_command('k') && !ev.is_command('f') {
+    let covered = s.projects().finder.is_some() || s.projects().menu.is_some();
+    let is = |keys: &[Shortcut]| keys.iter().any(|key| key.is(ev, tx));
+    let (commands, searches) = (is(&[keys::PALETTE, keys::HELP, keys::COMMANDS]), is(&[keys::SEARCH, keys::GO_TO]));
+    if covered && !commands && !searches {
         return false;
     }
-    if ev.is_command('k') {
+    if commands {
         finder::open(s, Mode::Commands, tx);
-    } else if ev.is_command('f') {
+    } else if searches {
         finder::open(s, Mode::Search, tx);
-    } else if ev.is_command(',') {
+    } else if keys::SETTINGS.is(ev, tx) {
         s.go(Place::Settings, tx);
-    } else if ev.is_command('\\') && talks {
+    } else if keys::SWAP.is(ev, tx) && talks {
         columns::swap(s, tx);
+    } else if keys::CHANNELS.is(ev, tx) && open(s).is_some() {
+        toggle_channels(s);
     } else if ev.mods.alt && matches!(ev.key, Key::Up | Key::Down) && talks {
         next_channel(s, ev.key == Key::Up, tx);
     } else {

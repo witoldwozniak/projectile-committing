@@ -1788,7 +1788,13 @@ fn rewinding_gives_back_the_files_of_the_message_with_its_words() {
 /// Refuses the last command, because it would overwrite files.
 fn overwrites(drawn: &mut Runtime<Window>, files: &[&str], unclear: &[&str]) {
     let own = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
-    let why = Refusal::Overwrites { why: "Files.".into(), files: own(files), unclear: own(unclear) };
+    let why = Refusal::Overwrites {
+        why: "Files.".into(),
+        files: own(files),
+        unclear: own(unclear),
+        stays: Vec::new(),
+        nothing: false,
+    };
     let ticket = Ticket(drawn.state.done.len() as u64);
     drawn.update(|s, tx| tell(s, Update::Refused { ticket, why }, tx));
     run(drawn, 60);
@@ -1796,6 +1802,40 @@ fn overwrites(drawn: &mut Runtime<Window>, files: &[&str], unclear: &[&str]) {
 
 fn back(files: bool, overwrite: bool) -> Done {
     Done::Sent(Command::Rewind { session: ROOM.into(), to: "m08".into(), files, overwrite })
+}
+
+/// The user would believe that they are back, and the next message makes it final.
+#[test]
+fn what_does_not_go_back_is_said_before_the_step() {
+    let asked = |stays: &[&str], files: &[&str], nothing: bool| {
+        let mut drawn = all_of_m08();
+        click(&mut drawn, "do-rewind-m08");
+        run(&mut drawn, 60);
+        click(&mut drawn, "rewind-files");
+        let own = |all: &[&str]| all.iter().map(|file| (*file).to_owned()).collect();
+        let (files, stays) = (own(files), own(stays));
+        let why = Refusal::Overwrites { why: "Files.".into(), files, unclear: Vec::new(), stays, nothing };
+        drawn.update(|s, tx| tell(s, Update::Refused { ticket: Ticket(1), why }, tx));
+        run(&mut drawn, 60);
+        let shown = words(&mut drawn);
+        (drawn, shown)
+    };
+    let overwrite = format!("overwrite-{ROOM}");
+    let (mut drawn, shown) = asked(&["local.env"], &[], false);
+    assert!(shown.contains("Some file changes can't be undone") && shown.contains("local.env"), "{shown}");
+    assert!(shown.contains("Undo the other files") && !shown.contains("Overwrite the files"), "{shown}");
+    show_for(&mut drawn, 0.6);
+    click(&mut drawn, &overwrite);
+    assert_eq!(drawn.state.done.last(), Some(&back(true, true)));
+    let (_, shown) = asked(&["local.env"], &["a.rs"], false);
+    assert!(shown.contains("Overwrite the files") && shown.contains("These files stay as they are now"), "{shown}");
+    // Nothing can be taken back, so that isn't offered.
+    let (drawn, shown) = asked(&["a.txt"], &[], true);
+    assert!(
+        shown.contains("The file changes can't be undone") && shown.contains("Keep the files as they are"),
+        "{shown}"
+    );
+    assert!(!has(&drawn, &overwrite));
 }
 
 /// Draws the next frame and puts it on the screen, which a window does by itself.
@@ -1850,7 +1890,7 @@ fn files_are_overwritten_only_after_a_yes() {
         "Cancel",
         "Only the messages",
         "Overwrite the files",
-        "You changed these since",
+        "Changed since",
         "src/map.rs",
         "You or the agent changed these since",
         "Cargo.lock",
@@ -1884,7 +1924,13 @@ fn files_are_overwritten_only_after_a_yes() {
 fn a_question_about_files_that_goes_unanswered_is_said() {
     let said = |drawn: &Runtime<Window>| drawn.state.done.last() == Some(&Done::Said("Files.".into()));
     let refused = |ticket| {
-        let why = Refusal::Overwrites { why: "Files.".into(), files: Vec::new(), unclear: Vec::new() };
+        let why = Refusal::Overwrites {
+            why: "Files.".into(),
+            files: Vec::new(),
+            unclear: Vec::new(),
+            stays: Vec::new(),
+            nothing: false,
+        };
         Update::Refused { ticket: Ticket(ticket), why }
     };
     let mut drawn = asked(&["src/map.rs"], &[]);
@@ -2396,7 +2442,7 @@ fn a_program_and_an_unknown_agent_do_not_pass_for_somebody_else() {
         assert!(shown(By::Program(name.into())).contains("Sent from another program"));
     }
     let agent = shown(By::Agent("ses_nobody_knows".into()));
-    assert!(agent.lines().any(|line| line == "An agent") && !agent.contains("New conversation"), "{agent}");
+    assert!(agent.lines().any(|line| line == "An agent") && !agent.contains("New channel"), "{agent}");
     // Where only words name it, they say what it is.
     let by = Author::Program("you".into());
     let s = with(Look::dark(), vec![user("m1", 1, "Hello.")], vec![reaction("r1", by, "m1", "👍")]);

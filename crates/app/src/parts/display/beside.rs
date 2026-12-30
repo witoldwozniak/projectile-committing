@@ -167,6 +167,29 @@ fn a_question_where_somebody_types_loses_no_word_and_answers_nothing() {
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), (String::new(), "Hello \nto\nall of you".into()));
 }
 
+/// They click "Send" just as the request comes, and go on writing.
+#[test]
+fn a_click_on_a_request_that_has_just_come_costs_no_letter_and_allows_nothing() {
+    for count in 1..6 {
+        for chat in [HERE, THERE] {
+            let mut drawn = as_it_runs(THERE);
+            clicks(&mut drawn, &in_text_box(chat));
+            types(&mut drawn, "wri");
+            hears(&mut drawn, chat, "permission.asked", approval(chat));
+            for _ in 0..count {
+                clicks(&mut drawn, &format!("once-per_{chat}"));
+            }
+            drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+            for word in ["ting", " ", "on"] {
+                types(&mut drawn, word);
+                drawn.state.approvals.state.shown_for(approvals::TOO_SOON);
+            }
+            assert!(!drawn.state.store.answering(&format!("per_{chat}")), "{count} clicks");
+            assert_eq!(text(&drawn, chat), "writing on", "{count} clicks");
+        }
+    }
+}
+
 /// The request came behind it, so nothing had the keyboard when it closed.
 #[test]
 fn when_the_search_closes_over_a_request_words_go_on_in_the_draft() {
@@ -2199,7 +2222,7 @@ fn a_request_that_comes_back_takes_no_place_from_an_answer() {
     assert!(drawn.find(&format!("once-per_{THREAD}")).is_some(), "then it is its turn");
 }
 
-/// Where they typed before they answered has a card by now, so they go on in the main chat. That card goes later.
+/// They answer in the main chat and go on writing there, while a card stands where they typed before. That card goes later.
 #[test]
 fn a_text_box_that_got_no_keyboard_takes_none_when_its_card_goes() {
     let mut drawn = as_it_runs(THERE);
@@ -2216,6 +2239,8 @@ fn a_text_box_that_got_no_keyboard_takes_none_when_its_card_goes() {
         crate::parts::approvals::hear(s, &over, tx);
     });
     frames(&mut drawn);
+    // The clicks on the card left the keyboard where it was.
+    clicks(&mut drawn, &in_text_box(HERE));
     types(&mut drawn, "one");
     let there = text(&drawn, THERE);
     hears(&mut drawn, THERE, "form.replied", json!({"id": "frm_1"}));
@@ -2790,4 +2815,126 @@ fn a_tab_that_its_agent_closed_keeps_the_keyboard() {
     assert!(host::words(&mut drawn).contains("The agent closed this."));
     let keyboard = has_keyboard(&drawn);
     assert!(keyboard.as_ref().is_some_and(|(path, _)| path.ends_with("terminal-pty_1")), "{keyboard:?}");
+}
+
+fn shortcut(drawn: &mut Runtime<App>, key: host::keys::Shortcut) {
+    use host::keys;
+    let (letter, shift) = match key {
+        keys::TERMINAL => ('`', false),
+        keys::NEW_TERMINAL => ('~', true),
+        keys::CHANGES => ('g', true),
+        keys::FILES => ('e', true),
+        keys::ADDRESS => ('b', true),
+        keys::COMMANDS => ('p', true),
+        keys::GO_TO => ('p', false),
+        keys::CLOSE => ('w', false),
+        keys::CHANNELS => ('b', false),
+        keys::PALETTE => ('k', false),
+        other => unreachable!("{other:?}"),
+    };
+    let key = KeyEvent { key: Key::Command(letter), mods: Mods { ctrl: true, cmd: true, shift, ..Mods::NONE } };
+    drawn.key(key.clone());
+    drawn.key_up(key);
+    frames(drawn);
+}
+
+/// They write a message, go to the terminal with its key, and back with the same. Each letter is where they were.
+#[test]
+fn the_key_for_the_terminal_leads_there_and_back() {
+    use host::keys;
+    let (mut drawn, asked) = window(THERE, "/work");
+    drawn.on_key = Some(crate::on_key);
+    drawn.poll = Some(App::poll);
+    let one = types::agents::Terminal {
+        id: "pty_1".into(),
+        name: "Terminal 1".into(),
+        named: true,
+        runs: true,
+        ..Default::default()
+    };
+    let update = types::Update::Terminals { session: HERE.into(), terminals: vec![one] };
+    drawn.update(|s, tx| {
+        s.store.apply(update.clone());
+        super::hear(s, &update, tx);
+    });
+    let item = json!({"kind": "terminal", "name": "Terminal 1", "id": "pty_1"});
+    let tab = json!({"id": "7", "item": item, "by": "user", "shown": 8});
+    let chat = json!({"id": "1", "item": {"kind": "chat", "session": THERE}, "by": "user", "shown": 1});
+    canvas(&mut drawn, 8, json!([{"open": "1", "tabs": [chat, tab]}]));
+    let in_terminal =
+        |drawn: &Runtime<App>| has_keyboard(drawn).is_some_and(|(path, _)| path.contains("terminal-pty_1"));
+    for from in [HERE, THERE] {
+        clicks(&mut drawn, &in_text_box(from));
+        types(&mut drawn, "one");
+        shortcut(&mut drawn, keys::TERMINAL);
+        assert!(in_terminal(&drawn), "{from}: {:?}", has_keyboard(&drawn));
+        types(&mut drawn, "ls");
+        // What a program can use goes to it.
+        asked.take(&drawn.state.agents);
+        for key in [keys::PALETTE, keys::GO_TO, keys::CHANNELS, keys::CLOSE] {
+            shortcut(&mut drawn, key);
+        }
+        assert!(in_terminal(&drawn) && !::projects::is_open(&drawn.state));
+        let asks = asked.take(&drawn.state.agents);
+        assert!(!asks.iter().any(|one| one.contains(" close ")), "{asks:?}");
+        shortcut(&mut drawn, keys::TERMINAL);
+        types(&mut drawn, "two");
+        assert_eq!(text(&drawn, from), "onetwo", "{from}: {:?}", has_keyboard(&drawn));
+        canvas(&mut drawn, 9, json!([{"open": "1", "tabs": [chat, tab]}]));
+    }
+    // The palette opens from there with its other key.
+    shortcut(&mut drawn, keys::TERMINAL);
+    shortcut(&mut drawn, keys::COMMANDS);
+    assert!(::projects::is_open(&drawn.state));
+}
+
+/// None of the keys closes the window, writes a letter or sends a message.
+#[test]
+fn the_keys_of_the_window_write_nothing() {
+    use host::keys;
+    let (mut drawn, asked) = window(THERE, "/work");
+    drawn.on_key = Some(crate::on_key);
+    drawn.poll = Some(App::poll);
+    frames(&mut drawn);
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "one");
+    let says = |asked: &Asked, drawn: &mut Runtime<App>, key| {
+        asked.take(&drawn.state.agents);
+        shortcut(drawn, key);
+        asked.take(&drawn.state.agents).into_iter().filter(|one| one.starts_with("display ")).collect::<Vec<_>>()
+    };
+    assert!(says(&asked, &mut drawn, keys::CHANGES).iter().any(|one| one.contains("last_commit")));
+    assert!(says(&asked, &mut drawn, keys::FILES).iter().any(|one| one.contains("folder")));
+    assert!(says(&asked, &mut drawn, keys::CLOSE).iter().any(|one| one.contains(" close ")));
+    types(&mut drawn, "two");
+    assert_eq!(text(&drawn, HERE), "onetwo", "the keyboard stays");
+    // The list of channels goes and comes back.
+    assert!(drawn.find("channel-list").is_some());
+    shortcut(&mut drawn, keys::CHANNELS);
+    assert!(drawn.find("channel-list").is_none() && drawn.find("show-channels").is_some());
+    shortcut(&mut drawn, keys::CHANNELS);
+    assert!(drawn.find("channel-list").is_some());
+    shortcut(&mut drawn, keys::ADDRESS);
+    assert!(
+        has_keyboard(&drawn).is_some_and(|(path, _)| path.contains("display-address")),
+        "{:?}",
+        has_keyboard(&drawn)
+    );
+    // On Home there is no display, and nothing is taken from anybody.
+    drawn.update(|s, tx| s.open_start(tx));
+    frames(&mut drawn);
+    for key in [keys::CHANGES, keys::TERMINAL, keys::NEW_TERMINAL, keys::CLOSE, keys::ADDRESS] {
+        assert_eq!(says(&asked, &mut drawn, key), Vec::<String>::new());
+    }
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("onetwo".into(), String::new()));
+}
+
+/// `docs/window.md` names each key as it is.
+#[test]
+fn the_keys_are_written_down() {
+    let docs = include_str!("../../../../../docs/window.md");
+    for (key, says, _) in host::keys::ALL {
+        let shown = key.shown();
+        assert!(docs.contains(&format!("`{shown}`")) || docs.contains(&format!("``{shown} ``")), "{shown} ({says})");
+    }
 }

@@ -107,13 +107,16 @@ pub fn code(look: &Look, words: &str) -> El {
 }
 
 /// A button. `press` is `None` while it can't be used.
+///
+/// A click never brings the keyboard to it, whether it counts or not: whoever goes on writing would press it with their next
+/// space. Only Tab goes there.
 pub fn button<H: ApprovalsHost>(
     look: &Look,
     key: String,
     says: &str,
     press: Option<impl Fn(&mut H, &mut Tx) + 'static>,
 ) -> El {
-    let button = look::wrapping_button(look, &key, says);
+    let button = look::wrapping_button(look, &key, says).preserve_focus_on_press(true);
     match press {
         Some(press) => button.press_scale(motion::PRESSED).on_press(press).on_pressing_change(|s: &mut H, on, _| {
             let now = s.approvals().now();
@@ -244,6 +247,8 @@ impl Pick<'_> {
             .px(space::S)
             .py(space::XS)
             .min_h(look.row)
+            // As for [`button`].
+            .preserve_focus_on_press(true)
             .radius(corner::ROW)
             .fill(if self.on { look.selected } else { look.sunken })
             .motion(motion::TOUCH)

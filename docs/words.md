@@ -28,6 +28,8 @@ and add a word here before you use a new one.
 | **finished** | It is done | is through |
 | **archive** and **restore** | Out of the list, with everything kept, and back again | put away, bring back |
 | **delete** | Gone for good | take away |
+| **trash** | Where files are for a week after you or the app threw them away. "Undo" or "Temporary files" restores them until then | bin |
+| **discard** | The file is as in the last commit again, and what you had is in the trash | revert, take back |
 | **undo** | Makes what was done undone | take back |
 | **limit** and **reset** | How much a provider lets you use, and when it begins at zero again | quota, renew |
 | **AI provider** | A service whose models the agents use, and the page where you connect it. "Provider" for a single one | account, model provider |

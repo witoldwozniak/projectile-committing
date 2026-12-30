@@ -44,7 +44,7 @@ mod tests;
 mod window;
 mod written;
 
-pub use choice::now as choice;
+pub use choice::{leads, now as choice};
 pub use draft::{Draft, Known, Picked, Unsent};
 pub use keep::{Broken, restore, save};
 pub use menu::{Kind, is_open, open};
@@ -162,6 +162,9 @@ enum Asked {
     Fork { from: String },
     /// If the harness refuses, what was written comes back as a message of its own.
     Rewrite { session: String, written: Written },
+    /// Once it isn't in the queue any more, what was written comes back. If the harness refuses, it is where it was, or the
+    /// agent has read it.
+    Withdraw { session: String, written: Written },
     /// If files of the person would be overwritten, they are asked.
     Rewind { session: String, to: String },
 }
@@ -217,6 +220,11 @@ pub trait TextBoxHost: Host {
         part: &str,
         change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
     ) -> Result<T, String>;
+
+    /// Whether the harness has said which conversations there are.
+    fn knows_all(&self) -> bool {
+        true
+    }
 
     /// Whether the user can only answer in `session`, because somebody else says who works there and with what: the agent,
     /// the model, the effort and the mode stay as they are, and so does what was said.
@@ -548,10 +556,20 @@ fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
             .on_press(move |s: &mut H, tx: &mut Tx| open(s, &here, kind.clone(), tx))
     };
     let agents = choice::agents(s, session);
-    let agent = (agents.len() > 1).then(|| {
-        let name = agents.into_iter().find(|row| row.checked).map_or_else(|| "Agent".to_owned(), |row| row.title);
-        picks(Kind::Agent, "agent", name, "Agent".into())
-    });
+    let agent = if choice::leads(s, session) == Some(true) {
+        // Nobody else answers here, so there is nothing to press.
+        let name = rune::text(choice::capital(&choice::words(
+            s,
+            session,
+            &Picked { agent: now.agent.clone(), ..Picked::default() },
+        )));
+        Some(name.key(format!("answers-{session}")).font(text::SMALL).color(look.muted).nowrap().px(space::XS))
+    } else {
+        (agents.len() > 1).then(|| {
+            let name = agents.into_iter().find(|row| row.checked).map_or_else(|| "Agent".to_owned(), |row| row.title);
+            picks(Kind::Agent, "agent", name, "Agent".into())
+        })
+    };
     let help = format!("Model ({})", keyboard::MODEL.shown());
     let model = picks(Kind::Model, "model", choice::model_name(s, session), help);
     let efforts = !choice::efforts(s, session, "").is_empty();
@@ -822,7 +840,14 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                 }
             }
         }
-        Update::Done(ticket) => _ = s.text_box_mut().asked.remove(ticket),
+        Update::Done(ticket) => {
+            let state = s.text_box_mut();
+            if let Some(Asked::Withdraw { session, written }) = state.asked.remove(ticket)
+                && let Some(draft) = state.draft_mut(&session)
+            {
+                draft.withdrawn(written);
+            }
+        }
         Update::Refused { ticket, why } => {
             let state = s.text_box_mut();
             if state.found.asked.take_if(|(asked, _, _)| asked == ticket).is_some() {
@@ -839,12 +864,13 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                     draft.into_iter().for_each(|draft| draft.take_back(&message, why));
                 }
                 Some(Asked::Rewind { session, to }) => {
-                    if let types::Refusal::Overwrites { files, unclear, .. } = why {
-                        let (files, unclear) = (files.clone(), unclear.clone());
-                        menu::ask(s, &session, Kind::Overwrites { to, files, unclear });
+                    if let types::Refusal::Overwrites { files, unclear, stays, nothing, .. } = why {
+                        let (files, unclear, stays) = (files.clone(), unclear.clone(), stays.clone());
+                        let kind = Kind::Overwrites { to, files, unclear, stays, nothing: *nothing };
+                        menu::ask(s, &session, kind);
                     }
                 }
-                Some(Asked::Fork { .. }) | None => {}
+                Some(Asked::Fork { .. } | Asked::Withdraw { .. }) | None => {}
             }
         }
         _ => {}
@@ -868,7 +894,7 @@ fn gone<H: TextBoxHost>(s: &mut H, session: &str) {
             .filter(|(saving, ..)| saving == session)
             .for_each(|(saving, ..)| saving.clone_from(instead));
         for asked in state.asked.values_mut() {
-            if let Asked::Rewrite { session: asked, .. } = asked
+            if let Asked::Rewrite { session: asked, .. } | Asked::Withdraw { session: asked, .. } = asked
                 && asked == session
             {
                 asked.clone_from(instead);
