@@ -2706,7 +2706,8 @@ fn goes_nowhere(drawn: &mut Runtime<App>, asked: &Asked, how: &str) {
 fn whoever_was_in_a_message_goes_on_in_it_after_a_click_on_a_tab() {
     let tab =
         |id: &str, path: &str| json!({"id": id, "item": {"kind": "file", "path": path}, "by": "user", "shown": 8});
-    let (first, second) = (tab("7", "notes.rs"), tab("9", "lamp.rs"));
+    // One with an editor that takes no keyboard, and one without.
+    let (first, second) = (tab("7", "notes.rs"), tab("9", "lamp.md"));
     for (clicks_on, left) in
         [("tab-9", json!([first, second])), ("close-7", json!([second])), ("close-9", json!([first]))]
     {

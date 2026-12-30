@@ -382,7 +382,7 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     let opened_nothing = std::mem::take(&mut s.keyboard.opens) && tx.focused_path().is_none();
     // Whoever was in a message before the click on a button of the display goes on in that.
     let goes_on = s.keyboard.waits_for_a_letter.is_some();
-    if opened_nothing || lost && !goes_on && was_in_display(s, last.as_ref()) {
+    if !goes_on && (opened_nothing || lost && was_in_display(s, last.as_ref())) {
         goes_nowhere(s, tx);
     }
     if s.keyboard.was_on_display && tx.focused_path().is_none() {

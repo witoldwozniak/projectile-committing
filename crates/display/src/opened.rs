@@ -109,7 +109,12 @@ pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     }
     if !opened.ready {
         match focus(s, &opened, tx) {
-            Focus::None => return,
+            Focus::None => {
+                // Not for a page that doesn't open: what they typed for that belongs in no message.
+                let is_file = matches!(item, Item::File { .. });
+                s.display_mut().leaves_keyboard = is_file.then_some(Leaves::ToAnyChat);
+                return;
+            }
             Focus::Later if now >= opened.until => {
                 if !opened.held.is_empty() {
                     s.say("What you opened isn't there yet, so what you typed for it is lost.".to_owned());
