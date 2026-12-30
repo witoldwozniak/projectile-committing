@@ -6,6 +6,7 @@ use std::sync::Arc;
 use host::{Beside, Place};
 use look::{Look, Mark, Ringed, corner, motion, size, space, text};
 use rune::{El, GrowthSpec, KeyEvent, PopupItem, ScrollSpec, SelectionChange, Tx, col, el, icon, row};
+use rune_kit::markdown::CodeFrame;
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextArea};
 use rune_theme_opencode::icons as shared;
 use types::tracker::{Author, Content, MessageRef};
@@ -45,6 +46,17 @@ pub(crate) struct Drawing {
     agent: String,
     /// From [`host::Host::focused_link`].
     link: Option<(String, String)>,
+    /// The key of the button that code was copied with just now.
+    copied: Option<String>,
+}
+
+/// How Markdown looks in a message. Under the pointer the whole message gets lighter, about as light as the ground that code
+/// and the heads of tables have elsewhere, so here they stand on a darker one. The frame of code comes from [`with_head`].
+fn markdown_style(look: &Look, kit: &Kit) -> MarkdownStyle {
+    let mut kit = kit.clone();
+    kit.c.layer_01 = look.sunken;
+    let none = rune::Color::TRANSPARENT;
+    look::markdown(&kit).code_block(none, none).code_block_padding(space::M, space::S)
 }
 
 /// The key of the list of the rows in the chat of `session`.
@@ -71,12 +83,13 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
     let agent = s.store().session(session).and_then(|session| session.agent.clone());
     let d = Rc::new(Drawing {
         session: session.into(),
-        style: look::markdown(&kit),
+        style: markdown_style(look, &kit),
         kit: Arc::clone(&kit),
         look: *look,
         page: Page::new(&state::source(s, session), room.news.as_deref(), offset),
         offset,
         agent: agent.unwrap_or_else(|| "agent".into()),
+        copied: room.copied.as_ref().map(|(key, _)| key.clone()),
         link: s.focused_link().map(|(path, to)| (path.to_owned(), to.to_owned())),
     });
     let (keys, rows, count) = (Rc::clone(&d), Rc::clone(&d), d.page.rows.len());
@@ -671,6 +684,9 @@ fn disguised(look: &Look, words: &str) -> Option<El> {
 /// wrote it.
 fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown {
     let session = Rc::clone(&d.session);
+    let (look, coded) = (d.look, On::new(&d.session, id));
+    let ticked = d.copied.clone().filter(|copied| copied.starts_with(&coded.key("copy-code")));
+    let key_of_frames = (format!("{:?}", look.sunken), look.row.to_bits(), ticked.clone());
     let careful: Vec<String> = links::disguised(words).into_iter().map(|(_, leads)| leads).collect();
     let key = format!("text-{id}");
     let link = d.link.as_ref().filter(|(path, _)| path.split('/').any(|part| part == key));
@@ -685,6 +701,8 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
         .windowed(bounds::is_cut(words))
         // For a pointer that rests on it, and for a screen reader.
         .link_help(|address| Some(format!("Leads to {address}")))
+        .code_frame(move |card, code| with_head::<H>(&look, &coded, card, code, ticked.as_deref()))
+        .code_frame_key(key_of_frames)
         .on_link_tx(move |s: &mut H, link, tx| {
             let to = Leads::new(link);
             if tx.touch_tap() || to.careful.is_some() || careful.iter().any(|leads| leads == link) {
@@ -694,6 +712,46 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
             let other = tx.mods().cmd;
             s.follow(&session, link, None, other, tx);
         })
+}
+
+/// A block of code with a head that says its language and copies it. The head stays in sight while one scrolls through the
+/// code. Its button isn't at the right, where the bar of the message would lie over it.
+fn with_head<H: ConversationHost>(look: &Look, on: &On, card: El, code: &CodeFrame, copied: Option<&str>) -> El {
+    let key = format!("{}-{}", on.key("copy-code"), code.index);
+    let (says, glyph) = match copied == Some(key.as_str()) {
+        true => ("Copied", &shared::CHECK),
+        false => ("Copy this code", &shared::COPY),
+    };
+    let (session, name, source) = (on.0.session.clone(), key.clone(), code.source.to_owned());
+    let copy = look::icon_button(look, &key, says, glyph).size(dense(look, 24.0), dense(look, 24.0)).on_press(
+        move |s: &mut H, tx: &mut Tx| {
+            tx.copy(source.clone());
+            state::copied(s, &session, &name, tx);
+        },
+    );
+    let language = code.language.unwrap_or("code").to_owned();
+    let language = rune::text(language).font(text::SMALL).color(look.muted).truncate().shrink().min_w(0.0);
+    let head = row()
+        .w_full()
+        .items_center()
+        .gap(space::XS)
+        .pl(space::M)
+        .py(2.0)
+        .fill(look.sunken)
+        .corners([corner::ROW, corner::ROW, 0.0, 0.0])
+        .sticky_top(0.0)
+        .child(language)
+        .child(copy);
+    col()
+        .key(format!("code-{}", code.index))
+        .w_full()
+        .radius(corner::ROW)
+        .fill(look.sunken)
+        .border(size::LINE, look.line)
+        // The head would cover the line otherwise.
+        .padding(size::LINE)
+        .child(head)
+        .child(card)
 }
 
 fn editor<H: ConversationHost>(s: &H, d: &Drawing, id: &str, writing: &Writing) -> El {

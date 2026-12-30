@@ -363,6 +363,39 @@ fn tables_code_and_failures_can_be_read() {
 }
 
 #[test]
+fn code_says_its_language_and_is_copied_as_it_is() {
+    let long = (0..200).map(|at| format!("    line({at});\n")).collect::<String>();
+    let said = format!("Two:\n\n```rust\nfn lit() {{\n{long}}}\n```\n\n> ```\n> dark\n> ```\n");
+    let messages = vec![user("m01", 1, "Show me."), reply("m02", 2, 9, vec![text(&said)])];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    let label = |drawn: &Runtime<Window>, key: &str| {
+        let elements = drawn.elements();
+        elements.iter().find(|one| one.key.as_deref() == Some(key)).expect("it is drawn").label.clone().unwrap()
+    };
+    let shown = words(&mut drawn);
+    assert!(shown.contains("rust") && shown.contains("code"), "{shown}");
+    click(&mut drawn, "copy-code-m02-1");
+    assert_eq!(drawn.take_copy_request().expect("it was copied").to_string(), "dark");
+    assert_eq!(
+        (label(&drawn, "copy-code-m02-1"), label(&drawn, "copy-code-m02-0")),
+        ("Copied".into(), "Copy this code".into())
+    );
+    drawn.state.clock += 3.0;
+    drawn.update(|s, tx| _ = poll(s, tx));
+    drawn.frame(FRAME);
+    assert_eq!(label(&drawn, "copy-code-m02-1"), "Copy this code");
+    // In the middle of the long one, its button is still there.
+    drawn.wheel(300.0, 400.0, 2000.0);
+    run(&mut drawn, 60);
+    let y = top(&drawn, "copy-code-m02-0");
+    assert!((0.0..60.0).contains(&y), "{y}");
+    click(&mut drawn, "copy-code-m02-0");
+    let copied = drawn.take_copy_request().expect("it was copied").to_string();
+    assert_eq!(copied, format!("fn lit() {{\n{long}}}"));
+}
+
+#[test]
 fn all_rows_of_a_long_table_can_be_read() {
     // 4,096 cells and more are where Rune would leave rows out.
     for (rows, columns) in [(1366, 3), (300, 20)] {

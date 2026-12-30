@@ -24,6 +24,8 @@ const FLASH: f64 = 1.5;
 const READ: f64 = motion::TOO_SOON.as_secs_f64();
 /// How long a sent message is on its way at most.
 const FLIGHT: f64 = 0.8;
+/// How long a button says that it copied, in seconds.
+const COPIED: f64 = 2.0;
 /// A second click on a file this soon belongs to the first one.
 const DOUBLE_CLICK: f64 = 0.5;
 
@@ -88,6 +90,8 @@ pub(crate) struct Room {
     seek: Option<String>,
     /// The message that somebody jumped to, and since when.
     pub flash: Option<(String, f64)>,
+    /// The key of the button that code was copied with, and when.
+    pub copied: Option<(String, f64)>,
     /// The message before the turn that the agent works on.
     live: Option<String>,
     /// The newest message that was seen.
@@ -899,6 +903,7 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
     room.flying.retain(|_, since| clock - *since <= FLIGHT);
     changed |= room.flying.len() != fly;
     changed |= room.flash.take_if(|(_, since)| clock - *since > FLASH).is_some();
+    changed |= room.copied.take_if(|(_, since)| clock - *since > COPIED).is_some();
     match room.older {
         Older::Arrived => (room.older, changed) = (Older::Idle, true),
         // What the user went back over has to be there, to be counted and brought back.
@@ -909,6 +914,13 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
         _ => {}
     }
     changed | watch(s, session, tx) | sought(s, session, tx) | returns(s, session, tx)
+}
+
+/// The button with the key `button` copied something, and says so for a moment.
+pub(crate) fn copied<H: ConversationHost>(s: &mut H, session: &str, button: &str, tx: &mut Tx) {
+    let clock = s.clock();
+    s.conversation_mut().room_mut(session).copied = Some((button.to_owned(), clock));
+    tx.wake_after(std::time::Duration::from_secs_f64(COPIED + 0.1));
 }
 
 /// Notes the row at the top while the person scrolls. Once they are elsewhere, nobody knows it any more.
