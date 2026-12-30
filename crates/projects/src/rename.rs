@@ -34,6 +34,7 @@ struct Renaming {
 
 struct Sent {
     ticket: Ticket,
+    at: At,
     name: String,
     /// What the server called it then.
     before: String,
@@ -81,7 +82,7 @@ fn keep<H: ProjectsHost>(s: &mut H) {
         return;
     }
     let ticket = s.send(Command::Rename { session: now.session.clone(), title: written.clone() });
-    s.projects_mut().rename.sent.insert(now.session, Sent { ticket, name: written, before });
+    s.projects_mut().rename.sent.insert(now.session, Sent { ticket, at: now.at, name: written, before });
 }
 
 /// Gives the keyboard back once the field is gone.
@@ -129,8 +130,9 @@ pub fn field<H: ProjectsHost>(s: &H, session: &str, at: At) -> Option<El> {
             keep(s);
             leave(s, now, tx);
         });
-    // The words stay where they were.
-    let around = row().grow(1.0).min_w(0.0).ml(-space::XS).child(field);
+    // The words stay where they were. With a key it is still the same field when something before it goes, such as the button
+    // for the channels once the window has room for them.
+    let around = row().key("new-name").grow(1.0).min_w(0.0).ml(-space::XS).child(field);
     let around = around.on_key_preview(|s: &mut H, pressed, tx: &mut Tx| {
         if pressed.key != Key::Escape {
             return false;
@@ -155,8 +157,15 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update) {
             state.now.take_if(|now| now.session == *session);
             state.sent.remove(session);
         }
-        // The window says why, and the old name is back.
-        Update::Refused { ticket, .. } => state.sent.retain(|_, sent| sent.ticket != *ticket),
+        // The window says why. What was written stands in the field again, and Enter tries it once more. The keyboard stays
+        // where it is, because the user may write somewhere else by now.
+        Update::Refused { ticket, .. } => {
+            let refused =
+                state.sent.iter().find(|(_, sent)| sent.ticket == *ticket).map(|(session, _)| session.clone());
+            let Some(session) = refused else { return };
+            let Sent { at, name, .. } = state.sent.remove(&session).expect("found above");
+            state.now.get_or_insert(Renaming { session, at, name: TextEdit::new(&name), from: None });
+        }
         // Whatever it is called now, that is newer.
         Update::Session(info) => state.sent.retain(|id, sent| *id != info.id || info.title == sent.before),
         _ => {}

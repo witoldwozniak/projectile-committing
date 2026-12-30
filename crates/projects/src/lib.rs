@@ -87,6 +87,8 @@ pub struct State {
     narrow: std::cell::Cell<bool>,
     /// In such a window, the channels lie over this session.
     channels_over: Option<Place>,
+    /// They closed with a click on this channel, and until then, on the window's clock, a second one renames it.
+    clicked: Option<(String, f64)>,
     /// Until when chat and display are covered, on the window's clock.
     covered: Option<f64>,
     /// How far the strip and the channels are scrolled.
@@ -479,6 +481,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
         // They stand beside the session again, and must not come back over it by themselves.
         s.projects_mut().channels_over = None;
     }
+    changed |= channels::poll(s, tx);
     changed |= icons::give_colors(s);
     changed |= icons::poll(s);
     changed |= timeline::poll(s, tx);

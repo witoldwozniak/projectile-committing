@@ -1,0 +1,5 @@
+{
+  "about": "Why Git can't look at a folder. OpenCode gives an empty list of changes then. `state` is `works`, `no_folder`, `no_git`, `none` (no repository there or above), `bare` (one without files), `not_yours` (it belongs to another user, and Git refuses it) or `broken`. `says` are Git's own words with `not_yours` and `broken`, and null with the others.",
+  "request": { "method": "repository", "input": {} },
+  "response": { "output": { "state": "broken", "says": "fatal: bad config line 1 in file .git/config" } }
+}

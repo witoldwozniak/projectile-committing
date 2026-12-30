@@ -81,15 +81,17 @@ test("agents, the project's commands and Git's hooks get the sign-in at GitHub a
 	const project = server.project("commands")
 	writeFileSync(join(project, ".git/hooks/post-checkout"), `#!/bin/sh\nexec ${looks("hook")}\n`)
 	chmodSync(join(project, ".git/hooks/post-checkout"), 0o755)
-	server.setups({ projects: { [project]: { worktree_made: [looks("made")] } } })
+	await server.setups({ projects: { [project]: { worktree_made: [looks("made")] } } })
 	const session = await server.session(project)
 	const { output } = await server.shell(session, `echo "[\${#GH_TOKEN}] $GH_TOKEN"; env | cut -d= -f1 | sort | tr '\\n' ' '`)
 	expect(output).toContain(`[${GITHUB_TOKEN.length}] [hidden]`)
 	for (const name of Object.keys(OURS)) if (name !== "GH_TOKEN") expect(output).not.toContain(name)
 	const { projectID } = (await server.call("GET", `session/${session}`)).data
 	expect((await server.call("POST", "worktree", { projectID, name: "tree", directory: server.home })).directory).toBe(join(server.home, "tree"))
-	expect((await told("hook")).ours).toEqual(["GH_TOKEN"])
 	expect((await told("made")).ours).toEqual(["GH_TOKEN"])
+	// The hooks of a repository run for what an agent does there, and not for what the server does (../../front).
+	await server.shell(session, "git switch -q -c another")
+	expect((await told("hook")).ours).toEqual(["GH_TOKEN"])
 	// The page says that `gh` has one.
 	expect((await server.look(project)).tools.find(({ name }: any) => name === "gh").installed.token).toBe(true)
 }, LIMIT)
