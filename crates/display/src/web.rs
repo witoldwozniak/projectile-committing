@@ -92,6 +92,8 @@ struct Open {
     opener: Option<String>,
     /// The number of what [`TELLS_ITS_END`] asked such a page.
     ends: Option<u64>,
+    /// The question with a field that it asks, by its number.
+    asked: Option<u64>,
     /// The number of what [`IS_THERE`] asked it.
     comes: Option<u64>,
     /// What stands in the field was entered, and no page of the web has that address.
@@ -229,9 +231,9 @@ impl Web {
                     let _ = beside.reply.send(Content::Base64(data.to_owned()));
                     return true;
                 }
-                None => "The plugin's answer has no content.",
+                None => "It arrived without content.",
             },
-            Err(DisplayRefusal::NoPlugin) => "This OpenCode server doesn't have the display's plugin.",
+            Err(DisplayRefusal::NoPlugin) => "It gets such files when you open the app from its icon.",
             Err(DisplayRefusal::Refused(why) | DisplayRefusal::Failed(why)) => why,
         };
         self.not_brought(ticket, words)
@@ -428,6 +430,7 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
     asks(s, tx);
     links(s, tx);
     changed |= closes(s, tx);
+    to_question(s, tx);
     addresses(s);
     changed
 }
@@ -496,6 +499,7 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
             _ => None,
         },
         ends: None,
+        asked: None,
         comes: None,
         is_wrong: false,
         version,
@@ -757,6 +761,23 @@ pub fn asks_first<H: DisplayHost>(s: &mut H, session: &str, tab: &str) -> bool {
     true
 }
 
+/// Whoever is in a page that asks something with a field goes on in that field.
+fn to_question<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
+    let web = &mut s.display_mut().web;
+    let host = web.host.as_ref().expect("a page is open");
+    for open in web.pages.values_mut() {
+        let asked = host.tab(open.id).and_then(|tab| tab.prompts.dialog.open());
+        let asked = asked.filter(|asked| asked.kind == DialogKind::Prompt).map(|asked| asked.id);
+        if open.asked == asked {
+            continue;
+        }
+        open.asked = asked;
+        if asked.is_some() && tx.focus_within(&format!("{SURFACE}{}", open.id)) {
+            tx.focus_when_shown(format!("web-answer-{}", open.id), false);
+        }
+    }
+}
+
 /// Closes the tabs whose pages have nothing to lose, and those of pages that closed themselves. Returns whether something is
 /// asked now.
 fn closes<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
@@ -816,7 +837,7 @@ fn closes<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         }
     }
     for (session, tab, opener) in ends {
-        crate::ask(s, &session, Ask::Close { tab });
+        opened::close(s, &session, &tab);
         // A window for a sign-in, say. They go on where they came from.
         if let Some(opener) = opener {
             let canvas = s.display().canvases.get(&session);
@@ -841,12 +862,15 @@ fn closing<H: DisplayHost>(s: &H, session: &str, tab: &str, open: &Open) -> Opti
         Closes::Hangs(_) => ("This page doesn't respond. It can be that something in it isn't saved.", "Wait"),
     };
     let page = Page::Tab(session.to_owned(), tab.to_owned());
-    let stay = look::button(look, "web-stay", stays).on_press(move |s: &mut H, _: &mut Tx| {
-        s.display_mut().web.pages.get_mut(&page).into_iter().for_each(|open| open.closes = None);
+    let stay = look::button(look, "web-stay", stays).on_press(move |s: &mut H, tx: &mut Tx| {
+        let Some(open) = s.display_mut().web.pages.get_mut(&page) else { return };
+        open.closes = None;
+        // They go on in it.
+        tx.focus(format!("{SURFACE}{}", open.id), false);
     });
     let (session, tab) = (session.to_owned(), tab.to_owned());
     let close = look::button(look, "web-close", "Close it").on_press(move |s: &mut H, _: &mut Tx| {
-        crate::ask(s, &session, Ask::Close { tab: tab.clone() });
+        opened::close(s, &session, &tab);
     });
     let words = rune::text(words.to_owned()).font(text::BODY).color(look.text).wrap();
     Some(question(look, "web-closing").child(words.w_full()).child(answers(vec![close, stay])))
@@ -893,6 +917,23 @@ fn addresses<H: DisplayHost>(s: &mut H) {
 }
 
 /// A page of the web on a tab.
+/// What the page on the tab `tab` calls itself.
+pub fn title<H: DisplayHost>(s: &H, session: &str, tab: &str) -> Option<String> {
+    let shown = s.display().web.tab(&Page::Tab(session.to_owned(), tab.to_owned()))?;
+    // A page can call itself anything, at any length.
+    let title: String = shown.title.trim().chars().take(TITLE).collect();
+    (!title.is_empty()).then(|| look::unseen::spelled(&title))
+}
+
+/// The address of the page on the tab `tab`, wherever it went.
+pub fn address_of<H: DisplayHost>(s: &H, session: &str, tab: &str) -> Option<String> {
+    let shown = s.display().web.tab(&Page::Tab(session.to_owned(), tab.to_owned()))?;
+    (!shown.url.is_empty()).then(|| shown.url.clone())
+}
+
+/// So many letters of a page's title are on its tab.
+const TITLE: usize = 80;
+
 pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, profile: Profile) -> El {
     let look: &Look = s.look();
     let web = &s.display().web;

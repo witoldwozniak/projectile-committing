@@ -1,7 +1,7 @@
 // The examples in format/display, tried in their order on OpenCode itself. The window's tests read the same files.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { mkdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { TestServer } from "../test-server.ts"
 
@@ -24,11 +24,33 @@ beforeAll(async () => {
 afterAll(() => server?.stop())
 
 test("the plugin answers as the format says", async () => {
-	for (const name of ["read", "show", "show-tab", "show-beside", "resize", "open", "typing", "typing-tab", "beside", "close", "show-terminal", "terminal", "keep", "trash", "told", "back", "refused"]) {
+	for (const name of ["read", "show", "show-tab", "show-beside", "resize", "open", "typing", "typing-tab", "beside", "close", "show-terminal", "terminal", "move", "keep", "trash", "told", "back", "refused"]) {
 		const { request, response } = await Bun.file(join(import.meta.dir, `../../../format/display/${name}.json`)).json()
 		const path = request.path.replace(/^\/api\//, "").replace(encodeURIComponent("/work/lighthouse"), encodeURIComponent(server.home))
 		const answer = await server.call(request.method, path, request.body)
 		const text = (await answer.text()).replaceAll(server.home, "/work/lighthouse")
 		expect({ name, status: answer.status, body: JSON.parse(text) }).toMatchObject({ name, ...response })
 	}
+})
+
+test("what is taken back is in the trash under the name that comes back", async () => {
+	const { request, response } = await Bun.file(join(import.meta.dir, "../../../format/display/discard.json")).json()
+	const git = (...words: string[]) => expect(Bun.spawnSync(["git", "-c", "user.name=A", "-c", "user.email=a@example.com", ...words], { cwd: server.home }).exitCode).toBe(0)
+	const lamp = join(server.home, "src/lamp.rs")
+	mkdirSync(join(server.home, "src"))
+	writeFileSync(lamp, "one\n")
+	git("init", "-q")
+	git("add", "src")
+	git("commit", "-qm", "Begin")
+	writeFileSync(lamp, "two\n")
+	const call = async (name: string, input: object) => {
+		const path = request.path.replace(/^\/api\//, "").replace(encodeURIComponent("/work/lighthouse"), encodeURIComponent(server.home)).replace("/discard?", `/${name}?`)
+		const answer = await server.call("POST", path, { input })
+		return { status: answer.status, body: await answer.json() }
+	}
+	const { status, body } = await call("discard", request.body.input)
+	expect({ status, body }).toEqual({ ...response, body: { output: { id: expect.stringMatching(/^\d{4}-\d\d-\d\d-[0-9a-f]{12}$/) as any } } })
+	expect(readFileSync(lamp, "utf8")).toBe("one\n")
+	expect(await call("back", { session: "ses_lighthouse", id: body.output.id })).toEqual({ status: 200, body: { output: { path: "src/lamp.rs" } } })
+	expect(readFileSync(lamp, "utf8")).toBe("two\n")
 })

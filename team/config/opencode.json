@@ -26,6 +26,7 @@
 				"answer_minutes": 30,
 				"restarts_a_day": 10,
 				"last_words_seconds": 60,
+				"knock_after_seconds": [30, 30, 30, 60, 120, 180],
 				"starts_an_hour": 30,
 				"report_after_idle_minutes": 30,
 				"report_every_minutes": 45,
