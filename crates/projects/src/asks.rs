@@ -70,8 +70,6 @@ pub struct Asks {
     /// The conversations in which a Worker waits for the user's answer. The channels ask for each of theirs, so it is looked
     /// up once a frame.
     asking: HashSet<String>,
-    /// The sessions whose task ended without being done, see [`fell`].
-    fell: HashMap<String, Fell>,
     /// The folders whose catalogs came since the server was away. `None`: it never was.
     read_again: Option<HashSet<String>>,
     /// When something will have been waited for long enough.
@@ -283,8 +281,6 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     });
     let asking = asking.collect();
     let came = std::mem::replace(&mut s.projects_mut().asks.asking, asking) != s.projects().asks.asking;
-    let fell = fallen(s);
-    let came = std::mem::replace(&mut s.projects_mut().asks.fell, fell) != s.projects().asks.fell || came;
     let waits = s.projects().asks.reports.values().filter(|asked| asked.problem.is_none());
     let reports = waits.map(|asked| asked.at + WAITS);
     let tasks = s.store().records.iter().filter_map(|record| match &record.content {
@@ -313,40 +309,6 @@ pub fn unsure<H: ProjectsHost>(s: &H) -> Option<String> {
     }
     let heard = s.projects().asks.heard || records.iter().next().is_some();
     (!heard).then(|| "Looking for tasks that need you.".to_owned())
-}
-
-/// How a task ended that isn't done.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fell {
-    Failed,
-    /// The user stopped it.
-    Stopped,
-}
-
-/// How the task of `session` ended, when it isn't done. The session itself only says how its last turn ended, and that can
-/// be a good end without a result.
-pub fn fell<H: ProjectsHost>(s: &H, session: &str) -> Option<Fell> {
-    s.projects().asks.fell.get(session).copied()
-}
-
-/// The same for all sessions. A session can have had more than one task, and then the last one counts.
-fn fallen<H: ProjectsHost>(s: &H) -> HashMap<String, Fell> {
-    let mut last: HashMap<&str, (&Record, &Task)> = HashMap::new();
-    for record in s.store().records.iter() {
-        let Content::Task(task) = &record.content else { continue };
-        let Some(session) = task.session.as_deref() else { continue };
-        let before = last.get(session).map(|(before, _)| before.changed.at);
-        if before.is_none_or(|before| before <= record.changed.at) {
-            last.insert(session, (record, task));
-        }
-    }
-    last.retain(|_, (_, task)| task.state == TaskState::Failed);
-    let words = users_words(s);
-    let how = |record: &Record| match words.get(&*record.id) {
-        Some((Happened::Failed, _)) => Fell::Stopped,
-        _ => Fell::Failed,
-    };
-    last.into_iter().map(|(session, (record, _))| (session.to_owned(), how(record))).collect()
 }
 
 /// The conversations in which a Worker waits for the user's answer.

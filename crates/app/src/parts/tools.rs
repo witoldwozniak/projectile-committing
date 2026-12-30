@@ -79,7 +79,7 @@ impl Part {
     /// What to say when the window opens, wherever the user is: they decide whether it is taken over.
     pub fn trouble(&self) -> Option<String> {
         let says = &self.file.differs()?.says;
-        Some(format!("{says} The page \"What agents have to work with\" asks what to do with it."))
+        Some(format!("{says} The page \"Environment\" asks what to do with it."))
     }
 }
 
@@ -97,7 +97,7 @@ impl ToolsHost for App {
     fn change_setups(&mut self, setups: Setups) {
         self.tools.file.look();
         if let Some(differs) = self.tools.file.differs() {
-            let first = "Decide about that first, on the page \"What agents have to work with\".";
+            let first = "Decide about that first, on the page \"Environment\".";
             let why = format!("{} {first}", differs.says);
             return self.say(why);
         }

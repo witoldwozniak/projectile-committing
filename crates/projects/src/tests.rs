@@ -506,7 +506,7 @@ fn task_ended(stage: &mut Window, id: &str, session: &str, state: tracker::TaskS
     let mut record = stage.store.records.get("task_next_0").unwrap().clone();
     let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
     (task.state, task.session) = (state, Some(session.into()));
-    (record.id, record.changed.at) = (id.into(), stage.now);
+    (record.id, record.made.at, record.changed.at) = (id.into(), stage.now, stage.now);
     stage.hear_tracker(tracker::Update::Record(Box::new(record)));
 }
 
@@ -1392,6 +1392,63 @@ fn the_button_of_the_overview_stands_beside_its_heading_and_nowhere_else() {
     drawn.state.kept.insert("no overview".into(), serde_json::Value::Null);
     let drawn = host::draw(drawn.state, (1300.0, 2400.0), draw);
     assert!(drawn.find("sum-up").is_none(), "without an overview there is no heading");
+}
+
+/// The bar of the strip glides from the button before to the one of the project that opens, also out of a folder.
+#[test]
+fn the_bar_of_the_strip_comes_from_the_button_before() {
+    // Only what somebody does moves something, and the stage itself doesn't go anywhere.
+    fn goes(s: &Window, cx: &mut rune::Cx<Window>) -> rune::El {
+        let go = rune::el().key("go").pin(Some(400.0), Some(0.0), None, None).size(9.0, 9.0);
+        let go = go.on_press(|s: &mut Window, tx: &mut Tx| {
+            travel::poll(s);
+            s.place = serde_json::from_value(s.kept["to"].clone()).map_or(Place::Home, Place::New);
+            went(s);
+            tx.instant();
+        });
+        rune::col().w_full().h_full().child(draw(s, cx)).child(go)
+    }
+    let mut stage = start(Look::dark());
+    (stage.place, stage.part.travel) = (Place::Home, travel::Travel::default());
+    let mut drawn = host::draw(stage, SIZE, goes);
+    settle(&mut drawn);
+    let bar = |drawn: &Runtime<Window>, key: &str| drawn.presented(&format!("{key}-here")).expect("it is here").0[1];
+    let mut before = bar(&drawn, "to-home");
+    for home in [Some("/work/lighthouse"), Some("/work/museum"), Some("/work/harbor"), None] {
+        drawn.state.kept.insert("to".into(), home.into());
+        click(&mut drawn, "go");
+        let key = home.map_or("to-home".to_owned(), |home| format!("project-{home}"));
+        let (first, slot) = (bar(&drawn, &key), drawn.presented(&key).unwrap().0);
+        let place = slot[1] + (slot[3] - look::size::PROJECT) / 2.0;
+        // One frame of the glide is over.
+        assert!((first - before).abs() < 0.2 * (place - before).abs(), "{key}: {before}, {first}, {place}");
+        settle(&mut drawn);
+        before = bar(&drawn, &key);
+        assert!((before - place).abs() < 1.0, "{key}: {before}, {place}");
+    }
+}
+
+#[test]
+fn channels_come_from_where_they_stand_in_the_list() {
+    use look::motion::From;
+    let mut stage = project(Look::dark());
+    travel::poll(&mut stage);
+    let all = channels::in_order(&stage, "/work/lighthouse");
+    let mut go = |place: Place| {
+        stage.place = place;
+        went(&mut stage);
+        (stage.part.travel.within, stage.part.travel.from)
+    };
+    let at = |at: usize| Place::Session(all[at].clone());
+    go(at(0));
+    assert_eq!(go(at(1)), (true, Some(From::Below)));
+    assert_eq!(go(at(0)), (true, Some(From::Above)));
+    assert_eq!(go(Place::Setup(Some("/work/lighthouse".into()))), (false, Some(From::Right)));
+    assert_eq!(go(at(0)), (false, Some(From::Left)));
+    assert_eq!(go(Place::New("/work/museum".into())), (false, Some(From::Below)));
+    assert_eq!(go(Place::Settings), (false, Some(From::Below)));
+    assert_eq!(go(Place::Accounts(None)), (false, Some(From::Right)));
+    assert_eq!(go(Place::Home), (false, Some(From::Above)));
 }
 
 #[test]
@@ -2546,7 +2603,7 @@ fn the_mark_at_the_edge_can_be_seen_and_is_longer_on_the_open_project() {
         static TALL: std::cell::Cell<[Option<f32>; 3]> = const { std::cell::Cell::new([None; 3]) };
     }
     fn measured(s: &Window, cx: &mut rune::Cx<Window>) -> rune::El {
-        let keys = ["project-/work/garden-news", "project-/work/lighthouse-bar", "project-/work/orchard-bar"];
+        let keys = ["project-/work/garden-news", "project-/work/lighthouse-here", "project-/work/orchard-bar"];
         TALL.set(keys.map(|key| cx.layout_size(key).map(|[_, tall]| tall)));
         draw(s, cx)
     }
@@ -6104,5 +6161,78 @@ fn a_worker_without_a_network_says_that_it_waits_for_it() {
         });
         assert!(row, "{says}");
         stage = drawn.state;
+    }
+}
+
+/// Whoever says that the task failed ends the turn well, so for the harness it succeeded.
+#[test]
+fn a_thread_stands_as_its_task_does() {
+    use tracker::{Content, Happened, TaskState};
+    use types::Outcome;
+    let stopped = |by: tracker::Author| {
+        let mut event = sample::gives("task_next_0", 1, "Stopped it.");
+        let Content::Event(content) = &mut event.content else { panic!("it is an event") };
+        content.what = Happened::Failed;
+        event.made.by = by;
+        vec![event]
+    };
+    let agent = tracker::Author::Agent("ses_a".into());
+    let sum = |failed, done| doing::Sum { failed, done, ..doing::Sum::default() };
+    for (state, ran, events, says, counts) in [
+        (TaskState::Done, Outcome::Succeeded, vec![], "done", sum(0, 1)),
+        (TaskState::Failed, Outcome::Succeeded, vec![], "failed", sum(1, 0)),
+        (TaskState::Failed, Outcome::Succeeded, stopped(agent), "failed", sum(1, 0)),
+        (TaskState::Failed, Outcome::Succeeded, stopped(tracker::Author::User), "stopped", sum(0, 1)),
+        (TaskState::Failed, Outcome::Failed, stopped(tracker::Author::User), "stopped", sum(0, 1)),
+        (TaskState::Working, Outcome::Failed, vec![], "failed", sum(1, 0)),
+    ] {
+        let id = "ses_worker";
+        let mut stage = waiting_task(|task| (task.state, task.session) = (state, Some(id.into())), events);
+        let mut info = stage.store.session("ses_player_guide").unwrap().clone();
+        info.id = id.into();
+        (info.outcome, info.idle, info.viewed) = (Some(ran), Some(stage.now()), None);
+        stage.hear(Update::Session(Box::new(info.clone())));
+        assert_eq!(doing::words(&stage, id).1, says, "{state:?} {ran:?}");
+        let home = doing::home_of(&stage, id).unwrap().to_owned();
+        let going = doing::Goings::from([(&*home, vec![(&info, doing::state(&stage, id))])]);
+        let shown = doing::sums(&stage, &going)[&home];
+        assert_eq!((shown.failed, shown.done), (counts.failed, counts.done), "{state:?} {ran:?}");
+    }
+}
+
+/// While an agent waits for an approval its run goes on, so for the harness it works.
+#[test]
+fn a_task_that_waits_for_an_approval_says_so_and_counts_once() {
+    use tracker::{Content, Happened, TaskState};
+    let id = "ses_first_room";
+    for asks in [true, false] {
+        let mut started = sample::gives("task_next_0", 1, "Started it.");
+        let Content::Event(event) = &mut started.content else { panic!("it is an event") };
+        (event.what, event.asks, event.text) = (Happened::Started, None, "Started it.".into());
+        let mut stage = worked_on(TaskState::NeedsUser, vec![started]);
+        let known: Vec<String> = stage.store.requests().iter().map(|request| request.id.clone()).collect();
+        for request in known {
+            stage.hear(Update::Answered(request));
+        }
+        stage.hear(Update::Works { session: id.into(), works: true });
+        let before = waiting(&stage);
+        if asks {
+            stage.hear(Update::Asked(types::Request { session: Some(id.into()), ..types::recordings::approval() }));
+        }
+        let entries = timeline::entries(&stage);
+        let entry = entries.iter().filter(|entry| entry.events.iter().any(|event| event.text == "Started it."));
+        assert_eq!(entry.count(), 1);
+        let said = timeline::summary(&stage, &entries, 0);
+        assert!(!said.contains("still going"), "{said}");
+        assert_eq!(waiting(&stage), before + usize::from(asks));
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let row = |state: &str| {
+            let tree = drawn.accessibility_tree();
+            tree.nodes.iter().any(|(_, node)| {
+                node.label().is_some_and(|label| label.ends_with(&format!(", {state}")) && label.contains("lamp"))
+            })
+        };
+        assert!(row(if asks { "needs you" } else { "working" }), "asks: {asks}");
     }
 }

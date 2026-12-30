@@ -14,7 +14,7 @@ use crate::kept::Settled;
 use crate::menu::{self, Of};
 use crate::notes::{self, Note, Undo};
 use crate::rename::{self, At};
-use crate::{ProjectsHost, asks, bits, home_open, keep, usage};
+use crate::{ProjectsHost, bits, home_open, keep, usage};
 
 const CHANNELS: &str = "channels";
 const WORKERS: &str = "workers";
@@ -99,8 +99,8 @@ fn rank(state: Doing) -> usize {
 /// The threads among `threads` that are finished. One that failed or was stopped can still go on.
 fn finished<'a, H: ProjectsHost>(s: &H, threads: &'a [String]) -> Vec<&'a String> {
     let is_done = |id: &&String| {
-        let done = s.store().session(id).is_some_and(|info| info.outcome == Some(Outcome::Succeeded));
-        done && asks::fell(s, id).is_none() && rests(s, id) && state(s, id) != Doing::Failed
+        let ended = s.store().session(id).and_then(|info| s.store().outcome(info));
+        ended == Some(Outcome::Succeeded) && rests(s, id)
     };
     threads.iter().filter(is_done).collect()
 }

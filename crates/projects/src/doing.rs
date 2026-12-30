@@ -5,7 +5,6 @@ use std::collections::{HashMap, HashSet};
 use look::Mark;
 use types::{Deleted, Draft, Message, Outcome, Session, State as Doing, StepState};
 
-use crate::asks::Fell;
 use crate::bits::DAY;
 use crate::waits::{self, Waiting};
 use crate::{ProjectsHost, asks};
@@ -55,13 +54,7 @@ pub fn pressing<'a, H: ProjectsHost>(s: &'a H, home: &str, goings: &Goings<'a>) 
 pub fn state<H: ProjectsHost>(s: &H, session: &str) -> Doing {
     crate::work::did("state");
     // Its turn is over, so for the store it is done.
-    if asks::asking(s).contains(session) || moved(s, session).is_some() {
-        return Doing::Waits;
-    }
-    match s.state(session) {
-        Doing::Idle | Doing::NewReply if asks::fell(s, session) == Some(Fell::Failed) => Doing::Failed,
-        state => state,
-    }
+    if asks::asking(s).contains(session) || moved(s, session).is_some() { Doing::Waits } else { s.state(session) }
 }
 
 /// What the user wrote in a conversation that was deleted, while it stands in the new one `session` and nothing was sent
@@ -234,7 +227,7 @@ pub fn whole_words<H: ProjectsHost>(s: &H, root: &str) -> &'static str {
 fn say<H: ProjectsHost>(s: &H, session: &str, state: Doing) -> (Mark, &'static str) {
     let info = s.store().session(session);
     let thread = info.filter(|info| info.parent.is_some());
-    match (state, thread.and_then(|info| info.outcome)) {
+    match (state, thread.and_then(|info| s.store().outcome(info))) {
         (Doing::Waits, _) if moved(s, session).is_some() => (Mark::Waits, "not sent"),
         (Doing::Waits, _) => (Mark::Waits, "needs you"),
         (Doing::Unsent, _) => (Mark::Failed, "not sent"),
@@ -244,7 +237,6 @@ fn say<H: ProjectsHost>(s: &H, session: &str, state: Doing) -> (Mark, &'static s
         (Doing::NewReply, _) => (Mark::Done, "new reply"),
         (Doing::Later, _) => (Mark::Quiet, "continues later"),
         (Doing::Draft, _) => (Mark::Quiet, "draft"),
-        (Doing::Idle, Some(_)) if asks::fell(s, session) == Some(Fell::Stopped) => (Mark::Quiet, "stopped"),
         (Doing::Idle, Some(Outcome::Succeeded)) => (Mark::Done, "done"),
         (Doing::Idle, Some(Outcome::Stopped)) => (Mark::Quiet, "stopped"),
         (Doing::Idle, _) => (Mark::Quiet, ""),
