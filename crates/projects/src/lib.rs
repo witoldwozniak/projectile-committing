@@ -214,14 +214,14 @@ pub fn waiting_unsure<H: ProjectsHost>(s: &H) -> bool {
     waits::unsure(s)
 }
 
-/// Both in words, such as "2 or more wait for you". `None`: nothing waits, and that is sure.
+/// Both in words, such as "2 or more need you". `None`: nothing waits, and that is sure.
 pub fn waiting_words<H: ProjectsHost>(s: &H) -> Option<String> {
     match (waiting(s), waiting_unsure(s)) {
         (0, false) => None,
-        (0, true) => Some("something may wait for you".to_owned()),
-        (1, false) => Some("1 waits for you".to_owned()),
-        (n, false) => Some(format!("{n} wait for you")),
-        (n, true) => Some(format!("{n} or more wait for you")),
+        (0, true) => Some("something may need you".to_owned()),
+        (1, false) => Some("1 needs you".to_owned()),
+        (n, false) => Some(format!("{n} need you")),
+        (n, true) => Some(format!("{n} or more need you")),
     }
 }
 
@@ -302,7 +302,7 @@ pub enum Provider {
 /// heading either.
 #[derive(Default)]
 pub struct Places {
-    /// Whether a model can answer. It is one of the first steps, and has no heading of its own.
+    /// Whether an AI provider is connected. It is the first of the first steps, and has no heading of its own.
     pub provider: Provider,
     /// The summary of all projects. The "Overview assistant" part fills it.
     pub overview: Option<El>,
@@ -477,11 +477,14 @@ pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
     });
     // On the display, it stands beside that conversation mostly.
     let open = s.place() == Place::Session(root.clone());
+    let mut words = "You can write here only when this agent asks you something.".to_owned();
+    if root != session && s.store().session(&root).is_some() {
+        words += &format!(" Write to #{} instead.", s.name(&root));
+    }
     let back = (root != session && !open && s.store().session(&root).is_some()).then(|| {
         look::button(look, "to-coordinator", "Open the conversation")
             .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Session(root.clone()), tx))
     });
-    let words = "This thread gets its work from the conversation that started it.";
     let bar = row()
         .key("thread-bar")
         .w_full()

@@ -296,7 +296,7 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
         add("New conversation", "/clear", Act::Go(Place::New(home.clone())));
         add(if muted { "Unmute this project" } else { "Mute this project" }, "", Act::Mute(home, !muted));
     }
-    add("Home", "What waits for you", Act::Go(Place::Home));
+    add("Home", "What needs you", Act::Go(Place::Home));
     add("Usage", "/usage", Act::Go(Place::Usage));
     add("Accounts", "Sign in at services with models", Act::Go(Place::Accounts(None)));
     add("Settings", &keys::SETTINGS.shown(), Act::Go(Place::Settings));
@@ -446,7 +446,7 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
         Act::Go(place) => s.go(place, tx),
         Act::Run(session, id) => s.run_command(&session, &id, tx),
         Act::Put(session, true) if !rests(s, &session) => {
-            s.say("This thread works or waits for you, so it can't be put away.".into());
+            s.say("This thread is working or needs you, so it can't be put away.".into());
         }
         Act::Put(session, away) => channels::put(s, &session, away, tx),
         Act::Mute(home, muted) => menu::mute(s, &home, muted),

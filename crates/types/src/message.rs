@@ -188,7 +188,7 @@ impl Attachment {
         // Such as `application/json`, `application/x-yaml` and `application/geo+json`.
         let is_text = |kind: &str| kind.rsplit(['+', '-']).next().is_some_and(|end| text.contains(&end));
         if self.data.is_none() {
-            return Err("OpenCode told only its name, and not what is in it.");
+            return Err("Only its name is known, not what is in it.");
         }
         match mime.split_once('/') {
             Some(("image", _)) => Ok(Shows::Picture),

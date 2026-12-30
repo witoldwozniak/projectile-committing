@@ -152,6 +152,8 @@ pub trait Drawn {
     /// The next frame takes it in.
     fn key(&mut self, event: KeyEvent);
     fn frame(&mut self, seconds: f64);
+    /// Every word on the screen and every one that a screen reader says, line by line.
+    fn words(&mut self) -> String;
 }
 
 impl<S: 'static> Drawn for Runtime<S> {
@@ -159,6 +161,9 @@ impl<S: 'static> Drawn for Runtime<S> {
         let middle = |[x, y, wide, high]: [f32; 4]| (x + wide / 2.0, y + high / 2.0);
         let place = |(key, (x, y))| (x, y, key);
         self.elements().into_iter().filter_map(|one| Some(place((one.key?, middle(one.rect))))).collect()
+    }
+    fn words(&mut self) -> String {
+        words(self)
     }
     fn press(&mut self, x: f32, y: f32) {
         self.pointer_down(x, y);

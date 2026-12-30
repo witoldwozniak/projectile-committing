@@ -108,8 +108,11 @@ fn run(program: &OsString, folder: &Path, stopped: &Receiver<Orderly>, tell: &im
                     }
                 };
                 ends += 1;
-                let why = stopped_words(ended, folder);
-                if ends >= TOLD { tell(Some(why)) } else { eprintln!("{why}") }
+                if ends >= TOLD {
+                    tell(Some(stopped_words(ended, folder)));
+                } else {
+                    eprintln!("The tracker stopped ({ended}) and is started again.");
+                }
             }
         }
         if wait(stopped, again).is_some() {
@@ -119,8 +122,11 @@ fn run(program: &OsString, folder: &Path, stopped: &Receiver<Orderly>, tell: &im
     }
 }
 
+/// The program says in its last line why it ended, and what to do. After a crash it may say nothing.
 fn stopped_words(ended: ExitStatus, folder: &Path) -> String {
-    format!("The tracker stopped ({ended}) and is started again. Its log is in {}.", log(folder).display())
+    let log = log(folder);
+    let last = files::last_line(&log).unwrap_or_else(|| ended.to_string());
+    format!("What they need stops right after each start. It says: {last}")
 }
 
 fn log(folder: &Path) -> PathBuf {
@@ -247,7 +253,7 @@ mod tests {
     /// A tracker that writes its process id into the folder and waits.
     fn stand_in(folder: &Path) -> OsString {
         let file = folder.join("stand-in");
-        fs::write(&file, "#!/bin/sh\necho $$ >> \"$1/pids\"\nexec sleep 600\n").unwrap();
+        fs::write(&file, "#!/bin/sh\necho $$ >> \"$1/pids\"\necho 'The lamp is out.'\nexec sleep 600\n").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
         file.into()
     }
@@ -281,7 +287,7 @@ mod tests {
             until("the next start", || pids(&folder).len() == ends + 1);
             assert_eq!(tracker::access(&folder).unwrap().unwrap(), access);
         }
-        assert!(said.lock().unwrap().iter().flatten().any(|why| why.contains("stopped")));
+        assert!(said.lock().unwrap().iter().flatten().any(|why| why.ends_with("It says: The lamp is out.")));
         keeper.stop();
         assert!(!runs(*pids(&folder).last().unwrap()), "it ends with its keeper");
         assert_eq!(tracker::access(&folder), Ok(None));

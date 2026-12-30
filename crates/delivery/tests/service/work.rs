@@ -262,7 +262,7 @@ fn each_problem_says_what_it_is_about() {
     let expected = [
         ("a bad record", About::Other),
         ("awake is broken", About::Sleep),
-        ("keeper is broken", About::Tracker),
+        ("keeper is broken", About::NoTracker),
         ("no notifications", About::Notifications),
         ("not connected", About::Agents),
         ("sounds is broken", About::Sounds),

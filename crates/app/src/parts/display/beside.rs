@@ -442,7 +442,7 @@ fn a_request_stands_once_also_when_the_thread_is_the_main_chat() {
     event(&mut drawn, THREAD, "permission.asked", approval(THREAD));
     frame(&mut drawn);
     assert_eq!(foots(&drawn), [false, true]);
-    assert!(host::words(&mut drawn).contains("waits for you, in its own chat"));
+    assert!(host::words(&mut drawn).contains("needs you, in its own chat"));
 }
 
 /// Whether the card of the thread's request stands in the main chat, and in its own.
@@ -495,7 +495,7 @@ fn a_threads_request_stands_in_its_own_chat_and_leaves_the_main_one_free() {
     write(&mut drawn, "Go ");
     event(&mut drawn, THREAD, "permission.asked", approval(THREAD));
     assert_eq!(foots(&drawn), [false, true]);
-    assert!(host::words(&mut drawn).contains("waits for you, in its own chat"));
+    assert!(host::words(&mut drawn).contains("needs you, in its own chat"));
     write(&mut drawn, "on");
     assert_eq!(text(&drawn, HERE), "Go on", "the Coordinator can be written to meanwhile");
     let once = format!("once-per_{THREAD}");
@@ -676,7 +676,7 @@ fn a_thread_that_asks_is_answered_in_its_chat_on_the_display() {
     has_task(&mut drawn, THREAD, TaskState::Working, 3);
     gone(&mut drawn);
     assert_eq!(text(&drawn, THREAD), "Red.!");
-    assert!(host::words(&mut drawn).contains("It is back in the text box when this thread asks"));
+    assert!(host::words(&mut drawn).contains("It is back in the text box when this agent asks"));
 
     // It asks again, and gets that. With the answer it works, so the text box goes.
     has_task(&mut drawn, THREAD, TaskState::NeedsUser, 4);
