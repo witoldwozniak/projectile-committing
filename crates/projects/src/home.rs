@@ -218,6 +218,9 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
     let waiting = asks::waiting(s).into_iter();
     // One whose Worker works was answered, and the tracker may hear of that later.
     let works = |task: &Task| task.session.as_ref().is_some_and(|session| s.store().works(session));
+    let no_network = |task: &Task| {
+        works(task) && task.session.as_ref().and_then(|id| s.store().session(id)).is_some_and(|info| info.no_network)
+    };
     let waiting = waiting.filter(|(_, task, waits)| *waits != asks::Waits::Talk || !works(task));
     let waiting: HashSet<&str> = waiting.map(|(record, ..)| &*record.id).collect();
     let mut all: Vec<Listed> = Vec::new();
@@ -242,6 +245,7 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
                 (1, "not started", look.link, place)
             }
             (None, TaskState::NeedsUser) if works(task) => (1, "working", look.link, place),
+            (None, TaskState::Working) if no_network(task) => (1, "waiting for the network", look.muted, place),
             (None, TaskState::Working) if task.session.is_some() && !starting => (1, "working", look.link, place),
             (None, TaskState::Next) if !starting => (2, "not started", look.muted, place),
             (None, _) if starting || task.state == TaskState::Working => (1, "starting…", look.link, place),

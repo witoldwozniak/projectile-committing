@@ -8,7 +8,8 @@ use types::agents::{Waiting, When};
 
 use crate::draft::{Draft, Later, NOT_SENT, NOT_TRIED, Stands, Unsent};
 use crate::menu::first_line;
-use crate::{TextBoxHost, Written, choice, for_touch, least, pressable, small_button, submit};
+use crate::written::Attached;
+use crate::{Asked, TextBoxHost, Written, choice, for_touch, least, pressable, small_button, submit};
 
 /// `None` when nothing waits. The harness's own messages come first, then those that are kept here for it.
 pub(crate) fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
@@ -307,9 +308,7 @@ fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool,
     );
     let note = if changing { "in the text box" } else { says };
     let note = rune::text(note).font(text::SMALL).color(look.muted).truncate().shrink_by(1000.0).min_w(0.0);
-    let tools = tools::<H>(look, session, id, can, step, |s, session, id| {
-        s.send(Ask::Withdraw { session: session.to_owned(), message: id.to_owned() });
-    });
+    let tools = tools::<H>(look, session, id, can, step, withdraw);
     let buttons = [send].into_iter().chain(tools).collect();
     let row = entry(
         look,
@@ -321,6 +320,16 @@ fn draw<H: TextBoxHost>(look: &Look, session: &str, waits: &Waiting, can: (bool,
         buttons,
     );
     if changing { row.fill(look.selected) } else { row }
+}
+
+/// Takes a message out of the queue. Once the harness has let go of it, it is here again: nobody else has its words.
+fn withdraw<H: TextBoxHost>(s: &mut H, session: &str, id: &str) {
+    let waiting = s.store().talk(session).map_or(&[][..], |talk| &talk.waiting);
+    let Some(message) = waiting.iter().map(|waiting| &waiting.message).find(|message| message.id == id) else { return };
+    let files = message.files.iter().cloned().map(Attached::from).collect();
+    let written = Written { files, ..Written::sent(&message.text) };
+    let ticket = s.send(Ask::Withdraw { session: session.to_owned(), message: id.to_owned() });
+    s.text_box_mut().asked.insert(ticket, Asked::Withdraw { session: session.to_owned(), written });
 }
 
 /// A message in one of the lists: its first line, what there is to say about it, and what can be done with it.

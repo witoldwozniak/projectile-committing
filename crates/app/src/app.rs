@@ -411,7 +411,7 @@ impl App {
 
     /// A key that nothing with the focus took, and no menu. What isn't on screen doesn't get it.
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        if voice::key(self, ev, tx) || keyboard::key(self, ev, tx) {
+        if voice::key(self, ev, tx) || crate::keys::everywhere(self, ev, tx) || keyboard::key(self, ev, tx) {
             return true;
         }
         let talks = self.page == Page::Talk;
@@ -420,7 +420,7 @@ impl App {
                 || text_box_part::key(self, ev, tx)
                 || conversation::key(self, ev, tx)
                 || display::key(self, ev, tx));
-        taken || projects::key(self, ev, tx) || back::key(self, ev, tx)
+        taken || projects::key(self, ev, tx) || back::key(self, ev, tx) || crate::keys::otherwise(self, ev, tx)
     }
 
     // What is heard

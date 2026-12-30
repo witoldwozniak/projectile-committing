@@ -173,6 +173,12 @@ impl Files {
             known.problem = Some("Its content didn't come along.".to_owned());
             return;
         };
+        if let Some(content) = &mut known.content
+            && content.text.as_mut().is_some_and(|words| words.shared.broke_off(&bytes, version))
+        {
+            version.clone_into(&mut content.from);
+            return;
+        }
         let text = std::str::from_utf8(&bytes).ok().filter(|text| !text.contains('\0')).map(str::to_owned);
         let kind = if another { Kind::Another } else { kind::of(&id.1, text.as_deref()) };
         let raw = if another && text.is_none() { Arc::from(bytes.as_slice()) } else { Arc::default() };

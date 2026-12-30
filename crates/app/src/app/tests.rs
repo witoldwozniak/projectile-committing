@@ -5139,6 +5139,7 @@ fn the_main_channel_begins_afresh_once_nothing_needs_it() {
     app.asked.clear();
     let begun = talk(&new, "harbor", "coordinator", now + 1);
     knows(&mut app, begun.clone());
+    app.poll(0.0, &mut Tx::default());
     let renamed = |app: &App| {
         let renamed = app.asked.iter().filter_map(|(_, command)| match command {
             Command::Rename { session, title } => Some((session.clone(), title.starts_with("harbor, until "))),
@@ -5166,6 +5167,37 @@ fn the_main_channel_begins_afresh_once_nothing_needs_it() {
         ::projects::conversations(&app, "/work"),
         (Some(new), [ROOT, THREAD, "ses_early"].map(str::to_owned).into())
     );
+}
+
+/// The server hears of the first message, and nobody hears of its answer.
+#[test]
+fn the_next_window_archives_the_old_main_channel_when_the_one_that_began_the_new_one_closed() {
+    let mut app = app();
+    let now = app.now();
+    arrive(&mut app, vec![talk(ROOT, "general", "coordinator", now)]);
+    offers(&mut app, &["build", "coordinator"]);
+    app.poll(0.0, &mut Tx::default());
+    app.store.apply(Update::Threads { session: ROOT.into(), note: None });
+    app.go(Place::Afresh("/work".into()), &mut Tx::default());
+    let new = app.here().to_owned();
+    assert_ne!(new, ROOT);
+    say(&mut app, "Something else now.");
+    text_box::save(&mut app);
+    let mut next = window_with(Conversation::New("ses_next".into()), as_if_it_crashed(app));
+    arrive(&mut next, vec![talk(ROOT, "general", "coordinator", now), talk(&new, "general", "coordinator", now + 1)]);
+    let renamed = |app: &App| {
+        let renamed = app
+            .asked
+            .iter()
+            .filter(|(_, command)| matches!(command, Command::Rename { session, .. } if session == ROOT));
+        renamed.count()
+    };
+    for _ in 0..3 {
+        next.poll(0.0, &mut Tx::default());
+        assert_eq!(renamed(&next), 1);
+    }
+    // What is open in the next window stands there too.
+    assert_eq!(::projects::conversations(&next, "/work"), (Some(new), vec!["ses_next".to_owned()]));
 }
 
 #[test]

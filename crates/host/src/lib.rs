@@ -10,6 +10,7 @@
 //! - `scenes()` lists its scenes for the gallery;
 //! - `crates/app/src/parts/<part>.rs` implements the trait for the real window and calls those functions.
 
+pub mod keys;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod random;
 mod scene;
