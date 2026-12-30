@@ -1,7 +1,7 @@
 // Data: the rows of a table, of which only those on the screen are here, and a chart over them. The reader beside the
 // window (`src/data.rs`) has the file. This page asks it.
 
-import { cellsOf } from "./pasted.js";
+import { cellsOf, copied } from "./pasted.js";
 import { handOver } from "../slides/comment.js";
 import { draw } from "./chart.js";
 
@@ -715,9 +715,9 @@ export function data(root, port) {
       event.preventDefault();
       pick(picked.row, event.key === "Home" ? 0 : open.columns.length - 1);
     }
-    else if (control && event.key.toLowerCase() === "c") navigator.clipboard?.writeText(shownText());
+    else if (control && event.key.toLowerCase() === "c") navigator.clipboard?.writeText(copied(shownText()));
     else if (control && event.key.toLowerCase() === "x") {
-      navigator.clipboard?.writeText(shownText()).then(empty, () => port.say("The cell couldn't be copied, so it stays."));
+      navigator.clipboard?.writeText(copied(shownText())).then(empty, () => port.say("The cell couldn't be copied, so it stays."));
     }
     // It would mark the words on the buttons too. One cell is picked at a time.
     else if (control && event.key.toLowerCase() === "a") event.preventDefault();

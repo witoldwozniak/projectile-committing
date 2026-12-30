@@ -2482,6 +2482,16 @@ fn a_sign_that_no_text_has_stays_out_of_a_paste_and_shuts_no_file() {
     files::typed(&mut stage, &place, "żół\0w\0 and more");
     let words = |stage: &Window| stage.part.files.page(&place).unwrap().0.to_owned();
     assert_eq!(words(&stage), "żółw and more");
+    // It never was there, so a paste is one step.
+    let mut stage = one(Look::dark(), a("src/lamp.rs"));
+    arrives(&mut stage, "src/lamp.rs", b"first", "2");
+    files::typed(&mut stage, &place, "first typed");
+    files::typed(&mut stage, &place, "first typed a\0b\0c");
+    assert_eq!(words(&stage), "first typed abc");
+    for wanted in ["first typed", "first"] {
+        files::undone(&mut stage, &place);
+        assert_eq!(words(&stage), wanted);
+    }
     // A program has put one into the file. It opens, and what is there already stays until the user takes it out.
     let mut stage = one(Look::dark(), a("src/lamp.rs"));
     arrives(&mut stage, "src/lamp.rs", b"one\0two\n", "2");
@@ -2490,6 +2500,8 @@ fn a_sign_that_no_text_has_stays_out_of_a_paste_and_shuts_no_file() {
     assert_eq!(words(&stage), "one\0two\nthree");
     files::typed(&mut stage, &place, "onetwo\nthree");
     assert_eq!(words(&stage), "onetwo\nthree");
+    files::undone(&mut stage, &place);
+    assert_eq!(words(&stage), "one\0two\nthree", "taking it out can be taken back");
     for (bytes, is_text) in
         [(&b"a\0b"[..], true), (b"\0\x01", false), (b"P\0K\0\0", false), (b"\xff\xfe", false), (b"", true)]
     {
@@ -4065,6 +4077,38 @@ fn new_tabs_that_are_out_of_sight_are_counted_and_lead_there() {
     assert_eq!(says(&mut drawn), None);
 }
 
+/// Once an address is on its way, what is typed next is for the page, whatever comes of it.
+#[test]
+fn an_address_that_was_entered_gets_no_more_letters() {
+    let first = Item::Web { address: "https://example.org/".into(), profile: Profile::Agents };
+    for (fails, went_on) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut stage = one(Look::dark(), first.clone());
+        poll(&mut stage, &mut Tx::default());
+        if went_on {
+            stage.part.went(ROOT, "0", "https://example.org/", "https://example.org/b");
+        }
+        stage.part.web.last_failed(fails.then(|| "ERR_CONNECTION_REFUSED".into()));
+        let mut page = drawn(stage, LONE);
+        page.poll = Some(|s, _, tx| poll(s, tx));
+        let press = |page: &mut Runtime<Window>, key: rune::Key| {
+            page.key(KeyEvent { key, mods: rune::Mods::NONE });
+            (0..4).for_each(|_| _ = page.frame(1.0 / 60.0));
+        };
+        click(&mut page, "address-0");
+        press(&mut page, rune::Key::Command('a'));
+        "example.org/c".chars().for_each(|letter| press(&mut page, rune::Key::Text(letter.to_string())));
+        press(&mut page, rune::Key::Enter);
+        let case = format!("fails: {fails}, went on: {went_on}");
+        assert_eq!(opened::opening(&page.state).map(|(_, item)| item), Some(&first), "{case}: it is on its way");
+        "lamps".chars().for_each(|letter| press(&mut page, rune::Key::Text(letter.to_string())));
+        let focused = page.elements().into_iter().find(|one| one.focused && one.path.contains("address-0"));
+        assert!(focused.is_none(), "{case}: the field still has the keyboard");
+        let tree = page.accessibility_tree();
+        let values: Vec<&str> = tree.nodes.iter().filter_map(|(_, node)| node.value()).collect();
+        assert!(!values.iter().any(|value| value.contains("lamps")), "{case}: {values:?}");
+    }
+}
+
 /// What stands before a site can be a password, and nobody else gets it.
 #[test]
 fn an_address_with_a_password_stays_in_its_field_and_says_why() {
@@ -4102,6 +4146,8 @@ fn an_address_that_opens_nothing_stays_in_its_field_with_the_keyboard() {
             press(&mut page, rune::Key::Text(letter.to_string()));
         }
         press(&mut page, rune::Key::Enter);
+        // Long enough to read it. The cursor blinks meanwhile.
+        (0..300).for_each(|_| _ = page.frame(1.0 / 60.0));
         let on = |page: &Runtime<Window>| {
             page.elements().into_iter().any(|one| one.focused && !one.exiting && one.path.contains(field))
         };

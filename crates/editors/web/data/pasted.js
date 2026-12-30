@@ -1,5 +1,10 @@
 // What was copied as text, in rows and cells.
 
+/** `cell` as spreadsheets copy it, so that it is one cell again where it is pasted. */
+export function copied(cell) {
+  return /[\t\n\r]/.test(cell) ? `"${cell.replaceAll('"', '""')}"` : cell;
+}
+
 /** Spreadsheets put a tab between two cells and a line end behind each row. A cell that has one of these inside stands in
  * quotation marks, and those inside it are doubled. */
 export function cellsOf(text) {

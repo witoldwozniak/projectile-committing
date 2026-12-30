@@ -819,16 +819,25 @@ fn took<H: DisplayHost>(s: &mut H, id: &Id) {
 /// programs take a file that has one for no text.
 fn without_nul(edit: &mut TextEdit, before: &str) {
     let count = |text: &str| text.bytes().filter(|byte| *byte == 0).count();
-    if count(&edit.text) <= count(before) {
+    // What is taken back or done again was there before.
+    let is_taken_back = edit.history_len().1 > 0;
+    if count(&edit.text) <= count(before) || is_taken_back {
         return;
     }
     let same = |(a, b): &(char, char)| a == b;
     let size = |letters: Vec<(char, char)>| letters.iter().map(|(letter, _)| letter.len_utf8()).sum::<usize>();
     let start = size(edit.text.chars().zip(before.chars()).take_while(same).collect());
-    let ends = edit.text[start..].chars().rev().zip(before[start..].chars().rev()).take_while(same).collect();
-    let end = edit.text.len() - size(ends);
-    let clean = edit.text[start..end].replace('\0', "");
-    edit.set_selection(start, end);
+    let ends = size(edit.text[start..].chars().rev().zip(before[start..].chars().rev()).take_while(same).collect());
+    let clean = edit.text[start..edit.text.len() - ends].replace('\0', "");
+    // As if it had come without the sign: with a step of its own for that, taking it back would bring the sign again.
+    edit.undo();
+    if edit.text != before {
+        // It went together with something else that was typed.
+        edit.redo();
+        edit.set_selection(start, edit.text.len() - ends);
+    } else {
+        edit.set_selection(start, before.len() - ends);
+    }
     edit.insert(&clean);
 }
 
@@ -836,6 +845,15 @@ fn without_nul(edit: &mut TextEdit, before: &str) {
 pub fn typed<H: DisplayHost>(s: &mut H, id: &Id, text: &str) {
     if let Some(words) = s.display_mut().files.words_mut(id) {
         words.edit.replace_text_recorded(text);
+        took(s, id);
+    }
+}
+
+/// Takes back what was typed last, as Ctrl+Z does.
+#[cfg(test)]
+pub fn undone<H: DisplayHost>(s: &mut H, id: &Id) {
+    if let Some(words) = s.display_mut().files.words_mut(id) {
+        words.edit.undo();
         took(s, id);
     }
 }
