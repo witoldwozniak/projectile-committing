@@ -415,7 +415,7 @@ fn what_an_agent_proposes_comes_last_and_counts_for_its_project() {
 }
 
 #[test]
-fn all_that_one_agent_proposes_is_rejected_at_once_and_nothing_that_came_since() {
+fn all_that_one_agent_proposes_is_rejected_at_once_and_nothing_that_is_gone() {
     let mut stage = start(Look::dark());
     crate::scenes::proposes(&mut stage, 5);
     let mut drawn = drawn_in(stage, (1300.0, 3000.0));
@@ -428,10 +428,9 @@ fn all_that_one_agent_proposes_is_rejected_at_once_and_nothing_that_came_since()
     settle(&mut drawn);
     assert!((0..5).all(|at| drawn.find(&format!("start-task_proposed_00{at}")).is_some()));
     drawn.state.done.clear();
-    // Another one changes between the last picture and the click.
-    let changed = drawn.state.store.records.get("task_proposed_002").unwrap().clone();
-    let changed = tracker::Record { revision: 7, changed_from: Some(1), ..changed };
-    drawn.state.store.records.apply(tracker::Update::Record(Box::new(changed)));
+    // One is deleted between the last picture and the click.
+    let gone = tracker::Update::Removed { id: "task_proposed_002".into(), revision: 7 };
+    drawn.state.store.records.apply(gone);
     click(&mut drawn, &format!("reject-{row}"));
     let stopped = drawn.state.done.iter().filter_map(|done| match done {
         Done::Saved(tracker::Change::Save { id, content: tracker::Content::Task(task), .. }) => {
@@ -482,9 +481,145 @@ fn all_finished_threads_go_to_the_archive_with_one_click_and_come_back_with_anot
     assert_eq!((workers(&drawn), left.len()), (left, 5));
     assert_eq!(drawn.state.place, Place::Session(LIGHTHOUSE_COORDINATOR.into()));
     assert!(words(&mut drawn).contains("2 finished threads are in the archive"));
-    click(&mut drawn, "undo-archived");
+    let undo = undo_archived(&drawn).pop().unwrap();
+    click(&mut drawn, &undo);
     settle(&mut drawn);
     assert_eq!((workers(&drawn), &drawn.state.part.kept.settled), (all, &before));
+}
+
+/// The buttons that take an archiving back, in their order on screen.
+fn undo_archived(drawn: &Runtime<Window>) -> Vec<String> {
+    let keys = drawn.elements().into_iter().filter_map(|element| element.key);
+    keys.filter(|key| key.starts_with("undo-archived")).collect()
+}
+
+/// The task of `session` ends in `state`, and its last turn ended well.
+fn task_ended(stage: &mut Window, id: &str, session: &str, state: tracker::TaskState) {
+    let mut record = stage.store.records.get("task_next_0").unwrap().clone();
+    let tracker::Content::Task(task) = &mut record.content else { unreachable!("it is a task") };
+    (task.state, task.session) = (state, Some(session.into()));
+    (record.id, record.changed.at) = (id.into(), stage.now);
+    stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+}
+
+/// "Ended without a result" is a good end of the last turn, and still no good end of the task.
+#[test]
+fn a_thread_whose_task_failed_or_was_stopped_is_not_finished() {
+    use tracker::TaskState::{Done as Finished, Failed};
+    let home = folder("Lighthouse");
+    let mut stage = Window { place: Place::Session(LIGHTHOUSE_COORDINATOR.into()), ..start(Look::dark()) };
+    let guide = stage.store.session(GUIDE).unwrap().clone();
+    for (id, state) in [
+        ("ses_good", Finished),
+        ("ses_fine", Finished),
+        ("ses_failed", Failed),
+        ("ses_stopped", Failed),
+        ("ses_again", Failed),
+    ] {
+        let outcome = Some(types::Outcome::Succeeded);
+        let info = types::Session { id: id.into(), title: id.into(), outcome, ..guide.clone() };
+        stage.hear(Update::Session(Box::new(info)));
+        task_ended(&mut stage, &format!("task_{id}"), id, state);
+    }
+    // A later task of the same thread went well.
+    stage.now += 1;
+    task_ended(&mut stage, "task_a_later_one", "ses_again", Finished);
+    stage.hear_tracker(tracker::Update::Record(Box::new(sample::stopped("task_ses_stopped"))));
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let says = |id: &str| doing::words(&drawn.state, id).1;
+    let said = ["ses_good", "ses_failed", "ses_stopped", "ses_again"].map(says);
+    assert_eq!(said, ["done", "failed", "stopped", "done"]);
+    let workers = |drawn: &Runtime<Window>| channels::channels(&drawn.state, &home).workers;
+    let at = |id: &str| workers(&drawn).iter().position(|other| other == id).unwrap();
+    assert!(at("ses_failed") < at("ses_land"), "before what is working: {:?}", workers(&drawn));
+    assert!(at("ses_stopped") > at("ses_land"));
+    click(&mut drawn, "archive-finished");
+    settle(&mut drawn);
+    let left = workers(&drawn);
+    let left =
+        ["ses_good", "ses_fine", "ses_again", "ses_failed", "ses_stopped"].map(|id| left.iter().any(|one| one == id));
+    assert_eq!(left, [false, false, false, true, true]);
+    // Written to again, it works, whatever became of its task.
+    drawn.update(|s, _| s.hear(Update::Works { session: "ses_failed".into(), works: true }));
+    settle(&mut drawn);
+    assert_eq!(doing::words(&drawn.state, "ses_failed").1, "working");
+}
+
+#[test]
+fn each_archiving_can_be_taken_back_on_its_own() {
+    let mut stage = project(Look::dark());
+    let guide = stage.store.session(GUIDE).unwrap().clone();
+    let other = types::Session { id: "ses_other".into(), title: "other".into(), ..guide };
+    stage.hear(Update::Session(Box::new(other)));
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let away = |drawn: &Runtime<Window>| {
+        let away = channels::channels(&drawn.state, &folder("Lighthouse")).away;
+        [GUIDE, "ses_other"].map(|id| away.iter().any(|one| one == id))
+    };
+    for id in [GUIDE, "ses_other"] {
+        click(&mut drawn, &format!("put-{id}"));
+        settle(&mut drawn);
+    }
+    assert_eq!((away(&drawn), undo_archived(&drawn).len()), ([true, true], 2));
+    click(&mut drawn, &format!("undo-archived-{GUIDE}"));
+    settle(&mut drawn);
+    assert_eq!(away(&drawn), [false, true]);
+}
+
+/// The row is drawn anew with each frame, so what came a moment ago is among what the click is about.
+#[test]
+fn a_click_on_reject_all_does_not_count_when_a_proposal_has_just_come_or_changed() {
+    for comes in [true, false] {
+        let mut stage = start(Look::dark());
+        crate::scenes::proposes(&mut stage, 6);
+        let mut last = stage.store.records.get("task_proposed_005").unwrap().clone();
+        if comes {
+            stage.hear_tracker(tracker::Update::Removed { id: last.id.clone(), revision: 2 });
+        }
+        let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+        settle(&mut drawn);
+        let mut keys = drawn.elements().into_iter().filter_map(|one| one.key);
+        let button = keys.find(|key| key.starts_with("reject-proposals-")).unwrap();
+        last.revision = 3;
+        let tracker::Content::Task(task) = &mut last.content else { unreachable!("it is a task") };
+        task.goal = "Tear the lighthouse down".into();
+        drawn.update(move |s, _| s.hear_tracker(tracker::Update::Record(Box::new(last))));
+        drawn.frame(1.0 / 60.0);
+        drawn.state.done.clear();
+        click(&mut drawn, &button);
+        assert!(drawn.state.done.is_empty(), "comes: {comes}, {:?}", drawn.state.done);
+        assert!(words(&mut drawn).contains("it had just changed, click again"));
+        settle(&mut drawn);
+        click(&mut drawn, &button);
+        let saved = drawn.state.done.iter().filter(|done| matches!(done, Done::Saved(_))).count();
+        assert_eq!(saved, 2 * 6, "a word of the user and the task, for each");
+    }
+}
+
+/// The user agreed to it once, and its Worker waits.
+#[test]
+fn a_task_that_somebody_works_on_is_not_among_the_proposals() {
+    let mut stage = start(Look::dark());
+    crate::scenes::proposes(&mut stage, 5);
+    let mut held = stage.store.records.get("task_proposed_002").unwrap().clone();
+    held.revision = 2;
+    let tracker::Content::Task(task) = &mut held.content else { unreachable!("it is a task") };
+    task.session = Some(GUIDE.into());
+    let mut asks = sample::asks("task_proposed_002", GUIDE);
+    asks.id = "event_held".into();
+    let tracker::Content::Event(event) = &mut asks.content else { unreachable!("it is an event") };
+    event.asks = Some(tracker::Asks::GoOn);
+    for record in [held, asks] {
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+    }
+    let all = waits::all(&stage);
+    let Some(waits::Waiting::Proposals(_, tasks)) = all.last() else { panic!("four are left") };
+    assert_eq!(tasks.len(), 4);
+    let alone =
+        |one: &waits::Waiting| matches!(one, waits::Waiting::Word(record, _) if record.id == "task_proposed_002");
+    assert!(all.iter().any(alone));
 }
 
 #[test]
@@ -511,7 +646,7 @@ fn a_finished_thread_is_archived_restored_and_returns_when_something_happens() {
     click(&mut drawn, "put-ses_player_guide");
     settle(&mut drawn);
     assert!(away(&drawn.state));
-    click(&mut drawn, "undo-archived");
+    click(&mut drawn, "undo-archived-ses_player_guide");
     settle(&mut drawn);
     assert!(!away(&drawn.state) && drawn.state.part.kept.settled.is_empty());
     click(&mut drawn, "put-ses_player_guide");
@@ -529,7 +664,7 @@ fn a_finished_thread_is_archived_restored_and_returns_when_something_happens() {
     click(&mut drawn, "put-ses_player_guide");
     settle(&mut drawn);
     assert!(away(&drawn.state) && words(&mut drawn).contains("#player-guide is in the archive"));
-    click(&mut drawn, "undo-archived");
+    click(&mut drawn, "undo-archived-ses_player_guide");
     settle(&mut drawn);
     assert!(!away(&drawn.state) && !words(&mut drawn).contains("is in the archive"));
     assert_eq!(drawn.state.part.kept.settled, before);

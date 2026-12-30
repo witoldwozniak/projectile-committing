@@ -14,7 +14,7 @@ use crate::kept::Settled;
 use crate::menu::{self, Of};
 use crate::notes::{self, Note, Undo};
 use crate::rename::{self, At};
-use crate::{ProjectsHost, bits, home_open, keep, usage};
+use crate::{ProjectsHost, asks, bits, home_open, keep, usage};
 
 const CHANNELS: &str = "channels";
 const WORKERS: &str = "workers";
@@ -100,7 +100,7 @@ fn rank(state: Doing) -> usize {
 fn finished<'a, H: ProjectsHost>(s: &H, threads: &'a [String]) -> Vec<&'a String> {
     let is_done = |id: &&String| {
         let done = s.store().session(id).is_some_and(|info| info.outcome == Some(Outcome::Succeeded));
-        done && rests(s, id) && state(s, id) != Doing::Failed
+        done && asks::fell(s, id).is_none() && rests(s, id) && state(s, id) != Doing::Failed
     };
     threads.iter().filter(is_done).collect()
 }
@@ -146,11 +146,10 @@ fn archive_finished<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
 fn archive_all<H: ProjectsHost>(s: &mut H, sessions: &[String], title: String, words: &str, tx: &mut Tx) {
     let settled = &s.projects().kept().settled;
     let before = sessions.iter().map(|id| (id.clone(), settled.get(id).copied())).collect();
-    for session in sessions {
-        put(s, session, true, tx);
-    }
+    put_all(s, sessions, true, tx);
     let note = Note {
-        key: "archived".into(),
+        // Another archiving has a note of its own, so that each can be taken back.
+        key: format!("archived-{}", sessions.join("-")),
         title,
         words: words.into(),
         mark: Mark::Quiet,
@@ -174,15 +173,23 @@ pub fn unarchive<H: ProjectsHost>(s: &mut H, before: &[(String, Option<Settled>)
 
 /// Puts `session` out of sight, or brings it back.
 pub fn put<H: ProjectsHost>(s: &mut H, session: &str, away: bool, tx: &mut Tx) {
-    let Some(at) = s.store().session(session).map(Session::active) else { return };
-    let root = s.store().root(session).to_owned();
+    put_all(s, &[session.to_owned()], away, tx);
+}
+
+fn put_all<H: ProjectsHost>(s: &mut H, sessions: &[String], away: bool, tx: &mut Tx) {
+    let known = sessions.iter().filter_map(|id| Some((id.clone(), s.store().session(id)?.active())));
+    let known: Vec<_> = known.collect();
     keep(s, |kept| {
-        kept.settled.insert(session.to_owned(), Settled { away, at });
-        // Whoever puts it away has seen how it ended.
-        kept.read.insert(session.to_owned(), at);
+        for (session, at) in &known {
+            kept.settled.insert(session.clone(), Settled { away, at: *at });
+            // Whoever puts it away has seen how it ended.
+            kept.read.insert(session.clone(), *at);
+        }
     });
     // Whoever puts away what is open wants to see something else.
-    if away && root != session && s.place() == Place::Session(session.to_owned()) {
+    let Place::Session(open) = s.place() else { return };
+    let root = s.store().root(&open).to_owned();
+    if away && root != open && known.iter().any(|(session, _)| *session == open) {
         s.go(Place::Session(root), tx);
     }
 }
