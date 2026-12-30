@@ -12,7 +12,7 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   each change to them. "Always allow" for another file doesn't free them there. A conversation without a mode lets an agent
   change them, and an edit tells whether the text that it replaces is in them. Whoever has secrets in such a file picks a mode.
 - Before an agent changes what Git or OpenCode takes programs, settings or skills from, such as `.git/config`, you are asked each time,
-  but not in "full access". Other files that can run something once somebody uses them, such as `package.json` or a `justfile`, and
+  but not in "full access". Also through a link, but not through a hard link, which can't be told from the file. Other files that can run something once somebody uses them, such as `package.json` or a `justfile`, and
   instructions such as `AGENTS.md` count as any other file ([more](../team/config/links/README.md#what-an-always-doesnt-free)).
 - What agents may use is changed only in the window. When a program changes the file while the app is off, the app asks at the next start,
   and the stricter of both counts until then. A program that also changes OpenCode's database while the app is off isn't noticed.

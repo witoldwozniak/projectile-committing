@@ -18,6 +18,7 @@ mod notice;
 mod parts;
 mod right_click;
 mod setting_up;
+mod starting;
 mod stopping;
 mod team;
 mod unsaved;
@@ -66,6 +67,10 @@ fn main() -> ExitCode {
     }
     if let Some(works) = stopping::asked(args) {
         stopping::ask(works);
+        return ExitCode::SUCCESS;
+    }
+    if starting::asked(args) {
+        starting::open();
         return ExitCode::SUCCESS;
     }
     if setting_up::asked(args) {
