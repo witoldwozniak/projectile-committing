@@ -49,7 +49,7 @@ const SERVER_ENDS_MS = 5 * 60_000
 /** What the user set up for the phone (`crates/phone-server`). Without it that program isn't started. */
 const PHONE = join(home, "phone-serve.json")
 /** The window says more. */
-const NO_TRACKER = `The work tracker isn't running yet. The team works without it, but keeps no reactions, tasks or reminders. The reason is in ${deliveryLog} or in ${join(home, "tracker.log")}`
+const NO_TRACKER = `The part that keeps tasks isn't running yet. The app works without it, but reactions, tasks and reminders aren't saved. The reason is in ${deliveryLog} or in ${join(home, "tracker.log")}`
 const control = join(home, "control.sock")
 const url = `http://127.0.0.1:${PORT}`
 const opencode = join(import.meta.dir, "node_modules/@opencode/cli-linux-x64/bin/opencode")
@@ -923,7 +923,7 @@ async function passToken(patience: Patience): Promise<{ found?: string; agents?:
 	let needed = true
 	/** Says it in the window too, but only when a project has secrets: without any, nothing is missing. */
 	const without = (why: string) => {
-		const says = `Projects can't use secrets: ${why} The page "What agents have to work with" says under "Secrets" what to do.`
+		const says = `Projects can't use secrets: ${why} The page "Environment" says under "Secrets" what to do.`
 		console.error(says)
 		return needed ? { says } : {}
 	}

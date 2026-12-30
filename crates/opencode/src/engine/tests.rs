@@ -1065,7 +1065,7 @@ fn why_nobody_is_known_to_answer_is_told_until_it_is_over() {
             Answers::Nobody(vec!["/a.json".into()]),
             "No agent can answer in /work: all of them are switched off in the settings (/a.json).",
         ),
-        (Answers::Unknown, "It isn't known who answers in this conversation: OpenCode didn't say in time."),
+        (Answers::Unknown, "It isn't known who answers in this conversation, because that couldn't be read in time."),
     ] {
         // What ends it: a new conversation that has an agent, a folder that is gone, and a new connection.
         for end in 0..3 {
@@ -2380,7 +2380,7 @@ fn nobody_is_told_where_a_conversation_works_before_the_server_said_it() {
     opencode.hear_no_checkouts("p", error);
     // Nothing stays out of sight: it stands under its own folder, which is true in any case.
     let news = opencode.poll();
-    let says = |update: &Update| matches!(update, Update::Trouble(all) if all.iter().any(|one| one.contains("didn't say which project")));
+    let says = |update: &Update| matches!(update, Update::Trouble(all) if all.iter().any(|one| one.contains("Which project that is")));
     assert!(news.iter().any(says), "{news:?}");
     let stands = |update: &Update| matches!(update, Update::Session(info) if info.id == "ses_c" && info.checkout == Checkout::In("/tree".into()));
     assert!(news.iter().any(stands), "{news:?}");

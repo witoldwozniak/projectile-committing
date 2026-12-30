@@ -385,7 +385,7 @@ fn old_limits(look: Look) -> Window {
     stage.now += 12 * bits::MINUTE;
     poll(&mut stage, tx);
     let ticket = types::Ticket(stage.done.len() as u64);
-    let why = types::Refusal::Failed("The server is busy.".into());
+    let why = types::Refusal::Failed("The agents are busy.".into());
     hear(&mut stage, &Update::Refused { ticket, why }, tx);
     stage
 }
@@ -448,8 +448,8 @@ pub(crate) fn question() -> Note {
 }
 
 /// As the plugin for tasks words it.
-const GIVES: &str = "This task gives everything without asking, in a new worktree, and an agent wrote that or may have \
-    changed it. When it was last known to be your own word, it gave edits without asking, in a new worktree. Start it \
+const GIVES: &str = "This task gives everything without asking, in a separate copy (Git worktree), and an agent wrote that or may have \
+    changed it. When it was last known to be your own word, it gave edits without asking, in a separate copy (Git worktree). Start it \
     again if you want it like that.";
 
 /// The dialog for a new task.

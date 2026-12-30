@@ -83,7 +83,7 @@ fn unanswered(directory: &str, why: &Answers) -> Vec<String> {
             )]
         }
         Answers::Unknown => vec![
-            "It isn't known who answers in this conversation: OpenCode didn't say in time. Pick an agent, or begin a new \
+            "It isn't known who answers in this conversation, because that couldn't be read in time. Pick an agent, or begin a new \
              one."
             .into(),
         ],
@@ -173,8 +173,8 @@ struct Decided {
 }
 
 /// Said while a session has full access on a server without the plugin that holds what is forbidden.
-const OPEN: &str = "With full access, a thread's agent that may only read can also write, because this OpenCode server \
-                    doesn't have the plugin for tools and project setups.";
+const OPEN: &str = "With full access, a thread's agent that may only read can also write, because the part of \
+                    the app that limits it is missing.";
 
 /// A session that nobody used for so long (a week) gets its new rules when it's used again.
 const USED: Time = 7 * 24 * 60 * 60 * 1000;
@@ -739,8 +739,8 @@ impl Opencode {
             let same = same && (prompt.agent.is_none() || prompt.agent.as_deref() == agent);
             if !same || (permissions.is_some() && permissions != mode) {
                 // The server changes them at once, in the middle of the work before this message.
-                let why = "OpenCode can't keep another model, agent or permission for a message that waits. Send it now, \
-                           or when the agent is done.";
+                let why = "A queued message can't have another model, agent or permissions here. Send it now, or \
+                           when the agent is done.";
                 let (message, text, files) = (prompt.id, prompt.text, prompt.files);
                 let why = Refusal::NotSupported(why.into());
                 return self.news.push(Update::NotSent { session, message, text, files, why });
@@ -1821,7 +1821,7 @@ impl Opencode {
 
     fn asked(&mut self, request: Option<Pending>) {
         let Some(request) = request else {
-            let words = "An agent asked for something this app doesn't understand. Answer it in OpenCode.";
+            let words = "An agent asked for something that this app can't show, and waits. Stop the agent and tell it what to do instead.";
             return self.news.push(Update::Problem(words.into()));
         };
         let session = request.session().to_owned();
@@ -2094,7 +2094,7 @@ impl Opencode {
             self.read_problem.iter().chain(unlisted.into_iter().map(|(_, why)| why)).cloned().collect();
         let unknown = self.checkouts_unknown.as_ref().map(|why| {
             format!(
-                "Some conversations stand under the folder that they work in and not under their project. The server didn't say which project that is: {why}"
+                "Some conversations stand under the folder that they work in and not under their project. Which project that is couldn't be read: {why}"
             )
         });
         let unreadable: BTreeSet<&String> = self.unreadable.values().flatten().collect();
@@ -2107,7 +2107,7 @@ impl Opencode {
         let mut loading: Vec<&String> = self.loading.keys().collect();
         loading.sort_unstable();
         let loading = loading.into_iter().map(|directory| {
-            format!("OpenCode is still starting in {directory}. What you send there waits until it's ready.")
+            format!("The agents are still starting in {directory}. What you send there waits until they are ready.")
         });
         let open = self
             .sessions

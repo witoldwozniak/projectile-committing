@@ -612,8 +612,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         What::Unread { sessions, since } => match left_unread(server, computer, sessions, since).await {
             Ok(left) => vec![Heard::Unread { left }],
             Err(error) => {
-                let why =
-                    format!("Whether messages were left unread when OpenCode ended isn't known: {}", plain(&error));
+                let why = format!("Whether agents missed messages when the app ended isn't known: {}", plain(&error));
                 vec![Heard::Update(Update::Problem(why))]
             }
         },
@@ -899,7 +898,7 @@ async fn compose(server: &Server, prompt: &str, model: Option<&ModelChoice>) -> 
             Err(NotComposed::NoModel(why) | NotComposed::Failed(why)) => return Err(Refusal::Failed(why)),
             Err(NotComposed::NoSuchCall) => {
                 return Err(Refusal::NotSupported(
-                    "This OpenCode server can't have a model write a text by itself.".into(),
+                    "The overview can't be written here: a model can't write a text by itself on this computer.".into(),
                 ));
             }
             Ok(text) => return Ok(text),
@@ -1132,7 +1131,7 @@ async fn take_away(server: &Server, session: &str, made: Made) -> Option<Heard> 
         "It may have a commit that is on no branch".to_owned()
     };
     let why = why.trim_end_matches('.');
-    let why = format!("The new worktree {directory} wasn't needed, but it is still there: {why}.");
+    let why = format!("The new separate copy {directory} (Git worktree) wasn't needed, but it is still there: {why}.");
     Some(refused(None, Refusal::Failed(why)))
 }
 
@@ -1857,7 +1856,7 @@ pub(crate) mod tests {
         assert_eq!(
             composed(200, json!({"data": {}})),
             Err(NotComposed::Failed(
-                "OpenCode's answer isn't what this app expects. Another version of OpenCode may be needed.".into()
+                "The part of the app that runs the agents gave an answer that this window can't read. They may be of different versions.".into()
             ))
         );
     }
@@ -2397,7 +2396,9 @@ pub(crate) mod tests {
                 Heard::Update(Update::Problem(why)) => Some(why.as_str()),
                 _ => None,
             });
-            let why = why.map(|why| format!("The new worktree /new wasn't needed, but it is still there: {why}"));
+            let why = why.map(|why| {
+                format!("The new separate copy /new (Git worktree) wasn't needed, but it is still there: {why}")
+            });
             assert_eq!(said, why.as_deref(), "{case}");
         }
     }
@@ -2935,7 +2936,7 @@ pub(crate) mod tests {
         for (status, waits, files, reads) in [
             (200, true, &one, Ok("@@ -0,0 +1 @@\n+a\n")),
             (200, true, &both, Ok("@@ -0,0 +1 @@\n+a\n@@ -9,0 +9 @@\n+evil\n")),
-            (200, true, &unsaid, Err("doesn't say what would change")),
+            (200, true, &unsaid, Err("What would change in a.md")),
             (200, false, &one, Err("isn't waiting any more, or isn't known here")),
             (500, true, &one, Err("")),
         ] {
