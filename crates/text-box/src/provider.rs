@@ -55,6 +55,15 @@ pub(crate) fn is_missing<H: TextBoxHost>(s: &H, session: &str) -> bool {
     catalog(s, session).is_some_and(|catalog| catalog.models.is_empty())
 }
 
+/// Whether an AI provider is connected, as far as `session` shows it. `None`: nobody knows yet.
+pub fn is_there<H: TextBoxHost>(s: &H, session: &str) -> Option<bool> {
+    let lack = s.text_box().draft(session).and_then(|draft| s.text_box().lacks.get(&draft.directory));
+    if is_missing(s, session) {
+        return lack.is_some_and(|lack| lack.said).then_some(false);
+    }
+    catalog(s, session).map(|_| true)
+}
+
 /// What to do while no model can answer in `session`.
 pub fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     let lack = s.text_box().draft(session).and_then(|draft| s.text_box().lacks.get(&draft.directory));
@@ -62,11 +71,11 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
         return None;
     }
     let look = s.look();
-    let says = "No model can answer yet, because no model provider is connected. Paste a key or sign in, such as with a Claude \
-                subscription. What you wrote here stays.";
-    let connect = small_button(look, &format!("connect-{session}"), "Connect a provider")
+    let says = "No agent can answer yet, because no AI provider is connected. Sign in with a subscription, such as that for Claude or \
+                ChatGPT, or paste a key. What you wrote here stays.";
+    let connect = small_button(look, &format!("connect-{session}"), "Connect an AI provider")
         .shrink_by(0.0)
-        .fill(look.selected)
+        .fill(look.accent)
         .on_press(|s: &mut H, tx: &mut Tx| s.go(Place::Accounts(None), tx));
     let panel = col().key(format!("no-provider-{session}")).role("status").w_full().padding(space::M).gap(space::S);
     let panel = panel.radius(corner::ROW).border(size::LINE, look.line).fill(look.raised).items_start();
