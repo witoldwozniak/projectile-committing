@@ -55,6 +55,18 @@ test("what became of a task is said in a line, with its first reason", () => {
 		["was stopped, and not by the user", undefined, "Stopped, and not by you: Light the harbor. Mind the crane."],
 		["couldn't be started", "There is no folder /x.", "Not started: Light the harbor. Mind the crane. There is no folder /x."],
 		["waits, because a limit is used up", "The week is used up.", "Waits: Light the harbor. Mind the crane. The week is used up."],
+		["was stopped by the user", "Use e.g. a lamp. Or two.", "Stopped: Light the harbor. Mind the crane. Use e.g. a lamp."],
 	] as const) expect(inShort(harbor, what, why)).toBe(says)
 	expect(inShort(of("Light it"), "was put back").startsWith("Put back: Light it.")).toBe(true)
+})
+
+test("the window knows by the first words of an answer that a tool did it", async () => {
+	const read = (path: string) => Bun.file(new URL(`../../../${path}`, import.meta.url)).text()
+	const answers = (await Promise.all(["team/config/tasks/index.ts", "team/config/tasks/manager.ts", "team/config/pull-requests/rules.ts", "team/config/canvas/index.ts", "crates/delivery/plugin/index.ts"].map(read))).join("\n")
+	const lists = [...(await read("crates/conversation/src/ours.rs")).matchAll(/&\[("[^\]]*")\]/g)].map(([, list]) => list!)
+	const begins = lists.flatMap((list) => [...list.matchAll(/"([^"]*)"/g)].map(([, words]) => words!))
+	expect(begins.length).toBeGreaterThan(12)
+	// The id of a task is put in there, and "…" stands for the id of a Worker.
+	const written = (words: string) => words.replace("task_", "${").split("…").every((part) => answers.includes(part))
+	expect(begins.filter((words) => !written(words))).toEqual([])
 })

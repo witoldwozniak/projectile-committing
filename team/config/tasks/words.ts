@@ -144,7 +144,7 @@ const BECAME: [RegExp, string][] = [
 /** The same in a line for the user, which stands in the Coordinator's conversation: "Failed: Light the harbor. It has no lamp." */
 export function inShort({ fields }: Pick<Kept<Task>, "fields">, what: string, why = ""): string {
 	const became = BECAME.find(([how]) => how.test(what))?.[1] ?? `A task ${what}`
-	const [first = ""] = line(why, 200).split(/(?<=[.!?])\s/)
+	const [first = ""] = line(why, 200).split(/(?<=[.!?])\s(?=\p{Lu}|[\d“"(])/u)
 	const goal = line(fields.goal, 80)
 	return `${became}: ${goal}${/[.!?…]$/.test(goal) ? "" : "."}${first && ` ${first}`}`
 }

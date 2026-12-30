@@ -426,9 +426,14 @@ fn workers(look: Look) -> Window {
         "c7",
         "message_send",
         json!({"to": "ses_land", "text": "The harbor comes last."}),
-        "It gets it.",
+        "That Worker gets it. An answer comes as a message, so don't wait for it.",
     ));
-    parts.push(does_it("c8", "merge_pull", json!({"pull": 12, "why": "The lamps can be seen now"}), "Merged."));
+    parts.push(does_it(
+        "c8",
+        "merge_pull",
+        json!({"pull": 12, "why": "The lamps can be seen now"}),
+        "Merged as 0123456789. https://example.org/pull/12",
+    ));
     let messages = vec![
         user("m01", 1, "Give the rooms to the Workers."),
         reply("m02", 2, 134, parts),

@@ -1160,7 +1160,7 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
             let why = step.error.as_deref().and_then(|error| error.lines().next());
             let why = why.map_or_else(String::new, |why| format!(". {why}"));
             let how = if turn.goes(talk, reply, step) == Goes::BrokeOff { "was cut off" } else { "failed" };
-            failure_line(look, &format!("This step {how}: {}{why}", steps::name(step)))
+            failure_line(look, &format!("This step {how}: {}{why}", steps::name(s.store(), step)))
         }));
     }
     let failures = turn.failures(talk);
