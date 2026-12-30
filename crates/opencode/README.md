@@ -19,6 +19,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `guard.rs` | Keeps what is forbidden in force: whether the server has read its settings, files that it can't read, the plugin |
 | `going_back.rs` | Which files a step back, or forward again, would overwrite although the person changed them |
 | `files.rs` | Files, changes and terminals |
+| `save.rs` | Saves a file so that never half of one stands in its place |
 | `running.rs` | What runs in the terminals of all conversations. Not in a browser build |
 | `usage.rs` | Tokens and cost, the limits of subscriptions, new versions and models |
 | `computer.rs` | What only the computer of the window can tell. A browser has none |
@@ -117,6 +118,13 @@ What to know about the rest:
   can't be compared, so it is in `uncompared` too. When the command can't be run, or the shell isn't one that knows `[`,
   the file is in `uncompared` alone: it may exist. **A new file behind a linked folder doesn't say that it ends up
   elsewhere.**
+- **Saving a file:** OpenCode writes over a file in place, so a full disk or a server that dies would leave half of it.
+  So the server gets the new one beside it, as `.projectile-saving-…`, and its shell moves that into the place when it is
+  whole and nobody has changed the file since. The file keeps its rights and its owner, and a link stays one. In some
+  cases it is still written in place: a file with several names (hard links), a folder that can't be written to, an
+  owner that can't be kept, or a server whose shell can't run this. Then the shell looks for room first, if there is one, and
+  a save that breaks off all the same is `Refusal::Unsure`. What a dead server leaves beside a file goes with the next save in that
+  folder that comes at least ten minutes later.
 - **The queue** holds every message that the agent hasn't read, also one for the running turn. It leaves the queue and
   joins the messages when it's read. The server can only add at the end, so `Order` and `Rewrite` take messages out and
   add them again under their old ids, for ten seconds when the connection breaks. If one doesn't get back in, it comes

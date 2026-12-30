@@ -12,6 +12,8 @@ use crate::{Editor, EditorsHost};
 const REST: f64 = 0.8;
 /// Typing that never rests is saved this long after it began, in seconds.
 const LONGEST: f64 = 5.0;
+/// How long after a save that failed it is tried again, in seconds. There may be room on the disk by then.
+const AGAIN: f64 = 15.0;
 /// How long closing waits for the page to finish what the user is in the middle of, in seconds. A large sheet takes 1.5 on
 /// a slow computer, and browsers slow down pages that are out of sight.
 const LAST_WORDS: f64 = 5.0;
@@ -40,6 +42,11 @@ pub struct File {
     first: Option<f64>,
     /// What was sent off to be written when the connection broke. It may be on disk.
     unsure: Option<String>,
+    /// Only a part of it is there.
+    half: bool,
+    /// The last save failed, and when it is tried again. The user is told that it isn't saved until it is.
+    failed: bool,
+    again: Option<f64>,
     /// The user is in the middle of something that only the page knows, such as a cell that is being written.
     busy: bool,
     /// The user gave up what the page was in the middle of, so nobody waits for it until it sends something.
@@ -164,6 +171,9 @@ impl File {
             changed: None,
             first: None,
             unsure: None,
+            half: false,
+            failed: false,
+            again: None,
             busy: false,
             given_up: false,
             unheard: None,
@@ -372,6 +382,7 @@ impl File {
         self.changed = Some(now);
         self.first.get_or_insert(now);
         self.unheard = None;
+        self.failed = false;
         // One that isn't on the disk any more is made again only with [`Self::save`].
         if self.base.1.is_some()
             && let Stands::Unsaved(_) = self.stands
@@ -395,6 +406,7 @@ impl File {
             self.stands = Stands::Open;
         }
         self.unheard = None;
+        self.failed = false;
         (self.changed, self.first) = (None, None);
     }
 
@@ -411,7 +423,11 @@ impl File {
         self.stands = if self.base.1.is_some() { Stands::Open } else { Stands::Shut(why.clone()) };
         self.give(self.base.0.clone());
         (self.changed, self.first) = (None, None);
-        (self.busy, self.given_up, self.unheard, self.unsure) = (false, true, None, None);
+        (self.busy, self.given_up, self.unheard, self.failed) = (false, true, None, false);
+        // With half of what was given up on the disk, what was there before has to be written again.
+        if !self.half {
+            self.unsure = None;
+        }
     }
 
     /// Ends [`Stands::Torn`]. Does nothing when there is nothing to pick from.
@@ -537,8 +553,16 @@ impl File {
 
     /// When [`Self::next`] has something to save.
     pub(crate) fn due(&self) -> Option<f64> {
+        if self.waits_for_room() && self.asked.is_none() {
+            return self.again;
+        }
         let waits = self.asked.is_none() && !self.is_on_disk() && self.stands == Stands::Open;
         self.rests().filter(|_| waits)
+    }
+
+    /// Whether the save that failed is tried again by itself.
+    fn waits_for_room(&self) -> bool {
+        self.failed && !self.closing && matches!(self.stands, Stands::Unsaved(_)) && !self.is_on_disk()
     }
 
     /// When what the user changed is to be saved.
@@ -565,9 +589,11 @@ impl File {
         }
         let is_new = self.stands == Stands::Reads && self.base.1.is_none();
         let rested = self.closing || self.rests().is_none_or(|rests| now >= rests);
-        if self.held || !(is_new || self.stands == Stands::Open && !self.is_on_disk() && rested) {
+        let again = self.waits_for_room() && now >= *self.again.get_or_insert(now + AGAIN);
+        if self.held || !(is_new || again || self.stands == Stands::Open && !self.is_on_disk() && rested) {
             return None;
         }
+        self.again = None;
         (self.changed, self.first) = (None, None);
         if let Err(why) = self.editor.check(&self.mine) {
             self.stands = Stands::Unsaved(format!("it couldn't be opened again: {why}"));
@@ -601,6 +627,10 @@ impl File {
                         .decode(data)
                         .map_err(|odd| format!("it arrived broken: {odd}"))
                 });
+                // It can end in the middle of a letter, and isn't text then.
+                if bytes.as_ref().is_ok_and(|bytes| self.is_half(bytes, version)) {
+                    return self.broke_off(version.clone());
+                }
                 match bytes.and_then(|bytes| String::from_utf8(bytes).map_err(|_| "it isn't text".to_owned())) {
                     Ok(text) => self.arrived(text, version.clone()),
                     Err(why) => self.failed(why),
@@ -609,10 +639,11 @@ impl File {
             Update::Written { ticket, version } if self.answers(*ticket) => {
                 let Some(Asked::Write(_, text)) = self.asked.take() else { unreachable!("a read was written") };
                 self.base = (text, Some(version.clone()));
-                self.unsure = None;
-                if self.stands == Stands::Reads {
+                (self.unsure, self.half) = (None, false);
+                if self.stands == Stands::Reads || self.failed && matches!(self.stands, Stands::Unsaved(_)) {
                     self.stands = Stands::Open;
                 }
+                self.failed = false;
             }
             Update::Refused { ticket, why } if self.watch == Some(*ticket) => {
                 self.watch = None;
@@ -628,13 +659,17 @@ impl File {
                     (Some(Asked::Read(_)), why) | (_, why @ Refusal::NoFile { .. }) => {
                         if let Refusal::NoFile { .. } = why {
                             // Whatever was written is gone with it.
-                            self.unsure = None;
+                            (self.unsure, self.half) = (None, false);
                         }
                         // It may be gone. If it isn't, writing it as a new one is refused, and it is read again.
                         self.base.1 = None;
                         self.failed(why.words().to_owned());
                     }
-                    (_, why) => self.failed(why.words().to_owned()),
+                    (_, why) => {
+                        // A new file isn't made by itself later on.
+                        self.failed = self.base.1.is_some();
+                        self.failed(why.words().to_owned());
+                    }
                 }
             }
             _ => {}
@@ -654,10 +689,33 @@ impl File {
         }
     }
 
+    /// Whether a file with `there` in it is what is left of a save from here.
+    fn is_half(&self, there: &[u8], version: &str) -> bool {
+        let Some(wrote) = &self.unsure else { return false };
+        let before = self.base.0.as_bytes();
+        // The half of an earlier save, when a later one didn't arrive at all.
+        let is_known = self.base.1.as_deref() == Some(version) && there != before;
+        is_known || types::is_half_written(there, wrote.as_bytes(), before)
+    }
+
+    /// Only a part of the last save is on the disk, as `version`. Nobody else changed anything, so all of it is written over
+    /// that.
+    fn broke_off(&mut self, version: String) {
+        self.half = true;
+        self.base.1 = Some(version.clone());
+        match &mut self.stands {
+            Stands::Torn { version: at, .. } => *at = Some(version),
+            // It goes on saying why, until it is saved.
+            Stands::Unsaved(_) if self.failed => {}
+            stands => *stands = Stands::Open,
+        }
+    }
+
     /// The file on disk is `theirs`.
     fn arrived(&mut self, theirs: String, version: String) {
         let checked = self.editor.check(&theirs);
         let unsure = self.unsure.take();
+        self.half = false;
         if unsure.as_ref() == Some(&theirs) {
             // It was written after all.
             self.base.0.clone_from(&theirs);
@@ -763,6 +821,8 @@ mod tests {
     struct Disk {
         file: File,
         text: Option<String>,
+        /// What is there in its place after a save that broke off.
+        half: Option<Vec<u8>>,
         tickets: u64,
         now: f64,
     }
@@ -770,11 +830,12 @@ mod tests {
     impl Disk {
         fn new(text: Option<&str>) -> Disk {
             let file = File::open(&Docs, "/work", "a.md");
-            Disk { file, text: text.map(str::to_owned), tickets: 0, now: 0.0 }
+            Disk { file, text: text.map(str::to_owned), half: None, tickets: 0, now: 0.0 }
         }
 
         fn version(&self) -> Option<String> {
-            self.text.as_ref().map(|text| format!("v:{text}"))
+            let half = self.half.as_ref().map(|half| format!("half:{half:?}"));
+            half.or(self.text.as_ref().map(|text| format!("v:{text}")))
         }
 
         /// What the file asks for next, with its ticket.
@@ -792,7 +853,8 @@ mod tests {
                 Command::Watch { .. } => return,
                 Command::Read { .. } => match (&self.text, self.version()) {
                     (Some(text), Some(version)) => {
-                        let data = base64::engine::general_purpose::STANDARD.encode(text);
+                        let bytes = self.half.as_deref().unwrap_or(text.as_bytes());
+                        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
                         let file = Attachment { name: "a.md".into(), mime: "text/markdown".into(), data: Some(data) };
                         Update::File { ticket, file, version }
                     }
@@ -803,7 +865,7 @@ mod tests {
                 }
                 Command::Write { from, .. } if from != self.version() => refused(Refusal::Changed("changed".into())),
                 Command::Write { text, .. } => {
-                    self.text = Some(text);
+                    (self.text, self.half) = (Some(text), None);
                     Update::Written { ticket, version: self.version().unwrap() }
                 }
                 other => panic!("not for a file: {other:?}"),
@@ -1414,6 +1476,128 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A save arrives whole, not at all, or up to any byte, and the answer to it can be lost, or the window with it. Whatever
+    /// the user typed last is on the disk once it has room again, with what others changed, and nobody is asked.
+    #[test]
+    fn a_save_that_breaks_off_is_never_taken_for_a_change() {
+        let mut halves = 0;
+        for run in 0..3000_u64 {
+            let mut seed = run;
+            let mut next = |below: usize| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                (seed >> 33) as usize % below
+            };
+            let text = |mine: &str, theirs: usize| format!("{mine}\n\nżółw\n\n{theirs}\n\nthe end\n");
+            let word = |next: &mut dyn FnMut(usize) -> usize| "ż".repeat(next(6)) + &"o".repeat(next(4) + 1);
+            let (mut mine, mut theirs) = ("one".to_owned(), 0);
+            let mut disk = Disk::new(Some(&text(&mine, theirs)));
+            disk.run();
+            for _ in 0..12 {
+                mine = word(&mut next);
+                let theirs_here = disk.file.text().split("\n\n").nth(2).unwrap().parse().unwrap();
+                disk.typed(&text(&mine, theirs_here));
+                // Nobody works on a file of which only a half is there.
+                if disk.half.is_none() && next(3) == 0 {
+                    theirs += 1;
+                    let there = disk.text.as_deref().unwrap().split("\n\n").next().unwrap().to_owned();
+                    disk.others(&text(&there, theirs));
+                }
+                disk.now += REST;
+                while let Some(asked) = disk.ask() {
+                    let (Command::Write { text, from, .. }, ticket) = &asked else {
+                        disk.answer(asked);
+                        continue;
+                    };
+                    if *from != disk.version() || next(3) == 0 {
+                        disk.answer(asked);
+                        continue;
+                    }
+                    let (text, ticket) = (text.clone(), *ticket);
+                    let mut why = Refusal::Unsure("nobody knows".into());
+                    match next(5) {
+                        0 => why = Refusal::Failed("no room".into()),
+                        1 => (disk.text, disk.half) = (Some(text), None),
+                        // Over the old text, the same with the new length, as OpenCode's server does it, or alone.
+                        way => {
+                            let end = next(text.len());
+                            let old = disk.half.clone().unwrap_or(disk.text.clone().unwrap().into_bytes());
+                            let rest = if way > 1 && disk.half.is_none() { old.get(end..) } else { None };
+                            let mut there = [&text.as_bytes()[..end], rest.unwrap_or_default()].concat();
+                            if way == 3 && disk.half.is_none() {
+                                there.resize(text.len(), 0);
+                            }
+                            if there == text.as_bytes() {
+                                (disk.text, disk.half) = (Some(text), None);
+                            } else if Some(&*there) != disk.text.as_deref().map(str::as_bytes) {
+                                disk.half = Some(there);
+                                halves += 1;
+                            } else {
+                                disk.half = None;
+                            }
+                        }
+                    }
+                    if next(3) == 0 && disk.file.to_keep().is_some() {
+                        disk = next_window(disk);
+                    } else {
+                        disk.file.hear(&Update::Refused { ticket, why });
+                    }
+                    break;
+                }
+                let stands = disk.file.stands();
+                assert!(!matches!(stands, Stands::Torn { .. } | Stands::Shut(_)), "run {run}: {stands:?}");
+                assert!(disk.file.text().starts_with(&format!("{mine}\n")), "run {run}: {}", disk.file.text());
+                assert!(disk.file.text().ends_with("the end\n"), "run {run}: {}", disk.file.text());
+            }
+            // The disk has room, and the user does nothing more.
+            for _ in 0..3 {
+                disk.now += AGAIN;
+                disk.run();
+            }
+            let wanted = text(&mine, theirs);
+            assert_eq!((disk.both(), &disk.half), ((&*wanted, &*wanted), &None), "run {run}");
+            assert!(disk.file.is_saved(), "run {run}");
+        }
+        assert!(halves > 3000, "{halves}");
+    }
+
+    #[test]
+    fn what_was_given_up_after_half_of_it_was_written_leaves_the_file_as_it_was() {
+        let mut disk = opened();
+        let new = TEXT.replace("one", "eins");
+        disk.typed(&new);
+        disk.now += REST;
+        let (_, ticket) = disk.ask().unwrap();
+        disk.half = Some(new.as_bytes()[..6].to_vec());
+        disk.file.hear(&Update::Refused { ticket, why: Refusal::Unsure("nobody knows".into()) });
+        let read = disk.ask().unwrap();
+        disk.answer(read);
+        let (_, ticket) = disk.ask().unwrap();
+        disk.file.hear(&Update::Refused { ticket, why: Refusal::Failed("no room".into()) });
+        assert_eq!(disk.file.stands(), &Stands::Unsaved("no room".into()));
+        disk.file.discard();
+        disk.run();
+        assert_eq!((disk.both(), &disk.half), ((TEXT, TEXT), &None));
+    }
+
+    #[test]
+    fn a_save_that_failed_is_tried_again_by_itself() {
+        let mut disk = opened();
+        let new = TEXT.replace("one", "eins");
+        disk.typed(&new);
+        disk.now += REST;
+        for _ in 0..2 {
+            let (_, ticket) = disk.ask().unwrap();
+            disk.file.hear(&Update::Refused { ticket, why: Refusal::Failed("no room".into()) });
+            assert!(disk.ask().is_none());
+            assert_eq!(disk.file.stands(), &Stands::Unsaved("no room".into()));
+            assert_eq!(disk.file.due(), Some(disk.now + AGAIN));
+            disk.now += AGAIN;
+        }
+        disk.run();
+        assert_eq!((disk.both(), disk.file.stands()), ((&*new, &*new), &Stands::Open));
+        assert!(disk.file.is_saved() && disk.file.due().is_none());
     }
 
     /// The user takes back what is on its way to the disk, and its answer never comes. `there`: it was written all the same.

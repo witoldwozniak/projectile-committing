@@ -907,7 +907,7 @@ mod tests {
         poll(&mut drawn.state, &mut Tx::default());
         assert_eq!(wanted(&drawn.state), []);
         let said = "Document.md isn't kept yet, because not all of it is saved. Try again once it is.";
-        assert_eq!(drawn.state.done.last(), Some(&host::Done::Said(said.into())));
+        assert!(drawn.state.done.contains(&host::Done::Said(said.into())));
 
         let mut drawn = host::draw(fresh(Look::dark()), SIZE, new_doc);
         host::click(&mut drawn, &format!("keep-{FOLDER}/{NEW}"));

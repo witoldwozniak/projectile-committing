@@ -13,6 +13,8 @@ use crate::merge::{Clash, Keep, Merged, merge};
 
 /// What is saved: a text that rested this long.
 const REST: Time = 1_000;
+/// A save that failed is tried again after this. There may be room on the disk by then.
+const LATER: Time = 15_000;
 /// Agents wait this long after the last key.
 pub const QUIET: Time = 3 * 60_000;
 /// The plugin is told again that the user types. Shorter than [`QUIET`], so that it never runs out between.
@@ -38,6 +40,9 @@ pub struct Shared {
     version: Option<String>,
     /// What is on its way to the file.
     writing: Option<String>,
+    /// What was on its way when nobody said what became of it, and whether a part of it is there.
+    wrote: Option<String>,
+    half: bool,
     /// The file changed, or may have.
     old: bool,
     reading: bool,
@@ -47,8 +52,9 @@ pub struct Shared {
     deleted: bool,
     /// The user said so, and it isn't there yet.
     makes: bool,
-    /// Why it wasn't saved. The next key tries again.
+    /// Why it wasn't saved. The next key tries again, and so does time.
     failed: Option<String>,
+    again: Option<Time>,
     /// Why it couldn't be read. The next key tries again, and so does whatever says that the file changed.
     unread: Option<String>,
     typed: Option<Time>,
@@ -69,6 +75,9 @@ pub struct Unsaved {
     /// What it was made from.
     pub base: String,
     pub version: Option<String>,
+    /// What was on its way to the file, which may have a part of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrote: Option<String>,
 }
 
 impl Shared {
@@ -78,12 +87,15 @@ impl Shared {
             text,
             version: Some(version),
             writing: None,
+            wrote: None,
+            half: false,
             old: false,
             reading: false,
             clash: None,
             deleted: false,
             makes: false,
             failed: None,
+            again: None,
             unread: None,
             typed: None,
             told: None,
@@ -95,8 +107,9 @@ impl Shared {
 
     /// What an earlier window left. The file is read first, and what changed in it meanwhile is brought together with it.
     pub fn left(left: Unsaved, now: Time) -> Shared {
-        let shared = Shared::new(left.base, String::new());
-        Shared { text: left.text, version: left.version, old: true, typed: Some(now), ..shared }
+        let shared = Shared::new(left.base.clone(), String::new());
+        let Unsaved { text, version, wrote, .. } = left;
+        Shared { text, version, wrote, old: true, typed: Some(now), ..shared }
     }
 
     /// What another window left of the same file.
@@ -127,18 +140,28 @@ impl Shared {
     /// What isn't in the file yet, by this window and by others.
     pub fn to_keep(&self) -> Vec<Unsaved> {
         let (text, base, version) = (self.text.clone(), self.base.clone(), self.version.clone());
-        self.unsaved().then_some(Unsaved { text, base, version }).into_iter().chain(self.more.iter().cloned()).collect()
+        let wrote = self.on_its_way().cloned();
+        let own = self.unsaved().then_some(Unsaved { text, base, version, wrote });
+        own.into_iter().chain(self.more.iter().cloned()).collect()
     }
 
     /// Whether `known` is what [`Self::to_keep`] gives. Copies nothing, because a text can be large.
     pub fn is_kept(&self, known: &[Unsaved]) -> bool {
-        let is_own = |one: &Unsaved| one.text == self.text && one.base == self.base && one.version == self.version;
+        let is_own = |one: &Unsaved| {
+            let same = one.text == self.text && one.base == self.base && one.version == self.version;
+            same && one.wrote.as_ref() == self.on_its_way()
+        };
         let more = if self.unsaved() {
             known.split_first().and_then(|(own, more)| is_own(own).then_some(more))
         } else {
             Some(known)
         };
         more == Some(&self.more[..])
+    }
+
+    /// What the file may have a part of.
+    fn on_its_way(&self) -> Option<&String> {
+        self.writing.as_ref().or(self.wrote.as_ref())
     }
 
     /// Whether there is anything of it.
@@ -169,7 +192,7 @@ impl Shared {
 
     /// Whether there is something that isn't in the file yet.
     pub fn unsaved(&self) -> bool {
-        self.text != self.base || self.makes
+        self.text != self.base || self.makes || self.half
     }
 
     pub fn failed(&self) -> Option<&str> {
@@ -205,6 +228,7 @@ impl Shared {
 
     /// There is a connection again. An answer that was on its way may never come, and what failed may work now.
     pub fn lost(&mut self) {
+        self.wrote = self.writing.take().or(self.wrote.take());
         (self.writing, self.reading, self.old, self.told) = (None, false, true, None);
         (self.failed, self.unread) = (None, None);
     }
@@ -225,11 +249,22 @@ impl Shared {
             (self.old, self.reading) = (false, true);
             return Some(Next::Read);
         }
+        if self.waits_for_room() && now >= *self.again.get_or_insert(now + LATER) {
+            self.again = None;
+            self.writing = Some(self.text.clone());
+            return Some(Next::Write { text: self.text.clone(), from: self.version.clone() });
+        }
         if self.unsaved() && self.waits() == Waits::ForRest && now >= self.typed.unwrap_or(now) + REST {
             self.writing = Some(self.text.clone());
             return Some(Next::Write { text: self.text.clone(), from: self.version.clone() });
         }
         None
+    }
+
+    /// Whether nothing but the failed save is in the way, which is tried again by itself.
+    fn waits_for_room(&self) -> bool {
+        let asks = self.clash.is_some() || self.deleted || self.unread.is_some();
+        self.failed.is_some() && self.unsaved() && !asks && self.version.is_some()
     }
 
     /// When [`Self::next`] may have something again without anything happening.
@@ -238,7 +273,8 @@ impl Shared {
         let save = (self.unsaved() && self.writing.is_none() && !self.reading && self.waits() == Waits::ForRest)
             .then_some(typed + REST);
         let tell = self.told.map(|told| if self.holds() { told + AGAIN } else { (told + AGAIN).min(typed + QUIET) });
-        save.into_iter().chain(tell).min()
+        let again = self.again.filter(|_| self.waits_for_room() && self.writing.is_none());
+        save.into_iter().chain(tell).chain(again).min()
     }
 
     fn waits(&self) -> Waits {
@@ -248,7 +284,8 @@ impl Shared {
     /// The file has what was on its way.
     pub fn written(&mut self, version: String) {
         let Some(text) = self.writing.take() else { return };
-        self.makes = false;
+        (self.makes, self.half) = (false, false);
+        (self.wrote, self.failed) = (None, None);
         self.base = text;
         self.version = Some(version);
         self.another &= self.unsaved();
@@ -262,9 +299,25 @@ impl Shared {
 
     /// It wasn't written, or nobody knows. Reading the file says which.
     pub fn not_written(&mut self, why: String) {
-        self.writing = None;
+        self.wrote = self.writing.take().or(self.wrote.take());
         self.old = true;
-        self.failed = Some(why);
+        (self.failed, self.again) = (Some(why), None);
+    }
+
+    /// Takes a file with `there` in it for what is left of a save from here, when it is that, and returns whether it is.
+    /// Nobody else changed anything then, so all of it is written over that. Such a file needn't be text: it can end in the
+    /// middle of a letter.
+    pub fn broke_off(&mut self, there: &[u8], version: &str) -> bool {
+        let Some(wrote) = &self.wrote else { return false };
+        let before = self.base.as_bytes();
+        // The half of an earlier save, when a later one didn't arrive at all.
+        let is_known = self.version.as_deref() == Some(version) && there != before;
+        if !is_known && !types::is_half_written(there, wrote.as_bytes(), before) {
+            return false;
+        }
+        (self.reading, self.unread, self.half) = (false, None, true);
+        self.version = Some(version.to_owned());
+        true
     }
 
     /// The file as it is now. Returns whether the text that the user sees changed.
@@ -283,6 +336,7 @@ impl Shared {
     /// anything of theirs.
     pub fn gone(&mut self) -> bool {
         (self.reading, self.writing) = (false, None);
+        (self.wrote, self.half) = (None, false);
         if !self.unsaved() {
             return false;
         }
@@ -306,6 +360,7 @@ impl Shared {
 
     fn take(&mut self, theirs: String, version: Option<String>) -> bool {
         (self.deleted, self.makes) = (false, false);
+        (self.wrote, self.half) = (None, false);
         let merged = merge(&self.base, &self.text, &theirs);
         let before = std::mem::take(&mut self.text);
         (self.text, self.clash) = match merged {
@@ -475,6 +530,7 @@ mod tests {
             text: (*text).to_owned(),
             base: (*base).to_owned(),
             version: Some("0".to_owned()),
+            wrote: None,
         });
         let mut left = left.collect::<Vec<_>>().into_iter();
         let mut next = Shared::left(left.next().unwrap(), 0);
@@ -620,6 +676,53 @@ mod tests {
         shared.type_in("door".into(), 3 * REST);
         disk.serve(&mut shared, 4 * REST);
         assert_eq!((shared.failed(), disk.text()), (None, "door"));
+    }
+
+    #[test]
+    fn what_failed_is_tried_again_by_itself() {
+        let (mut disk, mut shared) = opened();
+        shared.type_in("door\n".into(), 0);
+        while !matches!(shared.next(REST), Some(Next::Write { .. })) {}
+        shared.not_written("The disk is full.".into());
+        disk.serve(&mut shared, REST);
+        assert_eq!((shared.failed(), shared.wake()), (Some("The disk is full."), Some(REST + LATER)));
+        disk.serve(&mut shared, REST + LATER);
+        assert_eq!((disk.text(), shared.failed(), shared.unsaved()), ("door\n", None, false));
+    }
+
+    /// As in the editors: a save arrives up to any byte, and the end that is missing is nobody's change.
+    #[test]
+    fn a_save_that_breaks_off_is_never_taken_for_a_change() {
+        let (before, wrote) = (TEXT, "żółw\ndoor\nlamp\nwindow\n");
+        for end in 0..wrote.len() {
+            for window in ["same", "new"] {
+                for goes_on in [false, true] {
+                    let (mut disk, mut shared) = opened();
+                    shared.type_in(wrote.into(), 0);
+                    while !matches!(shared.next(REST), Some(Next::Write { .. })) {}
+                    let half = &wrote.as_bytes()[..end];
+                    if window == "new" {
+                        shared = Shared::left(shared.to_keep().pop().unwrap(), REST);
+                    } else {
+                        shared.not_written("The disk is full.".into());
+                    }
+                    let wanted = if goes_on { format!("{wrote}harbor\n") } else { wrote.to_owned() };
+                    if goes_on {
+                        shared.type_in(wanted.clone(), REST);
+                    }
+                    while !matches!(shared.next(REST), Some(Next::Read)) {}
+                    assert_eq!(shared.broke_off(half, "half"), half != before.as_bytes());
+                    disk = Disk { text: disk.text, version: 7 };
+                    shared.version = Some("7".into());
+                    for step in 1..4 {
+                        disk.serve(&mut shared, REST + step * LATER);
+                    }
+                    assert!(shared.clash().is_none());
+                    assert_eq!((shared.text(), disk.text()), (&*wanted, &*wanted), "{end} {window}");
+                    assert!(!shared.unsaved());
+                }
+            }
+        }
     }
 
     #[test]
