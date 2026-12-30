@@ -409,10 +409,55 @@ fn no_message_covers_another_or_leaves_the_window() {
 /// Rune takes a time that grows with the square of their number: without a gap, these take more than ten seconds.
 #[test]
 fn many_joined_emoji_dont_hold_up_the_window() {
-    let messages = vec![user("m01", 1, "x"), reply("m02", 2, 9, vec![text(&"👩‍👩‍👧‍👦🏽🇵🇱".repeat(20_000))])];
-    let begun = std::time::Instant::now();
-    run(&mut open(with(Look::dark(), messages, Vec::new())), 2);
-    assert!(begun.elapsed().as_secs_f64() < 5.0, "{:?}", begun.elapsed());
+    let row = "👩‍👩‍👧‍👦🏽🇵🇱".repeat(20_000);
+    let said = types::Step {
+        output: row.clone(),
+        error: Some(row.clone()),
+        ..step("a", "light_lamp", &row, StepState::Failed)
+    };
+    let other = types::Step { error: Some(row.clone()), ..step("b", "light_lamp", "", StepState::Failed) };
+    let thought = Part::Reasoning { text: row.clone(), started: START, completed: Some(START) };
+    for part in [text(&row), Part::Step(Box::new(said)), Part::Step(Box::new(other)), thought] {
+        let messages = vec![user("m1", 1, "x"), reply("m2", 1, 1, vec![part])];
+        let mut s = with(Look::dark(), messages, Vec::new());
+        let folds = ["turn-m1".to_owned(), format!("step-{ROOM}-a"), "thought-m2-0".into()];
+        s.part.room_mut(ROOM).open.extend(folds);
+        let begun = std::time::Instant::now();
+        run(&mut open(s), 2);
+        assert!(begun.elapsed().as_secs_f64() < 5.0, "{:?}", begun.elapsed());
+    }
+}
+
+#[test]
+fn the_bar_of_a_long_message_stays_in_sight() {
+    let long = (0..120).map(|at| format!("Paragraph {at} of the guide.\n\n")).collect::<String>();
+    let messages = vec![user("m01", 1, "Everything, please."), reply("m02", 2, 9, vec![text(&long)])];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    let bar = |drawn: &Runtime<Window>| {
+        let elements = drawn.elements();
+        let bar = elements.iter().find(|one| one.key.as_deref().is_some_and(|key| key.starts_with("bar-")));
+        bar.expect("it shows").rect
+    };
+    let list = drawn.presented(&format!("rows-{ROOM}")).unwrap().0;
+    assert!(list[1] < -1000.0, "it doesn't fit: {list:?}");
+    drawn.pointer_move(300.0, 400.0);
+    run(&mut drawn, 60);
+    let [_, y, _, high] = bar(&drawn);
+    assert!(y >= 0.0 && y + high < 80.0, "{y}");
+    // On the way up it stays there until the message begins further down, and then stands at its beginning again.
+    let mut lowest = 0_f32;
+    for _ in 0..200 {
+        drawn.wheel(300.0, 400.0, 40.0);
+        run(&mut drawn, 2);
+        let [_, y, ..] = bar(&drawn);
+        assert!(y >= 0.0, "{y}");
+        lowest = lowest.max(y);
+    }
+    let begins = drawn.presented("message-turn-m01").unwrap().0[1];
+    assert!(lowest > 80.0 && (lowest - begins).abs() < 40.0, "{lowest}, {begins}");
+    press(&mut drawn, "turn-m01", "yes-m02");
+    assert_eq!(stored(&drawn)["fields"]["emoji"], "\u{1f44d}");
 }
 
 /// A table opens downward, and must not fall behind its rows.
@@ -1962,7 +2007,8 @@ fn files_are_overwritten_only_after_a_yes() {
 
 #[test]
 fn a_question_about_files_that_goes_unanswered_is_said() {
-    let said = |drawn: &Runtime<Window>| drawn.state.done.last() == Some(&Done::Said("Files.".into()));
+    let says = |drawn: &Runtime<Window>, wanted: &str| matches!(drawn.state.done.last(), Some(Done::Said(says)) if says == wanted);
+    let said = |drawn: &Runtime<Window>| says(drawn, "Files.");
     let refused = |ticket| {
         let why = Refusal::Overwrites {
             why: "Files.".into(),
@@ -1985,7 +2031,8 @@ fn a_question_about_files_that_goes_unanswered_is_said() {
         s.place = Place::Home;
         poll(s, tx);
     });
-    assert!(said(&drawn));
+    let name = drawn.state.name(ROOM);
+    assert!(says(&drawn, &format!("In #{name}: Files.")), "nobody there would know what it is about");
 
     // They were elsewhere before the answer came. Then the window has to say it, and there is no question.
     let mut drawn = all_of_m08();

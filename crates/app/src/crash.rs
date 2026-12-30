@@ -132,7 +132,7 @@ pub fn take_over(s: &mut App) {
         s.crash.dead.push(dead);
     }
     if !problems.is_empty() {
-        tell(s, format!("Something that you typed the last time may be missing. {}", problems.join(" ")));
+        s.say(format!("Something that you typed the last time may be missing. {}", problems.join(" ")));
     }
 }
 
@@ -234,16 +234,15 @@ fn send(s: &mut App, message: Message) {
     }
 }
 
+/// Why there are no copies of what is written in fields, for as long as that is so. Nobody else has that.
+pub fn unkept(s: &App) -> Option<&str> {
+    s.crash.failed.as_deref().filter(|_| !s.crash.fields.is_empty())
+}
+
 /// What to say for as long as nothing can be written. Other messages come and go meanwhile.
 pub fn trouble(s: &App) -> Option<String> {
     let why = s.crash.failed.as_ref()?;
     Some(format!("What you type isn't kept for the next time now, so send or save it before you close the app. {why}"))
-}
-
-/// Beside what is said already.
-fn tell(s: &mut App, words: String) {
-    let before = s.problem.take().filter(|before| !before.contains(&words));
-    s.say(before.map_or(words.clone(), |before| format!("{before} {words}")));
 }
 
 fn start(folder: &Path, waker: Option<Waker>) -> Result<Writer, String> {
