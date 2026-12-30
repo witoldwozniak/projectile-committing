@@ -94,6 +94,11 @@ pub fn opens_page<H: DisplayHost>(s: &H) -> bool {
     s.display().opened.as_ref().is_some_and(|opened| matches!(opened.item, Item::Web { .. }))
 }
 
+/// What that is, and in which session.
+pub(crate) fn opening<H: DisplayHost>(s: &H) -> Option<(&String, &Item)> {
+    s.display().opened.as_ref().map(|opened| (&opened.session, &opened.item))
+}
+
 /// Gives the keyboard to what the user opened, once it is there. Runs before each frame.
 pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     let Some(mut opened) = s.display_mut().opened.take() else { return };
@@ -146,7 +151,7 @@ pub fn press<H: DisplayHost>(s: &mut H, pressed: &KeyEvent, tx: &mut Tx) -> bool
 fn focus<H: DisplayHost>(s: &mut H, opened: &Opened, tx: &mut Tx) -> Focus {
     let session = &opened.session;
     match &opened.item {
-        Item::Terminal { name } => term::focus(s, session, name, tx),
+        Item::Terminal { name, id } => term::focus(s, session, name, id.as_deref(), tx),
         Item::Web { address, profile } => web::focus(s, session, address, *profile, opened.since, tx),
         Item::File { path, .. } => {
             let file = (s.directory(session).unwrap_or_default(), path.clone());
@@ -162,7 +167,7 @@ fn focus<H: DisplayHost>(s: &mut H, opened: &Opened, tx: &mut Tx) -> Focus {
 
 fn hand_on<H: DisplayHost>(s: &mut H, session: &str, item: &Item, key: &KeyEvent, tx: &mut Tx) {
     match item {
-        Item::Terminal { name } => term::press(s, session, name, key, tx),
+        Item::Terminal { name, id } => term::press(s, session, name, id.as_deref(), key, tx),
         Item::File { path, .. } => {
             let file = (s.directory(session).unwrap_or_default(), path.clone());
             s.pressed(&file, key, tx);
@@ -174,7 +179,7 @@ fn hand_on<H: DisplayHost>(s: &mut H, session: &str, item: &Item, key: &KeyEvent
 /// Whether the terminal or the page has the keyboard. An editor in the browser can't be asked: a frame after it was given to it, it has it.
 fn has<H: DisplayHost>(item: &Item, s: &H, session: &str, tx: &Tx) -> Option<bool> {
     match item {
-        Item::Terminal { name } => Some(term::has_keyboard(s, session, name, tx)),
+        Item::Terminal { name, id } => Some(term::has_keyboard(s, session, name, id.as_deref(), tx)),
         Item::Web { address, profile } => Some(web::has_keyboard(s, session, address, *profile, tx)),
         _ => None,
     }

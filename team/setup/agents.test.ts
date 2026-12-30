@@ -109,7 +109,7 @@ function world({ secrets = [LAMP], agents = {} as Record<string, Agent>, token =
 			if (pathname === "/api/project") return Response.json([])
 			const note = existsSync(join(home, OPENS)) ? JSON.parse(readFileSync(join(home, OPENS), "utf8")) : undefined
 			const opens = note && (note.mark === "none" || (w.used && note.mark === markOf(w.used))) ? note.items : null
-			return Response.json({ output: { version: 1, github: true, agents: { token: w.used !== undefined, ends: w.ends, opens } } })
+			return Response.json({ output: { version: 1, closed: true, github: true, agents: { token: w.used !== undefined, ends: w.ends, opens } } })
 		},
 	}
 	const row = async () => (await look(at)).find(({ id }) => id === "agents_pass")!

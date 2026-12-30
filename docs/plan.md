@@ -43,7 +43,7 @@ All springs, times and distances are values in one place, like the colors, and e
 
 - Each channel has its own display, so switching channels switches the display too.
 - It opens Docs, Slides, Whiteboard, Data, Design, Sheets, 3D Builds, PDFs, a browser, files, a terminal, changes in the code and a chat with another thread. The last one lets the Coordinator hand the user over to a Worker while the main chat stays open.
-- The user and the agents can both open things. A tab that the user types in is locked for agents: one with a file until the text is saved and nothing was typed for a few minutes, and any other, such as a chat, until half a minute after the last letter or until the message is sent. What an agent shows meanwhile waits behind it with a dot.
+- The user and the agents can both open things. The tab with the keyboard is locked for agents, and stays so for half a minute after the last letter when the user goes elsewhere. A file that the user types in can't be changed until the text is saved and nothing was typed for a few minutes. What an agent shows meanwhile waits behind it with a dot.
 - Everything opens as a tab. Something moves beside another only when it was asked for side by side and both keep at least 480 units of width. When the window gets too narrow, the split folds back into tabs, and it returns when there is room.
 
 ### Where links open
@@ -173,14 +173,14 @@ Besides dictation, a thread can be switched to voice: the user talks and the age
 
 ### Usage
 
-- **Limits:** how much of each subscription is left and when it renews. Where a provider doesn't tell, the app says "unknown" and never guesses.
+- **Limits:** how much of each subscription was used, when it resets, and whether it lasts until then at this pace. The pace is said only when enough of the time has gone to tell. A limit without a number isn't shown, and the app never guesses.
 - **Tokens and cost:** for each project, thread, task and model, over a day, a week, a month or three. With a subscription the cost is what the same work would have cost through the API, and it says so.
 - **How full a thread's context is,** beside the model in the text box.
 - The user panel at the bottom left shows the limit that is closest to running out. A click opens the whole page, which is part of home.
 - A notification comes when a limit is nearly used up, and when one is used up and the app asks what to do.
 - When a limit is used up, the app asks the user once for all threads that hit it: wait until it renews, with the time, or go on with another provider and model, which can be chosen for all of them or thread by thread. It says when a choice costs money. Until there is an answer the threads wait, and they go on by themselves once the limit renews. The app never switches on its own.
 
-- **Banked resets:** some subscriptions give a reset to keep and use later, and it is lost when it expires. The usage page shows how many there are and until when. A notification comes a week and a day before one expires, and the question about a used-up limit mentions one that could be used. The app never uses one by itself. For ChatGPT the date is read from Codex, when that is installed and signed in. For Claude the user enters it, because no official way to read it was found.
+- **Banked resets:** some subscriptions give a reset to keep and use later, and it is lost when it expires. The usage page shows how many there are and until when. A notification comes a week and a day before one expires, and the question about a used-up limit mentions one that could be used. The app never uses one by itself. For ChatGPT the date is read from Codex, when that is installed and signed in. For Claude there are none, because no official way to read them was found, and nobody has to enter them by hand.
 
 ### While agents work
 
@@ -247,7 +247,7 @@ For messages that the user didn't type, such as a reaction, the server has `sess
 
 Gaps in the client: it can't send such a message, it never says whether going back should restore files, although the server takes that choice, it asks only for the newest 80 messages of a conversation, and starting a session sends no permission rules, although the server accepts them (`packages/protocol/src/groups/session.ts:214`). OpenCode has no counterpart to T3 Code's "Auto" permission mode.
 
-**Limits and banked resets.** Claude Code answers a request for the plan's limits, `get_usage`, through Anthropic's Agent SDK, without anyone reading its sign-in. The SDK calls it experimental, and its types (0.3.358) name no banked resets. T3 Code reads those with Claude Code's stored sign-in, which this app doesn't do. Codex answers `account/rateLimits/read` through `codex app-server`, with `rateLimitResetCredits` and a date for each (T3 Code's `apps/server/src/provider/codexUsageLimits.ts`).
+**Limits and banked resets.** Claude Code answers a request for the plan's limits, `get_usage`, through Anthropic's Agent SDK, without anyone reading its sign-in. The SDK calls it experimental, and its types (0.3.358) name no banked resets. Its `subscription_type` is "max" for Claude Ultra too, and nothing else in the answer tells the two apart, so the app says only "Claude" then. T3 Code reads those with Claude Code's stored sign-in, which this app doesn't do. Codex answers `account/rateLimits/read` through `codex app-server`, with `rateLimitResetCredits` and a date for each (T3 Code's `apps/server/src/provider/codexUsageLimits.ts`).
 
 **After a restart.** OpenCode's own server program goes on with interrupted sessions when it starts, at most ten times for one turn (`packages/core/src/session/execution/restart.ts`, called in `packages/server/src/process.ts`). A command that was running can run twice. No switch for it was found.
 
@@ -399,7 +399,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 
 - Problem: the window needs conversations, live messages, requests, models and actions without knowing OpenCode.
 - Check: against a real OpenCode server with the stand-in model, tests start a session with a chosen model, stream a reply, queue a message, send one into a running turn, stop, answer an approval and a question, fork, go back to an earlier message and undo that, load a conversation of more than 80 messages in pages, start a session in each permission mode, go back with and without restoring files, add a message that the user didn't type with and without starting the agent, read usage, limits and how full a context is, tell a used-up limit from other failures and go on after it with the same or another provider, read the limits of a Claude and a ChatGPT subscription and the banked resets of the second from recorded answers, list new versions, and go on with an interrupted conversation after a server restart, also when that is switched off, in which case it waits for the user.
-- Scope: OpenCode only. No second harness. Each permission mode is a set of OpenCode's permission rules: ask for everything, accept edits, or full access. There is no "Auto", because OpenCode has nothing like it.
+- Scope: OpenCode only. No second harness. Each permission mode is a set of OpenCode's permission rules: ask first (before commands and changes), accept edits, or full access. There is no "Auto", because OpenCode has nothing like it.
 - Pointers: `opencode-kit`'s `client/wire.rs`; `crates/types/src/agents.rs` for the interface; `crates/opencode/README.md` for what is still refused; `crates/opencode/tests/live.rs`.
 - Carries out: OpenCode Server runs the agents.
 - Order: after Foundation.
@@ -439,7 +439,7 @@ All paths are in this repository unless a program is named. "Scene" means a pict
 
 - Problem: the taskbar can't group projects, threads hide behind a menu, and nothing is reachable from the keyboard.
 - Check: scenes for the project strip with a folder open and closed, the channels with the Coordinator on top, dots for something new, home with what waits and a card per project, and the timeline after a night with 200 events in three projects; input tests for grouping by dragging, swapping chat and display, putting finished threads away and bringing them back, search, the command palette and moving between areas with the keyboard.
-- Scope: shows the timeline, reports, next tasks, bookmarks and reminders from recorded data until Tracker is merged. Holds the page and the small display under "Usage", with the place to enter a banked reset, the settings page, the notes inside the window that stand in for notifications, and muting a project.
+- Scope: shows the timeline, reports, next tasks, bookmarks and reminders from recorded data until Tracker is merged. Holds the page and the small display under "Usage", the settings page, the notes inside the window that stand in for notifications, and muting a project.
 - Pointers: `crates/app/src/parts/projects/`, `crates/types/src/projects.rs`; T3 Code's `docs/user/keyboard-focus.md`; "How the window is laid out".
 - Carries out: how the window is laid out.
 - Order: after Foundation.

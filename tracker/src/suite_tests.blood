@@ -472,7 +472,7 @@ const PARTS: u64 = 11
 test "the tracker with the SQLite store" {
     let samples = provide { std.sys.Host } { samples()? }
     for part in 0..PARTS {
-        provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, Store.Sqlite, Server(tokens(), identity()) } {
+        provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, Wedged.Switch, Store.Sqlite, Server(tokens(), identity()) } {
             prepare(.None, "a-history")?
             everything(samples, part)?
         }
@@ -505,7 +505,7 @@ layer Unreliable: std.sys.Fs needs { std.sys.Fs, Broken } {
 }
 
 test "each change is on disk before it is confirmed" {
-    provide { std.sys.Clock.Test, std.sys.Stdio.Null, sql.sqlite.Memory, Store.Sqlite, Server(tokens(), identity()), std.sys.Random.Live } {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Null, sql.sqlite.Memory, Wedged.Switch, Store.Sqlite, Server(tokens(), identity()), std.sys.Random.Live } {
         prepare(.None, "a-history")?
         let caller = Caller.new()?
         // As the package leaves it when it opens the file, or again after a broken connection.
@@ -518,11 +518,151 @@ test "each change is on disk before it is confirmed" {
     }
 }
 
+/// A folder whose writes fail with an armed errno (0 is off), so too little room and no rights can be told from a damaged
+/// file. It also remembers the largest write it was asked for, to see that the probe tries as much as opening the records.
+shareable service DiskFault { fn arm(code: i32); fn code() -> i32; fn saw(size: u64); fn largest() -> u64 }
+
+layer DiskFault.Switch: DiskFault {
+    let armed: std.sync.Atomic<i32> = std.sync.Atomic.new<i32>(0)
+    let most: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+    fn arm(code: i32) { std.sync.Atomic.store(armed, code, .Release) }
+    fn code() -> i32 { std.sync.Atomic.load(armed, .Acquire) }
+    fn saw(size: u64) { std.sync.Atomic.store(most, std.num.max(size, std.sync.Atomic.load(most, .Acquire)), .Release) }
+    fn largest() -> u64 { std.sync.Atomic.load(most, .Acquire) }
+}
+
+/// Fails every whole-file write with the armed errno, and lets everything else through.
+layer FaultyWrites: std.sys.Fs needs { std.sys.Fs, DiskFault } {
+    fn write(path: str, bytes: std.Vec<u8>) fails { std.sys.IoError } {
+        DiskFault.saw(bytes.len())
+        let code = DiskFault.code()
+        if code != 0 { fail std.sys.io_of(code, path) }
+        std.sys.Fs.write(path, bytes)?
+    }
+
+    ..
+}
+
+/// A disk that is full while armed: every write of a page and every sync, truncate or opening of the file for writing
+/// fails. So a change fails, and then the package can't open a working connection again, which is how it wedges for good.
+/// Reads still work, so the records can be read after a new start. `native_fd` returns nothing, so the package takes its
+/// own file path through the capability, where these faults land, instead of a raw handle that would slip past them.
+layer FullDisk: std.sys.Fs needs { std.sys.Fs, DiskFault } {
+    fn native_fd(_fd: std.os.Fd) -> Option<std.sys.NativeFileFd> { .None }
+
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        if DiskFault.code() != 0 { fail std.sys.io_of(DiskFault.code(), "") }
+        std.sys.Fs.write_at(fd, at, bytes)?
+    }
+
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if DiskFault.code() != 0 { fail std.sys.io_of(DiskFault.code(), "") }
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+
+    fn write(path: str, bytes: std.Vec<u8>) fails { std.sys.IoError } {
+        if DiskFault.code() != 0 { fail std.sys.io_of(DiskFault.code(), path) }
+        std.sys.Fs.write(path, bytes)?
+    }
+
+    fn truncate(fd: std.os.Fd, len: u64) fails { std.sys.IoError } {
+        if DiskFault.code() != 0 { fail std.sys.io_of(DiskFault.code(), "") }
+        std.sys.Fs.truncate(fd, len)?
+    }
+
+    fn sync(fd: std.os.Fd, how: std.os.SyncMode) fails { std.sys.IoError } {
+        if DiskFault.code() != 0 { fail std.sys.io_of(DiskFault.code(), "") }
+        std.sys.Fs.sync(fd, how)?
+    }
+
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if DiskFault.code() != 0 && (how is .CreateNew || how is .ReadWrite) {
+            fail std.sys.io_of(DiskFault.code(), path)
+        }
+        std.sys.Fs.open(path, how)?
+    }
+
+    ..
+}
+
+test "a wedged store asks to be started again, and the records are whole for the new one" {
+    provide { std.sys.Host, DiskFault.Switch } {
+        let dir = std.r#test.TempDir.with_prefix("tracker")?
+        defer dir.close()?
+        let path = dir.join("a.sqlite")?
+        // `FullDisk` must be the sole `std.sys.Fs` the store sees, so it is provided on its own, wrapping the store. Put
+        // beside `std.sys.Host` it would be one of two filesystems in the same scope, and the store might take the real one.
+        provide { FullDisk } {
+            provide { std.sys.Stdio.Capture, Wedged.Switch, sql.sqlite.Open(path, .{}), Store.Sqlite, Server(tokens(), identity()) } {
+                prepare(.None, "a-history")?
+                let caller = Caller.new()?
+                assert caller.window(.Put, "/v1/records/project_1", PROJECT).status == 200
+                assert !Wedged.yes()
+                // The disk fills: a change fails, and the package can't open the connection again, so it wedges.
+                DiskFault.arm(std.os.ENOSPC)
+                let make = "{\"revision\":0,\"kind\":\"issue\",\"fields\":${issue("1")}}"
+                assert caller.window(.Put, "/v1/records/issue_1", make).status == 500
+                // Room comes back, but the connection stays wedged: the next call, a read even, is an error, never a false
+                // success, and it sets the alarm the tracker stops on.
+                DiskFault.arm(0)
+                assert caller.window(.Get, "/v1/records").status == 500
+                assert Wedged.yes()
+                assert caller.window(.Put, "/v1/records/issue_2", make.replace("issue_1", "issue_2")).status == 500
+            }
+        }
+        // A new tracker on the same file, as the delivery program starts after the stop, has the record that was safe
+        // before the disk filled, and is not wedged.
+        provide { std.sys.Clock.Test, std.sys.Stdio.Null, Wedged.Switch, sql.sqlite.Open(path, .{}), Store.Sqlite } {
+            prepare(.Some(Note { history: "a-history", revision: 1 }), "again")?
+            assert Store.find("project_1")? is .Some(_)
+            assert Store.latest()? == 1
+            assert !Wedged.yes()
+        }
+    }
+}
+
+test "the tracker keeps serving until the records wedge, then asks to stop" {
+    provide { std.sys.Signals.Test, Wedged.Switch } {
+        let watcher: std.sys.SignalWatcher = std.sys.Signals.open([std.sys.Signal.Term])?
+        defer { watcher.close() ?? () }
+        provide { Stopping(watcher) } {
+            // Nothing wrong and no signal: it stays up.
+            assert http.Ticker.on_tick(0) is .Continue
+            // Once the store is wedged, the next tick asks to stop, so the program exits and is started anew.
+            Wedged.note()
+            assert http.Ticker.on_tick(0) is .Stop
+        }
+    }
+}
+
+test "too little room or no rights is told from a damaged file, and not called damaged" {
+    provide { std.sys.Host, DiskFault.Switch, FaultyWrites } {
+        let dir = std.r#test.TempDir.with_prefix("tracker")?
+        defer dir.close()?
+        let folder = std.r#test.TempDir.path(dir)
+        let records = "$folder/tracker.sqlite"
+        // The folder can be written, so a file the package can't open really is damaged, and a backup is advised.
+        let whole = trouble(folder, records, "Error.Internal")
+        assert whole.contains("damaged") && whole.contains("move all of them")
+        // Too little room is not the file's fault: it says so and advises nothing about the file. The probe tries as much
+        // as opening the records needs, so a nearly-full disk, where a few bytes would still write, is caught too.
+        DiskFault.arm(std.os.ENOSPC)
+        let full = trouble(folder, records, "Error.Internal")
+        assert full.contains("isn't enough free space")
+        assert !full.contains("damaged") && !full.contains("move") && !full.contains("backup")
+        assert DiskFault.largest() >= ROOM_TO_OPEN
+        // No rights to write there, either.
+        DiskFault.arm(std.os.EACCES)
+        let denied = trouble(folder, records, "Error.Internal")
+        assert denied.contains("may not write") && !denied.contains("damaged")
+    }
+}
+
 test "a change that the disk doesn't confirm is said to be unsure until it does" {
     provide { std.sys.Host, Broken.Switch, Unreliable } {
         let folder = std.r#test.TempDir.with_prefix("tracker")?
         defer folder.close()?
-        provide { std.sys.Stdio.Capture, sql.sqlite.Open(folder.join("a.sqlite")?, .{}), Store.Sqlite, Server(tokens(), identity()) } {
+        provide { std.sys.Stdio.Capture, sql.sqlite.Open(folder.join("a.sqlite")?, .{}), Wedged.Switch, Store.Sqlite, Server(tokens(), identity()) } {
             prepare(.None, "a-history")?
             let caller = Caller.new()?
             Broken.set(true)
@@ -553,7 +693,7 @@ test "a file that a newer version has changed is left alone" {
 }
 
 test "the history goes on over a restart, and not when an older file took its place" {
-    provide { std.sys.Clock.Test, std.sys.Stdio.Null, sql.sqlite.Memory, Store.Sqlite } {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Null, sql.sqlite.Memory, Wedged.Switch, Store.Sqlite } {
         prepare(.None, "first")?
         let _ = save("project_1", "project", at(json_of(PROJECT), "fields"), 0, .User)?
         // The note is as far as the file, or behind it after a crash.

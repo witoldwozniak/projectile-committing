@@ -35,12 +35,5 @@
   "stay_awake": false,
   "go_on": false,
   "look_for_updates": false,
-  "rest_when_locked": false,
-  "resets": {
-    "anthropic": [
-      {
-        "until": 1799000000000
-      }
-    ]
-  }
+  "rest_when_locked": false
 }

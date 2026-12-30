@@ -105,19 +105,19 @@ test("the canvas of a deleted conversation is forgotten", async () => {
 	}
 })
 
-test("the canvas of a conversation deleted earlier is forgotten when the next project loads", async () => {
-	const made = await server.call("POST", "session", { location: { directory: server.home } })
-	const session = ((await made.json()) as { data: { id: string } }).data.id
-	await rpc("show", { session, item: plan, beside: false })
-	// Nobody has a conversation like this one, as if it had been deleted while no project was loaded.
-	await rpc("show", { session: "ses_gone", item: plan, beside: false })
+// When displays are forgotten is in canvas.test.ts.
+test("a conversation without a message keeps its canvas when the next project loads", async () => {
+	await rpc("show", { session: "ses_unsent", item: plan, beside: false })
 	const other = join(server.home, "other")
 	mkdirSync(other)
-	for (let tries = 0; (await rpc("read", { session: "ses_gone" }, other)).body.output?.sides.length !== 0; tries++) {
-		if (tries > 50) throw new Error("It's still there")
+	const read = async () => (await rpc("read", { session: "ses_unsent" }, other)).body.output
+	for (let tries = 0; !(await read()); tries++) {
+		if (tries > 50) throw new Error("The plugin doesn't load")
 		await Bun.sleep(100)
 	}
-	expect((await rpc("read", { session })).body.output.sides[0].tabs[0].item).toEqual(plan)
+	// What the plugin does when it starts goes on after its first answer.
+	await Bun.sleep(1000)
+	expect((await read()).sides[0].tabs[0].item).toEqual(plan)
 })
 
 /** A conversation with a new file on its display, and what is in that file. */

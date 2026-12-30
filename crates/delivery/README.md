@@ -57,8 +57,15 @@ Notifications and sounds can't have that: the desktop doesn't say what it has sh
 was told, so a restart repeats nothing, apart from what was shown in the few milliseconds before a kill. It also knows what
 is still on the screen (`notifications.json`), and takes it back when it was dealt with.
 
+A reminder counts as told when a window or the desktop showed it. A desktop that can't be reached shows it as soon as it can,
+one that refuses it is asked again each minute, and a window shows it when the user looks at one before that. It stays on Home until the user ticks it off, which also takes
+it back from the screen.
+
 All waiting is counted with a clock that only goes forward. The time of day, which can be set to anything, is used for
 reminders and banked resets, and a time in the file that is still to come counts as now.
+
+A `delivery.json` that can't be understood is put aside as `delivery.damaged-<time>.json`, and the program begins a new one and
+says so for a day. Without it nothing would reach an agent, and the tracker wouldn't run either.
 
 ## Agents that start each other
 
@@ -106,7 +113,7 @@ stop either program. Without a sandbox for such commands nothing here can preven
 
 How it is started and stopped is in `format/README.md`. When it stops by itself it is started again at the same address with
 the same tokens, because OpenCode was told of them at its start. Each start that doesn't last makes the wait before the next
-one longer, from half a second to half a minute. The user is told after the third in a row, and at once when it can't start at
+one longer, from half a second to half a minute. The user is told after the third in a row, with the last line of its log, and at once when it can't start at
 all: when it isn't installed, or when another program has taken its address. A second program that delivers on the same data
 ends with a message. When the team is killed, the system ends this program too, and with it the tracker.
 

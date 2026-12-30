@@ -291,6 +291,13 @@ fn code(look: Look) -> Window {
     stage
 }
 
+/// A comment on a line that went away.
+fn noted(look: Look) -> Window {
+    let mut stage = one(look, changes());
+    comment::begin_on(&mut stage, ROOT, "src/lamp.rs", (6, 6), true, &mut Tx::default());
+    stage
+}
+
 /// The user typed while an agent changed the same line.
 fn clash(look: Look) -> Window {
     let mut stage = shows(look, &[&[(Item::File { path: "src/lamp.rs".into(), lines: Some((1, 1)) }, true)]]);
@@ -299,6 +306,20 @@ fn clash(look: Look) -> Window {
     let theirs = kind::base64(LAMP.replace("from_secs(12)", "from_secs(20)").as_bytes());
     let file = Attachment { data: Some(theirs), ..Attachment::default() };
     stage.part.files.arrived(&id, &file, "2", false, std::sync::Arc::new(|| {}));
+    stage
+}
+
+/// Its agent closed the tab while the user was in it, and somebody deleted the file. Nothing was typed.
+fn closed(look: Look) -> Window {
+    let mut stage = one(look, a("src/lamp.rs"));
+    let mut tab = serde_json::json!({"id": "1", "item": a("src/lamp.rs"), "by": "agent", "shown": 1});
+    tab["closed"] = true.into();
+    let sides = serde_json::json!([{"open": "1", "tabs": [tab]}]);
+    let canvas = serde_json::json!({"revision": 9, "next": 2, "front": 0, "ratio": 0.5, "sides": sides});
+    stage.part.canvases.changed(ROOT, &canvas).expect("it is a canvas");
+    let id = ("/work/lighthouse".to_owned(), "src/lamp.rs".to_owned());
+    let why = Refusal::NoFile { why: "There is no file src/lamp.rs.".into(), path: id.1.clone() };
+    stage.part.files.unread(&id, &why);
     stage
 }
 
@@ -333,6 +354,7 @@ fn busy(look: Look) -> Window {
     let names = [("Terminal 1", None, true), ("Terminal 2", Some("vim"), true), ("Sign-in", None, false)];
     let terminal = |(at, (name, program, runs)): (usize, &(&str, Option<&str>, bool))| Terminal {
         id: format!("pty_{at}"),
+        named: true,
         name: (*name).into(),
         folder: "/work/lighthouse".into(),
         program: program.map(str::to_owned),
@@ -559,6 +581,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/long", "Code that is longer than its room, to scroll in", ONE, long, draw),
         Scene::new("display/clash", "The user and an agent changed the same line", ONE, clash, draw),
         Scene::new("display/left", "What isn't saved and has no tab, under \"+\"", ONE, deleted, draw),
+        Scene::new("display/closed", "A tab that stays for the user, with a file that was deleted", ONE, closed, draw),
         Scene::new("display/deleted", "A file that was deleted while the user typed in it", TWO, deleted_over, draw),
         Scene::new("display/table", "A table", ONE, |look| one(look, a("docs/rooms.csv")), draw),
         Scene::new("display/picture", "A picture", ONE, picture, draw),
@@ -573,6 +596,7 @@ pub fn scenes() -> Vec<Scene> {
             |look| shows(look, &[&[(changes(), true), (a("docs/guide.md"), false)]]),
             draw,
         ),
+        Scene::new("display/changes-comment", "A comment on a changed line", ONE, noted, draw),
         Scene::new("display/changes-unread", "Changes that Git can't look at, and why", ONE, unread, draw),
         Scene::new("display/asked-parts", "The same in two parts, with hidden characters", ONE, asked_in_parts, draw),
         Scene::new("display/asked-move", "A file that would move over another one", ONE, asked_move, draw),
@@ -581,7 +605,7 @@ pub fn scenes() -> Vec<Scene> {
             "display/terminal",
             "A terminal",
             ONE,
-            |look| one(look, Item::Terminal { name: "Terminal 1".into() }),
+            |look| one(look, Item::Terminal { name: "Terminal 1".into(), id: None }),
             draw,
         ),
         Scene::new("display/web", "A web page, with a picture in place of the browser", ONE, page, draw),

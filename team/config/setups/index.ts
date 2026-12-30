@@ -12,12 +12,14 @@ import { commandsOf, type ProjectCommand, wordsOf } from "./commands.ts"
 import { denied, deniedInside, type Rule } from "./denied.ts"
 import { Direnv, type Envrc, shown } from "./direnv.ts"
 import { Forms } from "./forms.ts"
-import { changes, isKept, names, PERHAPS, WHY } from "./guard.ts"
+import { changes, isKept, names, PERHAPS, WHY, writesGuarded } from "./guard.ts"
 import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
 import { kept as setupThatCounts } from "./kept.ts"
+import { tryKey } from "./keys.ts"
 import { loses } from "./made.ts"
-import { forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
+import { close, forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
+import { Pauses } from "./pauses.ts"
 import { type Env, hidden, hiddenIn, run } from "./run.ts"
 import { own as ownPass, Secrets } from "./secrets.ts"
 import { Problem } from "./setup.ts"
@@ -30,6 +32,9 @@ import { refused, type Thread } from "./threads.ts"
 import { Tracker } from "./tracker.ts"
 import { worktrees } from "./worktree.ts"
 
+// Before all else, because any program of the user could read the server's password until then.
+const closed = close()
+if (!closed && process.platform === "linux") console.error("setups: the server can't be closed to other programs of this user, so they can read its password and the team's sign-ins")
 // Here and not in `setup`: OpenCode starts MCP servers and other programs as soon as the plugins are loaded.
 hold()
 
@@ -45,6 +50,7 @@ const START_MS = 20_000
 /** After a start that failed, the next call tries again, but not more often than this. */
 const AGAIN_MS = 3000
 /** Said when an agent is about to change what it is held to. */
+const GUARDED = "This writes to `.git`, or to what tells agents how to work here (`.opencode`, `.claude`, `.agents`, `opencode.json`). Programs run or follow what is there without a question, so it is asked for each time."
 const SETTINGS = "This changes OpenCode's settings or a plugin, which say what agents may do. It is always asked for."
 /** How long what was found out about the tools counts, for what agents are told. The page always asks again. */
 const TOOLS_MS = 5 * 60_000
@@ -67,6 +73,7 @@ const RPC = {
 		delete_automation: { input: { type: "object", properties: { id: text }, required: ["id"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		take_sign_in: { input: { type: "object", properties: { token: text, agents: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		take_github_token: { input: { type: "object", properties: { token: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		try_key: { input: { type: "object", properties: { service: text, key: text }, required: ["service", "key"], additionalProperties: false }, output: answer },
 		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		repository: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object", properties: { state: text, says: maybe }, required: ["state", "says"], additionalProperties: false } },
 		take_setups: { input: { type: "object", properties: { before: answer, setups: answer }, required: ["before", "setups"], additionalProperties: false }, output: answer, errors: { refused: answer } },
@@ -172,6 +179,10 @@ const plugin: Plugin.Plugin = {
 				}
 				return {}
 			},
+			try_key: async (input) => {
+				const { service, key } = input as unknown as { service: string; key: string }
+				return (await tryKey(service, key)) as any
+			},
 			check_sign_in: async (_, { error }) => {
 				try {
 					return (await secrets.check()) as any
@@ -180,7 +191,7 @@ const plugin: Plugin.Plugin = {
 				}
 			},
 			repository: async () => (await repository(directory, process.env)) as any,
-			version: async () => ({ version: VERSION, github: gitHub() !== undefined, agents: secrets.told }) as any,
+			version: async () => ({ version: VERSION, closed, github: gitHub() !== undefined, agents: secrets.told }) as any,
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})
 				const why = answers ? undefined : await started()
@@ -358,6 +369,7 @@ const plugin: Plugin.Plugin = {
 					if (touched.includes("ask")) ask = PERHAPS
 					const own = settings.own()
 					if (commands.some((command) => changes(command, directory, own))) ask = SETTINGS
+					else if (commands.some((command) => writesGuarded(command, directory, home))) ask = GUARDED
 					if (automation !== undefined) {
 						const names = Object.keys(file.of(home).all.secrets).filter((name) => new RegExp(`\\b${name}\\b`).test(automation))
 						if (names.length > 0) return refuse(`This automation would run without ${names.join(" and ")}: an automation's command gets no secrets, because its output can't be kept clean of them. Run it with the shell tool instead.`)
@@ -539,12 +551,20 @@ const plugin: Plugin.Plugin = {
 			}
 			/** Tells the user in the timeline, once for each token, that it ends soon. */
 			let toldOf: string | undefined
+			const pauses = new Pauses()
 			const endsSoon = async (sessionID: string) => {
 				const ends = secrets.endsSoon()
 				if (ends === undefined || ends === toldOf || Object.keys(file.of(home).all.secrets).length === 0) return
+				if (pauses.waits(ends)) return
 				const project = await tracker.project(sessionID, home)
 				if (!project) return
-				await tracker.asked(sessionID, `event_pass_${ends}`, { project, text: `The agents' sign-in at Proton Pass ends on ${ends}. Renew it on the page "What agents have to work with"`, why: "After that, no command of an agent runs in a project that has secrets.", at: Date.now() })
+				const text = `The agents' sign-in at Proton Pass ends on ${ends}. Renew it on the page "What agents have to work with"`
+				try {
+					await tracker.asked(sessionID, ["pass", ends], { project, text, why: "After that, no command of an agent runs in a project that has secrets.", at: Date.now() })
+				} catch (problem) {
+					pauses.tries(ends)
+					throw problem
+				}
 				toldOf = ends
 			}
 			keep(await ctx.session.hook("prompt", async ({ sessionID }) => {

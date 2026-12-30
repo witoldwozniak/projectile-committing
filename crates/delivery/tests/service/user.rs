@@ -2,12 +2,15 @@
 
 use delivery::desktop;
 use delivery::notices::{Kind, Notice, Opens};
+use delivery::policy;
 use delivery::service::Heard;
 use delivery::tracker::News;
 use delivery::windows::{self, Said, Told};
 use types::agents::Place;
-use types::tracker::{Author, Content, Event, Happened, LeadsTo, Project, ProjectState, Reminder, Task, TaskState};
-use types::{Halt, Halted, Notifications, Outcome, Session, Settings, Sound, Update};
+use types::tracker::{
+    Author, Content, Event, Happened, LeadsTo, Project, ProjectState, Record, Reminder, Task, TaskState,
+};
+use types::{Halt, Halted, Notifications, Outcome, Session, Settings, Sound, Time, Update};
 
 use crate::world::{Did, HOME, START, World, all, answered, asks, ended, on, record, said, session};
 
@@ -318,49 +321,126 @@ fn old_events_and_those_for_the_timeline_are_not_news() {
     assert_eq!((titles(&did).len(), sounds(&did).len()), (0, 0));
 }
 
+const DUE: Time = START + 3_600_000;
+
+fn reminder(revision: u64, at: Time, done: bool) -> Record {
+    let content = Content::Reminder(Reminder { on: on("ses_a", "msg_1"), at, note: "Look".into(), done });
+    record(revision, "reminder_1", Author::User, content)
+}
+
+/// What the desktop answers when it took the reminder.
+fn reminded() -> desktop::News {
+    desktop::News::Shown("reminder reminder_1".into())
+}
+
 #[test]
 fn a_reminder_comes_when_it_is_due_and_once() {
-    let due = START + 3_600_000;
-    let reminder = |revision, at, done| {
-        let content = Content::Reminder(Reminder { on: on("ses_a", "msg_1"), at, note: "Look".into(), done });
-        record(revision, "reminder_1", Author::User, content)
-    };
     let mut world = World::new(Settings::default());
-    world.record(reminder(1, due, false));
+    world.record(reminder(1, DUE, false));
     world.pass(3_599_999);
     assert_eq!(world.shown(), [] as [&str; 0]);
     world.pass(1);
     let did = world.done();
     assert_eq!(titles(&did), ["Reminder in lighthouse"]);
-    let done = Content::Reminder(Reminder { on: on("ses_a", "msg_1"), at: due, note: "Look".into(), done: true });
-    assert!(did.contains(&Did::Saved("reminder_1".into(), done.clone())));
+    world.desktop(reminded());
+    world.pass(policy::REMIND_AGAIN * 3);
+    // Only the user says that it is done.
+    let did: Vec<Did> = did.into_iter().chain(world.done()).collect();
+    assert_eq!(titles(&did).len(), 1);
+    assert!(!did.iter().any(|did| matches!(did, Did::Saved(..))), "{did:?}");
 
-    // Killed before the tracker had it: it is only marked.
+    // The next start knows that it was told.
     world.kill();
     world.arrive(vec![session("ses_a")]);
     world.done();
-    world.tracker(all(1, vec![reminder(1, due, false)]));
-    world.pass(1000);
-    let did = world.done();
-    assert_eq!(titles(&did), [] as [&str; 0]);
-    assert!(did.contains(&Did::Saved("reminder_1".into(), done)));
-    // It is asked for once, also when the tracker refuses it.
-    world.tracker(News::NotSaved { id: "reminder_1".into(), why: "no".into(), again: false });
-    world.pass(60_000);
+    world.tracker(all(1, vec![reminder(1, DUE, false)]));
+    world.pass(policy::REMIND_AGAIN * 3);
     assert_eq!(world.done(), []);
 
-    // The user sets it again.
-    world.record(reminder(2, due, true));
-    world.record(reminder(3, due + 7_200_000, false));
+    // The user puts it off without ticking it off, and then ticks it off.
+    world.record(reminder(2, DUE + 7_200_000, false));
+    assert_eq!(world.done(), [Did::Closed("reminder reminder_1".into())]);
     world.pass(7_200_000);
     assert_eq!(world.shown(), ["Reminder in lighthouse"]);
+    world.desktop(reminded());
+    world.record(reminder(3, DUE + 7_200_000, true));
+    assert_eq!(world.done(), [Did::Closed("reminder reminder_1".into())]);
+    // And sets it again to the same time.
+    world.record(reminder(4, DUE + 7_200_000, false));
+    assert_eq!(world.shown(), ["Reminder in lighthouse"]);
+}
+
+#[test]
+fn a_reminder_that_nothing_showed_comes_again() {
+    // It came due while nothing ran, and the desktop doesn't answer.
+    let mut world = World::new(Settings::default());
+    world.record(reminder(1, START - 1000, false));
+    assert_eq!(world.shown(), ["Reminder in lighthouse"]);
+    world.pass(policy::REMIND_AGAIN * 3);
+    assert_eq!(world.shown(), [] as [&str; 0], "it waits for the desktop there");
+    world.kill();
+    world.arrive(vec![session("ses_a")]);
+    world.done();
+    world.tracker(all(1, vec![reminder(1, START - 1000, false)]));
+    assert_eq!(world.shown(), ["Reminder in lighthouse"]);
+
+    // The desktop refuses it.
+    let refused = desktop::News::NotShown("reminder reminder_1".into());
+    world.desktop(refused.clone());
+    world.pass(policy::REMIND_AGAIN - 1);
+    assert_eq!(world.shown(), [] as [&str; 0]);
+    world.pass(1);
+    assert_eq!(world.shown(), ["Reminder in lighthouse"]);
+    world.desktop(refused);
+
+    // A window that the user looks at shows it at once, and that counts.
+    world.window(1, false, &[]);
+    assert_eq!(world.shown(), [] as [&str; 0]);
+    world.done();
+    world.looks(1, true, &[]);
+    let did = world.done();
+    let notes = |did: &[Did]| did.iter().filter(|did| matches!(did, Did::Told(1, Told::Note(_)))).count();
+    assert_eq!((notes(&did), titles(&did).len()), (1, 0));
+    world.looks(1, false, &[]);
+    world.pass(policy::REMIND_AGAIN * 2);
+    let did = world.done();
+    assert_eq!((notes(&did), titles(&did).len()), (0, 0));
+}
+
+#[test]
+fn a_reminder_in_a_window_without_notes_comes_when_the_user_looks_away() {
+    let mut world = World::new(Settings { notes_in_window: false, ..Settings::default() });
+    world.window(1, true, &[]);
+    world.record(reminder(1, START + 10, false));
+    world.pass(1000);
+    assert_eq!(world.shown(), [] as [&str; 0]);
+    world.looks(1, false, &[]);
+    assert_eq!(world.shown(), ["Reminder in lighthouse"]);
+}
+
+#[test]
+fn a_reminder_that_is_gone_is_taken_back() {
+    let start = || {
+        let mut world = World::new(Settings::default());
+        world.record(reminder(1, START, false));
+        world.desktop(reminded());
+        world.done();
+        world
+    };
+    let closed = [Did::Closed("reminder reminder_1".into())];
+    let mut world = start();
+    world.tracker(News::Changed { revision: 2, id: "reminder_1".into(), record: None });
+    assert_eq!(world.done(), closed);
+    // The user ticked it off while the tracker was out of reach.
+    let mut world = start();
+    world.tracker(all(2, vec![reminder(2, START, true)]));
+    assert_eq!(world.done(), closed);
 }
 
 #[test]
 fn a_reminder_waits_while_notifications_are_off() {
     let mut world = World::new(Settings { notifications: Notifications::Off, ..Settings::default() });
-    let reminder = Reminder { on: on("ses_a", "msg_1"), at: START + 10, note: String::new(), done: false };
-    world.record(record(1, "reminder_1", Author::User, Content::Reminder(reminder)));
+    world.record(reminder(1, START + 10, false));
     world.pass(60_000);
     let did = world.done();
     assert!(!did.iter().any(|did| matches!(did, Did::Shown { .. } | Did::Saved(..))), "{did:?}");
@@ -478,7 +558,7 @@ fn a_tracker_that_does_not_run_is_said_also_without_a_window() {
     let problem = |why: Option<&str>| Heard::Problem(delivery::service::TRACKER, why.map(str::to_owned));
     world.hear(problem(Some("It stopped.")));
     world.hear(problem(Some("It stopped again.")));
-    assert_eq!(world.shown(), ["The tracker doesn't run"]);
+    assert_eq!(world.shown(), ["Tasks, reactions and reminders don't work right now"]);
     world.hear(problem(None));
     assert_eq!(world.done(), [Did::Closed("tracker".into())]);
 }

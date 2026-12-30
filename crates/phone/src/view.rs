@@ -10,7 +10,7 @@ use types::{Command, State};
 use crate::app::{App, Tab};
 
 /// The tabs, without the room that the phone keeps at its lower edge.
-const TABS: f32 = 52.0;
+const TABS: f32 = 58.0;
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if s.settings().less_motion {
@@ -93,7 +93,7 @@ fn tabs(s: &App) -> El {
     let tab = |tab: Tab, key: &str, name: &str, glyph: &'static Icon, mark: Option<El>, says: String| {
         let here = s.tab == tab;
         let color = if here { look.text } else { look.muted };
-        let picture = row().items_center().gap(space::XS).child(icon(glyph, 20.0).color(color)).children(mark);
+        let picture = row().items_center().gap(space::XS).child(icon(glyph, 22.0).color(color)).children(mark);
         col()
             .key(key.to_owned())
             .role("tab")
@@ -120,7 +120,7 @@ fn tabs(s: &App) -> El {
     let count = words.map(|words| {
         let (fill, color) = if waiting > 0 { (look.news, look.on_fill) } else { (look.muted, look.side) };
         let number = rune::text(words).font(text::BADGE).color(color).nowrap();
-        el().min_w(16.0).h(16.0).px(space::XS).radius(8.0).center().fill(fill).child(number)
+        el().min_w(18.0).h(18.0).px(space::XS).radius(9.0).center().fill(fill).child(number)
     });
     let dot = news.then(|| el().size(8.0, 8.0).radius(4.0).fill(look.text));
     let waits = projects::waiting_words(s).map_or_else(|| "Home".to_owned(), |words| format!("Home, {words}"));

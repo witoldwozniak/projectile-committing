@@ -1,22 +1,66 @@
 //! Files that are whole at any moment: the new one is written beside the old one, then takes its place.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write as _};
+use std::io::{ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// `None` when there is no such file.
-pub fn read<T: DeserializeOwned>(file: &Path) -> Result<Option<T>, String> {
-    let text = match fs::read_to_string(file) {
-        Ok(text) => text,
-        Err(problem) if problem.kind() == ErrorKind::NotFound => return Ok(None),
+/// What is in a file.
+pub enum Found<T> {
+    /// There is no such file.
+    Nothing,
+    This(T),
+    /// It isn't what it has to be, and why.
+    Damaged(String),
+}
+
+/// Fails when the file can't be read at all.
+pub fn look<T: DeserializeOwned>(file: &Path) -> Result<Found<T>, String> {
+    let bytes = match fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(problem) if problem.kind() == ErrorKind::NotFound => return Ok(Found::Nothing),
         Err(problem) => return Err(format!("{} can't be read: {problem}", file.display())),
     };
-    let what = serde_json::from_str(&text);
-    what.map(Some).map_err(|problem| format!("{} has a mistake in it: {problem}", file.display()))
+    let what = serde_json::from_slice(&bytes);
+    Ok(what.map_or_else(
+        |problem| Found::Damaged(format!("{} has a mistake in it: {problem}", file.display())),
+        Found::This,
+    ))
+}
+
+/// `None` when there is no such file.
+pub fn read<T: DeserializeOwned>(file: &Path) -> Result<Option<T>, String> {
+    match look(file)? {
+        Found::Nothing => Ok(None),
+        Found::This(what) => Ok(Some(what)),
+        Found::Damaged(why) => Err(why),
+    }
+}
+
+/// How much of the end of a log is looked at, in bytes, and how much of its last line is said, in characters.
+const END: u64 = 4096;
+const LINE: usize = 500;
+
+/// The last line of a log with words in it, which mostly says why the program ended. `None` when there is none.
+pub fn last_line(log: &Path) -> Option<String> {
+    let mut file = File::open(log).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(END))).ok()?;
+    let mut end = Vec::new();
+    file.take(END).read_to_end(&mut end).ok()?;
+    let end = String::from_utf8_lossy(&end);
+    // Rust says this after the reason.
+    let says = |line: &&str| !line.is_empty() && !line.starts_with("note: ");
+    let mut last = end.lines().map(str::trim).rfind(says)?.to_owned();
+    // Shorter, and as people write it.
+    if let Ok(home) = home() {
+        last = last.replace(&format!("{}/", home.display()), "~/");
+    }
+    let last = crate::letters::shorten(&last, LINE);
+    Some(if last.ends_with(['.', '!', '?', '…']) { last } else { last + "." })
 }
 
 /// Writes `what` as JSON, for this user only. It is on the disk when this returns.
@@ -57,6 +101,29 @@ pub fn settings() -> Result<PathBuf, String> {
 
 #[cfg(test)]
 pub mod tests {
+    #[test]
+    fn the_last_line_of_a_log_says_why_a_program_ended() {
+        let folder = nowhere();
+        let log = folder.join("log");
+        assert_eq!(super::last_line(&log), None);
+        for (written, last) in [
+            ("", None),
+            (" \n\n", None),
+            ("It starts.\nThe disk is full\n\n", Some("The disk is full.")),
+            (
+                "It broke.\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n",
+                Some("It broke."),
+            ),
+        ] {
+            super::fs::write(&log, written).unwrap();
+            assert_eq!(super::last_line(&log).as_deref(), last);
+        }
+        // Cut in the middle of a letter, and longer than anybody reads.
+        super::fs::write(&log, "ż".repeat(5000)).unwrap();
+        assert_eq!(super::last_line(&log).unwrap().chars().count(), super::LINE + 1);
+        super::fs::remove_dir_all(folder).unwrap();
+    }
+
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;

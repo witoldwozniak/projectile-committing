@@ -5,13 +5,15 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 
 ## Requests and tasks
 
-- In "accept edits", a link inside the project that leads out is asked about like the place it leads to. That is a help and no
+- In "ask first" and "accept edits", a link inside the project that leads out is asked about like the place it leads to. That is a help and no
   wall: somebody can change the link right after the look, a hard link can't be told from the file, and a server without the
   team's plugins goes by the path as it is written ([more](../team/config/links/README.md)).
-- In "accept edits", a search leaves out files such as `.env`, and one in such a file by its name is asked about, like each
-  change to them. A conversation without a mode lets an agent change them, and an edit tells whether the text that it replaces
-  is in them. "Always allow" for another file doesn't free them, except in "ask first". Whoever has secrets in
-  such a file picks "ask first", and no "Always allow" for reading, editing or searching there.
+- In "ask first" and "accept edits", a search leaves out files such as `.env`, and one in such a file by its name is asked about, like
+  each change to them. "Always allow" for another file doesn't free them there. A conversation without a mode lets an agent
+  change them, and an edit tells whether the text that it replaces is in them. Whoever has secrets in such a file picks a mode.
+- Before an agent changes what Git or OpenCode takes programs, settings or skills from, such as `.git/config`, you are asked each time,
+  but not in "full access". Other files that can run something once somebody uses them, such as `package.json` or a `justfile`, and
+  instructions such as `AGENTS.md` count as any other file ([more](../team/config/links/README.md#what-an-always-doesnt-free)).
 - What agents may use is changed only in the window. When a program changes the file while the app is off, the app asks at the next start,
   and the stricter of both counts until then. A program that also changes OpenCode's database while the app is off isn't noticed.
 - An `.envrc` counts only once you allowed it on the project's page, also when you ran `direnv allow` in a terminal before.
@@ -32,6 +34,8 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 - An agent that takes a task up itself right after your start can choose or replace its role, model and place without a
   warning, such as the project's own folder in place of a worktree. The same goes for a task that was taken up while no
   window was open. Its rights, its goal and its check are always said beside the buttons to start and to stop it.
+- Where an agent runs commands without a question, an attempt in a duel can also write into the worktrees of the others. The
+  comparison shows that as the work of the one whose worktree it is, and nothing says so.
 
 ## The display
 
