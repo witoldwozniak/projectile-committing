@@ -253,6 +253,11 @@ pub fn message(message: &theirs::Message) -> Message {
 fn reply(assistant: &theirs::Assistant) -> Reply {
     let provider = assistant.model.as_deref().map(|model| model.provider.as_str()).unwrap_or_default();
     let ended = assistant.completed.get().unwrap_or(assistant.created);
+    let last = assistant.parts.iter().rev().find_map(|part| match part {
+        theirs::Part::Text { text } => Some(text.as_cow().is_empty()),
+        _ => None,
+    });
+    let is_lost = last.unwrap_or(false);
     let said = assistant.error().map(|message| Failure {
         kind: String::new(),
         message: message.to_owned(),
@@ -266,7 +271,13 @@ fn reply(assistant: &theirs::Assistant) -> Reply {
         created: assistant.created,
         completed: assistant.completed.get(),
         parts: assistant.parts.iter().map(part).collect(),
-        failure: assistant.failure().map(|error| failure(error, provider, ended)).or(said),
+        failure: assistant.failure().map(|error| failure(error, provider, ended)).or(said).map(
+            |failure| match failure {
+                // The server writes a text down when it is done, also when somebody stops it. So the server itself went away.
+                Failure { stopped: true, .. } if is_lost => Failure { message: LOST.into(), ..failure },
+                failure => failure,
+            },
+        ),
         retry: assistant.retry().map(|retry| Retry {
             attempt: retry.attempt,
             at: retry.at,
@@ -283,6 +294,8 @@ fn reply(assistant: &theirs::Assistant) -> Reply {
         cost: assistant.cost,
     }
 }
+
+const LOST: &str = "It was cut off here, and what it was writing is lost.";
 
 /// What OpenCode says about work that was stopped.
 const INTERRUPTED: [&str; 2] = ["Step interrupted", "Tool execution interrupted"];
