@@ -212,7 +212,7 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
     };
     let yours = (!asks.files.is_empty()).then(|| list("Changed since", &asks.files));
     let unclear = (!asks.unclear.is_empty()).then(|| list("You or the agent changed these since", &asks.unclear));
-    let leaves_out = (!asks.stays.is_empty()).then(|| list("These don't go back", &asks.stays));
+    let leaves_out = (!asks.stays.is_empty()).then(|| list("These files stay as they are now", &asks.stays));
     let overwrites = !asks.files.is_empty() || !asks.unclear.is_empty();
     let choice = |name: &str, title: &str, says: &str, color| {
         let label = [title, says].join(" ").trim().to_owned();
@@ -260,7 +260,9 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
     let anyway = match (asks.nothing, overwrites) {
         (true, _) => None,
         (false, true) => Some(choice("overwrite", "Overwrite the files", "What is in them now is lost", look.waits)),
-        (false, false) => Some(choice("overwrite", "Take the other files back", "", look.muted)),
+        (false, false) => {
+            Some(choice("overwrite", "Undo the other files", "They go back to what they were then", look.muted))
+        }
     };
     let anyway = anyway.map(|row| row.on_press(step(Step { overwrite: true, ..asks.step.clone() })));
     let why = asks.nothing.then(|| {
@@ -278,9 +280,9 @@ fn overwrites<H: ConversationHost>(s: &H, asks: &Asks) -> El {
         .children(unclear)
         .children(leaves_out);
     let title = match (asks.nothing, overwrites) {
-        (true, _) => "No file goes back",
+        (true, _) => "The file changes can't be undone",
         (false, true) => "Files would be overwritten",
-        (false, false) => "Some files don't go back",
+        (false, false) => "Some file changes can't be undone",
     };
     let choices = col().w_full().focus_group().child(leave).children(keeps).children(anyway);
     let panel = col()

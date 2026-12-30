@@ -1498,16 +1498,19 @@ fn what_does_not_go_back_is_said_before_the_step() {
     };
     let overwrite = format!("overwrite-{ROOM}");
     let (mut drawn, shown) = asked(&["local.env"], &[], false);
-    assert!(shown.contains("Some files don't go back") && shown.contains("local.env"), "{shown}");
-    assert!(shown.contains("Take the other files back") && !shown.contains("Overwrite the files"), "{shown}");
-    (0..40).for_each(|_| show(&mut drawn));
+    assert!(shown.contains("Some file changes can't be undone") && shown.contains("local.env"), "{shown}");
+    assert!(shown.contains("Undo the other files") && !shown.contains("Overwrite the files"), "{shown}");
+    show_for(&mut drawn, 0.6);
     click(&mut drawn, &overwrite);
     assert_eq!(drawn.state.done.last(), Some(&back(true, true)));
     let (_, shown) = asked(&["local.env"], &["a.rs"], false);
-    assert!(shown.contains("Overwrite the files") && shown.contains("These don't go back"), "{shown}");
+    assert!(shown.contains("Overwrite the files") && shown.contains("These files stay as they are now"), "{shown}");
     // Nothing can be taken back, so that isn't offered.
     let (drawn, shown) = asked(&["a.txt"], &[], true);
-    assert!(shown.contains("No file goes back") && shown.contains("Only the messages"), "{shown}");
+    assert!(
+        shown.contains("The file changes can't be undone") && shown.contains("Keep the files as they are"),
+        "{shown}"
+    );
     assert!(!has(&drawn, &overwrite));
 }
 

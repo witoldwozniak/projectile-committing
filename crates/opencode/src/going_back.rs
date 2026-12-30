@@ -535,10 +535,7 @@ mod tests {
         assert_eq!(why, "This would change files where nobody can tell who changed them last: a.");
         assert_eq!((files.len(), unclear.len()), (0, 1));
         let (why, files, unclear) = lost(&["b"], &["a"]);
-        assert!(
-            why.starts_with("This would overwrite what was changed by hand: b. It would also change files"),
-            "{why}"
-        );
+        assert!(why.starts_with("This would overwrite what was changed since: b. It would also change files"), "{why}");
         assert_eq!((files.len(), unclear.len()), (1, 1));
     }
 
