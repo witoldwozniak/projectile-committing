@@ -932,6 +932,30 @@ fn the_folded_channels_do_not_come_back_by_themselves() {
 }
 
 #[test]
+fn nothing_runs_out_of_a_narrow_window() {
+    // The first start says it at another place.
+    let mut first: Window = host::Stage::new(State::default(), Look::dark(), &[], Place::Home);
+    first.store.waits = types::Waits::Known;
+    for mut home in [start(Look::dark()), first] {
+        home.store.records.offline = Some("The work tracker isn't running, and starting it took too long.".into());
+        let mut home = drawn_in(home, (600.0, 900.0));
+        settle(&mut home);
+        let all = home.elements();
+        let words =
+            |one: &&rune::ElementInfo| one.text.as_deref().is_some_and(|text| text.starts_with("A task may wait"));
+        let [_, _, _, high] = all.iter().find(words).expect("Home says it").rect;
+        assert!(high >= 2.0 * look::text::SMALL.line_px(), "it has more than one line: {high}");
+    }
+
+    let mut usage = drawn_in(crate::scenes::usage(Look::dark()), (600.0, 900.0));
+    settle(&mut usage);
+    for at in 0..4 {
+        let ([x, _, w, _], _) = usage.presented(&format!("period-{at}")).unwrap();
+        assert!(x + w <= 600.0, "the period {at} ends at {}", x + w);
+    }
+}
+
+#[test]
 fn a_narrow_window_folds_the_channels_behind_a_button() {
     let wide = drawn(project(Look::dark()));
     assert!(wide.find("channels").is_some() && wide.find("show-channels").is_none());

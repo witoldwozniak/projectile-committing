@@ -106,7 +106,7 @@ test "every example is answered as the format says" {
     }
     // `access.json` is the file with the tokens, and no call.
     assert files == names.len() + 1
-    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, Store.Sqlite, Server(tokens(), identity()), Meanwhile } {
+    provide { std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, sql.sqlite.Memory, Wedged.Switch, Store.Sqlite, Server(tokens(), identity()), Meanwhile } {
         prepare(.None, "history_1")?
         fill(samples)?
         let server = http.TestServer.new()?

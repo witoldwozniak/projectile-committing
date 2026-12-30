@@ -1098,6 +1098,11 @@ impl Opencode {
                     self.reload(&session, false);
                 }
             }
+            // It was made since the question, or something else came about it. The next answer counts. One that nobody knows may
+            // only have been asked about twice.
+            Incoming::LookupMissing(id) if self.changed_since.contains(&id) && self.sessions.get(&id).is_some() => {
+                self.refreshed(&id);
+            }
             Incoming::LookupMissing(id) => {
                 self.gone(&id);
                 if self.family.unknown(&id) == Some(&id) {
@@ -1108,6 +1113,9 @@ impl Opencode {
             }
             Incoming::Created(info, prompt) => {
                 let session = info.id.to_string();
+                if self.looked_up.contains_key(&session) {
+                    self.changed_since.insert(session.clone());
+                }
                 self.take_info(info);
                 if let Some(id) = prompt {
                     self.sent(session, id);

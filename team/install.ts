@@ -2,27 +2,29 @@
 // work in this folder doesn't change the installed app until this runs again.
 
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { hold, teamName } from "./control.ts"
 import { launcher, menuEntry, START } from "./desktop/files.ts"
 import { HOME, moveOldHome } from "./home.ts"
 import { BLOOD, blood, computer, installer, INSTALLER, missing, noDownload, plan } from "./needs.ts"
 import { Problem } from "./problem.ts"
+import { intoMenu, menuFolder, places, endFirstStart, exchange, writeNote, type Built } from "./versions.ts"
 
 /** The window calls itself this (`APP_ID` in ../crates/app/src/main.rs), and the desktop finds its icon by it. */
 const ID = "dev.witoldwozniak.projectile-committing"
 const OLD_ID = "dev.witoldwozniak.command-center"
 
-const data = process.env.XDG_DATA_HOME || join(homedir(), ".local/share")
-const app = join(HOME, "app")
+const { app, next, old, returned } = places()
 /** Filled first and then put in place, so that a failure halfway leaves the installed app as it was. */
 const fresh = `${app}.new`
-const old = `${app}.old`
+/** The app in use stays, and takes the new version at its next start (`versions.ts`). */
+const waits = process.argv.includes("--next")
 /** The program for the phone and its page (`crates/phone-server`). Whoever has them keeps them with an update. */
 const phone = process.argv.includes("--phone") || existsSync(join(app, "bin/projectile-committing-phone"))
-const unknown = process.argv.slice(2).filter((word) => word !== "--phone")
+const unknown = process.argv.slice(2).filter((word) => word !== "--phone" && word !== "--next")
 if (unknown.length > 0) {
-	console.error(`${unknown.join(" ")} isn't understood. The only option is --phone, which installs what a phone needs too.`)
+	console.error(`${unknown.join(" ")} isn't understood. The options are --phone, which installs what a phone needs too, and --next, which leaves the new version to the next start of the app.`)
 	process.exit(1)
 }
 
@@ -43,11 +45,34 @@ async function run(command: string[], cwd: string, before = "") {
 	}
 	if ((await child.exited) === 0) return
 	const why = noDownload(last) ?? `\`${command.join(" ")}\` failed. What it says is above.`
+	fails(why, before)
+}
+
+/** Ends everything. What was put together so far would only take room. */
+function fails(why: string, before = ""): never {
+	rmSync(fresh, { recursive: true, force: true })
 	console.error(`\n${why}\n${before || unchanged()}`)
 	process.exit(1)
 }
 
+/** What stands in the folder that is built from. Asked first: somebody may change it while this builds. */
+function whatIsBuilt(): Built {
+	const git = (...args: string[]) => {
+		const { exitCode, stdout } = Bun.spawnSync(["git", ...args], { cwd: repository, stdio: ["ignore", "pipe", "ignore"] })
+		return exitCode === 0 ? stdout.toString().trim() : undefined
+	}
+	const commit = Bun.which("git") ? git("rev-parse", "HEAD") : undefined
+	return { commit, changed: commit === undefined || git("status", "--porcelain") !== "", from: repository }
+}
+
 const unchanged = () => (existsSync(app) ? "The app that was installed before is still there, unchanged." : "The app isn't installed.")
+
+/** Whether no team runs. */
+async function rests() {
+	const held = await hold(teamHolds)
+	held?.close()
+	return held !== undefined
+}
 
 /** Says what comes, because some of it takes long. */
 const step = (number: number, what: string) => console.log(`\n== Step ${number} of ${phone ? 4 : 3}: ${what}`)
@@ -78,6 +103,21 @@ async function getBlood() {
 	console.error(`Blood's installer ended well, but Blood ${BLOOD} isn't there. Nothing else was installed.`)
 	process.exit(1)
 }
+
+const teamHolds = teamName(join(HOME, "control.sock"))
+// Two at once would put one app together out of both.
+const installs = await hold(`${teamHolds}-install`)
+if (!installs) {
+	console.error("Another installation of the app runs. Wait until that is done, then try again. Nothing was changed.")
+	process.exit(1)
+}
+// It is held until the end, and doesn't put that off.
+installs.unref()
+/** Whatever went wrong that nobody expected, what is there now has to be said. */
+process.on("uncaughtException", (problem: NodeJS.ErrnoException) => {
+	if (problem.code === "ENOSPC") fails(`The disk is full. The app is put together in ${HOME}: make room there, then try again.`)
+	fails(`Something went wrong that this command didn't expect: ${problem.message}`)
+})
 
 const lacks = missing(computer)
 const noBlood = `Blood ${BLOOD}, which builds the tracker, isn't installed.`
@@ -111,10 +151,14 @@ const stop = () => {
 process.on("SIGINT", stop)
 rmSync(fresh, { recursive: true, force: true })
 const team = join(fresh, "team")
+/** Whether the installed app puts a new version in place by itself. One from before that would read the files of two. */
+const swaps = existsSync(join(app, "team/versions.ts"))
+if (!swaps && existsSync(app) && !(await rests())) console.log("\nThe app is open. You can go on working in it. At the end it has to be closed once, so that the new version can take its place.")
 mkdirSync(team, { recursive: true, mode: 0o700 })
 
 // One build for all, because they share most of what is built. `cargo install` would build that each time, and warn of things
 // that nobody can do anything about here.
+const source = whatIsBuilt()
 step(1, "the window, the program that delivers to agents and the one for voice. The first time this takes 10 to 20 minutes, and nothing may move for a minute or two.")
 await run(["cargo", "build", "--release", "--locked", "--target-dir", built, "--package", "projectile-committing", "--package", "delivery", "--package", "voice", ...(phone ? ["--package", "phone-server"] : [])], repository)
 mkdirSync(join(fresh, "bin"))
@@ -142,19 +186,46 @@ const program = join(app, "projectile-committing")
 writeFileSync(join(fresh, "projectile-committing"), launcher(app, process.execPath))
 chmodSync(join(fresh, "projectile-committing"), 0o755)
 
-rmSync(old, { recursive: true, force: true })
-if (existsSync(app)) renameSync(app, old)
-renameSync(fresh, app)
-rmSync(old, { recursive: true, force: true })
+const icons = "icons/hicolor/scalable/apps"
+const applications = "applications"
+for (const folder of [icons, applications]) mkdirSync(join(fresh, "desktop", folder), { recursive: true })
+cpSync(join(import.meta.dir, "desktop/icon.svg"), join(fresh, "desktop", icons, `${ID}.svg`))
+writeFileSync(join(fresh, "desktop", applications, `${ID}.desktop`), menuEntry(ID, program))
+writeNote(join(fresh, "built.json"), source)
+// The names of folders change at once, and what is in the new files comes to the disk some time later. When the computer goes off in
+// between, a new version with empty files would have the place of one that works.
+if (Bun.spawnSync(["sync", "--file-system", fresh]).exitCode !== 0) fails("The new version can't be brought safely to the disk.")
 
-const icons = join(data, "icons/hicolor/scalable/apps")
-const applications = join(data, "applications")
-for (const folder of [icons, applications]) mkdirSync(folder, { recursive: true })
-cpSync(join(import.meta.dir, "desktop/icon.svg"), join(icons, `${ID}.svg`))
-writeFileSync(join(applications, `${ID}.desktop`), menuEntry(ID, program))
-// The entry and the icon from before the program got its name.
-for (const old of [join(applications, `${OLD_ID}.desktop`), join(icons, `${OLD_ID}.svg`)]) rmSync(old, { force: true })
-console.log("Projectile Committing is in the app menu. If the team runs, stop it and open it again to get this version.")
+/** Nobody starts the team as long as this is held. */
+let held = await hold(teamHolds)
+if (!held && !swaps && existsSync(app)) {
+	if (!process.stdin.isTTY) fails("The app is open, and this older version can't be replaced while it runs. Close it, then run this again. What was built is kept, so that takes a moment.")
+	console.log("\nThe new version is ready. Close the app now, and wait until its agents are done, or stop it with `bun start stop`. Ctrl+C leaves everything as it was.")
+	while (!(held = await hold(teamHolds))) await Bun.sleep(500)
+}
+rmSync(next, { recursive: true, force: true })
+if (existsSync(app) && (waits || !held)) {
+	renameSync(fresh, next)
+	console.log(`\nThe new version is installed, and is used the next time you open the app.${held ? "" : " The one that is open now goes on as it is."}`)
+} else {
+	rmSync(old, { recursive: true, force: true })
+	if (existsSync(app)) {
+		exchange(fresh, app)
+		renameSync(fresh, old)
+	} else renameSync(fresh, app)
+	// Whatever was to be said about another version doesn't hold for this one.
+	endFirstStart()
+	rmSync(returned, { force: true })
+	try {
+		intoMenu(app)
+		// The entry and the icon from before the program got its name.
+		for (const old of [join(menuFolder(), applications, `${OLD_ID}.desktop`), join(menuFolder(), icons, `${OLD_ID}.svg`)]) rmSync(old, { force: true })
+		console.log("\nProjectile Committing is installed, and in the app menu.")
+	} catch (problem) {
+		console.error(`\nProjectile Committing is installed, but it can't be put into the app menu: ${(problem as Error).message}\nThis starts it: ${program}`)
+	}
+}
+held?.close()
 
 process.off("SIGINT", stop)
 

@@ -49,6 +49,9 @@ impl ToolsHost for Window {
         self.part.differs = None;
         self.part.decided.push("keep");
     }
+    fn back(&mut self, tx: &mut Tx) {
+        self.go(Place::Home, tx);
+    }
     fn terminal(&mut self, run: Run, _: &mut Tx) {
         self.part.ran.push(run);
     }

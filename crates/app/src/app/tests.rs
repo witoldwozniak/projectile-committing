@@ -400,6 +400,64 @@ fn a_comment_in_a_new_conversation_stays_there_and_is_not_lost_when_somebody_lea
     assert_eq!(drafts[0].summary().was_in, None, "nothing was deleted");
 }
 
+/// Whoever comes back before the server answered goes on writing.
+#[test]
+fn a_late_answer_does_not_take_a_new_conversation_away_from_whoever_is_in_it() {
+    let mut app = app();
+    arrive(&mut app, vec![session("ses_other", None, "/work", 1)]);
+    let new = app.open.clone();
+    let comment = json!({"session": new, "directory": "/work", "path": "src/lamp.rs", "lines": [16, 16], "text": "B"});
+    ::display::copies::take_over(&mut app, json!({ "comments": [comment] })).unwrap();
+    let tx = &mut Tx::default();
+    app.open("ses_other", tx);
+    app.poll(0.0, tx);
+    assert!(app.looked_up.contains(&new), "it was left with a comment in it");
+    app.open_new("/work".into(), tx);
+    assert_eq!(app.open, new, "it is as good as new");
+    app.writing_mut().edit = TextEdit::new("half a thought");
+    hear(&mut app, Incoming::LookupMissing(new.clone()));
+    assert_eq!((&app.open, app.writing().unarrived_text()), (&new, "half a thought".to_owned()));
+    assert_eq!(::display::commented(&app).len(), 1);
+
+    // It is asked for again when it's left again, also for another new one.
+    app.poll(0.0, tx);
+    assert!(!app.looked_up.contains(&new));
+    app.open_new("/elsewhere".into(), tx);
+    assert!(app.open != new && app.is_new(app.writing()));
+    app.poll(0.0, tx);
+    assert!(app.looked_up.contains(&new));
+    hear(&mut app, Incoming::LookupMissing(new));
+    assert_eq!(app.drafts_in("/work")[0].unarrived_text(), "half a thought\nsrc/lamp.rs:16-16: B");
+}
+
+/// The first message may be on its way by then, and whoever sent it may be somewhere else.
+#[test]
+fn a_late_answer_does_not_take_a_first_message_away() {
+    let mut app = app();
+    arrive(&mut app, vec![session("ses_other", None, "/work", 1)]);
+    let new = app.open.clone();
+    let tx = &mut Tx::default();
+    app.writing_mut().edit = TextEdit::new("Hello");
+    text_box::send(&mut app, &new, When::Now, tx).expect("something to send");
+    app.open("ses_other", tx);
+    hear(&mut app, Incoming::LookupMissing(new.clone()));
+    assert!(app.text_box.state.draft(&new).is_some_and(Draft::sending));
+    assert!(!app.store.is_gone(&new));
+}
+
+/// It was on the server once, so it may have been deleted, also while somebody looks at it.
+#[test]
+fn an_open_conversation_that_the_server_had_is_asked_for() {
+    let mut app = app();
+    app.writing_mut().begin();
+    let open = app.open.clone();
+    let comment = json!({"session": open, "directory": "/work", "path": "src/lamp.rs", "lines": [16, 16], "text": "B"});
+    ::display::copies::take_over(&mut app, json!({ "comments": [comment] })).unwrap();
+    arrive(&mut app, vec![session("ses_other", None, "/work", 1)]);
+    app.poll(0.0, &mut Tx::default());
+    assert!(app.looked_up.contains(&open));
+}
+
 /// The server makes a conversation for the first message, refuses that, and takes the conversation away again.
 #[test]
 fn why_a_first_message_was_refused_is_told_and_not_that_a_conversation_was_deleted() {
@@ -1805,7 +1863,12 @@ fn a_key_goes_nowhere_when_its_field_goes_and_tab_goes_on_there() {
     }
     types(&mut drawn, "sk-lamp");
     press(&mut drawn, rune::Key::Enter);
-    drawn.update(|s, tx| (0..200).map(types::Ticket).for_each(|ticket| s.hear(&Update::Done(ticket), tx)));
+    let works = || types::accounts::Told::Key(types::accounts::KeyIs::Works);
+    drawn.update(|s, tx| {
+        for ticket in (0..200).map(types::Ticket) {
+            s.hear(&Update::Accounts { ticket, told: works() }, tx);
+        }
+    });
     frames(&mut drawn, 60);
     changed(&mut drawn, Some(vec![service]));
     assert_eq!((drawn.find("service-key").is_none(), keyboard(&drawn)), (true, None));

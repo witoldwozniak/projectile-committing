@@ -120,8 +120,9 @@ pub enum From {
 pub enum Ask {
     /// Which services there are ([`Told::Services`]).
     Look,
-    /// Saves a key. Nobody checks whether the service takes it.
-    Save { service: String, key: Key, answers: Answers },
+    /// Saves a key ([`Told::Key`]). First it is tried, where that costs nothing, and one that the service doesn't know isn't saved,
+    /// unless the user wants it `anyway`.
+    Save { service: String, key: Key, answers: Answers, anyway: bool },
     /// Uses the sign-in of another program.
     Use { service: String, way: String, answers: Answers },
     /// Begins a sign-in in the browser ([`Told::SignIn`]).
@@ -146,6 +147,19 @@ pub enum Told {
     Services(Vec<Service>),
     SignIn(SignIn),
     Goes(Goes),
+    Key(KeyIs),
+}
+
+/// What became of a key that was to be saved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum KeyIs {
+    /// The service takes it, and it is saved.
+    Works,
+    /// The service doesn't know it, so it isn't saved.
+    Wrong,
+    /// It is saved, and nobody knows whether it works.
+    NotTried { why: String },
 }
 
 /// A sign-in that waits for the person in the browser.
@@ -210,7 +224,7 @@ mod tests {
         assert_eq!(key.reveal(), "sk-lamp-oil");
         assert_eq!(Key::new(" \n"), None);
         for ask in [
-            Ask::Save { service: "openai".into(), key: key.clone(), answers: Answers::new() },
+            Ask::Save { service: "openai".into(), key: key.clone(), answers: Answers::new(), anyway: false },
             Ask::Code { service: "openai".into(), sign_in: "con_1".into(), code: key.clone() },
         ] {
             let command = Command::Accounts(ask);

@@ -525,6 +525,16 @@ impl App {
     }
 
     fn know(&mut self, update: Update) {
+        // The question came from a time when nobody was in this new conversation. Now somebody writes there again, or their
+        // first message is on its way. When it's left once more, it is asked for once more.
+        if let Update::Gone(session) = &update
+            && let Some(draft) = self.text_box.state.draft(session)
+            && self.is_new(draft)
+            && (*session == self.open || draft.sending())
+        {
+            self.looked_up.remove(session);
+            return;
+        }
         // A draft of the last window can be for a conversation that isn't on the server's list.
         if let Update::Gone(session) = &update
             && (self.store.session(session).is_some() || self.has_words_for(session))
@@ -912,8 +922,12 @@ impl App {
         left.notice = None;
         self.open = session;
         // The search stays over it, when what was open was deleted.
-        let writes = self.writes() && !::projects::searches(self);
+        let (instead, writes) = (self.keyboard.instead, self.writes() && !::projects::searches(self));
+        let writes = writes && !instead;
         self.writing_mut().edit.focused = writes;
+        if !self.keyboard.by_itself {
+            keyboard::goes_on(self);
+        }
         // Whoever goes somewhere writes there next, and not in a chat on the display.
         self.display.keyboard = None;
         let (home, directory) = (self.home().to_owned(), self.writing().directory.clone());
@@ -929,7 +943,7 @@ impl App {
         }
         self.moved(tx);
         let here = self.talks_in().to_owned();
-        if !::projects::searches(self) && !keyboard::to_card(self, &here, tx) && writes {
+        if !instead && !::projects::searches(self) && !keyboard::to_card(self, &here, tx) && writes {
             text_box::focus(&self.open, tx);
         }
     }
@@ -1016,6 +1030,7 @@ impl App {
     fn leave_deleted(&mut self, tx: &mut Tx) {
         let Some(instead) = self.instead.take() else { return };
         let gone = self.open.clone();
+        let in_display = keyboard::is_in_display(self);
         keyboard::surprises(self, tx);
         if self.page != Page::Talk {
             // Nobody looked at it, so its project opens on whatever is the latest there.
@@ -1025,7 +1040,12 @@ impl App {
             // It may have been deleted at the same time.
             let found = self.can_open(&instead);
             let instead = if found { instead } else { self.start_draft(self.writing().directory.clone()) };
+            (self.keyboard.instead, self.keyboard.by_itself) = (in_display, true);
             self.open(&instead, tx);
+            self.keyboard.by_itself = false;
+            if std::mem::take(&mut self.keyboard.instead) {
+                keyboard::goes_nowhere(self, tx);
+            }
             if self.store.family.parent(&gone).is_some() {
                 self.problem = Some("This thread was deleted.".into());
             }
