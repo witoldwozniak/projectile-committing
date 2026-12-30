@@ -5497,6 +5497,20 @@ fn the_channels_stay_where_they_are_while_a_name_is_written_in_them() {
     assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field), "in a window that got wider");
 }
 
+/// Whoever hides them means it, and what was written so far is the name.
+#[test]
+fn the_channels_can_be_hidden_while_a_name_is_written_in_them() {
+    let mut drawn = drawn(project(Look::dark()));
+    settle(&mut drawn);
+    double_click(&mut drawn, &format!("channel-{GUIDE}"));
+    types(&mut drawn, "Harbor");
+    drawn.state.done.clear();
+    drawn.update(|s, _| crate::toggle_channels(s));
+    settle(&mut drawn);
+    assert_eq!(renames(&drawn.state), [(GUIDE.to_owned(), "Harbor".to_owned())]);
+    assert!(drawn.find("channels").is_none());
+}
+
 #[test]
 fn a_name_that_the_server_refuses_stays_in_its_field_and_a_newer_one_wins() {
     let mut drawn = drawn(project(Look::dark()));

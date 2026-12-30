@@ -186,6 +186,30 @@ impl Attachment {
         self.mime.starts_with("image/")
     }
 
+    /// What is in it. `None`: its content isn't here, or isn't base64.
+    pub fn bytes(&self) -> Option<Vec<u8>> {
+        let data = self.data.as_ref()?;
+        let mut bytes = Vec::with_capacity(data.len() / 4 * 3);
+        let (mut held, mut bits) = (0_u32, 0);
+        for byte in data.bytes().take_while(|byte| *byte != b'=') {
+            let six = match byte {
+                b'A'..=b'Z' => byte - b'A',
+                b'a'..=b'z' => byte - b'a' + 26,
+                b'0'..=b'9' => byte - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            };
+            (held, bits) = (held << 6 | u32::from(six), bits + 6);
+            if bits >= 8 {
+                bits -= 8;
+                bytes.push((held >> bits) as u8);
+                held &= (1 << bits) - 1;
+            }
+        }
+        Some(bytes)
+    }
+
     /// What shows it as [`crate::Item::Attached`], or why nothing can.
     pub fn shows(&self) -> Result<Shows, &'static str> {
         let mime = self.mime.split(';').next().unwrap_or_default().trim();
