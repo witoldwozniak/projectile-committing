@@ -161,7 +161,7 @@ fn missing(doc: &Document, page: usize) -> Option<Missing> {
     };
     let damaged = match page.page_stream() {
         Some(content) if content.len() >= limit => return Some(Missing::Large),
-        Some(content) => match raw.get::<Array<'_>>(b"Contents") {
+        Some(_) => match raw.get::<Array<'_>>(b"Contents") {
             Some(parts) => lost(parts),
             None => raw.get::<Stream<'_>>(b"Contents").is_some_and(|only| is_broken(&only)),
         },
