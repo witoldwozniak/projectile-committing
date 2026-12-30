@@ -284,6 +284,75 @@ mod tests {
         assert!(at + 30.0 < field, "{at}, and the text box is at {field}");
     }
 
+    /// The place where somebody reads is still there when they come back, and what came since is counted.
+    #[test]
+    fn whoever_goes_elsewhere_comes_back_to_where_they_read() {
+        const OTHER: &str = "ses_other";
+        let (mut drawn, _asked) = window(60, false);
+        drawn.update(|s, _| {
+            s.agents.hear_info(session(OTHER, None, "/harbor", 1));
+        });
+        run(&mut drawn, 90);
+        host::click(&mut drawn, "section-away");
+        run(&mut drawn, 60);
+        let go = |drawn: &mut Runtime<App>, to: &'static str| {
+            host::click(drawn, &format!("channel-{to}"));
+            run(drawn, 90);
+        };
+        let button = |drawn: &Runtime<App>| {
+            let elements = drawn.elements();
+            let key = format!("to-the-end-{HERE}");
+            elements
+                .iter()
+                .find(|one| one.key.as_ref() == Some(&key) && !one.exiting)
+                .map(|one| one.label.clone().unwrap())
+        };
+        // Whoever was at the end comes back to the end.
+        go(&mut drawn, OTHER);
+        go(&mut drawn, HERE);
+        assert_eq!(button(&drawn), None);
+        for far in [300.0, 1234.0, 2000.0] {
+            drawn.update(move |_, tx| tx.scroll_to_y(format!("messages-{HERE}"), far));
+            run(&mut drawn, 90);
+            let row = "message-msg_020";
+            let was = top(&drawn, row);
+            assert_eq!(button(&drawn).as_deref(), Some("Jump to the newest"));
+            go(&mut drawn, OTHER);
+            go(&mut drawn, HERE);
+            let is = top(&drawn, row);
+            assert!(was.zip(is).map_or(was == is, |(was, is)| (was - is).abs() < 1.0), "{far}: {was:?}, {is:?}");
+        }
+        for at in 0..2 {
+            go(&mut drawn, OTHER);
+            drawn.update(|s, tx| {
+                let id = format!("msg_9{at}0");
+                let said = types::Message::User(UserMessage {
+                    id,
+                    created: Some(3),
+                    text: "Is it lit?".into(),
+                    ..Default::default()
+                });
+                let part = types::Part::Text { text: "It is lit.".into() };
+                let reply =
+                    types::Reply { id: format!("msg_9{at}1"), created: 4, parts: vec![part], ..Default::default() };
+                for message in [said, types::Message::Reply(Box::new(reply))] {
+                    let news = Update::Message { session: HERE.into(), message: Box::new(message) };
+                    s.store.apply(news.clone());
+                    hear(s, &news, tx);
+                }
+            });
+            run(&mut drawn, 5);
+            go(&mut drawn, HERE);
+            assert_eq!(button(&drawn), Some(format!("Jump to the newest ({} new)", at + 1)));
+        }
+        host::click(&mut drawn, &format!("to-the-end-{HERE}"));
+        run(&mut drawn, 180);
+        assert_eq!(button(&drawn), None);
+        go(&mut drawn, OTHER);
+        go(&mut drawn, HERE);
+        assert_eq!(button(&drawn), None, "they were at the end");
+    }
+
     #[test]
     fn whoever_reads_further_up_comes_to_the_message_that_they_send() {
         let (mut drawn, _asked) = window(60, false);
