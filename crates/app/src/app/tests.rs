@@ -1284,6 +1284,12 @@ fn a_new_message_leaves_the_one_before_it_until_somebody_closes_that() {
     drawn.update(|app, tx| {
         (0..9).for_each(|at| app.say(at.to_string()));
         assert_eq!(all(app), "8 7 6 5 4");
+        (0..5).for_each(|at| app.say(format!("{at} {}", "long ".repeat(300))));
+    });
+    drawn.frame(0.1);
+    let (rect, _) = drawn.presented("earlier-problems").unwrap();
+    assert!(rect[3] <= 240.0, "there is room to write: {rect:?}");
+    drawn.update(|app, tx| {
         app.sent(ROOT, "msg_1", true, tx);
         assert_eq!(all(app), "");
     });
