@@ -62,37 +62,44 @@ pub fn used_up(error: &StepError, provider: &str, at: Time) -> Option<UsedUp> {
 }
 
 /// When a limit renews that says so in words, such as "It resets at 9:00" or "resets 9am": the next time that the user's
-/// clock (`local`) shows this after `at`. `None` when it names a day or a time zone, or no time of the clock: nobody guesses.
+/// clock (`local`) shows this after `at`. The time has to be the last that the sentence says, because whatever comes after it can
+/// name a time zone or a day. `None` for everything else: a wrong time is worse than none.
 fn said_to_renew(message: &str, at: Time, local: impl Fn(Time) -> LocalTime) -> Option<Time> {
     const MINUTE: Time = 60_000;
     const DAY: Time = 24 * 60;
+    const ENDS: [char; 3] = ['.', ';', '!'];
     let words: Vec<String> = message.split_whitespace().map(str::to_lowercase).collect();
     let says = words.iter().position(|word| ["reset", "resets", "renew", "renews"].contains(&&**word))?;
-    let mut after = words[says + 1..].iter().map(|word| word.trim_end_matches(['.', ',', ';', '!'])).peekable();
+    let mut after = words[says + 1..].iter().map(String::as_str).peekable();
     after.next_if_eq(&"at");
-    let time = after.next()?;
-    let next = after.next();
-    let (digits, half) = match time.find(|c: char| c.is_ascii_alphabetic()) {
-        Some(end) => (&time[..end], Some(&time[end..])),
-        None => (time, next.filter(|word| ["am", "pm"].contains(word))),
-    };
-    // Whatever stands behind it can say in which zone it is, such as "(UTC)", or on which day.
-    let rest = if half.is_some() && half == next { after.next() } else { next };
-    if rest.is_some_and(|word| word.starts_with('(') || word == "on" || word == "tomorrow" || word.starts_with("utc")) {
-        return None;
+    let mut last = after.next()?;
+    let time = last.trim_end_matches(ENDS);
+    let (digits, mut half) = time.split_at(time.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(time.len()));
+    if half.is_empty()
+        && last == time
+        && let Some(next) = after.next_if(|word| ["am", "pm"].contains(&word.trim_end_matches(ENDS)))
+    {
+        (last, half) = (next, next.trim_end_matches(ENDS));
     }
+    let ends = match after.peek() {
+        None | Some(&"\u{b7}") => true,
+        Some(next) => last.ends_with(ENDS) && !next.starts_with('('),
+    };
+    // Digits only: a number can also be read with a sign.
+    let number =
+        |text: &str| text.bytes().all(|byte| byte.is_ascii_digit()).then(|| text.parse::<Time>().ok()).flatten();
     let (hour, minute) = match digits.split_once(':') {
-        Some((hour, minute)) => (hour.parse::<Time>().ok()?, minute.parse::<Time>().ok()?),
+        Some((hour, minute)) => (number(hour)?, number(minute).filter(|minute| *minute < 60)?),
         // "resets 9" could be anything.
-        None => (digits.parse::<Time>().ok().filter(|_| half.is_some())?, 0),
+        None => (number(digits).filter(|_| !half.is_empty())?, 0),
     };
     let hour = match half {
-        Some("am") if (1..=12).contains(&hour) => hour % 12,
-        Some("pm") if (1..=12).contains(&hour) => hour % 12 + 12,
-        None if hour < 24 => hour,
+        "" if hour < 24 => hour,
+        "am" if (1..=12).contains(&hour) => hour % 12,
+        "pm" if (1..=12).contains(&hour) => hour % 12 + 12,
         _ => return None,
     };
-    if minute >= 60 {
+    if !ends {
         return None;
     }
     let now = local(at);
@@ -326,7 +333,8 @@ mod tests {
             ("You've hit your limit · resets 11pm", 55),
             ("resets 11:30 PM", 85),
             ("Your limit will reset at 12am", 115),
-            ("The limit renews at 23:05, so wait", 60),
+            ("The limit renews at 23:05. Wait until then.", 60),
+            ("resets 11pm · /upgrade for more", 55),
             ("It resets at 22:05", 24 * 60),
         ] {
             assert_eq!(after(message), Some(minutes), "{message}");
@@ -338,6 +346,17 @@ mod tests {
             "resets Thursday 9am",
             "resets 9am (UTC)",
             "resets 9:00 am (America/New_York)",
+            "resets at 9:00 PST",
+            "resets 9am ET",
+            "resets 9 am CEST.",
+            "renews at 23:00 GMT",
+            "resets at 9:00, Pacific time",
+            "resets at 9:00. (UTC)",
+            "resets 9am tomorrow",
+            "resets at 09:00Z",
+            "resets at 09:00+02:00",
+            "resets at -5:00",
+            "resets at +5:00",
             "resets at 9:00 on Friday",
             "resets at 25:00",
             "resets at 9:75",

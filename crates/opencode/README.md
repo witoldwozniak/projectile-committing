@@ -295,8 +295,8 @@ thirty seconds. So a model that doesn't exist is refused only after that.
   the person's settings, hooks and MCP servers, which it would start otherwise. Hooks that an organization set for the
   computer may still run. This works only when the window and the server run on this computer. OpenCode's own plans come
   from the server.
-- When a limit renews comes from the refusal's own fields, or else from its words when they name a time of the clock and no day
-  or time zone (`halts.rs`), or else from the list of limits (`Store::apply`).
+- When a limit renews comes from the refusal's own fields, or else from its words when a sentence ends
+  with a time of the clock, so that no day or time zone follows (`halts.rs`), or else from the list of limits (`Store::apply`).
 - Banked resets without a date of expiry are left out, because `BankedReset` has to have one.
 - `src/usage/*.jsonl` hold the answers for the tests. Their shapes are those that both programs describe, with made-up
   numbers: neither was tried with a real subscription.
