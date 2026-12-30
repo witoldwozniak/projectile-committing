@@ -166,6 +166,37 @@ fn random() -> String {
     secret.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The servers for all open files. Each file has one of its own: a browser has six connections for one address, and every
+/// page keeps some of them to hear what is new. With one server for all, what the user types in the third file would wait
+/// behind them.
+#[derive(Default)]
+pub struct Servers {
+    all: Vec<Server>,
+    last: Arc<Mutex<Clip>>,
+}
+
+impl Servers {
+    /// A page for one file, as [`Server::page`]. The server of a file that was closed is used again.
+    pub fn page(
+        &mut self,
+        assets: &'static [Asset],
+        turn: u64,
+        text: &str,
+        waker: Waker,
+        clipboard: bool,
+    ) -> Result<Page, String> {
+        let free = self.all.iter().position(Server::is_free);
+        let at = free.map_or_else(
+            || {
+                self.all.push(Server { last: self.last.clone(), ..Server::start()? });
+                Ok::<_, String>(self.all.len() - 1)
+            },
+            Ok,
+        )?;
+        Ok(self.all[at].page(assets, turn, text, waker, clipboard))
+    }
+}
+
 /// Runs until the window closes.
 pub struct Server {
     at: SocketAddr,
@@ -189,6 +220,10 @@ impl Server {
         };
         std::thread::Builder::new().name("editor pages".into()).spawn(serve).map_err(|odd| odd.to_string())?;
         Ok(Server { at, pages, last: Arc::default() })
+    }
+
+    fn is_free(&self) -> bool {
+        self.pages.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
     }
 
     /// A page for one file. It is there until it is dropped. `clipboard`: the window has the clipboard for it, and has to
@@ -905,6 +940,26 @@ mod tests {
             drop(page.told());
             wait.into_iter().for_each(|one| assert_eq!(one.join().unwrap(), 410, "nobody did it"));
         });
+    }
+
+    #[test]
+    fn each_open_file_has_a_server_and_a_closed_one_leaves_its_own() {
+        let mut servers = Servers::default();
+        let mut page = || servers.page(ASSETS, 1, "", Arc::new(|| {}), true).unwrap();
+        let place = |page: &Page| page.address.split('/').nth(2).unwrap().to_owned();
+        let (one, two) = (page(), page());
+        assert_ne!(place(&one), place(&two));
+        let (before, address) = (place(&one), one.address.clone());
+        drop(one);
+        let three = page();
+        assert_eq!(place(&three), before);
+        assert_ne!(three.address, address, "the old address leads nowhere");
+        assert_ne!(place(&page()), before);
+        assert_eq!(servers.all.len(), 3);
+        assert!(
+            servers.all.iter().all(|server| Arc::ptr_eq(&server.last, &servers.last)),
+            "they share what was copied"
+        );
     }
 
     #[test]

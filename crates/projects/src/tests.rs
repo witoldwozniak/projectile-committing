@@ -4307,7 +4307,7 @@ fn nothing_that_happens_meanwhile_ends_the_renaming_but_the_end_of_its_conversat
 }
 
 #[test]
-fn a_name_that_the_server_refuses_goes_back_and_a_newer_one_stays() {
+fn a_name_that_the_server_refuses_stays_in_its_field_and_a_newer_one_wins() {
     let mut drawn = drawn(project(Look::dark()));
     settle(&mut drawn);
     let rename = |drawn: &mut Runtime<Window>| {
@@ -4325,8 +4325,20 @@ fn a_name_that_the_server_refuses_goes_back_and_a_newer_one_stays() {
     let sent = drawn.state.done.iter().rposition(|done| matches!(done, Done::Sent(Command::Rename { .. }))).unwrap();
     let ticket = types::Ticket(sent as u64 + 1);
     hears(&mut drawn, Update::Refused { ticket, why: types::Refusal::Failed("No.".into()) });
-    assert!(says(&drawn, "Lamp").is_empty() && says(&drawn, "player-guide").len() == 1);
+    settle(&mut drawn);
     assert!(!crate::shows_itself(&drawn.state, &Update::Refused { ticket, why: types::Refusal::Failed("No.".into()) }));
+    // What was written is still in the field, which leaves the keyboard where it is.
+    let field = format!("rename-{GUIDE}");
+    let written = |drawn: &Runtime<Window>| {
+        let mut all = drawn.elements().into_iter();
+        all.any(|element| element.path.contains(&field) && element.text.as_deref() == Some("Lamp"))
+    };
+    assert!(written(&drawn) && has_keyboard(&drawn).as_ref() != Some(&field));
+    assert_eq!(says(&drawn, "player-guide").len(), 0, "the field has its place");
+    click(&mut drawn, &field);
+    press(&mut drawn, Key::Escape, Mods::NONE);
+    settle(&mut drawn);
+    assert!(!written(&drawn) && says(&drawn, "player-guide").len() == 1);
 
     rename(&mut drawn);
     let newer = titled(&drawn.state, GUIDE, "Lantern");
@@ -4443,6 +4455,39 @@ fn the_first_conversation_of_a_project_is_general() {
     // The server has it: its name is the server's.
     there(&mut stage, "ses_new", home, types::Session::default());
     assert_eq!(named(&stage), None);
+}
+
+/// The folded list closes with the first click, and what is behind it must not get the second one.
+#[test]
+fn a_double_click_in_the_folded_channels_renames_above_the_chat() {
+    let mut stage = crate::scenes::project(Look::dark());
+    stage.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+    let mut drawn = drawn_in(stage, (700.0, 600.0));
+    settle(&mut drawn);
+    for twice in [true, false] {
+        click(&mut drawn, "show-channels");
+        settle(&mut drawn);
+        let (x, y) = drawn.find(&format!("channel-{GUIDE}")).unwrap();
+        let click_there = |drawn: &mut Runtime<Window>| {
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+            drawn.frame(1.0 / 60.0);
+        };
+        click_there(&mut drawn);
+        assert!(drawn.find("channels").is_none() && drawn.find("second-click").is_some());
+        assert_eq!(drawn.state.place, Place::Session(GUIDE.into()));
+        if twice {
+            click_there(&mut drawn);
+            settle(&mut drawn);
+            assert_eq!(has_keyboard(&drawn), Some(format!("rename-heading-{GUIDE}")));
+            types(&mut drawn, "Lamp");
+            drawn.state.done.clear();
+            press(&mut drawn, Key::Enter, Mods::NONE);
+            assert_eq!(renames(&drawn.state), [(GUIDE.to_owned(), "Lamp".to_owned())]);
+        }
+        settle(&mut drawn);
+        assert!(drawn.find("second-click").is_none(), "what is behind it gets the next click");
+    }
 }
 
 /// The list moves between the two clicks, so the second one is on another channel.

@@ -273,6 +273,17 @@ fn split(look: Look) -> Window {
     )
 }
 
+/// Git doesn't read a repository of somebody else.
+fn unread(look: Look) -> Window {
+    let mut stage = one(look, changes());
+    let id = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    let why = "/work/lighthouse belongs to another user of this computer, so Git doesn't read it. It says:\nfatal: detected \
+               dubious ownership in repository at '/work/lighthouse'\nTo add an exception for this directory, call:\n\n\t\
+               git config --global --add safe.directory /work/lighthouse";
+    stage.display_mut().changes.failed(&id, why);
+    stage
+}
+
 fn code(look: Look) -> Window {
     let lines = Some((14, 20));
     let mut stage = one(look, Item::File { path: "src/lamp.rs".into(), lines });
@@ -562,6 +573,7 @@ pub fn scenes() -> Vec<Scene> {
             |look| shows(look, &[&[(changes(), true), (a("docs/guide.md"), false)]]),
             draw,
         ),
+        Scene::new("display/changes-unread", "Changes that Git can't look at, and why", ONE, unread, draw),
         Scene::new("display/asked-parts", "The same in two parts, with hidden characters", ONE, asked_in_parts, draw),
         Scene::new("display/asked-move", "A file that would move over another one", ONE, asked_move, draw),
         Scene::new("display/asked", "What a request would change in a file", ONE, asked_change, draw),

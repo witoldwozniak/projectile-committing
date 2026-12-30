@@ -102,7 +102,7 @@ Everything runs on the user's computer, so agents could use whatever is installe
 
 - **Command-line tools,** such as `just`, `direnv`, `chezmoi`, `gh`, `cf`, `pass-cli`, `proton-drive` and `protonvpn`. The app knows common ones, and any other can be added. For each it shows whether it is installed, its version and whether it is signed in. When a sign-in is missing, a button opens a terminal with the right command, and a task that needs the tool says so before it starts.
 - **How far agents may go with each:** freely, look only and ask for the rest, always ask, or not at all. What counts as looking is a list that comes with each known tool. A tool that the app doesn't know starts with "always ask". So does whatever changes the whole computer, such as a VPN connection or the user's dotfiles.
-- **Variables:** those from the project's `.envrc`, once the user has allowed that file in `direnv`, and others that are set here.
+- **Variables:** those from the project's `.envrc`, once the user has allowed that file on the project's page, and others that are set here.
 - **Secrets** are references, such as `pass://vault/item/field`. The app reads them when a thread starts and never stores or shows their values. For Proton Pass, agents get a token of their own that opens only the vaults the user picked, never the user's own sign-in.
 - **The project's own commands:** recipes from its `justfile` and any others that are set here stand in the slash commands and the command palette, for the user and for agents.
 - **New worktrees:** what to run when one is made, such as installing packages, and what to run before one is removed.
@@ -257,7 +257,7 @@ Gaps in the client: it can't send such a message, it never says whether going ba
 
 - OpenCode's plugins have a hook that runs before each command and can change its variables: `shell`, `create.before`, with `command`, `cwd` and `env` (`packages/plugin/src/promise/shell.ts`). This is where a project's variables and secrets go in.
 - Its permission rules match a command's text, such as `cf deploy *` (`team/config/opencode.json` has examples). The four levels of "How far agents may go" become such rules.
-- `direnv export json` prints what an `.envrc` changes, and `direnv` loads only files that were allowed with `direnv allow`. The app never allows one by itself.
+- `direnv export json` prints what an `.envrc` changes, and `direnv` loads only files that were allowed with `direnv allow`. The app never allows one by itself, and what `direnv` remembers isn't enough for it: the user allows the content on the project's page.
 - `pass-cli run --env-file` fills in `pass://` references and hides them in the output ([documentation](https://protonpass.github.io/pass-cli/commands/contents/run/)). Tokens for agents exist as `pass-cli agent`. How they are used has to be read from its `--help`, because no official page was found.
 - Command names: Proton Drive's is `proton-drive`, Proton VPN's is `protonvpn`. The VPN is one connection for the whole computer, the agents' own included.
 - T3 Code's `docs/user/project-settings.md`, `t3-json.md`, `tools.md` and `secrets.md` describe how a project's settings follow the general ones, scripts for new worktrees, and a private card on which an agent asks for a secret.
