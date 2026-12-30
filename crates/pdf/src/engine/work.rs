@@ -108,16 +108,15 @@ fn has_end(file: &[u8]) -> bool {
     let rest = file[at + START.len()..].trim_ascii_start();
     let number = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
     let Some(behind) = rest[number..].trim_ascii_start().strip_prefix(b"%%EOF") else { return false };
-    number > 0
-        && !behind
-            .windows(5)
-            .any(|words| words == b" obj\n" || words == b" obj\r" || words == b" obj " || words == b" obj<")
+    // An object begins with two numbers, as in "12 0 obj".
+    number > 0 && !behind.windows(5).any(|words| words[0].is_ascii_digit() && words[1..] == *b" obj")
 }
 
 /// Whether something of what `stream` packs can't be read. The engine takes what comes before that, without a word.
 fn is_broken(stream: &Stream<'_>) -> bool {
     match stream.filters().first() {
-        Some(Filter::FlateDecode) => breaks_off(&stream.raw_data()),
+        // Nothing is an empty page, and not a lost one.
+        Some(Filter::FlateDecode) => !stream.raw_data().is_empty() && breaks_off(&stream.raw_data()),
         _ => stream.decoded_data().is_err(),
     }
 }
@@ -139,7 +138,7 @@ fn breaks_off(packed: &[u8]) -> bool {
             Ok(flate2::Status::StreamEnd) => return false,
             // Some programs write no end, but only this mark of a part that is complete.
             Ok(_) if (unpacks.total_in(), unpacks.total_out()) == before => {
-                return !packed.ends_with(&[0, 0, 0xff, 0xff]);
+                return !packed.trim_ascii_end().ends_with(&[0, 0, 0xff, 0xff]);
             }
             Ok(_) => {}
             Err(_) => return true,

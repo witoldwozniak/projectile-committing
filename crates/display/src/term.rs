@@ -7,10 +7,13 @@ use std::rc::Rc;
 
 use look::unseen::spelled;
 use look::{Look, Ringed, space, text};
-use rune::{Color, Drag, El, GridRow, Key, KeyEvent, Phase, Span, TextStyle, Tx, WheelEvent, col, el, row};
+use rune::{
+    Color, Drag, El, GridRow, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Span, TextStyle, Tx,
+    WheelEvent, col, el, row,
+};
 use terminal::{
-    CellFlags, GhosttyKey, GridPoint, KeyAction, KeyInput, Rgb, ScrollOp, SelectionOp, SessionStatus, TerminalConfig,
-    TerminalRow, TerminalSession, TerminalSnapshot, TerminalTheme, UnderlineKind,
+    CellFlags, GhosttyKey, GridPoint, KeyAction, KeyInput, MouseBtn, MouseInput, MouseKind, Rgb, ScrollOp, SelectionOp,
+    SessionStatus, TerminalConfig, TerminalRow, TerminalSession, TerminalSnapshot, TerminalTheme, UnderlineKind,
 };
 use types::agents::Terminal;
 use types::{Command, Item};
@@ -56,6 +59,13 @@ struct Open {
     session: TerminalSession,
     /// Columns and rows that the program was told.
     size: Cell<(u16, u16)>,
+    /// Where a drag-select began, in the whole scrollback, so the selection's anchor holds while the screen scrolls.
+    anchor: Cell<Option<GridPoint>>,
+    /// Whether the drag now under way is the program's, decided once when it began so a program that starts or stops
+    /// using the mouse mid-drag can't get a press without its release.
+    to_program: Cell<bool>,
+    /// Wheel scrolled toward the program but not yet a whole line, kept so a touchpad's many small steps don't race.
+    wheel: Cell<f32>,
     /// The screen that was drawn last.
     drawn: u64,
     #[cfg(test)]
@@ -167,6 +177,9 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
                         of: seen.session.clone(),
                         session,
                         size: Cell::new((0, 0)),
+                        anchor: Cell::new(None),
+                        to_program: Cell::new(false),
+                        wheel: Cell::new(0.0),
                         drawn: 0,
                         #[cfg(test)]
                         broken: false,
@@ -271,7 +284,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
         .child(end);
     let screen = open.map(|open| screen(look, open));
     let at = |id: &str| id.to_owned();
-    let (typed, dragged, wheeled) = (at(&id), at(&id), at(&id));
+    let (typed, dragged, wheeled, menued) = (at(&id), at(&id), at(&id), at(&id));
     let area = el()
         .w_full()
         .grow(1.0)
@@ -287,9 +300,27 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
             with(s, &dragged, |open| select(open, drag));
         })
         .on_wheel(move |s: &mut H, wheel: WheelEvent, _: &mut Tx| {
-            let lines = -(wheel.dy / cell().1).round() as isize;
-            with(s, &wheeled, |open| open.session.scroll(ScrollOp::Delta(lines)));
+            with(s, &wheeled, |open| {
+                // A program that asked for the mouse gets the wheel, unless Shift is held to scroll the scrollback.
+                if to_program(open.session.snapshot().mouse_tracking, wheel.mods.shift) {
+                    // One step per whole line, as the scrollback does, so a touchpad's many small steps don't race.
+                    let (steps, left) = wheel_steps(open.wheel.get(), wheel.dy, cell().1);
+                    open.wheel.set(left);
+                    let button = if steps > 0 { MouseBtn::WheelUp } else { MouseBtn::WheelDown };
+                    for _ in 0..steps.unsigned_abs() {
+                        open.session.send_mouse(mouse_at(wheel.x, wheel.y, MouseKind::Press, button, wheel.mods));
+                    }
+                } else {
+                    let lines = -(wheel.dy / cell().1).round() as isize;
+                    open.session.scroll(ScrollOp::Delta(lines));
+                }
+            });
             true
+        })
+        // Local points place the mouse in the grid, as the drag does; window points place the menu.
+        .on_secondary_press_local(move |s: &mut H, p: PointerEvent, tx: &mut Tx| {
+            let w = p.window();
+            menu(s, &menued, (p.x, p.y), (w.x, w.y), tx);
         })
         .children(screen);
     col().w_full().h_full().child(bar).children(question(s, &id)).child(crate::measured::<H>(area, key(&id)))
@@ -333,29 +364,150 @@ fn with<H: DisplayHost, T>(s: &mut H, id: &str, act: impl FnOnce(&Open) -> T) ->
     s.display().terminals.open.get(id).map(act)
 }
 
-/// The cell under a place in the terminal's element.
+/// The row in the whole scrollback (not only the viewport) at a viewport row, so a selected cell keeps its content when
+/// the screen scrolls under it. `offset` is where the top of the viewport sits from the top of the scrollback.
+fn screen_row(offset: u64, viewport_row: u16) -> u32 {
+    offset.saturating_add(u64::from(viewport_row)).min(u64::from(u32::MAX)) as u32
+}
+
+/// The cell under a place in the terminal's element, counted in the whole scrollback (`GridPoint::Screen`), not the
+/// viewport, so a selection holds its text while the screen scrolls rather than drifting onto whatever scrolls into view.
 fn point(x: f32, y: f32, screen: &TerminalSnapshot) -> GridPoint {
     let (w, h) = cell();
     let at =
         |place: f32, each: f32, count: u16| (((place - space::S) / each).max(0.0) as u16).min(count.saturating_sub(1));
-    GridPoint::Viewport { col: at(x, w, screen.cols), row: at(y, h, screen.rows) }
+    GridPoint::Screen { col: at(x, w, screen.cols), row: screen_row(screen.scrollbar.offset, at(y, h, screen.rows)) }
+}
+
+/// Whether a mouse event is the program's rather than ours: it asked for the mouse and Shift isn't held. Shift always
+/// keeps the mouse for marking and scrolling, so the user can still select text in a program that uses the mouse.
+fn to_program(mouse_tracking: bool, shift: bool) -> bool {
+    mouse_tracking && !shift
+}
+
+/// A mouse event for the program at a place in the terminal's element. The grid starts past the padding, as in `point`.
+fn mouse_at(x: f32, y: f32, kind: MouseKind, button: MouseBtn, mods: rune::Mods) -> MouseInput {
+    MouseInput {
+        x_px: (x - space::S).max(0.0),
+        y_px: (y - space::S).max(0.0),
+        kind,
+        button,
+        shift: mods.shift,
+        ctrl: mods.ctrl,
+        alt: mods.alt,
+        cmd: mods.logo,
+    }
+}
+
+/// How many whole-line wheel steps a scroll carries to a program, adding `dy` pixels to what was left over before and
+/// taking out one step for each `line` of height. A touchpad sends many deltas smaller than a line; adding them up until
+/// a line is reached keeps a program from scrolling far too fast. A positive step is up (older), as the scrollback is.
+/// Returns the steps (signed) and the pixels still left over, which the next scroll adds to.
+fn wheel_steps(left_over: f32, dy: f32, line: f32) -> (i32, f32) {
+    if line <= 0.0 {
+        return (0, 0.0);
+    }
+    let total = left_over + dy;
+    let steps = (total / line) as i32;
+    (steps, total - steps as f32 * line)
 }
 
 fn select(open: &Open, drag: &Drag) {
     let screen = open.session.snapshot();
-    let (start, end) = (point(drag.start_x, drag.start_y, &screen), point(drag.x, drag.y, &screen));
-    let what = match (drag.phase, drag.clicks) {
-        (Phase::Down, 2) => SelectionOp::Word(start),
-        (Phase::Down, 3..) => SelectionOp::Line(start),
-        (Phase::Down, _) => SelectionOp::Clear,
-        // A click that stays where it is selects nothing.
-        _ if start == end => return,
-        _ => SelectionOp::Range { start, end, rectangular: false },
-    };
     if drag.phase == Phase::Down {
         open.session.interact();
+        // Decide where the whole drag goes when it begins. If the program started or stopped using the mouse between
+        // the press and the release, routing each event afresh would send it a press without a release, or the reverse.
+        open.to_program.set(to_program(screen.mouse_tracking, drag.press_mods.shift));
     }
+    // A program that asked for the mouse gets the press, drag and release, unless Shift was held to mark text instead.
+    if open.to_program.get() {
+        let kind = match drag.phase {
+            Phase::Down => MouseKind::Press,
+            Phase::Up => MouseKind::Release,
+            Phase::Move => MouseKind::Move,
+        };
+        open.session.send_mouse(mouse_at(drag.x, drag.y, kind, MouseBtn::Left, drag.press_mods));
+        return;
+    }
+    let here = |x, y| point(x, y, &screen);
+    let what = match (drag.phase, drag.clicks) {
+        (Phase::Down, 2) => {
+            let p = here(drag.start_x, drag.start_y);
+            open.anchor.set(Some(p));
+            SelectionOp::Word(p)
+        }
+        (Phase::Down, 3..) => {
+            let p = here(drag.start_x, drag.start_y);
+            open.anchor.set(Some(p));
+            SelectionOp::Line(p)
+        }
+        (Phase::Down, _) => {
+            open.anchor.set(Some(here(drag.start_x, drag.start_y)));
+            SelectionOp::Clear
+        }
+        // The anchor was fixed where the drag began, in the whole scrollback, so it holds while the screen scrolls; the
+        // other end follows the place under the pointer now.
+        _ => {
+            let start = open.anchor.get().unwrap_or_else(|| here(drag.start_x, drag.start_y));
+            let end = here(drag.x, drag.y);
+            // A drag that stays in the same cell selects nothing.
+            if start == end {
+                return;
+            }
+            SelectionOp::Range { start, end, rectangular: false }
+        }
+    };
     open.session.select(what);
+}
+
+/// Whether the terminal `id` has text marked to copy, so a menu can offer "Copy" only when there is something to copy.
+pub(crate) fn has_selection<H: DisplayHost>(s: &H, id: &str) -> bool {
+    s.display().terminals.open.get(id).and_then(|open| open.session.selected_text()).is_some()
+}
+
+/// Copies what is marked in the terminal `id`, if anything.
+pub(crate) fn copy_selection<H: DisplayHost>(s: &mut H, id: &str, tx: &mut Tx) {
+    if let Some(words) = with(s, id, |open| open.session.selected_text()).flatten() {
+        tx.copy(words);
+    }
+}
+
+/// Pastes the clipboard into the terminal `id`, asking first when a paste may run.
+pub(crate) fn paste_clipboard<H: DisplayHost>(id: &str, tx: &mut Tx) {
+    let id = id.to_owned();
+    tx.read_clipboard(move |s: &mut H, held, _: &mut Tx| paste(s, &id, held.text()));
+}
+
+/// Ends the terminal `id`.
+pub(crate) fn end_terminal<H: DisplayHost>(s: &mut H, id: &str) {
+    s.send(Command::EndTerminal { terminal: id.to_owned() });
+}
+
+/// The menu of the other mouse button on a terminal: copy what is marked, paste, or end it. A program that is using the
+/// mouse gets the right button itself instead — there is no way to read Shift on a press to ask for the menu over it, so
+/// in the pane the menu is for when the program isn't using the mouse; the tab's menu always has these (tabs.rs).
+/// `local` is the place in the element's own points, as the grid wants it; `window` is in window points, for the menu.
+fn menu<H: DisplayHost>(s: &mut H, id: &str, local: (f32, f32), window: (f32, f32), tx: &mut Tx) {
+    if with(s, id, |open| open.session.snapshot().mouse_tracking) == Some(true) {
+        with(s, id, |open| {
+            open.session.send_mouse(mouse_at(local.0, local.1, MouseKind::Press, MouseBtn::Right, rune::Mods::NONE));
+            open.session.send_mouse(mouse_at(local.0, local.1, MouseKind::Release, MouseBtn::Right, rune::Mods::NONE));
+        });
+        return;
+    }
+    let mut menu = PopupMenu::new();
+    if has_selection(s, id) {
+        menu = menu.item(PopupItem::new("copy", "Copy"));
+    }
+    menu = menu.item(PopupItem::new("paste", "Paste")).separator().item(PopupItem::new("end", "End it"));
+    let id = id.to_owned();
+    tx.popup_menu(menu, window, move |s: &mut H, picked, tx: &mut Tx| match picked {
+        Some("copy") => copy_selection(s, &id, tx),
+        Some("paste") => paste_clipboard::<H>(&id, tx),
+        Some("end") => end_terminal(s, &id),
+        _ => {}
+    });
 }
 
 /// Whether the key means to paste, as in other terminals: Ctrl+Shift+V or Shift+Insert.
@@ -480,6 +632,21 @@ fn type_in(open: &Open, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn input(ev: &KeyEvent, repeats: bool) -> Option<KeyInput> {
     use GhosttyKey as G;
     let mods = ev.mods;
+    // Ctrl+[ is a terminal's Escape, but the package drops Ctrl+BracketLeft (Ctrl+] reaches the program as 0x1d while
+    // Ctrl+[ reaches it as nothing), so it is sent as the Escape key itself, which carries 0x1b.
+    let left_bracket = matches!(&ev.key, Key::Command('[')) || matches!(&ev.key, Key::Text(t) if t == "[");
+    if mods.ctrl && left_bracket {
+        return Some(KeyInput {
+            text: None,
+            unshifted_codepoint: Some(u32::from('\u{1b}')),
+            action: if repeats { KeyAction::Repeat } else { KeyAction::Press },
+            shift: false,
+            ctrl: false,
+            alt: false,
+            cmd: false,
+            ..KeyInput::press(G::Escape)
+        });
+    }
     let (key, words, plain) = match &ev.key {
         Key::Enter => (G::Enter, None, Some('\r')),
         Key::Backspace => (G::Backspace, None, Some('\u{7f}')),
@@ -645,6 +812,28 @@ mod tests {
     }
 
     #[test]
+    fn a_wheel_to_a_program_steps_once_a_line_and_keeps_the_rest() {
+        let line = 20.0;
+        // A touchpad's many small deltas add up: half a line each time, so a step lands on every second one.
+        let mut left = 0.0;
+        let mut steps = Vec::new();
+        for _ in 0..5 {
+            let (made, rest) = wheel_steps(left, 10.0, line);
+            steps.push(made);
+            left = rest;
+        }
+        assert_eq!(steps, [0, 1, 0, 1, 0], "a line every two deltas, nothing lost");
+        assert_eq!(left, 10.0, "half a line is still waiting");
+        // A mouse wheel's larger notch makes several steps at once, and the leftover carries the sign it had.
+        assert_eq!(wheel_steps(0.0, 50.0, line), (2, 10.0));
+        assert_eq!(wheel_steps(0.0, -50.0, line), (-2, -10.0));
+        // A reversal cancels against what was left over, rather than stepping the wrong way.
+        assert_eq!(wheel_steps(15.0, -10.0, line), (0, 5.0));
+        // A line of zero height, before the terminal knows its size, steps nothing.
+        assert_eq!(wheel_steps(5.0, 100.0, 0.0), (0, 0.0));
+    }
+
+    #[test]
     fn letters_arrive_as_they_were_typed() {
         let polish = press(Key::Text("ż".into()), Mods { alt: true, ..Mods::NONE });
         assert_eq!((polish.text.as_deref(), polish.alt), (Some("ż"), false));
@@ -652,6 +841,44 @@ mod tests {
         assert_eq!((big.key, big.text.as_deref(), big.shift), (GhosttyKey::A, Some("A"), true));
         let stop = press(Key::Command('c'), Mods { ctrl: true, ..Mods::NONE });
         assert_eq!((stop.key, stop.text, stop.ctrl, stop.unshifted_codepoint), (GhosttyKey::C, None, true, Some(99)));
+    }
+
+    #[test]
+    fn ctrl_left_bracket_is_the_escape_the_package_drops() {
+        // The package drops Ctrl+[ (while Ctrl+] reaches the program), so it is sent as the Escape key itself (0x1b),
+        // however the bracket arrives — as the primary-key form or as text.
+        for key in [Key::Command('['), Key::Text("[".into())] {
+            let esc = press(key, Mods { ctrl: true, ..Mods::NONE });
+            assert_eq!(
+                (esc.key, esc.ctrl, esc.unshifted_codepoint),
+                (GhosttyKey::Escape, false, Some(0x1b)),
+                "Ctrl+[ carries Escape, not a ctrl'd bracket"
+            );
+        }
+        // Ctrl+] is untouched: it still reaches the program as the bracket with Ctrl, which the package encodes as 0x1d.
+        let right = press(Key::Command(']'), Mods { ctrl: true, ..Mods::NONE });
+        assert_eq!((right.key, right.ctrl), (GhosttyKey::BracketRight, true));
+    }
+
+    #[test]
+    fn a_selected_cell_is_counted_in_the_whole_scrollback_so_it_holds_while_scrolling() {
+        // The row is the viewport row plus where the viewport sits in the scrollback, so the same content keeps the same
+        // Screen row as the screen scrolls: when the viewport moves up by N (offset grows by N), a cell that scrolls from
+        // viewport row r to r+N keeps the row offset+r.
+        assert_eq!(screen_row(0, 5), 5);
+        assert_eq!(screen_row(100, 5), 105);
+        // The Screen row is never wider than it can hold.
+        assert_eq!(screen_row(u64::MAX, 3), u32::MAX);
+    }
+
+    #[test]
+    fn a_program_that_uses_the_mouse_gets_it_unless_shift_marks_text() {
+        // The program's mouse only when it asked for it and Shift isn't held; Shift always keeps the mouse for us to
+        // mark text and scroll, and a program that didn't ask never takes it.
+        assert!(to_program(true, false));
+        assert!(!to_program(true, true));
+        assert!(!to_program(false, false));
+        assert!(!to_program(false, true));
     }
 
     #[test]
@@ -713,6 +940,9 @@ mod tests {
                     of: String::new(),
                     session,
                     size: Cell::new((0, 0)),
+                    anchor: Cell::new(None),
+                    to_program: Cell::new(false),
+                    wheel: Cell::new(0.0),
                     drawn: 0,
                     broken: false,
                     typed: Default::default(),

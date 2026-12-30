@@ -7,7 +7,7 @@ use rune_theme_opencode::icons;
 use types::Item;
 
 use crate::canvas::{Ask, Tab};
-use crate::{DisplayHost, frame, shortcuts, web};
+use crate::{DisplayHost, frame, shortcuts, term, terminals, web};
 
 /// A tab on its way to another place.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +122,21 @@ fn menu<H: DisplayHost>(s: &mut H, session: &str, id: &str, at: (f32, f32), tx: 
     if split || !others.is_empty() {
         menu = menu.item(PopupItem::new("beside", if split { MOVE } else { BESIDE }));
     }
+    // A running terminal gets Copy, Paste and End it here too, like its pane's menu (term.rs), so there is a way with the
+    // mouse even when a program in the pane has taken the right button. "copy" is already an id above, so these differ.
+    let terminal = match &item {
+        Item::Terminal { name, id } => {
+            terminals::find(s, session, name, id.as_deref()).ok().filter(|one| one.runs).map(|one| one.id.clone())
+        }
+        _ => None,
+    };
+    if let Some(terminal) = &terminal {
+        menu = menu.separator();
+        if term::has_selection(s, terminal) {
+            menu = menu.item(PopupItem::new("copy-selection", "Copy"));
+        }
+        menu = menu.item(PopupItem::new("paste", "Paste")).item(PopupItem::new("end", "End it"));
+    }
     let copies = copies(s, session, id, &item);
     if let Some((words, _)) = &copies {
         menu = menu.separator().item(PopupItem::new("copy", *words));
@@ -134,6 +149,23 @@ fn menu<H: DisplayHost>(s: &mut H, session: &str, id: &str, at: (f32, f32), tx: 
         Some("others") => others.iter().for_each(|(id, item)| shortcuts::close(s, &session, id, item)),
         Some("beside") => crate::show(s, &session, item, host::Beside::Side, tx),
         Some("copy") => copies.into_iter().for_each(|(_, words)| tx.copy(words)),
+        Some("copy-selection") => {
+            if let Some(terminal) = &terminal {
+                term::copy_selection(s, terminal, tx);
+            }
+        }
+        // Pasting into a terminal that nobody sees could run a command unseen, so bring the tab to the front first.
+        Some("paste") => {
+            if let Some(terminal) = &terminal {
+                shortcuts::open(s, &session, &id, &item);
+                term::paste_clipboard::<H>(terminal, tx);
+            }
+        }
+        Some("end") => {
+            if let Some(terminal) = &terminal {
+                term::end_terminal(s, terminal);
+            }
+        }
         Some("reopen") => shortcuts::reopen(s, &session, tx),
         _ => {}
     });

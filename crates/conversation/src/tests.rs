@@ -5,7 +5,7 @@ use look::Look;
 use rune::{Key, KeyEvent, Mods, Runtime, TouchPhase, Tx};
 use serde_json::{Value, json};
 use types::agents::When;
-use types::tracker::{self, Author, Change, Content, Record};
+use types::tracker::{self, Author, Change, Content, MessageRef, Record};
 use types::{Command, Item, Message, Part, Refusal, Step, StepState, Store, Ticket, Update};
 
 use crate::actions::On;
@@ -3479,4 +3479,51 @@ fn thinking_is_said_once_and_then_how_long_it_took() {
     // The end of the thought is known only at the end of the reply.
     let (_, thinking) = to_its_end(1, |_| vec![think(false)]);
     assert_eq!(thinking, [1, 1, 1, 0, 0, 0, 0]);
+}
+
+/// Where the marked words stand, from the top of the window.
+fn marked(drawn: &Runtime<Window>) -> Vec<f32> {
+    let marks = drawn.elements().into_iter().filter(|element| element.role == "mark" && !element.exiting);
+    marks.map(|mark| mark.rect[1]).collect()
+}
+
+fn goes_to(drawn: &mut Runtime<Window>, looked_for: Option<&str>, message: &str) {
+    let on = MessageRef { session: ROOM.into(), message: message.into() };
+    drawn.update(|s, _| {
+        looked_for.into_iter().for_each(|words| crate::marks(s, words));
+        crate::seek(s, &on);
+    });
+    (0..90).for_each(|_| {
+        drawn.update(|s, tx| _ = poll(s, tx));
+        drawn.frame(FRAME);
+    });
+}
+
+#[test]
+fn what_was_looked_for_is_marked_until_somebody_clicks_or_types() {
+    let earlier =
+        |n: i64| [user(&format!("m{n:02}"), n, "Light?"), reply(&format!("r{n:02}"), n, 1, vec![text("Yes.")])];
+    let mut messages: Vec<Message> = (0..20).flat_map(earlier).collect();
+    // The word stands far down in a long answer, and inside of a link's address, which nobody sees.
+    let long = format!(
+        "{}The **La**mp, the lámp and [this](https://x.example/lamp).\n\n{}",
+        "A line.\n\n".repeat(80),
+        "More.\n\n".repeat(80)
+    );
+    messages.insert(10, reply("long", 4, 60, vec![text(&long)]));
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 60);
+    goes_to(&mut drawn, Some("lamp"), "long");
+    let places = marked(&drawn);
+    assert!(places.len() >= 2 && places.iter().all(|at| (100.0..800.0).contains(at)), "{places:?}");
+    drawn.update(|s, _| crate::unmark(s));
+    run(&mut drawn, 2);
+    assert!(marked(&drawn).is_empty());
+    // A link to the message marks nothing, also when another search was before it.
+    goes_to(&mut drawn, Some("lamp"), "long");
+    goes_to(&mut drawn, None, "long");
+    assert!(marked(&drawn).is_empty());
+    // Words that nobody can see there lead to the message all the same.
+    goes_to(&mut drawn, Some("nowhere"), "m15");
+    assert!(marked(&drawn).is_empty() && has(&drawn, "message-m15"));
 }
