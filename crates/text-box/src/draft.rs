@@ -46,6 +46,8 @@ pub struct Draft {
     pub(crate) was_in: Option<Deleted>,
     /// It began in the place of a conversation that was deleted. The user didn't start it to have another Coordinator.
     replaces: bool,
+    /// It begins as the project's main channel in the place of the one that is there.
+    afresh: bool,
     /// What went out with a message and isn't confirmed by [`types::Update::Session`] yet.
     unconfirmed: Picked,
     change: Option<Change>,
@@ -226,6 +228,8 @@ pub(crate) struct Saved {
     was_in: Option<Deleted>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     replaces: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    afresh: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     known: Option<Known>,
     written: Written,
@@ -277,6 +281,7 @@ impl Draft {
             instead_of: None,
             was_in: None,
             replaces: false,
+            afresh: false,
             unconfirmed: Picked::default(),
             change: None,
             recalled: None,
@@ -434,12 +439,17 @@ impl Draft {
             unsent: self.unsent(),
             was_in: self.was_in.clone(),
             replaces: self.replaces && self.pick.agent.as_deref().is_none_or(|agent| agent == COORDINATOR),
+            afresh: self.afresh,
         }
     }
 
-    /// Whether it begins in place of a conversation that was deleted.
-    pub(crate) fn replaces(&self) -> bool {
-        self.replaces
+    /// One that begins as the project's main channel in the place of the one that is there.
+    pub fn afresh(self) -> Draft {
+        Draft { afresh: true, ..self }
+    }
+
+    pub fn is_afresh(&self) -> bool {
+        self.afresh
     }
 
     /// Lets go of where the words come from once none of them is here any more. Returns whether it did.
@@ -989,6 +999,8 @@ impl Draft {
         moved.problem = self.problem.clone().filter(|_| !moved.box_is_empty());
         moved.instead_of = Some(self.session.clone());
         moved.was_in = was_in;
+        // One that began took that place already.
+        moved.afresh &= !self.begun && !self.took;
         moved.replaces = self.replaces || !self.never_began();
         moved.touched = true;
         moved
@@ -1054,6 +1066,7 @@ impl Draft {
             begun: self.begun,
             was_in: self.was_in.clone(),
             replaces: self.replaces,
+            afresh: self.afresh,
             known: self.known.clone(),
             // An earlier message that is only looked at isn't written.
             written: if self.recalled().is_some() { Written::default() } else { self.own() },
@@ -1086,6 +1099,7 @@ impl Draft {
         self.took |= saved.begun;
         self.was_in = self.was_in.take().or(saved.was_in);
         self.replaces |= saved.replaces;
+        self.afresh |= saved.afresh;
         self.known = self.known.take().or(saved.known);
         self.unknown.extend(saved.unknown);
         let free = self.box_is_empty() && self.ready().is_ok() && !self.edit.is_composing();
