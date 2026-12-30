@@ -3078,6 +3078,15 @@ fn accounts_come_and_go_while_the_server_runs_and_a_key_is_told_to_nobody() {
     live.until("its models to go", |live| !offers(live, "openrouter"));
     assert_eq!(look(&mut live, "openrouter").accounts, []);
 
+    // Another program is asked again without a second account, and the account keeps its name.
+    let way = look(&mut live, "claude-agent").ways[0].id.clone().expect("a way");
+    live.carry_out(Command::Accounts(Ask::Use { service: "claude-agent".into(), way, answers: Answers::new() }));
+    let [before] = &look(&mut live, "claude-agent").accounts[..] else { panic!("one account") };
+    let again = Ask::Again { service: "claude-agent".into(), account: before.id.clone() };
+    live.carry_out(Command::Accounts(again));
+    let [after] = &look(&mut live, "claude-agent").accounts[..] else { panic!("one account") };
+    assert_eq!((&after.label, after.id == before.id), (&before.label, false));
+
     // A sign-in in the browser waits, takes no code that is wrong, and can be given up.
     let ways = look(&mut live, "openai").ways;
     let way = ways.iter().find(|way| way.id.as_deref() == Some("chatgpt-browser")).expect("a way").id.clone().unwrap();

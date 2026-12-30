@@ -81,7 +81,6 @@ enum Doing {
     Begin(String),
     HowIs,
     Code,
-    Nothing,
 }
 
 /// A sign-in that the user does in the browser now.
@@ -137,6 +136,7 @@ impl State {
             Ask::Begin { service, way, .. } => format!("to sign in at {} by {way}", at(service)),
             Ask::Remove { account } => format!("to remove an account at {}", of(account)),
             Ask::Prefer { account } => format!("to use an account at {}", of(account)),
+            Ask::Again { service, .. } => format!("to look again at {}", at(service)),
             // They belong to what was begun.
             Ask::Look | Ask::HowIs { .. } | Ask::Code { .. } | Ask::Cancel { .. } => return None,
         })
@@ -572,9 +572,15 @@ fn account<H: ToolsHost>(s: &H, service: &Service, by: &Account, at: usize) -> E
         let id = id.clone();
         small_button(look, "claude-again", "Check again").on_press(move |s: &mut H, _: &mut Tx| {
             if !s.tools().accounts.is_busy() {
-                send(s, Ask::Prefer { account: id.clone() }, Doing::Nothing);
+                let done = "OpenCode asks Claude Code again who is signed in and which models there are.";
+                send(s, Ask::Again { service: CLAUDE.into(), account: id.clone() }, Doing::Change(done.into()));
             }
         })
+    });
+    let update = (is_claude && at == 0).then(|| {
+        let update = small_button(look, "claude-update", "Newer version…");
+        let update = update.help("Newer Claude models come with a newer Claude Code.");
+        update.on_press(|s: &mut H, tx: &mut Tx| s.go(Place::SetUp, tx))
     });
     let leaving = state.removing.as_ref() == Some(&id);
     let asks = id.clone();
@@ -588,7 +594,15 @@ fn account<H: ToolsHost>(s: &H, service: &Service, by: &Account, at: usize) -> E
         .children(label)
         .child(words(how, text::SMALL, look.muted).truncate().shrink())
         .children(used)
-        .child(acts.children(prefer).children(signs).children(again).children(remove).grow(1.0).min_w(0.0));
+        .child(
+            acts.children(prefer)
+                .children(signs)
+                .children(again)
+                .children(update)
+                .children(remove)
+                .grow(1.0)
+                .min_w(0.0),
+        );
     let trouble = by.trouble.clone().map(|why| {
         let tried = format!("an account at {} ({}) that is connected", service.name, service.id);
         let to_paste = report(&tried, &why);
@@ -1231,6 +1245,18 @@ mod tests {
             drawn.state.part.ran.iter().map(|run| run.command.as_str()).collect::<Vec<_>>(),
             ["claude auth login"]
         );
+    }
+
+    #[test]
+    fn claude_code_is_asked_again_and_its_newer_version_is_one_click_away() {
+        let mut drawn = page(several(Look::dark()));
+        click(&mut drawn, "claude-again");
+        let again = Ask::Again { service: "claude-agent".into(), account: "cred_claude".into() };
+        assert_eq!(asked(&drawn), [again]);
+        answer(&mut drawn, Update::Done);
+        assert!(said_on(&mut drawn).contains("asks Claude Code again"));
+        click(&mut drawn, "claude-update");
+        assert!(drawn.state.done.contains(&Done::Went(Place::SetUp)));
     }
 
     #[test]
