@@ -120,6 +120,9 @@ pub fn heard(window: El) -> El {
         })
         .on_key_preview(|s: &mut App, pressed, tx: &mut Tx| {
             s.keyboard.acts.set(true);
+            if crate::keys::everywhere(s, pressed, tx) {
+                return true;
+            }
             if !covered(s) && ::display::press(s, pressed, tx) {
                 s.keyboard.told |= approvals::types_words(pressed);
                 return true;
@@ -361,7 +364,7 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     }
     hold(s, tx);
     if let Some(leaves) = ::display::leaves_keyboard(s) {
-        goes_back(s, leaves);
+        stays_in_message(s, leaves);
     }
     if ::display::is_opening(s) && !covered(s) {
         // What they opened gets it, and until then nothing else does.
@@ -595,7 +598,7 @@ fn message_of(place: &Place) -> Option<String> {
 
 /// They looked at something else on the display, or closed it, in the middle of a message. They go on in that with the first
 /// letter. An Enter before it may be for the button once more, and sends nothing.
-fn goes_back(s: &mut App, leaves: ::display::Leaves) {
+fn stays_in_message(s: &mut App, leaves: ::display::Leaves) {
     let Some(chat) = s.keyboard.wrote_in.take() else { return };
     if s.chats().contains(&chat) && (leaves == ::display::Leaves::ToAnyChat || chat == s.here()) {
         s.keyboard.waits_for_a_letter = Some(chat);
@@ -739,6 +742,19 @@ fn to_text_box(s: &mut App, session: &str, tx: &mut Tx) {
 fn give_back(path: &str, tx: &mut Tx) {
     let (within, last) = path.rsplit_once('/').unwrap_or(("", path));
     tx.focus_in_path(within, key_of(last), false);
+}
+
+/// They leave the terminal with its key, for what had the keyboard before at Rune's path `path`, or the text box.
+pub fn goes_back(s: &mut App, path: Option<&str>, tx: &mut Tx) {
+    let here = s.talks_in().to_owned();
+    s.projects.canvas_first = path.is_some_and(::projects::is_in_display);
+    match path {
+        Some(path) => {
+            give_back(path, tx);
+            s.keyboard.given_back = Some(here);
+        }
+        None => to_text_box(s, &here, tx),
+    }
 }
 
 /// Notes where somebody types or reads, and whether they went from there to a card.

@@ -92,8 +92,8 @@ export interface Say {
 
 export interface Row {
 	id: string
-	/** Only what is in `start` keeps the team from starting. */
-	group: "start" | "extra"
+	/** Only what is in `start` keeps the team from starting. Without what is `needed` it starts, and no agent answers. */
+	group: "start" | "needed" | "extra"
 	title: string
 	/** Why it is needed, in one sentence. */
 	why: string

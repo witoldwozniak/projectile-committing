@@ -17,6 +17,10 @@ pub fn leads_here(_: &str) -> bool {
     false
 }
 
+pub fn id_at(_: &str) -> Option<String> {
+    None
+}
+
 /// Nobody is attached to one here.
 pub fn title<H: DisplayHost>(_: &H, _: &str) -> Option<String> {
     None

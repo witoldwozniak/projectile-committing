@@ -684,3 +684,47 @@ test("what the user writes while a Worker ends its task still counts", async () 
 	await until("what the user wanted", async () => existsSync(join(folder, "longer")), 20_000)
 	expect(existsSync(join(folder, "also"))).toBe(true)
 }, LIMIT)
+
+test("after the user's words a Worker whose task is done rests again, whether it says so or not", async () => {
+	const { folder } = await world.project("closes")
+	const coordinator = await world.session(folder)
+	const start = async (goal: string) => {
+		world.work(goal, done, { text: "Through." })
+		await world.use(coordinator, "task_start", { goal, why: "x", where: "folder" })
+		const { id, fields } = (await world.records<any>("task")).find(({ fields }) => fields.goal === goal)!
+		await until(`the end of ${goal}`, async () => (await state(id)) === "done" && !(await runs(fields.session)))
+		return fields.session as string
+	}
+
+	// It says once more that it is done, and goes on all the same.
+	const says = await start("Say it twice")
+	await world.say(says, shell("touch wanted"), done, shell("touch unwanted"), { text: "There." })
+	await until("its run to be over", async () => existsSync(join(folder, "wanted")) && !(await runs(says)))
+	expect(existsSync(join(folder, "unwanted"))).toBe(false)
+
+	// It only stops, and another agent wakes it.
+	const stops = await start("Say it once")
+	await world.say(stops, shell("touch asked"), { text: "There." })
+	await until("its run to be over", async () => existsSync(join(folder, "asked")) && !(await runs(stops)))
+	world.answer("Do this too", shell("touch for-the-other"), { text: "No." })
+	const steps = (await world.steps(stops)).length
+	await world.use(says, "message_send", { to: stops, text: "Do this too", why: "x" })
+	await until("its refusal", async () => (await world.steps(stops)).length > steps && !(await runs(stops)))
+	expect(existsSync(join(folder, "for-the-other"))).toBe(false)
+	// The user still can.
+	await world.say(stops, shell("touch once-more"), { text: "There." })
+	await until("what the user wanted", async () => existsSync(join(folder, "once-more")))
+
+	// A limit is used up in the middle of what the user wanted. The window has it go on with a message that isn't the user's.
+	const fails = await start("Say it with a limit")
+	await world.say(fails, shell("touch first"), { fail: { status: 429, message: "Usage limit reached" } } as any)
+	await until("the failure", async () => existsSync(join(folder, "first")) && !(await runs(fails)))
+	world.answer("Continue from where you left off", shell("touch second"), { text: "There." })
+	await world.call("POST", `session/${fails}/synthetic`, { text: "Your work was interrupted. Continue from where you left off, without repeating what is done." })
+	await until("the rest", async () => existsSync(join(folder, "second")) && !(await runs(fails)))
+	world.answer("And do this", shell("touch third"), { text: "No." })
+	const before = (await world.steps(fails)).length
+	await world.use(says, "message_send", { to: fails, text: "And do this", why: "x" })
+	await until("its refusal", async () => (await world.steps(fails)).length > before && !(await runs(fails)))
+	expect(existsSync(join(folder, "third"))).toBe(false)
+}, LIMIT)

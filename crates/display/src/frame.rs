@@ -11,7 +11,7 @@ use types::Item;
 use types::tracker::{Content, Record};
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
-use crate::{DisplayHost, State, attached, changes, files, folder, offers, opened, shown, term, terminals, web};
+use crate::{DisplayHost, State, attached, changes, files, folder, offers, shortcuts, shown, term, terminals, web};
 
 /// The least width in which two things stand beside each other.
 const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
@@ -258,14 +258,9 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         let (session, id, item) = (session.to_owned(), tab.id.clone(), tab.item.clone());
         let close =
             look::icon_button(look, &format!("close-{}", tab.id), &format!("Close {name}"), &icons::CLOSE_SMALL);
-        close.size(look.icon, look.icon).on_press(move |s: &mut H, _: &mut Tx| {
-            if web::asks_first(s, &session, &id) {
-                return;
-            }
-            files::closes(s, &session, &item);
-            crate::ask(s, &session, Ask::Close { tab: id.clone() });
-            opened::closed(s, &item);
-        })
+        close
+            .size(look.icon, look.icon)
+            .on_press(move |s: &mut H, _: &mut Tx| shortcuts::close(s, &session, &id, &item))
     };
     let label = row()
         .grow(1.0)
@@ -305,11 +300,7 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .child(col().h_full().grow(1.0).min_w(0.0).child(row().w_full().h(2.0).shrink_by(0.0).fill(line)).child(label))
         .child(look::line_down(look))
         .child(look::ring_over(look, &format!("tab-{}", tab.id)))
-        .on_press(move |s: &mut H, _: &mut Tx| {
-            s.display_mut().canvases.open(&session, &id);
-            crate::ask(s, &session, Ask::Open { tab: id.clone() });
-            opened::by_user(s, &session, &item);
-        })
+        .on_press(move |s: &mut H, _: &mut Tx| shortcuts::open(s, &session, &id, &item))
 }
 
 /// What a card in the chat and the tab of the same thing share, so that one turns into the other (`El::matched`).

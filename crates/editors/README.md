@@ -61,6 +61,11 @@ remove one that holds such files unless the user says so, and an agent that runs
 (`team/config/setups/made.ts`). When the user says so, the app first moves them to the new files of the project's main
 folder. Deleting the folder in another way, such as with `rm` or `git clean -x`, isn't noticed.
 
+**A save that fails** leaves the file as it was. The user hears why, and it is tried again with the next change and every 15
+seconds. When nobody can say what became of a save, the file is read: the beginning of what was saved, alone or over the old
+text, is our own save that broke off and never somebody's change (`types::is_half_written`). The display's own text editor
+goes by the same rule.
+
 **A deleted file** is never made again by itself, also not when the user types on or closes its tab. What isn't saved then
 waits under "+", first in the list, until the user picks "Try again" or "Discard".
 
@@ -91,8 +96,8 @@ whiteboard has a text in the file while it is typed, and a document every letter
 **What the user typed or removed** can be had back. In Slides and Design, Escape ends the typing and keeps the words, and
 undoing takes them back. A cell of a table or a sheet is the other way round, as everywhere: there Escape leaves it as it was.
 A table's changes are taken back by the reader beside the window (`src/data/history.rs`), because the page has only the rows
-on the screen. Each step goes back to its own place also when an agent has changed other rows, and is refused when the place
-itself was changed. The steps are forgotten when the file closes.
+on the screen. Each step goes back to its own place also when an agent has changed other rows. It is refused when that place
+isn't certain any more: it was changed itself, or rows were added or taken away among others that look the same. The steps are forgotten when the file closes.
 
 ## Two ways to a file
 
