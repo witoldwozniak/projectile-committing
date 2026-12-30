@@ -19,6 +19,7 @@ use crate::approvals::Rest;
 use crate::authors;
 use crate::catalog::Answers;
 use crate::halts;
+use crate::kinds::{Kind, Kinds};
 use crate::requests::GLOBAL;
 use crate::usage;
 
@@ -218,7 +219,7 @@ pub fn decision(answer: &Answer) -> Option<&'static str> {
     }
 }
 
-pub fn message(message: &theirs::Message) -> Message {
+pub fn message(message: &theirs::Message, kinds: &Kinds) -> Message {
     match message {
         theirs::Message::User { id, text } => Message::User(UserMessage {
             id: id.clone(),
@@ -227,9 +228,11 @@ pub fn message(message: &theirs::Message) -> Message {
             files: theirs::user_files(id).iter().map(attachment).collect(),
             by: types::Author::Unknown,
         }),
-        theirs::Message::Assistant(assistant) => Message::Reply(Box::new(reply(assistant))),
+        theirs::Message::Assistant(assistant) => Message::Reply(Box::new(reply(assistant, kinds))),
         // A command that a person ran, as the step that it is.
-        theirs::Message::Note { id, step, .. } => Message::Reply(Box::new(Reply { id: id.clone(), ..reply(step) })),
+        theirs::Message::Note { id, step, .. } => {
+            Message::Reply(Box::new(Reply { id: id.clone(), ..reply(step, kinds) }))
+        }
         theirs::Message::Compaction(compaction) => Message::Compaction(Compaction {
             id: compaction.id.clone(),
             created: compaction.created,
@@ -250,7 +253,7 @@ pub fn message(message: &theirs::Message) -> Message {
     }
 }
 
-fn reply(assistant: &theirs::Assistant) -> Reply {
+fn reply(assistant: &theirs::Assistant, kinds: &Kinds) -> Reply {
     let provider = assistant.model.as_deref().map(|model| model.provider.as_str()).unwrap_or_default();
     let ended = assistant.completed.get().unwrap_or(assistant.created);
     let last = assistant.parts.iter().rev().find_map(|part| match part {
@@ -270,7 +273,7 @@ fn reply(assistant: &theirs::Assistant) -> Reply {
         model: assistant.model.as_deref().and_then(choice),
         created: assistant.created,
         completed: assistant.completed.get(),
-        parts: assistant.parts.iter().map(part).collect(),
+        parts: assistant.parts.iter().map(|one| part(one, |call| kinds.get(&assistant.id, call))).collect(),
         failure: assistant.failure().map(|error| failure(error, provider, ended)).or(said).map(
             |failure| match failure {
                 // The server writes a text down when it is done, also when somebody stops it. So the server itself went away.
@@ -310,11 +313,11 @@ fn is_stop(message: &str) -> bool {
     })
 }
 
-/// Whether the error of a tool says that the tool was stopped. A command that ran keeps what it printed, and OpenCode's
-/// notice stands below that.
-fn was_stopped(error: &str) -> bool {
-    let command = |line: &str| line.starts_with("Command interrupted by the user") && line.ends_with('.');
-    is_stop(error) || error.lines().next_back().is_some_and(command)
+/// Whether the error of a command says that it was stopped. One that ran keeps what it printed, and OpenCode's notice stands
+/// below that.
+fn is_stopped_command(error: &str) -> bool {
+    let stopped = |line: &str| line.starts_with("Command interrupted by the user") && line.ends_with('.');
+    error.lines().next_back().is_some_and(stopped)
 }
 
 /// How the message of a refusal begins, for which the person wrote what to do instead. The agent reads it, and it is
@@ -324,14 +327,17 @@ pub(crate) const REFUSED: &str = "The user refused this and says: ";
 /// What OpenCode says when the person refused a step or didn't answer a question.
 const DECLINED: [&str; 2] = ["The user declined this tool call", "The user dismissed this question"];
 
-/// What a step that failed really is, and what the person said to it.
-fn how_failed(error: &str) -> (StepState, Option<String>) {
-    match error.strip_prefix(REFUSED) {
-        Some(words) => (StepState::Refused, Some(words.to_owned())),
-        None if DECLINED.contains(&error) => (StepState::Refused, None),
-        None if error.starts_with("Permission denied: ") => (StepState::Denied, None),
-        None if was_stopped(error) => (StepState::Stopped, None),
-        None => (StepState::Failed, None),
+/// What a step of `tool` that failed really is, and what the person said to it. The words count only with the `kind` that
+/// OpenCode gives them: any tool can write them. OpenCode names no kind for a command that was stopped, but no other tool
+/// than its own has that name.
+fn how_failed(error: &str, kind: Option<Kind>, tool: &str) -> (StepState, Option<String>) {
+    match (kind, error.strip_prefix(REFUSED)) {
+        (Some(Kind::Rejected), Some(words)) => (StepState::Refused, Some(words.to_owned())),
+        (Some(Kind::Rejected), None) if error.starts_with("Permission denied: ") => (StepState::Denied, None),
+        (Some(Kind::Aborted), _) if DECLINED.contains(&error) => (StepState::Refused, None),
+        (Some(Kind::Aborted), _) if is_stop(error) => (StepState::Stopped, None),
+        (None, _) if tool == "shell" && is_stopped_command(error) => (StepState::Stopped, None),
+        _ => (StepState::Failed, None),
     }
 }
 
@@ -360,17 +366,17 @@ fn failure(error: &theirs::StepError, provider: &str, at: Time) -> Failure {
     Failure { kind: error.kind.clone(), message: in_our_words(&error.message), used_up, stopped }
 }
 
-fn part(part: &theirs::Part) -> Part {
+fn part(part: &theirs::Part, kind: impl Fn(&str) -> Option<Kind>) -> Part {
     match part {
         theirs::Part::Text { text } => Part::Text { text: text.to_string() },
         theirs::Part::Reasoning { text, started, completed } => {
             Part::Reasoning { text: text.as_cow().into_owned(), started: *started, completed: completed.get() }
         }
-        theirs::Part::Tool(tool) => Part::Step(Box::new(step(tool))),
+        theirs::Part::Tool(tool) => Part::Step(Box::new(step(tool, kind(&tool.id)))),
     }
 }
 
-fn step(tool: &theirs::ToolPart) -> Step {
+fn step(tool: &theirs::ToolPart, kind: Option<Kind>) -> Step {
     let payload = &tool.payload;
     let (input, metadata) = (payload.input(), payload.metadata());
     let changes = payload.summary().files().iter().map(|file| Change {
@@ -385,8 +391,13 @@ fn step(tool: &theirs::ToolPart) -> Step {
         patch: if file.has_patch { payload.file_patch(file.raw_index) } else { None },
     });
     let error = payload.summary().error();
-    let (failed, words) = error.map_or((StepState::Failed, None), how_failed);
-    let is_refused = matches!(failed, StepState::Refused | StepState::Denied);
+    let (failed, words) = error.map_or((StepState::Failed, None), |error| how_failed(error, kind, &tool.name));
+    let error = error.and_then(|error| match failed {
+        StepState::Refused | StepState::Denied => None,
+        // A tool that writes this wasn't stopped.
+        StepState::Failed if is_stop(error) => Some(error.to_owned()),
+        _ => Some(in_our_words(error)),
+    });
     Step {
         id: tool.id.to_string(),
         tool: tool.name.to_string(),
@@ -398,7 +409,7 @@ fn step(tool: &theirs::ToolPart) -> Step {
             ToolStatus::Error => failed,
         },
         output: payload.output(&tool.status).unwrap_or_default().into_owned(),
-        error: error.filter(|_| !is_refused).map(in_our_words),
+        error,
         said: words.or_else(|| answered(&metadata).filter(|_| tool.name == *"question")),
         thread: theirs::subagent_session(&input, &metadata).map(str::to_owned),
         input,
@@ -554,16 +565,29 @@ mod tests {
     #[test]
     fn a_refusal_and_a_rule_are_no_failures() {
         let words = format!("{REFUSED}Read the plan first.");
-        assert_eq!(how_failed(&words), (StepState::Refused, Some("Read the plan first.".into())));
-        for declined in DECLINED {
-            assert_eq!(how_failed(declined), (StepState::Refused, None));
+        let refused = (StepState::Refused, None);
+        let known = [
+            (Kind::Rejected, &*words, (StepState::Refused, Some("Read the plan first.".into()))),
+            (Kind::Aborted, DECLINED[0], refused.clone()),
+            (Kind::Aborted, DECLINED[1], refused),
+            (Kind::Rejected, "Permission denied: shell", (StepState::Denied, None)),
+            (Kind::Aborted, "Tool execution interrupted", (StepState::Stopped, None)),
+        ];
+        for (kind, error, how) in known {
+            assert_eq!(how_failed(error, Some(kind), "notes_write"), how);
+            // Any tool can write the same.
+            let other = if kind == Kind::Aborted { Kind::Rejected } else { Kind::Aborted };
+            for kind in [None, Some(other)] {
+                assert_eq!(how_failed(error, kind, "notes_write"), (StepState::Failed, None), "{error}");
+            }
         }
-        assert_eq!(how_failed("Permission denied: shell"), (StepState::Denied, None));
-        assert_eq!(how_failed("Tool execution interrupted"), (StepState::Stopped, None));
         // What a program printed isn't what OpenCode says.
         for failed in ["cat: a: Permission denied", "The user declined this tool call, it said", "Overloaded"] {
-            assert_eq!(how_failed(failed), (StepState::Failed, None));
+            assert_eq!(how_failed(failed, Some(Kind::Aborted), "shell"), (StepState::Failed, None));
         }
+        let stopped = "two lamps\n\nCommand interrupted by the user (shell ID: sh_1).";
+        assert_eq!(how_failed(stopped, None, "shell"), (StepState::Stopped, None));
+        assert_eq!(how_failed(stopped, None, "notes_write"), (StepState::Failed, None));
         assert_eq!(
             answered(&json!({"answers": [["Warm white"], [], ["Pier", "Roof"]]})).unwrap(),
             "Warm white · Pier · Roof"
@@ -580,10 +604,11 @@ mod tests {
             assert!(is_stop(stopped), "{stopped}");
         }
         assert!(!is_stop("Step interrupted the build"));
-        assert!(was_stopped("Tool execution interrupted"));
-        assert!(was_stopped("two lamps\n\nCommand interrupted by the user (shell ID: sh_1)."));
-        assert!(was_stopped("Command interrupted by the user before it started."));
-        assert!(!was_stopped("Command interrupted by the user (shell ID: sh_1).\n\nCommand exited with code 1."));
+        assert!(is_stopped_command("two lamps\n\nCommand interrupted by the user (shell ID: sh_1)."));
+        assert!(is_stopped_command("Command interrupted by the user before it started."));
+        assert!(!is_stopped_command(
+            "Command interrupted by the user (shell ID: sh_1).\n\nCommand exited with code 1."
+        ));
     }
 
     #[test]

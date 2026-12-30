@@ -9,6 +9,7 @@ the server, takes in events and lists in any order, asks again for what wasn't a
 | `translate.rs` | OpenCode's types in ours |
 | `talk.rs` | One open session: its messages, those on their way to the server, and those that wait for the agent |
 | `authors.rs` | Who wrote a message that OpenCode calls the user's |
+| `kinds.rs` | Whether a step that failed was refused or stopped, or whether its tool only says so |
 | `holes.rs` | Lets a reply grow that was opened while the agent wrote it |
 | `accounts.rs` | Signing in to services with models and out again, as `opencode auth login` does it. A key goes to the server once and into nothing else |
 | `approvals.rs` | What OpenCode's client leaves out of an approval |
@@ -69,6 +70,9 @@ What to know about the rest:
   something, never for deciding what is allowed.** An agent that may run commands can set it: `opencode api post
   /api/session/<id>/prompt` finds a server that runs as a service and signs in by itself, and a skill that comes with
   OpenCode tells agents about that command. So can a plugin of OpenCode, and whoever has the server's password.
+- **A step that was refused, not allowed or stopped** is told by the kind that OpenCode gives its failure, with its words
+  (`kinds.rs`). The words alone don't count, because every tool writes its own. A failure whose kind isn't known is
+  `Failed`.
 - **A conversation that isn't on the server's list**, because it is archived or older than the newest 500, is read after
   `LookUp`. `Open` alone can't tell it from a new one. The details of threads are asked for apart from those of
   conversations, so many threads push no conversation off the list.
