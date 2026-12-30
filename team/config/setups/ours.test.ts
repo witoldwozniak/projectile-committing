@@ -81,7 +81,7 @@ test("agents, the project's commands and Git's hooks get the sign-in at GitHub a
 	const project = server.project("commands")
 	writeFileSync(join(project, ".git/hooks/post-checkout"), `#!/bin/sh\nexec ${looks("hook")}\n`)
 	chmodSync(join(project, ".git/hooks/post-checkout"), 0o755)
-	server.setups({ projects: { [project]: { worktree_made: [looks("made")] } } })
+	await server.setups({ projects: { [project]: { worktree_made: [looks("made")] } } })
 	const session = await server.session(project)
 	const { output } = await server.shell(session, `echo "[\${#GH_TOKEN}] $GH_TOKEN"; env | cut -d= -f1 | sort | tr '\\n' ' '`)
 	expect(output).toContain(`[${GITHUB_TOKEN.length}] [hidden]`)

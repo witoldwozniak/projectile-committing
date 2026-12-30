@@ -45,7 +45,7 @@ export function configFolder() {
 export const dataFolder = () => join(homedir(), ".local/share/projectile-committing")
 
 const REACHES = ["freely", "look_only", "always_ask", "never"]
-const empty = (): Setup => ({ tools: {}, variables: {}, secrets: {}, commands: {}, servers: {}, skills: {} })
+export const empty = (): Setup => ({ tools: {}, variables: {}, secrets: {}, commands: {}, servers: {}, skills: {} })
 
 export class SetupFile {
 	#read: { stamp: string; setups: Setups } | undefined
@@ -61,45 +61,55 @@ export class SetupFile {
 		return this.#read.setups
 	}
 
-	/** What holds in the project in the folder `home`, and what is its own. */
-	of(home: string): { all: Setup; own: Setup; general: Setup } {
-		const { general: every, projects } = this.setups()
-		const own = Object.hasOwn(projects, home) ? projects[home]! : empty()
-		const left = <T>(lines: Record<string, T>, without: string[] = []) => Object.fromEntries(Object.entries(lines).filter(([name]) => !without.includes(name)))
-		const general: Setup = {
-			...every,
-			variables: left(every.variables, own.without_variables),
-			secrets: left(every.secrets, own.without_variables),
-			commands: left(every.commands, own.without_commands),
-		}
-		const variables = { ...general.variables, ...own.variables }
-		const secrets = { ...general.secrets, ...own.secrets }
-		// One variable has one source: the project's own, whichever kind it is.
-		for (const name of Object.keys(own.secrets)) delete variables[name]
-		for (const name of Object.keys(own.variables)) delete secrets[name]
-		const all: Setup = {
-			tools: { ...general.tools, ...own.tools },
-			variables,
-			secrets,
-			commands: { ...general.commands, ...own.commands },
-			servers: { ...general.servers, ...own.servers },
-			skills: { ...general.skills, ...own.skills },
-			worktree_made: own.worktree_made ?? general.worktree_made,
-			worktree_removed: own.worktree_removed ?? general.worktree_removed,
-		}
-		return { all, own, general }
+	of(home: string) {
+		return holds(this.setups(), home)
 	}
 }
 
-function parse(text: string, path: string): Setups {
-	const wrong = (what: string) => new Problem(`${path} has a mistake in it: ${what}. Until it is put right, agents can't run commands.`)
+/** What holds in the project in the folder `home`, and what is its own. */
+export function holds({ general: every, projects }: Setups, home: string): { all: Setup; own: Setup; general: Setup } {
+	const own = Object.hasOwn(projects, home) ? projects[home]! : empty()
+	const left = <T>(lines: Record<string, T>, without: string[] = []) => Object.fromEntries(Object.entries(lines).filter(([name]) => !without.includes(name)))
+	const general: Setup = {
+		...every,
+		variables: left(every.variables, own.without_variables),
+		secrets: left(every.secrets, own.without_variables),
+		commands: left(every.commands, own.without_commands),
+	}
+	const variables = { ...general.variables, ...own.variables }
+	const secrets = { ...general.secrets, ...own.secrets }
+	// One variable has one source: the project's own, whichever kind it is.
+	for (const name of Object.keys(own.secrets)) delete variables[name]
+	for (const name of Object.keys(own.variables)) delete secrets[name]
+	const all: Setup = {
+		tools: { ...general.tools, ...own.tools },
+		variables,
+		secrets,
+		commands: { ...general.commands, ...own.commands },
+		servers: { ...general.servers, ...own.servers },
+		skills: { ...general.skills, ...own.skills },
+		worktree_made: own.worktree_made ?? general.worktree_made,
+		worktree_removed: own.worktree_removed ?? general.worktree_removed,
+	}
+	return { all, own, general }
+}
+
+const mistake = (path: string, what: string) => new Problem(`${path} has a mistake in it: ${what}. Until it is put right, agents can't run commands.`)
+
+export function parse(text: string, path: string): Setups {
 	let root: unknown
 	try {
 		root = JSON.parse(text)
 	} catch {
 		// The parser's own words can repeat a part of the file.
-		throw wrong("it isn't JSON")
+		throw mistake(path, "it isn't JSON")
 	}
+	return understood(root, path)
+}
+
+/** `root` as a setup. `path` is where it stands. */
+export function understood(root: unknown, path: string): Setups {
+	const wrong = (what: string) => mistake(path, what)
 	const map = (value: unknown, name: string): Record<string, unknown> => {
 		if (value === undefined || value === null) return {}
 		if (typeof value !== "object" || Array.isArray(value)) throw wrong(`\`${name}\` has to be an object`)
