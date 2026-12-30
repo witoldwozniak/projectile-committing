@@ -16,6 +16,7 @@ import { changes, isKept, names, PERHAPS, WHY, writesGuarded } from "./guard.ts"
 import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
 import { kept as setupThatCounts } from "./kept.ts"
+import { tryKey } from "./keys.ts"
 import { loses } from "./made.ts"
 import { close, forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
 import { Pauses } from "./pauses.ts"
@@ -72,6 +73,7 @@ const RPC = {
 		delete_automation: { input: { type: "object", properties: { id: text }, required: ["id"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		take_sign_in: { input: { type: "object", properties: { token: text, agents: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
 		take_github_token: { input: { type: "object", properties: { token: text }, required: ["token"], additionalProperties: false }, output: answer, errors: { refused: answer } },
+		try_key: { input: { type: "object", properties: { service: text, key: text }, required: ["service", "key"], additionalProperties: false }, output: answer },
 		check_sign_in: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } },
 		repository: { input: { type: "object", properties: {}, additionalProperties: false }, output: { type: "object", properties: { state: text, says: maybe }, required: ["state", "says"], additionalProperties: false } },
 		take_setups: { input: { type: "object", properties: { before: answer, setups: answer }, required: ["before", "setups"], additionalProperties: false }, output: answer, errors: { refused: answer } },
@@ -176,6 +178,10 @@ const plugin: Plugin.Plugin = {
 					throw problem instanceof Problem ? error("refused", problem.message, {}) : problem
 				}
 				return {}
+			},
+			try_key: async (input) => {
+				const { service, key } = input as unknown as { service: string; key: string }
+				return (await tryKey(service, key)) as any
 			},
 			check_sign_in: async (_, { error }) => {
 				try {
