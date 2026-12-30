@@ -1702,6 +1702,33 @@ fn a_server_that_goes_on_by_itself_is_stopped_when_the_person_does_not_want_that
 }
 
 #[test]
+fn a_run_whose_model_cannot_be_reached_says_so_until_it_answers() {
+    let (mut code, mut window) = (new(), Window::default());
+    exists(&mut code);
+    let waits = |window: &mut Window, code: &mut Opencode| window.hear(code).session(ROOT).unwrap().no_network;
+    let retry = |kind: &str| json!({"attempt": 2, "at": 5, "error": {"type": kind, "message": "Unable to connect"}});
+    let words = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
+    let claudes = json!({"attempt": 2, "at": 5, "error": {"type": "provider.unknown", "message": words}});
+    event(&mut code, "session.execution.started", json!({}));
+    event(&mut code, "session.retry.scheduled", claudes);
+    assert!(waits(&mut window, &mut code), "Claude Code's own program");
+    for (ty, data) in [
+        ("session.text.started", json!({})),
+        ("session.tool.input.started", json!({})),
+        ("session.execution.interrupted", json!({"reason": "user"})),
+        ("session.retry.scheduled", retry("provider.rate-limit")),
+    ] {
+        event(&mut code, "session.execution.started", json!({}));
+        event(&mut code, "session.retry.scheduled", retry("provider.transport"));
+        assert!(waits(&mut window, &mut code), "{ty}");
+        event(&mut code, "session.usage.updated", json!({}));
+        assert!(waits(&mut window, &mut code), "{ty}: that says nothing about it");
+        event(&mut code, ty, data);
+        assert!(!waits(&mut window, &mut code), "{ty}");
+    }
+}
+
+#[test]
 fn a_used_up_limit_waits_for_the_person_and_goes_on_when_its_time_has_come() {
     let (mut code, asked) = asking();
     let mut window = Window::default();

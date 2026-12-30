@@ -254,6 +254,8 @@ const LOOK: &str = "Look for it in the conversation before you send it again.";
 pub(crate) const NOT_SENT: &str = "Your message wasn't sent: ";
 /// The same for what the user never sent.
 pub(crate) const NOT_TRIED: &str = "You didn't send this.";
+/// Why it stands here when it was taken out of the queue.
+const REMOVED: &str = "You removed it from the queue.";
 
 /// Why something can't be done with the text box now.
 pub(crate) const CHANGES: &str = "Finish editing the queued message first.";
@@ -767,9 +769,14 @@ impl Draft {
             return Err(LISTENS);
         }
         if let Some(later) = self.take_later(id) {
-            self.keep_with(later.written, "You removed it from the queue.".into(), later.pick);
+            self.keep_with(later.written, REMOVED.into(), later.pick);
         }
         Ok(())
+    }
+
+    /// The same for one that waited with the harness. It has let go of it.
+    pub(crate) fn withdrawn(&mut self, written: Written) {
+        self.keep_with(written, REMOVED.into(), Picked::default());
     }
 
     /// Takes over what was made of one of them. Its files and its choices stay.
