@@ -3261,6 +3261,15 @@ fn a_long_message_of_a_program_is_folded_and_one_of_an_agent_is_not() {
     drawn.pointer_up(x, y);
     drawn.frame(1.0 / 60.0);
     assert!(words(&mut drawn).contains("Show less"));
+    // The search finds words that are folded away.
+    let mut drawn = by(types::Author::Program("Tasks".into()));
+    assert!(!words(&mut drawn).contains("Show less"));
+    drawn.update(|s, tx| {
+        crate::seek(s, &On::new(ROOM, "m1").0);
+        poll(s, tx);
+    });
+    run(&mut drawn, 60);
+    assert!(words(&mut drawn).contains("Show less"), "the message that was looked for");
     for other in [types::Author::User, types::Author::Agent(THREAD.into())] {
         assert!(by(other).find("program-m1").is_none(), "their words are shown whole");
     }
