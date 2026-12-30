@@ -282,7 +282,7 @@ mod tests {
         assert_eq!(request(Ask::Approval(approval.clone())).words(), "Wants to use execute");
         let automation = Some(Automation { name: "Lamp check".into(), ..Automation::default() });
         let words = request(Ask::Approval(Approval { automation, ..approval })).words();
-        assert_eq!(words, "Wants to schedule a command: Lamp check");
+        assert_eq!(words, "Wants to schedule something: Lamp check");
         let color = Question {
             key: "k".into(),
             title: "Color".into(),
