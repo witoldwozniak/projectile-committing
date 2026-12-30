@@ -24,6 +24,7 @@ mod requests;
 #[cfg(not(target_arch = "wasm32"))]
 mod running;
 mod runs;
+mod save;
 mod server;
 mod sessions;
 mod talk;
@@ -36,4 +37,4 @@ mod usage;
 
 pub use computer::Computer;
 pub use engine::Opencode;
-pub use server::{PASSWORD, address, directory, find_server, password, shown, take_password};
+pub use server::{COMES_BY_INPUT, PASSWORD, address, directory, find_server, password, shown, take_password};

@@ -113,6 +113,9 @@ pub fn heard(window: El) -> El {
         })
         .on_key_preview(|s: &mut App, pressed, tx: &mut Tx| {
             s.keyboard.acts.set(true);
+            if crate::keys::everywhere(s, pressed, tx) {
+                return true;
+            }
             if !covered(s) && ::display::press(s, pressed, tx) {
                 return true;
             }
@@ -694,6 +697,19 @@ fn to_text_box(s: &mut App, session: &str, tx: &mut Tx) {
 fn give_back(path: &str, tx: &mut Tx) {
     let (within, last) = path.rsplit_once('/').unwrap_or(("", path));
     tx.focus_in_path(within, key_of(last), false);
+}
+
+/// They leave the terminal with its key, for what had the keyboard before at Rune's path `path`, or the text box.
+pub fn goes_back(s: &mut App, path: Option<&str>, tx: &mut Tx) {
+    let here = s.talks_in().to_owned();
+    s.projects.canvas_first = path.is_some_and(::projects::is_in_display);
+    match path {
+        Some(path) => {
+            give_back(path, tx);
+            s.keyboard.given_back = Some(here);
+        }
+        None => to_text_box(s, &here, tx),
+    }
 }
 
 /// Notes where somebody types or reads, and whether they went from there to a card.
