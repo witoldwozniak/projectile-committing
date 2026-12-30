@@ -1260,7 +1260,7 @@ fn a_new_message_leaves_the_one_before_it_until_somebody_closes_that() {
     let mut drawn = host::draw(app, (1400.0, 900.0), crate::view::view);
     let at = |drawn: &rune::Runtime<App>, key: &str| drawn.presented(key).map(|(rect, _)| rect[1]);
     assert!(at(&drawn, "problem-2") < at(&drawn, "problem-1") && at(&drawn, "problem-1") < at(&drawn, "problem"));
-    let mut pass = |drawn: &mut rune::Runtime<App>, seconds: f64| {
+    let pass = |drawn: &mut rune::Runtime<App>, seconds: f64| {
         drawn.update(|app, tx| _ = app.poll(app.clock() + seconds, tx));
         drawn.frame(0.1);
     };
