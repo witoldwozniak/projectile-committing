@@ -5005,6 +5005,37 @@ fn nothing_that_happens_meanwhile_ends_the_renaming_but_the_end_of_its_conversat
     assert!(drawn.find("rename-ses_land").is_none() && renames(&drawn.state).is_empty());
 }
 
+/// What is written next would go into a message.
+#[test]
+fn the_channels_stay_where_they_are_while_a_name_is_written_in_them() {
+    let field = format!("rename-{GUIDE}");
+    let mut drawn = drawn(project(Look::dark()));
+    settle(&mut drawn);
+    double_click(&mut drawn, &format!("channel-{GUIDE}"));
+    types(&mut drawn, "La");
+    for width in [1100.0, 700.0] {
+        drawn.set_viewport((width, 700.0), 1.0);
+        settle(&mut drawn);
+        assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field), "at {width}");
+    }
+    types(&mut drawn, "mp");
+    drawn.state.done.clear();
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    settle(&mut drawn);
+    assert_eq!(renames(&drawn.state), [(GUIDE.to_owned(), "Lamp".to_owned())]);
+    assert!(drawn.find("channels").is_none() && drawn.find("show-channels").is_some(), "they fold after it");
+
+    // The other way around: they lie over the chat, and the window gets room for them.
+    click(&mut drawn, "show-channels");
+    settle(&mut drawn);
+    drawn.update(|s, tx| crate::rename::begin(s, GUIDE, crate::rename::At::Channels, None, tx));
+    settle(&mut drawn);
+    assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field));
+    drawn.set_viewport((1500.0, 900.0), 1.0);
+    settle(&mut drawn);
+    assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field), "in a window that got wider");
+}
+
 #[test]
 fn a_name_that_the_server_refuses_stays_in_its_field_and_a_newer_one_wins() {
     let mut drawn = drawn(project(Look::dark()));
