@@ -737,7 +737,16 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             if let Some(why) = read_already(server, &session, &message).await {
                 return vec![refused(ticket, why)];
             }
-            done(ticket, server.cancel_inbox(&session, &message).await)
+            let cancelled = server.cancel_inbox(&session, &message).await;
+            // The server says yes to this too when the agent has read the message since the look above. Its words would then be
+            // in the conversation and come back into the text box. Without an answer they come back: twice is better than never.
+            let is_read = server.get(&at(&session, &format!("/message/{message}"))).await.is_ok();
+            match cancelled {
+                Ok(()) if is_read => {
+                    vec![refused(ticket, Refusal::Changed("The agent has just read this message.".into()))]
+                }
+                cancelled => done(ticket, cancelled),
+            }
         }
         What::Checkouts { project, main, directories } => {
             let found = checkouts::find(server, computer, &project, &main, directories).await;
@@ -2192,6 +2201,28 @@ pub(crate) mod tests {
             assert_eq!(first.try_recv().ok(), goes.then_some(false), "the window hears why before the end: {case}");
             let asked = asked.lock().unwrap();
             assert_eq!(asked.iter().any(|words| words.starts_with("DELETE")), goes, "{case} {asked:?}");
+        }
+    }
+
+    /// The server says yes to taking a message out of the queue, also when the agent read it a moment before.
+    #[test]
+    fn a_message_that_the_agent_reads_meanwhile_is_not_taken_back() {
+        for (status, taken_back) in [(200, false), (404, true), (500, true)] {
+            let (server, _) = played(move |_, words| match words.split(['?', ' ']).nth(1).unwrap() {
+                "/api/session/s/inbox" => Some((200, json!({"data": [{"id": "m"}]}))),
+                "/api/session/s/inbox/m" => Some((204, Value::Null)),
+                "/api/session/s/message/m" => Some((status, json!({"data": {"id": "m", "type": "user"}}))),
+                _ => careful(words),
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            calls(Call { ticket: Some(Ticket(1)), what: What::Withdraw { session: "s".into(), message: "m".into() } });
+            let told = heard.recv_timeout(Duration::from_secs(20)).unwrap();
+            let right = match told {
+                Heard::Update(Update::Done(Ticket(1))) => taken_back,
+                Heard::Update(Update::Refused { ticket: Ticket(1), why: Refusal::Changed(_) }) => !taken_back,
+                _ => false,
+            };
+            assert!(right, "{status}");
         }
     }
 
