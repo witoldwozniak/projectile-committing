@@ -543,7 +543,7 @@ impl Opencode {
                 self.call(Some(ticket), What::Tell { session, id, text, label, wake });
             }
             Command::Answer { request, answer } => self.answer(ticket, &request, answer),
-            Command::Fork { session, before } => self.call(Some(ticket), What::Fork { session, before }),
+            Command::Fork { session, before, agent } => self.call(Some(ticket), What::Fork { session, before, agent }),
             Command::Rewind { session, to, files, overwrite } => {
                 if let Some(talk) = self.talks.get_mut(&session) {
                     talk.goes_back();
