@@ -92,6 +92,20 @@ test("a secret as Base64 is hidden, wherever it stands in what was encoded", asy
 	expect((await masked('printf %s "$S" | base64', { S: long })).out).toMatch(/^(\[hidden\]\w?=*\n)+$/)
 })
 
+test("what programs make of a secret by themselves is hidden, also when it comes in pieces", async () => {
+	const secret = "lamp?oil~4711>and-more/of\"it"
+	const ways = ["od -An -tx1", "od -An -v -tx1 | tr -d ' \\n'", "od -An -v -tx1 | tr -d ' \\n' | tr a-f A-F", "od -An -v -tx1 | tr -d '\\n' | tr ' ' '%'", "rev", "base32", "base32 -w0 | tr A-Z a-z", "sed 's/[\"/]/\\\\&/g'"]
+	const plain = (await masked(ways.map((way) => `printf '%s' '${secret}' | ${way}; echo`).join("\n"), {})).out
+	expect(plain).not.toContain(HIDDEN)
+	const pieces = 'while IFS= read -r -n1 sign; do printf "%s" "${sign:-$NEW}"; sleep 0.0005; done'
+	for (const [way, behind] of ways.flatMap((way) => [[way, "cat"], [way, `NEW=$'\\n'; ${pieces}`]] as const)) {
+		const { out } = await masked(`printf '%s' "$S" | ${way} | { ${behind}; }`, { S: secret })
+		expect([way, out]).toEqual([way, expect.stringContaining(HIDDEN)])
+		// The signs at the ends of a line, and the end of a dump that is too short to say much.
+		expect([way, out, out.replaceAll(HIDDEN, "").trim().length < 16]).toEqual([way, out, true])
+	}
+}, 30_000)
+
 test("all that the shell wrote is there when it ends, also when the filter is slow", async () => {
 	// Many secrets make it slow, and the shell is long gone when it is through.
 	const secrets = Object.fromEntries(Array.from({ length: 60 }, (_, at) => [`S${at}`, `secret-number-${at}-of-many`]))
