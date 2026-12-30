@@ -34,9 +34,11 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     // What waits is seen even before the first message.
     let first = first::begins(s) && waits::all(s).is_empty();
     let provider = places.provider;
+    let mut action = places.overview_action;
     // What nobody else drew comes from the tracker's records.
     let places = Places {
         provider: None,
+        overview_action: None,
         tasks: places.tasks.or_else(|| tasks(s)),
         timeline: places.timeline.or_else(|| timeline::view(s)),
         reports: places.reports.or_else(|| reports(s)),
@@ -63,8 +65,13 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
         _ => false,
     };
     let (before, after): (Vec<_>, Vec<_>) = places.filled().into_iter().partition(|(key, ..)| goes_on(key));
-    let filled = |places: Vec<(&'static str, &'static str, El)>| {
-        places.into_iter().map(|(key, title, content)| section(key, title, vec![content])).collect::<Vec<_>>()
+    let mut filled = |places: Vec<(&'static str, &'static str, El)>| {
+        let places = places.into_iter().map(|(key, title, content)| {
+            let Some(action) = action.take_if(|_| key == "overview") else { return section(key, title, vec![content]) };
+            let head = row().w_full().items_center().gap(space::S).child(bits::title(look, title)).child(spacer());
+            col().key(key).w_full().gap(space::S).child(head.child(action)).child(content)
+        });
+        places.collect::<Vec<_>>()
     };
     all.extend(filled(before));
     if !projects.is_empty() && !(first && s.store().projects.order().is_empty()) {
@@ -319,7 +326,9 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
             .child(look::badge(look, project_of(s, record)))
             .child(bits::note(look, bits::ago(s.now(), record.made.at)))
             .child(spacer())
-            .children(asks::home_of(s, record).filter(|home| can.contains(home)).map(|home| asks::update_now(s, home)));
+            .children(
+                asks::home_of(s, record).filter(|home| can.contains(home)).map(|home| asks::ask_for_a_report(s, home)),
+            );
         let parts = [
             part("Now", &report.now, look.muted),
             part("Waits for you", &report.waits, look.waits),
@@ -337,7 +346,7 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
                 .child(look::badge(look, name))
                 .child(bits::note(look, "No report yet"))
                 .child(spacer())
-                .child(asks::update_now(s, home)),
+                .child(asks::ask_for_a_report(s, home)),
         )
     });
     let all: Vec<El> = cards.chain(without).collect();

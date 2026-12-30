@@ -57,8 +57,10 @@ pub const NOTHING_WAITS: [&[&str]; 14] = [
 
 /// What agents write under what waits for the user when nothing does, although it should be empty then. Only the whole text
 /// counts, in small letters and without the signs around it.
-pub const NOTHING: [&str; 22] = [
+pub const NOTHING: [&str; 24] = [
     "nothing",
+    "nothing needs you",
+    "nothing needed",
     "nothing waits",
     "nothing waits for you",
     "nothing waits for the user",

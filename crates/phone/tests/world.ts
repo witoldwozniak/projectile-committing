@@ -261,7 +261,7 @@ export class World {
 			writeFileSync(join(world.project, "lamp.txt"), "Lit since 1870\n")
 			// Its command tells that the server has the team's plugin for tasks, whose work the tests do themselves.
 			mkdirSync(join(world.project, ".opencode/commands"), { recursive: true })
-			writeFileSync(join(world.project, ".opencode/commands/update-now.md"), "---\ndescription: Write a report\n---\nWrite a report.\n")
+			writeFileSync(join(world.project, ".opencode/commands/report.md"), "---\ndescription: Write a report\n---\nWrite a report.\n")
 			const git = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
 			for (const args of [["init", "-q"], ["add", "."], ["commit", "-q", "-m", "Start"]]) Bun.spawnSync(["git", ...git, ...args], { cwd: world.project })
 			const settings = join(world.home, ".config/opencode")

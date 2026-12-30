@@ -48,6 +48,46 @@ test("a cell is changed, a row removed, and the file has it", async () => {
   await shut();
 });
 
+test("undoing and redoing go through the reader, one after the other", async () => {
+  const file = reader();
+  const asked = [];
+  let steps = { undo: 0, redo: 0 };
+  const answer = (what) => {
+    if (what.ask !== "travel" && what.ask !== "change") return file.answer(what);
+    asked.push(what.ask === "travel" ? what.back : what.change);
+    if (what.ask === "change") steps = { undo: 1, redo: 0 };
+    else if (steps[what.back ? "undo" : "redo"] === 0) throw new Error("There is nothing to undo.");
+    else steps = what.back ? { undo: 0, redo: 1 } : { undo: 1, redo: 0 };
+    return { stamp: "1", ...steps };
+  };
+  const { page, calls, shut } = await open("data", undefined, { answer });
+  const [undo, redo] = [page.locator("[data-do=undo]"), page.locator("[data-do=redo]")];
+  await expect(undo).toBeDisabled();
+  await cell(page, 0, 0).click();
+  await page.click("[data-do=remove]");
+  // As it is when the last row went, and its button is gray.
+  await page.evaluate(() => document.activeElement.blur());
+  await page.keyboard.press("Control+z");
+  await expect(redo).toBeEnabled();
+  await redo.click();
+  await undo.click();
+  await expect(redo).toBeEnabled();
+  await expect(undo).toBeDisabled();
+  await page.keyboard.press("Control+Shift+z");
+  await expect(undo).toBeEnabled();
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+y");
+  await expect(undo).toBeEnabled();
+  expect(asked.slice(1)).toEqual([true, false, true, false, true, false]);
+  // In a cell, it is about the letters there.
+  await page.keyboard.press("x");
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Escape");
+  expect(asked).toHaveLength(7);
+  expect(await calls("say")).toEqual([]);
+  await shut();
+});
+
 test("the keyboard reaches every cell, and Escape forgets", async () => {
   const file = reader();
   const { page, shut } = await open("data", undefined, { answer: file.answer });
