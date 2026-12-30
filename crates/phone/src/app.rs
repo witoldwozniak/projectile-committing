@@ -1116,6 +1116,9 @@ impl Host for App {
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx) {
         text_box::insert(self, session, insert, tx);
     }
+    fn take_out(&mut self, session: &str, inserted: &Insert) {
+        text_box::take_out(self, session, inserted);
+    }
     fn follow(&mut self, session: &str, link: &str, in_file: Option<&str>, other: bool, tx: &mut Tx) {
         display::follow(self, session, link, in_file, other, tx);
     }

@@ -36,6 +36,7 @@ pub enum Done {
     Went(Place),
     Showed(Item, Beside),
     Inserted(String, Insert),
+    TookOut(String, Insert),
     /// The link, and whether the other place was asked for.
     Followed(String, bool),
     Said(String),
@@ -122,6 +123,9 @@ impl<T: 'static> Host for Stage<T> {
     }
     fn insert(&mut self, session: &str, insert: Insert, _: &mut Tx) {
         self.did(Done::Inserted(session.to_owned(), insert));
+    }
+    fn take_out(&mut self, session: &str, inserted: &Insert) {
+        self.did(Done::TookOut(session.to_owned(), inserted.clone()));
     }
     fn follow(&mut self, _: &str, link: &str, _: Option<&str>, other: bool, _: &mut Tx) {
         self.did(Done::Followed(link.to_owned(), other));

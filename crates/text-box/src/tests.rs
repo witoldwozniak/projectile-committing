@@ -318,6 +318,38 @@ fn a_message_that_was_sent_can_still_come_back_with_everything() {
     assert!(draft(&drawn).problem.as_ref().is_some_and(|why| why.contains("You stopped it")));
 }
 
+/// What the person wrote or changed since then stays.
+#[test]
+fn what_was_put_in_can_be_taken_out_again() {
+    let put = "Is the lamp\nlit at dusk?";
+    for (before, change, wanted) in [
+        ("", "", ""),
+        ("", "\nMine", "Mine"),
+        ("Mine", "", "Mine"),
+        ("Mine", "\nMore", "Mine\nMore"),
+        ("", " Yes.", "Is the lamp\nlit at dusk? Yes."),
+        // The same words, as a part of other ones.
+        ("Is the lamp\nlit at dusk?!", "", "Is the lamp\nlit at dusk?!"),
+    ] {
+        let mut drawn = on(window(Look::dark(), HARBOR));
+        drawn.update(|s, tx| {
+            let writes = s.part.draft_mut(HARBOR).unwrap();
+            writes.edit.insert(before);
+            writes.attach(picture().into());
+            let inserts = [host::Insert::Text(put.into()), host::Insert::Attachment(picture())];
+            inserts.iter().cloned().for_each(|insert| crate::insert(s, HARBOR, insert, tx));
+            let edit = &mut s.part.draft_mut(HARBOR).unwrap().edit;
+            edit.set_caret(edit.text.len());
+            edit.insert(change);
+            inserts.iter().for_each(|insert| crate::take_out(s, HARBOR, insert));
+        });
+        assert_eq!(text(&drawn), wanted, "{before:?} {change:?}");
+        assert_eq!(draft(&drawn).files.len(), 1, "their own picture stays");
+        type_in(&mut drawn, "x");
+        assert_eq!(text(&drawn), format!("{wanted}x"), "they write on where they were");
+    }
+}
+
 /// Its files can be large, so they aren't kept any longer than that.
 #[test]
 fn a_message_that_the_agent_has_read_is_let_go_of() {

@@ -114,6 +114,9 @@ pub trait Host: Sized + 'static {
     /// conversation above it, with the thread's name in front.
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx);
 
+    /// Takes words or a file that [`Self::insert`] put there out again. What the person has changed since stays.
+    fn take_out(&mut self, session: &str, inserted: &Insert);
+
     /// Follows a link in something that an agent wrote in `session`. Only the web, mail and files of the project are
     /// opened, and the settings say where. `other` is for Ctrl and a click: a web page opens in the other place this once.
     /// The link may be relative to the file `in_file`.

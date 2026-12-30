@@ -929,6 +929,40 @@ impl Draft {
         }
     }
 
+    /// Takes `words` out of the person's own message again, when they still stand there as [`Self::write_behind`] put them.
+    pub(crate) fn take_out_words(&mut self, words: &str) {
+        let edit = self.change.as_mut().map_or(&mut self.edit, |change| &mut change.edit);
+        let text = &edit.text;
+        let alone = |at: &usize| {
+            let (before, after) = (&text[..*at], &text[at + words.len()..]);
+            (before.is_empty() || before.ends_with('\n')) && (after.is_empty() || after.starts_with('\n'))
+        };
+        let Some(start) = text.rmatch_indices(words).map(|(at, _)| at).find(alone).filter(|_| !words.is_empty()) else {
+            return;
+        };
+        let end = start + words.len();
+        // With the end of the line that was made for them.
+        let (from, to) = if start > 0 { (start - 1, end) } else { (0, (end + 1).min(text.len())) };
+        let (anchor, focus) = (edit.anchor, edit.focus);
+        edit.undo_group(|edit| {
+            edit.set_selection(from, to);
+            edit.insert("");
+        });
+        let moved = |at: usize| if at >= to { at - (to - from) } else { at.min(from) };
+        edit.set_selection(moved(anchor), moved(focus));
+        self.recalled = None;
+        self.touched = true;
+    }
+
+    /// The same for a file.
+    pub(crate) fn take_out_file(&mut self, file: &Attachment) {
+        let files = self.change.as_mut().map_or(&mut self.files, |change| &mut change.files);
+        if let Some(at) = files.iter().rposition(|attached| attached.file == *file) {
+            files.remove(at);
+            self.touched = true;
+        }
+    }
+
     // Who answers
 
     /// Notes what goes out, because the harness confirms it later.
