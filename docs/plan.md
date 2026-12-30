@@ -44,7 +44,7 @@ All springs, times and distances are values in one place, like the colors, and e
 
 - Each channel has its own display, so switching channels switches the display too.
 - It opens Docs, Slides, Whiteboard, Data, Design, Sheets, 3D Builds, PDFs, a browser, files, a terminal, changes in the code and a chat with another thread. The last one lets the Coordinator hand the user over to a Worker while the main chat stays open.
-- The user and the agents can both open things. A tab that the user types in is locked for agents: one with a file until the text is saved and nothing was typed for a few minutes, and any other, such as a chat, until half a minute after the last letter or until the message is sent. What an agent shows meanwhile waits behind it with a dot.
+- The user and the agents can both open things. The tab with the keyboard is locked for agents, and stays so for half a minute after the last letter when the user goes elsewhere. A file that the user types in can't be changed until the text is saved and nothing was typed for a few minutes. What an agent shows meanwhile waits behind it with a dot.
 - Everything opens as a tab. Something moves beside another only when it was asked for side by side and both keep at least 480 units of width. When the window gets too narrow, the split folds back into tabs, and it returns when there is room.
 
 ### Where links open

@@ -83,7 +83,7 @@ fn all_of_it(world: &mut World) -> Vec<Vec<Did>> {
 }
 
 const TITLES: [&str; 6] = [
-    "Waits for you in lighthouse",
+    "Needs you in lighthouse",
     "Title of ses_f failed in lighthouse",
     "Merged in Lighthouse",
     "Title of ses_t finished in lighthouse",
@@ -172,7 +172,7 @@ fn what_is_told_is_not_told_again_after_a_restart_and_what_came_meanwhile_is() {
     ]);
     world.pass(2000);
     ["ses_a", "ses_f", "ses_g"].iter().for_each(|session| world.messages(session, vec![]));
-    assert_eq!(world.shown(), ["Waits for you in lighthouse", "Title of ses_g failed in lighthouse"]);
+    assert_eq!(world.shown(), ["Needs you in lighthouse", "Title of ses_g failed in lighthouse"]);
 }
 
 #[test]
@@ -454,7 +454,7 @@ fn a_session_that_stands_still_after_a_restart_waits_for_the_user() {
     let mut world = World::new(Settings::default());
     world.agents(vec![Update::Session(Box::new(halted(None)))]);
     world.pass(5000);
-    assert_eq!(world.shown(), ["Stands still after a restart in lighthouse"]);
+    assert_eq!(world.shown(), ["Stopped by a restart in lighthouse"]);
     world.agents(vec![Update::Session(Box::new(session("ses_h")))]);
     assert!(world.done().contains(&Did::Closed("halted ses_h".into())));
     world.agents(vec![Update::Session(Box::new(halted(Some(START + 1_000_000))))]);
@@ -558,7 +558,7 @@ fn a_tracker_that_does_not_run_is_said_also_without_a_window() {
     let problem = |why: Option<&str>| Heard::Problem(delivery::service::TRACKER, why.map(str::to_owned));
     world.hear(problem(Some("It stopped.")));
     world.hear(problem(Some("It stopped again.")));
-    assert_eq!(world.shown(), ["The tracker doesn't run"]);
+    assert_eq!(world.shown(), ["Tasks, reactions and reminders don't work right now"]);
     world.hear(problem(None));
     assert_eq!(world.done(), [Did::Closed("tracker".into())]);
 }
@@ -572,8 +572,8 @@ fn behind_a_locked_screen_nobody_looks_at_a_window_and_no_words_are_shown() {
         });
         shown.collect()
     };
-    let title = || "Waits for you in lighthouse".to_owned();
-    for (words_when_locked, text) in [(false, "Title of ses_a"), (true, "Title of ses_a\nAsks to use shell: ls")] {
+    let title = || "Needs you in lighthouse".to_owned();
+    for (words_when_locked, text) in [(false, "Title of ses_a"), (true, "Title of ses_a\nWants to run: ls")] {
         let mut world = World::new(Settings { words_when_locked, ..everything() });
         // The approval's own thread is on screen.
         world.window(1, true, &["ses_a"]);
@@ -603,7 +603,7 @@ fn a_question_in_a_window_that_closes_without_an_answer_is_told_then() {
         assert_eq!(world.shown(), [] as [&str; 0]);
         world.hear(Heard::Windows(windows::News::Left(1)));
         world.pass(5000);
-        assert_eq!(world.shown(), ["Waits for you in lighthouse"], "one of them still waits");
+        assert_eq!(world.shown(), ["Needs you in lighthouse"], "one of them still waits");
     }
 }
 
@@ -978,7 +978,7 @@ fn a_question_about_a_task_is_told_once_and_taken_back_with_its_answer() {
         world.record(asked.clone());
         world.pass(10_000);
         let did = world.done();
-        let expected: &[&str] = if told { &["Waits for you in Lighthouse"] } else { &none };
+        let expected: &[&str] = if told { &["Needs you in Lighthouse"] } else { &none };
         assert_eq!(titles(&did), expected, "{name}");
         let sound: &[Sound] = if told { &[Sound::Question] } else { &[] };
         assert_eq!(sounds(&did), sound, "{name}");

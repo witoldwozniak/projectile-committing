@@ -7,6 +7,7 @@ mod elements;
 mod entries;
 pub mod motion;
 pub mod page;
+mod piled;
 pub mod unseen;
 
 use std::sync::Arc;
@@ -23,6 +24,8 @@ pub use page::{Pages, Part, page};
 pub use entries::{
     CHANGES, DUEL, Kind, TEMPORARY, detail, entries_heading, entry, entry_height, quiet_entry, seldom_entry, tile,
 };
+
+pub use piled::unpiled;
 
 /// The fonts, for `AppSpec::fonts` and `AppSpec::families`: Inter and IBM Plex Mono, both under the SIL Open Font License.
 pub const FONTS: &[&[u8]] = rune_theme_opencode::FONTS;

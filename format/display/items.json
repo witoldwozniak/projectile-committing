@@ -39,6 +39,11 @@
       "name": "Terminal 1"
     },
     {
+      "kind": "terminal",
+      "name": "Terminal 1",
+      "id": "pty_lamps"
+    },
+    {
       "kind": "chat",
       "session": "ses_first_room"
     },

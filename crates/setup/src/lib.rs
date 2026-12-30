@@ -133,6 +133,8 @@ pub enum Page {
 pub enum Group {
     /// The team can't start without it.
     Start,
+    /// No agent answers without it.
+    Needed,
     Extra,
 }
 
@@ -189,6 +191,21 @@ pub struct State {
     changed: HashMap<String, Instant>,
     /// Why nothing can be said about this computer.
     broken: Option<String>,
+}
+
+/// Closes the innermost thing that is open on the page. Returns whether there was one.
+pub fn closes<H: SetupHost>(s: &mut H) -> bool {
+    let State { changes, unfolded, .. } = s.setup_mut();
+    let was = !changes.is_empty() || !unfolded.is_empty();
+    if changes.is_empty() {
+        unfolded.clear();
+    }
+    changes.clear();
+    // Nor does what was typed for that stay somewhere out of sight.
+    if was {
+        s.setup_mut().leave();
+    }
+    was
 }
 
 impl State {

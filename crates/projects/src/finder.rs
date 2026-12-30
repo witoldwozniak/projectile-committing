@@ -6,13 +6,14 @@ use std::collections::HashMap;
 use host::{Beside, Place};
 use look::{corner, motion, size, space, text};
 use rune::{Align, Color, El, FileDialogOptions, Key, ScrollSpec, TextEdit, Tx, col, row};
-use types::agents::Since;
+use types::agents::{Since, Terminal};
 use types::tracker::{Content, MessageRef};
 use types::{Command, Item, Message, Time};
 
 use crate::bits;
 use crate::doing::{is_away, rests, whole_words, words};
-use crate::{ProjectsHost, channels, columns, home_open, menu, settings, timeline, work};
+use crate::settings::plainly;
+use crate::{ProjectsHost, channels, columns, home_open, list, menu, settings, timeline, work};
 
 /// The most that is listed of one kind.
 const MOST: usize = 40;
@@ -229,8 +230,7 @@ impl Index {
         if mode == Mode::Folder {
             return Index::default();
         }
-        let entry =
-            |found: Found| Entry { lower: format!("{} {}", found.title, found.note).to_lowercase(), found, at: 0 };
+        let entry = |found: Found| Entry { lower: plainly(&format!("{} {}", found.title, found.note)), found, at: 0 };
         let commands = commands(s).into_iter().map(entry).collect();
         let places = places(s).into_iter().map(entry).collect();
         let settings = settings::hits(s).into_iter().map(|hit| {
@@ -243,13 +243,13 @@ impl Index {
     }
 
     fn find(&self, mode: Mode, query: &str) -> Vec<Found> {
-        let query = query.trim().to_lowercase();
+        let query = plainly(query.trim());
         let words: Vec<&str> = query.split_whitespace().collect();
         let fits = |entry: &&Entry| words.iter().all(|word| entry.lower.contains(word));
         let named = |all: &[Entry]| {
             let mut found: Vec<Found> = all.iter().filter(fits).map(|entry| entry.found.clone()).collect();
             // What begins with the words comes first.
-            found.sort_by_key(|found| !found.title.trim_start_matches('/').to_lowercase().starts_with(&query));
+            found.sort_by_key(|found| !plainly(found.title.trim_start_matches('/')).starts_with(&query));
             found.truncate(MOST);
             found
         };
@@ -297,7 +297,7 @@ fn commands<H: ProjectsHost>(s: &H) -> Vec<Found> {
         add("New conversation", "/clear", Act::Go(Place::New(home.clone())));
         add(if muted { "Unmute this project" } else { "Mute this project" }, "", Act::Mute(home, !muted));
     }
-    add("Home", "What waits for you", Act::Go(Place::Home));
+    add("Home", "What needs you", Act::Go(Place::Home));
     add("Usage", "/usage", Act::Go(Place::Usage));
     add("AI providers", "Connect services with models", Act::Go(Place::Accounts(None)));
     add("Settings", "Ctrl+,", Act::Go(Place::Settings));
@@ -391,7 +391,7 @@ fn messages<H: ProjectsHost>(s: &H) -> Vec<Entry> {
             let on = MessageRef { session: info.id.clone(), message: message.id().to_owned() };
             let note = format!("#{name} {}", bits::when(now, at));
             let found = Found { group: "Messages", title: text, note, act: Act::Go(Place::Message(on)), off: false };
-            all.push(Entry { lower: found.title.to_lowercase(), found, at });
+            all.push(Entry { lower: plainly(&found.title), found, at });
         }
     }
     all.sort_by_key(|entry| std::cmp::Reverse(entry.at));
@@ -401,14 +401,14 @@ fn messages<H: ProjectsHost>(s: &H) -> Vec<Entry> {
 /// The part of `text` where the first of the words stands, in one line.
 fn around(text: &str, query: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let word = query.split_whitespace().next().unwrap_or_default().to_lowercase();
+    let word = plainly(query.split_whitespace().next().unwrap_or_default());
     let letters: Vec<char> = line.chars().collect();
     if letters.len() <= WORDS {
         return line;
     }
-    // Counted in letters, because lowercase can be longer in bytes.
-    let lower: Vec<String> = letters.iter().map(|c| c.to_lowercase().collect()).collect();
-    let starts = |at: &usize| lower[*at..].concat().starts_with(&word);
+    let lower: Vec<char> = plainly(&line).chars().collect();
+    let word: Vec<char> = word.chars().collect();
+    let starts = |at: &usize| lower[*at..].starts_with(&word);
     let hit = (0..letters.len()).find(starts).unwrap_or(0);
     let from = hit.saturating_sub(WORDS / 3).min(letters.len() - WORDS);
     let cut: String = letters[from..from + WORDS].iter().collect();
@@ -434,7 +434,7 @@ fn happened<H: ProjectsHost>(s: &H) -> Vec<Entry> {
         if let Some(place) = place {
             let note = format!("{}, {}", record.content.kind(), bits::when(now, at));
             let found = Found { group: HAPPENED, title, note, act: Act::Go(place), off: false };
-            all.push(Entry { lower: found.title.to_lowercase(), found, at });
+            all.push(Entry { lower: plainly(&found.title), found, at });
         }
     }
     all.sort_by_key(|entry| std::cmp::Reverse(entry.at));
@@ -452,16 +452,16 @@ pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
         Act::Run(session, id) => s.run_command(&session, &id, tx),
         Act::Swap => columns::swap(s, tx),
         Act::Put(session, true) if !rests(s, &session) => {
-            s.say("This thread works or waits for you, so it can't be put away.".into());
+            s.say("This thread is working or needs you, so it can't be put away.".into());
         }
         Act::Put(session, away) => channels::put(s, &session, away, tx),
         Act::Mute(home, muted) => menu::mute(s, &home, muted),
         Act::Show(item) => s.show(item, Beside::Tab, tx),
         Act::Terminal(session) => {
-            let taken = s.store().talk(&session).map(|talk| talk.terminals.len()).unwrap_or_default();
-            let name = format!("Terminal {}", taken + 1);
+            let all = s.store().talk(&session).map(|talk| talk.terminals.as_slice()).unwrap_or_default();
+            let name = Terminal::free_name(all);
             s.send(Command::StartTerminal { session, name: name.clone(), command: None });
-            s.show(Item::Terminal { name }, Beside::Tab, tx);
+            s.show(Item::Terminal { name, id: None }, Beside::Tab, tx);
         }
     }
 }
@@ -495,6 +495,7 @@ fn open_folder<H: ProjectsHost>(s: &mut H, folder: String, tx: &mut Tx) {
         finder.fails(why);
         return tx.focus("finder-field", false);
     }
+    list::add(s, &folder);
     run(s, Act::Go(Place::New(folder)), tx);
 }
 

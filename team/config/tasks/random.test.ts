@@ -769,7 +769,7 @@ test("a click on the card counts at whatever moment it comes, and nobody asks a 
 			const where = `${at} and ${apart}`
 			for (let looks = 0; looks < 3; looks++) await fake.manager.look()
 			const events = [...records.records.values()].filter(({ kind }) => kind === "event").map(({ fields }: any) => `${fields.what}: ${fields.text}`)
-			expect([where, events.filter((one) => one.startsWith("asked"))]).toEqual([where, ["asked: Go on like that? y"]])
+			expect([where, events.filter((one) => one.startsWith("asked"))]).toEqual([where, ["asked: Continue anyway? y"]])
 			expect([where, again, events.at(-1)]).toEqual([where, ["per_1"], "started: Goes on: y"])
 			return true
 		} finally {

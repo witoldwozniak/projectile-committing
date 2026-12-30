@@ -16,6 +16,7 @@ use voice_wire::{Ask, Choices, Files, Heard, LISTENED_TO, READ_AGAIN, Tell, Voic
 mod bar;
 mod follow;
 mod joining;
+mod missing;
 mod scenes;
 mod settings;
 #[cfg(feature = "live")]
@@ -23,6 +24,7 @@ pub mod testing;
 
 pub use bar::{button, sign, view};
 pub use follow::Followed;
+pub use missing::card;
 pub use scenes::scenes;
 pub use settings::{settings, words};
 
@@ -68,6 +70,8 @@ pub struct State {
     /// What is about to be downloaded, once its license was seen.
     agreeing: Option<String>,
     installing: Option<(String, u64, u64)>,
+    /// The program wasn't there when it was looked for last.
+    missing: Option<missing::Missing>,
 }
 
 /// Something for the agent.
@@ -104,6 +108,11 @@ impl State {
         self.microphone
     }
 
+    /// The thread where a card says that voice isn't installed.
+    pub fn card(&self) -> Option<&str> {
+        self.missing.as_ref()?.card()
+    }
+
     /// Whether the user or the agent talks right now, so that nothing else should make a sound.
     pub fn talks(&self) -> bool {
         use voice_wire::State::{Hearing, OnlySpeaking, Speaking};
@@ -122,6 +131,8 @@ pub trait VoiceHost: Host {
     fn voice_mut(&mut self) -> &mut State;
     /// Asks the program `voice`, and starts it first if it doesn't run. What goes wrong is told to the person.
     fn ask_voice(&mut self, ask: Ask);
+    /// The folder where the program `voice` has to be, when it isn't there.
+    fn lacks_program(&self) -> Option<String>;
     /// The message with these words of the user's for `session`. The window adds who answers and with what, as it was picked
     /// beside the text box.
     fn message(&mut self, _session: &str, text: String) -> Prompt {
@@ -132,6 +143,10 @@ pub trait VoiceHost: Host {
 /// Switches `session` to voice, or back.
 pub fn switch<H: VoiceHost>(s: &mut H, session: &str, tx: &mut Tx) {
     let before = s.voice().session.clone();
+    // Switching off always works, also when somebody removed the program meanwhile.
+    if before.as_deref() != Some(session) && !missing::is_there(s, Some(session)) {
+        return;
+    }
     if let Some(before) = &before {
         stop(s, before, tx);
     }
