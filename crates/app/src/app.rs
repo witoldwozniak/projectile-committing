@@ -1149,7 +1149,8 @@ impl App {
             return std::iter::once(ended.into()).chain(crash::trouble(self)).collect();
         }
         let delivery = projects::delivery::trouble(self, self.tracker_away().is_some());
-        let harness = self.store.offline.iter().chain(&self.store.trouble).cloned();
+        let offline = self.store.offline.iter().filter(|_| !projects::delivery::knows_why(self));
+        let harness = offline.chain(&self.store.trouble).cloned();
         harness.chain(delivery).chain(self.tools.trouble()).chain(crash::trouble(self)).collect()
     }
 
