@@ -311,6 +311,7 @@ impl<H: ToolsHost> Page<'_, H> {
             .child(state);
         let reaches = row()
             .max_w_full()
+            .flex_wrap()
             .items_center()
             .gap(space::S)
             .children(self.origin(from, &format!("tool-{name}"), {
@@ -345,36 +346,15 @@ impl<H: ToolsHost> Page<'_, H> {
         let cells = REACHES.map(|(reach, key, label)| {
             let (home, tool) = (self.home.clone(), name.to_owned());
             let on = reach == now;
-            let cell = row()
-                .key(format!("reach-{name}-{key}"))
-                .role("radio")
-                .label(format!("{name}: {label}"))
-                .a11y_selected(on)
-                .focusable(true)
-                .ring(look)
-                .h(size::LOW)
-                .px(space::S)
-                .center()
-                .radius(corner::ROW)
-                .hover(look.selected)
-                .child(words(label.to_owned(), text::SMALL, if on { look.on_fill } else { look.muted }).nowrap());
-            let cell = if on { cell.fill(look.accent) } else { cell };
+            let cell = look::choice(look, &format!("reach-{name}-{key}"), label, on).label(format!("{name}: {label}"));
             cell.on_press(move |s: &mut H, _: &mut Tx| {
                 change(s, home.as_deref(), |setup| {
                     setup.tools.insert(tool.clone(), reach);
                 });
             })
         });
-        row()
-            .key(format!("reaches-{name}"))
-            .role("radiogroup")
-            .label(format!("What agents may do with {name}"))
-            .shrink_by(0.0)
-            .padding(2.0)
-            .gap(2.0)
-            .radius(corner::ROW)
-            .fill(look.sunken)
-            .children(cells)
+        let says = format!("What agents may do with {name}");
+        look::choices(look, &format!("reaches-{name}"), &says).children(cells)
     }
 
     fn variables(&self) -> El {
