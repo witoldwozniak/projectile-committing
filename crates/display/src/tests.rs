@@ -2918,6 +2918,23 @@ fn read_what_is_kept(before: &mut Window, next: &mut Window) {
     hear(next, &Update::Connected, &mut Tx::default());
 }
 
+/// The plugin knows only a name for a page of the user's. It is no address, and the browser never looks for it on the web.
+#[test]
+fn a_page_of_the_users_keeps_its_name_on_the_other_side() {
+    let web = |address: &str| Item::Web { address: address.into(), profile: Profile::User };
+    let mut stage = shows(Look::dark(), &[]);
+    let shown = |stage: &Window| asked(stage).last().unwrap().1["item"]["address"].as_str().unwrap().to_owned();
+    show(&mut stage, ROOT, web("https://example.org/lamps"), Beside::Tab, &mut Tx::default());
+    let name = shown(&stage);
+    show(&mut stage, ROOT, web(&name), Beside::Side, &mut Tx::default());
+    assert_eq!(shown(&stage), name);
+    assert_eq!(stage.part.mine.address(&name), Some("https://example.org/lamps"));
+    // Whatever goes wrong, a name leads to no other name.
+    let page = Mine { session: ROOT.into(), address: name, passing: false };
+    let odd = stage.part.mine.name(page, "page-odd".into());
+    assert_eq!(stage.part.mine.address(&odd), None);
+}
+
 /// They were in it, so it stays, and they hear why.
 #[test]
 fn a_tab_that_its_agent_closed_says_so() {

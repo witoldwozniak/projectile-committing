@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use look::unseen::spelled;
 use look::{Look, Ringed, space, text};
 use rune::{Color, Drag, El, GridRow, Key, KeyEvent, Phase, Span, TextStyle, Tx, WheelEvent, col, el, row};
 use terminal::{
@@ -202,7 +203,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
     let (id, runs) = match find(s, session, name, id) {
         Ok(found) => found,
         Err(0) => {
-            let (session, words) = (session.to_owned(), format!("Nothing runs as {name}"));
+            let (session, words) = (session.to_owned(), format!("Nothing runs as {}", spelled(name)));
             let all = s.store().talk(&session).map(|talk| talk.terminals.as_slice()).unwrap_or_default();
             // Another one may have the name by now.
             let is_free = all.iter().all(|one| one.name != name);
@@ -216,7 +217,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
         Err(many) => {
             return frame::note(
                 look,
-                &format!("{many} terminals are called {name}"),
+                &format!("{many} terminals are called {}", spelled(name)),
                 "Open the one that you mean under \u{201c}+\u{201d}.",
             );
         }

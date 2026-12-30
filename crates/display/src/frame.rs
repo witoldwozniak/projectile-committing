@@ -360,7 +360,7 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
             let found = terminals::find(s, session, name, id.as_deref()).ok();
             let mut called = terminals::called(s, session).into_iter();
             let called = called.find(|(one, _)| found.is_some_and(|found| found.id == one.id));
-            called.map_or_else(|| name.clone(), |(_, called)| called)
+            called.map_or_else(|| look::unseen::spelled(name), |(_, called)| called)
         }
         Item::Chat { session } => format!("# {}", s.name(session)),
         Item::Duel { .. } => "Duel".to_owned(),

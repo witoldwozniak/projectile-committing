@@ -422,7 +422,8 @@ fn put_there<H: DisplayHost>(s: &mut H, session: &str, item: Item, how: Beside, 
     s.bring_forward();
     let mine = matches!(item, Item::Web { profile: Profile::User, .. });
     let item = match item {
-        Item::Web { address, profile: Profile::User } => {
+        // One that has its name moves with it, such as to the other side.
+        Item::Web { address, profile: Profile::User } if !address.starts_with(NAME) => {
             let new = format!("{NAME}{}", s.message_id());
             let page = Mine { session: session.to_owned(), address, passing };
             Item::Web { address: s.display_mut().mine.name(page, new), profile: Profile::User }
@@ -595,7 +596,9 @@ impl Pages {
 
     /// The address that `name` stands for, or itself when it is one. `None`: another window knows it.
     fn address<'a>(&'a self, name: &'a str) -> Option<&'a str> {
-        if name.starts_with(NAME) { self.0.get(name).map(|page| &*page.address) } else { Some(name) }
+        let address = if name.starts_with(NAME) { &*self.0.get(name)?.address } else { name };
+        // A name is no address, and must not get to the web as one.
+        (!address.starts_with(NAME)).then_some(address)
     }
 
     /// Those that the next window may still show.
