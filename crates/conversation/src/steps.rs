@@ -8,6 +8,7 @@ use rune_theme_opencode::icons as shared;
 use types::{Attachment, Change, FileLinks, Item, Step, StepState, Store};
 
 use crate::page::Goes;
+use crate::state::{Attached, draws_picture};
 use crate::view::{Drawing, fold};
 use crate::{ConversationHost, dense, ours};
 
@@ -267,7 +268,25 @@ pub(crate) fn files<H: ConversationHost>(
             .fill(look.raised)
             .child(icon(glyph, size::SMALL_SIGN).color(look.muted))
             .child(words.shrink().min_w(0.0));
-        let chip = chip.key(format!("attached-{message}-{}-{at}", id.unwrap_or_default()));
+        let place =
+            Attached { session: d.session.to_string(), message: message.to_owned(), step: id.map(str::to_owned), at };
+        let known = place.name(file);
+        let pictures = &s.conversation().pictures.small;
+        // Until it was asked for, its place is kept, so that nothing jumps twice.
+        let shown = match pictures.knows(&known) {
+            true => pictures.draw(look, &known),
+            false => (picture && file.data.is_some()).then(|| look::small::empty(look)),
+        };
+        let chip = shown.unwrap_or(chip).key(format!("attached-{message}-{}-{at}", id.unwrap_or_default()));
+        // It asks for itself while its row is drawn, also when it can't be shown: then nobody tries again.
+        let chip = if picture && file.data.is_some() {
+            let gone = known.clone();
+            chip.help(name.to_owned())
+                .on_mount(move |s: &mut H, _: &mut Tx| draws_picture(s, &known, Some(place.clone())))
+                .on_unmount(move |s: &mut H, _: &mut Tx| draws_picture(s, &gone, None))
+        } else {
+            chip
+        };
         if let (None, Err(why)) = (&there, file.shows()) {
             return chip.help(why.to_owned());
         }

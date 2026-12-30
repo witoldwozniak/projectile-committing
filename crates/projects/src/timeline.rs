@@ -479,7 +479,7 @@ fn chip<H: ProjectsHost>(s: &H, key: String, words: &str, on: bool) -> El {
         .px(space::S)
         .radius(corner::ROW)
         .child(words_el.nowrap());
-    chip.fill(if on { look.accent } else { look.raised })
+    if on { look::main(look, chip) } else { chip.fill(look.raised) }
 }
 
 /// What narrows the list: the words, the projects, the kinds and who did it. A click on one that is on takes it off.

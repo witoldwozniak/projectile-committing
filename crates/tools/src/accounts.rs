@@ -511,17 +511,16 @@ pub fn view<H: ToolsHost>(s: &H) -> El {
     });
     let back = state.done.is_some().then(|| {
         let says = if s.store().all_conversations().is_empty() { "Back" } else { "Back to your conversation" };
-        look::button(look, "back-to-talk", says)
-            .fill(look.accent)
+        look::main(look, look::button(look, "back-to-talk", says))
             .self_start()
             .on_press(|s: &mut H, tx: &mut Tx| s.back(tx))
     });
     let failed = |why: String| words(why, text::BODY, look.failed).role("alert").w_full().wrap();
     // It has a key, so what stands below keeps its place when this comes or goes.
-    let outdated = state.outdated.as_ref().map(|why| {
-        failed(format!("This page may be out of date, because it couldn't be read again: {why}"))
-            .key("accounts-outdated")
-    });
+    let outdated = state
+        .outdated
+        .as_ref()
+        .map(|why| failed(format!("This page may be out of date. {why}")).key("accounts-outdated"));
     let body = match &state.services {
         None => vec![("asking", words("Looking for AI providers…".into(), text::BODY, look.muted))],
         Some(Err(why)) => {
@@ -904,8 +903,7 @@ fn way_in<H: ToolsHost>(s: &H, service: &Service, way: &Way, open: &Open) -> El 
     let more = has_more.then(|| row().w_full().flex_wrap().gap(space::S).children(page).children(anyway));
     let wrong = open.wrong.clone().map(|wrong| words(wrong, text::SMALL, look.failed).role("alert").w_full().wrap());
     let busy = s.tools().accounts.is_busy();
-    let act = look::button(look, "do-way", if busy { "One moment…" } else { does })
-        .fill(look.accent)
+    let act = look::main(look, look::button(look, "do-way", if busy { "One moment…" } else { does }))
         .on_press(|s: &mut H, _: &mut Tx| go(s));
     let last = row().w_full().items_center().gap(space::S);
     let last = match key {
@@ -1127,7 +1125,7 @@ fn connected(look: Look) -> Window {
 fn outdated(look: Look) -> Window {
     let mut stage = typing(look);
     stage.tools_mut().accounts.outdated =
-        Some("The part of the app that runs the agents didn't answer in time.".into());
+        Some("There was no answer in time from the part of the app that runs the agents.".into());
     stage
 }
 

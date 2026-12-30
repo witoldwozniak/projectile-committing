@@ -20,6 +20,9 @@ impl ConversationHost for App {
     fn conversation_mut(&mut self) -> &mut State {
         &mut self.conversation.state
     }
+    fn waker(&self) -> rune::Waker {
+        App::waker(self)
+    }
     fn tab_name(&self, item: &Item) -> String {
         ::display::name_of(item)
     }
@@ -360,6 +363,13 @@ mod tests {
         go(&mut drawn, OTHER);
         host::click(&mut drawn, &format!("channel-{HERE}"));
         let key = format!("message-msg_{at:03}");
+        // They come from above, and aren't drawn over the heading.
+        let [x, y, wide, _] = drawn.presented(&format!("room-of-{HERE}")).unwrap().0;
+        let reaches = |drawn: &Runtime<App>, y: f32| {
+            let there = drawn.elements_at(x + wide / 2.0, y);
+            there.iter().any(|one| one.key.as_deref() == Some(&*format!("messages-{HERE}")))
+        };
+        assert!(reaches(&drawn, y + 2.0) && !reaches(&drawn, y - 2.0));
         let far: Vec<f32> = (0..30)
             .map(|_| {
                 let far = drawn.presented(&key).map_or(f32::INFINITY, |(rect, _)| rect[1] - rests);
@@ -813,6 +823,8 @@ mod tests {
                 asked.take(&drawn.state.agents).iter().any(|asked| *asked == format!("stop {HERE}"))
             };
             assert!(!stops(&drawn));
+            // The question of a window that closes takes no answer before that.
+            crate::closing::is_read(&drawn.state);
             escape(&mut drawn);
             assert!(drawn.find(key).is_none(), "{key} ({at}) is closed");
             assert!(!stops(&drawn), "{key} ({at}): the agent goes on");

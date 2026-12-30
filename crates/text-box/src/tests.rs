@@ -3410,6 +3410,22 @@ fn the_keys_do_nothing_in_a_list_without_entries() {
     }
 }
 
+/// In a low window the models scroll. The name of the list and its search stay, and it doesn't lie over the text box.
+#[test]
+fn a_list_without_room_for_all_keeps_its_search_and_leaves_the_text_box() {
+    let mut drawn = draw(window(Look::dark(), HARBOR), (760.0, 260.0), crate::scenes::draw);
+    drawn.update(|s, tx| crate::menu::open(s, HARBOR, Kind::Model, tx));
+    drawn.frame(1.0);
+    let sides = |key: String| {
+        let found = drawn.elements().into_iter().find(|element| element.key.as_deref() == Some(&*key));
+        let [_, y, _, high] = found.unwrap_or_else(|| panic!("{key} is drawn")).rect;
+        (y, y + high)
+    };
+    let (menu, search) = (sides(format!("menu-{HARBOR}")), sides(format!("menu-search-{HARBOR}")));
+    let button = sides(format!("model-{HARBOR}"));
+    assert!(menu.0 >= 0.0 && search.0 > menu.0 && menu.1 <= button.0, "{menu:?} {search:?} {button:?}");
+}
+
 /// The middle of everything with a name that is on screen.
 fn places(drawn: &Drawn, size: (f32, f32)) -> Vec<(f32, f32, String)> {
     let mut places: Vec<(f32, f32, String)> = Vec::new();
@@ -3770,6 +3786,31 @@ fn the_text_box_has_the_same_two_lines_whatever_is_in_it() {
         assert_eq!(pickers(&drawn), before, "{width}");
         let ends = before.iter().chain([&place(&drawn, "send")]).all(|[x, _, wide, _]| x + wide <= width);
         assert!(ends && place(&drawn, "other")[1] < before[0][1], "{width}: {before:?}");
+    }
+}
+
+/// The folder of a project that just opened tells its models a moment later. Who clicks into the text box just then would
+/// hit a button below it.
+#[test]
+fn nothing_moves_once_the_models_of_a_folder_are_known() {
+    for (width, look) in [(545.0, Look::dark()), (1100.0, Look::dark()), (390.0, Look::dark().for_touch())] {
+        let mut stage = window(look, SESSION);
+        let mut draft = Draft::new("ses_new".into(), "/work/new".into());
+        draft.edit.focused = true;
+        stage.part.insert(draft);
+        stage.place = Place::Session("ses_new".into());
+        let mut drawn = draw(stage, (width, 700.0), crate::scenes::draw);
+        rest(&mut drawn);
+        let place = |drawn: &Drawn| drawn.presented("text-box-ses_new").unwrap().0;
+        let before = place(&drawn);
+        let catalog = Update::Catalog { directory: "/work/new".into(), catalog: Ok(crate::scenes::catalog()) };
+        drawn.update(|s, tx| {
+            s.hear(catalog.clone());
+            crate::hear(s, &catalog, tx);
+        });
+        rest(&mut drawn);
+        assert!(drawn.presented("model-ses_new").is_some());
+        assert_eq!(place(&drawn), before, "{width}");
     }
 }
 

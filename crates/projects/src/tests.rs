@@ -864,6 +864,23 @@ fn the_search_finds_messages_channels_and_what_happened() {
     assert!(home.contains("Ask #first-room to paint") && !home.contains("ses_first_room"), "{home}");
 }
 
+/// The list ends after some rows, so one of a thousand channels has to stand at its beginning.
+#[test]
+fn the_search_shows_the_channel_with_just_that_name_first() {
+    let mut stage = start(Look::dark());
+    let one = stage.store.session(LIGHTHOUSE_COORDINATOR).expect("the sample has it").clone();
+    for at in 0..1_000 {
+        let info = types::Session { id: format!("ses_old_{at}"), title: format!("Boat {at}"), ..one.clone() };
+        stage.hear(Update::Session(Box::new(info)));
+    }
+    for words in ["boat 12", "#Boat 12"] {
+        let found = finder::found(&stage, Mode::Commands, words);
+        let titles: Vec<&str> = found.iter().map(|found| &*found.title).collect();
+        assert_eq!(titles[0], "#Boat 12");
+        assert!(titles[1..=10].iter().all(|title| title.starts_with("#Boat 12")), "{titles:?}");
+    }
+}
+
 #[test]
 fn a_folder_becomes_a_project_by_its_whole_path() {
     let mut drawn = drawn(project(Look::dark()));
@@ -1771,7 +1788,7 @@ fn nothing_runs_out_of_a_narrow_window() {
     first.store.waits = types::Waits::Known;
     for mut home in [start(Look::dark()), first] {
         home.store.records.offline = Some("The work tracker isn't running, and starting it took too long.".into());
-        let mut home = drawn_in(home, (600.0, 900.0));
+        let mut home = drawn_in(home, (320.0, 900.0));
         settle(&mut home);
         let all = home.elements();
         let words =
@@ -1786,6 +1803,67 @@ fn nothing_runs_out_of_a_narrow_window() {
         let ([x, _, w, _], _) = usage.presented(&format!("period-{at}")).unwrap();
         assert!(x + w <= 600.0, "the period {at} ends at {}", x + w);
     }
+}
+
+#[test]
+fn the_channels_are_dragged_wider_and_narrower() {
+    let mut drawn = drawn_in(project(Look::dark()), (1600.0, 900.0));
+    settle(&mut drawn);
+    let wide = |drawn: &Runtime<Window>| drawn.presented("channels").unwrap().0[2];
+    let drag = |drawn: &mut Runtime<Window>, by: f32| {
+        let (x, y) = drawn.find("channels-edge").unwrap();
+        drawn.pointer_down(x, y);
+        drawn.pointer_move(x + by, y);
+        drawn.frame(1.0 / 60.0);
+        drawn.pointer_up(x + by, y);
+        settle(drawn);
+    };
+    assert_eq!(wide(&drawn), look::size::CHANNELS);
+    for (by, now) in [(60.0, 340.0), (900.0, 400.0), (-900.0, 200.0), (50.0, 250.0)] {
+        drag(&mut drawn, by);
+        assert!((wide(&drawn) - now).abs() < 1.0, "{by}: {}", wide(&drawn));
+    }
+    // It is kept, and in a smaller window a wide list gives way before the chat and the display do.
+    drag(&mut drawn, 900.0);
+    assert_eq!(drawn.state.part.kept().channels, Some(400.0));
+    drawn.set_viewport((1150.0, 900.0), 1.0);
+    settle(&mut drawn);
+    let left = 1150.0 - look::size::STRIP - look::size::LINE - BOTH;
+    assert!((wide(&drawn) - left).abs() < 2.0, "{}, not {left}", wide(&drawn));
+    drawn.set_viewport((1600.0, 900.0), 1.0);
+    settle(&mut drawn);
+    assert_eq!(wide(&drawn), 400.0);
+    // Without room for a wider one it stays as it is under the pointer, and doesn't fold.
+    drag(&mut drawn, -900.0);
+    drawn.set_viewport((1060.0, 900.0), 1.0);
+    settle(&mut drawn);
+    let most = 1060.0 - look::size::STRIP - look::size::LINE - BOTH;
+    let (x, y) = drawn.find("channels-edge").unwrap();
+    drawn.pointer_down(x, y);
+    for by in [10.0, 25.0, 35.0, 300.0, 5.0] {
+        drawn.pointer_move(x + by, y);
+        drawn.frame(1.0 / 60.0);
+        let should = (200.0 + by).min(most);
+        assert!((wide(&drawn) - should).abs() < 2.0, "{by}: {}, not {should}", wide(&drawn));
+    }
+    drawn.pointer_up(x + 5.0, y);
+    settle(&mut drawn);
+    assert!(drawn.find("channels-edge").is_some());
+}
+
+#[test]
+fn the_buttons_of_the_heading_stay_in_a_narrow_chat_and_its_name_goes_last() {
+    let mut stage = project(Look::dark());
+    stage.place = Place::Session("ses_player_guide".into());
+    let mut drawn = drawn_in(stage, (840.0, 640.0));
+    settle(&mut drawn);
+    let sides = |key: &str| {
+        let [x, _, wide, _] = drawn.presented(key).unwrap_or_else(|| panic!("{key}")).0;
+        (x, x + wide)
+    };
+    let (chat, search, name, from) = (sides("chat-column"), sides("search"), sides("name"), sides("to-conversation"));
+    assert!(search.1 <= chat.1, "{search:?} in {chat:?}");
+    assert!(name.1 - name.0 > 80.0 && from.1 - from.0 < 150.0, "{name:?}, {from:?}");
 }
 
 #[test]
@@ -2241,7 +2319,7 @@ fn home_says_that_a_task_may_wait_while_the_tracker_is_away() {
         let nothing = said.lines().any(|line| line == "Nothing.");
         let icon = says(&drawn, "Home").concat();
         assert_eq!(icon == "Home", nothing, "the number is as sure as the list: {icon}");
-        (nothing, said.contains("Looking for tasks"), said.contains("the tasks can't be read. It stopped."))
+        (nothing, said.contains("Looking for tasks"), said.contains("the tasks can't be read right now."))
     };
     let away = || Tracked::Offline("It stopped.".into());
     assert_eq!(quiet(&[]), (false, true, false));
@@ -2999,6 +3077,26 @@ fn a_command_that_can_do_nothing_now_says_why_and_does_nothing() {
     assert!(drawn.state.done.is_empty() && drawn.state.part.finder.is_some());
 }
 
+/// On a phone with large letters two lines held little more than "Wants to run".
+#[test]
+fn a_command_that_waits_has_three_lines_on_home() {
+    let high = |command: String| {
+        let mut stage = start(Look::dark());
+        let types::Ask::Approval(asks) = types::recordings::approval().ask else { panic!("it is an approval") };
+        let ask = types::Ask::Approval(types::Approval { resources: vec![command], ..asks });
+        let request = types::Request { id: "per_long".into(), ask, ..types::recordings::approval() };
+        stage.hear(Update::Asked(request));
+        let mut drawn = drawn(stage);
+        settle(&mut drawn);
+        let row = drawn.elements().into_iter().find(|one| one.key.as_deref() == Some("waits-per_long"));
+        row.expect("it waits on Home").rect[3]
+    };
+    let more = high("git push origin lamp ".repeat(50)) - high("ls".into());
+    let line = rune::text::measure("ls", &[], look::text::NAME, None).1;
+    // The short one is as high as its picture, which is a little more than its lines.
+    assert!(more > 1.5 * line, "{more} is not two more lines of {line}");
+}
+
 #[test]
 fn a_question_stays_until_it_is_answered_and_stands_on_home_too() {
     let mut stage = start(Look::dark());
@@ -3015,15 +3113,26 @@ fn a_question_stays_until_it_is_answered_and_stands_on_home_too() {
     drawn.frame(20.0);
     let (corner, home) = (format!("note-stop-{key}"), format!("home-stop-{key}"));
     settle(&mut drawn);
-    assert!(drawn.find("note-news 4").is_none() && drawn.find(&corner).is_some() && drawn.find(&home).is_some());
+    assert!(drawn.find("note-news 4").is_none() && drawn.find(&home).is_some());
     assert_eq!(says(&drawn, "Home"), ["Home: 3 need you"]);
+    assert!(
+        drawn.find(&corner).is_none() && !covers(&drawn.state),
+        "Home shows it once, and nothing lies over the page"
+    );
+    // Anywhere else it is over the window.
+    drawn.update(|s, _| s.place = Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+    settle(&mut drawn);
+    assert!(drawn.find(&corner).is_some() && drawn.find(&home).is_none());
     assert!(covers(&drawn.state));
     // Closed, it is still on Home, and stays closed when it comes again.
     click(&mut drawn, &format!("close-note-{key}"));
     drawn.update(|s, _| show_note(s, note.clone()));
     settle(&mut drawn);
-    assert!(drawn.find(&corner).is_none() && drawn.find(&home).is_some());
+    assert!(drawn.find(&corner).is_none());
     assert!(!covers(&drawn.state), "nothing is over the window any more");
+    drawn.update(|s, _| s.place = Place::Home);
+    settle(&mut drawn);
+    assert!(drawn.find(&home).is_some());
     click(&mut drawn, &home);
     click(&mut drawn, &format!("home-go_on-{key}"));
     assert_eq!(chosen_in_notes(&mut drawn.state), [Chosen { key: key.clone(), choice: "stop".into() }], "once");

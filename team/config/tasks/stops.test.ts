@@ -788,15 +788,7 @@ test("a Worker that has to go on right after the end of its task has all the tim
 	const coordinator = await world.session(folder)
 	const ways = {
 		brighter: { hears: "Make it brighter", goes: async (id: string) => expect(await world.use(coordinator, "task_go_on", { task: id, text: "Make it brighter" })).toContain("goes on with the task") },
-		again: {
-			hears: "The user has you go on with your task",
-			goes: async (id: string, worker: string) => {
-				// While it still talks, their start can cross the end of its run.
-				await until("the end of its last words", async () => !(await runs(worker)))
-				await Bun.sleep(600)
-				await starts(id)
-			},
-		},
+		again: { hears: "The user has you go on with your task", goes: (id: string) => starts(id) },
 	}
 	for (const [name, { hears, goes }] of Object.entries(ways)) {
 		const goal = `Light the lamp, ${name}`
@@ -808,7 +800,7 @@ test("a Worker that has to go on right after the end of its task has all the tim
 		// A look of the plugin sees the end, while the Worker still talks.
 		await Bun.sleep(1000)
 		expect(await runs(fields.session)).toBe(true)
-		await goes(id, fields.session)
+		await goes(id)
 		await until(`the end of its work, ${name}`, async () => existsSync(join(folder, name)) && (await state(id)) === "done" && !(await runs(fields.session)), 30_000)
 	}
 }, 90_000)
@@ -827,3 +819,42 @@ test("the winner of a duel has all the time it needs, also when it is chosen whi
 	const { directory } = (await world.info(session!)).location
 	await until("the end of its work", async () => existsSync(join(directory, "brighter-pier")) && (await state(winner)) === "done" && !(await runs(session!)), 40_000)
 }, 90_000)
+
+/** The window saves the task at once, and the plugin looks only every half second. */
+test("the user's start in the moment of the end is heard", async () => {
+	const { folder } = await world.project("at-once")
+	const coordinator = await world.session(folder)
+	for (let round = 0; round < 12; round++) {
+		const goal = `At once ${round}`
+		world.work(goal, done, { text: "Through." })
+		await world.use(coordinator, "task_start", { goal, why: "x", where: "folder" })
+		const { id, fields } = (await world.records<any>("task")).find(({ fields }) => fields.goal === goal)!
+		world.answer("The user has you go on with your task", { tools: [{ name: "shell", input: { command: `touch again-${round}`, description: "Work" } }] }, done, { text: "There." })
+		while ((await state(id)) !== "done") await Bun.sleep((round % 3) * 7)
+		await says(id, "started")
+		for (;;) {
+			const now = await world.task(id)
+			if (await world.save(id, { ...now.fields, state: "working" }, now.revision).catch((problem) => (String(problem).includes("conflict") ? undefined : Promise.reject(problem)))) break
+		}
+		await until(`round ${round}`, async () => existsSync(join(folder, `again-${round}`)) && !(await runs(fields.session)))
+	}
+}, 180_000)
+
+test("the user's stop right after their start holds", async () => {
+	const { folder } = await world.project("then-stopped")
+	const coordinator = await world.session(folder)
+	const goal = "Start and stop"
+	world.work(goal, done, { text: "Through." })
+	await world.use(coordinator, "task_start", { goal, why: "x", where: "folder" })
+	const { id, fields } = (await world.records<any>("task")).find(({ fields }) => fields.goal === goal)!
+	await until("its end", async () => (await state(id)) === "done" && !(await runs(fields.session)))
+	await world.say(fields.session, { tools: [{ name: "shell", input: { command: "touch asked-for && sleep 30", description: "Work" } }] })
+	await until("what the user asked for", async () => existsSync(join(folder, "asked-for")))
+	await says(id, "started")
+	const now = await world.task(id)
+	await world.save(id, { ...now.fields, state: "working" }, now.revision)
+	await world.call("POST", `session/${fields.session}/interrupt`, {})
+	await until("the stop", async () => (await state(id)) === "needs_user")
+	await Bun.sleep(2_000)
+	expect([await state(id), await runs(fields.session)]).toEqual(["needs_user", false])
+}, LIMIT)

@@ -168,7 +168,7 @@ fn attempt<H: DuelHost>(s: &H, duel: &str, all: &Duel, open: bool, through: bool
         let (duel, id) = (duel.to_owned(), id.to_owned());
         let name = format!("results-{duel}");
         let button = look::button(look, &format!("duel-best-{letter}"), &format!("{letter} is the best"));
-        let button = button.fill(look.accent).on_press(move |s: &mut H, tx: &mut Tx| {
+        let button = look::main(look, button).on_press(move |s: &mut H, tx: &mut Tx| {
             if was_read(s, &name) {
                 asks(s, &duel, Verdict::Winner(id.clone()), tx);
             }
@@ -253,7 +253,7 @@ fn wants<H: DuelHost>(s: &H, id: &str, task: &Task, letter: char) -> Vec<El> {
     if let Some(request) = request {
         let place = host::Place::Request(request.id.clone());
         let name = format!("duel-request-{}", request.id);
-        let button = look::button(look, &name, "Open the request").fill(look.accent);
+        let button = look::main(look, look::button(look, &name, "Open the request"));
         let button = button.on_press(move |s: &mut H, tx: &mut Tx| s.go(place.clone(), tx));
         return vec![bits::said(look, &request.words()), row().w_full().child(button)];
     }
@@ -292,7 +292,7 @@ fn wants<H: DuelHost>(s: &H, id: &str, task: &Task, letter: char) -> Vec<El> {
             .w_full()
     };
     let task = id.to_owned();
-    let send = look::button(look, &format!("duel-send-{id}"), "Send").fill(look.accent);
+    let send = look::main(look, look::button(look, &format!("duel-send-{id}"), "Send"));
     let send = send.on_press(move |s: &mut H, _: &mut Tx| _ = crate::answer(s, &task));
     vec![bits::said(look, words), field, row().w_full().child(send)]
 }
@@ -417,7 +417,7 @@ fn sure<H: DuelHost>(s: &H, id: &str, duel: &Duel, verdict: &Verdict) -> El {
     let words = format!("{words} Then you see whose each one is, so you can't change it afterwards.");
     let name = sure_name(id, verdict);
     let (chosen, seen, verdict) = (id.to_owned(), name.clone(), verdict.clone());
-    let yes = look::button(look, "duel-sure", &yes).fill(look.accent).on_press(move |s: &mut H, _: &mut Tx| {
+    let yes = look::main(look, look::button(look, "duel-sure", &yes)).on_press(move |s: &mut H, _: &mut Tx| {
         if was_read(s, &seen) {
             crate::choose(s, &chosen, verdict.clone());
         }
@@ -540,7 +540,7 @@ fn verdict<H: DuelHost>(s: &H, duel: &Duel) -> El {
             _ => return None,
         };
         let session = task.session.clone()?;
-        let button = look::button(look, "duel-next", words).fill(look.accent);
+        let button = look::main(look, look::button(look, "duel-next", words));
         Some(button.on_press(move |s: &mut H, tx: &mut Tx| s.go(host::Place::Session(session.clone()), tx)))
     });
     let radius = corner::ROW;
