@@ -1768,7 +1768,7 @@ fn what_never_gets_through_is_tried_less_often_and_then_waits_for_the_person() {
         let news = code.poll();
         let said = news.iter().find_map(|news| if let Update::Problem(why) = news { Some(why) } else { None }).unwrap();
         let ends = tried == Some(30 * hour);
-        let words = if ends { "waits for you" } else { "tried again" };
+        let words = if ends { "needs you" } else { "tried again" };
         assert!(said.contains(words) && said.contains("doesn't have it"), "{said}");
         assert_eq!(asked.has(&code, "forget ses_root"), ends);
         code.halts.told_ago(20);
