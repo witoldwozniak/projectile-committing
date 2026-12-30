@@ -2065,6 +2065,18 @@ fn a_conversation_that_is_not_on_the_list_is_looked_up() {
     assert!(asked.has(&code, "lookup ses_older"));
 }
 
+/// The window asks for it when it opens it, and for a draft in it too.
+#[test]
+fn one_that_is_gone_is_gone_at_the_first_answer_also_when_it_was_asked_about_twice() {
+    let (mut code, asked) = asking();
+    for _ in 0..2 {
+        code.send(Command::LookUp { session: "ses_gone".into() });
+    }
+    assert_eq!(asked.take(&code), ["lookup ses_gone"]);
+    code.hear(Incoming::LookupMissing("ses_gone".into()));
+    assert!(code.poll().contains(&Update::Gone("ses_gone".into())));
+}
+
 /// The question about a new conversation can be on its way when its first message is sent.
 #[test]
 fn an_answer_from_before_a_conversation_was_made_does_not_take_it_away() {

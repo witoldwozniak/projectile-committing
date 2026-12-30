@@ -1072,8 +1072,11 @@ impl Opencode {
                     self.reload(&session, false);
                 }
             }
-            // Something came since the question, such as that it was made. The next answer counts.
-            Incoming::LookupMissing(id) if self.changed_since.contains(&id) => self.refreshed(&id),
+            // It was made since the question, or something else came about it. The next answer counts. One that nobody knows may
+            // only have been asked about twice.
+            Incoming::LookupMissing(id) if self.changed_since.contains(&id) && self.sessions.get(&id).is_some() => {
+                self.refreshed(&id);
+            }
             Incoming::LookupMissing(id) => {
                 self.gone(&id);
                 if self.family.unknown(&id) == Some(&id) {
