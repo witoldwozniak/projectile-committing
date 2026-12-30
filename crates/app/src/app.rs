@@ -107,6 +107,8 @@ pub struct App {
     waker: Option<Waker>,
     /// Since when the window waits to close: `closing.rs`.
     pub closing: Option<Instant>,
+    /// The menu of the other mouse button on text: `right_click.rs`.
+    pub right_click: Option<rune::PopupMenuRequest>,
 }
 
 pub fn now_ms() -> Time {
@@ -165,6 +167,7 @@ impl App {
             instead: None,
             waker: None,
             closing: None,
+            right_click: None,
         };
         // First, because in a conversation that is open already a draft brings no picks along.
         text_box::restore(&mut app);
