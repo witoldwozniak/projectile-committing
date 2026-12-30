@@ -1945,6 +1945,32 @@ fn rewinding_gives_back_the_files_of_the_message_with_its_words() {
     assert!(matches!(&done[..], [Done::Said(says)] if says.contains("lost.png")), "{done:?}");
 }
 
+/// Also when the question about the files comes in between. What somebody else wrote isn't the user's to send again.
+#[test]
+fn a_rewind_that_leaves_the_files_gives_back_only_what_the_user_wrote() {
+    let map = types::Attachment { name: "map.png".into(), mime: "image/png".into(), data: Some("TWFw".into()) };
+    let inserted = |what| Done::Inserted(ROOM.into(), what);
+    let mine = [inserted(host::Insert::Text("See this.".into())), inserted(host::Insert::Attachment(map.clone()))];
+    let theirs = types::Author::Agent("ses_first".into());
+    for (by, back) in [(types::Author::User, &mine[..]), (theirs, &[])] {
+        let mut messages = queued();
+        let Message::User(said) = &mut messages[3] else { panic!() };
+        (said.text, said.files, said.by) = ("See this.".into(), vec![map.clone()], by);
+        let mut s = with(Look::dark(), messages, Vec::new());
+        crate::actions::open(&mut s, &On::new(ROOM, "m3"), crate::state::Kind::Rewind);
+        let mut drawn = open(s);
+        run(&mut drawn, 60);
+        assert_eq!(words(&mut drawn).contains("come back"), !back.is_empty());
+        click(&mut drawn, "rewind-files");
+        overwrites(&mut drawn, &["src/map.rs"], &[]);
+        show_for(&mut drawn, 0.6);
+        click(&mut drawn, &format!("keep-files-{ROOM}"));
+        drawn.state.done.clear();
+        drawn.update(|s, tx| tell(s, Update::Done(Ticket(2)), tx));
+        assert_eq!(drawn.state.done, back);
+    }
+}
+
 /// Otherwise they stand in the conversation and in the text box, and are sent twice.
 #[test]
 fn what_a_rewind_gave_back_goes_when_the_messages_come_back() {
