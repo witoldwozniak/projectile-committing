@@ -287,7 +287,7 @@ fn ready<H: TextBoxHost>(s: &mut H, session: &str) -> bool {
 }
 
 /// Why something can't be changed where the user only answers.
-const ONLY_ANSWERS: &str = "Here you only answer. This thread goes on with what its task gives.";
+const ONLY_ANSWERS: &str = "You can write here only when this agent asks you something.";
 
 /// Gives the keyboard to the text box of `session`.
 pub fn focus(session: &str, tx: &mut Tx) {
@@ -426,7 +426,7 @@ fn area<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let listens = draft.listens;
     let placeholder = match (draft.changing(), listens) {
         (_, true) => "Speak now".to_owned(),
-        (Some(_), _) => "Change the message that waits".to_owned(),
+        (Some(_), _) => "Edit the queued message".to_owned(),
         _ => format!("Message #{}", s.name(session)),
     };
     let [edits, submits, changes, keys, pastes] = [(); 5].map(|()| session.clone());
@@ -550,17 +550,17 @@ fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
     let agents = choice::agents(s, session);
     let agent = (agents.len() > 1).then(|| {
         let name = agents.into_iter().find(|row| row.checked).map_or_else(|| "Agent".to_owned(), |row| row.title);
-        picks(Kind::Agent, "agent", name, "Who answers".into())
+        picks(Kind::Agent, "agent", name, "Agent".into())
     });
-    let help = format!("Provider and model ({})", keyboard::MODEL.shown());
+    let help = format!("Model ({})", keyboard::MODEL.shown());
     let model = picks(Kind::Model, "model", choice::model_name(s, session), help);
     let efforts = !choice::efforts(s, session, "").is_empty();
     let effort = efforts.then(|| {
         let effort = now.model.and_then(|model| model.effort).unwrap_or_else(|| "default effort".into());
         picks(Kind::Effort, "effort", effort, format!("Effort ({})", keyboard::EFFORT.shown()))
     });
-    let mode = now.permissions.map_or("as set up", choice::mode_name).to_owned();
-    let help = format!("What the agent may do without asking ({})", keyboard::PERMISSIONS.shown());
+    let mode = now.permissions.map_or("Default", choice::mode_name).to_owned();
+    let help = format!("Permissions: what the agent may do without asking ({})", keyboard::PERMISSIONS.shown());
     let mode = picks(Kind::Permissions, "permissions", mode, help);
     group(look, format!("picked-{session}"))
         .children(agent)
@@ -610,7 +610,9 @@ fn fullness_words<H: TextBoxHost>(s: &H, session: &str) -> Option<String> {
     let (used, holds) = context(s, session)?;
     let used = choice::tokens(used);
     Some(
-        holds.map_or(format!("{used} tokens used"), |holds| format!("{used} of {} tokens used", choice::tokens(holds))),
+        holds.map_or(format!("{used} of context used"), |holds| {
+            format!("{used} of {} context used", choice::tokens(holds))
+        }),
     )
 }
 
@@ -619,9 +621,14 @@ fn fullness<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     let look = s.look();
     let (used, holds) = context(s, session)?;
     let percent = holds.map(|holds| used * 100 / holds);
-    let words = percent.map_or(format!("{} used", choice::tokens(used)), |percent| format!("{percent}% full"));
+    let words = match percent {
+        // The names beside it need the room. The help says of what.
+        Some(percent) => format!("{percent}%"),
+        None => format!("{} used", choice::tokens(used)),
+    };
     let color = if percent.is_some_and(|percent| percent >= 80) { look.waits } else { look.muted };
-    let says = fullness_words(s, session)?;
+    // OpenCode does that by itself, unless its settings say otherwise.
+    let says = format!("{}. When it's nearly full, older messages are usually summed up", fullness_words(s, session)?);
     let here = session.to_owned();
     let words = rune::text(words).font(text::SMALL).color(color).nowrap();
     let button = pressable(look, &format!("full-{session}")).h(least(look, 24.0)).shrink_by(0.0).px(space::XS);
@@ -643,7 +650,7 @@ fn microphone<H: TextBoxHost>(s: &H, session: &str) -> El {
     let elsewhere = s.text_box().listening.is_some() && listening.is_none();
     let says = match (listening.is_some(), elsewhere) {
         (true, _) => "Stop listening".to_owned(),
-        (_, true) => "Another text box listens".to_owned(),
+        (_, true) => "You dictate in another text box".to_owned(),
         _ => format!("Dictate ({})", keyboard::DICTATE.shown()),
     };
     let color = if listening.is_some_and(|listening| listening.ready) { look.failed } else { look.muted };
@@ -663,7 +670,7 @@ fn other_button<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     let session = draft.session.clone();
     let key = format!("other-{session}");
     if draft.listens {
-        let button = small_button(s.look(), &key, "Discard").shrink_by(0.0).help("Take the spoken words out again");
+        let button = small_button(s.look(), &key, "Discard").shrink_by(0.0).help("Remove the spoken words");
         return Some(button.on_press(move |s: &mut H, tx: &mut Tx| {
             dictation::discard(s);
             focus(&session, tx);
@@ -680,8 +687,8 @@ fn other_button<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
         return None;
     }
     let (words, help) = match submit::when(s, &session, true) {
-        When::Now => ("Steer", "Send it into the work that goes on (Ctrl+Enter)"),
-        When::Queued => ("Queue", "Keep it until the work is finished (Ctrl+Enter)"),
+        When::Now => ("Send now", "The agent reads it while it works (Ctrl+Enter)"),
+        When::Queued => ("Queue", "Send it when the agent is done (Ctrl+Enter)"),
     };
     let button = small_button(s.look(), &key, words).shrink_by(0.0).help(help);
     Some(button.on_press(move |s: &mut H, tx: &mut Tx| submit::submit(s, &session, true, tx)))
@@ -693,9 +700,9 @@ fn send_button<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
     let session = draft.session.clone();
     if !draft.box_is_empty() {
         let says = match (draft.changing(), submit::when(s, &session, false)) {
-            (Some(_), _) => "Take the change over",
+            (Some(_), _) => "Save the change",
             (None, When::Now) => "Send",
-            (None, When::Queued) => "Send it into the queue",
+            (None, When::Queued) => "Queue",
         };
         let send = glyph_button(look, &format!("send-{session}"), says, &icons::ARROW_UP, look.on_fill);
         let send = send.fill(look.accent).hover(look.accent);
@@ -715,24 +722,24 @@ fn below<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
         words
     } else if draft.changing().is_some() {
         let (enter, escape) = if for_touch(look) { ("The arrow", "Cancel") } else { ("Enter", "Escape") };
-        (format!("{enter} changes the message that waits. {escape} leaves it as it was."), false)
+        (format!("{enter}: save. {escape}: leave the message as it was."), false)
     } else if s.store().works(&draft.session) {
         let does = |when| match when {
-            When::Now => "sends into the work that goes on",
-            When::Queued => "keeps the message until the work is finished",
+            When::Now => "send now",
+            When::Queued => "send when it's done",
         };
         let [enter, ctrl] = [false, true].map(|other| does(submit::when(s, &draft.session, other)));
         // On the phone there are only the buttons.
         let (first, second) = match (for_touch(look), submit::when(s, &draft.session, true)) {
             (false, _) => ("Enter", "Ctrl+Enter"),
             (true, When::Queued) => ("The arrow", "Queue"),
-            (true, When::Now) => ("The arrow", "Steer"),
+            (true, When::Now) => ("The arrow", "Send now"),
         };
         if submit::waits_for_the_end(s, &draft.session, &choice::to_send(s, &draft.session)) {
             let keeps = if submit::when(s, &draft.session, false) == When::Queued { first } else { second };
-            (format!("What you picked counts from the next turn. {keeps} keeps the message until then."), false)
+            (format!("Your choice starts with the next answer. {keeps}: send when it's done."), false)
         } else {
-            (format!("{first} {enter}. {second} {ctrl}."), false)
+            (format!("{first}: {enter}. {second}: {ctrl}."), false)
         }
     } else {
         return None;
@@ -820,7 +827,7 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             }
             match state.asked.remove(ticket) {
                 Some(Asked::Rewrite { session, written }) => {
-                    let why = format!("The message that waits wasn't changed: {}", why.words());
+                    let why = format!("The queued message wasn't changed: {}", why.words());
                     commands::put_back(s, &session, written, &why);
                 }
                 Some(Asked::Send { session, message }) => {

@@ -84,7 +84,7 @@ pub fn attach<H: TextBoxHost>(s: &mut H, session: &str, files: Vec<FileHandle>) 
 
 fn refuses<H: TextBoxHost>(s: &H, session: &str, name: &str, size: Option<u64>) -> Option<String> {
     if s.text_box().draft(session).is_some_and(|draft| draft.changing().is_some()) {
-        return Some(format!("{name} can't be added to a message that waits already. {CHANGES}"));
+        return Some(format!("{name} can't be added to a queued message. {CHANGES}"));
     }
     size.filter(|size| *size > MOST)
         .map(|_| format!("{name} is larger than 20 MB, which is the most a message can hold."))

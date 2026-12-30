@@ -193,12 +193,12 @@ fn begin<H: DuelHost>(s: &mut H, _: &mut Tx) {
     }
     let Some(form) = s.duels().start.as_ref().filter(|form| missing(form).is_none()) else { return };
     if s.store().records.offline.is_some() {
-        change(s, |form| form.problem = Some("The tracker isn't there, so nothing was started.".into()));
+        change(s, |form| form.problem = Some("The duel couldn't be saved, so nothing was started.".into()));
         return;
     }
     let records = &s.store().records;
     let Some(project) = records.project_at(&form.home).map(|record| record.id.clone()) else {
-        let why = "The tracker doesn't know this project, so nothing was started.";
+        let why = "This project isn't in the list of projects with tasks, so nothing was started.";
         change(s, |form| form.problem = Some(why.into()));
         return;
     };
@@ -319,7 +319,7 @@ pub fn hear<H: DuelHost>(s: &mut H, update: &tracker::Update) {
             let why = if there {
                 "It was started already, maybe in another window. Nothing more was started.".to_owned()
             } else {
-                format!("The tracker didn't take the duel, so nothing was started. {}", why.words())
+                format!("The duel couldn't be saved, so nothing was started. {}", why.words())
             };
             match &mut s.duels_mut().start {
                 Some(form) => form.problem = Some(why),
@@ -336,13 +336,13 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
     let form = s.duels().start.as_ref()?;
     let project = s.store().projects.name(&form.home).to_owned();
     let title = rune::text("A duel").role("heading").font(text::TITLE).color(look.text);
-    let about = "Each model does the same task, in a worktree of its own and without seeing the others. You compare the \
+    let about = "Each model does the same task, in a separate copy of the project and without seeing the others. You compare the \
                  results without knowing whose they are, and the one that you choose goes on to review.";
     let fields = [
         labeled(look, "What to do", goal(s, form)),
         labeled(look, "When it is done", check(s, form)),
         labeled(look, "Kind of work", kind(s, form)),
-        labeled(look, "What the agents may do", rights(s, form)),
+        labeled(look, "Permissions", rights(s, form)),
         // The last, because there can be many.
         labeled(look, "Models", models(s, form)),
     ];
@@ -648,10 +648,10 @@ fn may<H: DuelHost>(s: &H, form: &Form) -> El {
             "they change files by themselves, except secrets such as .env, and ask before other things"
         }
         Some(PermissionMode::AskFirst) => "they ask before commands and changes",
-        None => "what the settings allow",
+        None => "the default permissions",
     };
     let whose = if form.permissions.is_none() { "As the project's Coordinator, " } else { "" };
-    let words = format!("Rights: {whose}{does}. Role: {}.", bits::line(&form.role));
+    let words = format!("Permissions: {whose}{does}. Role: {}.", bits::line(&form.role));
     let free = mode == Some(PermissionMode::FullAccess);
     let words = rune::text(words).font(text::BODY).color(if free { look.waits } else { look.text }).wrap();
     let asked = form.too_much.filter(|asked| form.permissions != Some(*asked)).map(|asked| {

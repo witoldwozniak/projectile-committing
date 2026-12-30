@@ -305,10 +305,10 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
 pub fn unsure<H: ProjectsHost>(s: &H) -> Option<String> {
     let records = &s.store().records;
     if let Some(why) = &records.offline {
-        return Some(format!("A task may wait for you, but the work tracker doesn't say. {why}"));
+        return Some(format!("A task may need you, but the tasks can't be read. {why}"));
     }
     let heard = s.projects().asks.heard || records.iter().next().is_some();
-    (!heard).then(|| "Looking for tasks that wait for you.".to_owned())
+    (!heard).then(|| "Looking for tasks that need you.".to_owned())
 }
 
 /// The conversations in which a Worker waits for the user's answer.
@@ -344,7 +344,7 @@ pub fn without_record<H: ProjectsHost>(s: &H) -> Option<String> {
     let removed = s.projects().asks.removed.iter().filter(|home| store.records.project_at(home).is_none());
     let names: Vec<&str> = removed.map(|home| store.projects.name(home)).collect();
     let names = names.join(", ");
-    (!names.is_empty()).then(|| format!("Removed from the work tracker, so without tasks and reports: {names}."))
+    (!names.is_empty()).then(|| format!("No tasks or reports for: {names}."))
 }
 
 /// The folder of the project that a record belongs to.
@@ -448,7 +448,7 @@ fn nobody_would<H: ProjectsHost>(s: &H, home: &str, what: &str) -> Option<String
         Some(Err(why)) => Some(format!("Whether the server can {what} couldn't be read: {why}")),
         Some(Ok(catalog)) => {
             let has = |one: &types::Shortcut| one.kind == ShortcutKind::Command && one.name == REPORT;
-            let words = format!("The server can't {what}, because the team's plugin for tasks isn't there.");
+            let words = format!("The app can't {what}, because a part of it is missing.");
             (!catalog.shortcuts.iter().any(has)).then_some(words)
         }
     }
@@ -458,7 +458,7 @@ fn nobody_would<H: ProjectsHost>(s: &H, home: &str, what: &str) -> Option<String
 fn nobody_for<H: ProjectsHost>(s: &H, record: &Record, what: &str) -> Option<String> {
     match home_of(s, record) {
         Some(home) => nobody_would(s, home, what),
-        None => Some("The work tracker doesn't know the project of this task.".into()),
+        None => Some("The project of this task isn't in the list of projects with tasks.".into()),
     }
 }
 
@@ -613,7 +613,9 @@ fn without_goal(text: &str, goal: &str) -> String {
 pub fn leaves<H: ProjectsHost>(s: &H, task: &Task) -> Option<String> {
     let folder = &s.store().session(task.session.as_ref()?)?.directory;
     Some(match task.place {
-        Place::NewWorktree { .. } => format!("Its worktree stays, with what isn't committed: {folder}"),
+        Place::NewWorktree { .. } => {
+            format!("Its separate copy of the project stays, with what isn't committed: {folder}")
+        }
         Place::Folder(_) => format!("What it changed and didn't commit stays in {folder}"),
     })
 }
@@ -624,13 +626,14 @@ pub fn gives_line<H: ProjectsHost>(s: &H, task: &Task) -> El {
     let free = task.permissions == Some(PermissionMode::FullAccess);
     let mut parts =
         gives(task).into_iter().filter(|(name, _)| ["Permissions", "Role", "Model", "Place", "Check"].contains(name));
-    let (_, mode) = parts.next().expect("the permissions come first");
-    let others: Vec<String> = parts.map(|(name, words)| format!("{name}: {words}")).collect();
+    let (name, mode) = parts.next().expect("the permissions come first");
+    let others: Vec<String> =
+        parts.map(|(name, words)| format!("{}: {}", told_name(name), told(name, &words))).collect();
     row()
         .w_full()
         .flex_wrap()
         .gap(space::S)
-        .child(bits::note(look, mode).color(if free { look.waits } else { look.muted }))
+        .child(bits::note(look, told(name, &mode)).color(if free { look.waits } else { look.muted }))
         .child(bits::note(look, others.join("  ")).wrap_anywhere().shrink().min_w(0.0))
 }
 
@@ -682,7 +685,7 @@ pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
         if s.store().offline.is_some() {
             return s.say("The server can't be reached, so nobody can stop the task.".into());
         }
-        // Without the plugin the window ends its run, as the button in its conversation does. "is being stopped" stands
+        // Without the plugin the window ends its run, as the button in its conversation does. "stopping…" stands
         // there until it has ended.
         if nobody_for(s, &record, "stop tasks").is_some()
             && let Some(session) = task.session.clone()
@@ -695,6 +698,11 @@ pub fn stop<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
     settled::follow::<H>(button, key)
 }
 
+/// What is kept of what the user agreed to has these words. [`told`] says them so that they are understood.
+const SETTINGS: &str = "What the settings allow";
+const WORKTREE: &str = "A new worktree of ";
+const BRANCH: &str = ", on the branch ";
+
 /// What the task gives its agent, as its record says it, each with its name. Any agent can write an event about a task, so
 /// what one says about it can't stand in for this.
 fn gives(task: &Task) -> Vec<(&'static str, String)> {
@@ -704,7 +712,7 @@ fn gives(task: &Task) -> Vec<(&'static str, String)> {
             "It changes files by itself, except secrets such as .env, and asks before other things"
         }
         Some(PermissionMode::AskFirst) => "It asks before commands and changes",
-        None => "What the settings allow",
+        None => SETTINGS,
     };
     let model = task.model.as_ref().map(|model| {
         let effort = model.effort.as_ref().map(|effort| format!(", {effort}")).unwrap_or_default();
@@ -712,8 +720,8 @@ fn gives(task: &Task) -> Vec<(&'static str, String)> {
     });
     let place = match &task.place {
         Place::Folder(folder) => folder.clone(),
-        Place::NewWorktree { of, branch: Some(branch) } => format!("A new worktree of {of}, on the branch {branch}"),
-        Place::NewWorktree { of, branch: None } => format!("A new worktree of {of}"),
+        Place::NewWorktree { of, branch: Some(branch) } => format!("{WORKTREE}{of}{BRANCH}{branch}"),
+        Place::NewWorktree { of, branch: None } => format!("{WORKTREE}{of}"),
     };
     let all = [
         ("Permissions", Some(mode.to_owned())),
@@ -724,6 +732,32 @@ fn gives(task: &Task) -> Vec<(&'static str, String)> {
         ("Issue", task.issue.clone()),
     ];
     all.into_iter().filter_map(|(name, words)| Some((name, words?))).collect()
+}
+
+/// The name of a part of what a task gives, as the user reads it. What they agreed to is kept under the other one, which
+/// therefore never changes.
+fn told_name(part: &str) -> &str {
+    match part {
+        "Place" => "Works in",
+        "Check" => "Done when",
+        _ => part,
+    }
+}
+
+/// What a part says, as the user reads it. As above, it is kept with other words.
+fn told(part: &str, words: &str) -> String {
+    match part {
+        "Permissions" if words == SETTINGS => "Default permissions".to_owned(),
+        "Place" => match words.strip_prefix(WORKTREE) {
+            // Only what a program puts in names a branch, and always after the folder.
+            Some(of) => match of.rsplit_once(BRANCH) {
+                Some((of, branch)) => format!("A separate copy of {of} (Git worktree), on the branch {branch}"),
+                None => format!("A separate copy of {of} (Git worktree)"),
+            },
+            None => words.to_owned(),
+        },
+        _ => words.to_owned(),
+    }
 }
 
 /// All that a task says about what its agent does and may do, by the name of each part.
@@ -857,11 +891,12 @@ pub fn changed_since<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> Op
     type By<'a> = (&'static str, Option<&'a (Author, Time)>);
     let mut said: Vec<(By, Vec<String>)> = Vec::new();
     for name in differing(before, &now).into_iter().filter(|name| !fills_in(s, record, before, &now, name)) {
-        let words = |parts: &'_ BTreeMap<String, String>| parts.get(name).cloned();
+        let words = |parts: &'_ BTreeMap<String, String>| parts.get(name).map(|words| told(name, words));
         let now = words(&now).unwrap_or_else(|| "nothing".into());
+        let part = told_name(name);
         let (did, part) = match words(before) {
-            Some(was) => ("changed", format!("{name}: {now} (before: {was})")),
-            None => ("added", format!("{name}: {now}")),
+            Some(was) => ("changed", format!("{part}: {now} (before: {was})")),
+            None => ("added", format!("{part}: {now}")),
         };
         let by = (did, who.and_then(|who| who.get(name)));
         match said.iter_mut().find(|(other, _)| *other == by) {
@@ -978,7 +1013,7 @@ pub fn asked_here<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     }
     let (who, words) = match newest(s, record, task) {
         Some((asked, event)) => (name_of(s, &asked.made.by), asked_in(task, event)),
-        None => (format!("#{}", s.name(session)), "It waits for you, and didn't say why.".to_owned()),
+        None => (format!("#{}", s.name(session)), "It needs you, and didn't say why.".to_owned()),
     };
     let words = rune::text(words).selectable(true).font(text::BODY).color(look.text).wrap_anywhere();
     let about = bits::note(look, format!("{who} asks, for the task \u{201c}{}\u{201d}", task.goal));
@@ -1026,14 +1061,14 @@ pub fn card<H: ProjectsHost>(s: &H, record: &Record, task: &Task, in_thread: boo
         row().w_full().gap(space::S).items_baseline().child(name).child(words)
     };
     let free = task.permissions == Some(PermissionMode::FullAccess);
-    let mut gives = gives(task)
-        .into_iter()
-        .map(|(name, words)| line(name, words, if free && name == "Permissions" { look.waits } else { look.text }));
+    let mut gives = gives(task).into_iter().map(|(name, words)| (name, told(name, &words))).map(|(name, words)| {
+        line(told_name(name), words, if free && name == "Permissions" { look.waits } else { look.text })
+    });
     let rights = gives.next();
     let missed = settled::missed(s, &record.id);
     let missed = missed.map(|words| bits::note(look, words).color(look.waits).wrap_anywhere());
     let goes_on = goes_on(s, record, task);
-    let asks = if goes_on { "Go on like that?" } else { "Start it like that?" };
+    let asks = if goes_on { "Continue anyway?" } else { "Start this task?" };
     let title = rune::text(asks).font(text::NAME).color(look.text).nowrap().shrink_by(0.0).key("asks");
     // On a phone the buttons have no room beside it, and it must be read before they are touched.
     let group = || row().flex_wrap().max_w_full().items_center().gap(space::S);
@@ -1130,7 +1165,7 @@ pub fn start<H: ProjectsHost>(s: &H, record: &Record, task: &Task) -> El {
     let look = s.look();
     let name = match task.state {
         TaskState::Failed => "Start again",
-        TaskState::NeedsUser if task.session.is_some() => "Go on like that",
+        TaskState::NeedsUser if task.session.is_some() => "Continue",
         _ => "Start",
     };
     // The plugin for tasks gives it to an agent, and puts the session in. One that ended goes on where it was.

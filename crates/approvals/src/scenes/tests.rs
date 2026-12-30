@@ -173,15 +173,18 @@ fn an_approval_says_what_where_and_for_how_long() {
     let wanted = [
         "ls docs",
         FOLDER,
-        "this one time",
+        "wants to run a command",
+        "Every command that fits this, where * is anything:",
         "ls *",
         "Also when it writes to a file with >",
-        "For every agent in the project Lighthouse and its clones, from now on",
+        "For all agents in the project Lighthouse and its clones, from now on, also requests that are open now",
     ];
     // The recording's project has its folder's name.
     for wanted in wanted {
         assert!(words.to_lowercase().contains(&wanted.to_lowercase()), "{wanted} isn't in:\n{words}");
     }
+    // The button says that it is once, and all that it allows stands above.
+    assert!(!words.contains("this one time"), "{words}");
     let request = first(&drawn.state);
     host::click(&mut drawn, &format!("always-{request}"));
     assert_eq!(answered(&drawn), [(request, Answer::Always)]);
@@ -196,8 +199,8 @@ fn what_is_always_allowed_is_not_offered_when_nobody_knows_what_it_covers() {
         })
     };
     for (make, says) in [
-        (without_patterns as fn(Look) -> Window, "it isn't known what it would cover"),
-        (missing, "the whole call isn't known"),
+        (without_patterns as fn(Look) -> Window, "it isn't known what it would allow"),
+        (missing, "a part of the request is missing"),
     ] {
         let mut drawn = drawn(make(Look::dark()));
         let request = first(&drawn.state);
@@ -213,10 +216,11 @@ fn what_is_always_allowed_is_not_offered_when_nobody_knows_what_it_covers() {
 fn a_call_that_did_not_load_is_not_said_to_be_all() {
     let mut drawn = drawn(missing(Look::dark()));
     let words = host::words(&mut drawn);
-    for wanted in ["something may be missing", "ls docs", "Thread's folder", "also what is missing above"] {
+    for wanted in ["something may be missing", "ls docs", "In the folder", "also what is missing above, this one time"]
+    {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
-    assert!(!words.contains("Starts in") && !words.contains("What stands above"), "{words}");
+    assert!(!words.contains("Starts in"), "{words}");
 }
 
 #[test]
@@ -233,27 +237,31 @@ fn another_folder_that_a_command_reaches_is_named() {
         shell(approval, json!({"command": "ls /tmp/lamps"}));
         (approval.action, approval.resources) = ("external_directory".into(), vec!["/tmp/lamps".into()]);
     })));
-    assert!(words.contains("OpenCode asks for:") && words.lines().any(|line| line == "/tmp/lamps"), "{words}");
+    assert!(
+        words.contains("wants to go outside the project")
+            && words.contains("It is about:")
+            && words.lines().any(|line| line == "/tmp/lamps"),
+        "{words}"
+    );
 }
 
 #[test]
 fn what_will_run_always_stands_there() {
-    for (make, runs) in [(approval as fn(Look) -> Window, "ls docs"), (elsewhere, "rm -rf *")] {
-        let words = host::words(&mut drawn(make(Look::dark())));
-        let after = words.split_once("What OpenCode reads in it:").expect("it is said").1;
-        assert!(after.lines().any(|line| line == runs), "{words}");
-        assert!(!words.contains("OpenCode will run"), "{words}");
-    }
+    let words = host::words(&mut drawn(elsewhere(Look::dark())));
+    let after = words.split_once("The commands in it:").expect("it is said").1;
+    assert!(after.lines().any(|line| line == "rm -rf *"), "{words}");
+    assert!(!words.contains("This will run"), "{words}");
+    // One that is only itself stands there once.
+    assert_eq!(judged_by(&approval(Look::dark())), ["ls docs"]);
 }
 
 #[test]
 fn a_call_that_was_changed_is_not_taken_at_its_word() {
     let mut drawn = drawn(changed(Look::dark()));
     let words = host::words(&mut drawn);
-    for wanted in ["OpenCode will run this", "The agent's call:", "What OpenCode will run, this one time"] {
+    for wanted in ["This will run, which isn't", "What the agent asked for:", "What will run, this one time"] {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
-    assert!(!words.contains("What stands above"), "{words}");
     let at = |line: &str| words.lines().position(|known| known == line).unwrap_or_else(|| panic!("no {line}: {words}"));
     assert!(at("rm -rf docs") < at("ls docs"), "what will run comes first: {words}");
     assert!(drawn.find(&format!("always-{}", first(&drawn.state))).is_none());
@@ -263,10 +271,11 @@ fn a_call_that_was_changed_is_not_taken_at_its_word() {
 fn what_nobody_can_tell_for_sure_is_said_and_the_whole_call_stands_there() {
     let mut drawn = drawn(unsure(Look::dark()));
     let words = host::words(&mut drawn);
-    for wanted in ["This app can't tell for sure what of this will run", "What OpenCode reads in it, this one time"] {
+    for wanted in ["The app can't tell for certain what of this will run", "as far as the app can tell, this one time"]
+    {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
-    assert!(!words.contains("OpenCode will run") && !words.contains("What stands above"), "{words}");
+    assert!(!words.contains("This will run"), "{words}");
     let request = drawn.state.store.requests()[0].clone();
     let Ask::Approval(approval) = &request.ask else { panic!("it is an approval") };
     // All of the call and of what the harness reads in it stands there as large as a command does elsewhere.
@@ -289,7 +298,7 @@ fn a_line_that_goes_on_is_the_same_command() {
         approval.resources = vec!["ls \\\n  docs".into(), "pwd".into()];
     });
     stage.part.shown_for(TOO_SOON);
-    assert!(!host::words(&mut drawn(stage)).contains("OpenCode will run"));
+    assert!(!host::words(&mut drawn(stage)).contains("This will run"));
 }
 
 #[test]
@@ -462,7 +471,7 @@ fn a_file_shows_what_would_change() {
     assert!(words.contains("Changes: docs/guide.md (+1 -1)") && words.contains("+Bring a small lamp."), "{words}");
     assert!(!words.contains("newString"), "the change says it already");
     assert!(!words.contains("+++") && !words.contains("Index:") && !words.contains("==="), "{words}");
-    assert!(words.contains("Every use of edit, whatever it is given"));
+    assert!(words.contains("Every change to a file"));
 }
 
 #[test]
@@ -483,8 +492,13 @@ fn whatever_else_a_tool_is_given_stands_there() {
 fn what_runs_by_itself_is_not_allowed_once() {
     let mut drawn = drawn(automation(Look::dark()));
     let words = host::words(&mut drawn);
-    let wanted =
-        ["runs by itself", "Every minute", "./check-lamps.sh >> lamps.log", "Allow every run", "nobody watches"];
+    let wanted = [
+        "wants to schedule a command",
+        "Every minute",
+        "./check-lamps.sh >> lamps.log",
+        "Allow all runs",
+        "nobody watches",
+    ];
     for wanted in wanted {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
@@ -501,7 +515,7 @@ fn what_would_run_by_itself_has_to_be_known() {
     stage.hear(Update::Asked(request.clone()));
     let mut drawn = drawn(ready(stage));
     assert!(drawn.find(&format!("once-{}", request.id)).is_none());
-    assert!(host::words(&mut drawn).contains("it isn't known what it would run"));
+    assert!(host::words(&mut drawn).contains("it isn't known what would run"));
 }
 
 #[test]
@@ -991,7 +1005,7 @@ fn a_request_that_a_duel_holds_back_can_only_be_refused_and_only_when_that_lasts
     let mut drawn = drawn(held(Look::dark()));
     let request = first(&drawn.state);
     let shown = host::words(&mut drawn);
-    assert!(shown.contains("It is shown by itself") && !shown.contains("OpenCode"), "{shown}");
+    assert!(shown.contains("Hidden for a moment") && !shown.contains("OpenCode"), "{shown}");
     let refuse = format!("refuse-{request}");
     for button in ["dismiss", "send", "once", "reject", "refuse"] {
         assert!(drawn.presented(&format!("{button}-{request}")).is_none(), "{button}");
@@ -1200,10 +1214,10 @@ fn went_on(drawn: &Runtime<Window>) -> Vec<(String, Option<String>, bool)> {
 fn a_used_up_limit_is_asked_about_once_for_all_threads() {
     let mut drawn = drawn(used_up(Look::dark()));
     let words = host::words(&mut drawn);
-    for wanted in ["Claude: the limit “5 hours” is used up", "It renews", "3 threads stopped", "Costs money"] {
+    for wanted in ["Claude: the limit “5 hours” is used up", "It resets", "3 threads stopped", "Costs money"] {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
-    assert!(!words.contains("Go on now with Large\nGo on now with Large"));
+    assert!(!words.contains("Continue now with Large\nContinue now with Large"));
     assert!(drawn.find(&format!("way-{LIMIT}-claude/large")).is_none(), "the limit stops this one");
     assert_eq!(went_on(&drawn), []);
     host::click(&mut drawn, &format!("go-on-{LIMIT}"));
@@ -1247,7 +1261,7 @@ fn a_click_right_after_the_question_about_a_limit_appeared_is_ignored() {
 fn each_thread_can_go_on_in_its_own_way() {
     let mut drawn = drawn(used_up_each(Look::dark()));
     let words = host::words(&mut drawn);
-    assert!(words.contains("1 thread waits for the limit, 2 threads go on now. 1 thread costs money"), "{words}");
+    assert!(words.contains("1 thread waits for the limit, 2 threads continue now. 1 thread costs money"), "{words}");
     host::click(&mut drawn, &format!("go-on-{LIMIT}"));
     let expected = [
         ("ses_maps".to_owned(), None, true),
@@ -1273,7 +1287,7 @@ fn a_limit_that_nobody_knows_the_end_of_is_never_waited_for_unasked() {
     let known = stage.store.clone();
     let mut unknown = drawn(ready(stage));
     let words = host::words(&mut unknown);
-    assert!(words.contains("Choose how they go on") && words.contains("It isn't known when it renews"), "{words}");
+    assert!(words.contains("Choose how they continue") && words.contains("It isn't known when it resets"), "{words}");
     host::click(&mut unknown, &format!("go-on-{LIMIT}"));
     assert_eq!(went_on(&unknown), []);
 
@@ -1282,7 +1296,7 @@ fn a_limit_that_nobody_knows_the_end_of_is_never_waited_for_unasked() {
     stage.store = known;
     stage.hear(Update::Limits(plans));
     let words = host::words(&mut drawn(ready(stage)));
-    assert!(words.contains("It renews") && !words.contains("It isn't known"), "{words}");
+    assert!(words.contains("It resets") && !words.contains("It isn't known"), "{words}");
 }
 
 #[test]
@@ -1292,7 +1306,7 @@ fn a_banked_reset_is_mentioned() {
     let mut plans = stage.store.plans.clone().unwrap();
     plans.iter_mut().find(|plan| plan.provider == "claude").unwrap().resets = Some(vec![types::BankedReset { until }]);
     stage.hear(Update::Limits(plans));
-    assert!(host::words(&mut drawn(stage)).contains("You have a banked reset"));
+    assert!(host::words(&mut drawn(stage)).contains("You have a saved reset"));
 }
 
 #[test]
@@ -1354,13 +1368,13 @@ fn a_change_that_is_only_partly_there_cannot_be_allowed_unawares() {
         drawn.state.part.shown_for(TOO_SOON);
         let words = host::words(&mut drawn);
         for wanted in [
-            "Only the first 168 KB of the change to docs/rooms.md stand here. In all it adds 41000 lines and removes 12.",
-            "The whole change, this one time, also what isn't shown",
-            "Not offered here: only a part of the change is shown",
+            "Only the first 168 KB of the change to docs/rooms.md are shown here. In all, it adds 41000 lines and removes 12.",
+            "The whole change, also what isn't shown, this one time",
+            "Not offered: only a part of the change is shown",
         ] {
             assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
         }
-        assert!(!words.contains("in all") && !words.contains("What stands above"), "{words}");
+        assert!(!words.contains("in all"), "{words}");
         let request = first(&drawn.state);
         assert!(drawn.find(&format!("always-{request}")).is_none());
         assert!(words.lines().any(|line| line == "More below, scroll to read it · 5001 lines here"), "{words}");
@@ -1448,9 +1462,9 @@ fn a_change_that_would_undo_another_can_only_be_allowed_knowingly() {
     let words = host::words(&mut drawn);
     for wanted in [
         "docs/guide.md was changed after the agent asked, so nothing was done yet. Allowing undoes that change.",
-        "What stands above. It undoes what changed in docs/guide.md since",
-        "This card changed: more is known now. Read it again.",
-        "Not offered here: a file was changed after the agent asked",
+        "The change above. It undoes what was changed in docs/guide.md since",
+        "This request has changed: more is known now. Read it again.",
+        "Not offered: a file was changed after the agent asked",
     ] {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
@@ -1498,13 +1512,13 @@ fn a_change_that_is_whole_after_all_is_shown_as_whole() {
     stage.hear(Update::Asked(request.clone()));
     let mut drawn = drawn(ready(stage));
     let words = host::words(&mut drawn);
-    assert!(!words.contains("Only the first") && words.contains("What stands above, this one time"), "{words}");
+    assert!(!words.contains("Only the first") && !words.contains("this one time"), "{words}");
     assert!(drawn.find(&format!("always-{}", request.id)).is_some());
 }
 
 #[test]
 fn a_change_that_nobody_can_see_is_told() {
-    let says = "In guide.md only spaces, tabs or the ends of lines change.";
+    let says = "In guide.md, only spaces, tabs or line ends change.";
     for (lines, end) in [
         ("-a\r\n+a\n", "-a⟨1 CR⟩"),
         ("-a\n+a   \n", "+a⟨3 spaces⟩"),
@@ -1567,33 +1581,33 @@ fn indentation_that_the_harness_leaves_out_stands_there() {
     let words = |parts: &[(&str, &str, &str)], end: &str| judged_by(&patched(parts, end)).join("\n");
     let left_out = words(&[("a.py", shown, deep)], END);
     let at = |wanted: &str| left_out.lines().position(|line| line == wanted).unwrap_or_else(|| panic!("{left_out}"));
-    let says = at("OpenCode leaves out some of the indentation here. The patch itself stands below.");
+    let says = at("Some of the indentation is missing here. The agent's own patch is below.");
     assert!(says < at("+    on()") && at("+    on()") < at("+        on()"), "{left_out}");
     // The same line without it, in another file or in this one, hides nothing.
     let other = ("b.py", "+    on()\n", "+    on()\n");
     let twice = format!("{deep}@@\n-    on()\n+    on()\n");
     for parts in [[("a.py", shown, deep), other], [other, ("a.py", shown, &twice)]] {
-        assert!(words(&parts, END).contains("leaves out some of the indentation"), "{parts:?}");
+        assert!(words(&parts, END).contains("ome of the indentation is missing"), "{parts:?}");
     }
     // OpenCode takes a line that starts with `+++` for the head of a file, and leaves it as it is.
     let headlike = words(&[("a.py", " if lamp:\n+++0\n+    on()\n", "     if lamp:\n+++0\n+        on()\n")], END);
-    assert!(headlike.contains("leaves out some of the indentation"), "{headlike}");
+    assert!(headlike.contains("ome of the indentation is missing"), "{headlike}");
     // It leaves it only where the agent wrote it without indentation. Otherwise it is a line like any other.
     let deep = "-        i++;\n+        ++i;\n";
     let counted = words(&[("a.c", "-i++;\n+++i;\n", deep)], END);
-    assert!(counted.contains("leaves out some of the indentation"), "{counted}");
+    assert!(counted.contains("ome of the indentation is missing"), "{counted}");
     // It can have been either of the two, so it's said.
     let either = words(&[("a.c", "-i++;\n+++i;\n", &format!("{deep}+++i;\n"))], END);
-    assert!(either.contains("leaves out some of the indentation"), "{either}");
+    assert!(either.contains("ome of the indentation is missing"), "{either}");
     // And it proves nothing against what another line shows.
     let shown = " if lamp:\n+++i\n+    on()\n";
     let beside = words(&[("a.py", shown, "     if lamp:\n+++i\n+  ++i\n+        on()\n")], END);
-    assert!(beside.contains("leaves out some of the indentation"), "{beside}");
+    assert!(beside.contains("ome of the indentation is missing"), "{beside}");
     let flat = words(&[("a.c", "-i++;\n+++i;\n", "-i++;\n+++i;\n")], END);
     assert!(!flat.contains("indentation"), "{flat}");
     // A line that isn't in the patch at all: nobody can tell.
     let unknown = words(&[("a.py", "+    on()\n", "+off()\n")], END);
-    assert!(unknown.contains("may leave out some of the indentation"), "{unknown}");
+    assert!(unknown.contains("ome of the indentation may be missing"), "{unknown}");
     let whole = words(&[("a.py", shown, shown), other], END);
     assert!(!whole.contains("indentation"), "{whole}");
     // Of a very long patch only the beginning comes here. What is there can be compared, and the last part can't.
@@ -1601,14 +1615,15 @@ fn indentation_that_the_harness_leaves_out_stands_there() {
     change_approval(&mut stage, |approval| approval.input_cut = true);
     let begun = judged_by(&stage).join("\n");
     assert!(
-        begun.contains("may leave out some of the indentation") && begun.contains("The beginning of the patch"),
+        begun.contains("ome of the indentation may be missing")
+            && begun.contains("The beginning of the agent's own patch"),
         "{begun}"
     );
     // What there is of the last part proves nothing: the same line can follow without the indentation.
     let mut stage = patched(&[("a.py", "+    on()\n", "+        on()\n")], "");
     change_approval(&mut stage, |approval| approval.input_cut = true);
     let begun = judged_by(&stage).join("\n");
-    assert!(begun.contains("may leave out some of the indentation"), "{begun}");
+    assert!(begun.contains("ome of the indentation may be missing"), "{begun}");
 }
 
 /// OpenCode calls a file new also when it is there, and names one that a patch changes by its full path.
@@ -1656,7 +1671,7 @@ fn where_a_change_breaks_off_is_said_at_that_place() {
     let words = judged_by(&stage).join("\n");
     let at =
         |wanted: &str| words.lines().position(|line| line == wanted).unwrap_or_else(|| panic!("{wanted}: {words}"));
-    let breaks = |path: &str| at(&format!("Here the change to {path} breaks off. The rest of it isn't shown."));
+    let breaks = |path: &str| at(&format!("The rest of the change to {path} isn't shown."));
     assert!(at("+2") < breaks("a.md") && breaks("a.md") < at("Changes: b.md (+1 -0)"), "{words}");
     assert!(at("+4") < breaks("c.md") && !words.contains("the change to b.md"), "{words}");
 }
@@ -1752,11 +1767,11 @@ fn whatever_is_only_partly_there_is_named() {
 /// What the agent wrote can come here without its end. That matters only when no change says the same.
 #[test]
 fn what_is_missing_of_the_agents_words_is_told_when_nothing_else_says_it() {
-    let says = "Only the beginning of what the agent gives to the tool stands here.";
+    let says = "Only the beginning of the request is shown here.";
     let mut stage = file(Look::dark());
     change_approval(&mut stage, |approval| approval.input_cut = true);
     let words = host::words(&mut drawn(stage));
-    assert!(!words.contains(says) && words.contains("What stands above, this one time"), "{words}");
+    assert!(!words.contains(says) && !words.contains("this one time"), "{words}");
     let mut stage = file(Look::dark());
     change_approval(&mut stage, |approval| {
         approval.input_cut = true;
@@ -1919,7 +1934,7 @@ fn nothing_runs_out_of_a_card_on_a_phone_with_large_letters() {
 fn the_name_of_the_tool_is_in_sight_on_a_phone_with_large_letters() {
     let drawn = in_window(long(Look::dark().for_touch()), (375.0 / 1.6, 900.0 / 1.6));
     let all = drawn.elements();
-    let tool = all.iter().find(|one| one.text.as_deref() == Some("shell")).expect("it is named");
+    let tool = all.iter().find(|one| one.text.as_deref() == Some("wants to run a command")).expect("it is named");
     assert!(tool.visible[3] >= tool.rect[3] - 1.0, "{:?} of {:?}", tool.visible, tool.rect);
 }
 
@@ -1990,7 +2005,7 @@ fn less_indentation_than_the_agent_wrote_is_always_said() {
         let text = |lines: &[String]| lines.iter().map(|line| format!("{line}\n")).collect::<String>();
         let part = ("a.c", &*text(&shown), &*text(&written));
         let words = judged_by(&patched(&[part], "*** End Patch")).join("\n");
-        let says = words.contains("leaves out some of the indentation");
+        let says = words.contains("ome of the indentation is missing");
         assert!(says || !hides, "{written:#?}\nis shown as {shown:#?}\nand the card says\n{words}");
         left_out += usize::from(hides);
         whole += usize::from(!says);

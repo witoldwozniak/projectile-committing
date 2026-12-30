@@ -3,7 +3,7 @@
 What each area of the window does today. What the app is and how to install it is in the [README](../README.md), and what it should
 become in the [plan](plan.md).
 
-- **Home.** It opens on what waits for you in any project (approvals and questions), then has a card for each project
+- **Home.** It opens on what needs you in any project (approvals and questions), then has a card for each project
   with what goes on in each: what's working, what stopped with an error, new replies, and what you wrote and didn't
   send. The overview below them says in a few sentences how each project stands. A model writes it from what the project's
   agents reported, with the model that those agents use, while you look at Home and there is something new, or only when you

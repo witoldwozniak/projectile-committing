@@ -76,7 +76,7 @@ something done with a message. That is in `delivery.json` too, so a restart does
 - Nothing is decided before the harness told of its conversations, because what the user did there isn't known until then.
 
 Beyond the limit the letters are kept and the user is asked, with a notification that has two buttons, and with a note with
-`choices` in every window, whatever the settings for notifications are. "Let them go on" sends them. "Stop" drops them, and
+`choices` in every window, whatever the settings for notifications are. "Let them continue" sends them. "Stop them" drops them, and
 all that follow until the user does something in one of the conversations.
 
 From one agent to one conversation 20 letters are kept. Of the ones after them only the number is, and the agent gets it in
