@@ -30,7 +30,7 @@ pub fn scenes() -> Vec<Scene> {
     let scene = |name, about, size, make| Scene::new(name, about, size, make, draw);
     let large = |name, about, size, make| Scene::new(name, about, size, make, draw_large);
     vec![
-        scene("approvals/approval", "A tool that asks before it runs", (760.0, 360.0), approval),
+        scene("approvals/approval", "A tool that asks before it runs", (760.0, 420.0), approval),
         scene("approvals/approval-narrow", "The same in a narrow column", (320.0, 470.0), approval),
         scene("approvals/approval-long", "A script that doesn't fit says so", (760.0, 460.0), long),
         scene("approvals/approval-missing", "The whole call didn't load", (760.0, 300.0), missing),
@@ -51,13 +51,13 @@ pub fn scenes() -> Vec<Scene> {
         scene("approvals/automation", "Something that runs by itself from then on", (760.0, 340.0), automation),
         scene("approvals/approval-low", "In a low window what is above the buttons scrolls", (760.0, 240.0), low),
         scene("approvals/approval-lowest", "Or all of it, and the buttons come last", (320.0, 160.0), lowest),
-        scene("approvals/question-one", "A question with one answer", (760.0, 300.0), one_answer),
-        scene("approvals/question-several", "A question with several answers", (760.0, 300.0), several_answers),
+        scene("approvals/question-one", "A question with one answer", (760.0, 350.0), one_answer),
+        scene("approvals/question-several", "A question with several answers", (760.0, 350.0), several_answers),
         scene("approvals/questions-narrow", "Two questions at once in a narrow column", (320.0, 520.0), question),
         scene("approvals/questions-touch", "The same for a finger", (390.0, 700.0), touched),
         scene("approvals/held", "One that a duel holds back for a moment", (760.0, 200.0), held),
         scene("approvals/held-long", "The same when that lasts too long", (760.0, 260.0), held_long),
-        scene("approvals/two", "Two that wait at once, one of them a thread's", (760.0, 360.0), two),
+        scene("approvals/two", "Two that wait at once, one of them a thread's", (760.0, 420.0), two),
         scene("approvals/used-up", "A used-up limit with three threads behind it", (760.0, 600.0), used_up),
         scene("approvals/used-up-each", "Each thread goes on in its own way", (760.0, 600.0), used_up_each),
         scene("approvals/used-up-narrow", "The same in a narrow column", (320.0, 680.0), used_up_each),

@@ -301,7 +301,7 @@ fn what_can_be_opened_stands_in_the_middle_of_an_empty_display() {
             ends.reduce(if end { f32::max } else { f32::min }).unwrap()
         };
         let (left, right) = (edge(0, false), size.0 - edge(0, true));
-        let (top, bottom) = (edge(1, false) - 41.0, size.1 - edge(1, true));
+        let (top, bottom) = (edge(1, false) - look::size::HEADING - look::size::LINE, size.1 - edge(1, true));
         assert!((left - right).abs() < 2.0 && (top - bottom).abs() < 2.0, "{left} {right}, {top} {bottom}");
     }
 }
@@ -1793,8 +1793,8 @@ fn changes_with_hidden_characters_say_so_and_the_words_wrap() {
     assert!(says.contains("Characters that you can't see are on line 1 of src/lamp.rs."), "{says}");
     let (x, y) = drawn.find("warning").unwrap();
     // Its middle is lower than that of a single line would be.
-    let top = look::size::HEADING * 2.0;
-    assert!(x < 480.0 && y > top + 14.0, "{y}");
+    let top = look::size::HEADING + look::size::ROW + look::space::XS;
+    assert!(x < 480.0 && y > top + look::text::SMALL.line_px(), "{y}");
 }
 
 #[test]
@@ -2511,10 +2511,10 @@ fn the_lines_of_code_are_written_down_where_they_are_drawn() {
     assert!(matches!(&shown.views[0].what, pointing::What::File { path } if path == "docs/guide.md"));
     let (path, rows) = lines(&shown);
     assert_eq!((path, rows[0].line, rows.len()), ("src/lamp.rs", 1, 27));
-    // Measured in the picture of the scene `display/split`: the sixth line has its middle at 188.
+    // Measured in the picture of the scene `display/split`: the sixth line has its middle at 205.
     let middle = (rows[5].top + rows[5].bottom) / 2.0;
-    assert!((middle - 188.0).abs() < 2.0, "{middle}");
-    assert!((rows[5].bottom - rows[5].top - 19.0).abs() < 0.5);
+    assert!((middle - 205.0).abs() < 2.0, "{middle}");
+    assert!((rows[5].bottom - rows[5].top - 20.0).abs() < 0.5);
     let pointing::What::Lines { words, .. } = &shown.views[1].what else { panic!() };
     assert_eq!(words.lines().nth(5), Some("const TURN: Duration = Duration::from_secs(12);"));
 }

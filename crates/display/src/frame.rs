@@ -290,7 +290,7 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         .no_focus_ring()
         .h_full()
         .shrink_by(0.0)
-        .max_w(200.0)
+        .max_w(230.0)
         .min_w(64.0)
         .fill(ground)
         .hover(if open { look.chat } else { look.selected })
