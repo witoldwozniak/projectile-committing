@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -216,7 +216,7 @@ fn window(token: Option<&str>, password: Option<&str>) -> std::process::Command 
 }
 
 fn ask_team(control: &Path, request: &serde_json::Value) -> io::Result<()> {
-    let mut team = UnixStream::connect(control)?;
+    let mut team = sockets::connect(control)?;
     team.set_read_timeout(Some(PATIENCE * 10))?;
     team.write_all(format!("{request}\n").as_bytes())?;
     let mut answer = String::new();
@@ -239,7 +239,7 @@ pub fn listen(
     // A crash leaves it behind.
     fs::remove_file(&path).ok();
     let failed = |problem| format!("{} can't be opened: {problem}", path.display());
-    let listener = UnixListener::bind(&path).map_err(failed)?;
+    let listener = sockets::bind(&path).map_err(failed)?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(failed)?;
     let open: Arc<Mutex<HashMap<Who, UnixStream>>> = Arc::default();
     let all = open.clone();
@@ -295,7 +295,7 @@ impl Connection {
         silence: Duration,
         tell: impl Fn(Option<Told>) + Send + 'static,
     ) -> io::Result<Connection> {
-        let stream = UnixStream::connect(folder.join(SOCKET))?;
+        let stream = sockets::connect(&folder.join(SOCKET))?;
         stream.set_read_timeout(Some(silence))?;
         stream.set_write_timeout(Some(PATIENCE))?;
         let read = stream.try_clone()?;
@@ -346,6 +346,8 @@ impl Drop for Connection {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::channel;
+
+    use std::os::unix::net::UnixListener;
 
     use super::*;
     use crate::files::tests::nowhere;

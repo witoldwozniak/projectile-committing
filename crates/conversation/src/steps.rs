@@ -7,7 +7,6 @@ use rune_kit::diff::{DiffState, DiffView};
 use rune_theme_opencode::icons as shared;
 use types::{Attachment, Change, FileLinks, Item, Step, StepState, Store};
 
-use crate::bounds;
 use crate::page::Goes;
 use crate::state::{Attached, draws_picture};
 use crate::view::{Drawing, fold};
@@ -113,7 +112,7 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &
         step.changes.iter().fold((0, 0), |(added, removed), change| (added + change.added, removed + change.removed));
     let runs = goes == Goes::Runs;
     let open = room.is_open(&key);
-    let words = bounds::plain(&words(s.store(), step, goes));
+    let words = look::plain(&words(s.store(), step, goes));
     let line = row()
         .key(key.clone())
         .role("button")
@@ -140,7 +139,7 @@ pub(crate) fn step<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &
     let why = step.error.as_deref().filter(|_| !open && goes != Goes::Stopped).and_then(|error| error.lines().next());
     let why = why.map(str::to_owned).or_else(|| ours::falls_short(step).filter(|_| !open));
     let why = why.map(|why| {
-        let why = rune::text(bounds::plain(&why)).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
+        let why = rune::text(look::plain(&why)).font(text::SMALL).color(look.muted).selectable(true).wrap_anywhere();
         row().w_full().pl(space::XS + size::SMALL_SIGN + space::S).child(why.shrink().min_w(0.0))
     });
     let inside = room.draws(&key).then(|| details(s, d, reply, step, &key));
@@ -180,8 +179,7 @@ fn details<H: ConversationHost>(s: &H, d: &Drawing, reply: &str, step: &Step, ke
     for (at, (label, words)) in says.into_iter().enumerate() {
         // In a column of its own no word of an agent can stand where the labels are.
         let label = rune::text(label).font(text::SMALL).color(look.muted).nowrap().w(LABELS).shrink_by(0.0);
-        let words =
-            rune::text(bounds::plain(words)).font(text::SMALL).color(look.text).selectable(true).wrap_anywhere();
+        let words = rune::text(look::plain(words)).font(text::SMALL).color(look.text).selectable(true).wrap_anywhere();
         let line = row().key(format!("{key}-says-{at}")).w_full().gap(space::S).items_start();
         parts.push(line.child(label).child(words.grow(1.0).min_w(0.0)));
     }
@@ -328,7 +326,7 @@ fn code(look: &Look, key: &str, words: &str) -> El {
     };
     let more = (left > 0)
         .then(|| rune::text(format!("{left} lines before these are left out")).font(text::SMALL).color(look.muted));
-    let words = rune::text(bounds::plain(&shown)).font(text::CODE).color(look.text).selectable(true).wrap_anywhere();
+    let words = rune::text(look::plain(&shown)).font(text::CODE).color(look.text).selectable(true).wrap_anywhere();
     col()
         .key(key.to_owned())
         .w_full()

@@ -5,7 +5,7 @@ import { noDownload } from "../needs.ts"
 import { Problem } from "../problem.ts"
 import type { At, Row, State } from "./rows.ts"
 
-interface Program {
+export interface Program {
 	/** What the app starts. */
 	program: string
 	/** In words for the user. */
@@ -48,7 +48,7 @@ function missing(at: At, programs: Program[]) {
 	return { gone, packages }
 }
 
-function check(at: At, programs: Program[]): State {
+export function check(at: At, programs: Program[]): State {
 	const { gone, packages } = missing(at, programs)
 	if (gone.length === 0) return { state: "there" }
 	const lacks: State = { state: "missing", says: `Missing: ${gone.map(({ is }) => is).join(", ")}.` }
@@ -66,7 +66,7 @@ function check(at: At, programs: Program[]): State {
 	}
 }
 
-async function install(at: At, programs: Program[], say: (line: string) => void) {
+export async function install(at: At, programs: Program[], say: (line: string) => void) {
 	// What is missing now, and not what was when the row was drawn.
 	if (check(at, programs).button === undefined) return
 	// Only the desktop asks, in its own dialog, and never a terminal that the app may have been started from.

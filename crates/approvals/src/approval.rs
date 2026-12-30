@@ -74,7 +74,9 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     // The agent's own words for it, below what will run and quieter. They must not pass for the app's: whoever talked the agent into
     // something wrote them too.
     if let Some(title) = title(approval) {
-        let says = card::note(look, format!("The agent says: “{}”", card::plain(title)));
+        // One of its own marks would end the quote, and what comes after that would read as the app's words.
+        let title = card::plain(title).replace(['"', '“', '”', '„', '‟', '«', '»', '＂', '″', '〞', '〝', '〟'], "'");
+        let says = card::note(look, format!("The agent says: “{title}”"));
         card.add(says.max_lines(2).shrink_by(0.0));
     }
 

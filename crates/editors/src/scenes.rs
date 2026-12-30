@@ -267,6 +267,30 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_that_is_pasted_into_a_document_doesn_t_vanish_without_a_word() {
+        const PNG: &str =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let png = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, PNG).unwrap();
+        let image = rune::ClipboardImage::from_png(png).unwrap();
+        for (content, says) in [
+            (rune::ClipboardContent::new("").with_image(image.clone()), true),
+            // A table from a spreadsheet comes with a picture of it, too.
+            (rune::ClipboardContent::new("words").with_image(image), false),
+            (rune::ClipboardContent::new("words"), false),
+        ] {
+            let mut drawn = host::draw(opened(Look::dark(), DOC, "one\n"), SIZE, doc);
+            host::click(&mut drawn, &on("text"));
+            press(&mut drawn, Key::Command('v'), true);
+            for asked in drawn.take_clipboard_read_requests() {
+                drawn.complete_clipboard_read(asked.id, content.clone());
+            }
+            drawn.frame(1.0 / 60.0);
+            let said = |done: &host::Done| matches!(done, host::Done::Said(words) if words.contains("picture"));
+            assert_eq!(drawn.state.done.iter().any(said), says, "{:?}", drawn.state.done);
+        }
+    }
+
+    #[test]
     fn a_task_is_ticked_where_it_reads() {
         let mut stage = opened(Look::dark(), DOC, "ä\n\n- [ ] one\n- [ ] two\n");
         stage.part.docs.values_mut().for_each(docs::Doc::read);
@@ -289,6 +313,27 @@ mod tests {
         press(&mut drawn, Key::End, true);
         press(&mut drawn, Key::Text("!".into()), false);
         press(&mut drawn, Key::Text("z".into()), true);
+        press(&mut drawn, Key::Text("z".into()), true);
+        assert_eq!(text(&drawn), "one");
+    }
+
+    #[test]
+    fn there_is_nothing_to_take_back_in_a_document_that_opens_after_it_was_repaired() {
+        let mut stage = Stage::new(State::default(), Look::dark(), &[], Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+        open(&mut stage, FOLDER, DOC, &mut Tx::default());
+        let last = stage.done.iter().rposition(|done| matches!(done, host::Done::Sent(Command::Read { .. })));
+        let ticket = types::Ticket(last.expect("a file was read") as u64 + 1);
+        let data = Some(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [0xff, 0xfe, 0x00]));
+        let file = Attachment { data, ..Attachment::default() };
+        hear(&mut stage, &Update::File { ticket, file, version: "odd".into() }, &mut Tx::default());
+        assert!(matches!(stage.part.file(FOLDER, DOC).unwrap().stands(), Stands::Shut(_)));
+        poll(&mut stage, &mut Tx::default());
+        let changed = Update::FileChanged { directory: FOLDER.into(), path: DOC.into() };
+        hear(&mut stage, &changed, &mut Tx::default());
+        poll(&mut stage, &mut Tx::default());
+        arrives(&mut stage, "one");
+        let mut drawn = host::draw(stage, SIZE, doc);
+        host::click(&mut drawn, &on("text"));
         press(&mut drawn, Key::Text("z".into()), true);
         assert_eq!(text(&drawn), "one");
     }

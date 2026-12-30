@@ -90,7 +90,7 @@ pub fn access(folder: &Path) -> Result<Option<Access>, String> {
 }
 
 fn found(folder: &Path) -> Result<Access, String> {
-    access(folder)?.ok_or_else(|| "The tracker isn't there yet.".to_owned())
+    access(folder)?.ok_or_else(|| "The part of the app that keeps tasks isn't there yet.".to_owned())
 }
 
 /// The real one.
@@ -125,11 +125,11 @@ fn listen(folder: &Path, tell: &impl Fn(News)) -> Result<std::convert::Infallibl
     let get = |path: &str| {
         let (line, health) = http::open(&access).map_err(|broken| broken.to_string())?;
         let health: Health = serde_json::from_str(&health)
-            .map_err(|problem| format!("The tracker's version of the format can't be read: {problem}"))?;
+            .map_err(|problem| format!("The part of the app that keeps tasks can't be read: {problem}"))?;
         if health.format != FORMAT {
             let theirs = health.format;
             return Err(format!(
-                "The tracker speaks version {theirs} of the format, and this program version {FORMAT}."
+                "The part of the app that keeps tasks is of another version (format {theirs}, and here {FORMAT}). Close the app and open it again."
             ));
         }
         let answer = line.call(&access.tokens.delivery, "GET", path, "").map_err(|broken| broken.to_string())?;
@@ -137,18 +137,20 @@ fn listen(folder: &Path, tell: &impl Fn(News)) -> Result<std::convert::Infallibl
             200 => Ok(answer),
             status => {
                 let why = answer.text().unwrap_or_default();
-                Err(format!("The tracker answered {status} to {path}: {why}"))
+                Err(format!("The part of the app that keeps tasks answered {status} to {path}: {why}"))
             }
         }
     };
-    let text = get("/v1/records")?.text().map_err(|problem| format!("The tracker went away: {problem}"))?;
+    let text = get("/v1/records")?
+        .text()
+        .map_err(|problem| format!("The part of the app that keeps tasks went away: {problem}"))?;
     let list: List =
-        serde_json::from_str(&text).map_err(|problem| format!("The tracker's list can't be read: {problem}"))?;
+        serde_json::from_str(&text).map_err(|problem| format!("The saved tasks can't be read: {problem}"))?;
     let records = list.records.into_iter().filter_map(|record| read(record, tell)).collect();
     tell(News::All { history: list.history, revision: list.revision, records });
 
     for line in get(&format!("/v1/changes?after={}", list.revision))?.lines() {
-        let line = line.map_err(|problem| format!("The tracker went away: {problem}"))?;
+        let line = line.map_err(|problem| format!("The part of the app that keeps tasks went away: {problem}"))?;
         // Each change is one line. The others are its number, its name and comments.
         let Some(change) = line.strip_prefix("data: ") else { continue };
         let changed: Changed =
@@ -159,7 +161,7 @@ fn listen(folder: &Path, tell: &impl Fn(News)) -> Result<std::convert::Infallibl
             tell(News::Changed { revision: changed.revision, id: changed.id, record });
         }
     }
-    Err("The tracker went away.".into())
+    Err("The part of the app that keeps tasks went away.".into())
 }
 
 /// One record that can't be read doesn't hide the others. A kind that is newer than this program is none of its business.
@@ -171,7 +173,10 @@ fn read(record: Value, tell: &impl Fn(News)) -> Option<Record> {
     match serde_json::from_value(record) {
         Ok(record) => Some(record),
         Err(problem) => {
-            tell(News::Unreadable { why: format!("The tracker's record {id} can't be read: {problem}"), id });
+            tell(News::Unreadable {
+                why: format!("One of the saved tasks or notes can't be read, {id}: {problem}"),
+                id,
+            });
             None
         }
     }
@@ -196,7 +201,10 @@ fn put(folder: &Path, id: &str, save: &Save) -> Result<(), (String, bool)> {
     match answer.status {
         200 => Ok(()),
         // `failed` or `unsure`: not saved, or not known to be safe on the disk.
-        status => Err((format!("The tracker answered {status}: {}", answer.text().unwrap_or_default()), status >= 500)),
+        status => Err((
+            format!("The part of the app that keeps tasks answered {status}: {}", answer.text().unwrap_or_default()),
+            status >= 500,
+        )),
     }
 }
 
@@ -350,7 +358,7 @@ mod tests {
             }
         });
         let Err(why) = listen(&folder, &|news| panic!("{news:?}"));
-        assert!(why.contains("version 2"), "{why}");
+        assert!(why.contains("(format 2, and here 1)"), "{why}");
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -360,7 +368,10 @@ mod tests {
         let folder = nowhere();
         let (tell, told) = mpsc::channel();
         let mut tracker = connect(folder.clone(), move |news| drop(tell.send(news)));
-        assert_eq!(told.recv_timeout(LONG), Ok(News::Offline("The tracker isn't there yet.".into())));
+        assert_eq!(
+            told.recv_timeout(LONG),
+            Ok(News::Offline("The part of the app that keeps tasks isn't there yet.".into()))
+        );
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut access = example("access.json")["file"].take();
         access["url"] = format!("http://{}", listener.local_addr().unwrap()).into();

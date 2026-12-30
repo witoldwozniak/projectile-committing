@@ -77,6 +77,8 @@ pub struct State {
     turn: u64,
     /// The turn whose frame [`poll`] waits for.
     awaited: Option<u64>,
+    /// When and where the last click was, and whether it is the next one of a double click.
+    clicked: Option<(Instant, [f32; 2], bool)>,
     /// Where the clock stands, in a test that moves it.
     time: Option<Instant>,
 }
@@ -100,6 +102,8 @@ struct Stands {
     since: Option<Instant>,
     /// What to say when it changed while it stood there.
     changed: Option<&'static str>,
+    /// A card stood there a moment ago, and what stands there now takes no click yet: see [`after`].
+    follows: bool,
 }
 
 /// What stands in a session from now on, as in [`Stands`].
@@ -110,6 +114,10 @@ struct New {
     outdated: Outdated,
 }
 
+/// So far apart, two clicks are still at the same spot.
+const SAME_SPOT: f32 = 8.0;
+/// No two clicks come this close behind each other.
+const ONE_CLICK: Duration = Duration::from_millis(10);
 /// Nothing that a duel holds back should take as long as this. Then it can be refused.
 const LASTS: Duration = Duration::from_secs(10);
 const MORE: &str = "This request has changed: more is known now. Read it again.";
@@ -208,6 +216,19 @@ impl State {
         }
     }
 
+    /// Somebody clicked at `at` in the window.
+    fn clicks(&mut self, session: &str, at: [f32; 2]) {
+        let now = self.now();
+        let near = |[x, y]: [f32; 2]| (x - at[0]).abs() <= SAME_SPOT && (y - at[1]).abs() <= SAME_SPOT;
+        let again = self.clicked.filter(|(_, there, _)| near(*there)).is_some_and(|(when, _, again)| {
+            // Each chat on screen hears of the same click.
+            let same = now.saturating_duration_since(when) < ONE_CLICK;
+            if same { again } else { now < when + TOO_SOON }
+        });
+        self.clicked = Some((now, at, again));
+        self.hurried(session);
+    }
+
     /// The place of `session` has this top and height in the window. Its card stands at its end. When that moves, because
     /// something below it came, went or got another height, a click that was meant for what lay there could hit the card. So the
     /// time begins anew.
@@ -251,8 +272,7 @@ impl State {
     }
 
     /// For tests: moves the clock that [`Self::shown_for`] stopped.
-    #[cfg(test)]
-    fn pass(&mut self, time: Duration) {
+    pub fn pass(&mut self, time: Duration) {
         self.time = Some(self.time.expect("the clock was stopped") + time);
     }
 
@@ -498,6 +518,39 @@ pub fn threads<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Optio
 /// So many threads that wait are in sight at once.
 const LINES: f32 = 3.5;
 
+/// Whether a card stands in the text box's place in `session`, or did a moment ago. Then nothing around it may glide: a button
+/// must not pass under the pointer on its way.
+pub fn holds_still<H: ApprovalsHost>(s: &H, session: &str) -> bool {
+    s.approvals().places.get(session).is_some_and(|stands| stands.face.is_some() || stands.follows)
+}
+
+/// `foot` as it stands in `session` where no card stands, such as the text box. When it takes the place of a card, the second
+/// click of a double click on that card would hit it, for example the button that lets the agent do everything. So it stands in
+/// its place at once, instead of gliding there under the pointer, and none of its buttons takes a click for [`TOO_SOON`]. A click
+/// that begins there only brings the keyboard, which `focus` does: somebody wants to write. The keyboard works all the time.
+pub fn after<H: ApprovalsHost>(s: &H, session: &str, foot: El, focus: fn(&mut H, &str, &mut Tx)) -> El {
+    let place = col().key(format!("in-place-{session}")).w_full().min_h(0.0).shrink().child(foot);
+    // Only together with what is around it: inside of something that glides, it would jump away and glide back.
+    let place = if holds_still(s, session) { place.instant_changes() } else { place };
+    if !s.approvals().places.get(session).is_some_and(|stands| stands.follows) {
+        return place;
+    }
+    let (clicked, pressed) = (session.to_owned(), session.to_owned());
+    let cover = rune::el().key(format!("cover-{session}")).absolute(0.0, 0.0).w_full().h_full().a11y_hidden();
+    let cover = cover.preserve_focus_on_press(true);
+    let cover = cover.on_press(move |s: &mut H, tx: &mut Tx| {
+        // It asks for the frame again that shows what stands there, when that one got lost.
+        meant(s, &pressed, tx);
+        // Rune counts anew when something else lies under the pointer.
+        if !s.approvals().clicked.is_some_and(|(.., again)| again) {
+            focus(s, &pressed, tx);
+        }
+    });
+    place.child(cover).on_any_press(move |s: &mut H, _, ev, _| {
+        s.approvals_mut().clicks(&clicked, [ev.window_x, ev.window_y]);
+    })
+}
+
 /// What stands in the text box's place in `session`. `None`: nothing waits there, so the text box is drawn. It can be drawn
 /// for a thread on the display and in the chat at once.
 pub fn view<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<El> {
@@ -531,7 +584,9 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<E
     let foot = foot.on_layout(move |s: &mut H, [_, y, _, h]| s.approvals_mut().lies(&place, (y, h)));
     let (clicked, pressed) = (session.to_owned(), session.to_owned());
     // Any click in the window counts as one, also beside the buttons.
-    let foot = foot.on_any_press(move |s: &mut H, _, _, _| s.approvals_mut().hurried(&clicked));
+    let foot = foot.on_any_press(move |s: &mut H, _, ev, _| {
+        s.approvals_mut().clicks(&clicked, [ev.window_x, ev.window_y]);
+    });
     let foot = foot.on_key_preview(move |s: &mut H, _, _: &mut Tx| {
         s.approvals_mut().hurried(&pressed);
         false
@@ -628,6 +683,21 @@ fn open_always<H: ApprovalsHost>(s: &mut H, session: &str, request: &str, open: 
     state.ends.remove(&format!("covers-{request}"));
     state.unread();
     await_frame(s, tx);
+}
+
+/// Lets what took the place of a card be clicked once it has been there for [`TOO_SOON`]. Returns whether there was any.
+fn uncover(state: &mut State, tx: &mut Tx) -> bool {
+    let now = state.now();
+    let mut uncovered = false;
+    for stands in state.places.values_mut().filter(|stands| stands.follows) {
+        let left = stands.since.map_or(TOO_SOON, |since| (since + TOO_SOON).saturating_duration_since(now));
+        if left.is_zero() {
+            (stands.follows, uncovered) = (false, true);
+        } else {
+            tx.wake_after(left);
+        }
+    }
+    uncovered
 }
 
 /// Escape goes back from what "Always allow" of `request` covers.
@@ -877,6 +947,7 @@ pub fn poll<H: ApprovalsHost>(s: &mut H, on_screen: OnScreen, tx: &mut Tx) -> Po
     swapped.retain(|place| !session_of(place).1);
     let changed = changed | folded;
     let changed = rooms(s.approvals_mut()) | changed | await_frame(s, tx);
+    let uncovered = uncover(s.approvals_mut(), tx);
     if changed {
         // So that a card that comes by itself fades in.
         tx.animated();
@@ -884,7 +955,7 @@ pub fn poll<H: ApprovalsHost>(s: &mut H, on_screen: OnScreen, tx: &mut Tx) -> Po
     keep_answers(s);
     hand_out(s, tx);
     ask_for_models(s);
-    let changed = look_at_held(s, tx) | changed;
+    let changed = look_at_held(s, tx) | changed | uncovered;
     Polled { changed, swapped }
 }
 
@@ -981,6 +1052,7 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         if let Some(room) = rooms.get_mut(&session) {
             (room.low, room.buttons) = (None, None);
         }
+        let follows = face.is_none() && known.is_some_and(|known| known.face.is_some() || known.follows);
         let (fits, evidence) = match request.as_ref().map(|request| &request.ask) {
             Some(Ask::Approval(approval)) => {
                 let fits = approval.fits();
@@ -990,7 +1062,7 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         };
         places.insert(
             session,
-            Stands { face, request, fits, evidence, outdated, turn: next, since: None, changed: tells },
+            Stands { face, request, fits, evidence, outdated, turn: next, since: None, changed: tells, follows },
         );
         *turn = next;
     }

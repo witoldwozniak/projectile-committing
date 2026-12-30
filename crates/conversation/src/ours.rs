@@ -125,7 +125,9 @@ pub(crate) fn answer(step: &Step) -> Option<String> {
     }
     let more: Vec<&str> =
         lines(step).filter(|line| !says_done(&tool, line) && !line.starts_with("End your turn")).collect();
-    (!more.is_empty()).then(|| more.join("\n"))
+    // `TOLD_LATER` in team/config/tasks/index.ts says to the agent what the user needn't read.
+    (!more.is_empty())
+        .then(|| more.join("\n").replace("Don't call this again: it is written down", "It is written down"))
 }
 
 /// What went in, as far as the user reads it: the name of each field, and what stands beside its words when the step is open.

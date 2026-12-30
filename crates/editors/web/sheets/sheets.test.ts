@@ -465,3 +465,45 @@ test("a file with nothing in place of a list or an object opens, and what is typ
   await until(() => cell(sheet, 5, 1)?.v === 7, "the number is in the file")
   await done(sheet)
 })
+
+test("a picture that is pasted into a sheet doesn't vanish without a word", async () => {
+  const sheet = await open("costs.sheet.json", JSON.stringify(written))
+  await ready(sheet, 1)
+  await click(sheet, 5, 1)
+  await sheet.page.evaluate(async () => {
+    const canvas = Object.assign(document.createElement("canvas"), { width: 4, height: 4 })
+    const png = await new Promise<Blob | null>((done) => canvas.toBlob(done))
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": png! })])
+  })
+  await press(sheet, "Control+v")
+  await until(() => sheet.said().some((said) => said.includes("can't hold pictures")), "it is said")
+  expect(sheet.text()).toBe(JSON.stringify(written))
+  await done(sheet)
+})
+
+const EXCEL = `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><style>.xl65 {mso-number-format:"\\@";}</style></head><body>
+  <table><tr><td class=xl65>007</td><td>12</td></tr><tr><td class=xl65>Lamp</td><td>0,5</td></tr></table></body></html>`
+const GOOGLE = `<google-sheets-html-origin><table><tr><td data-sheets-value='{"1":2,"2":"0048123"}'>0048123</td>
+  <td data-sheets-value='{"1":3,"3":5}'>5</td></tr></table>`
+const WRITER = `<html><body><p style="line-height: 100%">First one.</p>\n<p style="line-height: 100%">Second <b>one</b>.</p></body></html>`
+for (const [from, html, text, wanted] of [
+  ["Excel", EXCEL, "007\t12\r\nLamp\t0,5\r\n", [["007", 12], ["Lamp"]]],
+  ["Google Sheets", GOOGLE, "0048123\t5", [["0048123", 5]]],
+  ["a word processor", WRITER, "First one.\nSecond one.", [["First one."], ["Second one."]]],
+] as const)
+  test(`what was copied in ${from} is pasted as it was`, async () => {
+    const sheet = await open("new.sheet.json")
+    await ready(sheet, 0)
+    await click(sheet, 0, 0)
+    await sheet.page.evaluate(
+      ([html, text]) =>
+        navigator.clipboard.write([
+          new ClipboardItem({ "text/html": new Blob([html!], { type: "text/html" }), "text/plain": new Blob([text!], { type: "text/plain" }) }),
+        ]),
+      [html, text],
+    )
+    await press(sheet, "Control+v")
+    await until(() => cell(sheet, 0, 0)?.v !== undefined, "it is pasted")
+    wanted.forEach((row, at) => row.forEach((value, column) => expect(cell(sheet, at, column).v).toBe(value)))
+    await done(sheet)
+  })

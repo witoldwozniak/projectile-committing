@@ -59,7 +59,7 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     ::conversation::key(s, ev, tx)
 }
 
-/// The messages of `session`, under `header`.
+/// The messages of `session`, under `header` and what is to be said about its task.
 pub fn view(s: &App, session: &str, header: Option<El>) -> El {
     let messages = ::conversation::view(s, session);
     // On the display they come with their tab.
@@ -73,6 +73,7 @@ pub fn view(s: &App, session: &str, header: Option<El>) -> El {
         .w_full()
         .fill(s.look().chat)
         .children(header)
+        .children(::projects::head(s, session))
         .child(messages)
 }
 
