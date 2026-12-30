@@ -2866,7 +2866,7 @@ fn large_files_are_read_again_from_where_they_are() {
     let large = |name: &str, path: Option<String>| {
         let file =
             types::Attachment { name: name.into(), mime: "a/b".into(), data: Some("A".repeat(crate::keep::MOST)) };
-        Attached { path, ..file.into() }
+        Attached { file, path }
     };
     let mut drawn = on(window(Look::dark(), SESSION));
     poll(&mut drawn);

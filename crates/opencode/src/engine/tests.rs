@@ -32,7 +32,7 @@ fn exists(code: &mut Opencode) {
 }
 
 fn page_of(list: Vec<theirs::Message>, older: Option<String>) -> Messages {
-    Messages { list, authors: HashMap::new(), about: HashMap::new(), older }
+    Messages { list, authors: HashMap::new(), older }
 }
 
 /// Shows a session that the server has.
@@ -140,7 +140,7 @@ fn the_end_of_a_run_is_told_with_how_it_ended() {
     let ends = Update::Works { session: ROOT.into(), works: false };
     let end = news.iter().position(|news| *news == ends).expect("the end");
     let known = news[..end].iter().any(|news| {
-        matches!(news, Update::Session(info) if info.outcome == Some(types::Outcome::Stopped) && (info.began, info.idle) == (Some(3), Some(4)))
+        matches!(news, Update::Session(info) if info.outcome == Some(types::Outcome::Stopped) && info.idle == Some(4))
     });
     assert!(known, "{news:?}");
     // One that begins meanwhile isn't over.

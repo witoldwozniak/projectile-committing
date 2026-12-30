@@ -17,7 +17,6 @@ mod icons;
 pub mod kept;
 mod list;
 mod menu;
-mod next;
 mod notes;
 mod rename;
 mod sample;
@@ -61,7 +60,7 @@ pub use notes::{
 };
 pub use scenes::scenes;
 pub use settings::More as MoreSettings;
-pub use settings::{delivered as delivered_versions, delivers, rest};
+pub use settings::{delivered as delivered_versions, delivers, rest, rests};
 pub use strip::view as strip;
 
 use kept::Kept;
@@ -94,7 +93,6 @@ pub struct State {
     settled: settled::Settled,
     steady: steady::Steady,
     tasks: task::Tasks,
-    next: next::Next,
     /// Where a letter goes whose field was closed just then.
     nowhere: rune::TextEdit,
     pictures: icons::Pictures,
@@ -219,6 +217,11 @@ pub trait ProjectsHost: Host {
         Vec::new()
     }
 
+    /// What stands on top of "Versions" on the settings page, about the app itself.
+    fn own_version(&self) -> Vec<El> {
+        Vec::new()
+    }
+
     /// What is on the page `place` that the settings lead to, in words, so that the search finds it there.
     fn stands_on(&self, _: &Place) -> String {
         String::new()
@@ -309,6 +312,8 @@ pub enum Provider {
 /// heading either.
 #[derive(Default)]
 pub struct Places {
+    /// A newer version of the app. It stands above everything, without a heading, and mostly there is none.
+    pub update: Option<El>,
     /// Whether an AI provider is connected. It is the first of the first steps, and has no heading of its own.
     pub provider: Provider,
     /// The summary of all projects. The "Overview assistant" part fills it.
@@ -335,7 +340,7 @@ impl Places {
             ("duels", "Duels", self.duels),
             ("tasks", "Tasks", self.tasks),
             ("reports", "Reports", self.reports),
-            ("timeline", "What happened since you left", self.timeline),
+            ("timeline", "What happened", self.timeline),
             ("reminders", "Reminders", self.reminders),
             ("bookmarks", "Bookmarks", self.bookmarks),
         ];
@@ -497,12 +502,6 @@ pub fn go_on<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     asks::go_on(s, session)
 }
 
-/// What needs the user next, somewhere else, after they answered something in `session`. It stands above the text box for a
-/// while and never takes the keyboard.
-pub fn next_line<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
-    next::line(s, session)
-}
-
 /// What stands under a thread. Its Coordinator tells it what to do, so there is no text box.
 pub fn thread_foot<H: ProjectsHost>(s: &H, session: &str) -> El {
     let look = s.look();
@@ -590,7 +589,6 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     changed |= settings::poll(s, tx) | settings::poll_page(s, tx);
     changed |= asks::poll(s, tx);
     changed |= task::poll(s);
-    changed |= next::poll(s, tx);
     changed |= read_thread(s);
     changed |= notes::poll(s, tx);
     changed |= steady::poll(s, tx);

@@ -144,7 +144,7 @@ pub fn heard(window: El) -> El {
             if hits_enter_again(s, pressed, tx) || hits_enter_unaware(s, pressed, tx) {
                 return true;
             }
-            if begins_line(s, pressed, tx) || crate::back::from_empty_box(s, pressed, tx) {
+            if begins_line(s, pressed, tx) {
                 return true;
             }
             if pressed.key == Key::Tab {
@@ -639,12 +639,6 @@ const SAYS: f64 = 5.0;
 
 /// So many seconds the display may take to close a tab.
 const ANSWERS: f64 = 3.0;
-
-/// The chat in whose text box the keyboard is.
-pub fn writes_to(tx: &Tx) -> Option<String> {
-    let path = tx.focused_path().filter(|_| tx.text_focused())?.to_owned();
-    message_of(&Place { path, answers: false, written: false })
-}
 
 /// The chat in whose message `place` is.
 fn message_of(place: &Place) -> Option<String> {

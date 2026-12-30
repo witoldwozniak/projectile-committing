@@ -5,7 +5,7 @@ use look::{Look, size, space, text};
 use rune::{El, Icon, Key, KeyEvent, LineFill, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, row};
 use rune_kit::{Markdown, TextArea, TextAreaMetrics};
 
-use crate::{Editor, EditorsHost, File, Stands, merge};
+use crate::{Editor, EditorsHost, File, merge};
 
 /// How wide the text gets at most, so that lines stay easy to read.
 const WIDTH: f32 = 760.0;
@@ -58,8 +58,7 @@ pub(crate) struct Doc {
 impl Doc {
     /// Takes over what changed in `file` by somebody else.
     pub fn follow(&mut self, file: &File) {
-        // Until the file is here there is nothing to follow: its text would count as the user's first change.
-        if self.turn == Some(file.turn()) || *file.stands() == Stands::Reads {
+        if self.turn == Some(file.turn()) {
             return;
         }
         let breaks = file.text().matches('\n').count();

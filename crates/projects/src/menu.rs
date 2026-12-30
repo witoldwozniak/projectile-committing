@@ -54,9 +54,6 @@ pub fn open<H: ProjectsHost>(s: &mut H, of: Of, from: String, side: Side, tx: &m
     if matches!(&of, Of::Channel(session) if s.store().session(session).is_none()) {
         return;
     }
-    if let Of::Task(id) = &of {
-        task::sees(s, id);
-    }
     let name = match &of {
         Of::Folder(id) => folder_name(s, *id),
         Of::Name(home) => s.store().projects.short_name(home).to_owned(),

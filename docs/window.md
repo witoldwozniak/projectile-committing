@@ -3,10 +3,9 @@
 What each area of the window does today. What the app is and how to install it is in the [README](../README.md), and what it should
 become in the [plan](plan.md).
 
-- **Home.** It opens on what needs you in any project (approvals and questions). Below that stands what happened since you
-  left, each task with what came out of it, then the tasks, and a card for each project with what goes on there: what's
-  working, what stopped with an error, new replies, and what you wrote and didn't send. After an answer in a conversation, a
-  line above its text box leads to what needs you next. The overview says in a few sentences how each project stands. A model writes it from what the project's
+- **Home.** It opens on what needs you in any project (approvals and questions), then has a card for each project
+  with what goes on in each: what's working, what stopped with an error, new replies, and what you wrote and didn't
+  send. The overview below them says in a few sentences how each project stands. A model writes it from what the project's
   agents reported, with the model that those agents use, while you look at Home and there is something new, or only when you
   ask. It has no tools, so it can do nothing but write.
   While the [work tracker](../format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
@@ -128,7 +127,6 @@ They are those of VS Code where it has one for the same. The app has them in one
 | `Ctrl+Shift+P`, `Ctrl+K`, `F1` | Opens the command palette |
 | `Ctrl+P`, `Ctrl+F` | Searches |
 | `Ctrl+B` | Hides the list of channels, or shows it again |
-| `Alt+Left`, `Alt+Right` | Leads back to where you were, or forward again, as the mouse's buttons for that do. With text in the text box, moves by words there |
 | `Ctrl+W` | Closes the tab in front on the display while that is on screen, and never the window |
 | `Ctrl+\` | Swaps the chat and the display |
 | `Ctrl+,` | Opens the settings |

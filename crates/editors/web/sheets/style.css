@@ -7,8 +7,3 @@ body,
   background: #1a1a1e;
   font-family: system-ui, sans-serif;
 }
-
-/* Univer's note about an error in a cell lies over the cells beside it, and took the clicks meant for them. */
-[data-u-comp="rect-popup"]:has(> [data-u-comp="sheets-ui-cell-popup"] > .univer-box-border.univer-px-2.univer-py-1):not(:has(button)) {
-  pointer-events: none;
-}

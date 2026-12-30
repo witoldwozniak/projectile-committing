@@ -275,8 +275,6 @@ pub(crate) struct Messages {
     pub list: Vec<Message>,
     /// Who wrote the messages like the user's, by id, where anything says so.
     pub authors: HashMap<String, Author>,
-    /// The session that a program's message is about, by its id.
-    pub about: HashMap<String, String>,
     /// Where the messages before them begin, when there are any.
     pub older: Option<String>,
 }
@@ -971,9 +969,6 @@ async fn messages(server: &Server, path: &str) -> Result<Messages, WireError> {
     let users = rows.iter().filter(|row| row["type"] == "user");
     let authors = users.filter_map(|row| Some((row["id"].as_str()?.to_owned(), authors::named(&row["metadata"]))));
     let authors = authors.filter(|(_, author)| !author.is_unknown()).collect();
-    let notices = rows.iter().filter(|row| row["type"] == "synthetic");
-    let about =
-        notices.filter_map(|row| Some((row["id"].as_str()?.to_owned(), authors::about(&row["metadata"])?))).collect();
     // The server names a next page behind the last one too.
     let older = page["cursor"]["next"].as_str().filter(|_| rows.len() >= PAGE).map(str::to_owned);
     // The client sorts them by time. The server doesn't: a reply that takes long to begin has an earlier time than what
@@ -982,7 +977,7 @@ async fn messages(server: &Server, path: &str) -> Result<Messages, WireError> {
         rows.iter().enumerate().filter_map(|(at, row)| Some((row["id"].as_str()?, at))).collect();
     let mut list = parse_messages(&page);
     list.sort_by_key(|message| Reverse(places.get(message.id()).copied()));
-    Ok(Messages { list, authors, about, older })
+    Ok(Messages { list, authors, older })
 }
 
 async fn inbox(server: &Server, session: &str) -> Result<Vec<Value>, WireError> {
@@ -3204,29 +3199,6 @@ pub(crate) mod tests {
         assert_eq!(message["payload"]["metadata"], json!({"by": "user", halts::RESTS: true}));
         assert_eq!(prompt_again(&message, true)["metadata"], json!({"by": "user"}));
         assert_eq!(prompt_again(&row("b"), false)["metadata"], json!({halts::RESTS: true}));
-    }
-
-    #[test]
-    fn a_page_says_which_session_a_programs_message_is_about() {
-        let by = |by: Value| json!({"projectile-committing-by": by});
-        let row = |id: &str, metadata: Value| {
-            let (text, time) = ("Words for the agent", json!({"created": 1}));
-            json!({"id": id, "type": "synthetic", "text": text, "description": id, "metadata": metadata, "time": time})
-        };
-        let about = row("msg_a", by(json!({"program": "tasks", "about": "ses_w"})));
-        let rows = [about, row("msg_b", by(json!({"program": "tasks"}))), row("msg_c", Value::Null)];
-        let (server, _) = played(move |_, _| Some((200, json!({"data": rows, "cursor": {}}))));
-        let page = opencode_kit::async_task::block_on_fast(messages(&server, "/api/session/s/message")).unwrap();
-        assert_eq!(page.about, HashMap::from([("msg_a".to_owned(), "ses_w".to_owned())]));
-        let mut talk = crate::talk::Talk::new("ses_c".into(), "/work".into(), false);
-        talk.learn_authors(page.authors, page.about);
-        let told = page.list.iter().map(|message| talk.told(message, None));
-        let told = told.filter_map(|message| match message {
-            types::Message::Notice(notice) => Some((notice.id, notice.about)),
-            _ => None,
-        });
-        let told: HashMap<String, Option<String>> = told.collect();
-        assert_eq!((told.len(), told["msg_a"].as_deref(), &told["msg_b"]), (3, Some("ses_w"), &None));
     }
 
     #[test]

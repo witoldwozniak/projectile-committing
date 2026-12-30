@@ -207,9 +207,9 @@ export class Harness {
 	}
 
 	/** Tells an agent something that this program says. The same id arrives once. With a pass it starts the agent, and otherwise the
-	 * agent reads it in its next run. `about`: the conversation that the window opens from there. `wakes`: also when OpenCode ends before it has begun to read. */
-	async tell(sessionID: string, id: string, text: string, label: string, pass?: Pass, wakes = false, about?: string) {
-		await within("a message", this.ctx().session.synthetic({ sessionID, id, text, description: label, resume: pass !== undefined, metadata: { [BY]: { program: PROGRAM, ...(about && { about }) }, ...(wakes && { [WAKES]: true }) } } as any))
+	 * agent reads it in its next run. `wakes`: also when OpenCode ends before it has begun to read. */
+	async tell(sessionID: string, id: string, text: string, label: string, pass?: Pass, wakes = false) {
+		await within("a message", this.ctx().session.synthetic({ sessionID, id, text, description: label, resume: pass !== undefined, metadata: { [BY]: { program: PROGRAM }, ...(wakes && { [WAKES]: true }) } } as any))
 	}
 
 	/** Sends back a step that waits for an approval, and the agent reads why. */

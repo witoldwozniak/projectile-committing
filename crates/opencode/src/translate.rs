@@ -395,8 +395,7 @@ fn notice(notice: &theirs::Notice) -> Notice {
     };
     // The reply before it names the provider.
     let failure = notice.idle_error().map(|error| failure(error, "", notice.kind.idle_created_ms()));
-    // The client leaves out what the message is about (talk.rs).
-    Notice { id: notice.id.clone(), text, about: None, ends_turn: notice.is_idle(), failure }
+    Notice { id: notice.id.clone(), text, ends_turn: notice.is_idle(), failure }
 }
 
 fn ended(outcome: theirs::Outcome) -> &'static str {

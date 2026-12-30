@@ -8,7 +8,8 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { HOLDS } from "../dev/for-tests.ts"
 import { send } from "./control.ts"
-import { launcher, menuEntry, START } from "./desktop/files.ts"
+import { START } from "./desktop/files.ts"
+import { layOut } from "./stand-in-app.ts"
 import { shown, waits } from "./terminals.ts"
 import { testPort } from "./test-port.ts"
 import { exchange, places } from "./versions.ts"
@@ -1553,28 +1554,14 @@ test("in a terminal: the team outlives its window, Enter opens it again, and the
 /** A version of the app as the installer leaves it, whose windows write down its name. `does` is what each does then. */
 function version(name: string, where: "app" | "next", does = "") {
 	const { [where]: folder, app } = places(join(home, ".local/share/projectile-committing"))
-	for (const file of [...START, "config", "package.json"]) {
-		mkdirSync(dirname(join(folder, "team", file)), { recursive: true })
-		cpSync(join(import.meta.dir, file), join(folder, "team", file), { recursive: true })
-	}
-	mkdirSync(join(folder, "crates/delivery"), { recursive: true })
-	symlinkSync(join(import.meta.dir, "../crates/delivery/plugin"), join(folder, "crates/delivery/plugin"))
-	symlinkSync(join(import.meta.dir, "node_modules"), join(folder, "team/node_modules"))
-	mkdirSync(join(folder, "desktop/applications"), { recursive: true })
-	writeFileSync(join(folder, "desktop/applications/app.desktop"), menuEntry(name, "/app"))
-	writeFileSync(join(folder, "built.json"), JSON.stringify({ commit: name, changed: false, from: "/" }))
-	writeFileSync(join(folder, "projectile-committing"), launcher(app, process.execPath))
-	mkdirSync(join(folder, "bin"))
-	writeFileSync(join(folder, "bin/projectile-committing"), `#!/bin/sh
-	if [ "$1" = --problem ]; then printf '%s\n' "$2" >> "$HOME/problems"; exit; fi
+	layOut(folder, app, name, `	if [ "$1" = --problem ]; then printf '%s\n' "$2" >> "$HOME/problems"; exit; fi
 	if [ "$1" = --starting ]; then cat >> "$HOME/starting"; exit 14; fi
 	if [ "$1" = --setup ]; then echo x >> "$HOME/setups"; . "$HOME/set-up"; fi
 	echo "${name} $(printf %s "$PROJECTILE_COMMITTING_SAYS" | tr '\\n' ' ')" >> "$HOME/versions"
 	echo $PPID > "$HOME/team-of-${name}"
 	${does}
 	while [ ! -e "$HOME/close-${name}" ]; do sleep 0.05; done
-	exit "$(cat "$HOME/close-${name}")"\n`)
-	for (const file of ["projectile-committing", "bin/projectile-committing"]) chmodSync(join(folder, file), 0o755)
+	exit "$(cat "$HOME/close-${name}")"`)
 }
 
 const versions = () => written("versions").split("\n").filter(Boolean)

@@ -46,6 +46,8 @@ fn close_to_others() {
 }
 
 fn main() -> ExitCode {
+    // Before the password comes, so that there is no moment in which another program could read it here.
+    close_to_others();
     // SAFETY: nothing ran before this, so there is no other thread.
     unsafe { opencode::take_password() };
     close_to_others();

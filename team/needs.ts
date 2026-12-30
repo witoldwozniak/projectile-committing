@@ -49,17 +49,37 @@ export function blood(computer: Computer) {
 	return found && computer.version(found).startsWith(`blood ${BLOOD} `) ? found : undefined
 }
 
+/** Where rustup puts Rust. The app menu starts the app without what a terminal adds to PATH, so builds look there first. */
+export const buildPath = (home: string, path = "") => [join(home, ".cargo/bin"), path].filter(Boolean).join(":")
+
+/** `at`, with its programs looked for where a build looks for them. */
+export function forBuilding(at: Computer): Computer {
+	const cargo = (program: string) => join(at.home, ".cargo/bin", program)
+	return { ...at, which: (program) => (at.exists(cargo(program)) ? cargo(program) : at.which(program)) }
+}
+
+/** The `cargo` that is there, and whether it is one of rustup. Only that one takes the version that rust-toolchain.toml names. Any
+ * other takes `+` for a command of its own. */
+export function rust(computer: Computer) {
+	const cargo = computer.which("cargo")
+	return { cargo, ours: cargo !== null && !/no such (sub)?command/.test(computer.complains(cargo, "+projectile-committing-asks")) }
+}
+
+/** Whether there is a Clang that Blood takes. */
+export function hasClang(computer: Computer) {
+	const clang = computer.which("clang")
+	const version = clang && Number(/clang version (\d+)/.exec(computer.version(clang))?.[1])
+	return Boolean(version) && Number(version) >= CLANG
+}
+
 /** What is missing besides Blood, in words for the person. Empty when nothing is. */
 export function missing(computer: Computer) {
 	const needs: { what: string; packages: string[] }[] = []
-	const cargo = computer.which("cargo")
-	// Only the one of rustup takes the version that rust-toolchain.toml names. Any other takes `+` for a command of its own.
-	const other = cargo && /no such (sub)?command/.test(computer.complains(cargo, "+projectile-committing-asks")) ? `. The one at ${cargo} always uses its own version of Rust` : ""
+	const { cargo, ours } = rust(computer)
+	const other = cargo && !ours ? `. The one at ${cargo} always uses its own version of Rust` : ""
 	if (!cargo || other) needs.push({ what: `Rust's \`cargo\`, as rustup installs it${other}`, packages: ["rustup"] })
 	if (!computer.which("cc")) needs.push({ what: "a C compiler, `cc`", packages: ["gcc"] })
-	const clang = computer.which("clang")
-	const version = clang && Number(/clang version (\d+)/.exec(computer.version(clang))?.[1])
-	if (!version || version < CLANG) needs.push({ what: `Clang ${CLANG} or newer, \`clang\``, packages: ["clang"] })
+	if (!hasClang(computer)) needs.push({ what: `Clang ${CLANG} or newer, \`clang\``, packages: ["clang"] })
 	if (!computer.which("ld.lld")) needs.push({ what: "LLVM's linker, `ld.lld`", packages: ["lld"] })
 	if (needs.length === 0) return ""
 	const packages = needs.flatMap((need) => need.packages)

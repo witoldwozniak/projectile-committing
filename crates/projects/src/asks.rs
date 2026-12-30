@@ -625,7 +625,7 @@ fn last_word<'a, H: ProjectsHost>(s: &'a H, record: &Record, task: &Task, what: 
 }
 
 /// `text` without the goal of its task at its beginning, where the plugin for tasks writes it, cut when it is long.
-pub fn without_goal(text: &str, goal: &str) -> String {
+fn without_goal(text: &str, goal: &str) -> String {
     let (text, goal) = (bits::flat(text), bits::flat(goal));
     let rest = text.strip_prefix(&goal).or_else(|| {
         let (before, rest) = text.split_once('…')?;

@@ -14,9 +14,6 @@ export interface Editor {
   /** What counts in `text`, when the editor also changes it by itself later, such as by calculating. As long as that stays
    * the same after a turn was shown, nothing is sent. */
   counts?(text: string): string
-  /** Whether the user has changed anything since the last `show`, for an editor that also changes its text by itself then.
-   * Until they have, nothing is sent. */
-  changed?(): boolean
   /** The file is about to be closed: take in what is still open, such as a cell that somebody types in. What `text` says
    * after that is sent. */
   finish?(): void | Promise<void>
@@ -138,12 +135,6 @@ export function connect(editor: Editor): () => void {
   // What is open, as the window last heard it.
   let heard = "[]"
 
-  /** Whether nobody but the editor has made `after` out of what was shown. */
-  function isByItself(after: string) {
-    if (worked) return false
-    return editor.changed?.() === false || (!!editor.counts && editor.counts(after) === editor.counts(before))
-  }
-
   /** Sends what the user changed since the last time, until there is nothing more. */
   async function send() {
     while (touched && !over && turn >= 0) {
@@ -151,7 +142,8 @@ export function connect(editor: Editor): () => void {
       await wait(0)
       touched = false
       const after = editor.text()
-      if (after === sent || isByItself(after)) continue
+      if (after === sent) continue
+      if (!worked && editor.counts && editor.counts(after) === editor.counts(before)) continue
       worked = true
       sent = undefined
       try {
@@ -287,7 +279,7 @@ export function connect(editor: Editor): () => void {
     editor.finish?.()
     tellOpen()
     const after = editor.text()
-    if (after === sent || isByItself(after)) return
+    if (after === sent) return
     // What the editor still holds on to isn't in this, and the window has to know.
     const last = Number(!editor.busy())
     post(`change?viewer=${viewer}&last=${last}`, JSON.stringify({ turn, before, after })).catch(() => {})

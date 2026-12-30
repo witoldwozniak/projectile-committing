@@ -129,26 +129,6 @@ export function happened(record: Kept<Task>, what: string, why: string): string 
 	return `${FROM}\nThe task ${record.id}, which the Worker ${record.fields.session} has, ${what}. The goal was:\n${quoted(line(record.fields.goal, 300))}\nThe reason:\n${quoted(why)}\n${QUIET}`
 }
 
-/** What became of a task, for what `happened` says about it. */
-const BECAME: [RegExp, string][] = [
-	[/^was stopped.*not by the user/, "Stopped, and not by you"],
-	[/^was stopped/, "Stopped"],
-	[/^couldn't be started/, "Not started"],
-	[/^was cut off/, "Cut off"],
-	[/^waits/, "Waits"],
-	[/^was marked as done/, "Marked as done"],
-	[/^was put back/, "Put back"],
-	[/^(ended without|stopped with|lost its)/, "Failed"],
-]
-
-/** The same in a line for the user, which stands in the Coordinator's conversation: "Failed: Light the harbor. It has no lamp." */
-export function inShort({ fields }: Pick<Kept<Task>, "fields">, what: string, why = ""): string {
-	const became = BECAME.find(([how]) => how.test(what))?.[1] ?? `A task ${what}`
-	const [first = ""] = line(why, 200).split(/(?<=[.!?])\s(?=\p{Lu}|[\d“"(])/u)
-	const goal = line(fields.goal, 80)
-	return `${became}: ${goal}${/[.!?…]$/.test(goal) ? "" : "."}${first && ` ${first}`}`
-}
-
 /** For the Coordinator, when a Worker's question is answered where it was asked. Nothing of the answer: it may be a password, and what
  * was copied once can't be taken back. */
 export const answered = (record: Kept<Task>) =>

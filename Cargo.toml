@@ -33,6 +33,7 @@ voice-view = { path = "crates/voice-view" }
 voice-wire = { path = "crates/voice/wire" }
 phone = { path = "crates/phone" }
 types = { path = "crates/types" }
+updates = { path = "crates/updates" }
 
 # OpenCode 2.6.7: its shared crates, and the Rune revision they were released with. Change both together: README.md,
 # "Updating OpenCode and Rune". Which of our crates may use which of these is in crates/opencode-crates.json.
