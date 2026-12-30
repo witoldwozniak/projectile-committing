@@ -416,7 +416,7 @@ pub fn layer<H: ProjectsHost>(s: &H) -> Option<El> {
             let home = home.clone();
             button.on_press(move |s: &mut H, _: &mut Tx| set(s, |form| form.home = home.clone()))
         });
-        let options = look::choices(look, "task-for", "Project").children(options);
+        let options = look::choices(look, "task-for", "Project").self_start().children(options);
         fields.push(labeled(look, "Project", options));
     }
     fields.push(labeled(look, "What to do", goal.key("task-goal").w_full()));
@@ -425,11 +425,11 @@ pub fn layer<H: ProjectsHost>(s: &H) -> Option<El> {
     let places = bits::choice(look, ("task-place", "Works in"), &places, form.copy, |s: &mut H, copy, _| {
         set(s, |form| form.copy = copy)
     });
-    fields.push(labeled(look, "Works in", places));
+    fields.push(labeled(look, "Works in", places.self_start()));
     let rights = bits::choice(look, ("task-rights", "Permissions"), &RIGHTS, form.rights, |s: &mut H, to, _| {
         set(s, |form| form.rights = to)
     });
-    fields.push(labeled(look, "Permissions", rights));
+    fields.push(labeled(look, "Permissions", rights.self_start()));
 
     let saves = form.saves.is_some();
     let ready = !form.goal.text.trim().is_empty() && !saves;
