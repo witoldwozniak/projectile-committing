@@ -505,6 +505,59 @@ fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
     assert!(!is_opening(&stage));
 }
 
+/// Nothing but the click starts it, and the changes are asked for at once then.
+#[test]
+fn a_click_starts_git_where_there_is_none() {
+    let sent = |s: &Window, is: fn(&Command) -> bool| {
+        let found = s.done.iter().rposition(|done| matches!(done, Done::Sent(command) if is(command)));
+        found.map(|at| Ticket(at as u64 + 1))
+    };
+    let start = |s: &Window| sent(s, |command| matches!(command, Command::StartGit { .. }));
+    let look = |s: &Window| sent(s, |command| matches!(command, Command::Changes { .. })).unwrap();
+    let hears = |drawn: &mut Runtime<Window>, update: Update| {
+        drawn.update(|s, tx| hear(s, &update, tx));
+        drawn.frame(1.0 / 60.0);
+    };
+    let none = |ticket| Update::Refused { ticket, why: Refusal::NoRepository("The folder has no Git.".into()) };
+    let mut drawn = drawn(shows(Look::dark(), &[&[(changes(), true)]]), LONE);
+    let later = |drawn: &mut Runtime<Window>| {
+        drawn.update(|s, tx| {
+            s.clock += 60.0;
+            poll(s, tx);
+        });
+    };
+    later(&mut drawn);
+    let first = look(&drawn.state);
+    hears(&mut drawn, none(first));
+    assert!(words(&mut drawn).contains("This folder has no Git, so changes can't be shown"));
+    assert_eq!(start(&drawn.state), None);
+    let id = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    assert_eq!(drawn.state.part.changes.counts(&id), None, "no number says how much changed");
+
+    click(&mut drawn, "start-git");
+    drawn.frame(1.0 / 60.0);
+    let ticket = start(&drawn.state).expect("the click");
+    assert!(words(&mut drawn).contains("Starting Git…"));
+    hears(&mut drawn, Update::Refused { ticket, why: Refusal::Failed("The disk is full.".into()) });
+    let says = words(&mut drawn);
+    assert!(says.lines().any(|line| line == "Git didn't start: The disk is full."), "{says}");
+
+    click(&mut drawn, "start-git");
+    let again = start(&drawn.state).unwrap();
+    assert_ne!(again, ticket);
+    later(&mut drawn);
+    let before = look(&drawn.state);
+    hears(&mut drawn, Update::Done(again));
+    // What was asked before that is out of date.
+    hears(&mut drawn, none(before));
+    assert!(!words(&mut drawn).contains("has no Git"));
+    drawn.update(|s, tx| _ = poll(s, tx));
+    let after = look(&drawn.state);
+    assert_ne!(after, before, "it looks again at once");
+    hears(&mut drawn, Update::Changes { ticket: after, changes: Vec::new() });
+    assert!(words(&mut drawn).contains("Nothing changed"));
+}
+
 /// Nobody tells the window what the user does in their own editor or in a terminal.
 #[test]
 fn what_changed_is_asked_for_again_while_it_is_on_screen_and_when_it_is_opened() {
@@ -1189,7 +1242,7 @@ fn a_picture_is_drawn_again_when_it_was_read() {
 fn a_picture_that_cannot_be_shown_says_why() {
     let says = |stage: Window| words(&mut drawn(stage, (1240.0, 760.0)));
     let without = says(attached(Look::dark(), None));
-    assert!(without.contains("can't be shown") && without.contains("only its name"), "{without}");
+    assert!(without.contains("can't be shown") && without.contains("Only its name"), "{without}");
     let broken = says(attached(Look::dark(), Some(kind::base64(b"no picture"))));
     assert!(broken.contains("can't be read"), "{broken}");
     // The conversation began anew without its older messages, and later they come.

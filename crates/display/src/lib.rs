@@ -128,6 +128,8 @@ enum Asked {
     Write(files::Id),
     List(folder::Id),
     Changes(changes::Id),
+    /// Git was started in this folder.
+    StartGit(String),
     /// What runs in the terminals of this session.
     Terminals(String),
     /// The user opened a page of their own in this session.
@@ -782,6 +784,15 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             let asked = Asked::Terminals(session.clone());
             s.display_mut().asked.retain(|_, one| *one != asked);
         }
+        Update::Done(ticket) => {
+            let state = s.display_mut();
+            if let Some(Asked::StartGit(directory)) = state.asked.remove(ticket) {
+                // An answer from before that would say that there is none.
+                let there = |asked: &Asked| matches!(asked, Asked::Changes(changes::Id::Since(folder, _)) if *folder == directory);
+                state.asked.retain(|_, asked| !there(asked));
+                state.changes.started(&directory, None);
+            }
+        }
         Update::Refused { ticket, why } => refused(s, *ticket, why),
         _ => {}
     }
@@ -792,7 +803,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
 pub fn shows_itself(state: &State, update: &Update) -> bool {
     let Update::Refused { ticket, why } = update else { return false };
     match state.asked.get(ticket) {
-        Some(Asked::Changes(_) | Asked::Terminals(_)) => true,
+        Some(Asked::Changes(_) | Asked::StartGit(_) | Asked::Terminals(_)) => true,
         // It is tried again by itself, and the person has heard why it doesn't work.
         Some(Asked::Write(id)) => state.files.stuck(id) == Some(why.words()),
         _ => false,
@@ -809,8 +820,9 @@ fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
         Some(Asked::List(id)) => state.folders.failed(&id, why.words()),
         Some(Asked::Changes(id)) => {
             state.changes.answered(&id, now);
-            state.changes.failed(&id, why.words());
+            state.changes.failed(&id, why);
         }
+        Some(Asked::StartGit(directory)) => state.changes.started(&directory, Some(why)),
         Some(Asked::Mine(_) | Asked::Terminals(_)) | None => {}
     }
 }
