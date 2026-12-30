@@ -458,8 +458,9 @@ fn as_read(markdown: &str) -> String {
     }
     let mut lines = Vec::new();
     parse_cached(markdown).iter().for_each(|block| read(block, &mut lines));
-    // Rune keeps code apart from the direction of the words around it with these, which nobody sees.
-    lines.join("\n").replace(['\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'], "")
+    // Rune puts two narrow spaces on both sides of code, and marks that keep its direction apart, which nobody sees.
+    let unseen = ['\u{200b}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'];
+    lines.join("\n").replace(unseen, "").replace("\u{202f}\u{202f}", "")
 }
 
 /// The part of `text` where the first of the words stands, in one line. `lower` begins with the text as

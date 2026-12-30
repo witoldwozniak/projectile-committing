@@ -2495,12 +2495,12 @@ fn a_message_is_found_by_words_that_stand_far_apart() {
 #[test]
 fn a_message_that_was_found_reads_as_in_the_chat_and_has_the_words_marked() {
     let mut stage = start(Look::dark());
-    let says = "## The **zebra**\n\n- See [the map](https://example.com/x) and `lamp.rs`\n\n| a | b |\n|---|---|\n| c | d |\n\n```rust\nlet a = 1;\n```";
+    let says = "## The **zebra**\n\n- See [the map](https://example.com/x) and `lamp.rs`.\n\n| a | b |\n|---|---|\n| c | d |\n\n```rust\nlet a = 1;\n```";
     let message = types::UserMessage { id: "msg_new".into(), text: says.into(), ..Default::default() };
     let message = Box::new(types::Message::User(message));
     stage.hear(Update::Message { session: LIGHTHOUSE_COORDINATOR.into(), message });
     let found = |words: &str| finder::found(&stage, Mode::Search, words).into_iter().map(|found| found.title);
-    assert_eq!(found("ZEBRA map").next().unwrap(), "The zebra See the map and lamp.rs a b c d let a = 1;");
+    assert_eq!(found("ZEBRA map").next().unwrap(), "The zebra See the map and lamp.rs. a b c d let a = 1;");
     // Of a pasted log, only what is shown is read as Markdown.
     let long = format!("{} The **giraffe** and more", "one line\n".repeat(4_000));
     let message = types::UserMessage { id: "msg_long".into(), text: long, ..Default::default() };
