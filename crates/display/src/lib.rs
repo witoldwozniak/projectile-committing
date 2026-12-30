@@ -93,6 +93,8 @@ pub struct State {
     went: HashMap<(String, Option<String>), Went>,
     /// The address that the user writes for a new page.
     address: rune::TextEdit,
+    /// It was entered, and no page of the web has it.
+    is_wrong: bool,
     web: web::Web,
     #[cfg(not(target_arch = "wasm32"))]
     terminals: term::Terminals,
