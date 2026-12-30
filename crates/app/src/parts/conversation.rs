@@ -382,15 +382,16 @@ mod tests {
     #[test]
     fn the_buttons_of_the_text_box_work_while_a_message_flies_over_them() {
         let (mut drawn, asked) = window(2, false);
-        // Here the words are as wide as the text box, so they lie over a part of the button while they set off.
-        drawn.set_viewport((1170.0, 800.0), 1.0);
-        run(&mut drawn, 60);
         let send = format!("send-{HERE}");
         host::click(&mut drawn, &send);
         let flying = format!("sent-{}", sent_id(&drawn));
-        drawn.update(|s, _| s.writing_mut().edit = TextEdit::new("And the pier."));
+        // The button to send stands beside the messages. The one before it doesn't, and is there while the agent works.
+        drawn.update(|s, _| {
+            s.store.apply(Update::Works { session: HERE.into(), works: true });
+            s.writing_mut().edit = TextEdit::new("And the pier.");
+        });
         drawn.frame(0.002);
-        let ([left, upper, wide, high], _) = drawn.presented(&send).unwrap();
+        let ([left, upper, wide, high], _) = drawn.presented(&format!("other-{HERE}")).unwrap();
         let ([x, y, w, h], _) = drawn.presented(&flying).unwrap();
         let (from, to) = ((left.max(x), upper.max(y)), ((left + wide).min(x + w), (upper + high).min(y + h)));
         assert!(from.0 + 2.0 < to.0 && from.1 + 2.0 < to.1, "the words lie over a part of the button");
