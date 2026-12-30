@@ -79,7 +79,7 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     }
     all.extend(filled(after));
     // It comes and goes in the first seconds, and moves nothing down here.
-    all.extend(asks::unsure(s).filter(|_| first).map(|words| bits::note(look, words)));
+    all.extend(asks::unsure(s).filter(|_| first).map(|words| bits::note(look, words).wrap()));
     timeline::watch(s, bits::page(look, "home", all))
 }
 
