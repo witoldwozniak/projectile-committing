@@ -15,6 +15,9 @@ pub struct Part {
 }
 
 impl TextBoxHost for App {
+    fn knows_all(&self) -> bool {
+        self.lists == (true, true)
+    }
     fn text_box(&self) -> &State {
         &self.text_box.state
     }

@@ -439,6 +439,7 @@ fn what_failed_or_was_not_sent_in_a_removed_project_comes_to_home() {
         unsent: true,
         was_in: None,
         replaces: false,
+        afresh: false,
     };
     stage.drafts.push(unsent);
     let failed = goings_of(&stage, &home, types::State::Failed);

@@ -151,7 +151,7 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
     }
     let named = pressing(s, home, goings);
     let none = named.is_empty().then(|| {
-        let words = if s.store().is_loading(home) { "Loading\u{2026}" } else { "No conversations yet" };
+        let words = if s.store().is_loading(home) { "Loading\u{2026}" } else { "No channels yet" };
         row().px(space::S).child(bits::note(look, words))
     });
     let rows = named.into_iter().take(NAMED).map(|(id, state)| {
@@ -220,6 +220,9 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
     let waiting = asks::waiting(s).into_iter();
     // One whose Worker works was answered, and the tracker may hear of that later.
     let works = |task: &Task| task.session.as_ref().is_some_and(|session| s.store().works(session));
+    let no_network = |task: &Task| {
+        works(task) && task.session.as_ref().and_then(|id| s.store().session(id)).is_some_and(|info| info.no_network)
+    };
     let waiting = waiting.filter(|(_, task, waits)| *waits != asks::Waits::Talk || !works(task));
     let waiting: HashSet<&str> = waiting.map(|(record, ..)| &*record.id).collect();
     let mut all: Vec<Listed> = Vec::new();
@@ -244,6 +247,7 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
                 (1, "not started", look.link, place)
             }
             (None, TaskState::NeedsUser) if works(task) => (1, "working", look.link, place),
+            (None, TaskState::Working) if no_network(task) => (1, "waiting for the network", look.muted, place),
             (None, TaskState::Working) if task.session.is_some() && !starting => (1, "working", look.link, place),
             (None, TaskState::Next) if !starting => (2, "not started", look.muted, place),
             (None, _) if starting || task.state == TaskState::Working => (1, "starting…", look.link, place),
@@ -508,7 +512,7 @@ fn reminders<H: ProjectsHost>(s: &H) -> Option<El> {
             content: Content::Reminder(Reminder { done: true, ..(*reminder).clone() }),
             revision: record.revision,
         };
-        let button = look::icon_button(look, &format!("done-{}", record.id), "Done", &bits::PUT_AWAY);
+        let button = look::icon_button(look, &format!("done-{}", record.id), "Done", &bits::DONE);
         let done = goes_away::<H>(button, format!("done-{}", record.id), &record.id, done);
         let due = reminder.at <= s.now();
         let words = bits::when(s.now(), reminder.at);

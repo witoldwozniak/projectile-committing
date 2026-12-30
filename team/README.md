@@ -70,6 +70,11 @@ team** asks first when an agent is at work, or something runs that an agent left
 it. `bun start stop` ends all of it without a question. What goes wrong
 shows in a window, such as a Proton Pass that is signed out.
 
+When OpenCode's server ends by itself, such as when the memory was full, the team ends what the commands of agents left
+running (`left.ts`) and starts the server again with the same address and password. The windows stay and say it in one line.
+A thread that was at work is told once that it was interrupted, and goes on when "Threads go on after a restart" is on. After three ends within five minutes, or when the server can't be
+started again, the windows ask whether to try again, and "More" shows the end of `server.log`.
+
 When the team's process is killed, everything ends with it but the window. That one stays for what you wrote in it, says so,
 and can't be used with the next team.
 
@@ -125,8 +130,14 @@ Everything the team keeps is in `~/.local/share/projectile-committing`: its own 
 OpenCode's sign-ins, what the tracker holds, and the logs in `server.log`,
 `delivery.log` and `tracker.log`, and those of the last windows in `logs`. Only Claude Code, which Claude Agent runs, keeps its files in
 its usual place. Your checkout and any other OpenCode on the computer stay as they are.
+No variable that begins with `OPENCODE_` reaches the team either: a file with rules or plugins for another OpenCode would count
+for the team's agents, after the rules of the team. The start names those that it left out (`apart.ts`).
 Only you can get into that folder: the start closes one that others could get into, and says so. Agents' temporary files are in
 `projectile-committing-` with your user's number, in the system's folder for such files, and only you can read them too.
+
+The files with the agents' rules (`config/`, `front/`, the plugin of `crates/delivery`) and OpenCode's program mustn't change while a
+team runs: the server reads them again, and without them an agent could do everything. When one changes or goes away, the
+team is stopped at once and says so. Whoever runs this folder as it is meets that after a `git pull`.
 
 The app was called Command center before, and kept everything in `~/.local/share/command-center-team`. The first start
 or installation under the new name moves that folder and leaves a link in its place, because old conversations name
@@ -174,6 +185,8 @@ change the tests' workflow file.
 | `start.ts` | Starts the program that delivers to agents ([crates/delivery](../crates/delivery/README.md)), which starts the tracker, then the server and the window |
 | `needs.ts` | What the installation needs to build everything |
 | `control.ts` | How a second start reaches the team that runs |
+| `apart.ts` | Keeps the settings of another OpenCode out |
+| `rules.ts` | Stops the team when what holds its agents to their rules changes while it runs |
 | `terminals.ts` | What runs in the terminals on the display |
 | `home.ts` | The data folder, and the move from its old name |
 | `versions.ts` | The version in use, the one before it and the one that waits |

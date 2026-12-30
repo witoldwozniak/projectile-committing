@@ -123,6 +123,7 @@ pub fn session(info: &theirs::SessionInfo, viewed: Option<i64>) -> Session {
         // OpenCode's client doesn't hand these on (halts.rs).
         permissions: None,
         halted: None,
+        no_network: false,
         rewound_to: info.revert().map(str::to_owned),
         forked_from: info.fork_source().map(str::to_owned),
     }

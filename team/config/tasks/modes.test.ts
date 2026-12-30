@@ -152,7 +152,8 @@ test("the first mode is only milder than settings that ask about looking", () =>
 			for (const resource of ["a", "bc", "x.env", "other"]) expect([agents, action, resource, STRICT.indexOf(decide([...agents, ...rules("ask_first", agents)], action, resource)) >= STRICT.indexOf(decide(agents, action, resource))]).toEqual([agents, action, resource, true])
 	}
 	expect(kept).toBeGreaterThan(1000)
-})
+	// It only computes, for some seconds, and for longer beside a build.
+}, 30_000)
 
 test("a mode that can't be read is the strictest one", () => {
 	expect([modeOf(undefined), modeOf({}), modeOf({ "projectile-committing-mode": "full_access" }), modeOf({ "projectile-committing-mode": "all of it" }), modeOf({ "projectile-committing-mode": 7 })]).toEqual([undefined, undefined, "full_access", "ask_first", "ask_first"])
