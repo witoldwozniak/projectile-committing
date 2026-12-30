@@ -1,7 +1,7 @@
 //! What the user opened has the keyboard as soon as it is there, and what an agent opened never takes it. Until then, what the
 //! user presses is held for it: a command that is typed right after "New terminal" would go to the agent as a message.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use rune::{Key, KeyEvent, Tx};
 use types::Item;
@@ -29,6 +29,8 @@ pub struct Opened {
     session: String,
     item: Item,
     until: f64,
+    /// When they did, by the computer's clock, which a page of the web knows, too.
+    since: SystemTime,
     /// What they pressed since.
     held: Vec<KeyEvent>,
     /// It is ready and was given the keyboard. Until that is so, it gets each key directly.
@@ -43,7 +45,14 @@ pub fn by_user<H: DisplayHost>(s: &mut H, session: &str, item: &Item) {
         _ => false,
     };
     let until = s.clock() + OPENS;
-    let opened = Opened { session: session.to_owned(), item: item.clone(), until, held: Vec::new(), ready: false };
+    let opened = Opened {
+        session: session.to_owned(),
+        item: item.clone(),
+        until,
+        since: SystemTime::now(),
+        held: Vec::new(),
+        ready: false,
+    };
     s.display_mut().opened = takes.then_some(opened);
 }
 
@@ -57,6 +66,11 @@ pub fn is_opening<H: DisplayHost>(s: &H) -> bool {
     s.display().opened.is_some()
 }
 
+/// Whether that is a page, which gets nothing of what they type before it is there.
+pub fn opens_page<H: DisplayHost>(s: &H) -> bool {
+    s.display().opened.as_ref().is_some_and(|opened| matches!(opened.item, Item::Web { .. }))
+}
+
 /// Gives the keyboard to what the user opened, once it is there. Runs before each frame.
 pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     let Some(mut opened) = s.display_mut().opened.take() else { return };
@@ -66,7 +80,7 @@ pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
         return;
     }
     if !opened.ready {
-        match focus(s, &opened.session, &item, tx) {
+        match focus(s, &opened, tx) {
             Focus::None => return,
             Focus::Later if now >= opened.until => {
                 if !opened.held.is_empty() {
@@ -106,10 +120,11 @@ pub fn press<H: DisplayHost>(s: &mut H, pressed: &KeyEvent, tx: &mut Tx) -> bool
     true
 }
 
-fn focus<H: DisplayHost>(s: &mut H, session: &str, item: &Item, tx: &mut Tx) -> Focus {
-    match item {
+fn focus<H: DisplayHost>(s: &mut H, opened: &Opened, tx: &mut Tx) -> Focus {
+    let session = &opened.session;
+    match &opened.item {
         Item::Terminal { name } => term::focus(s, session, name, tx),
-        Item::Web { address, profile } => web::focus(s, session, address, *profile, tx),
+        Item::Web { address, profile } => web::focus(s, session, address, *profile, opened.since, tx),
         Item::File { path, .. } => {
             let file = (s.directory(session).unwrap_or_default(), path.clone());
             let is = s.focus(&file, tx);

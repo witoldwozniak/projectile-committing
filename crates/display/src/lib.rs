@@ -51,7 +51,7 @@ pub use held::{poll as hold, sent, unfocus};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
 pub use offers::{More, offers};
-pub use opened::{Focus, is_opening, let_go, press};
+pub use opened::{Focus, is_opening, let_go, opens_page, press};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
 pub use shown::record;

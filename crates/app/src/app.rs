@@ -414,7 +414,11 @@ impl App {
                 || text_box_part::key(self, ev, tx)
                 || conversation::key(self, ev, tx)
                 || display::key(self, ev, tx));
-        taken || projects::key(self, ev, tx)
+        let taken = taken || projects::key(self, ev, tx);
+        if !taken && talks && approvals::types_words(ev) {
+            self.keyboard.loses_letter();
+        }
+        taken
     }
 
     // What is heard

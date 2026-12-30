@@ -53,7 +53,7 @@ pub struct Keyboard {
     went: u8,
     /// Nobody asked for the conversation that opens now.
     pub by_itself: bool,
-    /// They were told that, because they typed on.
+    /// A letter of theirs went nowhere, so the window says so.
     told: bool,
     /// Something that they opened is on its way to the keyboard.
     opens: bool,
@@ -111,12 +111,15 @@ pub fn heard(window: El) -> El {
             s.keyboard.clicked_in = parts(s).into_iter().filter(|part| tx.is_hovered(part)).collect();
             (s.keyboard.moved, s.keyboard.pressed, s.keyboard.waits_for_a_letter) = (None, None, None);
             (s.keyboard.is_gone, s.keyboard.writes_on, s.keyboard.was_on_display) = (false, None, false);
+            s.keyboard.told = false;
         })
         .on_key_preview(|s: &mut App, pressed, tx: &mut Tx| {
             s.keyboard.acts.set(true);
             if !covered(s) && ::display::press(s, pressed, tx) {
+                s.keyboard.told |= approvals::types_words(pressed);
                 return true;
             }
+            s.keyboard.told = false;
             (s.keyboard.clicked, s.keyboard.looks) = (None, None);
             if hits_enter_again(s, pressed, tx) || hits_enter_unaware(s, pressed, tx) {
                 return true;
@@ -137,7 +140,7 @@ pub fn heard(window: El) -> El {
             s.keyboard.lost = !has && !s.keyboard.acts.get();
             if has {
                 (s.keyboard.waits_for_a_letter, s.keyboard.writes_on) = (None, None);
-                (s.keyboard.is_gone, s.keyboard.was_on_display) = (false, false);
+                (s.keyboard.is_gone, s.keyboard.was_on_display, s.keyboard.told) = (false, false, false);
             }
         })
 }
@@ -165,9 +168,22 @@ impl Keyboard {
         self.acts.set(false);
     }
 
-    /// Whether the window says that what they type goes nowhere.
-    pub fn says_nowhere(&self) -> bool {
-        self.was_on_display && self.told
+    /// What the window says about where the letters go. `opens_page`: a page is on its way, and gets none that come before it.
+    pub fn says_nowhere(&self, opens_page: bool) -> Option<&'static str> {
+        let opening = "The page is still opening. What you type goes nowhere until it is there.";
+        let words = match (self.was_on_display, opens_page, self.opens) {
+            (true, ..) => NOWHERE,
+            (_, true, _) => opening,
+            // A terminal and an editor get what is typed for them once they are there.
+            (.., true) => return None,
+            _ => "What you type goes nowhere. Click where you want to type.",
+        };
+        self.told.then_some(words)
+    }
+
+    /// Nothing took a letter that they typed.
+    pub fn loses_letter(&mut self) {
+        self.told = true;
     }
 
     /// Whether they may not have seen yet that what they typed in is gone.
@@ -440,7 +456,7 @@ pub fn goes_nowhere(s: &mut App, tx: &mut Tx) {
 pub fn goes_on(s: &mut App) {
     // Where they were has nothing to do with what they type now.
     (s.keyboard.was_on_display, s.keyboard.place, s.keyboard.moved) = (false, None, None);
-    s.keyboard.went = 2;
+    (s.keyboard.went, s.keyboard.told) = (2, false);
 }
 
 /// Whether they pressed a button that is gone now, and `last` had the keyboard before. Whoever did may press Enter again: for a
@@ -471,6 +487,7 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if ::display::press(s, ev, tx) {
+        s.keyboard.told |= approvals::types_words(ev);
         return true;
     }
     if tx.focused_path().is_none() {

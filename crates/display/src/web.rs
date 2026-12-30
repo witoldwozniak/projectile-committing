@@ -13,6 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use browser_pane::prompts::{DialogGate, PermissionDecision};
 use browser_pane::protocol::{DialogKind, RemoteProxyConfig};
@@ -91,6 +92,8 @@ struct Open {
     opener: Option<String>,
     /// The number of what [`TELLS_ITS_END`] asked such a page.
     ends: Option<u64>,
+    /// The number of what [`IS_THERE`] asked it.
+    comes: Option<u64>,
     /// What stands in the field was entered, and no page of the web has that address.
     is_wrong: bool,
     /// For a file: which content it has.
@@ -107,6 +110,12 @@ struct Open {
 
 /// Waits until a page that another one opened closes itself. The engine opens it like any page, and such a one can't.
 const TELLS_ITS_END: &str = "new Promise((ends) => { window.close = () => ends(true); })";
+
+/// Waits until one can type in a page, which is before its last picture. Says when the page began, in milliseconds since 1970.
+const IS_THERE: &str = "new Promise((is) => {
+    const says = () => is(location.protocol === 'about:' ? 0 : performance.timeOrigin);
+    if (document.readyState === 'loading') addEventListener('DOMContentLoaded', says); else says();
+})";
 
 /// Between "×" and the end of a page.
 enum Closes {
@@ -487,6 +496,7 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
             _ => None,
         },
         ends: None,
+        comes: None,
         is_wrong: false,
         version,
         gate: way,
@@ -1245,16 +1255,39 @@ fn in_front<H: DisplayHost>(s: &H, session: &str, address: &str, profile: Profil
     Some(state.web.pages.get(&page)?.id)
 }
 
-/// Gives the keyboard to a page that the user opened, once it has loaded. Until it has it, this is asked again.
-pub fn focus<H: DisplayHost>(s: &mut H, session: &str, address: &str, profile: Profile, tx: &mut Tx) -> Focus {
+/// Whether the page that the user opened at `since` can be typed in although it still loads.
+fn is_there(host: &mut BrowserHost, open: &mut Open, since: SystemTime) -> bool {
+    let answer = open.comes.and_then(|request| host.take_cdp_response(request));
+    if open.comes.is_none() || answer.is_some() {
+        let script = json!({"expression": IS_THERE, "awaitPromise": true, "returnByValue": true});
+        open.comes = host.send_cdp(open.id, "Runtime.evaluate", script, None).ok();
+    }
+    let began = answer.and_then(Result::ok).and_then(|answer| answer["result"]["value"].as_f64());
+    let since = since.duration_since(UNIX_EPOCH).expect("it is after 1970").as_secs_f64() * 1000.0;
+    // The one before it on the same tab may still be there. The address was sent a moment before this began.
+    began.is_some_and(|began| began > since - 100.0)
+}
+
+/// Gives the keyboard to a page that the user opened at `since`, once one can type in it. Until it has it, this is asked again.
+pub fn focus<H: DisplayHost>(
+    s: &mut H,
+    session: &str,
+    address: &str,
+    profile: Profile,
+    since: SystemTime,
+    tx: &mut Tx,
+) -> Focus {
     let Some(id) = in_front(s, session, address, profile) else { return Focus::Later };
     if has_keyboard(s, session, address, profile, tx) {
         return Focus::Has;
     }
-    let host = s.display_mut().web.host_mut();
+    let web = &mut s.display_mut().web;
+    let host = web.host.as_mut().expect("a page is open");
+    let open = web.pages.values_mut().find(|open| open.id == id).expect("it is in front");
+    let is_there = is_there(host, open, since);
     match host.tab(id) {
         Some(tab) if tab.load_error.is_some() || tab.refusal.is_some() => return Focus::None,
-        Some(tab) if !tab.loading => {
+        Some(tab) if !tab.loading || is_there => {
             host.focus_tab(id);
             tx.focus(format!("{SURFACE}{id}"), false);
         }
