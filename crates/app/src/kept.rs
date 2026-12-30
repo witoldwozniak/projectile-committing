@@ -149,6 +149,17 @@ impl Kept {
         }
     }
 
+    /// Takes over what another window changed in the settings since.
+    pub fn settings_again(&mut self) -> Result<(), String> {
+        // What isn't written yet is only here, and the next try takes in what the other one wrote.
+        if self.late_settings.is_none()
+            && let Some(file) = read(&self.folder.join(SETTINGS))?
+        {
+            (self.settings, _) = settings_of(file);
+        }
+        Ok(())
+    }
+
     /// Whether something isn't written yet, and why.
     pub fn failed(&self) -> Option<&str> {
         self.failed.as_deref()
@@ -683,6 +694,8 @@ pub mod tests {
             window.change_settings(settings).unwrap();
         }
         change(&mut two, |settings| settings.sounds = true);
+        one.settings_again().unwrap();
+        assert_eq!(one.settings(), two.settings(), "also without a change of its own");
         one.keep("projects", json!({ "swapped": true, "strip": ["a"] })).unwrap();
         two.keep("text-box", json!("a draft")).unwrap();
         two.keep("projects", json!({ "looked": 5 })).unwrap();
