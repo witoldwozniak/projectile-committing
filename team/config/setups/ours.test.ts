@@ -128,3 +128,40 @@ test("a sign-in at GitHub that comes later reaches the commands that need it, an
 		await without.stop()
 	}
 }, LIMIT)
+
+test("no other program of the user reads what the server was started with, and those that it starts are as open as ever", async () => {
+	const open = join(import.meta.dir, "ours.ts")
+	const script = join(server.home, "closes.ts")
+	writeFileSync(script, `import { close } from ${JSON.stringify(open)}
+const [, , closes] = process.argv
+if (closes) console.log(close())
+const child = Bun.spawn(["sleep", "20"], { env: { CHILD: "opens-nothing" } })
+await Bun.sleep(200)
+console.log(process.pid + " " + child.pid)
+await child.exited
+`)
+	// Root may read everything. Without its special rights it is a user like any other.
+	const isRoot = process.getuid!() === 0
+	const plain = isRoot ? ["setpriv", "--bounding-set=-all", "--inh-caps=-all"] : []
+	const environ = (pid: string) => {
+		const { exitCode, stdout } = Bun.spawnSync([...plain, "cat", `/proc/${pid}/environ`])
+		return exitCode === 0 ? stdout.toString() : undefined
+	}
+	for (const closes of [false, true]) {
+		const started = Bun.spawn([...plain, process.execPath, script, ...(closes ? ["closes"] : [])], { env: { ...process.env, LAMP: "opens-a-lamp" }, stdout: "pipe" })
+		let said = ""
+		for await (const piece of started.stdout) {
+			said += Buffer.from(piece).toString()
+			if (/\d+ \d+\n/.test(said)) break
+		}
+		const [own, child] = said.trim().split("\n").at(-1)!.split(" ") as [string, string]
+		if (closes) expect(said).toStartWith("true\n")
+		expect([closes, environ(own)?.includes("opens-a-lamp")]).toEqual([closes, closes ? undefined : true])
+		expect([closes, environ(child)]).toEqual([closes, "CHILD=opens-nothing\0"])
+		// Its name and its place among the others are told all the same: "What runs in your terminals" needs them.
+		expect(readFileSync(`/proc/${own}/cmdline`, "utf8")).toContain("closes.ts")
+		started.kill()
+		process.kill(Number(child))
+	}
+	if (!isRoot) expect(environ(String(server.pid))).toBeUndefined()
+}, LIMIT)

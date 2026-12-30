@@ -17,7 +17,7 @@ import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
 import { kept as setupThatCounts } from "./kept.ts"
 import { loses } from "./made.ts"
-import { forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
+import { close, forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
 import { type Env, hidden, hiddenIn, run } from "./run.ts"
 import { own as ownPass, Secrets } from "./secrets.ts"
 import { Problem } from "./setup.ts"
@@ -29,6 +29,9 @@ import { refused, type Thread } from "./threads.ts"
 import { Tracker } from "./tracker.ts"
 import { worktrees } from "./worktree.ts"
 
+// Before all else, because any program of the user could read the server's password until then.
+const closed = close()
+if (!closed && process.platform === "linux") console.error("setups: the server can't be closed to other programs of this user, so they can read its password and the team's sign-ins")
 // Here and not in `setup`: OpenCode starts MCP servers and other programs as soon as the plugins are loaded.
 hold()
 
@@ -177,7 +180,7 @@ const plugin: Plugin.Plugin = {
 					throw problem instanceof Problem ? error("refused", hidden(problem.message, hiding()), {}) : problem
 				}
 			},
-			version: async () => ({ version: VERSION, github: gitHub() !== undefined, agents: secrets.told }) as any,
+			version: async () => ({ version: VERSION, closed, github: gitHub() !== undefined, agents: secrets.told }) as any,
 			look: async (_, { error }) => {
 				const refused = (why: string) => error("refused", hidden(why, hiding()), {})
 				const why = answers ? undefined : await started()
