@@ -35,6 +35,7 @@ use crate::files;
 use crate::going_back::{self, Lost};
 use crate::guard::{self, Answers, Loading, Looked, Shared, Stopped, guard};
 use crate::halts::{self, Details, Note};
+use crate::kinds::Kinds;
 use crate::outdated;
 use crate::permissions;
 use crate::reasons::{self, plain, plain_text};
@@ -288,6 +289,8 @@ pub(crate) struct Messages {
     pub authors: HashMap<String, Author>,
     /// The session that a program's message is about, by its id.
     pub about: HashMap<String, String>,
+    /// What kind of failure the calls of tools had.
+    pub kinds: Kinds,
     /// Where the messages before them begin, when there are any.
     pub older: Option<String>,
 }
@@ -732,6 +735,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             }
             let sent = match (answer, decision) {
                 (Answer::RejectWith(words), Some(decision)) => {
+                    let words = format!("{}{words}", translate::REFUSED);
                     let body = json!({"decision": decision, "message": words});
                     server
                         .write("POST", &at(&session, &format!("/permission/{request}/reply")), Some(body))
@@ -1012,7 +1016,7 @@ async fn messages(server: &Server, path: &str) -> Result<Messages, WireError> {
         rows.iter().enumerate().filter_map(|(at, row)| Some((row["id"].as_str()?, at))).collect();
     let mut list = parse_messages(&page);
     list.sort_by_key(|message| Reverse(places.get(message.id()).copied()));
-    Ok(Messages { list, authors, about, older })
+    Ok(Messages { list, authors, about, kinds: Kinds::of(rows), older })
 }
 
 async fn inbox(server: &Server, session: &str) -> Result<Vec<Value>, WireError> {

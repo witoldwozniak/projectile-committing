@@ -8,6 +8,7 @@ use serde_json::json;
 use types::{Fits, Message, Reply, State, StepState, Store};
 
 use super::*;
+use crate::kinds::Kinds;
 use crate::testing::{Asked, DeltaKind, StreamDelta, approval, opencode, parse_project, refused, session};
 
 const ROOT: &str = "ses_root";
@@ -32,7 +33,7 @@ fn exists(code: &mut Opencode) {
 }
 
 fn page_of(list: Vec<theirs::Message>, older: Option<String>) -> Messages {
-    Messages { list, authors: HashMap::new(), about: HashMap::new(), older }
+    Messages { list, authors: HashMap::new(), about: HashMap::new(), kinds: Kinds::default(), older }
 }
 
 /// Shows a session that the server has.

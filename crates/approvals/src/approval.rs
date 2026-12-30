@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use types::{Answer, Approval, Automation, Change, ChangeKind, Fits, Item, Moved, Request, Runs};
 
 use crate::card::{self, Card};
+use crate::question::instead_field;
 use crate::{ApprovalsHost, Outdated, asks, close_always, give, open_always, usable};
 
 /// How tall the commands get before they scroll, and what the buttons cover.
@@ -152,16 +153,23 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
     if open {
         facts.push(fact("Always allow", covers(s, request, approval)));
     }
-    let rejects = "Rejects this and the agent's other requests that came with it. The agent stops.";
+    let live = usable(s, session, id);
+    let (field, words) = instead_field(s, id, live);
+    let (reject, rejects) = match words {
+        None => ("Reject", "Rejects this and the agent's other requests that came with it. The agent stops."),
+        Some(_) => (
+            "Reject and send",
+            "Rejects this and the agent's other requests that came with it. The agent continues with what you wrote.",
+        ),
+    };
     // A finger never sees the hint on the button.
     if look.icon >= look::size::TOUCH && !open {
-        facts.push(fact("Reject", card::note(look, rejects).color(look.text)));
+        facts.push(fact(reject, card::note(look, rejects).color(look.text)));
     }
     if !facts.is_empty() {
         card.long(s, "covers", COVERS, "", col().w_full().shrink_by(0.0).gap(space::S).children(facts));
     }
 
-    let live = usable(s, session, id);
     // Nobody allows something for good while what it covers is still below the edge.
     let covers_read = s.approvals().covers_read(session, id);
     let answer = |key: &str, says: &str, answer: Answer| {
@@ -183,10 +191,10 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
         let back = move |s: &mut H, tx: &mut Tx| close_always(s, &request, tx);
         return card.view::<H>(vec![shows("back", "Back", false), always]).on_escape(back);
     }
-    let mut buttons = vec![answer("reject", "Reject", Answer::Reject).help(rejects)];
+    card.children.extend(field);
+    let mut buttons = vec![answer("reject", reject, Answer::Reject).help(rejects)];
     if is_outdated {
-        let words = format!("{} changed since you read it. Read it again before you change it.", files);
-        buttons.push(answer("again", "Ask to redo it", Answer::RejectWith(words)));
+        buttons.push(answer("again", "Ask to redo it", Answer::RejectWith(types::redo(&files))));
     }
     if always {
         buttons.push(shows("look-always", "Always allow…", true));

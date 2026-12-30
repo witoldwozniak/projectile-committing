@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use opencode_kit::client::Incoming;
+use opencode_kit::client::{Incoming, ToolEventKind};
 use opencode_kit::model::{Assistant, Message, Part, Transcript, UNSEEN};
 use serde_json::Value;
 use types::agents::{Waiting, When};
@@ -12,6 +12,7 @@ use types::{Author, UserMessage};
 use crate::authors;
 use crate::calls::Requeue;
 use crate::holes::{Holes, Next};
+use crate::kinds::Kinds;
 use crate::runs::Runs;
 
 /// A message for a running agent that the server's list of those that wait may not have yet.
@@ -91,6 +92,8 @@ pub struct Talk {
     authors: HashMap<String, Author>,
     /// The sessions that messages of programs are about.
     about: HashMap<String, String>,
+    /// What kind of failure the calls of tools had.
+    kinds: Kinds,
     /// Why the messages didn't load.
     pub load_problem: Option<String>,
     /// A message was sent at this moment of [`Runs`], so a run is expected to start after it.
@@ -140,6 +143,7 @@ impl Talk {
             tools: HashMap::new(),
             authors: HashMap::new(),
             about: HashMap::new(),
+            kinds: Kinds::default(),
             load_problem: None,
             expected: None,
             unheard: HashSet::new(),
@@ -276,10 +280,15 @@ impl Talk {
         self.authors.extend(authors);
     }
 
+    /// These are the kinds of some failures.
+    pub fn learn_kinds(&mut self, kinds: Kinds) {
+        self.kinds.extend(kinds);
+    }
+
     /// `message` in our types. `parent` is the session that this one reports to.
     pub fn told(&self, message: &Message, parent: Option<&str>) -> types::Message {
         crate::work::did("translated");
-        let mut message = crate::translate::message(message);
+        let mut message = crate::translate::message(message, &self.kinds);
         if let types::Message::User(message) = &mut message {
             let named = self.authors.get(&message.id).cloned();
             message.by = named.unwrap_or_else(|| authors::by_text(&message.text, parent));
@@ -570,6 +579,11 @@ impl Talk {
             }
             Incoming::ToolEvent(e) => {
                 self.tools.insert(e.assistant_message_id.clone(), self.asked);
+                if e.kind == ToolEventKind::Failed
+                    && let Some(data) = e.materialize_full_data()
+                {
+                    self.kinds.learn(&e.assistant_message_id, &e.id, &data["error"]);
+                }
                 let applied = e.payload.as_ref().and_then(|payload| {
                     self.talk.apply_tool_event_prepared(&e.session_id, &e.assistant_message_id, &e.id, payload, now)
                 });
@@ -585,6 +599,11 @@ impl Talk {
         if let Some(reply) = data["assistantMessageID"].as_str() {
             if ty.starts_with("session.tool.") {
                 self.tools.insert(reply.to_owned(), self.asked);
+            }
+            if ty == "session.tool.failed"
+                && let Some(call) = data["id"].as_str()
+            {
+                self.kinds.learn(reply, call, &data["error"]);
             }
             match ty {
                 "session.step.ended" | "session.step.failed" => {
