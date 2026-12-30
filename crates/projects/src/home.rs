@@ -51,7 +51,7 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     let mut all = if first {
         vec![section("first", "First steps", first::steps(s, provider))]
     } else {
-        vec![section("waits", "Waits for you", waits(s))]
+        vec![section("waits", "Needs you", waits(s))]
     };
     // What is going on comes before the projects: with many of them it would be out of sight below their cards. Where nobody
     // wrote a report, there is only the button to ask for one.
@@ -365,7 +365,7 @@ fn reports<H: ProjectsHost>(s: &H) -> Option<El> {
             );
         let parts = [
             part("Now", &report.now, look.muted),
-            part("Waits for you", &report.waits, look.waits),
+            part("Needs you", &report.waits, look.waits),
             part("Next", &report.next, look.muted),
         ];
         let card = card(look).key(format!("report-{}", record.id)).padding(space::M).gap(space::XS);

@@ -895,7 +895,7 @@ fn home_leads_to_what_waits_and_marks_a_reminder_done() {
     let mut drawn = drawn_in(stage, (1300.0, 3000.0));
     settle(&mut drawn);
     let said = words(&mut drawn);
-    for title in ["Waits for you", "Projects", "Tasks", "Reports", "Bookmarks", "Reminders"] {
+    for title in ["Needs you", "Projects", "Tasks", "Reports", "Bookmarks", "Reminders"] {
         assert!(said.contains(title), "{title} is missing from:\n{said}");
     }
     assert!(!said.contains("What happened") && !said.contains("Overview"), "an empty place has no heading");
