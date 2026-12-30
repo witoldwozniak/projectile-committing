@@ -61,8 +61,8 @@ pub(crate) struct Doc {
 impl Doc {
     /// Takes over what changed in `file` by somebody else.
     pub fn follow(&mut self, file: &File) {
-        // Until the file is here there is nothing to follow: its text would count as the user's first change.
-        if self.turn == Some(file.turn()) || *file.stands() == Stands::Reads {
+        // Until the file is open there is nothing to follow: its text would count as the user's first change.
+        if self.turn == Some(file.turn()) || matches!(file.stands(), Stands::Reads | Stands::Shut(_)) {
             return;
         }
         let breaks = file.text().matches('\n').count();

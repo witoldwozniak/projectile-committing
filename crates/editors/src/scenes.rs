@@ -352,6 +352,27 @@ mod tests {
     }
 
     #[test]
+    fn there_is_nothing_to_take_back_in_a_document_that_opens_after_it_was_repaired() {
+        let mut stage = Stage::new(State::default(), Look::dark(), &[], Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+        open(&mut stage, FOLDER, DOC, &mut Tx::default());
+        let last = stage.done.iter().rposition(|done| matches!(done, host::Done::Sent(Command::Read { .. })));
+        let ticket = types::Ticket(last.expect("a file was read") as u64 + 1);
+        let data = Some(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, [0xff, 0xfe, 0x00]));
+        let file = Attachment { data, ..Attachment::default() };
+        hear(&mut stage, &Update::File { ticket, file, version: "odd".into() }, &mut Tx::default());
+        assert!(matches!(stage.part.file(FOLDER, DOC).unwrap().stands(), Stands::Shut(_)));
+        poll(&mut stage, &mut Tx::default());
+        let changed = Update::FileChanged { directory: FOLDER.into(), path: DOC.into() };
+        hear(&mut stage, &changed, &mut Tx::default());
+        poll(&mut stage, &mut Tx::default());
+        arrives(&mut stage, "one");
+        let mut drawn = host::draw(stage, SIZE, doc);
+        host::click(&mut drawn, &on("text"));
+        press(&mut drawn, Key::Text("z".into()), true);
+        assert_eq!(text(&drawn), "one");
+    }
+
+    #[test]
     fn line_ends_stay_as_they_were() {
         for (before, after) in [("a\r\nb\r\n", "a\r\nb\r\nc"), ("a\nb\r\n", "a\nb\r\nc")] {
             let mut drawn = host::draw(opened(Look::dark(), DOC, before), SIZE, doc);
