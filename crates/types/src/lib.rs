@@ -22,6 +22,7 @@ mod settings;
 mod setup;
 mod store;
 pub mod tracker;
+pub mod unseen;
 mod usage;
 
 pub use agents::{Agents, Command, Prompt, Refusal, Ticket, Update, Waker};

@@ -131,12 +131,14 @@ assert_eq!(drawn.state.done, [Done::Went(Place::Session("ses_first_room".into())
 
 Whatever shows approvals and questions calls `approvals::poll` before each frame, with the sessions that are on screen and
 whether the window has the focus, as `crates/app/src/parts/approvals.rs` does. A click counts only when the card could be
-read before, and without this call its buttons don't work.
+read before, and without this call its buttons don't work. It draws `approvals::view` in place of the text box, and
+`approvals::threads` above it: what a thread waits for never takes the text box away.
 
 Two chats can be on screen: the main one, and that of a thread or another conversation on the display
 (`crates/app/src/view.rs`, `chat_beside`). `App::chats` has both. `App::talks_in` is the one with the keyboard, which gets the
 keys that nothing with the focus takes. So a part never asks `Host::place` whose chat something is in, and every key names its
-session. The request of a thread whose chat is on the display stands only there, and the main chat keeps its text box.
+session. The request of a thread whose chat is on the display stands only there. In the main chat it is a line otherwise, which
+opens it.
 
 Two windows can change what is kept at the same time: `crates/app/src/kept.rs` merges their changes key by key, and lists
 entry by entry. So whatever belongs together stands under a key of its own, and an entry of a list that can be there twice

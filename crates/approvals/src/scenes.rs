@@ -57,7 +57,11 @@ pub fn scenes() -> Vec<Scene> {
         scene("approvals/questions-touch", "The same for a finger", (390.0, 700.0), touched),
         scene("approvals/held", "One that a duel holds back for a moment", (760.0, 200.0), held),
         scene("approvals/held-long", "The same when that lasts too long", (760.0, 260.0), held_long),
-        scene("approvals/two", "Two that wait at once, one of them a thread's", (760.0, 420.0), two),
+        scene("approvals/two", "Two that wait at once", (760.0, 420.0), two),
+        scene("approvals/thread", "A thread waits, and one can go on writing", (760.0, 200.0), of_a_thread),
+        scene("approvals/thread-opened", "What it asks, after a click on its line", (760.0, 440.0), of_a_thread_opened),
+        scene("approvals/threads-narrow", "Several in a narrow column", (320.0, 200.0), of_threads),
+        large("approvals/threads-large", "The same with letters 1.6 times as large", (375.0, 300.0), of_threads),
         scene("approvals/used-up", "A used-up limit with three threads behind it", (760.0, 600.0), used_up),
         scene("approvals/used-up-each", "Each thread goes on in its own way", (760.0, 600.0), used_up_each),
         scene("approvals/used-up-narrow", "The same in a narrow column", (320.0, 680.0), used_up_each),
@@ -365,10 +369,43 @@ fn thread() -> Session {
     }
 }
 
+/// The conversation itself asks for another thing.
+fn next() -> Request {
+    Request { id: "per_next".into(), session: Some(LIGHTHOUSE_COORDINATOR.into()), ..recordings::approval() }
+}
+
 fn two(look: Look) -> Window {
     let mut stage = approval(look);
+    stage.hear(Update::Asked(next()));
+    ready(stage)
+}
+
+/// A thread waits, and one can write to its conversation all the same.
+fn of_a_thread(look: Look) -> Window {
+    let mut stage = quiet(look);
     stage.hear(Update::Session(Box::new(thread())));
     stage.hear(Update::Asked(of_thread()));
+    ready(stage)
+}
+
+fn opened(mut stage: Window, session: &str, whose: &str) -> Window {
+    stage.part.opened.insert(session.into(), whose.into());
+    ready(stage)
+}
+
+fn of_a_thread_opened(look: Look) -> Window {
+    opened(of_a_thread(look), LIGHTHOUSE_COORDINATOR, THREAD)
+}
+
+/// Two threads wait, one of them for two answers.
+fn of_threads(look: Look) -> Window {
+    let mut stage = of_a_thread(look);
+    let other =
+        Session { id: "ses_other".into(), title: "Paint the railing in the color of the pier".into(), ..thread() };
+    stage.hear(Update::Session(Box::new(other)));
+    for (id, session) in [("per_more", THREAD), ("per_other", "ses_other")] {
+        stage.hear(Update::Asked(Request { id: id.into(), session: Some(session.into()), ..of_thread() }));
+    }
     ready(stage)
 }
 
@@ -405,7 +442,7 @@ fn models() -> Catalog {
 fn used_up(look: Look) -> Window {
     let mut stage = Stage::new(State::default(), look, &recordings::usage(), Place::Session(HARBOR.into()));
     stage.hear(Update::Catalog { directory: FOLDER.into(), catalog: Ok(models()) });
-    ready(stage)
+    opened(ready(stage), HARBOR, LIMIT)
 }
 
 const LIMIT: &str = "used-up-claude-5 hours";
@@ -422,8 +459,15 @@ fn used_up_each(look: Look) -> Window {
 
 fn draw(s: &Window, _: &mut Cx<Window>) -> El {
     let Place::Session(session) = &s.place else { unreachable!("the scenes open one") };
-    let foot = view(s, session, FOLDER);
-    col().w_full().h_full().fill(s.look.chat).child(spacer()).children(foot)
+    let foot = view(s, session, FOLDER).unwrap_or_else(|| text_box(&s.look));
+    let foot = col().w_full().min_h(0.0).shrink().instant_changes().children(threads(s, session, FOLDER)).child(foot);
+    col().w_full().h_full().fill(s.look.chat).child(spacer()).child(foot)
+}
+
+/// Stands for the real one.
+fn text_box(look: &Look) -> El {
+    let words = rune::text("The text box").font(text::BODY).color(look.muted);
+    row().key("text-box").h(44.0).w_full().shrink_by(0.0).items_center().px(space::L).fill(look.raised).child(words)
 }
 
 /// As the phone's app draws it for somebody who reads large letters: all of it is larger.
@@ -445,10 +489,7 @@ fn draw_quiet(s: &Window, _: &mut Cx<Window>) -> El {
         s.hear(Update::Asked(recordings::approval()));
         poll(s, tx);
     });
-    let foot = view(s, LIGHTHOUSE_COORDINATOR, FOLDER).unwrap_or_else(|| {
-        let words = rune::text("The text box").font(text::BODY).color(s.look.muted);
-        row().h(44.0).items_center().px(space::L).fill(s.look.raised).child(words)
-    });
+    let foot = view(s, LIGHTHOUSE_COORDINATOR, FOLDER).unwrap_or_else(|| text_box(&s.look));
     let ask = row().padding(space::S).child(ask);
     col().w_full().h_full().fill(s.look.chat).child(ask).child(spacer()).child(foot)
 }

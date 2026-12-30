@@ -213,9 +213,24 @@ pub enum Answer {
     Dismiss,
 }
 
+impl Approval {
+    /// The whole line that the agent wrote for its shell. `resources` leave out some of it, such as a `cd` and what stands
+    /// behind a `#`. `None` when it isn't known, or when something else would run.
+    fn line(&self) -> Option<&str> {
+        let step = self.step.as_ref().filter(|step| step.tool == "shell" && self.action == "shell")?;
+        let line = step.input.get("command")?.as_str()?;
+        self.resources.iter().all(|resource| line.contains(resource.trim())).then_some(line)
+    }
+}
+
 impl Request {
-    /// What an agent waits for, in a line.
+    /// What an agent waits for, in a line. Letters that nobody sees, or that turn the direction of writing, are named in it
+    /// ([`crate::unseen`]): somebody decides by it.
     pub fn words(&self) -> String {
+        crate::unseen::spelled(&self.told())
+    }
+
+    fn told(&self) -> String {
         match &self.ask {
             Ask::Approval(approval) if !approval.message.is_empty() => approval.message.clone(),
             Ask::Approval(Approval { automation: Some(automation), .. }) => {
@@ -225,8 +240,9 @@ impl Request {
             Ask::Approval(Approval { action, resources, .. }) if resources.iter().all(|resource| resource == "*") => {
                 format!("Asks to use {action}")
             }
-            Ask::Approval(Approval { action, resources, .. }) => {
-                format!("Asks to use {action}: {}", resources.join(", "))
+            Ask::Approval(approval @ Approval { action, resources, .. }) => {
+                let about = approval.line().map_or_else(|| resources.join(", "), str::to_owned);
+                format!("Asks to use {action}: {about}")
             }
             Ask::Questions(Questions { title, questions }) => {
                 let words = questions.iter().flat_map(|question| [&question.text, &question.title]).chain([title]);
@@ -250,6 +266,16 @@ mod tests {
         let resources = vec!["ls".into(), "rm x".into()];
         let approval = Approval { action: "shell".into(), resources, ..Approval::default() };
         assert_eq!(request(Ask::Approval(approval)).words(), "Asks to use shell: ls, rm x");
+        // The whole line, also what the harness leaves out, and with each letter that nobody sees.
+        let of = |command: &str, resource: &str| {
+            let input = serde_json::json!({"command": command});
+            let step = Some(Box::new(crate::Step { tool: "shell".into(), input, ..Default::default() }));
+            let resources = vec![resource.to_owned()];
+            request(Ask::Approval(Approval { action: "shell".into(), resources, step, ..Approval::default() })).words()
+        };
+        assert_eq!(of("cd docs && ls # all of it", "ls"), "Asks to use shell: cd docs && ls # all of it");
+        assert_eq!(of("ls", "rm x"), "Asks to use shell: rm x", "something else would run");
+        assert_eq!(of("ls \u{202e}x", "ls \u{202e}x"), "Asks to use shell: ls ⟨U+202E⟩x");
         let approval = Approval { action: "execute".into(), resources: vec!["*".into()], ..Approval::default() };
         assert_eq!(request(Ask::Approval(approval.clone())).words(), "Asks to use execute");
         let automation = Some(Automation { name: "Lamp check".into(), ..Automation::default() });

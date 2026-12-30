@@ -116,16 +116,17 @@ interface Asked {
 export function protects({ action, paths, metadata, before }: Asked, place: Place): { effect: Effect; why: string }[] {
 	const plain = (path: string) => relative(place.folder, written(place.folder, path)) || "."
 	const found = []
-	if (action === "read" || action === "edit")
-		for (const path of paths) {
-			const { effect, named } = judged("read", path, place)
-			if (named && effect === "ask" && judged(action, path, place).effect === "ask") found.push({ effect, why: `“${plain(path)}” may have secrets in it.` })
-		}
 	if (action === "edit")
 		for (const { is, why } of RUNS) {
 			const names = paths.flatMap((path) => namesOf(path, place) ?? []).map((name) => name.replaceAll("\\", "/")).filter((name) => is.test(name))
 			// Only full access lets an agent do that by itself, and what is denied stays denied. A conversation without a mode names none of these.
 			if (!place.full && names.some((name) => last(place.rules, "edit", name)?.effect !== "deny")) found.push({ effect: "ask" as const, why })
+		}
+	// Git's settings are both, and one reason is enough.
+	if ((action === "read" || action === "edit") && found.length === 0)
+		for (const path of paths) {
+			const { effect, named } = judged("read", path, place)
+			if (named && effect === "ask" && judged(action, path, place).effect === "ask") found.push({ effect, why: `“${plain(path)}” may have secrets in it.` })
 		}
 	// What gives out a file as reading it does counts like that. Where all reading is a question, the one about this step is enough.
 	const like = (path: string, why: string) => {

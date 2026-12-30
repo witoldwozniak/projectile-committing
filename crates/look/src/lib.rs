@@ -6,7 +6,6 @@
 mod elements;
 mod entries;
 pub mod motion;
-pub mod unseen;
 
 use std::sync::Arc;
 
@@ -17,6 +16,8 @@ pub use elements::{
     Mark, Ringed, badge, button, icon_button, line_across, line_down, mark, picture, project, reaction, ring_over,
     ringed_link, rings, wrapping_button,
 };
+/// Letters that nobody sees. The types need it too, for the line that says what an agent waits for.
+pub use types::unseen;
 
 pub use entries::{
     CHANGES, DUEL, Kind, TEMPORARY, detail, entries_heading, entry, entry_height, quiet_entry, seldom_entry, tile,
