@@ -1,6 +1,8 @@
 //! What the view keeps for itself, and how it changes with what the harness says.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use host::{Field, Insert, Place};
@@ -11,6 +13,7 @@ use types::tracker::{self, MessageRef, RuleState};
 use types::{Attachment, Command, Item, Message, Part, Refusal, Store, Talk, Ticket, Time, Update};
 
 use crate::actions::{agent_reads, corrected, remove};
+use crate::files::Files;
 use crate::links::Leads;
 use crate::pace::Pace;
 use crate::page::{Page, Source, is_after, is_older, is_quiet, place as place_of, running};
@@ -37,6 +40,9 @@ pub struct State {
     blank: Room,
     no_diff: DiffState,
     pub(crate) menu: Option<Menu>,
+    /// The files that the agents worked with, by the session, until its messages change. The view is made for each letter
+    /// that somebody types, and a long day has many steps.
+    files: RefCell<HashMap<String, Rc<Files>>>,
     /// Where the window was at the last frame.
     place: Option<Place>,
     /// Replies that the agent may not have read, by their ids.
@@ -265,6 +271,18 @@ pub(crate) enum Kind {
 }
 
 impl State {
+    /// The files that the agent of `session` worked with.
+    pub(crate) fn files(&self, store: &Store, session: &str, directory: &str) -> Rc<Files> {
+        let Some(talk) = store.talk(session) else { return Rc::default() };
+        let mut known = self.files.borrow_mut();
+        if let Some(files) = known.get(session).filter(|files| files.are_in(directory)) {
+            return Rc::clone(files);
+        }
+        let files = Rc::new(Files::of(talk, directory));
+        known.insert(session.to_owned(), Rc::clone(&files));
+        files
+    }
+
     pub(crate) fn room(&self, session: &str) -> &Room {
         self.rooms.get(session).unwrap_or(&self.blank)
     }
@@ -560,6 +578,15 @@ fn give_up<H: ConversationHost>(s: &mut H, session: &str) {
 /// Takes in what the store doesn't keep, such as the answer to a command of this part.
 pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
     let clock = s.clock();
+    if let Update::Messages { session, .. }
+    | Update::Older { session, .. }
+    | Update::Message { session, .. }
+    | Update::Part { session, .. }
+    | Update::MessageGone { session, .. }
+    | Update::Gone(session) = update
+    {
+        s.conversation_mut().files.get_mut().remove(session);
+    }
     match update {
         Update::Messages { session, .. } => {
             let newest = newest(s.store(), session);

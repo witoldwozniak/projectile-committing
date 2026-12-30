@@ -525,6 +525,29 @@ fn a_long_message_of_the_person_is_folded_until_they_ask() {
 }
 
 #[test]
+fn a_long_message_is_folded_from_the_first_frames_on_and_only_the_persons_own() {
+    // One endless line: only the width of the chat says how many it takes.
+    let endless = "lamp ".repeat(2000);
+    let lines = |count: usize| (0..count).map(|at| format!("line {at}\n")).collect::<String>();
+    let theirs = |id: &str| {
+        Message::User(types::UserMessage {
+            by: types::Author::Agent("ses_land".into()),
+            ..match user(id, 4, &lines(60)) {
+                Message::User(message) => message,
+                _ => unreachable!(),
+            }
+        })
+    };
+    let messages = vec![theirs("m04"), user("m05", 5, &lines(24)), user("m06", 6, &endless)];
+    let mut drawn = open(with(Look::dark(), messages, Vec::new()));
+    run(&mut drawn, 3);
+    assert!(has(&drawn, "long-m06"), "nothing else has to happen first");
+    drawn.wheel(300.0, 400.0, 9000.0);
+    run(&mut drawn, 60);
+    assert!(!has(&drawn, "long-m04") && !has(&drawn, "long-m05"));
+}
+
+#[test]
 fn lines_are_no_wider_than_one_can_follow_and_code_is_as_wide_as_the_chat() {
     let says = format!("{}\n\n- {0}\n\n```\n{}\n```\n", "The lamp is lit from dusk on. ".repeat(20), "x".repeat(400));
     let messages = vec![user("m01", 1, "Go."), reply("m02", 2, 9, vec![text(&says)])];
@@ -1249,6 +1272,16 @@ fn a_file_in_backticks_opens_when_the_agent_worked_with_it() {
     drawn.pointer_up(x, y);
     run(&mut drawn, 5);
     assert_eq!(drawn.state.done, [Done::Followed("src/lamp.rs:12".into(), false)]);
+    // One more is known as soon as the agent has read it, and not when it couldn't.
+    let next = Box::new(user("m25", 2, "And now?"));
+    drawn.update(|s, tx| tell(s, Update::Message { session: ROOM.into(), message: next }, tx));
+    for (state, there) in [(StepState::Failed, false), (StepState::Done, true)] {
+        let read = types::Step { input: json!({"path": "src/harbor.rs"}), ..step("b", "read", "", state) };
+        let message = Box::new(reply("m3", 2, 1, vec![Part::Step(Box::new(read)), text("Done.")]));
+        drawn.update(|s, tx| tell(s, Update::Message { session: ROOM.into(), message }, tx));
+        run(&mut drawn, 5);
+        assert_eq!(drawn.find("src/harbor.rs").is_some(), there);
+    }
 }
 
 #[test]

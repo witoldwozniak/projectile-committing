@@ -15,6 +15,11 @@ pub(crate) struct Files {
 }
 
 impl Files {
+    /// Whether these are the files of a session in `directory`.
+    pub fn are_in(&self, directory: &str) -> bool {
+        self.directory.strip_suffix('/') == Some(directory.trim_end_matches('/'))
+    }
+
     pub fn of(talk: &Talk, directory: &str) -> Files {
         let mut files = Files { directory: format!("{}/", directory.trim_end_matches('/')), known: BTreeSet::new() };
         let replies = talk.messages.iter().filter_map(|message| match message {

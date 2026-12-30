@@ -617,6 +617,11 @@ test("code is drawn in colors", async () => {
 	await code.waitFor({ state: "attached" })
 	const purple = ([red, green, blue]: Color) => blue > 180 && red > 150 && green < 170
 	await until("colors", async () => (await pixels(code, purple)) > 10)
+	// A screen reader copies it alone, and gets to all that can be done with the message.
+	const button = (name: string) => page.locator("[data-rune-a11y]").getByRole("button", { name }).first()
+	await button("Copy this code").waitFor({ state: "attached" })
+	await button("What can be done with this message").dispatchEvent("click")
+	await page.locator("[data-rune-a11y]").getByRole("menuitem", { name: "Reply" }).or(button("Reply")).first().waitFor({ state: "attached" })
 	await context.close()
 })
 

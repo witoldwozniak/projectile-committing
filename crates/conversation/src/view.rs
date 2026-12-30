@@ -32,6 +32,8 @@ const BEHIND: f32 = 400.0;
 const STEPS: usize = 40;
 /// How many lines of a long message of the person are drawn before one asks for all of it.
 const FOLDED: usize = 20;
+/// A message that is only so many lines longer is drawn whole: the button would take about as much room.
+const SLACK: usize = 5;
 /// How wide words are at most: about 90 letters, which are about half as wide as they are high. Longer lines are hard to
 /// follow. Code and tables can be wider.
 const WIDEST: f32 = 90.0 * 0.48 * text::BODY.size;
@@ -98,7 +100,7 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         page: Page::new(&state::source(s, session), room.news.as_deref(), offset),
         offset,
         agent: agent.unwrap_or_else(|| "agent".into()),
-        files: Rc::new(s.store().talk(session).map_or_else(Files::default, |talk| Files::of(talk, &directory))),
+        files: s.conversation().files(s.store(), session, &directory),
         copied: room.copied.as_ref().map(|(key, _)| key.clone()),
         link: s.focused_link().map(|(path, to)| (path.to_owned(), to.to_owned())),
     });
@@ -143,8 +145,11 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
         })
         .on_scroll_offset_state(move |_: &mut H, _, tx: &mut Tx| state::note_top::<H>(&scrolled, tx))
         .on_layout_tx(move |s: &mut H, [_, _, w, h], tx: &mut Tx| {
-            s.conversation_mut().room_mut(&sized).size = (w, h);
-            tx.live_only();
+            let known = std::mem::replace(&mut s.conversation_mut().room_mut(&sized).size, (w, h));
+            // Which messages are long depends on the width, so the first time they are drawn once more.
+            if known.0 > 0.0 {
+                tx.live_only();
+            }
         })
         .child(top(s, session, room))
         .child(list);
@@ -514,7 +519,7 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
     let shows = pointed || s.conversation().menu_on(&d.session, id).is_some();
     let bar = shows.then(|| actions::bar(s, &on, d.page.marks.get(id)));
     let flash = room.flash.as_ref().is_some_and(|(message, _)| message == id || also.contains(&message.as_str()));
-    let (over, enter, right, tapped) = (on.clone(), on.clone(), on.clone(), on.clone());
+    let (over, enter, right, tapped, asked) = (on.clone(), on.clone(), on.clone(), on.clone(), on.clone());
     let focused = key.clone();
     let block = if flash { block.fill(s.look().accent.alpha(0.22)) } else { block };
     // On words, a right click and holding a finger select one and open their own menu, which leads on to this one.
@@ -554,6 +559,10 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
             opens
         })
         .on_secondary_press(move |s: &mut H, at, _: &mut Tx| actions::open_all(s, &right, Some([at.x, at.y])))
+        // For a screen reader, which reads a message with buttons in it by its parts and has none for the message itself.
+        .a11y_action("actions", "What can be done with this message", move |s: &mut H, _: &mut Tx| {
+            actions::open_all(s, &asked, None);
+        })
         // A finger has no place over a message without touching it, so a tap shows the bar. Holding still selects text.
         .on_press(move |s: &mut H, _: &mut Tx| {
             s.conversation_mut().room_mut(&tapped.0.session).pointed = Some(tapped.0.message.clone());
@@ -827,12 +836,12 @@ fn user_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, message: &
     framed(s, d, frame, (&message.id, Some(&message.id), &[]), look::picture(look, &who.name, frame.picture), inside)
 }
 
-/// Whether `words` take more than [`FOLDED`] lines in a chat that is `width` wide.
+/// Whether `words` take clearly more than [`FOLDED`] lines in a chat that is `width` wide.
 fn is_long(words: &str, width: f32) -> bool {
     // Before the first frame nobody knows the width.
     let lines =
         if width > 0.0 { state::height(words, width) / text::BODY.line_height } else { words.lines().count() as f32 };
-    lines > FOLDED as f32
+    lines > (FOLDED + SLACK) as f32
 }
 
 /// The first lines of what a long message says, and the button that opens it.
