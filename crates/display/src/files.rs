@@ -179,7 +179,7 @@ impl Files {
             version.clone_into(&mut content.from);
             return;
         }
-        let text = std::str::from_utf8(&bytes).ok().filter(|text| !text.contains('\0')).map(str::to_owned);
+        let text = kind::text(&bytes).map(str::to_owned);
         let kind = if another { Kind::Another } else { kind::of(&id.1, text.as_deref()) };
         let raw = if another && text.is_none() { Arc::from(bytes.as_slice()) } else { Arc::default() };
         let picture = (kind == Kind::Picture).then(|| {
@@ -807,6 +807,7 @@ fn took<H: DisplayHost>(s: &mut H, id: &Id) {
     let now = s.now();
     let content = s.display_mut().files.known.get_mut(id).and_then(|known| known.content.as_mut());
     let Some(Content { kind, text: Some(words), .. }) = content else { return };
+    without_nul(&mut words.edit, words.shared.text());
     let text = words.edit.text.clone();
     if text != words.shared.text() {
         words.shared.type_in(text, now);
@@ -814,10 +815,45 @@ fn took<H: DisplayHost>(s: &mut H, id: &Id) {
     }
 }
 
+/// Takes the sign NUL out of what came into `edit` since it was `before`, such as with a paste. Nobody sees it, and other
+/// programs take a file that has one for no text.
+fn without_nul(edit: &mut TextEdit, before: &str) {
+    let count = |text: &str| text.bytes().filter(|byte| *byte == 0).count();
+    // What is taken back or done again was there before.
+    let is_taken_back = edit.history_len().1 > 0;
+    if count(&edit.text) <= count(before) || is_taken_back {
+        return;
+    }
+    let same = |(a, b): &(char, char)| a == b;
+    let size = |letters: Vec<(char, char)>| letters.iter().map(|(letter, _)| letter.len_utf8()).sum::<usize>();
+    let start = size(edit.text.chars().zip(before.chars()).take_while(same).collect());
+    let ends = size(edit.text[start..].chars().rev().zip(before[start..].chars().rev()).take_while(same).collect());
+    let clean = edit.text[start..edit.text.len() - ends].replace('\0', "");
+    // As if it had come without the sign: with a step of its own for that, taking it back would bring the sign again.
+    edit.undo();
+    if edit.text != before {
+        // It went together with something else that was typed.
+        edit.redo();
+        edit.set_selection(start, edit.text.len() - ends);
+    } else {
+        edit.set_selection(start, before.len() - ends);
+    }
+    edit.insert(&clean);
+}
+
 /// Puts `text` into the editor as if the user had typed it, for scenes and tests.
 pub fn typed<H: DisplayHost>(s: &mut H, id: &Id, text: &str) {
     if let Some(words) = s.display_mut().files.words_mut(id) {
         words.edit.replace_text_recorded(text);
+        took(s, id);
+    }
+}
+
+/// Takes back what was typed last, as Ctrl+Z does.
+#[cfg(test)]
+pub fn undone<H: DisplayHost>(s: &mut H, id: &Id) {
+    if let Some(words) = s.display_mut().files.words_mut(id) {
+        words.edit.undo();
         took(s, id);
     }
 }

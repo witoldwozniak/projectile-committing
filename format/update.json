@@ -1,0 +1,50 @@
+{
+  "asks": {
+    "stands": { "ask": "stands" },
+    "look": { "ask": "look" },
+    "build": { "ask": "build", "commit": "2222222222222222222222222222222222222222" },
+    "stop": { "ask": "stop" }
+  },
+  "tells": {
+    "newer": {
+      "tell": "stands",
+      "installed": { "commit": "1111111111111111111111111111111111111111", "changed": false, "from": "/home/ada/projectile-committing" },
+      "newer": {
+        "commit": "2222222222222222222222222222222222222222",
+        "at": 1798594500000,
+        "news": ["A file with changes says what they are", "The strip shows which project waits for you"],
+        "more": 3,
+        "apart": false
+      },
+      "looked": 1798598100000,
+      "why": ["33333333: its checks still run (Check)."],
+      "notes": ["The computer runs on its battery, and a build takes a lot of it."],
+      "takes": "The first update builds everything, which takes 15 minutes to an hour. Later ones are quicker."
+    },
+    "waits": {
+      "tell": "stands",
+      "installed": { "commit": "1111111111111111111111111111111111111111", "changed": false, "from": "/home/ada/projectile-committing" },
+      "waits": "2222222222222222222222222222222222222222",
+      "looked": 1798598100000,
+      "why": [],
+      "notes": [],
+      "takes": "The last one took 6 minutes."
+    },
+    "failed": {
+      "tell": "stands",
+      "installed": { "commit": "1111111111111111111111111111111111111111", "changed": true, "from": "/home/ada/projectile-committing" },
+      "newer": { "commit": "2222222222222222222222222222222222222222", "at": 1798594500000, "news": ["A file with changes says what they are"], "more": 0, "apart": true },
+      "lacks": true,
+      "failed": { "commit": "2222222222222222222222222222222222222222", "why": "Its window stopped with an error." },
+      "looked": 1798598100000,
+      "problem": "GitHub can't be reached: no network",
+      "why": [],
+      "notes": [],
+      "takes": "The last one took 6 minutes."
+    },
+    "code": { "tell": "stands", "why": ["This app runs from a folder with its code. `git pull` there gets what is new."], "notes": [], "takes": "" },
+    "step": { "tell": "step", "step": 2, "of": 4, "says": "Building the app", "done": 311, "total": 1204 },
+    "ended": { "tell": "ended" },
+    "ended_with_a_problem": { "tell": "ended", "problem": "Stopped. What was built is kept, so the next time goes on from there." }
+  }
+}
