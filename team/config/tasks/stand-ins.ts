@@ -545,6 +545,16 @@ export class World {
 		return text === "" ? { status: response.status } : { status: response.status, ...JSON.parse(text) }
 	}
 
+	/** Sets what agents have to work with, as the window does: the file alone changes nothing. */
+	async setups(setups: object) {
+		const file = join(this.home, ".config/projectile-committing/setups.json")
+		const before = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {}
+		let answer: any
+		// The plugin starts for each folder when it's first used.
+		await until("the plugin for setups", async () => (answer = await this.call("POST", `rpc/projectile-committing.setups/take_setups?location%5Bdirectory%5D=${encodeURIComponent(this.home)}`, { input: { before, setups } })).type !== "rpc.unavailable")
+		if (!answer.output) throw new Error(`The setup wasn't taken: ${JSON.stringify(answer)}`)
+	}
+
 	async session(directory: string, agent = "coordinator", more: object = {}): Promise<string> {
 		const { data } = await this.call("POST", "session", { location: { directory }, agent, model: { providerID: "first", id: "standin" }, ...more })
 		return data.id
