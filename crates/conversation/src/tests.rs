@@ -2886,7 +2886,7 @@ fn a_task_that_is_named_by_its_id_is_said_by_its_goal() {
 
 #[test]
 fn a_step_that_did_not_do_it_says_so_without_a_click_and_an_open_one_stays_in_its_bounds() {
-    let goal = format!("Light it\n{}", format!("a{}", "\u{301}".repeat(180)));
+    let goal = format!("Light it\na{}", "\u{301}".repeat(180));
     let away = "The tracker can't be reached.";
     let input = json!({"goal": goal, "why": "x"});
     let tried = Step { input, output: away.into(), ..step("c1", "task_start", "", StepState::Done) };
