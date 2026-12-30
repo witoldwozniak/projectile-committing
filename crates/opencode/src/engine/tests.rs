@@ -652,7 +652,12 @@ fn a_server_with_another_password_is_said_in_plain_words() {
     let news = code.poll();
     let why = news.iter().find_map(|update| if let Update::Offline(why) = update { Some(why) } else { None });
     let why = why.expect("it is said");
-    assert!(why.ends_with("because it was started with another password.") && !why.contains("401"), "{why}");
+    assert!(
+        why.contains("another password. Close the app")
+            && why.starts_with("The agents can't be reached right now")
+            && !why.contains("401"),
+        "{why}"
+    );
 }
 
 #[test]
