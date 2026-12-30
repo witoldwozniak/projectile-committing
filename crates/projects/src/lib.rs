@@ -197,7 +197,7 @@ pub trait ProjectsHost: Host {
     fn start_git(&mut self, _folder: &str) {}
 
     /// The project in the folder `old` is in `new` from now on: its record and its picture go with it.
-    fn moved(&mut self, old: &str, new: &str);
+    fn folder_moved(&mut self, old: &str, new: &str);
 
     /// What the text box offers after a `/` in `session` right now, for the palette.
     fn commands(&self, session: &str) -> Vec<Offered>;

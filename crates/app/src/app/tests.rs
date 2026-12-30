@@ -1507,6 +1507,50 @@ fn a_project_that_was_taken_off_the_list_comes_back_only_for_who_asks_for_it() {
     assert_eq!(order, ["/lamp", "/new", "/work"]);
 }
 
+/// Its folder was renamed, and the user showed where it is now.
+#[test]
+fn a_moved_project_leaves_nothing_in_the_old_folder() {
+    use ::projects::ProjectsHost as _;
+    let (mut app, asked) = asking();
+    let (tracker, told) = Told::new();
+    app.tracker = Box::new(tracker);
+    arrive(&mut app, vec![session("ses_a", None, "/old", 1)]);
+    app.open("ses_a", &mut Tx::default());
+    app.go(Place::New("/old".into()), &mut Tx::default());
+    let new = app.here().to_owned();
+    app.writing_mut().edit = TextEdit::new("not sent yet");
+    let project = types::tracker::Project {
+        name: "old".into(),
+        directory: "/old".into(),
+        state: types::tracker::ProjectState::Active,
+    };
+    let content = types::tracker::Content::Project(project.clone());
+    let record = types::tracker::sample("project_1", types::tracker::Author::User, 1, content);
+    told.borrow_mut().news.push(types::tracker::Update::All(vec![record]));
+    (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+    told.borrow_mut().sent.clear();
+    asked.take(&app.agents);
+
+    app.folder_moved("/old", "/new");
+    knows(&mut app, session("ses_a", None, "/new", 1));
+    ::projects::add_project(&mut app, "/new");
+    (0..3).for_each(|_| _ = app.poll(0.0, &mut Tx::default()));
+    assert!(!app.store.projects.order().contains(&"/old".to_owned()), "{:?}", app.store.projects.order());
+    assert_eq!(app.directory_of(&new), Some("/new"));
+    assert_eq!(app.directory_of("ses_a"), Some("/new"), "files that go with a message are named from there");
+    // Tasks, reports and rules belong to the record, so it goes along, and there is no second one.
+    let sent = std::mem::take(&mut told.borrow_mut().sent);
+    let of_project = |change: &&types::tracker::Change| match change {
+        types::tracker::Change::Save { content: types::tracker::Content::Project(one), .. } => one.directory != "/work",
+        _ => false,
+    };
+    let sent: Vec<_> = sent.iter().filter(of_project).collect();
+    let goes = types::tracker::Project { directory: "/new".into(), ..project };
+    let types::tracker::Change::Save { id, content, .. } = sent[0] else { panic!("{sent:?}") };
+    assert_eq!((&**id, content), ("project_1", &types::tracker::Content::Project(goes)));
+    assert_eq!(sent.len(), 1, "{sent:?}");
+}
+
 #[test]
 fn the_tracker_hears_nothing_of_a_name_that_is_only_for_the_app() {
     let mut app = app();

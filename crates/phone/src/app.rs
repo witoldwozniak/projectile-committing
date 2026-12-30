@@ -1219,7 +1219,7 @@ impl projects::ProjectsHost for App {
         self.heard.projects.decide(projects::decided(self));
         self.heard.arrange(&[]);
     }
-    fn moved(&mut self, _: &str, _: &str) {
+    fn folder_moved(&mut self, _: &str, _: &str) {
         unreachable!("the menu offers it only beside the harness");
     }
     fn take_picture(&mut self, _: &str, _: Option<&std::path::Path>) {

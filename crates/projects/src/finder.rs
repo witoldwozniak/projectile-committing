@@ -205,9 +205,9 @@ pub fn stirred<H: ProjectsHost>(s: &mut H) {
 pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let clock = s.clock();
     let place = s.place();
-    if s.projects_mut().paths.poll() {
+    let came = s.projects_mut().paths.poll();
+    if came {
         offer(s);
-        tx.wake_after(std::time::Duration::ZERO);
     }
     let Some(finder) = &mut s.projects_mut().finder else { return false };
     if let (None, Place::Session(here)) = (&finder.here, place) {
@@ -228,7 +228,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
             }
         }
     }
-    search(s)
+    search(s) || came
 }
 
 /// What fits now, without moving a row that is there: the user may be about to press one. Each stays where it is, also when

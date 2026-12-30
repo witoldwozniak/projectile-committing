@@ -850,6 +850,23 @@ impl App {
         found
     }
 
+    /// The project in the folder `old` is in `new` from now on.
+    pub fn project_moved(&mut self, old: &str, new: &str) {
+        for opened in self.opened.iter_mut().chain([&mut self.directory]).filter(|opened| *opened == old) {
+            new.clone_into(opened);
+        }
+        if let Some(last) = self.last.remove(old) {
+            self.last.insert(new.to_owned(), last);
+        }
+        // What wasn't sent yet begins in the new folder.
+        let unheard = self.text_box.state.drafts().filter(|draft| draft.directory == old && self.is_new(draft));
+        let unheard: Vec<String> = unheard.map(|draft| draft.session.clone()).collect();
+        for session in unheard {
+            self.text_box.state.draft_mut(&session).expect("it was just there").directory = new.to_owned();
+            self.ask(Command::Open { session, directory: new.to_owned() });
+        }
+    }
+
     /// Shows a project: the conversation that was last open in it, otherwise its latest one, otherwise one that only holds
     /// what the person wrote, otherwise a new one.
     pub fn open_project(&mut self, home: &str, tx: &mut Tx) {

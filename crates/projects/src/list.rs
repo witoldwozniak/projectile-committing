@@ -139,7 +139,14 @@ pub fn relocate<H: ProjectsHost>(s: &mut H, old: &str, new: &str, tx: &mut Tx) {
         Some((info.id.clone(), to))
     });
     let moves: Vec<(String, String)> = moves.collect();
-    s.moved(old, new);
+    // Whoever is in a conversation stays there. Until the harness has moved them, the new folder has none.
+    let here = match s.place() {
+        Place::Session(here) => Some(here).filter(|here| moves.iter().any(|(session, _)| session == here)),
+        _ => None,
+    };
+    let latest = || s.store().conversations(old).first().map(|info| info.id.clone());
+    let then = here.or_else(latest).map_or_else(|| Place::Project(new.to_owned()), Place::Session);
+    s.folder_moved(old, new);
     keep(s, |kept| kept.relocate(&known, old, new, now));
     if s.settings().muted.contains(old) {
         menu::mute(s, old, false);
@@ -148,7 +155,7 @@ pub fn relocate<H: ProjectsHost>(s: &mut H, old: &str, new: &str, tx: &mut Tx) {
     for (session, directory) in moves {
         s.send(Command::WorkIn { session, directory });
     }
-    s.go(Place::Project(new.to_owned()), tx);
+    s.go(then, tx);
 }
 
 /// What stands above the text box while the folder that the conversation `session` works in is gone. Every tool of its agent

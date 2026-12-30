@@ -313,7 +313,8 @@ fn a_project_whose_folder_is_gone_says_so_and_goes_on_in_the_new_one() {
         assert!(stage.done.contains(&goes), "{goes:?}");
     }
     assert!(stage.done.contains(&Done::Said(format!("Moved {old} to {new}"))));
-    assert_eq!(stage.done.last(), Some(&Done::Went(Place::Project(new.clone()))));
+    let stays = Done::Went(Place::Session(LIGHTHOUSE_COORDINATOR.into()));
+    assert_eq!(stage.done.last(), Some(&stays), "the user stays in the conversation");
     assert_eq!(stage.store.projects.name(&new), "The tower");
     let kept = stage.part.kept();
     assert!(!kept.places.contains_key(&old) && kept.places.contains_key(&new) && kept.colors.contains_key(&new));
@@ -335,4 +336,26 @@ fn an_old_conversation_can_go_on_in_the_folder_of_its_project() {
     click(&mut drawn, "work-in-project");
     let goes = Command::WorkIn { session: LIGHTHOUSE_COORDINATOR.into(), directory: home };
     assert_eq!(drawn.state.done.last(), Some(&Done::Sent(goes)));
+}
+
+/// The disk answers later than the letter is typed.
+#[test]
+fn folders_that_are_found_later_are_drawn_at_once() {
+    let mut stage = start(Look::dark());
+    let (told, hears) = std::sync::mpsc::channel();
+    stage.part.attach(std::sync::Arc::new(move || _ = told.send(())));
+    let mut drawn = drawn(stage);
+    drawn.update(|s, tx| finder::open(s, Mode::Folder, tx));
+    settle(&mut drawn);
+    while hears.try_recv().is_ok() {}
+    write(&mut drawn, concat!(env!("CARGO_MANIFEST_DIR"), "/sr"));
+    // The pictures of the sample wake the window too.
+    for _ in 0..100 {
+        _ = hears.recv_timeout(std::time::Duration::from_millis(100));
+        drawn.frame(1.0 / 60.0);
+        if drawn.presented("found-0").is_some() {
+            return;
+        }
+    }
+    panic!("nothing was drawn: {}", words(&mut drawn));
 }
