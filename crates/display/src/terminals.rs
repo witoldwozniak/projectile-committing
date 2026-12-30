@@ -21,12 +21,17 @@ const LOOK: f64 = 5.0;
 
 /// Whose terminals were asked for last, and when they are again.
 #[derive(Default)]
-pub struct Looks(Option<(String, f64)>);
+pub struct Looks {
+    last: Option<(String, f64)>,
+    /// Those of these sessions are known since the window is connected. The key for the terminal goes to one that runs, also
+    /// when nothing on screen says so.
+    known: HashSet<String>,
+}
 
 impl Looks {
     /// The connection was lost. What was asked before gets no answer.
     pub fn gap(&mut self) {
-        self.0 = None;
+        *self = Looks::default();
     }
 }
 
@@ -100,21 +105,28 @@ pub fn look<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
     }
     let session = s.here().filter(|session| {
         let is_terminal = |canvas: &crate::Canvas| canvas.tabs().any(|tab| matches!(tab.item, Item::Terminal { .. }));
-        offers(s).is_some() || s.display().canvases.get(session).is_some_and(is_terminal)
+        !s.display().looks.known.contains(session)
+            || offers(s).is_some()
+            || s.display().canvases.get(session).is_some_and(is_terminal)
     });
     let Some(session) = session.filter(|_| s.store().offline.is_none()) else {
         // The next one asks at once.
-        return s.display_mut().looks.gap();
+        s.display_mut().looks.last = None;
+        if s.store().offline.is_some() {
+            s.display_mut().looks.gap();
+        }
+        return;
     };
     let now = s.clock();
-    if let Some((of, at)) = &s.display().looks.0
+    if let Some((of, at)) = &s.display().looks.last
         && *of == session
         && now < *at
     {
         return tx.wake_after(Duration::from_secs_f64(at - now));
     }
     tx.wake_after(Duration::from_secs_f64(LOOK));
-    s.display_mut().looks.0 = Some((session.clone(), now + LOOK));
+    s.display_mut().looks.last = Some((session.clone(), now + LOOK));
+    s.display_mut().looks.known.insert(session.clone());
     // One that takes long isn't asked twice.
     let asked = Asked::Terminals(session.clone());
     if !s.display().asked.values().any(|one| *one == asked) {

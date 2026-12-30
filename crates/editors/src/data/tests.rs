@@ -273,6 +273,40 @@ fn an_agents_change_is_seen_and_never_overwritten() {
 }
 
 #[test]
+fn undoing_never_takes_another_row_that_looks_the_same() {
+    let row = |at: usize| if at == 20 { "x,5\n" } else { "x,0\n" };
+    let text: String = std::iter::once("k,v\n").chain((1..=200).map(row)).collect();
+    let set = |row, was: &str, to: &str| {
+        let was = Cell::Number(was.into());
+        Change::Set { row: Some(row), column: 1, was, to: to.into() }
+    };
+    let gone = "omebody else has changed";
+    for agent in [false, true] {
+        let file = Temp::new("a.csv", &text);
+        let mut reader = file.reader();
+        let stamp = reader.stamp.clone();
+        reader.answer(&Ask::Change { change: set(19, "5", "0"), stamp }).unwrap();
+        if agent {
+            let now = fs::read_to_string(&file.0).unwrap();
+            let theirs = now.replacen("k,v\n", "k,v\nx,0\nx,0\nx,0\n", 1);
+            fs::write(&file.0, &theirs).unwrap();
+            assert!(reader.answer(&Ask::Travel { back: true }).unwrap_err().contains(gone));
+            // What the user changes after that can be taken back, and what was before it is still refused.
+            let stamp = reader.answer(&Ask::Open { table: None }).unwrap()["stamp"].as_str().unwrap().to_owned();
+            reader.answer(&Ask::Change { change: set(50, "0", "7"), stamp }).unwrap();
+            reader.answer(&Ask::Travel { back: true }).unwrap();
+            assert!(reader.answer(&Ask::Travel { back: true }).unwrap_err().contains(gone));
+            assert_eq!(fs::read_to_string(&file.0).unwrap(), theirs);
+        } else {
+            for (back, wanted) in [(true, text.clone()), (false, text.replace("x,5", "x,0"))] {
+                reader.answer(&Ask::Travel { back }).unwrap();
+                assert_eq!(fs::read_to_string(&file.0).unwrap(), wanted);
+            }
+        }
+    }
+}
+
+#[test]
 fn every_change_can_be_taken_back_and_done_again() {
     for (name, text) in [
         ("a.csv", "\u{feff}a;b\r\n1;\"x;\r\ny\"\r\n2;z"),
