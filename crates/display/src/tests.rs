@@ -316,14 +316,48 @@ fn a_click_beside_the_address_is_enough_to_type_one() {
 fn only_terminals_that_run_are_offered_by_a_short_name() {
     let mut drawn = drawn(busy(Look::dark()), (900.0, 1200.0));
     let says = words(&mut drawn);
-    assert!(says.contains("Terminal lighthouse") && !says.contains("keeper@tower"), "{says}");
+    assert!(says.contains("Terminal lighthouse") && says.contains("Terminal vim in lighthouse"), "{says}");
     assert!(!says.contains("Sign-in"), "it has ended");
     click(&mut drawn, "open-terminal-pty_0");
-    assert_eq!(
-        asked(&drawn.state).last().unwrap().1["item"]["name"],
-        "keeper@tower:~/Work/lighthouse",
-        "its real name"
-    );
+    assert_eq!(asked(&drawn.state).last().unwrap().1["item"]["name"], "Terminal 1", "the name by which it is found");
+}
+
+/// The harness doesn't say when a program begins or ends in one.
+#[test]
+fn what_runs_in_a_terminal_is_looked_at_again_while_its_name_is_on_screen() {
+    let count = |s: &Window| s.done.iter().filter(|done| matches!(done, Done::Sent(Command::Terminals { .. }))).count();
+    let answers = |s: &mut Window, program: Option<&str>| {
+        let (folder, program) = ("/work/lighthouse".into(), program.map(str::to_owned));
+        let one = Terminal { id: "pty_1".into(), name: "Terminal 1".into(), folder, program, runs: true };
+        let update = Update::Terminals { session: ROOT.into(), terminals: vec![one] };
+        s.hear(update.clone());
+        hear(s, &update, &mut Tx::default());
+    };
+    let mut stage = one(Look::dark(), Item::Terminal { name: "Terminal 1".into() });
+    answers(&mut stage, Some("bun"));
+    let mut drawn = drawn(stage, LONE);
+    assert!(words(&mut drawn).contains("bun in lighthouse"), "on its tab");
+    let s = &mut drawn.state;
+    let before = count(s);
+    let after = |s: &mut Window, seconds: f64| {
+        s.clock += seconds;
+        poll(s, &mut Tx::default());
+        count(s) - before
+    };
+    assert_eq!(after(s, 1.0), 0);
+    assert_eq!(after(s, 5.0), 1);
+    assert_eq!(after(s, 5.0), 1, "the first has no answer yet");
+    answers(s, None);
+    assert_eq!(after(s, 5.0), 2);
+    drawn.update(|_, _| {});
+    drawn.frame(1.0 / 60.0);
+    assert!(!words(&mut drawn).contains("bun in lighthouse"));
+    // Without a terminal and without the list, nobody sees one.
+    let mut stage = shows(Look::dark(), &[&[(a("docs/guide.md"), true)]]);
+    let before = count(&stage);
+    stage.clock += 60.0;
+    poll(&mut stage, &mut Tx::default());
+    assert_eq!(count(&stage), before);
 }
 
 /// Nobody asked for it, so nobody hears that it didn't work.
@@ -1658,7 +1692,7 @@ fn a_terminal_of_a_new_conversation_opens_at_once_and_stays() {
 #[test]
 fn a_new_terminal_gets_a_name_that_is_free() {
     let mut stage = shows(Look::dark(), &[]);
-    let terminals = vec![Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true }];
+    let terminals = vec![Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true, ..Default::default() }];
     stage.hear(Update::Terminals { session: ROOT.into(), terminals });
     stage.done.clear();
     let mut drawn = drawn(stage, LONE);

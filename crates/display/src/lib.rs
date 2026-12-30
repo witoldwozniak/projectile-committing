@@ -32,6 +32,7 @@ mod shared;
 mod shown;
 #[cfg(not(target_arch = "wasm32"))]
 mod term;
+mod terminals;
 #[cfg(not(target_arch = "wasm32"))]
 mod web;
 // The browser and the terminal need the computer. The phone gets a note in their place.
@@ -69,6 +70,7 @@ pub struct State {
     folders: folder::Folders,
     changes: changes::All,
     attached: attached::Attached,
+    looks: terminals::Looks,
     /// What was asked of the harness and isn't answered yet.
     asked: HashMap<Ticket, Asked>,
     comments: comment::Comments,
@@ -119,9 +121,8 @@ enum Asked {
     Write(files::Id),
     List(folder::Id),
     Changes(changes::Id),
-    /// What runs in the terminals of a session, for the list of what can be opened. A phone has none.
-    #[cfg_attr(target_arch = "wasm32", expect(dead_code))]
-    Terminals,
+    /// What runs in the terminals of this session.
+    Terminals(String),
     /// The user opened a page of their own in this session.
     Mine(String),
 }
@@ -650,6 +651,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             state.folders.gap();
             state.changes.gap();
             state.web.gap();
+            state.looks.gap();
             state.held.iter_mut().for_each(held::Held::gap);
             #[cfg(not(target_arch = "wasm32"))]
             state.terminals.gap();
@@ -729,6 +731,11 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
             state.changes.gap();
             state.folders.gap();
         }
+        // It doesn't name its ticket.
+        Update::Terminals { session, .. } => {
+            let asked = Asked::Terminals(session.clone());
+            s.display_mut().asked.retain(|_, one| *one != asked);
+        }
         Update::Refused { ticket, why } => refused(s, *ticket, why),
         _ => {}
     }
@@ -738,7 +745,7 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
 /// their place, and the list of what can be opened leaves out what isn't known.
 pub fn shows_itself(state: &State, update: &Update) -> bool {
     let Update::Refused { ticket, .. } = update else { return false };
-    matches!(state.asked.get(ticket), Some(Asked::Changes(_) | Asked::Terminals))
+    matches!(state.asked.get(ticket), Some(Asked::Changes(_) | Asked::Terminals(_)))
 }
 
 fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
@@ -749,7 +756,7 @@ fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
         Some(Asked::Write(id)) => state.files.unwritten(&id, why),
         Some(Asked::List(id)) => state.folders.failed(&id, why.words()),
         Some(Asked::Changes(id)) => state.changes.failed(&id, why.words()),
-        Some(Asked::Mine(_) | Asked::Terminals) | None => {}
+        Some(Asked::Mine(_) | Asked::Terminals(_)) | None => {}
     }
 }
 
@@ -775,6 +782,7 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     }
     keep_reading(s, tx);
     offers::need(s);
+    terminals::look(s, tx);
     let seen = seen(s);
     let mut unmarked = false;
     for seen in &seen {

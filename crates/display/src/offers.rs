@@ -4,11 +4,10 @@ use look::{Kind, Look, Ringed, space, text};
 use rune::{El, Icon, Tx, col, icon, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
-use types::agents::{Since, Terminal};
+use types::agents::Since;
 use types::{Command, Item};
 
-use crate::{DisplayHost, changes, web};
-use look::unseen::spelled;
+use crate::{DisplayHost, changes, terminals, web};
 
 /// The key of the field for the address of a web page.
 pub const ADDRESS: &str = "display-address";
@@ -37,7 +36,7 @@ pub fn offers<H: DisplayHost>(s: &H) -> Option<String> {
     (is_empty || state.plus.contains_key(&session)).then_some(session)
 }
 
-/// Asks for what the rows say, once they are on screen: how much has changed, and what runs in terminals.
+/// Asks how much has changed, once the rows are on screen. What runs in terminals is asked for in `terminals.rs`.
 pub fn need<H: DisplayHost>(s: &mut H) {
     let Some(session) = offers(s) else { return };
     if s.store().offline.is_some() {
@@ -45,10 +44,6 @@ pub fn need<H: DisplayHost>(s: &mut H) {
     }
     if let Some(directory) = s.directory(&session) {
         changes::need(s, &changes::Id::Since(directory, Since::LastCommit));
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    if s.display_mut().terminals.asks(&session) {
-        crate::request(s, Command::Terminals { session }, crate::Asked::Terminals);
     }
 }
 
@@ -61,7 +56,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, is_empty: bool) -> El {
     };
     let open = [
         vec![changed(s, session, is_empty), files(s, session, is_empty), browser(s, session, is_empty)],
-        terminals(s, session, is_empty),
+        shells(s, session, is_empty),
         more.opens,
     ];
     let open = col().key("open").w_full().children(open.concat());
@@ -165,7 +160,7 @@ fn line_icon(look: &Look, glyph: &'static Icon) -> El {
 }
 
 /// Starts a new one, and those that run.
-fn terminals<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Vec<El> {
+fn shells<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Vec<El> {
     let look: &Look = s.look();
     let all = s.store().talk(session).map(|talk| talk.terminals.as_slice()).unwrap_or_default();
     let next = (1..).map(|at| format!("Terminal {at}")).find(|name| all.iter().all(|one| one.name != *name));
@@ -176,37 +171,11 @@ fn terminals<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Vec<El> {
         crate::show(s, &of, Item::Terminal { name: name.clone() }, host::Beside::Tab, tx);
     });
     // What ended, such as a sign-in, stays on its tab.
-    let running: Vec<&Terminal> = all.iter().filter(|one| one.runs).collect();
-    let running = running.iter().zip(short_names(&running)).map(|(one, name)| {
+    let running = terminals::called(s, session).into_iter().filter(|(one, _)| one.runs).map(|(one, name)| {
         let entry = look::quiet_entry(look, &format!("open-terminal-{}", one.id), &format!("Terminal {name}"), &name);
         opens::<H>(entry, session, Item::Terminal { name: one.name.clone() })
     });
     std::iter::once(new).chain(running).collect()
-}
-
-/// What to call each: by its program or its folder. Two of the same get a number.
-fn short_names(terminals: &[&Terminal]) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for terminal in terminals {
-        let short = spelled(short(&terminal.name));
-        let mut all = std::iter::once(short.clone()).chain((2..).map(|at| format!("{short} {at}")));
-        names.push(all.find(|name| !names.contains(name)).expect("there is always another number"));
-    }
-    names
-}
-
-/// Many shells call their terminal "name@computer:~/Work/project", or only by the folder. Its last part says enough.
-fn short(name: &str) -> &str {
-    let who = |who: &str| who.contains('@') && !who.contains(char::is_whitespace);
-    let place = match name.split_once(':') {
-        Some((before, place)) if who(before) => place.trim(),
-        _ => name.trim(),
-    };
-    if !place.starts_with(['/', '~']) {
-        return if place.is_empty() { name } else { place };
-    }
-    let last = place.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
-    if last.is_empty() { place } else { last }
 }
 
 fn threads<H: DisplayHost>(s: &H, session: &str) -> Vec<El> {
@@ -251,29 +220,4 @@ fn unsaved<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Option<El> {
             .child(heading)
             .children(left),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_terminal_is_called_by_its_folder_or_its_program() {
-        for (name, wanted) in [
-            ("keeper@tower:~/Work/lighthouse", "lighthouse"),
-            ("keeper@tower: ~/Work/two words/", "two words"),
-            ("keeper@tower:~", "~"),
-            ("keeper@tower:/", "/"),
-            ("~/Work/lighthouse", "lighthouse"),
-            ("Terminal 1", "Terminal 1"),
-            ("vim docs/guide.md", "vim docs/guide.md"),
-            ("mail me@example.org: hello", "mail me@example.org: hello"),
-            ("keeper@tower:", "keeper@tower:"),
-        ] {
-            assert_eq!(short(name), wanted);
-        }
-        let terminal = |name: &str| Terminal { id: String::new(), name: name.into(), runs: true };
-        let all = ["a@b:~/x", "a@b:/tmp/x", "x 2", "sh"].map(terminal);
-        assert_eq!(short_names(&all.iter().collect::<Vec<_>>()), ["x", "x 2", "x 2 2", "sh"]);
-    }
 }

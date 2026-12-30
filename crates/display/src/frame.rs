@@ -10,7 +10,7 @@ use rune_theme_opencode::icons;
 use types::Item;
 
 use crate::canvas::{Ask, Canvas, Missing, Side, Tab};
-use crate::{DisplayHost, State, attached, changes, files, folder, offers, shown, term, web};
+use crate::{DisplayHost, State, attached, changes, files, folder, offers, shown, term, terminals, web};
 
 /// The least width in which two things stand beside each other.
 const BOTH: f32 = 2.0 * size::BESIDE + size::LINE;
@@ -349,7 +349,10 @@ fn title<H: DisplayHost>(s: &H, session: &str, item: &Item) -> String {
             let host = address.split("://").last().unwrap_or(address);
             host.trim_end_matches('/').to_owned()
         }
-        Item::Terminal { name } => name.clone(),
+        Item::Terminal { name } => {
+            let called = terminals::called(s, session).into_iter().find(|(one, _)| one.name == *name);
+            called.map_or_else(|| name.clone(), |(_, called)| called)
+        }
         Item::Chat { session } => format!("# {}", s.name(session)),
         Item::Duel { .. } => "Duel".to_owned(),
         Item::Attached { .. } => attached::title(s.store(), item),

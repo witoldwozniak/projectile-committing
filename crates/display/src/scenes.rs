@@ -191,7 +191,12 @@ fn serve(s: &mut Window) {
                     Update::Changes { ticket, changes }
                 }
                 Command::Terminals { session } => {
-                    let terminals = vec![Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true }];
+                    let terminals = vec![Terminal {
+                        id: "pty_1".into(),
+                        name: "Terminal 1".into(),
+                        runs: true,
+                        ..Default::default()
+                    }];
                     Update::Terminals { session, terminals }
                 }
                 _ => continue,
@@ -311,13 +316,15 @@ fn plus(look: Look) -> Window {
     stage
 }
 
-/// Shells name their terminals themselves.
+/// Two terminals run, and a sign-in has ended.
 fn busy(look: Look) -> Window {
     let mut stage = shows(look, &[]);
-    let names = [("keeper@tower:~/Work/lighthouse", true), ("vim docs/guide.md", true), ("Sign-in", false)];
-    let terminal = |(at, (name, runs)): (usize, &(&str, bool))| Terminal {
+    let names = [("Terminal 1", None, true), ("Terminal 2", Some("vim"), true), ("Sign-in", None, false)];
+    let terminal = |(at, (name, program, runs)): (usize, &(&str, Option<&str>, bool))| Terminal {
         id: format!("pty_{at}"),
         name: (*name).into(),
+        folder: "/work/lighthouse".into(),
+        program: program.map(str::to_owned),
         runs: *runs,
     };
     let terminals = names.iter().enumerate().map(terminal).collect();

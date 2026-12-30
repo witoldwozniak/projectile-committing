@@ -29,11 +29,6 @@ pub struct Terminals {
 }
 
 impl Terminals {
-    /// Whether nobody asked yet for the terminals of `session`. From now on somebody did.
-    pub fn asks(&mut self, session: &str) -> bool {
-        self.asked.insert(session.to_owned())
-    }
-
     /// The connection to the server was lost. Those that broke with it are attached to again, if they still run.
     pub fn gap(&mut self) {
         self.asked.clear();
@@ -106,6 +101,11 @@ fn config(look: &Look) -> TerminalConfig {
 fn find<H: DisplayHost>(s: &H, session: &str, name: &str) -> Option<(String, bool)> {
     let found = s.store().talk(session)?.terminals.iter().find(|one| one.name == name)?;
     Some((found.id.clone(), found.runs))
+}
+
+/// What the shell of the terminal `id` calls itself, when the window is attached to it.
+pub fn title<H: DisplayHost>(s: &H, id: &str) -> Option<String> {
+    s.display().terminals.open.get(id).map(|open| open.session.snapshot().title.clone())
 }
 
 /// Breaks the connection to the terminal `id`.
