@@ -10,7 +10,8 @@ plugins run, it
 - takes away what the repository names as a program (the list is `programs` in `git`), its hooks, and addresses that are
   commands (`ext::`). Where the settings outside of the repository have the same, theirs hold: those of the system, and the
   team's own file, which stands in for the user's `~/.gitconfig` (`environment` in `../start.ts`);
-- leaves Git LFS as `git lfs install --local` sets it up, without the programs that the repository names for Git LFS;
+- leaves Git LFS as `git lfs install --local` sets it up, without the programs that the repository names for Git LFS. That is about Git's settings. In the file `.lfsconfig`, which this
+  doesn't read, Git LFS itself takes no such names (tried with 3.8.1);
 - has differences always look the same, whatever the user or the repository set: without colors, with `a/` and `b/`, and
   without programs that show them;
 - looks into a repository inside of the project only when that one names no program. Otherwise only its commits count.
