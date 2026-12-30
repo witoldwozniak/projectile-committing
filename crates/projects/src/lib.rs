@@ -379,10 +379,10 @@ pub fn open<H: ProjectsHost>(s: &H) -> Option<String> {
 use open as home_open;
 
 /// What a window that is `width` wide has beside [`side`]. Without room there for the chat and the display, the channels
-/// fold, and a button in the heading lays them over the session.
+/// fold, and a button in the heading lays them over the session. While a name is written in them they stay as they are.
 pub fn beside<H: ProjectsHost>(s: &H, width: f32) -> f32 {
     let room = width - STRIP - CHANNELS;
-    let narrow = room < BOTH;
+    let narrow = if rename::holds_the_list(s) { s.projects().narrow.get() } else { room < BOTH };
     s.projects().narrow.set(narrow);
     if narrow { width - STRIP } else { room }
 }
