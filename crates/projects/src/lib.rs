@@ -34,7 +34,7 @@ use rune::{El, Key, KeyEvent, Tx, row};
 use types::{Command, Update, tracker};
 
 pub use asks::{
-    UPDATE_NOW, Wanted, need_catalogs, ours as is_ours, removed as record_removed, sent as report_asked, stops_again,
+    REPORT, Wanted, need_catalogs, ours as is_ours, removed as record_removed, sent as report_asked, stops_again,
     wanted as wanted_reports, without_record,
 };
 pub use channels::view as channels;

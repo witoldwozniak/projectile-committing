@@ -9,7 +9,7 @@ become in the [plan](plan.md).
   agents reported, with the model that those agents use, while you look at Home and there is something new, or only when you
   ask. It has no tools, so it can do nothing but write.
   While the [work tracker](../format/README.md) runs, tasks and reports are there too. "Start" gives a task to an agent, and
-  "Update now" asks a project's coordinator for a report. Both need the team's plugin for tasks, and the window says so
+  "Ask for a report" has a project's coordinator write one. Both need the team's plugin for tasks, and the window says so
   when the server doesn't have it. A task that gives an agent more than the coordinator may give has to be started twice:
   the second time stands under "Waits for you" beside what it gives. "Stop" ends the work on a task at once and removes
   nothing. For a day after a task was stopped or failed, "Start again" gives it back to the same agent.
