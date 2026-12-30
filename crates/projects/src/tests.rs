@@ -253,6 +253,38 @@ fn the_old_main_channel_gets_a_name_that_is_free_and_an_archived_one_keeps_its_t
     assert!(found.main.as_deref() == Some(LIGHTHOUSE_COORDINATOR) && found.workers.contains(&GUIDE.to_owned()));
 }
 
+/// The user is mostly at one of the places already that its buttons lead to.
+#[test]
+fn the_note_about_what_still_needs_the_main_channel_stays_wherever_the_user_is() {
+    let mut stage = project(Look::dark());
+    stage.place = Place::Session("ses_first_room".into());
+    assert!(!general::may_begin_afresh(&mut stage, &folder("Lighthouse"), &mut Tx::default()));
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    let key = format!("way-1-afresh-{LIGHTHOUSE_COORDINATOR}");
+    assert!(drawn.find(&key).is_some());
+    click(&mut drawn, &key);
+    settle(&mut drawn);
+    assert_eq!(drawn.state.place, Place::Session("ses_land".into()));
+    assert!(drawn.find(&key).is_none(), "it goes with the click");
+}
+
+#[test]
+fn a_click_on_start_or_stop_leaves_the_keyboard_where_it_was() {
+    let mut drawn = drawn_in(crate::scenes::work(Look::dark()), (1300.0, 3000.0));
+    settle(&mut drawn);
+    let keys = drawn.elements().into_iter().filter_map(|element| element.key);
+    let keys: Vec<String> = keys.filter(|key| key.starts_with("start-task") || key.starts_with("stop-task")).collect();
+    assert!(keys.iter().any(|key| key.starts_with("start")) && keys.iter().any(|key| key.starts_with("stop")));
+    for key in keys {
+        let before = has_keyboard(&drawn);
+        if drawn.find(&key).is_some() {
+            click(&mut drawn, &key);
+        }
+        assert_eq!(has_keyboard(&drawn), before, "{key}");
+    }
+}
+
 /// It goes on by itself once the limit renews, and tells the old channel what it found.
 #[test]
 fn a_thread_that_waits_for_a_limit_still_needs_the_main_channel() {

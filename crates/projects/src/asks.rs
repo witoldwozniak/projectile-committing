@@ -413,7 +413,9 @@ pub fn ask_for_a_report<H: ProjectsHost>(s: &H, home: &str) -> El {
 }
 
 fn small(look: &Look, key: &str, words: &str) -> El {
-    look::button(look, key, words).h(bits::low(look, size::LOW)).fill(look.selected).shrink_by(0.0)
+    let button = look::button(look, key, words).h(bits::low(look, size::LOW)).fill(look.selected).shrink_by(0.0);
+    // A click that came too soon does nothing, and the next space mustn't press it either.
+    button.preserve_focus_on_press(true)
 }
 
 /// Whether the user started the task `record` and the tracker hasn't answered yet.
