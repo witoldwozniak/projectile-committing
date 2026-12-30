@@ -284,7 +284,11 @@ fn code(look: &Look, key: &str, words: &str) -> El {
     };
     let more = (left > 0)
         .then(|| rune::text(format!("{left} lines before these are left out")).font(text::SMALL).color(look.muted));
-    let words = rune::text(shown).font(text::CODE).color(look.text).selectable(true).wrap_anywhere();
+    let words = rune::text(look::unpiled(&shown).into_owned())
+        .font(text::CODE)
+        .color(look.text)
+        .selectable(true)
+        .wrap_anywhere();
     col()
         .key(key.to_owned())
         .w_full()
