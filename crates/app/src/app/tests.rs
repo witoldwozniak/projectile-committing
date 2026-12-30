@@ -1385,15 +1385,18 @@ fn a_click_on_one_clone_never_opens_a_conversation_of_another() {
     hear(&mut app, Incoming::Projects(vec![parse_project(&plain).unwrap()]));
     let all = vec![there("ses_plain", "/plain"), there("ses_clone", "/clone")];
     hear(&mut app, Incoming::Sessions { sessions: all, epoch: 0 });
-    // At first nobody knows it, and the window remembers the conversation for the wrong project.
+    // At first nobody knows where it belongs, and it stands under no project.
     app.go(Place::Session("ses_clone".into()), &mut Tx::default());
-    assert_eq!(app.home(), "/plain");
+    assert_eq!(app.home(), "/clone");
+    assert!(!app.store.projects.order().contains(&"/clone".to_owned()) && app.store.is_loading("/plain"));
+    assert_eq!(app.store.conversations("/plain").len(), 1);
     app.go(Place::Home, &mut Tx::default());
     app.agents.hear_checkout("p", "/clone", Some("/clone"));
     listen(&mut app);
     let mut order = app.store.projects.order().to_vec();
     order.sort_unstable();
     assert_eq!(order, ["/clone", "/plain", "/work"], "each has an icon");
+    assert!(!app.store.is_loading("/plain"));
     for (home, session) in [("/plain", "ses_plain"), ("/clone", "ses_clone"), ("/plain", "ses_plain")] {
         app.go(Place::Project(home.into()), &mut Tx::default());
         assert_eq!((app.here(), app.home()), (session, home));
@@ -1440,7 +1443,7 @@ fn until_a_clone_is_known_nobody_is_led_into_it_and_no_words_go_astray() {
             let why = WireError::new("GET", "/api/worktree", WireKind::Shape("No.".into()));
             app.agents.hear_no_checkouts("p", why);
             listen(&mut app);
-            let says = |app: &App| app.trouble().iter().any(|says| says.contains("didn't say where they work"));
+            let says = |app: &App| app.trouble().iter().any(|says| says.contains("didn't say which project"));
             assert!(says(&app), "{:?}", app.trouble());
             hear(&mut app, Incoming::Reconnected);
             assert!(!says(&app), "it is asked again");
@@ -1575,6 +1578,13 @@ fn a_project_that_was_taken_off_the_list_comes_back_only_for_who_asks_for_it() {
     };
     assert_eq!(begins(true, false).store.projects.order(), ["/new"], "what goes on in one doesn't bring it back");
     assert_eq!(begins(false, true).store.projects.order(), ["/new"], "the team names a folder that nobody asked for");
+    // Also when it was never on the list.
+    let mut installed = app();
+    installed.opened_by(Some(crate::team::Team::gone("/nowhere".into())), None);
+    arrive(&mut installed, vec![session("ses_a", None, "/lamp", 1)]);
+    assert_eq!(installed.store.projects.order(), ["/lamp"]);
+    knows(&mut installed, session("ses_b", None, "/work", 2));
+    assert!(installed.store.projects.order().contains(&"/work".to_owned()), "somebody works on it");
     let mut app = begins(false, false);
     assert_eq!(app.store.projects.order(), ["/work", "/new"], "the window was started in it");
     ::projects::add_project(&mut app, "/lamp");

@@ -2186,10 +2186,12 @@ fn nobody_is_told_where_a_conversation_works_before_the_server_said_it() {
     assert_eq!(told(&mut opencode), [known("ses_b", Checkout::In("/clone".into()))]);
     let error = WireError::new("GET", "/api/location", WireKind::Shape("No.".into()));
     opencode.hear_no_checkouts("p", error);
-    let trouble = opencode.poll().into_iter().any(|update| {
-        matches!(update, Update::Trouble(all) if all.iter().any(|one| one.contains("didn't say where they work")))
-    });
-    assert!(trouble);
+    // Nothing stays out of sight: it stands under its own folder, which is true in any case.
+    let news = opencode.poll();
+    let says = |update: &Update| matches!(update, Update::Trouble(all) if all.iter().any(|one| one.contains("didn't say which project")));
+    assert!(news.iter().any(says), "{news:?}");
+    let stands = |update: &Update| matches!(update, Update::Session(info) if info.id == "ses_c" && info.checkout == Checkout::In("/tree".into()));
+    assert!(news.iter().any(stands), "{news:?}");
     opencode.hear(Incoming::Projects(vec![plain.clone()]));
     opencode.poll();
     assert!(asks(&opencode).is_empty(), "not again and again");

@@ -84,8 +84,8 @@ impl Projects {
         self.opened(&session.directory).filter(counts).or(told).unwrap_or(&session.directory)
     }
 
-    /// Whether it is known that `session` works in the project that [`Projects::home`] names. Until then nobody may be led to
-    /// it from there: its agent may change another clone.
+    /// Whether it is known that `session` works in the project that [`Projects::home`] names. Until then it stands under none:
+    /// its agent may change another clone.
     pub fn is_placed(&self, session: &Session) -> bool {
         session.checkout != Checkout::Unknown || self.opened(&session.directory) == Some(&session.directory)
     }
@@ -139,6 +139,7 @@ impl Projects {
     /// Shows the projects of `conversations`, the folders in `open` and those that were added, without the removed ones. A new one goes to the end, the latest used first.
     pub fn arrange<'a>(&mut self, conversations: impl Iterator<Item = &'a Session>, open: &[String]) {
         let mut conversations: Vec<&Session> = conversations.collect();
+        conversations.retain(|info| self.is_placed(info));
         conversations.sort_by_key(|info| std::cmp::Reverse(info.active()));
         let checkouts = conversations.iter().filter_map(|info| match &info.checkout {
             Checkout::In(checkout) => Some(checkout.clone()),

@@ -270,3 +270,15 @@ fn a_note_with_undo_stays_longer_than_others() {
     assert!(seconds(&mut drawn, 18));
     assert!(!seconds(&mut drawn, 3));
 }
+
+/// Nobody may take a conversation for one of a project before it is known where its agent works.
+#[test]
+fn what_is_not_known_yet_stands_under_no_project() {
+    let mut drawn = drawn(crate::scenes::loading(Look::dark()));
+    let said = words(&mut drawn);
+    assert!(said.contains("Loading more conversations") && !said.contains("paths"), "{said}");
+    let none = |s: &Window, home: &str| !s.store.conversations(home).iter().any(|info| info.id == "ses_tree");
+    assert!(none(&drawn.state, "/work/garden") && none(&drawn.state, "/copies/garden"));
+    assert!(!homes_of(&drawn.state).contains(&"/trees/garden-paths".to_owned()), "nor is it a project");
+    assert!(!drawn.state.store.is_loading("/work/harbor"), "that one is known");
+}

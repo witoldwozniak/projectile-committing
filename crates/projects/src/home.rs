@@ -146,7 +146,10 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
         return card.child(head);
     }
     let named = pressing(s, home, goings);
-    let none = named.is_empty().then(|| row().px(space::S).child(bits::note(look, "No conversations yet")));
+    let none = named.is_empty().then(|| {
+        let words = if s.store().is_loading(home) { "Loading\u{2026}" } else { "No conversations yet" };
+        row().px(space::S).child(bits::note(look, words))
+    });
     let rows = named.into_iter().take(NAMED).map(|(id, state)| {
         let (mark, said) = words(s, id);
         let aside = match s.store().session(id).filter(|_| state == Doing::Idle) {

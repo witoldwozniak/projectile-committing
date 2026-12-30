@@ -204,6 +204,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> El {
         ThreadsNote::Late => "The threads didn't load. Asking again.",
         ThreadsNote::Loading => "Loading the threads",
     });
+    // Such as where each one works after the server started anew.
+    let loads = s.store().is_loading(&home).then_some("Loading more conversations\u{2026}");
+    lines.extend(loads.map(|words| Line { el: bits::group(look, words), height: look.row, waits: None }));
     lines.extend(section(s, WORKERS, "Workers", main, &found.workers));
     lines.extend(note.map(|words| Line { el: bits::group(look, words), height: look.row, waits: None }));
     lines.extend(section(s, OTHERS, "Other conversations", main, &found.others));

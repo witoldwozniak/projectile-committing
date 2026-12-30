@@ -693,6 +693,7 @@ impl App {
 
     fn home_of<'a>(&'a self, draft: &'a Draft) -> &'a str {
         match self.store.session(&draft.session) {
+            Some(session) if !self.store.projects.is_placed(session) => &session.directory,
             Some(session) => self.store.projects.home(session),
             None => draft.known().map_or_else(
                 || self.store.projects.around(&draft.directory),
@@ -855,16 +856,12 @@ impl App {
     /// what the person wrote, otherwise a new one.
     pub fn open_project(&mut self, home: &str, tx: &mut Tx) {
         // At first the server may not have said in which clone of a repository it works.
-        let placed = |id: &str| self.store.session(id).is_none_or(|info| self.store.projects.is_placed(info));
         let is_here = |id: &&String| match self.text_box.state.draft(id) {
-            Some(draft) => self.home_of(draft) == home && placed(id),
-            None => self.store.home(id) == Some(home) && placed(id),
+            Some(draft) => self.home_of(draft) == home,
+            None => self.store.home(id) == Some(home),
         };
         let last = self.last.get(home).filter(|id| self.can_open(id)).filter(is_here);
-        let latest = || {
-            let mut all = self.store.conversations(home).into_iter();
-            all.find(|session| self.store.projects.is_placed(session)).map(|session| session.id.clone())
-        };
+        let latest = || self.store.conversations(home).first().map(|session| session.id.clone());
         let written = || self.drafts_in(home).first().map(|draft| draft.session.clone());
         match last.cloned().or_else(latest).or_else(written) {
             Some(session) => self.open(&session, tx),
@@ -1151,14 +1148,19 @@ impl App {
         unanswered.chain(missing).chain(written.flatten()).chain(approvals::trouble(self, session)).collect()
     }
 
+    /// Whether the person named the folder that the window was started in. The installed app starts each window in its own
+    /// copy, which is no project unless somebody works on it.
+    fn names_folder(&self) -> bool {
+        !self.by_chance && self.team.is_none()
+    }
+
     /// Puts the projects in order. That waits until all of them are known: the order stays as it is after that.
     pub fn arrange(&mut self) {
         if self.lists != (true, true) {
             return;
         }
         // Who starts the app in the folder of a project wants to see it, also one that they took off the list before.
-        // The team opens each window in a folder of its own, which nobody asked for.
-        if std::mem::take(&mut self.starts) && !self.by_chance && self.team.is_none() {
+        if std::mem::take(&mut self.starts) && self.names_folder() {
             let around = self.store.projects.around(&self.directory).to_owned();
             projects::bring_back(self, &around);
         }
@@ -1168,7 +1170,7 @@ impl App {
         let drafts = drafts.chain(self.opened.iter().cloned());
         let mut open: HashSet<String> = drafts.collect();
         // Named or not, it is a project once the person opened it here or wrote in it.
-        let meant = open.remove(&around) || !self.by_chance;
+        let meant = open.remove(&around) || self.names_folder();
         let mut open: Vec<String> = open.into_iter().collect();
         open.sort_unstable();
         if meant {

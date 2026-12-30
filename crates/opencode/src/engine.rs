@@ -253,6 +253,8 @@ pub struct Opencode {
     /// Those that the server was asked about since it was reached, whether there are new ones, and why it didn't answer.
     checkouts_asked: HashSet<(String, String)>,
     checkouts_stale: bool,
+    /// Those for which it gave no answer.
+    checkouts_failed: HashSet<(String, String)>,
     checkouts_unknown: Option<String>,
     /// What OpenCode's client leaves out of each approval, and the sessions that were asked about theirs.
     rests: HashMap<String, Rest>,
@@ -399,6 +401,7 @@ impl Opencode {
             checkouts: HashMap::new(),
             checkouts_asked: HashSet::new(),
             checkouts_stale: false,
+            checkouts_failed: HashSet::new(),
             checkouts_unknown: None,
             rests: HashMap::new(),
             ended: HashMap::new(),
@@ -1330,7 +1333,15 @@ impl Opencode {
                 self.checkouts.extend(known.into_iter().map(|(folder, is)| ((project.clone(), folder), is)));
                 self.tell_those_in(&project, &told);
             }
-            Heard::Checkouts { found: Err(error), .. } => self.checkouts_unknown = Some(plain(&error)),
+            Heard::Checkouts { project, found: Err(error), .. } => {
+                self.checkouts_unknown = Some(plain(&error));
+                // Its own folder is true in any case, so it stands there, and nothing is out of sight.
+                let open = self.checkouts_asked.iter().filter(|place| place.0 == project);
+                let open: Vec<_> = open.filter(|place| !self.checkouts.contains_key(*place)).cloned().collect();
+                let told: Vec<String> = open.iter().map(|(_, directory)| directory.clone()).collect();
+                self.checkouts_failed.extend(open);
+                self.tell_those_in(&project, &told);
+            }
             Heard::Holds { directory, holds } => match holds {
                 Some(true) => _ = self.open.remove(&directory),
                 Some(false) => _ = self.open.insert(directory),
@@ -1937,7 +1948,11 @@ impl Opencode {
             return Checkout::Own;
         }
         let place = (info.project.to_string(), info.directory.to_string());
-        self.checkouts.get(&place).cloned().unwrap_or(Checkout::Unknown)
+        match self.checkouts.get(&place) {
+            Some(checkout) => checkout.clone(),
+            None if self.checkouts_failed.contains(&place) => Checkout::In(place.1),
+            None => Checkout::Unknown,
+        }
     }
 
     fn tell_those_in(&mut self, project: &str, directories: &[String]) {
@@ -2033,7 +2048,7 @@ impl Opencode {
             self.read_problem.iter().chain(unlisted.into_iter().map(|(_, why)| why)).cloned().collect();
         let unknown = self.checkouts_unknown.as_ref().map(|why| {
             format!(
-                "Some conversations may be listed under another copy of their repository. The server didn't say where they work: {why}"
+                "Some conversations stand under the folder that they work in and not under their project. The server didn't say which project that is: {why}"
             )
         });
         let unreadable: BTreeSet<&String> = self.unreadable.values().flatten().collect();

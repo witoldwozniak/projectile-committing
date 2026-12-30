@@ -159,6 +159,7 @@ pub fn scenes() -> Vec<Scene> {
             clones,
             draw,
         ),
+        Scene::new("projects/loading", "It isn't known yet in which clone some agents work", WINDOW, loading, draw),
         Scene::new(
             "projects/removed",
             "A project was taken off the list while agents work there",
@@ -602,6 +603,17 @@ pub(crate) fn clones(look: Look) -> Window {
     stage.arrange();
     stage.place = Place::Session("ses_tree".into());
     poll(&mut stage, &mut Tx::default());
+    stage
+}
+
+/// The server started anew, and hasn't said yet where the conversations in worktrees belong.
+pub(crate) fn loading(look: Look) -> Window {
+    let mut stage = clones(look);
+    let mut tree = stage.store.session("ses_tree").expect("it was just told").clone();
+    tree.checkout = types::Checkout::Unknown;
+    stage.hear(Update::Session(Box::new(tree)));
+    stage.place = Place::Session("ses_copy".into());
+    stage.arrange();
     stage
 }
 
