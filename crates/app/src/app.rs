@@ -121,6 +121,8 @@ pub struct App {
     directory: String,
     /// [`Launch::by_chance`].
     by_chance: bool,
+    /// The projects weren't listed yet.
+    starts: bool,
     /// The folders that the person opened in this window, which are projects before anything was said there.
     opened: Vec<String>,
     /// The last thing that went wrong outside a conversation.
@@ -214,6 +216,7 @@ impl App {
             last: HashMap::new(),
             directory: launch.directory.clone(),
             by_chance: launch.by_chance,
+            starts: true,
             opened: Vec::new(),
             problem,
             said: false,
@@ -1093,6 +1096,11 @@ impl App {
         if self.lists != (true, true) {
             return;
         }
+        // Who starts the app in the folder of a project wants to see it, also one that they took off the list before.
+        if std::mem::take(&mut self.starts) && !self.by_chance {
+            let around = self.store.projects.around(&self.directory).to_owned();
+            projects::bring_back(self, &around);
+        }
         let shown = |draft: &&Draft| self.store.session(&draft.session).is_some() || self.is_draft(draft);
         let drafts = self.text_box.state.drafts().filter(shown).map(|draft| self.home_of(draft).to_owned());
         let around = self.store.projects.around(&self.directory).to_owned();
@@ -1105,6 +1113,7 @@ impl App {
         if meant {
             open.insert(0, around);
         }
+        self.store.projects.decide(projects::decided(self));
         self.store.arrange(&open);
     }
 

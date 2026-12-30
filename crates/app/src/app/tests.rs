@@ -1346,6 +1346,62 @@ fn a_home_folder_that_nobody_named_is_no_project() {
     assert_eq!(app.store.projects.order(), ["/notes", "/work"]);
 }
 
+#[test]
+fn a_project_that_was_taken_off_the_list_comes_back_only_for_who_asks_for_it() {
+    let begins = |by_chance: bool| {
+        let mut app = app();
+        app.by_chance = by_chance;
+        let removed = serde_json::json!({ "removed": { "/work": 1, "/lamp": 1 }, "added": { "/new": 1 } });
+        host::Host::keep(&mut app, ::projects::PART, removed);
+        ::projects::poll(&mut app, &mut Tx::default());
+        arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+        app
+    };
+    assert_eq!(begins(true).store.projects.order(), ["/new"], "what goes on in one doesn't bring it back");
+    let mut app = begins(false);
+    assert_eq!(app.store.projects.order(), ["/work", "/new"], "the window was started in it");
+    ::projects::add_project(&mut app, "/lamp");
+    let mut order = app.store.projects.order().to_vec();
+    order.sort_unstable();
+    assert_eq!(order, ["/lamp", "/new", "/work"]);
+}
+
+#[test]
+fn the_tracker_hears_nothing_of_a_name_that_is_only_for_the_app() {
+    let mut app = app();
+    arrive(&mut app, vec![session("ses_a", None, "/lamp", 1)]);
+    let names = serde_json::json!({ "names": { "/lamp": "Lighthouse" } });
+    host::Host::keep(&mut app, ::projects::PART, names);
+    ::projects::poll(&mut app, &mut Tx::default());
+    assert_eq!(app.store.projects.name("/lamp"), "Lighthouse");
+    assert_eq!(app.store.projects.own_name("/lamp"), "lamp");
+}
+
+#[test]
+fn a_chosen_picture_is_copied_and_there_in_the_next_window() {
+    let mut app = app();
+    let folder = crate::kept::tests::nowhere();
+    std::fs::create_dir_all(&folder).unwrap();
+    let (file, words) = (folder.join("cat.svg"), folder.join("notes.png"));
+    std::fs::write(&file, "<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+    std::fs::write(&words, "my notes").unwrap();
+    use ::projects::ProjectsHost as _;
+    app.take_picture("/lamp", Some(&words));
+    assert!(app.problem.as_ref().is_some_and(|why| why.contains("only PNG, JPEG")), "{:?}", app.problem);
+    assert!(::projects::chosen_pictures(&app).is_empty());
+    app.take_picture("/lamp", Some(&file));
+    assert_eq!(::projects::chosen_pictures(&app).len(), 1);
+    std::fs::remove_dir_all(&folder).unwrap();
+    app.problem = None;
+    // As in the next window: it has only what was kept.
+    app.projects = Default::default();
+    ::projects::poll(&mut app, &mut Tx::default());
+    crate::parts::projects::poll(&mut app, &mut Tx::default());
+    assert_eq!((::projects::chosen_pictures(&app).len(), &app.problem), (1, &None));
+    app.take_picture("/lamp", None);
+    assert!(::projects::chosen_pictures(&app).is_empty());
+}
+
 /// Somebody else changed the task just then. The window stops it again, so there is nothing to tell.
 #[test]
 fn a_stop_that_is_made_again_is_no_error() {
@@ -1931,7 +1987,10 @@ fn nothing_that_is_heard_at_the_start_moves_or_takes_away_the_first_button() {
     // Nobody answers at the server's address, which is heard at some moment and would take the place of what is said here.
     hears_of_no_server(&mut app);
     let mut drawn = in_window(app, (1300.0, 900.0));
-    let button = |drawn: &rune::Runtime<App>| drawn.presented("first-conversation").expect("it is there").0;
+    let button = |drawn: &rune::Runtime<App>| {
+        // The button, and the projects below the steps.
+        ["first-conversation", "open-/work"].map(|key| drawn.presented(key).expect("it is there").0)
+    };
     let catalog = |drawn: &mut rune::Runtime<App>, models: Vec<types::Model>| {
         let catalog = Ok(types::Catalog { models, ..types::Catalog::default() });
         let update = types::Update::Catalog { directory: "/work".into(), catalog };
@@ -1949,23 +2008,23 @@ fn nothing_that_is_heard_at_the_start_moves_or_takes_away_the_first_button() {
     catalog(&mut drawn, Vec::new());
     frames(&mut drawn, 1);
     assert_eq!(button(&drawn), place);
-    assert!(!host::words(&mut drawn).contains("Connect a model provider"));
+    assert!(drawn.presented("first-provider").is_none());
     let model = types::Model { provider: "p".into(), id: "m".into(), name: "M".into(), ..Default::default() };
     catalog(&mut drawn, vec![model]);
     frames(&mut drawn, 3);
-    assert!(!host::words(&mut drawn).contains("Connect a model provider"));
+    assert!(drawn.presented("first-provider").is_none());
     assert_eq!(button(&drawn), place);
     // It stays empty.
     catalog(&mut drawn, Vec::new());
     frames(&mut drawn, 3);
-    assert!(host::words(&mut drawn).contains("Connect a model provider"));
+    assert!(drawn.presented("first-provider").is_some());
     assert_eq!(button(&drawn), place);
     // The tracker is away for longer than a moment.
     told.borrow_mut().news.push(types::tracker::Update::Offline("Nobody answers.".into()));
     frames(&mut drawn, 4);
     assert!(host::words(&mut drawn).contains("don't work right now"), "{}", host::words(&mut drawn));
     assert_eq!(button(&drawn), place);
-    let [x, y, w, h] = place;
+    let [[x, y, w, h], _] = place;
     drawn.pointer_down(x + w / 2.0, y + h / 2.0);
     drawn.frame(1.0 / 60.0);
     assert_eq!(drawn.state.page, Page::Talk, "it does something at once");

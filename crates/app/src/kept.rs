@@ -399,10 +399,14 @@ fn write(folder: &Path, name: &str, what: &impl Serialize) -> Result<(), String>
 
 /// Writes beside the old file first, so that a crash leaves either the old one or the new one.
 pub fn write_text(folder: &Path, name: &str, text: &str) -> Result<(), String> {
+    write_bytes(folder, name, text.as_bytes())
+}
+
+pub fn write_bytes(folder: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     let (file, new) = (folder.join(name), folder.join(format!("{name}.{}.new", std::process::id())));
     let written = fs::create_dir_all(folder)
         .and_then(|()| create(&new))
-        .and_then(|mut to| to.write_all(text.as_bytes()).and_then(|()| to.sync_all()))
+        .and_then(|mut to| to.write_all(bytes).and_then(|()| to.sync_all()))
         .and_then(|()| fs::rename(&new, &file));
     written.map_err(|problem| format!("{} can't be written: {problem}", file.display()))
 }

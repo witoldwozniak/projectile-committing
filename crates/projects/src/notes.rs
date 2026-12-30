@@ -6,10 +6,12 @@ use host::Place;
 use look::{Mark, corner, motion, size, space, text};
 use rune::{El, Tx, col, el, row};
 
-use crate::{ProjectsHost, bits, settled};
+use crate::{ProjectsHost, bits, list, settled};
 
 /// How long a note stays that asks nothing, in seconds.
 const STAYS: f64 = 8.0;
+/// The same for one with "Undo": it has to be read, and then decided.
+const UNDOES: f64 = 20.0;
 /// The most of these that are on screen. The newest count.
 const MOST: usize = 3;
 
@@ -53,6 +55,13 @@ pub struct Notes {
     chosen: Vec<Chosen>,
 }
 
+/// Something that the user did and can take back for a moment.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Undo {
+    /// The project in this folder was taken off the list.
+    Removed(String),
+}
+
 /// A note, and when it goes, on the window's clock.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
@@ -62,6 +71,8 @@ pub struct Shown {
     closed: bool,
     /// The answer that was given and isn't confirmed yet.
     answer: Option<String>,
+    /// What its button "Undo" takes back.
+    undo: Option<Undo>,
 }
 
 pub fn show<H: ProjectsHost>(s: &mut H, note: Note) {
@@ -70,13 +81,21 @@ pub fn show<H: ProjectsHost>(s: &mut H, note: Note) {
     // A question that is told again stays as the user left it.
     let known = notes.iter().position(|shown| shown.note.key == note.key).map(|at| notes.remove(at));
     let closed = known.is_some_and(|known| known.closed && known.note == note);
-    notes.push(Shown { note, until, closed, answer: None });
+    notes.push(Shown { note, until, closed, answer: None, undo: None });
     let mut brief = notes.iter().filter(|shown| !shown.note.asks()).count();
     notes.retain(|shown| {
         let goes = !shown.note.asks() && brief > MOST;
         brief -= usize::from(goes);
         !goes
     });
+}
+
+/// Says what the user did, with a button that takes it back. It stays longer than others, also at the place that it opens.
+pub fn show_with_undo<H: ProjectsHost>(s: &mut H, note: Note, undo: Undo) {
+    show(s, note);
+    let until = s.clock() + UNDOES;
+    let shown = s.projects_mut().notes.all.last_mut().expect("it was just shown");
+    (shown.until, shown.undo) = (until, Some(undo));
 }
 
 /// Asks a question on Home only. On a phone the note would lie over the same question in that list.
@@ -151,7 +170,9 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let notes = &mut s.projects_mut().notes.all;
     let before = notes.len();
     // Whoever is there already needs no note.
-    notes.retain(|shown| shown.note.asks() || shown.until > clock && shown.note.opens != place);
+    notes.retain(|shown| {
+        shown.note.asks() || shown.until > clock && (shown.undo.is_some() || shown.note.opens != place)
+    });
     let brief = notes.iter().filter(|shown| !shown.note.asks());
     if let Some(next) = brief.map(|shown| shown.until).reduce(f64::min) {
         tx.wake_after(std::time::Duration::from_secs_f64((next - clock).max(0.01)));
@@ -214,6 +235,18 @@ pub fn home_row<H: ProjectsHost>(s: &H, shown: &Shown) -> El {
         .on_press(move |s: &mut H, tx: &mut Tx| s.go(opens.clone(), tx))
 }
 
+fn undo<H: ProjectsHost>(look: &look::Look, what: &Undo, key: &str) -> El {
+    let (what, note) = (what.clone(), key.to_owned());
+    let button = look::button(look, &format!("undo-{key}"), "Undo").fill(look.selected);
+    let button = button.on_press(move |s: &mut H, _: &mut Tx| {
+        take_back(s, &note);
+        match &what {
+            Undo::Removed(home) => list::undo(s, home),
+        }
+    });
+    row().pt(space::XS).child(button)
+}
+
 pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     let look = s.look();
     let notes: Vec<&Shown> = on_screen(s).collect();
@@ -239,10 +272,11 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
                 rune::text(note.words.clone())
                     .font(text::BODY)
                     .color(look.muted)
-                    .max_lines(if note.asks() { 5 } else { 2 })
+                    .max_lines(if note.asks() || shown.undo.is_some() { 6 } else { 2 })
                     .wrap_anywhere(),
             )
-            .children(choices(s, shown, "note"));
+            .children(choices(s, shown, "note"))
+            .children(shown.undo.as_ref().map(|what| undo::<H>(look, what, &note.key)));
         let (key, opens) = (note.key.clone(), note.opens.clone());
         bits::pressable(look, format!("note-{key}"), label(s, note))
             .w_full()

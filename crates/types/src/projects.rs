@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +20,16 @@ pub struct Project {
     pub picture: Option<String>,
 }
 
+/// What the user decided about the list of projects itself, by the folders of the projects.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Decided {
+    /// They are shown from when they were added, also without a conversation.
+    pub added: Vec<String>,
+    /// They aren't shown, whatever is in them. This counts more than `added`.
+    pub removed: HashSet<String>,
+    pub names: HashMap<String, String>,
+}
+
 /// The projects to show. A project is a folder that has conversations: a repository, or any other folder. The harness's
 /// own list also holds folders that were only opened once, and none that isn't a repository.
 #[derive(Clone, Debug, Default)]
@@ -30,6 +40,7 @@ pub struct Projects {
     order: Vec<String>,
     /// The person's home folder, when the harness runs beside it.
     home: Option<String>,
+    decided: Decided,
 }
 
 impl Projects {
@@ -41,6 +52,15 @@ impl Projects {
     /// all the others.
     pub fn at_home_in(&mut self, home: Option<String>) {
         self.home = home;
+    }
+
+    /// It shows with the next [`Projects::arrange`].
+    pub fn decide(&mut self, decided: Decided) {
+        self.decided = decided;
+    }
+
+    pub fn is_removed(&self, home: &str) -> bool {
+        self.decided.removed.contains(home)
     }
 
     pub fn order(&self) -> &[String] {
@@ -70,16 +90,29 @@ impl Projects {
         self.known.iter().find(|p| p.directory == home)
     }
 
+    /// The name that the user gave it in the app, or its own.
     pub fn name<'a>(&'a self, home: &'a str) -> &'a str {
+        self.decided.names.get(home).map_or_else(|| self.own_name(home), |name| name)
+    }
+
+    /// The name that the user gave the project in the folder `home`, if they did.
+    pub fn given_name(&self, home: &str) -> Option<&str> {
+        self.decided.names.get(home).map(String::as_str)
+    }
+
+    /// What the harness calls it. Agents know it by this name.
+    pub fn own_name<'a>(&'a self, home: &'a str) -> &'a str {
         self.at(home).map_or_else(|| folder(home), |p| &p.name)
     }
 
-    /// Shows the projects of `conversations` and the folders in `open`. A new one goes to the end, the latest used first.
+    /// Shows the projects of `conversations`, the folders in `open` and those that were added, without the removed ones. A new one goes to the end, the latest used first.
     pub fn arrange<'a>(&mut self, conversations: impl Iterator<Item = &'a Session>, open: &[String]) {
         let mut conversations: Vec<&Session> = conversations.collect();
         conversations.sort_by_key(|info| std::cmp::Reverse(info.active()));
-        let homes: Vec<String> =
-            conversations.iter().map(|info| self.home(info).to_owned()).chain(open.iter().cloned()).collect();
+        let added = self.decided.added.iter().map(|folder| self.around(folder).to_owned());
+        let homes =
+            conversations.iter().map(|info| self.home(info).to_owned()).chain(open.iter().cloned()).chain(added);
+        let homes: Vec<String> = homes.filter(|home| !self.is_removed(home)).collect();
         let present: HashSet<&String> = homes.iter().collect();
         self.order.retain(|home| present.contains(home));
         for home in homes {
@@ -167,5 +200,36 @@ mod tests {
         let mut projects = Projects::default();
         projects.arrange([].into_iter(), &["/new".into()]);
         assert_eq!(projects.order(), ["/new"]);
+    }
+
+    #[test]
+    fn what_was_added_stays_and_what_was_removed_goes_whatever_is_in_it() {
+        let mut projects = Projects::default();
+        projects.listed(vec![project("p", "/work/app")]);
+        let of = |folder: &str| vec![folder.to_owned()];
+        projects.decide(Decided { added: vec!["/new".into(), "/work/app/src".into()], ..Decided::default() });
+        assert_eq!(arranged(&mut projects, &[]), ["/new", "/work/app"], "a folder in a repository stands for it");
+        let removed = |folder: &str| Decided {
+            added: of("/new"),
+            removed: of(folder).into_iter().collect(),
+            ..Decided::default()
+        };
+        let sessions = [session("a", Some("p"), "/work/app", 1)];
+        projects.decide(removed("/work/app"));
+        assert_eq!(arranged(&mut projects, &sessions), ["/new"]);
+        projects.arrange(sessions.iter(), &of("/work/app"));
+        assert_eq!(projects.order(), ["/new"], "also while it is open");
+        projects.decide(removed("/new"));
+        assert_eq!(arranged(&mut projects, &sessions), ["/work/app"]);
+    }
+
+    #[test]
+    fn the_name_that_the_user_gave_is_only_for_the_user() {
+        let mut projects = Projects::default();
+        projects.listed(vec![project("p", "/work/app")]);
+        let names = HashMap::from([("/work/app".to_owned(), "Lighthouse".to_owned())]);
+        projects.decide(Decided { names, ..Decided::default() });
+        assert_eq!((projects.name("/work/app"), projects.own_name("/work/app")), ("Lighthouse", "p"));
+        assert_eq!(projects.name("/work/other"), "other");
     }
 }

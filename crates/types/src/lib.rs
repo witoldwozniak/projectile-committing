@@ -34,7 +34,7 @@ pub use message::{
     Attachment, Author, Change, ChangeKind, Compaction, Failure, Message, Notice, Part, Reply, Retry, Shows, Step,
     StepState, Tokens, UserMessage,
 };
-pub use projects::{Project, Projects};
+pub use projects::{Decided, Project, Projects};
 pub use request::{
     Answer, Approval, Ask, Automation, Choice, Ended, Moved, Question, QuestionKind, Questions, Request, Runs,
 };

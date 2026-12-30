@@ -47,7 +47,8 @@ pub fn all<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
     all.extend(notes::asked(s).map(Waiting::Note));
     all.extend(tasks(s));
     all.extend(duels(s));
-    let homes = store.projects.order().iter();
+    // What the user wrote isn't lost with a project that they took off the list.
+    let homes = store.projects.order().iter().chain(s.projects().kept().removed.keys());
     let written = homes.flat_map(|home| s.written_in(home));
     all.extend(written.filter_map(|session| doing::moved(s, session)).map(|(draft, was)| Waiting::Moved(draft, was)));
     all
