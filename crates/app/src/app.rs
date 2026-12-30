@@ -872,7 +872,9 @@ impl App {
         let (instead, writes) = (self.keyboard.instead, self.writes() && !::projects::searches(self));
         let writes = writes && !instead;
         self.writing_mut().edit.focused = writes;
-        keyboard::goes_on(self);
+        if !self.keyboard.by_itself {
+            keyboard::goes_on(self);
+        }
         // Whoever goes somewhere writes there next, and not in a chat on the display.
         self.display.keyboard = None;
         let (home, directory) = (self.home().to_owned(), self.writing().directory.clone());
@@ -985,8 +987,9 @@ impl App {
             // It may have been deleted at the same time.
             let found = self.can_open(&instead);
             let instead = if found { instead } else { self.start_draft(self.writing().directory.clone()) };
-            self.keyboard.instead = in_display;
+            (self.keyboard.instead, self.keyboard.by_itself) = (in_display, true);
             self.open(&instead, tx);
+            self.keyboard.by_itself = false;
             if std::mem::take(&mut self.keyboard.instead) {
                 keyboard::goes_nowhere(self, tx);
             }

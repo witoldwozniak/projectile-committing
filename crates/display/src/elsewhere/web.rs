@@ -64,6 +64,8 @@ pub fn focus<H: DisplayHost>(_: &H, _: &str, _: &str, _: Profile, _: &mut Tx) ->
     Focus::None
 }
 
+pub fn focus_own<H: DisplayHost>(_: &H, _: &files::Id, _: &mut Tx) {}
+
 pub fn has_keyboard<H: DisplayHost>(_: &H, _: &str, _: &str, _: Profile, _: &Tx) -> bool {
     false
 }

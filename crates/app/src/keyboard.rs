@@ -49,6 +49,10 @@ pub struct Keyboard {
     /// The conversation that opens now is instead of a deleted one, beside which they were in something on the display. So it
     /// doesn't get the keyboard.
     pub instead: bool,
+    /// The user just went to a conversation. In so many looks at where the keyboard is, it may still be where they were.
+    went: u8,
+    /// Nobody asked for the conversation that opens now.
+    pub by_itself: bool,
     /// They were told that, because they typed on.
     told: bool,
     /// Something that they opened is on its way to the keyboard.
@@ -159,6 +163,11 @@ impl Keyboard {
     /// The window is about to be drawn.
     pub fn draws(&self) {
         self.acts.set(false);
+    }
+
+    /// Whether the window says that what they type goes nowhere.
+    pub fn says_nowhere(&self) -> bool {
+        self.was_on_display && self.told
     }
 
     /// Whether they may not have seen yet that what they typed in is gone.
@@ -324,6 +333,10 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     look_on(s, tx);
     notice_menu(s, tx);
     follow(s, tx);
+    if s.keyboard.went > 0 {
+        s.keyboard.went -= 1;
+        s.keyboard.place = None;
+    }
     hold(s, tx);
     if ::display::is_opening(s) && !covered(s) {
         // What they opened gets it, and until then nothing else does.
@@ -383,11 +396,20 @@ pub fn poll(s: &mut App, swapped: &[String], tx: &mut Tx) -> bool {
     goes
 }
 
-const NOWHERE: &str = "Nothing has the keyboard, because what you were in is gone. Click where you want to type.";
+/// Stands above the text box from the first letter that went nowhere, until something has the keyboard.
+pub const NOWHERE: &str = "Nothing has the keyboard, because what you were in is gone. Click where you want to type.";
 
 /// Whether they are in something on the display that isn't a chat there.
 pub fn is_in_display(s: &App) -> bool {
     s.keyboard.was_on_display || was_in_display(s, s.keyboard.last.as_ref())
+}
+
+/// Whether what they type is for something on the display that is gone, also in the moment before the window noticed, or for
+/// something that isn't there yet.
+pub fn types_for_nobody(s: &App) -> bool {
+    let keyboard = &s.keyboard;
+    let just_gone = keyboard.lost && was_in_display(s, keyboard.last.as_ref());
+    s.page == Page::Talk && (keyboard.was_on_display || keyboard.opens || ::display::is_opening(s) || just_gone)
 }
 
 /// Whether `last` had the keyboard and is on the display, and in no chat there. After a click that is what they clicked in.
@@ -416,7 +438,9 @@ pub fn goes_nowhere(s: &mut App, tx: &mut Tx) {
 
 /// The user goes to a conversation, which gets the keyboard.
 pub fn goes_on(s: &mut App) {
-    s.keyboard.was_on_display = false;
+    // Where they were has nothing to do with what they type now.
+    (s.keyboard.was_on_display, s.keyboard.place, s.keyboard.moved) = (false, None, None);
+    s.keyboard.went = 2;
 }
 
 /// Whether they pressed a button that is gone now, and `last` had the keyboard before. Whoever did may press Enter again: for a
@@ -459,11 +483,9 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.page != Page::Talk {
         return false;
     }
-    if s.keyboard.was_on_display && tx.focused_path().is_none() {
+    if types_for_nobody(s) && tx.focused_path().is_none() {
         let is_lost = ev.key == Key::Enter || approvals::types_words(ev);
-        if is_lost && !std::mem::replace(&mut s.keyboard.told, true) {
-            host::Host::say(s, NOWHERE.to_owned());
-        }
+        s.keyboard.told |= is_lost;
         return is_lost;
     }
     if wakes(s, ev, tx) {

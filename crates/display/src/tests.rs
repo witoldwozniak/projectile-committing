@@ -414,7 +414,8 @@ fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
     assert!(matches!(stage.done.last(), Some(Done::Said(words)) if words.contains("what you typed for it is lost")));
     // Escape and a click elsewhere do it at once.
     show(&mut stage, ROOT, terminal.clone(), Beside::Tab, &mut Tx::default());
-    assert!(!press(&mut stage, &key(rune::Key::Escape), &mut Tx::default()) && !is_opening(&stage));
+    // The Escape is for that, too, and stops no agent.
+    assert!(press(&mut stage, &key(rune::Key::Escape), &mut Tx::default()) && !is_opening(&stage));
     // A file that no editor opens takes no keyboard.
     show(&mut stage, ROOT, a("src/lamp.rs"), Beside::Tab, &mut Tx::default());
     assert!(!is_opening(&stage));

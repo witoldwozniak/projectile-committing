@@ -33,8 +33,11 @@ enum At {
     Unread(String),
     /// An agent has the message, or the answer.
     Received,
-    /// Typed after the field went away under whoever typed. It has to be in the message of the chat that got the keyboard.
+    /// Typed after the field went away under whoever typed. It has to be in the message of the chat that got the keyboard, or
+    /// nowhere when that field was on the display.
     Adrift,
+    /// For a program in a terminal. No message ever has it, whatever happens to the terminal.
+    Terminal,
     /// It went with its field, or was told. No message has it.
     Gone,
 }
@@ -72,6 +75,8 @@ struct Writer {
     looks: bool,
     /// The conversation whose text box went away under them last. What they typed before the next picture can still get there.
     left: Option<String>,
+    /// Where they were when what they typed in on the display went away, as Rune's path.
+    on_display: Option<String>,
     /// They typed something since they saw where the cursor is.
     wrote: bool,
     going: Vec<Going>,
@@ -177,6 +182,7 @@ fn write_in_a_window(seed: u64) -> Did {
         before: None,
         looks: false,
         left: None,
+        on_display: None,
         wrote: false,
         going: Vec::new(),
         unread: Vec::new(),
@@ -236,6 +242,11 @@ fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
     App::poll(app, now, tx) || has_news
 }
 
+/// The screen of the terminal of `session`.
+fn terminal(session: &str) -> String {
+    format!("terminal-pty_{session}")
+}
+
 /// The request that a card or something on it is about.
 fn button(id: &str) -> String {
     format!("once-{id}")
@@ -264,6 +275,20 @@ impl Writer {
             .filter(|(_, letters)| !letters.is_empty())
             .map(|(draft, letters)| (draft.clone(), letters))
             .collect();
+        if self.went_from_the_display() {
+            // Those that came while it still showed stay in the message that they were typed in.
+            let stays = found.first().map(|(_, letters)| letters.clone()).unwrap_or_default();
+            let holds = found.is_empty()
+                || matches!(&found[..], [(session, _)] if self.left.as_ref() == Some(session))
+                    && adrift.starts_with(&stays);
+            self.rule(holds, || format!("{adrift} was typed for what was on the display, and is in {found:?}"));
+            for (letter, at) in self.letters.iter_mut().filter(|(_, at)| **at == At::Adrift) {
+                let to = found.first().filter(|_| stays.contains(*letter));
+                *at = to.map_or(At::Gone, |(session, _)| At::Draft(session.clone()));
+            }
+            self.did.adrift += adrift.chars().count();
+            return;
+        }
         // The same question can stand on the display of the conversation that is open now, and they go on in their answer.
         if let Some(At::Field(key)) = self.keyboard()
             && key.starts_with("own-")
@@ -292,6 +317,17 @@ impl Writer {
         let to = found.first().map_or(At::Gone, |(session, _)| At::Draft(session.clone()));
         self.letters.values_mut().filter(|at| **at == At::Adrift).for_each(|at| *at = to.clone());
         self.did.adrift += adrift.chars().count();
+    }
+
+    /// Whether they were on the display, and what they were in there is gone. A chat that is still there has another place for what
+    /// they type.
+    fn went_from_the_display(&self) -> bool {
+        let Some(path) = &self.on_display else { return false };
+        let is_there = |chat: &String| {
+            path.split('/').any(|part| part == crate::view::beside_key(chat))
+                && self.app().text_box.state.draft(chat).is_some()
+        };
+        !self.app().chats().iter().any(is_there)
     }
 
     /// Ends this window unless `holds`. What it did last is told with it.
@@ -492,7 +528,8 @@ impl Writer {
         let drafts = self.app().text_box.state.drafts();
         let boxes = drafts.map(|draft| format!("text-box-{}/prompt", draft.session));
         let own = self.requests.iter().map(|waits| format!("own-{}-k", waits.id));
-        let mut fields: Vec<String> = boxes.chain(own).chain(["display-address".to_owned()]).collect();
+        let terminals = SESSIONS.map(terminal);
+        let mut fields: Vec<String> = boxes.chain(own).chain(["display-address".to_owned()]).chain(terminals).collect();
         // A double click makes a field of its name.
         fields.extend(SESSIONS.map(|session| format!("channel-{session}")));
         fields.retain(|key| self.used.drawn.find(key).is_some());
@@ -584,6 +621,9 @@ impl Writer {
         if part("setup-github_token-token").is_some() {
             return Some(At::Token);
         }
+        if part("terminal-").is_some() {
+            return Some(At::Terminal);
+        }
         let fields = ["finder-field", "display-address", "find-service", "setup-git-name", "setup-git-email"];
         if let Some(field) = fields.into_iter().find_map(part) {
             return Some(At::Field(field));
@@ -625,7 +665,11 @@ impl Writer {
 
     fn news(&mut self) {
         let before = self.writes.clone();
+        let path = self.focus().filter(|_| self.writes_on_the_display());
         self.something_comes();
+        if before != Some(At::Adrift) && self.writes == Some(At::Adrift) {
+            self.on_display = path;
+        }
         if let (Some(At::Draft(session)), Some(At::Adrift)) = (before, &self.writes) {
             self.left = Some(session);
         }
@@ -643,7 +687,7 @@ impl Writer {
         if self.is_on_set_up() && self.used.dice.one_in(2) {
             return self.set_up_is_told();
         }
-        match self.used.dice.upto(16) {
+        match self.used.dice.upto(17) {
             0..=4 => self.asks(),
             5 | 6 => self.answered_elsewhere(),
             7 => self.deletes(),
@@ -675,7 +719,22 @@ impl Writer {
                 }
             }
             13 => self.accounts_are_told(),
+            14 => self.ends_a_terminal(),
             _ => self.shows(),
+        }
+    }
+
+    /// Its program ends, or the server forgets it.
+    fn ends_a_terminal(&mut self) {
+        let session = self.app().here().to_owned();
+        self.frame();
+        self.look_at_what_was_asked();
+        let was = self.used.drawn.find(&terminal(&session)).is_some();
+        self.hears(Update::Terminals { session, terminals: Vec::new() });
+        if was && self.writes == Some(At::Terminal) {
+            self.writes = Some(At::Adrift);
+            // Until it is drawn, a letter still goes into it.
+            self.frame();
         }
     }
 
@@ -820,7 +879,7 @@ impl Writer {
         self.writes = match self.writes.take() {
             Some(at) if at == written => Some(if open { to } else { At::Adrift }),
             // The new conversation has another display.
-            Some(At::Draft(_)) if open && beside => Some(At::Adrift),
+            Some(At::Draft(_) | At::Terminal) if open && beside => Some(At::Adrift),
             // The field for its name goes with it. That of another one stays.
             Some(At::Field(key)) if key.starts_with(NAME) => {
                 Some(if key.ends_with(&session) { At::Adrift } else { At::Field(key) })
@@ -884,7 +943,8 @@ impl Writer {
         self.frame();
         self.look_at_what_was_asked();
         let session = self.app().here().to_owned();
-        let item = match self.used.dice.upto(4) {
+        let item = match self.used.dice.upto(5) {
+            4 => json!({"kind": "terminal", "name": "Terminal 1"}),
             0 => json!({"kind": "file", "path": "notes.md"}),
             1 => json!({"kind": "chat", "session": "ses_c"}),
             _ => json!({"kind": "chat", "session": "ses_b"}),
@@ -1021,6 +1081,15 @@ impl Writer {
                     self.hears(Update::Done(ticket));
                     self.is_answered(nth, true);
                 }
+                Command::Terminals { session } => {
+                    let one = types::agents::Terminal {
+                        id: format!("pty_{session}"),
+                        name: "Terminal 1".into(),
+                        runs: true,
+                        ..Default::default()
+                    };
+                    self.hears(Update::Terminals { session, terminals: vec![one] });
+                }
                 Command::Accounts(ask) => self.accounts_are_asked(ticket, ask),
                 Command::Display { .. } => {
                     self.used.waiting.push_front((ticket, command));
@@ -1087,6 +1156,7 @@ impl Writer {
                     let there = value.is_none_or(|value| holds(&value) == 1);
                     self.rule(there, || format!("{letter} was typed in {key}, and isn't there"));
                 }
+                At::Terminal => self.rule(found.is_empty(), || format!("{letter} for a terminal is in {found:?}")),
                 At::Key | At::Token => self.rule(found.is_empty(), || format!("{letter} of a key is in {found:?}")),
                 At::Gone => {
                     self.rule(found.is_empty(), || format!("{letter} went with its field, and is in {found:?}"))

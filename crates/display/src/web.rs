@@ -604,6 +604,10 @@ fn links<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
         let profile = inherits(context);
         match opener {
             Some(Page::Tab(session, _)) => {
+                // Whoever clicked on a link goes on in the page that it opens.
+                if !popup.background && tx.focus_within(&format!("{SURFACE}{}", popup.opener_tab_id)) {
+                    opened::by_user(s, &session, &Item::Web { address: popup.url.clone(), profile });
+                }
                 opened(s, &session, popup.url, profile);
             }
             Some(Page::Own(address)) => own_link(s, &address, &popup.url, tx),
@@ -893,8 +897,10 @@ fn dialog<H: DisplayHost>(s: &H, tab: &BrowserTab) -> Option<El> {
     let asked = tab.prompts.dialog.open()?;
     let (id, asked_id) = (tab.id, asked.id);
     let answer = |key: &str, words: &str, yes: bool| {
-        look::button(look, key, words).h(look.icon).on_press(move |s: &mut H, _: &mut Tx| {
+        look::button(look, key, words).h(look.icon).on_press(move |s: &mut H, tx: &mut Tx| {
             s.display_mut().web.host_mut().answer_dialog(id, asked_id, yes, String::new(), false);
+            // They go on in the page.
+            tx.focus(format!("{SURFACE}{id}"), false);
         })
     };
     let words = rune::text(format!("The page says: {}", asked.message)).font(text::BODY).color(look.text).wrap();
@@ -1018,6 +1024,14 @@ pub fn focus<H: DisplayHost>(s: &mut H, session: &str, address: &str, profile: P
         _ => {}
     }
     Focus::Later
+}
+
+/// The same for the page with the editor of `file`, which says itself when it is ready.
+pub fn focus_own<H: DisplayHost>(s: &H, file: &Id, tx: &mut Tx) {
+    let own = s.own_pages().into_iter().find(|own| own.file == *file);
+    if let Some(open) = own.and_then(|own| s.display().web.pages.get(&Page::Own(own.address))) {
+        tx.focus(format!("{SURFACE}{}", open.id), false);
+    }
 }
 
 pub fn has_keyboard<H: DisplayHost>(s: &H, session: &str, address: &str, profile: Profile, tx: &Tx) -> bool {

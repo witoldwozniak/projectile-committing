@@ -89,8 +89,11 @@ pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
 /// A key while something is opening. Returns whether it is for that.
 pub fn press<H: DisplayHost>(s: &mut H, pressed: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(mut opened) = s.display_mut().opened.take() else { return false };
-    if matches!(pressed.key, Key::Escape | Key::Function(_)) || has(&opened.item, s, &opened.session, tx) == Some(true)
-    {
+    if pressed.key == Key::Escape {
+        // It would stop the agent otherwise.
+        return true;
+    }
+    if matches!(pressed.key, Key::Function(_)) || has(&opened.item, s, &opened.session, tx) == Some(true) {
         return false;
     }
     if opened.ready {
@@ -109,7 +112,11 @@ fn focus<H: DisplayHost>(s: &mut H, session: &str, item: &Item, tx: &mut Tx) -> 
         Item::Web { address, profile } => web::focus(s, session, address, *profile, tx),
         Item::File { path, .. } => {
             let file = (s.directory(session).unwrap_or_default(), path.clone());
-            s.focus(&file, tx)
+            let is = s.focus(&file, tx);
+            if is == Focus::Has {
+                web::focus_own(s, &file, tx);
+            }
+            is
         }
         _ => Focus::None,
     }
