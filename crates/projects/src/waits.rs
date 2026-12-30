@@ -310,7 +310,7 @@ fn entry<H: ProjectsHost>(
             col()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(rune::text(words).font(text::NAME).color(look.text).max_lines(2).wrap_anywhere())
+                .child(rune::text(words).font(text::NAME).color(look.text).max_lines(3).wrap_anywhere())
                 .children(asks)
                 .child(match from {
                     Some(from) => bits::note(look, from).truncate(),
