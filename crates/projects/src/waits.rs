@@ -1,15 +1,17 @@
 //! Everything that waits for the user, in one place. Home lists it, and the number on its icon and the summary of the
 //! timeline count the same, so nothing can wait without being seen.
 
+use std::collections::HashSet;
+
 use host::Place;
 use look::{size, space, text};
-use rune::{El, Tx, col};
+use rune::{El, Side, Tx, col};
 use types::blind;
 use types::tracker::{Content, Duel, Record, Task};
 use types::{Ask, Deleted, Draft, Request, Session, State as Doing, UsedUpBy};
 
 use crate::bits::count;
-use crate::{ProjectsHost, asks, bits, doing, icons, notes};
+use crate::{ProjectsHost, asks, bits, doing, home, icons, menu, notes};
 
 pub enum Waiting<'a> {
     /// An approval or a question of an agent.
@@ -138,6 +140,15 @@ pub fn answers<'a, H: ProjectsHost>(s: &'a H, session: &str) -> Option<&'a Recor
     here.map(|(record, ..)| record)
 }
 
+/// The tasks that stand under "Needs you", by their ids.
+pub fn tasks_above<H: ProjectsHost>(s: &H) -> HashSet<&str> {
+    let tasks = tasks(s).into_iter().filter_map(|waiting| match waiting {
+        Waiting::Word(record, _) | Waiting::Talk(record, ..) => Some(&*record.id),
+        _ => None,
+    });
+    tasks.collect()
+}
+
 pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
     let store = s.store();
     let of = |session: &str| (store.home(session), Some(format!("#{}", s.name(session))));
@@ -168,7 +179,9 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
         Waiting::Word(record, task) => asks::card(s, record, task, false),
         Waiting::Talk(record, task, session) => {
             let place = Place::Session((*session).to_owned());
-            line(s, &record.id, of(session), task.goal.clone(), asks::question(s, record), place)
+            let line = line(s, &record.id, of(session), task.goal.clone(), asks::question(s, record), place);
+            let line = line.child(home::more::<H>(s.look(), record, &task.goal));
+            menu::opens::<H>(line, menu::Of::Task(record.id.clone()), format!("more-{}", record.id), Side::Bottom)
         }
         Waiting::Moved(draft, was_in) => {
             let home = Some(store.projects.around(&draft.directory));

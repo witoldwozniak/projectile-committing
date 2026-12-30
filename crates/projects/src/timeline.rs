@@ -1,20 +1,22 @@
 //! What all agents did, on the home page. What belongs to one task is one entry. The newest stand on top, down to a line
 //! where the user looked last, and what is older comes on request.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use host::Place;
 use look::{corner, motion, size, space, text};
 use rune::{Align, Color, El, TextEdit, Tx, col, el, row, spacer};
 use types::Time;
-use types::tracker::{Author, Content, Event, Happened, LeadsTo, Task};
+use types::tracker::{Author, Content, Duel, Event, Happened, LeadsTo, Record, Task, Verdict};
 
 use crate::bits::{self, count, matches};
 use crate::kept::Looked;
-use crate::{ProjectsHost, home, keep};
+use crate::{ProjectsHost, asks, home, keep};
 
 /// How many entries come at once.
 const STEP: usize = 30;
+/// How many there are at first. The tasks and the projects stand below them.
+const FEW: usize = 5;
 /// Whoever comes back within this time, in milliseconds, still finds the line where it was.
 const BRIEF: Time = 5 * bits::MINUTE;
 /// The same for whoever stayed on the page and did nothing, because reading takes no hands.
@@ -36,6 +38,8 @@ pub struct State {
     /// The list goes back to the oldest line of the last day.
     pub earlier: bool,
     pub query: TextEdit,
+    /// What narrows the list is shown.
+    pub narrows: bool,
     project: Option<String>,
     who: Option<Author>,
     kind: Option<Kind>,
@@ -84,11 +88,13 @@ impl State {
     }
 }
 
-/// A task from its start to its end, or an event that belongs to none.
+/// A task from its start to its end, a whole duel, or an event that belongs to neither.
 pub struct Entry<'a> {
     key: String,
     project: &'a str,
+    /// Of a duel, the task that was given.
     task: Option<&'a Task>,
+    duel: Option<&'a Duel>,
     /// In the order they happened. Never empty.
     pub events: Vec<&'a Event>,
 }
@@ -102,13 +108,20 @@ impl Entry<'_> {
         self.last().at
     }
 
-    /// How the task stands after all of this, when the events say so.
+    /// How the task stands after all of this, when the events say so. A duel stands as its winner does: what became of the
+    /// others is over.
     fn ends(&self) -> Option<&Event> {
+        let winner = match self.duel.map(|duel| &duel.choice) {
+            None => None,
+            Some(Some(Verdict::Winner(winner))) => Some(winner),
+            Some(_) => return None,
+        };
         let ends = |what: &Happened| {
             use Happened::{Failed, Finished, Merged, Started, Undone};
             matches!(what, Started | Finished | Failed | Merged | Undone)
         };
-        self.events.iter().rev().copied().find(|event| ends(&event.what))
+        let counts = |event: &&Event| winner.is_none() || event.task.as_ref() == winner;
+        self.events.iter().rev().copied().filter(counts).find(|event| ends(&event.what))
     }
 }
 
@@ -117,14 +130,30 @@ pub fn entries<H: ProjectsHost>(s: &H) -> Vec<Entry<'_>> {
     let records = &s.store().records;
     let mut all: BTreeMap<String, Entry> = BTreeMap::new();
     crate::work::did("records");
+    // A suggested one that an agent wrote can name anybody's task, so only the user's count.
+    let duels = records.iter().filter_map(|record| match &record.content {
+        Content::Duel(duel) if record.made.by == Author::User => Some((record, duel)),
+        _ => None,
+    });
+    let parts = duels.flat_map(|(record, duel)| {
+        let named = std::iter::once(&duel.task).chain(&duel.attempts);
+        let own = named.filter(|id| records.get(id).is_some_and(|task| types::blind::is_part(record, task)));
+        own.map(move |id| (&**id, (record, duel)))
+    });
+    let parts: HashMap<&str, (&Record, &Duel)> = parts.collect();
+    let find = |id: &String| match &records.get(id)?.content {
+        Content::Task(task) => Some(&**task),
+        _ => None,
+    };
     for record in records.iter() {
         let Content::Event(event) = &record.content else { continue };
-        let key = event.task.clone().unwrap_or_else(|| record.id.clone());
-        let task = event.task.as_ref().and_then(|id| records.get(id)).and_then(|record| match &record.content {
-            Content::Task(task) => Some(&**task),
-            _ => None,
-        });
-        let entry = Entry { key: key.clone(), project: &event.project, task, events: Vec::new() };
+        let part = event.task.as_deref().and_then(|id| parts.get(id));
+        let (key, about) = match part {
+            Some((record, duel)) => (record.id.clone(), Some(&duel.task)),
+            None => (event.task.clone().unwrap_or_else(|| record.id.clone()), event.task.as_ref()),
+        };
+        let (task, duel) = (about.and_then(find), part.map(|(_, duel)| *duel));
+        let entry = Entry { key: key.clone(), project: &event.project, task, duel, events: Vec::new() };
         all.entry(key).or_insert(entry).events.push(event);
     }
     let mut all: Vec<Entry> = all.into_values().collect();
@@ -372,7 +401,17 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
                 timeline.earlier = !timeline.earlier;
             })
     });
-    let summary = row().w_full().items_center().gap(space::S).child(summary).children(before);
+    let narrowed = state.project.is_some() || state.who.is_some() || state.kind.is_some();
+    let narrows = state.narrows || narrowed || !state.query.text.is_empty();
+    let narrow =
+        chip(s, "narrow".into(), "Filter", narrows).expanded(narrows).on_press(move |s: &mut H, _: &mut Tx| {
+            let timeline = &mut s.projects_mut().timeline;
+            timeline.narrows = !narrows;
+            if narrows {
+                (timeline.project, timeline.who, timeline.kind, timeline.query) = Default::default();
+            }
+        });
+    let summary = row().w_full().items_center().gap(space::S).child(summary).children(before).child(narrow);
     let fitting: Vec<&Entry> = all.iter().filter(|entry| fits(s, entry)).collect();
     let (new, old): (Vec<&Entry>, Vec<&Entry>) = fitting.iter().partition(|entry| entry.at() > line);
     let more = |key: &str, left: usize, which: fn(&mut State) -> &mut usize| {
@@ -381,11 +420,14 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
                 .on_press(move |s: &mut H, _: &mut Tx| *which(&mut s.projects_mut().timeline) += STEP)
         })
     };
-    let shown_new = STEP + state.more.0;
+    let shown_new = FEW + state.more.0;
     let news = new.iter().take(shown_new).map(|entry| view_entry(s, entry));
     let more_new = more("more-new", new.len().saturating_sub(shown_new), |state| &mut state.more.0);
     // Older ones wait behind their button, but not when there is nothing else to see.
-    let shown_old = if new.is_empty() { STEP + state.more.1 } else { state.more.1 };
+    let shown_old = if new.is_empty() { FEW + state.more.1 } else { state.more.1 };
+    // First come all new ones.
+    let shown_old = if more_new.is_some() { 0 } else { shown_old };
+    let old: &[&Entry] = if more_new.is_some() { &[] } else { &old };
     let olds = old.iter().take(shown_old).map(|entry| view_entry(s, entry));
     let more_old = more("more-old", old.len().saturating_sub(shown_old), |state| &mut state.more.1);
     let rule = || el().grow(1.0).h(size::LINE).fill(look.news);
@@ -410,7 +452,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .children((line > 0 && !old.is_empty()).then_some(left_off))
         .children(olds)
         .children(more_old);
-    Some(col().w_full().gap(space::M).child(summary).child(filters(s, &all)).child(list))
+    Some(col().w_full().gap(space::M).child(summary).children(narrows.then(|| filters(s, &all))).child(list))
 }
 
 fn chip<H: ProjectsHost>(s: &H, key: String, words: &str, on: bool) -> El {
@@ -481,14 +523,61 @@ fn project_name<H: ProjectsHost>(s: &H, id: &str) -> String {
     }
 }
 
+/// Who won the duel and against whom, once the user has chosen. The names stand in the tasks from then on.
+fn won<H: ProjectsHost>(s: &H, duel: &Duel) -> Option<String> {
+    let records = &s.store().records;
+    let name = |id: &String| {
+        let record = records.get(id).filter(|record| types::blind::is_model_told(records, record))?;
+        let Content::Task(task) = &record.content else { return None };
+        let model = task.model.as_ref()?;
+        let catalogs = s.store().projects.order().iter().filter_map(|home| s.store().catalog(home)?.as_ref().ok());
+        let known = catalogs.filter_map(|catalog| catalog.model(model)).next();
+        Some(known.map_or_else(|| model.id.clone(), |known| known.name.clone()))
+    };
+    let names = |ids: &mut dyn Iterator<Item = &String>| {
+        let names: Vec<String> = ids.filter_map(name).collect();
+        match &names[..] {
+            [before @ .., last] if !before.is_empty() => format!("{} and {last}", before.join(", ")),
+            _ => names.concat(),
+        }
+    };
+    Some(match duel.choice.as_ref()? {
+        Verdict::Winner(winner) => {
+            let letter = duel.attempts.iter().position(|id| id == winner).map_or('?', types::blind::letter);
+            let (won, lost) = (name(winner), names(&mut duel.attempts.iter().filter(|id| *id != winner)));
+            let won = won.map(|won| format!(": {won}")).unwrap_or_default();
+            let against = if lost.is_empty() { String::new() } else { format!(", against {lost}") };
+            format!("{letter} won{won}{against}.")
+        }
+        Verdict::Tie => format!("A tie between {}.", names(&mut duel.attempts.iter())),
+        Verdict::None => "No attempt was good enough.".to_owned(),
+    })
+}
+
+/// What the event says, without the title of its entry that stands above it already.
+fn tells(event: &Event, title: &str) -> String {
+    let why = event.why.as_ref().map(|why| {
+        // Of a task that is done, it is how its agent made sure of that.
+        let name = if event.what == Happened::Finished { "Checked" } else { "Why" };
+        format!("{name}: {}", bits::flat(why))
+    });
+    let said = asks::without_goal(&event.text, title);
+    let said = if why.is_none() || said.ends_with(['.', '!', '?', ':']) { said } else { format!("{said}.") };
+    [Some(said), why].into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
+
 fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
     let look = s.look();
     let last = entry.last();
     let how = entry.ends().filter(|_| entry.task.is_some()).unwrap_or(last);
     let title = entry.task.map_or(last.text.as_str(), |task| task.goal.as_str());
+    let is_duel = entry.duel.is_some();
     let open = s.projects().timeline.unfolded.contains(&entry.key);
     let name = who(s, &last.who);
     let author = last.who.clone();
+    // The thread of the task is called like it.
+    let own =
+        matches!(&last.who, Author::Agent(by) if entry.task.is_some_and(|task| task.session.as_ref() == Some(by)));
     let person = bits::pressable(look, format!("who-{}", entry.key), format!("Only {name}"))
         .help(format!("Show only what {name} did"))
         .child(rune::text(name.clone()).font(text::SMALL).color(look.tint(&name).name).nowrap())
@@ -514,19 +603,24 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
         .items_center()
         .gap(space::S)
         .child(rune::text(title.to_owned()).font(text::NAME).color(look.text).truncate().shrink())
+        .children(is_duel.then(|| look::badge(look, "duel")))
         .child(look::badge(look, &project_name(s, entry.project)))
         .child(spacer())
         .child(bits::note(look, bits::when(s.now(), last.at)).nowrap());
     // The task's name stands above, so the last thing that happened stands here.
-    let told = entry.task.is_some().then_some(last.text.as_str());
-    let why = last.why.as_ref().map(|why| format!("Why: {why}"));
-    let told: Vec<String> = told.map(str::to_owned).into_iter().chain(why).collect();
-    let told = bits::note(look, bits::flat(&told.join(" "))).truncate().shrink();
+    let told = match entry.duel.and_then(|duel| won(s, duel)) {
+        Some(won) => won,
+        None if entry.task.is_some() => tells(last, title),
+        None => last.why.as_ref().map(|why| format!("Why: {}", bits::flat(why))).unwrap_or_default(),
+    };
+    let says = format!("{title}, {}: {told}", word(how));
+    let told = bits::note(look, told).max_lines(2).grow(1.0).shrink().min_w(0.0);
     let state = rune::text(word(how)).font(text::SMALL).color(color(s, how)).nowrap();
-    let below = row().w_full().items_center().gap(space::S).child(state).child(person).child(told).children(steps);
+    let person = (!own && !is_duel).then_some(person);
+    let below = row().w_full().items_baseline().gap(space::S).child(state).children(person).child(told).children(steps);
     let mark = el().size(8.0, 8.0).radius(4.0).mt(6.0).shrink_by(0.0).fill(color(s, how));
     let words = col().grow(1.0).min_w(0.0).gap(2.0).child(head).child(below);
-    let line = leads(s, last, format!("entry-{}", entry.key), title)
+    let line = leads(s, last, format!("entry-{}", entry.key), &says)
         .w_full()
         .items_start()
         .gap(space::M)
@@ -537,8 +631,7 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
     let inside = open.then(|| {
         let steps = entry.events.iter().enumerate().map(|(at, event)| {
             let what = rune::text(word(event)).font(text::SMALL).color(color(s, event)).nowrap();
-            let why = event.why.as_ref().map(|why| format!(" Why: {why}")).unwrap_or_default();
-            let words = rune::text(format!("{}{why}", event.text)).font(text::SMALL).color(look.text).wrap();
+            let words = rune::text(tells(event, title)).font(text::SMALL).color(look.text).wrap();
             leads(s, event, format!("step-{}-{at}", entry.key), &event.text)
                 .w_full()
                 .items_start()

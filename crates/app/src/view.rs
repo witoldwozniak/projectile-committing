@@ -85,6 +85,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let dialog = display::layer(s);
     let sign = voice::sign(s, bar, covered || dialog.is_some() || ::conversation::covers(s));
     keyboard::heard(row())
+        .on_button(crate::back::button)
         .key("window")
         // Only the root hears a paste that no text field takes.
         .on_paste(|s: &mut App, words, tx: &mut Tx| approvals::paste(s, words, tx))
@@ -179,10 +180,18 @@ fn foot(s: &App, session: &str) -> El {
         let words = text(words).font(::look::text::SMALL).color(s.look().waits).truncate().min_w(0.0).shrink();
         row().key("waits-beside").role("status").w_full().shrink_by(0.0).px(24.0).py(4.0).child(words)
     });
+    // Whoever writes stays here.
+    let is_written = || s.text_box.state.draft(session).is_some_and(|draft| !draft.edit.text.trim().is_empty());
+    let next = if request.is_none() && !is_written() { ::projects::next_line(s, session) } else { None };
     let foot = rune::col().key(foot_key(session)).w_full().min_h(0.0).shrink().children(beside);
     // Only a text box has the button that asks for voice.
     let no_voice = if writes { voice::card(s, session) } else { None };
-    foot.children(go_on).children(notes(s, session, has_bar)).children(request).children(no_voice).children(foot_of)
+    foot.children(go_on)
+        .children(notes(s, session, has_bar))
+        .children(request)
+        .children(no_voice)
+        .children(next)
+        .children(foot_of)
 }
 
 /// That notes about the thread `session`, such as comments on its changes, wait in the message to another conversation.
