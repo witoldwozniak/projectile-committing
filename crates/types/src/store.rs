@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{Terminal, Unanswered, Waiting};
 use crate::session::COORDINATOR;
-use crate::tracker::{Author, Content, Event, Record};
+use crate::tracker::{Event, Record, TaskState};
 use crate::{
     Catalog, Context, Family, Halt, Halted, Limit, Message, Model, ModelChoice, Outcome, Part, Plan, Projects, Request,
     Session, Time, Update, UsedUp, Versions, tracker,
@@ -451,7 +451,7 @@ impl Store {
     /// The limits that are used up, with the sessions that wait for the person to say how to go on, the first by name.
     pub fn used_up(&self) -> Vec<UsedUpBy<'_>> {
         let mut found: Vec<UsedUpBy> = Vec::new();
-        let mut sessions: Vec<&Session> = self.sessions().filter(|session| waits_to_go_on(session)).collect();
+        let mut sessions: Vec<&Session> = self.sessions().filter(|session| self.waits_to_go_on(session)).collect();
         sessions.sort_by_key(|session| (session.created, &session.id));
         for session in sessions {
             let Some(Halted { why: Halt::UsedUp(used_up), .. }) = &session.halted else { continue };
@@ -467,26 +467,14 @@ impl Store {
         found
     }
 
-    /// The newest question about each task that waits for a word of the user, as the event that asks, and the conversation that the
-    /// answer goes to. Requests, limits and duels aren't among them.
+    /// The questions about tasks that wait for a word of the user ([`tracker::Records::questions`]), each with the conversation that
+    /// the answer goes to.
     pub fn questions(&self) -> Vec<(&Record, &Event, Option<&str>)> {
-        let duels = crate::blind::parts(&self.records);
-        let mut asked: HashMap<&str, (&Record, &Event, Option<&str>)> = HashMap::new();
-        // They come in the order they were made. The user knows what they wrote down themselves.
-        for record in self.records.iter().filter(|record| record.made.by != Author::User) {
-            if let Content::Event(event) = &record.content
-                && let Some(id) = event.task.as_deref().filter(|id| !duels.contains_key(id))
-                && let Some(Content::Task(task)) = self.records.get(id).map(|record| &record.content)
-                && event.asks_user(task)
-            {
-                asked.insert(id, (record, event, task.session.as_deref()));
-            }
-        }
-        let mut asked: Vec<_> = asked.into_values().collect();
+        let asked =
+            self.records.questions().into_iter().map(|(record, event, task)| (record, event, task.session.as_deref()));
         // One that works was answered, and the tracker hears of that later.
-        asked.retain(|(.., session)| session.is_none_or(|session| !self.works(session) && !self.is_gone(session)));
-        asked.sort_by_key(|(record, ..)| record.revision);
-        asked
+        let waits = |session: &str| !self.works(session) && !self.is_gone(session);
+        asked.filter(|(.., session)| session.is_none_or(waits)).collect()
     }
 
     // What goes on
@@ -494,7 +482,7 @@ impl Store {
     /// What `session` itself is up to, whatever its threads do. `draft` is what the text box keeps for it.
     pub fn state(&self, session: &str, draft: Option<&Draft>) -> State {
         if self.requests.iter().any(|request| request.session.as_deref() == Some(session))
-            || self.session(session).is_some_and(waits_to_go_on)
+            || self.session(session).is_some_and(|session| self.waits_to_go_on(session))
         {
             State::Waits
         } else if draft.is_some_and(|draft| draft.unsent) {
@@ -510,7 +498,7 @@ impl Store {
     pub fn whole_state(&self, root: &str, draft: Option<&Draft>) -> State {
         let ours = |session: &str| self.family.descends(session, root);
         if self.requests.iter().any(|request| request.session.as_deref().is_some_and(ours))
-            || self.sessions().any(|session| waits_to_go_on(session) && ours(&session.id))
+            || self.sessions().any(|session| self.waits_to_go_on(session) && ours(&session.id))
         {
             State::Waits
         } else if draft.is_some_and(|draft| draft.unsent) {
@@ -522,12 +510,38 @@ impl Store {
         }
     }
 
+    /// Whether it stands still until the person says how to go on.
+    fn waits_to_go_on(&self, session: &Session) -> bool {
+        session.halted.as_ref().is_some_and(|halted| halted.until.is_none()) && !self.is_over(session)
+    }
+
+    /// Whether the task of a Worker has ended, so that nothing of it is left to go on with: the user stopped it while a limit was
+    /// used up, for example. A run that began after that is one that the user wanted.
+    fn is_over(&self, session: &Session) -> bool {
+        let task = session.parent.as_ref().and_then(|_| self.records.task_of(&session.id));
+        task.is_some_and(|(record, task)| {
+            matches!(task.state, TaskState::Done | TaskState::Failed)
+                && session.idle.is_none_or(|last| last <= record.changed.at)
+        })
+    }
+
+    /// How `session` ended. A Worker that says that its task failed ends its turn well, so for the harness it succeeded.
+    pub fn outcome(&self, session: &Session) -> Option<Outcome> {
+        let task = session.parent.as_ref().and_then(|_| self.records.task_of(&session.id));
+        match task.map(|(record, task)| (record, task.state)) {
+            Some((record, TaskState::Failed)) if self.records.was_stopped(&record.id) => Some(Outcome::Stopped),
+            Some((_, TaskState::Failed)) => Some(Outcome::Failed),
+            Some((_, TaskState::Done)) => Some(Outcome::Succeeded),
+            _ => session.outcome,
+        }
+    }
+
     /// The state of a session that neither works nor waits.
     fn rest(&self, session: &str, draft: Option<&Draft>) -> State {
         match self.session(session) {
-            Some(Session { halted: Some(_), .. }) => State::Later,
+            Some(session) if session.halted.is_some() && !self.is_over(session) => State::Later,
             // A thread is never marked as read: it reports to its coordinator, which has the reply for the person.
-            Some(session) if session.parent.is_some() => match session.outcome {
+            Some(session) if session.parent.is_some() => match self.outcome(session) {
                 Some(Outcome::Failed) => State::Failed,
                 _ => State::Idle,
             },
@@ -546,11 +560,6 @@ impl Store {
 /// What a phone's notification about one of [`Store::questions`] is called, so that it can be taken away again.
 pub fn question_name(event: &Record) -> String {
     format!("task/{}", event.id)
-}
-
-/// Whether it stands still until the person says how to go on.
-fn waits_to_go_on(session: &Session) -> bool {
-    session.halted.as_ref().is_some_and(|halted| halted.until.is_none())
 }
 
 fn is_conversation(session: &Session) -> bool {
@@ -613,6 +622,54 @@ mod tests {
         store.apply(halted("a", "one", Some(9)));
         assert_eq!(asked(&store), [vec!["c"], vec!["b"]]);
         assert_eq!((store.state("a", None), store.whole_state("a", None)), (State::Later, State::Later));
+    }
+
+    #[test]
+    fn a_task_that_ended_waits_for_no_limit_and_no_restart() {
+        use crate::tracker::{Author, Content, Task, sample};
+        let used_up = Halt::UsedUp(UsedUp { provider: "one".into(), limit: None, renews: None });
+        for (state, ran, waits) in [
+            (TaskState::Working, 5, true),
+            (TaskState::NeedsUser, 5, true),
+            (TaskState::Failed, 5, false),
+            (TaskState::Done, 5, false),
+            // The user had its Worker go on after that.
+            (TaskState::Failed, 50, true),
+        ] {
+            for why in [used_up.clone(), Halt::Restart] {
+                let mut store = Store::default();
+                let task = Task {
+                    project: "project_1".into(),
+                    issue: None,
+                    goal: "Light it".into(),
+                    agent: None,
+                    model: None,
+                    permissions: None,
+                    place: crate::agents::Place::Folder("/work".into()),
+                    check: String::new(),
+                    state,
+                    session: Some("a".into()),
+                    commits: Vec::new(),
+                    pull_requests: Vec::new(),
+                    position: 1.0,
+                };
+                let record = sample("task_1", Author::User, 9, Content::Task(Box::new(task)));
+                store.records.apply(tracker::Update::Record(Box::new(record)));
+                let halted = Some(Halted { why: why.clone(), until: None });
+                let (parent, idle) = (Some("lead".into()), Some(ran));
+                store.apply(Update::Session(Box::new(Session {
+                    id: "a".into(),
+                    parent,
+                    halted,
+                    idle,
+                    ..Session::default()
+                })));
+                let limits = if waits && why != Halt::Restart { 1 } else { 0 };
+                assert_eq!(store.used_up().len(), limits, "{state:?} {ran}");
+                assert_eq!(store.state("a", None) == State::Waits, waits, "{state:?} {ran}");
+                assert_eq!(store.whole_state("a", None) == State::Waits, waits, "{state:?} {ran}");
+            }
+        }
     }
 
     #[test]

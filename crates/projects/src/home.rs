@@ -6,7 +6,7 @@ use host::Place;
 use look::{Part, corner, motion, size, space, text};
 use rune::{Color, El, Tx, col, el, row, spacer};
 use types::tracker::{Change, Content, Happened, MessageRef, Record, Reminder, Task, TaskState};
-use types::{Message, State as Doing, Waits};
+use types::{Message, State as Doing, Time, Waits};
 
 use crate::asks::Stops;
 use crate::bits;
@@ -215,18 +215,71 @@ struct Listed<'a> {
     starts: bool,
 }
 
+/// What the state of a task depends on besides its record.
+struct Around<'a> {
+    users: HashMap<&'a str, (Happened, Time)>,
+    waiting: HashSet<&'a str>,
+}
+
+/// Whether the agent of `task` works. One that was answered does, and the tracker may hear of that later.
+fn works<H: ProjectsHost>(s: &H, task: &Task) -> bool {
+    task.session.as_ref().is_some_and(|session| s.store().works(session))
+}
+
+impl<'a> Around<'a> {
+    fn of<H: ProjectsHost>(s: &'a H) -> Around<'a> {
+        let waiting = asks::waiting(s).into_iter();
+        let waiting = waiting.filter(|(_, task, waits)| *waits != asks::Waits::Talk || !works(s, task));
+        Around { users: asks::users_words(s), waiting: waiting.map(|(record, ..)| &*record.id).collect() }
+    }
+
+    /// Its place in the list and the words for its state. `None`: it is over, and not worth a row there.
+    fn row<H: ProjectsHost>(&self, s: &H, record: &Record, task: &Task) -> Option<(u8, &'static str, Color, f64)> {
+        let (look, store) = (s.look(), s.store());
+        let works = works(s, task);
+        let no_network = || task.session.as_ref().and_then(|id| store.session(id)).is_some_and(|info| info.no_network);
+        // Also when a subagent of its Worker asks.
+        let asks = || {
+            let mut askers = store.requests().iter().filter_map(|request| request.session.as_deref());
+            task.session.as_ref().is_some_and(|session| askers.any(|asker| store.family.descends(asker, session)))
+        };
+        let starting = asks::starting(s, record);
+        let place = task.position;
+        // The plugin for tasks puts the session in once an agent has it.
+        Some(match (asks::stops(s, record, task), task.state) {
+            // One that was stopped just now stays where it was.
+            (Some(Stops::Soon), _) => (1, "stopping…", look.muted, place),
+            (Some(Stops::Not), _) => (1, "stopped, but its agent still works", look.waits, place),
+            (None, _) if self.waiting.contains(&*record.id) => (0, "needs you", look.waits, place),
+            (None, TaskState::Working) if asks::left(s, record, task) && !starting => {
+                (1, "not started", look.link, place)
+            }
+            // It works for the harness, too, while it waits for an approval.
+            (None, TaskState::NeedsUser) if asks() => (0, "needs you", look.waits, place),
+            (None, TaskState::NeedsUser) if works => (1, "working", look.link, place),
+            (None, TaskState::Working) if works && no_network() => (1, "waiting for the network", look.muted, place),
+            (None, TaskState::Working) if task.session.is_some() && !starting => (1, "working", look.link, place),
+            (None, TaskState::Next) if !starting => (2, "not started", look.muted, place),
+            (None, _) if starting || task.state == TaskState::Working => (1, "starting…", look.link, place),
+            // Of those that ended the last one comes first.
+            (None, _) if asks::ended(s, record, task) => {
+                let (words, color) = self.over(s, record);
+                (3, words, color, -record.changed.at as f64)
+            }
+            _ => return None,
+        })
+    }
+
+    /// The words for a task that came to nothing.
+    fn over<H: ProjectsHost>(&self, s: &H, record: &Record) -> (&'static str, Color) {
+        let stopped = self.users.get(&*record.id).is_some_and(|(what, _)| *what == Happened::Failed);
+        if stopped { ("stopped", s.look().muted) } else { ("failed", s.look().failed) }
+    }
+}
+
 /// The tasks that need the user, those that run, what comes next, and what ended not long ago.
 fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
-    let look = s.look();
-    let users = asks::users_words(s);
-    let waiting = asks::waiting(s).into_iter();
-    // One whose Worker works was answered, and the tracker may hear of that later.
-    let works = |task: &Task| task.session.as_ref().is_some_and(|session| s.store().works(session));
-    let no_network = |task: &Task| {
-        works(task) && task.session.as_ref().and_then(|id| s.store().session(id)).is_some_and(|info| info.no_network)
-    };
-    let waiting = waiting.filter(|(_, task, waits)| *waits != asks::Waits::Talk || !works(task));
-    let waiting: HashSet<&str> = waiting.map(|(record, ..)| &*record.id).collect();
+    let around = Around::of(s);
     let mut all: Vec<Listed> = Vec::new();
     work::did("records");
     let duels = types::blind::parts(&s.store().records);
@@ -237,36 +290,13 @@ fn listed<H: ProjectsHost>(s: &H) -> Vec<Listed<'_>> {
             continue;
         }
         let task: &Task = task;
-        let starting = asks::starting(s, record);
-        let place = task.position;
-        // The plugin for tasks puts the session in once an agent has it.
-        let (order, words, color, place) = match (asks::stops(s, record, task), task.state) {
-            // One that was stopped just now stays where it was.
-            (Some(Stops::Soon), _) => (1, "stopping…", look.muted, place),
-            (Some(Stops::Not), _) => (1, "stopped, but its agent still works", look.waits, place),
-            (None, _) if waiting.contains(&*record.id) => (0, "needs you", look.waits, place),
-            (None, TaskState::Working) if asks::left(s, record, task) && !starting => {
-                (1, "not started", look.link, place)
-            }
-            (None, TaskState::NeedsUser) if works(task) => (1, "working", look.link, place),
-            (None, TaskState::Working) if no_network(task) => (1, "waiting for the network", look.muted, place),
-            (None, TaskState::Working) if task.session.is_some() && !starting => (1, "working", look.link, place),
-            (None, TaskState::Next) if !starting => (2, "not started", look.muted, place),
-            (None, _) if starting || task.state == TaskState::Working => (1, "starting…", look.link, place),
-            // Of those that ended the last one comes first.
-            (None, _) if asks::ended(s, record, task) => {
-                let stopped = users.get(&*record.id).is_some_and(|(what, _)| *what == Happened::Failed);
-                let (words, color) = if stopped { ("stopped", look.muted) } else { ("failed", look.failed) };
-                (3, words, color, -record.changed.at as f64)
-            }
-            _ => continue,
-        };
+        let Some((order, words, color, place)) = around.row(s, record, task) else { continue };
         if order > WORKS && is_removed(s, record) {
             continue;
         }
         // One that waits for the user's word has its buttons above, beside what it gives.
         let talks = task.state == TaskState::NeedsUser && task.session.is_some() && !asks::goes_on(s, record, task);
-        let here = !waiting.contains(&*record.id) || talks;
+        let here = !around.waiting.contains(&*record.id) || talks;
         let stops = here && asks::can_stop(s, record, task);
         let starts = here && asks::can_start(s, record, task);
         all.push(Listed { record, task, words, color, order, place, stops, starts });

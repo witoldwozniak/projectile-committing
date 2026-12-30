@@ -223,7 +223,7 @@ pub fn whole_words<H: ProjectsHost>(s: &H, root: &str) -> &'static str {
 fn say<H: ProjectsHost>(s: &H, session: &str, state: Doing) -> (Mark, &'static str) {
     let info = s.store().session(session);
     let thread = info.filter(|info| info.parent.is_some());
-    match (state, thread.and_then(|info| info.outcome)) {
+    match (state, thread.and_then(|info| s.store().outcome(info))) {
         (Doing::Waits, _) if moved(s, session).is_some() => (Mark::Waits, "not sent"),
         (Doing::Waits, _) => (Mark::Waits, "needs you"),
         (Doing::Unsent, _) => (Mark::Failed, "not sent"),

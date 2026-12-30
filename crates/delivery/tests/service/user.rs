@@ -997,3 +997,50 @@ fn a_question_about_a_task_is_told_once_and_taken_back_with_its_answer() {
         assert_eq!(taken_back(&mut world), if told { vec!["4"] } else { vec![] }, "{name}");
     }
 }
+
+/// The plugin writes down what it asks before the task says that it waits, and a task with a Worker counts as failed until the
+/// user agrees to start it like that.
+#[test]
+fn a_question_whose_task_waits_only_after_it_is_told_too() {
+    use types::tracker::TaskState::*;
+    let none: [&str; 0] = [];
+    for (session, state, kill) in [
+        (None, NeedsUser, false),
+        (Some("ses_w"), Failed, false),
+        (None, NeedsUser, true),
+        (Some("ses_w"), Failed, true),
+    ] {
+        let name = format!("{session:?}, killed: {kill}");
+        let (mut world, mut lamp) = (World::new(Settings::default()), Lamp(1));
+        let mut task = |by: Author, state| {
+            let mut record = lamp.task(by, "task_1", state);
+            if let Content::Task(task) = &mut record.content {
+                task.session = session.map(str::to_owned);
+            }
+            record
+        };
+        let (starts, waits) = (task(Author::User, Working), task(Author::Agent("ses_a".into()), state));
+        world.record(project());
+        world.record(starts.clone());
+        let mut started = event(lamp.0 + 1, Happened::Started, Some("task_1"), world.now);
+        (started.made.by, started.made.at) = (Author::User, world.now);
+        let mut asked = event(lamp.0 + 2, Happened::Asked, Some("task_1"), world.now);
+        asked.made.at = world.now + 1;
+        let waits = types::tracker::Record { revision: lamp.0 + 3, ..waits };
+        world.record(started.clone());
+        world.done();
+        world.record(asked.clone());
+        assert_eq!(titles(&world.done()), none, "{name}: nobody waits yet");
+        if kill {
+            world.kill();
+            world.arrive(vec![]);
+            world.tracker(all(waits.revision, vec![project(), waits, started, asked]));
+        } else {
+            world.record(waits);
+        }
+        world.pass(10_000);
+        assert_eq!(titles(&world.done()), ["Needs you in Lighthouse"], "{name}");
+        world.pass(10_000);
+        assert_eq!(titles(&world.done()), none, "{name}: once");
+    }
+}
