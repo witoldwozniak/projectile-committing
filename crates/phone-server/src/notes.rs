@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use types::Notifications;
-use types::tracker::{Author, Content, Event, Record};
+use types::tracker::Content;
 use types::{Outcome, Settings, Store, Time};
 
 use crate::files;
@@ -120,13 +120,13 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec
         loud(&home).then(|| note(about, home, "waits for you".into(), text, "home".into()))
     });
 
-    let tasks = questions(store).into_iter().filter_map(|(record, event, session)| {
+    let tasks = store.questions().into_iter().filter_map(|(record, event, session)| {
         let home = store.records.get(&event.project).and_then(|record| match &record.content {
             Content::Project(project) => Some(project.directory.as_str()),
             _ => None,
         });
         let opens = session.map_or_else(|| "home".to_owned(), |session| format!("session/{session}"));
-        let about = format!("task/{}", record.id);
+        let about = types::question_name(record);
         loud(&home).then(|| note(about, home, "waits for you".into(), event.text.clone(), opens))
     });
 
@@ -161,38 +161,6 @@ pub fn wanted(store: &Store, settings: &Settings, since: Time, now: Time) -> Vec
         note(about, store.home(session), title.to_owned(), text.to_owned(), opens)
     });
     requests.chain(limits).chain(duels).chain(tasks).chain(ended).chain(reminders).collect()
-}
-
-/// The newest question about each task that waits for a word of the user, as the event that asks, and the conversation that the answer
-/// goes to. Requests, limits and duels aren't among them.
-fn questions(store: &Store) -> Vec<(&Record, &Event, Option<&str>)> {
-    let duels = types::blind::parts(&store.records);
-    let mut asked: HashMap<&str, (&Record, &Event)> = HashMap::new();
-    // They come in the order they were made. The user knows what they wrote down themselves.
-    for record in store.records.iter().filter(|record| record.made.by != Author::User) {
-        if let Content::Event(event) = &record.content
-            && let Some(id) = event.task.as_deref().filter(|id| !duels.contains_key(id))
-            && let Some(Content::Task(task)) = store.records.get(id).map(|record| &record.content)
-            && event.asks_user(task)
-        {
-            asked.insert(id, (record, event));
-        }
-    }
-    let mut asked: Vec<_> = asked
-        .into_values()
-        .map(|(record, event)| {
-            let task = event.task.as_ref().and_then(|task| store.records.get(task));
-            let session = task.and_then(|record| match &record.content {
-                Content::Task(task) => task.session.as_deref(),
-                _ => None,
-            });
-            (record, event, session)
-        })
-        .collect();
-    // One that works was answered, and the tracker hears of that later.
-    asked.retain(|(_, _, session)| session.is_none_or(|session| !store.works(session) && !store.is_gone(session)));
-    asked.sort_by_key(|(record, ..)| record.revision);
-    asked
 }
 
 /// What each phone was told, kept for the next start.
@@ -452,7 +420,7 @@ mod tests {
     #[test]
     fn a_worker_that_asks_waits_for_the_user_until_it_works_again() {
         use types::agents::{Place, Update};
-        use types::tracker::{self, Asks, Happened, Task, TaskState, sample};
+        use types::tracker::{self, Asks, Author, Event, Happened, Task, TaskState, sample};
         let worker = || Author::Agent("ses_w".into());
         let task = |state, session: Option<&str>| {
             Content::Task(Box::new(Task {
