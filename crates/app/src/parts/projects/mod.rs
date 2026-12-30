@@ -27,7 +27,8 @@ pub use ::projects::{is_ours, page as start_page, shows_itself, turn_to};
 
 #[derive(Default)]
 pub struct Part {
-    state: projects::State,
+    /// Boxed, because it is large and the window's state is moved as one piece.
+    state: Box<projects::State>,
     /// Whether a window too narrow for both shows the display instead of the chat.
     pub canvas_first: bool,
     /// The user wants only one of the two, also where there is room for both.
