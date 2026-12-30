@@ -667,7 +667,8 @@ fn open_folder<H: ProjectsHost>(s: &mut H, folder: String, tx: &mut Tx) {
 fn ask_to_move<H: ProjectsHost>(s: &mut H, what: &Move, folder: String, tx: &mut Tx) {
     let wide = host::holds_home(Path::new(&folder));
     let plan = moves::plan(s, what, &folder);
-    if plan.steps.is_empty() {
+    // Back to where it was needs no question.
+    if plan.steps.is_empty() || what.wrong.is_some() && folder == what.from {
         s.projects_mut().finder = None;
         return moves::start(s, what, &folder, tx);
     }

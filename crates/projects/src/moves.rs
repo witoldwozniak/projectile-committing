@@ -7,11 +7,11 @@ use std::path::Path;
 
 use host::Place;
 use look::{Mark, corner, size, space, text};
-use rune::{El, Tx, col};
+use rune::{El, Tx, col, row};
 use types::{Command, tracker};
 
 use crate::notes::{self, Note, Undo};
-use crate::{OnDisk, ProjectsHost, doing, finder, keep, menu};
+use crate::{OnDisk, ProjectsHost, doing, finder, keep, list, menu};
 
 /// A project on its way to another folder.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +33,8 @@ pub struct Part {
     /// The conversations that an earlier move took, and in which folder below `home` each works, whether that is there or not.
     /// `None`: all that are there.
     pub took: Option<Vec<(String, String)>>,
+    /// They joined another project. What is kept for this one stayed under `home`.
+    pub away: bool,
 }
 
 /// What a move to the folder `to` does.
@@ -90,7 +92,7 @@ fn instead(folder: &str, old: &str, new: &str) -> Option<String> {
 
 /// The move of the project in `home`, which hasn't gone anywhere yet.
 pub fn of<H: ProjectsHost>(s: &H, home: &str) -> Move {
-    let part = |home: &str, rest: &str| Part { home: home.to_owned(), rest: rest.to_owned(), took: None };
+    let part = |home: &str, rest: &str| Part { home: home.to_owned(), rest: rest.to_owned(), took: None, away: false };
     let inside = kept_for(s);
     let inside = inside.iter().filter_map(|one| {
         let rest = Path::new(one).strip_prefix(home).ok()?.to_str()?;
@@ -107,7 +109,8 @@ pub fn plan<H: ProjectsHost>(s: &H, what: &Move, to: &str) -> Plan {
     let steps = what.parts.iter().filter_map(|part| {
         let folder =
             if part.rest.is_empty() { to.to_owned() } else { format!("{}/{}", to.trim_end_matches('/'), part.rest) };
-        if folder == part.home || !part.rest.is_empty() && !Path::new(&folder).is_dir() {
+        let is_there = folder == part.home;
+        if is_there && !part.away || !part.rest.is_empty() && !Path::new(&folder).is_dir() {
             return None;
         }
         let took: Vec<(String, String)> = match &part.took {
@@ -124,7 +127,7 @@ pub fn plan<H: ProjectsHost>(s: &H, what: &Move, to: &str) -> Plan {
             Some(Goes { session, from, to })
         });
         let goes: Vec<Goes> = goes.collect();
-        let joins = joins(s, &part.home, &folder, &goes);
+        let joins = !is_there && joins(s, &part.home, &folder, &goes);
         Some(Step { part: part.clone(), to: folder, joins, goes })
     });
     let steps = steps.collect();
@@ -234,24 +237,31 @@ pub fn finish<H: ProjectsHost>(s: &mut H, plan: &Plan, tx: &mut Tx) {
         let took =
             step.goes.iter().map(|one| (one.session.clone(), if step.joins { &one.from } else { &one.to }.clone()));
         part.took = Some(took.collect());
+        part.away = step.joins;
         if !step.joins {
             part.home.clone_from(&step.to);
         }
     }
     let joins = steps.iter().any(|step| step.joins && step.part.rest.is_empty());
+    let is_back = *to == what.from;
     let title = match joins {
+        _ if is_back => format!("\u{201c}{name}\u{201d} is back"),
         true => format!("\u{201c}{name}\u{201d} joined \u{201c}{}\u{201d}", s.store().projects.name(to)),
         false => format!("\u{201c}{name}\u{201d} was moved"),
     };
     let note = Note {
         key: format!("moved-{to}"),
         title,
-        words: format!("From {} to {to}.", what.from),
+        words: if is_back { format!("In {to}.") } else { format!("From {} to {to}.", what.from) },
         mark: Mark::Done,
         opens: Place::Project(to.clone()),
         choices: Vec::new(),
     };
     notes::forget_moves(s);
+    if is_back {
+        notes::show(s, note);
+        return s.go(then, tx);
+    }
     notes::show_with_undo(s, note, Undo::Moved(Move { from: what.from.clone(), wrong: Some(to.clone()), parts }));
     s.go(then, tx);
 }
@@ -324,6 +334,12 @@ pub fn folder_note<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     };
     let is_there = matches!(s.folder_is(&home), OnDisk::There { .. });
     let look = s.look();
+    let off = (!gone).then(|| {
+        let (old, words) = (old.clone(), "It was deleted: take it off the list");
+        look::button(look, "old-is-deleted", words)
+            .fill(look.selected)
+            .on_press(move |s: &mut H, tx: &mut Tx| list::remove(s, &old, tx))
+    });
     let button = if is_there && old != home {
         let words = if gone {
             format!("Continue in \u{201c}{name}\u{201d}\u{2026}")
@@ -347,5 +363,6 @@ pub fn folder_note<H: ProjectsHost>(s: &H, session: &str) -> Option<El> {
     let words = rune::text(says).font(text::BODY).color(look.text).w_full().wrap_anywhere();
     let panel = col().key("folder-gone").role("status").w_full().padding(space::M).gap(space::S).items_start();
     let panel = panel.radius(corner::ROW).border(size::LINE, look.line).fill(look.raised);
-    Some(panel.child(words).child(button.fill(look.selected).shrink_by(0.0)))
+    let buttons = row().gap(space::S).wrap().child(button.fill(look.selected).shrink_by(0.0)).children(off);
+    Some(panel.child(words).child(buttons))
 }

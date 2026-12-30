@@ -440,7 +440,7 @@ fn a_move_is_undone_at_once_when_the_first_folder_is_back() {
     let all = Folders::new("undone", &["first", "second"]);
     let mut stage = crate::scenes::folder_gone(Look::dark());
     let took = Some(vec![(LIGHTHOUSE_COORDINATOR.to_owned(), all.at("second"))]);
-    let parts = vec![moves::Part { home: all.at("second"), rest: String::new(), took }];
+    let parts = vec![moves::Part { home: all.at("second"), rest: String::new(), took, away: false }];
     let back = moves::Move { from: all.at("first"), wrong: Some(all.at("second")), parts };
     moves::undo(&mut stage, &back, &mut Tx::default());
     let goes = Command::WorkIn { session: LIGHTHOUSE_COORDINATOR.into(), directory: all.at("first") };
@@ -532,7 +532,10 @@ fn a_renamed_folder_that_was_opened_gets_all_that_was_kept_for_the_old_one() {
     stage.part.rules.pop();
     list::rename(&mut stage, new, "Beacon");
     assert!(joins(&stage));
-    list::remove(&mut stage, &old, &mut Tx::default());
+    stage.go(Place::Session("ses_begun".into()), &mut Tx::default());
+    let mut asks = drawn(stage);
+    click(&mut asks, "old-is-deleted");
+    let stage = asks.state;
     assert!(moves::folder_note(&stage, "ses_begun").is_none());
     // Once all of it is there, nothing is said any more.
     let mut stage = crate::scenes::left_behind(Look::dark());
@@ -585,6 +588,42 @@ fn a_project_inside_of_another_one_goes_along_with_what_is_its_own() {
     let wanted = [("ses_out", ""), ("ses_deep", "/deep"), ("ses_in", "/inner"), ("ses_src", "/inner/src")];
     assert_eq!(sent_to(&stage.done), wanted.map(|(id, name)| (id.to_owned(), quay(name))).into());
     assert_eq!(stage.part.rules, [quay(""), quay("/inner")]);
+}
+
+/// What is kept for the project never left its folder then, and only its channels are in the other one.
+#[test]
+fn a_project_that_joined_another_one_comes_back_when_its_folder_does() {
+    // At once, and when the user picks it.
+    for picks in [false, true] {
+        let all = Folders::new(&format!("joined-{picks}"), &["garden/deep"]);
+        let [old, garden] = ["harbor", "garden"].map(|name| all.at(name));
+        let deep = format!("{old}/deep");
+        let mut stage = start(Look::dark());
+        talks_in(&mut stage, &[("ses_out", &old), ("ses_deep", &deep), ("ses_there", &garden)]);
+        stage.part.rules = vec![old.clone()];
+        let what = moves::of(&stage, &old);
+        let plan = moves::plan(&stage, &what, &garden);
+        assert!(plan.steps[0].joins);
+        moves::finish(&mut stage, &plan, &mut Tx::default());
+        assert_eq!(sent_to(&stage.done).len(), 2);
+        let back = stage.part.notes.last_move().expect("it can be undone");
+        stage.done.clear();
+        if picks {
+            moves::undo(&mut stage, &back, &mut Tx::default());
+            assert!(sent_to(&stage.done).is_empty(), "the folder isn't there yet");
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        if picks {
+            finder::ask(&mut stage, &back, old.clone(), &mut Tx::default());
+        } else {
+            moves::undo(&mut stage, &back, &mut Tx::default());
+        }
+        let wanted = [("ses_out".to_owned(), old.clone()), ("ses_deep".to_owned(), deep)];
+        assert_eq!(sent_to(&stage.done), wanted.into(), "{:?}", stage.done);
+        assert_eq!(stage.part.rules, [old.clone()]);
+        assert!(stage.part.kept().added.contains_key(&old));
+        assert_eq!(stage.part.notes.last_move(), None, "there is nothing to undo any more");
+    }
 }
 
 /// Its own record and picture would be taken for those of another project.

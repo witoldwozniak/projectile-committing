@@ -185,7 +185,8 @@ impl ProjectsHost for App {
     }
     fn folder_moved(&mut self, old: &str, new: &str, joins: bool) {
         self.project_moved(old, new);
-        if joins {
+        // Nothing of it left the old folder.
+        if joins || old == new {
             return;
         }
         pictures::moved(self, old, new);

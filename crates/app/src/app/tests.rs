@@ -1870,6 +1870,9 @@ fn a_moved_project_leaves_nothing_in_the_old_folder() {
     // What isn't sent yet comes back from another project too.
     app.folder_moved("/new", "/garden", true);
     assert_eq!(app.directory_of(&new), Some("/garden"));
+    app.folder_moved("/new", "/new", false);
+    assert_eq!(app.directory_of(&new), Some("/new"));
+    app.folder_moved("/new", "/garden", true);
     app.folder_moved("/new", "/further", false);
     assert_eq!(app.directory_of(&new), Some("/further"));
     app.folder_moved("/further", "/new", false);
@@ -3842,7 +3845,7 @@ fn a_setup_is_stored_by_the_plugin_and_a_change_from_elsewhere_is_said() {
 fn a_project_moves_only_once_its_permissions_hold_in_the_new_folder() {
     use ::projects::ProjectsHost as _;
     let plan = |home: &str, to: &str, wrong: Option<&str>, joins| {
-        let part = ::projects::Part { home: home.into(), rest: String::new(), took: None };
+        let part = ::projects::Part { home: home.into(), rest: String::new(), took: None, away: false };
         let goes = ::projects::Goes { session: "ses_a".into(), from: home.into(), to: to.into() };
         let step = ::projects::Step { part: part.clone(), to: to.into(), joins, goes: vec![goes] };
         let what = ::projects::Move { from: home.into(), wrong: wrong.map(str::to_owned), parts: vec![part] };
@@ -3905,6 +3908,17 @@ fn a_project_moves_only_once_its_permissions_hold_in_the_new_folder() {
     assert_eq!(app.permissions_move(&plan("/new", "/right", Some("/garden"), false)), Ok(false));
     let (undone, sent, _) = asked(&app);
     assert_eq!(same(&sent), same(&two(garden, "/right")));
+    answers(&mut app, undone, Ok(json!({})));
+    // Its own folder can be there again, and then only the other one changes.
+    let garden = json!({"variables": {"LAMP": "on"}});
+    put(&two(garden.clone(), "/new"));
+    app.permissions_move(&plan("/new", "/garden", None, true)).unwrap();
+    let (joins, sent, _) = asked(&app);
+    put(&sent);
+    answers(&mut app, joins, Ok(json!({})));
+    assert_eq!(app.permissions_move(&plan("/new", "/new", Some("/garden"), false)), Ok(false));
+    let (undone, sent, _) = asked(&app);
+    assert_eq!(same(&sent), same(&two(garden, "/new")));
     answers(&mut app, undone, Ok(json!({})));
     // What the user set in the other project since then stays.
     put(&two(json!({"variables": {"LAMP": "on"}}), "/new"));
