@@ -824,10 +824,10 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         }
         Update::Done(ticket) => {
             let state = s.text_box_mut();
-            if let Some(Asked::Withdraw { session, written }) = state.asked.remove(ticket) {
-                if let Some(draft) = state.draft_mut(&session) {
-                    draft.withdrawn(written);
-                }
+            if let Some(Asked::Withdraw { session, written }) = state.asked.remove(ticket)
+                && let Some(draft) = state.draft_mut(&session)
+            {
+                draft.withdrawn(written);
             }
         }
         Update::Refused { ticket, why } => {

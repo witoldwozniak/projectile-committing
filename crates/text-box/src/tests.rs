@@ -467,7 +467,7 @@ fn what_is_removed_from_the_queue_comes_into_the_text_box() {
         hear(&mut drawn, Update::Queue { session: HARBOR.into(), waiting });
         settle(&mut drawn);
         if !typed.is_empty() {
-            drawn.update(|s, _| s.part.state.draft_mut(HARBOR).unwrap().edit = TextEdit::new(typed));
+            drawn.update(|s, _| s.part.draft_mut(HARBOR).unwrap().edit = TextEdit::new(typed));
         }
         click(&mut drawn, "back-ses_harbor-msg_3");
         assert_eq!(asked(&drawn).len(), 1);
