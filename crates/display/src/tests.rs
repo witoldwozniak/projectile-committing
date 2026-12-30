@@ -1932,7 +1932,11 @@ fn each_kind_of_long_thing_scrolls_to_its_end() {
             removed: 0,
             patch: Some(patch),
         };
-        s.part.changes.arrived(&changes::Id::Since("/work/lighthouse".into(), Since::LastCommit), &[change]);
+        s.part.changes.arrived(
+            &changes::Id::Since("/work/lighthouse".into(), Since::LastCommit),
+            &[change],
+            &(std::sync::Arc::new(|| {}) as _),
+        );
     };
     let folder_of = |s: &mut Window| {
         let entry = |at: u32| types::agents::Entry { path: format!("room-{at:02}"), folder: false };
@@ -2264,13 +2268,47 @@ fn what_the_user_types_is_written_over_the_version_it_came_from() {
 #[test]
 fn the_user_is_asked_about_a_line_that_both_changed() {
     let mut drawn = drawn(clash(Look::dark()), LONE);
-    assert!(words(&mut drawn).contains("An agent changed the same lines as you, to this:"));
+    // Nobody knows who it was: an agent, another program, or the user themselves.
+    assert!(words(&mut drawn).contains("The lines you changed also changed in the file, to this:"));
     // Not blind: the agent's lines are there. The user's are in the file.
     assert!(words(&mut drawn).contains("const TURN: Duration = Duration::from_secs(20);"));
     click(&mut drawn, "keep-both");
     let (text, _) = drawn.state.part.files.page(&id("src/lamp.rs")).unwrap();
     assert!(text.contains("from_secs(15)") && text.contains("from_secs(20)"), "{text}");
     assert!(drawn.find("file-question").is_none());
+}
+
+/// With the tree beside a file there is little room for it.
+#[test]
+fn a_question_about_a_file_has_room_for_its_words_and_its_answers() {
+    type Asks = (fn(Look) -> Window, &'static str, &'static [&'static str]);
+    let asks: [Asks; 2] = [
+        (clash, "The lines you changed", &["Keep both", "Keep mine", "Take the file's"]),
+        (deleted_over, "This file was deleted.", &["Make it again", "Discard"]),
+    ];
+    for (stage, question, answers) in asks {
+        for width in [240.0, 320.0, 480.0, 740.0] {
+            let drawn = drawn(stage(Look::dark()), (width, 860.0));
+            let tree = drawn.accessibility_tree();
+            // The words themselves stand behind the whole question, which has them as its name.
+            let place = |words: &str| {
+                let node = tree
+                    .nodes
+                    .iter()
+                    .map(|(_, node)| node)
+                    .rfind(|node| node.value().or(node.label()).is_some_and(|said| said.starts_with(words)));
+                node.and_then(|node| node.bounds()).unwrap_or_else(|| panic!("{words} at {width}"))
+            };
+            let asks = place(question);
+            assert!(asks.x1 - asks.x0 >= 120.0, "at {width} the words have only {asks:?}");
+            for answer in answers {
+                let at = place(answer);
+                assert!(at.x0 >= 0.0 && at.x1 <= f64::from(width), "{answer} at {width} is outside: {at:?}");
+                let apart = at.x0 >= asks.x1 || at.x1 <= asks.x0 || at.y0 >= asks.y1 || at.y1 <= asks.y0;
+                assert!(apart, "{answer} at {width} covers the words: {at:?} {asks:?}");
+            }
+        }
+    }
 }
 
 fn arrives(stage: &mut Window, path: &str, content: &[u8], version: &str) {
@@ -2361,7 +2399,11 @@ fn changes_with_hidden_characters_say_so_and_the_words_wrap() {
     let mut stage = one(Look::dark(), changes());
     let patch = Some("@@ -1 +1 @@\n-a\n+b\u{202e}\n".to_owned());
     let change = Change { path: "src/lamp.rs".into(), change: ChangeKind::Modified, added: 1, removed: 1, patch };
-    stage.part.changes.arrived(&changes::Id::Since("/work/lighthouse".to_owned(), Since::LastCommit), &[change]);
+    stage.part.changes.arrived(
+        &changes::Id::Since("/work/lighthouse".to_owned(), Since::LastCommit),
+        &[change],
+        &(std::sync::Arc::new(|| {}) as _),
+    );
     let mut drawn = drawn(stage, (480.0, 700.0));
     let says = words(&mut drawn);
     assert!(says.contains("Characters that you can't see are on line 1 of src/lamp.rs."), "{says}");
@@ -3855,6 +3897,20 @@ fn a_file_in_the_tree_has_a_menu() {
     assert_eq!(drawn.take_copy_request().expect("the path").to_string(), "docs");
 }
 
+/// It closes only when it has said that there is nothing to lose in it.
+#[test]
+fn a_page_that_was_asked_before_it_closed_opens_again() {
+    let page = Item::Web { address: "https://example.org/a".into(), profile: Profile::Agents };
+    let mut stage = shows(Look::dark(), &[&[(page.clone(), true)]]);
+    let tab = stage.part.canvases.get(ROOT).unwrap().tabs().next().unwrap().id.clone();
+    shortcuts::close_asked(&mut stage, ROOT, &tab);
+    assert_eq!(stage.part.closed, [(ROOT.to_owned(), page)]);
+    // Somebody else closed the tab meanwhile.
+    stage.part.closed.clear();
+    shortcuts::close_asked(&mut stage, ROOT, "gone");
+    assert_eq!(stage.part.closed, []);
+}
+
 /// The last one first, and none that is open by now.
 #[test]
 fn closed_tabs_open_again() {
@@ -3978,4 +4034,54 @@ fn an_address_that_opens_nothing_stays_in_its_field_with_the_keyboard() {
         assert!(on(&page) && values.iter().any(|value| value.ends_with("about:configx")), "{field}: {values:?}");
         assert!(!words(&mut page).contains("can't be opened here"), "{field}: it is another one now");
     }
+}
+
+/// A change of `lines` lines, each with `word`.
+fn long_change(lines: u32, word: &str) -> types::Change {
+    let new: String = (0..lines).map(|at| format!("+{word} {at} turns above the harbor\n")).collect();
+    types::Change {
+        path: "lamp.txt".into(),
+        change: types::ChangeKind::Added,
+        added: lines,
+        removed: 0,
+        patch: Some(format!("@@ -0,0 +1,{lines} @@\n{new}")),
+    }
+}
+
+/// With 100,000 lines the window stood still for 150 ms, each time an agent had finished.
+#[test]
+fn large_changes_are_read_on_another_thread_and_the_old_lines_stay_until_then() {
+    let id = changes::Id::Since("/work/lighthouse".into(), Since::LastCommit);
+    let (tell, woken) = std::sync::mpsc::channel();
+    let waker: types::agents::Waker = std::sync::Arc::new(move || _ = tell.send(()));
+    let wait = |all: &mut changes::All| {
+        woken.recv_timeout(std::time::Duration::from_secs(60)).expect("it wakes the window");
+        assert!(all.take_read(&waker));
+    };
+    let first = |all: &changes::All| all.state(&id).files()[0].hunks[0].lines[0].text.to_string();
+    let mut all = changes::All::default();
+    all.arrived(&id, &[long_change(3, "Small")], &waker);
+    assert!(first(&all).starts_with("Small 0"), "a small one is there at once");
+
+    changes::READ.set(0);
+    all.arrived(&id, &[long_change(20_000, "Large")], &waker);
+    // More comes while it is read. Only the newest of that counts.
+    for word in ["Between", "Newest"] {
+        all.arrived(&id, &[long_change(20_000, word)], &waker);
+    }
+    let mut seen = vec![first(&all)];
+    while !first(&all).starts_with("Newest") {
+        wait(&mut all);
+        seen.push(first(&all));
+    }
+    assert!(!seen.iter().any(|line| line.starts_with("Between")), "{seen:?}");
+    assert_eq!((all.counts(&id), changes::READ.get()), (Some((20_000, 0)), 0), "this thread read nothing");
+
+    // The same again costs nothing, and what is read when the next look fails doesn't hide that.
+    all.arrived(&id, &[long_change(20_000, "Newest")], &waker);
+    assert!(!all.take_read(&waker));
+    all.arrived(&id, &[long_change(20_000, "Late")], &waker);
+    all.failed(&id, &Refusal::Failed("no connection".into()));
+    woken.recv_timeout(std::time::Duration::from_secs(60)).expect("the thread ends");
+    assert!(!all.take_read(&waker) && all.counts(&id).is_none());
 }
