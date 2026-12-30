@@ -373,13 +373,20 @@ fn attachment(file: &theirs::Attachment) -> Attachment {
     Attachment { name: file.name.clone(), mime: file.mime.clone(), data }
 }
 
+/// What OpenCode calls the files with instructions among all that it tells an agent (`core/src/instruction-discovery.ts`).
+const INSTRUCTION_FILES: &str = "core/instructions";
+
 fn notice(notice: &theirs::Notice) -> Notice {
     let model = |model: &theirs::ModelRef| model.display();
     let text = match &notice.kind {
         NoticeKind::Agent { agent, .. } => format!("{agent} answers from here on."),
         NoticeKind::Model { model: now, .. } => format!("The model is {} from here on.", model(now)),
         NoticeKind::Moved { directory, .. } => format!("It works in {directory} from here on."),
-        NoticeKind::Instructions { sources } => format!("The instructions changed: {}", sources.join(", ")),
+        // The rest are what OpenCode tells the agent by itself, such as the date or its tools. Nobody has to know of it.
+        NoticeKind::Instructions { sources } if sources.iter().any(|source| source == INSTRUCTION_FILES) => {
+            "The instruction files changed, such as AGENTS.md. The agent has read them again.".to_owned()
+        }
+        NoticeKind::Instructions { .. } => String::new(),
         NoticeKind::Restart => "The app restarted.".to_owned(),
         NoticeKind::Finished(finished) => {
             let who = if finished.subagent { finished.agent.as_deref().unwrap_or("A thread") } else { "A command" };
@@ -522,6 +529,16 @@ mod tests {
         assert!(was_stopped("two lamps\n\nCommand interrupted by the user (shell ID: sh_1)."));
         assert!(was_stopped("Command interrupted by the user before it started."));
         assert!(!was_stopped("Command interrupted by the user (shell ID: sh_1).\n\nCommand exited with code 1."));
+    }
+
+    #[test]
+    fn only_a_change_of_the_instruction_files_is_said() {
+        let said = |sources: &[&str]| {
+            let sources = sources.iter().map(|source| (*source).to_owned()).collect();
+            notice(&theirs::Notice { id: "msg_1".into(), kind: NoticeKind::Instructions { sources } }).text
+        };
+        assert_eq!(said(&["core/date", "core/mcp-guidance", "api/rules"]), "");
+        assert!(said(&["core/date", "core/instructions"]).contains("AGENTS.md"));
     }
 
     #[test]
