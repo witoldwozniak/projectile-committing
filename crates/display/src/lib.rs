@@ -43,6 +43,8 @@ mod term;
 mod terminals;
 mod texts;
 #[cfg(not(target_arch = "wasm32"))]
+mod trouble;
+#[cfg(not(target_arch = "wasm32"))]
 mod web;
 // The browser and the terminal need the computer. The phone gets a note in their place.
 #[cfg(target_arch = "wasm32")]

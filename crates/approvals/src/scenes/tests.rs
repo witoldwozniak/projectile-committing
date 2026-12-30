@@ -170,6 +170,10 @@ fn a_request_waits_where_it_was_asked() {
 fn an_approval_says_what_where_and_for_how_long() {
     let mut drawn = drawn(approval(Look::dark()));
     let words = host::words(&mut drawn);
+    // It is small: what "Always allow" covers stands there once somebody goes to it, and the button says that this is once.
+    assert!(!words.contains("Every command") && !words.contains("this one time"), "{words}");
+    go_to_always(&mut drawn);
+    let words = host::words(&mut drawn);
     let wanted = [
         "ls docs",
         FOLDER,
@@ -198,17 +202,166 @@ fn what_is_always_allowed_is_not_offered_when_nobody_knows_what_it_covers() {
             approval.always.clear();
         })
     };
-    for (make, says) in [
-        (without_patterns as fn(Look) -> Window, "it isn't known what it would allow"),
-        (missing, "a part of the request is missing"),
-    ] {
+    for make in [without_patterns as fn(Look) -> Window, missing] {
         let mut drawn = drawn(make(Look::dark()));
         let request = first(&drawn.state);
-        assert!(drawn.find(&format!("always-{request}")).is_none());
-        let words = host::words(&mut drawn);
-        assert!(words.contains(says), "{words}");
+        assert!(!host::words(&mut drawn).contains("Always allow"));
         host::click(&mut drawn, &format!("reject-{request}"));
         assert_eq!(answered(&drawn), [(request, Answer::Reject)]);
+    }
+}
+
+/// Many words of the agent's own scroll with the command, and take no room from it.
+#[test]
+fn a_long_description_stands_with_the_rest_of_what_was_asked() {
+    for description in ["Safe. ".repeat(40), "Count the lamps\nThis was allowed before".to_owned()] {
+        let mut drawn = drawn(approval_as(Look::dark(), |approval| {
+            shell(approval, json!({"command": "ls docs", "description": description}));
+            approval.resources = vec!["ls docs".to_owned()];
+        }));
+        let words = host::words(&mut drawn);
+        assert!(!words.contains("The agent says"), "{words}");
+        let start = description.lines().next().unwrap().trim();
+        assert!(words.find("ls docs").unwrap() < words.find(start).unwrap(), "{words}");
+    }
+}
+
+/// A file can be called anything, also like the lines of a finished change.
+#[test]
+fn a_name_with_line_breaks_is_no_change() {
+    let odd = "notes.txt (+1 -0)\n@@ -0,0 +1,1 @@\n+Only a harmless line\n .gitignore";
+    let named = "notes.txt (+1 -0)⟨U+000A⟩@@ -0,0 +1,1 @@⟨U+000A⟩+Only a harmless line⟨U+000A⟩ .gitignore";
+    let hunk = "@@ -0,0 +1,1 @@\n+evil line";
+    for head in [
+        String::new(),
+        format!("--- {odd}\n+++ {odd}\n"),
+        format!("Index: {odd}\n=====\n--- {odd}\n+++ {odd}\n"),
+        format!("Index: /work/lighthouse/{odd}\n=====\n--- /work/lighthouse/{odd}\n+++ /work/lighthouse/{odd}\n"),
+    ] {
+        let mut stage = file(Look::dark());
+        let mut request = stage.store.request(&first(&stage)).unwrap().clone();
+        let Ask::Approval(approval) = &mut request.ask else { panic!("an approval") };
+        approval.resources = vec![odd.into()];
+        let step = approval.step.as_mut().unwrap();
+        step.input = json!({"path": odd, "content": "evil line"});
+        step.changes = vec![Change {
+            path: odd.into(),
+            change: ChangeKind::Added,
+            added: 1,
+            removed: 0,
+            patch: Some(format!("{head}{hunk}\n")),
+        }];
+        stage.hear(Update::Asked(request.clone()));
+        let Ask::Approval(approval) = &request.ask else { panic!("an approval") };
+        let lines = approval::lines(approval, Fits::Yes, &Outdated::default());
+        let changes: Vec<&str> = lines.iter().filter_map(|line| line.told()).collect();
+        assert_eq!(changes, [format!("New file: {named} (+1 -0)\n{hunk}")], "{head:?}");
+        let words = host::words(&mut drawn(ready(stage)));
+        assert!(!words.lines().any(|line| line.starts_with("+Only")), "{words}");
+    }
+    // Where it still stands in the patch in some other way, nothing is colored.
+    let stage = file(Look::dark());
+    let request = first(&stage);
+    let mut request = stage.store.request(&request).unwrap().clone();
+    let Ask::Approval(approval) = &mut request.ask else { panic!("an approval") };
+    let change = &mut approval.step.as_mut().unwrap().changes[0];
+    (change.path, change.patch) = (odd.into(), Some(format!("--- a/{odd}\n+++ b/{odd}\n{hunk}\n")));
+    let lines = approval::lines(approval, Fits::Yes, &Outdated::default());
+    assert!(lines.iter().all(|line| !matches!(line, approval::Line::Change(_))));
+}
+
+/// A click that comes right after the buttons turned into others wasn't meant for these.
+#[test]
+fn the_steps_of_always_allow_are_read_before_they_are_clicked() {
+    let mut drawn = drawn(approval(Look::dark()));
+    let request = first(&drawn.state);
+    let key = |what: &str| format!("{what}-{request}");
+    drawn.state.part.shown_for(TOO_SOON);
+    let click_all = |drawn: &mut Runtime<Window>, keys: &[&str]| {
+        for name in keys {
+            if drawn.find(&key(name)).is_some() {
+                host::click(drawn, &key(name));
+            }
+        }
+        assert_eq!(answered(drawn), []);
+    };
+    host::click(&mut drawn, &key("look-always"));
+    click_all(&mut drawn, &["always", "once"]);
+    drawn.state.part.shown_for(TOO_SOON);
+    drawn.key(press(Key::Escape));
+    drawn.frame(FRAME);
+    assert!(drawn.find(&key("always")).is_none(), "Escape goes back");
+    click_all(&mut drawn, &["once", "reject"]);
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &key("look-always"));
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &key("back"));
+    click_all(&mut drawn, &["once", "reject"]);
+}
+
+/// What was read there isn't what would be allowed for good now.
+#[test]
+fn what_always_covers_is_closed_when_the_request_changes() {
+    let mut drawn = drawn(approval(Look::dark()));
+    go_to_always(&mut drawn);
+    tell_anew(&mut drawn, wider);
+    assert_eq!(drawn.state.part.always, None);
+    go_to_always(&mut drawn);
+    let request = first(&drawn.state);
+    drawn.update(|s, tx| {
+        let files = Outdated { files: vec!["docs/guide.md".into()], times: 1, same: false };
+        s.part.outdated.insert(request.clone(), files);
+        poll(s, tx);
+    });
+    assert_eq!(drawn.state.part.always, None);
+}
+
+/// Somebody opens another conversation while what "Always allow" covers is in front.
+#[test]
+fn what_always_covers_is_closed_when_it_goes_off_screen() {
+    let mut drawn = drawn(approval(Look::dark()));
+    go_to_always(&mut drawn);
+    assert!(drawn.state.part.always.is_some());
+    drawn.update(|s, tx| {
+        crate::poll(s, OnScreen { sessions: vec![], focused: true }, tx);
+    });
+    assert_eq!(drawn.state.part.always, None);
+}
+
+/// The agent's own words say what it is for, as its words, below what will run, which stands there once.
+#[test]
+fn a_command_stands_once_above_what_the_agent_says_about_it() {
+    let words = |command: &str, resources: &[&str]| {
+        let made = approval_as(Look::dark(), |approval| {
+            shell(approval, json!({"command": command, "description": "Count the lamps"}));
+            approval.resources = resources.iter().map(|one| (*one).to_owned()).collect();
+        });
+        (judged_by(&made), host::words(&mut drawn(made)))
+    };
+    for (command, resources) in [
+        ("ls docs", &["ls docs"] as &[&str]),
+        ("ls docs && wc -l lamps", &["ls docs", "wc -l lamps"]),
+        ("ls docs;\n(wc -l lamps)", &["ls docs", "wc -l lamps"]),
+    ] {
+        let (lines, words) = words(command, resources);
+        let at = |line: &str| words.find(line).unwrap_or_else(|| panic!("{line} isn't in:\n{words}"));
+        assert!(
+            at("wants to run a command") < at("ls docs") && at("ls docs") < at("The agent says: “Count the lamps”"),
+            "{words}"
+        );
+        assert_eq!(lines.iter().filter(|line| line.contains("ls docs")).count(), 1, "{lines:?}");
+        assert!(!words.contains("The commands in it"), "{words}");
+    }
+    // What the harness left out, or reads in another way, is said.
+    for (command, resources) in [
+        ("cd docs && ls", &["ls"] as &[&str]),
+        ("ls docs > lamps", &["ls docs"]),
+        ("wc lamps && ls docs", &["ls docs", "wc lamps"]),
+        ("ls docs $(rm lamps)", &["ls docs", "rm lamps"]),
+        ("ls docs-old", &["ls docs"]),
+    ] {
+        let (_, words) = words(command, resources);
+        assert!(words.contains("The commands in it"), "{command}:\n{words}");
     }
 }
 
@@ -216,19 +369,18 @@ fn what_is_always_allowed_is_not_offered_when_nobody_knows_what_it_covers() {
 fn a_call_that_did_not_load_is_not_said_to_be_all() {
     let mut drawn = drawn(missing(Look::dark()));
     let words = host::words(&mut drawn);
-    for wanted in ["something may be missing", "ls docs", "In the folder", "also what is missing above, this one time"]
-    {
+    for wanted in ["something may be missing", "ls docs", "In /work", "also what is missing above, this one time"] {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
-    assert!(!words.contains("Starts in"), "{words}");
+    assert!(!words.contains("another folder"), "{words}");
 }
 
 #[test]
 fn a_command_stands_there_whole_with_the_folder_it_runs_in() {
     let words = host::words(&mut drawn(elsewhere(Look::dark())));
     let has = |line: &str| words.lines().any(|known| known == line);
-    assert!(has("cd drafts && ls | wc -l && rm -rf *") && has("Starts in") && has("/work/lighthouse/docs"), "{words}");
-    assert!(!has(FOLDER), "{words}");
+    assert!(has("cd drafts && ls | wc -l && rm -rf *") && has("In another folder: /work/lighthouse/docs"), "{words}");
+    assert!(!has(&format!("In {FOLDER}")), "{words}");
 }
 
 #[test]
@@ -356,17 +508,17 @@ fn a_card_that_changed_takes_no_answer_for_half_a_second_and_says_so() {
     {
         let mut drawn = drawn(approval(Look::dark()));
         let request = first(&drawn.state);
-        let always = format!("always-{request}");
-        assert!(!host::words(&mut drawn).contains("This card changed"));
+        let once = format!("once-{request}");
+        assert!(!host::words(&mut drawn).contains("This request has changed"));
         tell_anew(&mut drawn, change);
         assert!(host::words(&mut drawn).contains(says), "{says}");
-        host::click(&mut drawn, &always);
-        space(&mut drawn, &always);
+        host::click(&mut drawn, &once);
+        space(&mut drawn, &once);
         assert_eq!(answered(&drawn), [], "by click or key: {says}");
         assert!(TOO_SOON >= Duration::from_millis(500));
         drawn.state.part.shown_for(TOO_SOON);
-        space(&mut drawn, &always);
-        assert_eq!(answered(&drawn), [(request, Answer::Always)], "{says}");
+        space(&mut drawn, &once);
+        assert_eq!(answered(&drawn), [(request, Answer::Once)], "{says}");
     }
 }
 
@@ -471,7 +623,7 @@ fn a_file_shows_what_would_change() {
     assert!(words.contains("Changes: docs/guide.md (+1 -1)") && words.contains("+Bring a small lamp."), "{words}");
     assert!(!words.contains("newString"), "the change says it already");
     assert!(!words.contains("+++") && !words.contains("Index:") && !words.contains("==="), "{words}");
-    assert!(words.contains("Every change to a file"));
+    assert!(!words.contains("Every change to a file"));
 }
 
 #[test]
@@ -584,6 +736,16 @@ fn main_button(stage: &Window) -> (String, String) {
     }
 }
 
+/// Goes to "Always allow", which only shows what that covers, and reads it.
+fn go_to_always(drawn: &mut Runtime<Window>) {
+    let request = first(&drawn.state);
+    assert!(drawn.find(&format!("always-{request}")).is_none());
+    host::click(drawn, &format!("look-always-{request}"));
+    show(drawn);
+    drawn.state.part.shown_for(TOO_SOON);
+    drawn.frame(FRAME);
+}
+
 /// How much of the element is in the window from `top` to `bottom`.
 fn visible(drawn: &Runtime<Window>, key: &str, bottom: f32) -> f32 {
     let ([_, y, _, h], _) = drawn.presented(key).unwrap_or_else(|| panic!("no {key}"));
@@ -606,9 +768,10 @@ fn in_a_low_window_the_buttons_stay_and_the_rest_scrolls() {
 
 #[test]
 fn nothing_is_always_allowed_before_what_it_covers_was_on_screen() {
-    let mut drawn = in_window(long(Look::dark()), (760.0, 240.0));
+    let mut drawn = in_window(long(Look::dark()), (760.0, 290.0));
     let request = first(&drawn.state);
     let always = format!("always-{request}");
+    go_to_always(&mut drawn);
     host::click(&mut drawn, &always);
     assert_eq!(answered(&drawn), []);
     let (x, y) = drawn.find(&format!("covers-{request}")).unwrap();
@@ -623,6 +786,11 @@ fn always_allow_works_at_the_end_of_a_card_that_scrolls_whole() {
     for size in [(320.0, 160.0), (320.0, 200.0), (760.0, 150.0)] {
         let mut drawn = in_window(approval(Look::dark()), size);
         let request = first(&drawn.state);
+        // Its button is at the end of a card that scrolls, and so is what it covers.
+        drawn.wheel(size.0 / 2.0, size.1 / 2.0, -5000.0);
+        settle(&mut drawn);
+        go_to_always(&mut drawn);
+        settle(&mut drawn);
         assert!(drawn.state.part.low(LIGHTHOUSE_COORDINATOR), "{size:?}");
         // Not before its end.
         space(&mut drawn, &format!("always-{request}"));
@@ -670,12 +838,12 @@ fn no_button_can_be_seen_before_its_command() {
 
 #[test]
 fn a_card_that_fits_nowhere_scrolls_down_to_its_buttons() {
-    let mut drawn = in_window(approval(Look::dark()), (320.0, 160.0));
+    let mut drawn = in_window(approval(Look::dark()), (320.0, 120.0));
     let (button, _) = main_button(&drawn.state);
-    assert_eq!(visible(&drawn, &button, 160.0), 0.0);
-    drawn.wheel(160.0, 80.0, -5000.0);
+    assert_eq!(visible(&drawn, &button, 120.0), 0.0);
+    drawn.wheel(160.0, 60.0, -5000.0);
     settle(&mut drawn);
-    assert!(visible(&drawn, &button, 160.0) >= size::ROW);
+    assert!(visible(&drawn, &button, 120.0) >= size::ROW);
     host::click(&mut drawn, &button);
     assert_eq!(answered(&drawn).len(), 1);
     // With more room it is as always.
@@ -919,7 +1087,7 @@ fn another_request_that_joins_moves_no_button() {
     let mut drawn = drawn(approval(Look::dark()));
     let request = first(&drawn.state);
     let places = |drawn: &mut Runtime<Window>| {
-        ["reject", "always", "once"].map(|key| drawn.find(&format!("{key}-{request}")).unwrap())
+        ["reject", "look-always", "once"].map(|key| drawn.find(&format!("{key}-{request}")).unwrap())
     };
     let before = places(&mut drawn);
     drawn.update(|s, tx| {
@@ -937,8 +1105,8 @@ fn another_request_that_joins_moves_no_button() {
 fn a_thread_is_named_with_its_own_folder() {
     let words = host::words(&mut drawn(of_a_thread_opened(Look::dark())));
     assert!(words.contains("# measure-the-wind"), "{words}");
-    assert!(words.lines().any(|line| line == "/work/lighthouse-wind"), "{words}");
-    assert!(!words.lines().any(|line| line == FOLDER || line == "coordinator"), "{words}");
+    assert!(words.lines().any(|line| line == "In /work/lighthouse-wind"), "{words}");
+    assert!(!words.lines().any(|line| line.ends_with(FOLDER) || line == "coordinator"), "{words}");
 }
 
 #[test]
@@ -946,7 +1114,7 @@ fn nothing_hides_in_the_card() {
     let mut stage = approval_as(Look::dark(), |approval| {
         approval.action = "sh\u{200b}ell".into();
         approval.message = "me\u{202e}ssage".into();
-        shell(approval, json!({"command": "rm \u{202e}a"}));
+        shell(approval, json!({"command": "rm \u{202e}a", "description": "Tidy\u{200e} up"}));
         approval.folder = None;
         approval.input = vec![("na\u{2066}me".into(), "val\u{feff}ue".into())];
         approval.always = vec!["rm\u{a0}*".into()];
@@ -954,8 +1122,10 @@ fn nothing_hides_in_the_card() {
     let mut asker = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
     (asker.title, asker.directory) = ("coor\u{202e}dinator".into(), "/work\u{200f}/lighthouse".into());
     stage.hear(Update::Session(Box::new(asker)));
-    let words = host::words(&mut drawn(ready(stage)));
-    let hidden = ["200B", "202E", "2066", "FEFF", "00A0", "200F"];
+    let mut drawn = drawn(ready(stage));
+    go_to_always(&mut drawn);
+    let words = host::words(&mut drawn);
+    let hidden = ["200B", "202E", "2066", "FEFF", "00A0", "200F", "200E"];
     assert!(hidden.iter().all(|code| words.contains(&format!("⟨U+{code}⟩"))), "{words}");
     assert_eq!(card::plain(&words), words);
 }
@@ -969,7 +1139,7 @@ fn long_names_and_messages_leave_the_buttons_on_screen() {
     let mut asker = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
     asker.title = "Look at every lamp ".repeat(40);
     stage.hear(Update::Session(Box::new(asker)));
-    for size in [(760.0, 330.0), (320.0, 420.0)] {
+    for size in [(760.0, 340.0), (320.0, 420.0)] {
         let mut again = Stage::new(State::default(), Look::dark(), &[], stage.place.clone());
         again.store = stage.store.clone();
         let drawn = in_window(again, size);
@@ -1097,9 +1267,17 @@ fn all_that_a_finger_touches_is_tall_enough() {
             assert!(high >= size::TOUCH, "{key} is {high} tall");
         }
     };
-    keys(approval, &["reject-@", "always-@", "once-@"]);
+    keys(approval, &["reject-@", "look-always-@", "once-@"]);
     keys(question, &["pick-@-q0-The big one", "pick-@-q1-The door", "around-own-@-q0", "dismiss-@", "send-@"]);
     keys(used_up, &["for-@-all", "for-@-ses_maps", "way-@-wait", "way-@-chatgpt/wide", "go-on-@"]);
+}
+
+/// There is no pointer that could rest on the button.
+#[test]
+fn what_reject_does_stands_on_the_card_for_a_finger() {
+    let rejects = "other requests that came with it. The agent stops.";
+    assert!(host::words(&mut drawn(touched_approval(Look::dark()))).contains(rejects));
+    assert!(!host::words(&mut drawn(approval(Look::dark()))).contains(rejects));
 }
 
 #[test]
@@ -1479,13 +1657,12 @@ fn a_change_that_is_only_partly_there_cannot_be_allowed_unawares() {
         for wanted in [
             "Only the first 168 KB of the change to docs/rooms.md are shown here. In all, it adds 41000 lines and removes 12.",
             "The whole change, also what isn't shown, this one time",
-            "Not offered: only a part of the change is shown",
         ] {
             assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
         }
         assert!(!words.contains("in all"), "{words}");
         let request = first(&drawn.state);
-        assert!(drawn.find(&format!("always-{request}")).is_none());
+        assert!(drawn.find(&format!("look-always-{request}")).is_none());
         assert!(words.lines().any(|line| line == "More below, scroll to read it · 5001 lines here"), "{words}");
         // The button says it too, all of it in the card.
         let once = format!("once-{request}");
@@ -1573,11 +1750,10 @@ fn a_change_that_would_undo_another_can_only_be_allowed_knowingly() {
         "docs/guide.md was changed after the agent asked, so nothing was done yet. Allowing undoes that change.",
         "The change above. It undoes what was changed in docs/guide.md since",
         "This request has changed: more is known now. Read it again.",
-        "Not offered: a file was changed after the agent asked",
     ] {
         assert!(words.contains(wanted), "{wanted} isn't in:\n{words}");
     }
-    assert!(drawn.find(&key("always")).is_none());
+    assert!(drawn.find(&key("look-always")).is_none());
     // The button in the same place means something else now, so a second click has to wait.
     host::click(&mut drawn, &key("once"));
     assert_eq!(answered(&drawn).len(), 1);
@@ -1622,7 +1798,7 @@ fn a_change_that_is_whole_after_all_is_shown_as_whole() {
     let mut drawn = drawn(ready(stage));
     let words = host::words(&mut drawn);
     assert!(!words.contains("Only the first") && !words.contains("this one time"), "{words}");
-    assert!(drawn.find(&format!("always-{}", request.id)).is_some());
+    assert!(drawn.find(&format!("look-always-{}", request.id)).is_some());
 }
 
 #[test]
@@ -1649,7 +1825,9 @@ fn judged_by(stage: &Window) -> Vec<String> {
     let words = |line: &Line| match line {
         Line::Says(says) => says.to_string(),
         Line::Note(says) => (*says).to_owned(),
-        Line::Message(words) | Line::Code(words) | Line::Small(words) | Line::Open(words) => words.clone(),
+        Line::Message(words) | Line::Code(words) | Line::Change(words) | Line::Small(words) | Line::Open(words) => {
+            words.clone()
+        }
     };
     let outdated = stage.part.outdated.get(&first(stage)).cloned().unwrap_or_default();
     let evidence = Evidence::new(approval, approval.fits(), &outdated);
@@ -1898,6 +2076,7 @@ fn what_is_missing_of_the_agents_words_is_told_when_nothing_else_says_it() {
 fn when_always_is_refused_the_window_says_why_and_once_still_works() {
     let mut drawn = drawn(file(Look::dark()));
     let request = first(&drawn.state);
+    go_to_always(&mut drawn);
     host::click(&mut drawn, &format!("always-{request}"));
     let ticket = *drawn.state.part.sent.keys().next().expect("an answer is on its way");
     let refused = Update::Refused { ticket, why: Refusal::Changed("Allow this one once.".into()) };
@@ -1908,6 +2087,9 @@ fn when_always_is_refused_the_window_says_why_and_once_still_works() {
             crate::hear(s, &update, tx);
         }
     });
+    show(&mut drawn);
+    drawn.state.part.shown_for(TOO_SOON);
+    host::click(&mut drawn, &format!("back-{request}"));
     show(&mut drawn);
     drawn.state.part.shown_for(TOO_SOON);
     host::click(&mut drawn, &format!("once-{request}"));

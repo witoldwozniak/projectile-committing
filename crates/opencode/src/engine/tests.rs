@@ -1438,6 +1438,50 @@ fn a_page_puts_messages_right_that_stand_in_another_order() {
     assert_eq!(talk.talk.messages.iter().map(|message| message.id()).collect::<Vec<_>>(), ["b", "a", "c", "d"]);
 }
 
+/// When the server's disk is full, a run ends without an event, and a message that the server took is nowhere.
+#[test]
+fn what_a_server_loses_without_a_word_comes_back() {
+    let (mut code, asked) = asking();
+    code.hear_lists(vec![session(ROOT, None, "/work", 1)]);
+    exists(&mut code);
+    let ids = [When::Now, When::Queued].map(|when| {
+        let id = code.message_id();
+        send(&mut code, Prompt { id: id.clone(), text: "Paint it".into(), ..Prompt::default() }, when);
+        code.hear(Incoming::PromptAccepted { session: ROOT.into(), id: id.clone() });
+        event(&mut code, "session.inbox.enqueued", json!({"inboxID": id}));
+        event(&mut code, "session.execution.started", json!({}));
+        id
+    });
+    code.poll();
+    asked.take(&code);
+    code.alarm_rings();
+    assert!(!asked.take(&code).iter().any(|asked| asked.starts_with("running")), "it was asked just now");
+    code.runs_asked -= STILL_RUNS;
+    code.alarm_rings();
+    assert!(asked.take(&code).iter().any(|asked| asked.starts_with("running")));
+    let epoch = code.runs.now();
+    code.hear(Incoming::Active { ids: Vec::new(), epoch });
+    assert!(!code.runs.on(ROOT));
+
+    let lists = |code: &mut Opencode, page: Vec<theirs::Message>, older: Option<&str>| {
+        let number = code.talks.get_mut(ROOT).unwrap().ask_page();
+        let messages = page_of(page, older.map(str::to_owned));
+        code.hear_call(Heard::Page { session: ROOT.into(), asked: number, messages });
+        code.hear_call(Heard::Queue { session: ROOT.into(), asked: number, waiting: Ok(Vec::new()) });
+        let asked = asked.take(code).into_iter().filter(|asked| asked.starts_with("lost"));
+        asked.collect::<Vec<_>>()
+    };
+    let user = |id: &str| theirs::Message::User { id: id.into(), text: "x".into() };
+    // The first one is in the conversation. The other one can stand further up, so the server is asked, once.
+    let page = vec![user("msg_far"), user(&ids[0])];
+    assert_eq!(lists(&mut code, page.clone(), Some("more")), [format!("lost {}", ids[1])]);
+    assert_eq!(lists(&mut code, page, Some("more")), [""; 0]);
+    let message = UserMessage { id: ids[1].clone(), text: "Paint it".into(), ..UserMessage::default() };
+    code.hear_call(Heard::Lost { session: ROOT.into(), message, why: Refusal::Failed("Gone.".into()) });
+    let back = |news: &Update| matches!(news, Update::NotSent { message, text, .. } if *message == ids[1] && text == "Paint it");
+    assert!(code.poll().iter().any(back));
+}
+
 /// Another window can delete it at any time, and only this one knows what was written here.
 #[test]
 fn what_nobody_read_comes_back_before_its_conversation_goes() {

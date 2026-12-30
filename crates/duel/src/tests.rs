@@ -1256,6 +1256,49 @@ fn only_what_the_user_picked_is_kept_and_not_the_rights_that_an_agent_asked_for(
     }
 }
 
+/// The Coordinator can lose rights while the dialog is closed, or open.
+#[test]
+fn rights_that_an_agent_asked_for_are_looked_at_until_the_duel_starts() {
+    use types::agents::PermissionMode::*;
+    let rights = |s: &Window| s.part.state.start.as_ref().unwrap().permissions;
+    let loses = |s: &mut Window| {
+        let known = s.store.session("ses_coordinator").unwrap().clone();
+        let talk = types::Session { permissions: Some(AskFirst), ..known };
+        crate::scenes::hear(s, Update::Session(Box::new(talk)));
+    };
+    for (picks, wanted) in [(None, None), (Some(FullAccess), Some(FullAccess))] {
+        for closed in [true, false] {
+            let mut drawn = opens(AcceptEdits, Some(FullAccess));
+            assert_eq!(rights(&drawn.state), Some(AcceptEdits));
+            if let Some(picks) = picks {
+                drawn.state.part.state.start.as_mut().unwrap().permissions = Some(picks);
+            }
+            if closed {
+                drawn.update(start::close);
+            }
+            drawn.update(|s, _| loses(s));
+            if closed {
+                drawn.update(|s, _| start::from_suggestion(s, "duel_bell"));
+                assert_eq!(rights(&drawn.state), wanted, "closed");
+            }
+            read(&mut drawn);
+            click(&mut drawn, "duel-begin");
+            // It started when nothing changed under the user's eyes. Otherwise they read that first.
+            let has_begun = drawn.state.part.state.begins.is_some();
+            assert_eq!(has_begun, closed || picks.is_some(), "{picks:?} {closed}");
+            assert_eq!(rights(&drawn.state), wanted);
+            assert!(picks.is_some() || words(&mut drawn).contains("so it isn't set"));
+            if !has_begun {
+                click(&mut drawn, "duel-begin");
+                assert!(drawn.state.part.state.begins.is_none(), "too soon to have read it");
+                read(&mut drawn);
+                click(&mut drawn, "duel-begin");
+                assert!(drawn.state.part.state.begins.is_some());
+            }
+        }
+    }
+}
+
 /// Nothing of what two windows left, or of what is typed before the older words are back, takes the place of the other.
 #[test]
 fn two_texts_for_the_dialog_are_both_there() {

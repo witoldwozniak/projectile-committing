@@ -19,7 +19,7 @@ import { author as readAuthor } from "./setup/git.ts"
 import { lacks } from "./setup/rows.ts"
 import { here } from "./setup/run.ts"
 import { Starting } from "./starting.ts"
-import { inTerminals } from "./terminals.ts"
+import { endsTerminals, inTerminals } from "./terminals.ts"
 import { endFirstStart, finishChange, intoMenu, isInstalled, lives, places, putInPlace, readNote, startsAnew, WATCHED, writeNote, type Returned } from "./versions.ts"
 
 /** Where Proton Pass keeps the GitHub token of the team. The item has the program's old name, because whoever set the
@@ -399,6 +399,8 @@ class Team {
 		} finally {
 			ending()
 			abort.abort()
+			// Before their terminals are gone, because nothing leads to them after that.
+			const endTerminals = endsTerminals(home)
 			this.#server?.kill()
 			// What a start was doing ends with it. The problem that this causes isn't one, and another was thrown already.
 			await started.catch(() => {})
@@ -412,6 +414,7 @@ class Team {
 			// The end of the one that delivers is the tracker's end too, so it comes after the last window's.
 			this.#ending = true
 			await Promise.all([end(this.#server), ...[...this.#beside.values()].map(end)])
+			await endTerminals()
 		}
 	}
 

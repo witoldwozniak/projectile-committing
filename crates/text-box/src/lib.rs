@@ -230,6 +230,18 @@ pub trait TextBoxHost: Host {
         change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> T,
     ) -> Result<T, String>;
 
+    /// Keeps `content`, the content of a file in a draft, in a file of its own, and returns the name of that. `known`: it had this
+    /// name the last time, and may still be there. It goes once nothing that [`Self::take`] keeps names it any more. `None`: the
+    /// window has no place for such files.
+    fn keep_file(&mut self, _known: Option<&str>, _content: &str) -> Option<Result<String, String>> {
+        None
+    }
+
+    /// Reads what [`Self::keep_file`] keeps under `name`.
+    fn kept_file(&self, name: &str) -> Result<String, String> {
+        Err(format!("there is no place for {name}"))
+    }
+
     /// Whether the harness has said which conversations there are.
     fn knows_all(&self) -> bool {
         true
@@ -245,6 +257,10 @@ pub trait TextBoxHost: Host {
     fn answers_to(&self, _session: &str) -> Option<El> {
         None
     }
+
+    /// `/rewind` goes back to the message `to` with the command `ticket`. Whoever knows who said it puts its words and files
+    /// into the text box once that is done.
+    fn goes_back(&mut self, _session: &str, _to: &str, _files: bool, _ticket: Ticket) {}
 
     /// The message `message` of `session` went out. `from_field`: it left the text box just now, whose key is `text-box-` and
     /// the session. Others waited above it, and can go out by themselves, also in a conversation that isn't on screen.

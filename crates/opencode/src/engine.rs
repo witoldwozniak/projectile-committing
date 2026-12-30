@@ -45,6 +45,8 @@ use crate::work;
 
 /// How long to wait before asking the server again for something it didn't answer.
 const ASK_AGAIN: Duration = Duration::from_secs(3);
+/// How often to ask what runs while something does. The server doesn't say that a run ended when its disk is full.
+const STILL_RUNS: Duration = Duration::from_secs(20);
 /// How often the server is asked whether it is known by now who answers in a folder. Longer than one such question takes.
 const NAMELESS_AGAIN: Duration = Duration::from_secs(5);
 /// How long a question about a session can be on its way. The client gives up on one sooner, but doesn't say so.
@@ -283,6 +285,8 @@ pub struct Opencode {
     /// Rings when it's time to ask again. One is set at a time.
     alarm: (Sender<()>, Receiver<()>),
     alarm_set: bool,
+    /// When the server was asked last what runs.
+    pub(crate) runs_asked: Instant,
     /// By directory.
     readers: HashMap<String, Reader>,
     tickets: u64,
@@ -339,7 +343,7 @@ impl Agents for Opencode {
                 self.alarm_set = false;
                 self.ask_again();
             }
-            if self.outstanding() {
+            if self.outstanding() || self.runs.iter().next().is_some() {
                 self.set_alarm();
             }
             self.look_at_clock();
@@ -418,6 +422,7 @@ impl Opencode {
             viewed: HashMap::new(),
             alarm: channel(),
             alarm_set: false,
+            runs_asked: Instant::now(),
             readers: HashMap::new(),
             tickets: 0,
             news: Vec::new(),
@@ -864,6 +869,9 @@ impl Opencode {
 
     fn read_list(&mut self, list: List) {
         if self.lists.leave(list) {
+            if list == List::Running {
+                self.runs_asked = Instant::now();
+            }
             self.read(match list {
                 List::Projects => Read::Projects,
                 List::Conversations => Read::Sessions { epoch: self.sessions.now() },
@@ -892,6 +900,9 @@ impl Opencode {
         }
         let mut lists: HashSet<List> = self.unlisted.keys().copied().collect();
         if self.halts.suspected.is_some() || self.talks.values().any(|talk| talk.wonders(&self.runs)) {
+            lists.insert(List::Running);
+        }
+        if self.runs.iter().next().is_some() && self.runs_asked.elapsed() >= STILL_RUNS {
             lists.insert(List::Running);
         }
         lists.retain(|list| !self.lists.flying(list));
@@ -1050,9 +1061,14 @@ impl Opencode {
                 self.runs.listed(&ids, epoch);
                 for session in before.iter().filter(|session| !self.runs.on(session)).collect::<Vec<_>>() {
                     self.ends(session);
+                    self.talks.get_mut(session).into_iter().for_each(Talk::rests);
                 }
                 self.listed(List::Running);
-                self.talks.values_mut().for_each(|talk| talk.runs_listed(epoch));
+                let quiet = self.talks.values_mut().filter_map(|talk| talk.runs_listed(epoch).then(|| talk.id.clone()));
+                // No event told of what these did, so there may be more that none told of.
+                let quiet: HashSet<String> =
+                    before.into_iter().chain(quiet).filter(|session| !self.runs.on(session)).collect();
+                quiet.iter().for_each(|session| self.reload(session, false));
                 // What waits for the person is still running.
                 ids.into_iter().for_each(|session| self.read_requests(session, String::new()));
                 self.sort_out(None);
@@ -1414,10 +1430,18 @@ impl Opencode {
                 }
             }
             Heard::Queue { session, asked, waiting } => match (self.talks.get_mut(&session), waiting) {
-                (Some(talk), Ok(waiting)) => talk.waits(waiting, asked),
+                (Some(talk), Ok(waiting)) => {
+                    for message in talk.waits(waiting, asked) {
+                        self.call(None, What::Lost { session: session.clone(), message });
+                    }
+                }
                 // One that is gone or closed has none, and a lost connection asks again.
                 (None, _) | (_, Err(_)) => {}
             },
+            Heard::Lost { session, message: UserMessage { id, text, files, .. }, why } => {
+                self.returned.insert(id.clone());
+                self.news.push(Update::NotSent { session, message: id, text, files, why });
+            }
             Heard::Context { session, context } => {
                 if let Ok(context) = context
                     && self.talks.contains_key(&session)
