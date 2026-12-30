@@ -84,10 +84,11 @@ What the installation downloaded for building stays in `~/.blood` and `~/.cache/
 
 ### A new version takes its place
 
-`bun run install-app` puts the new version in place at once. With `--next` it leaves the app that is in use as it is,
-and puts the new one beside it, in `app.next`. That one takes its place between two starts of the app, so a team that
-runs never reads the files of two versions. `built.json` in each says which commit it was built from, in which folder,
-and whether that had changes that are in no commit.
+`bun run install-app` puts the new version in place at once when no team runs. While one runs, and always with `--next`, it
+leaves the app in use as it is and puts the new one beside it, in `app.next`. That one takes its place between two starts of
+the app, so a team that runs never reads the files of two versions. An app from before this has to be closed at the end of the
+installation, which waits for that. `built.json` in each says which commit it was built from, in which folder, and whether
+that had changes that are in no commit.
 
 At the first start, the process of the version before watches the new one. It has started once a window was open for
 three seconds. When it ends with an error before that, or gives no sign of life for a minute, the version before comes
@@ -161,6 +162,7 @@ change the tests' workflow file.
 | `config/tasks/` | Tasks, messages between agents, decisions and reports ([its README](config/tasks/README.md)) |
 | `config/pull-requests/` | `review_pull` and `merge_pull`. `rules.ts` decides, `github.ts` talks to GitHub |
 | `config/links/` | A link inside a project counts as what it leads to, and a search gives out nothing that reading asks about, in every conversation ([its README](config/links/README.md)) |
+| `config/claude-names/` | The models of a Claude subscription have their version in their names |
 | `config/canvas/` | `canvas_show`, `canvas_close` and `canvas_look`, and what the window asks. The calls are in [format/](../format/README.md). `layout.ts` splits the canvas, `files.ts` says which files may be shown, `store.ts` keeps each canvas in OpenCode's plugin storage |
 | `config/test-server.ts` | A real OpenCode server for the tests |
 | `test-port.ts` | A port that a test's server can have, and another one when somebody else is quicker |

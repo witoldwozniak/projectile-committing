@@ -269,11 +269,11 @@ test("two Workers that write to each other without end are stopped, and the Coor
 test("a Coordinator in any folder reports when the user asks, and knows its project's instructions", async () => {
 	const { id: project, folder } = await world.project("anywhere", { "AGENTS.md": "Name every lamp after its room.\n" })
 	const coordinator = await world.session(folder)
-	expect((await world.call("POST", `session/${coordinator}/command`, { name: "update-now", text: "" })).status).toBeLessThan(300)
+	expect((await world.call("POST", `session/${coordinator}/command`, { name: "report", text: "" })).status).toBeLessThan(300)
 	await until("the question", async () => (await heard(coordinator)).some((text) => text.includes("The user asks how the project stands now")))
 	await world.idle(coordinator)
 	world.answer("The user asks how the project stands", { tools: [{ name: "project_report", input: { now: "All lamps are lit.", waits: "", next: "The harbor." } }] })
-	await world.call("POST", `session/${coordinator}/command`, { name: "update-now", text: "" })
+	await world.call("POST", `session/${coordinator}/command`, { name: "report", text: "" })
 	await until("the report", async () => (await world.records("report")).some(({ fields }) => fields.project === project))
 	expect((await world.records("report")).find(({ fields }) => fields.project === project)).toMatchObject({ made: { by: { agent: coordinator } }, fields: { now: "All lamps are lit.", waits: "", next: "The harbor." } })
 	await world.use(coordinator, "note_decision", { text: "The lamps are red.", why: "Blue ones can't be seen in fog." })

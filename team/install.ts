@@ -2,19 +2,19 @@
 // work in this folder doesn't change the installed app until this runs again.
 
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { hold, teamName } from "./control.ts"
 import { launcher, menuEntry, START } from "./desktop/files.ts"
 import { HOME, moveOldHome } from "./home.ts"
 import { BLOOD, blood, computer, installer, INSTALLER, missing, noDownload, plan } from "./needs.ts"
 import { Problem } from "./problem.ts"
-import { intoMenu, places, started, type Built } from "./versions.ts"
+import { intoMenu, menuFolder, places, started, type Built } from "./versions.ts"
 
 /** The window calls itself this (`APP_ID` in ../crates/app/src/main.rs), and the desktop finds its icon by it. */
 const ID = "dev.witoldwozniak.projectile-committing"
 const OLD_ID = "dev.witoldwozniak.command-center"
 
-const data = process.env.XDG_DATA_HOME || join(homedir(), ".local/share")
 const { app, next, old, returned } = places()
 /** Filled first and then put in place, so that a failure halfway leaves the installed app as it was. */
 const fresh = `${app}.new`
@@ -45,6 +45,12 @@ async function run(command: string[], cwd: string, before = "") {
 	}
 	if ((await child.exited) === 0) return
 	const why = noDownload(last) ?? `\`${command.join(" ")}\` failed. What it says is above.`
+	fails(why, before)
+}
+
+/** Ends everything. What was put together so far would only take room. */
+function fails(why: string, before = ""): never {
+	rmSync(fresh, { recursive: true, force: true })
 	console.error(`\n${why}\n${before || unchanged()}`)
 	process.exit(1)
 }
@@ -60,6 +66,13 @@ function whatIsBuilt(): Built {
 }
 
 const unchanged = () => (existsSync(app) ? "The app that was installed before is still there, unchanged." : "The app isn't installed.")
+
+/** Whether no team runs. */
+async function rests() {
+	const held = await hold(teamHolds)
+	held?.close()
+	return held !== undefined
+}
 
 /** Says what comes, because some of it takes long. */
 const step = (number: number, what: string) => console.log(`\n== Step ${number} of ${phone ? 4 : 3}: ${what}`)
@@ -90,6 +103,21 @@ async function getBlood() {
 	console.error(`Blood's installer ended well, but Blood ${BLOOD} isn't there. Nothing else was installed.`)
 	process.exit(1)
 }
+
+const teamHolds = teamName(join(HOME, "control.sock"))
+// Two at once would put one app together out of both.
+const installs = await hold(`${teamHolds}-install`)
+if (!installs) {
+	console.error("Another installation of the app runs. Wait until that is done, then try again. Nothing was changed.")
+	process.exit(1)
+}
+// It is held until the end, and doesn't put that off.
+installs.unref()
+/** Whatever went wrong that nobody expected, what is there now has to be said. */
+process.on("uncaughtException", (problem: NodeJS.ErrnoException) => {
+	if (problem.code === "ENOSPC") fails(`The disk is full. The app is put together in ${HOME}: make room there, then try again.`)
+	fails(`Something went wrong that this command didn't expect: ${problem.message}`)
+})
 
 const lacks = missing(computer)
 const noBlood = `Blood ${BLOOD}, which builds the tracker, isn't installed.`
@@ -123,6 +151,9 @@ const stop = () => {
 process.on("SIGINT", stop)
 rmSync(fresh, { recursive: true, force: true })
 const team = join(fresh, "team")
+/** Whether the installed app puts a new version in place by itself. One from before that would read the files of two. */
+const swaps = existsSync(join(app, "team/versions.ts"))
+if (!swaps && existsSync(app) && !(await rests())) console.log("\nThe app is open. You can go on working in it. At the end it has to be closed once, so that the new version can take its place.")
 mkdirSync(team, { recursive: true, mode: 0o700 })
 
 // One build for all, because they share most of what is built. `cargo install` would build that each time, and warn of things
@@ -162,10 +193,17 @@ cpSync(join(import.meta.dir, "desktop/icon.svg"), join(fresh, "desktop", icons, 
 writeFileSync(join(fresh, "desktop", applications, `${ID}.desktop`), menuEntry(ID, program))
 writeFileSync(join(fresh, "built.json"), JSON.stringify(source))
 
+/** Nobody starts the team as long as this is held. */
+let held = await hold(teamHolds)
+if (!held && !swaps && existsSync(app)) {
+	if (!process.stdin.isTTY) fails("The app is open, and this older version can't be replaced while it runs. Close it, then run this again. What was built is kept, so that takes a moment.")
+	console.log("\nThe new version is ready. Close the app now, and wait until its agents are done, or stop it with `bun start stop`. Ctrl+C leaves everything as it was.")
+	while (!(held = await hold(teamHolds))) await Bun.sleep(500)
+}
 rmSync(next, { recursive: true, force: true })
-if (waits && existsSync(app)) {
+if (existsSync(app) && (waits || !held)) {
 	renameSync(fresh, next)
-	console.log("The new version is there. It takes the place of this one when the app starts the next time.")
+	console.log(`\nThe new version is installed, and is used the next time you open the app.${held ? "" : " The one that is open now goes on as it is."}`)
 } else {
 	rmSync(old, { recursive: true, force: true })
 	if (existsSync(app)) renameSync(app, old)
@@ -173,11 +211,16 @@ if (waits && existsSync(app)) {
 	// Whatever was to be said about another version doesn't hold for this one.
 	started()
 	rmSync(returned, { force: true })
-	intoMenu(app, data)
-	// The entry and the icon from before the program got its name.
-	for (const old of [join(data, applications, `${OLD_ID}.desktop`), join(data, icons, `${OLD_ID}.svg`)]) rmSync(old, { force: true })
-	console.log("Projectile Committing is in the app menu. If the team runs, stop it and open it again to get this version.")
+	try {
+		intoMenu(app)
+		// The entry and the icon from before the program got its name.
+		for (const old of [join(menuFolder(), applications, `${OLD_ID}.desktop`), join(menuFolder(), icons, `${OLD_ID}.svg`)]) rmSync(old, { force: true })
+		console.log("\nProjectile Committing is installed, and in the app menu.")
+	} catch (problem) {
+		console.error(`\nProjectile Committing is installed, but it can't be put into the app menu: ${(problem as Error).message}\nThis starts it: ${program}`)
+	}
 }
+held?.close()
 
 process.off("SIGINT", stop)
 

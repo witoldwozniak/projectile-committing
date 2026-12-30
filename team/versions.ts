@@ -5,7 +5,7 @@
 import { Database } from "bun:sqlite"
 import { constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, utimesSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, isAbsolute, join } from "node:path"
 import { hold, teamName } from "./control.ts"
 import { HOME } from "./home.ts"
 
@@ -79,8 +79,13 @@ export function built(folder: string): Built | undefined {
 /** Whether `team` is the folder of the installed app, and not of a clone. */
 export const isInstalled = (team: string, home = HOME) => team === join(places(home).app, "team")
 
+/** Where the desktop looks for the entries of the app menu. One that isn't a full path counts for nothing, as its rules say. */
+export function menuFolder(set = process.env.XDG_DATA_HOME) {
+	return set && isAbsolute(set) ? set : join(homedir(), ".local/share")
+}
+
 /** Puts the entry of `app` into the app menu. */
-export function intoMenu(app: string, data = process.env.XDG_DATA_HOME || join(homedir(), ".local/share")) {
+export function intoMenu(app: string, data = menuFolder()) {
 	const from = join(app, "desktop")
 	// A version from before this had none.
 	if (existsSync(from)) cpSync(from, data, { recursive: true })

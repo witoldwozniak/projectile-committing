@@ -296,7 +296,7 @@ test("only what the phone needs is passed on", async () => {
 	for (const uri of [`file://${secret}`, `FILE://${secret}`, secret, ` file://${secret}`, "media:1", "https://example.com/", undefined]) {
 		for (const call of ["prompt", "command"]) {
 			const files = [{ uri: "data:text/plain;base64,aGk=", name: "ok.txt" }, { uri, name: "x.txt" }]
-			expect([call, uri, (await ask("POST", `/api/session/${session}/${call}`, { name: "update-now", text: "Look", files })).status]).toEqual([call, uri, 403])
+			expect([call, uri, (await ask("POST", `/api/session/${session}/${call}`, { name: "report", text: "Look", files })).status]).toEqual([call, uri, 403])
 		}
 	}
 	expect((await ask("POST", `/api/session/${session}/prompt`, { text: "Look", files: `file://${secret}` })).status).toBe(403)

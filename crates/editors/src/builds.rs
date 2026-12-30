@@ -31,6 +31,9 @@ impl Editor for Builds {
     fn name(&self) -> &'static str {
         "3D build"
     }
+    fn kind(&self) -> look::Kind {
+        look::Kind::Build
+    }
     fn endings(&self) -> &'static [&'static str] {
         &[".blend"]
     }

@@ -366,8 +366,8 @@ pub(crate) fn work(look: Look) -> Window {
     });
     stage.hear_tracker(tracker::Update::All(few.collect()));
     let command = types::Shortcut {
-        id: format!("command:{UPDATE_NOW}"),
-        name: UPDATE_NOW.into(),
+        id: format!("command:{REPORT}"),
+        name: REPORT.into(),
         description: "Writes a report".into(),
         kind: types::ShortcutKind::Command,
         from: types::ShortcutFrom::User,

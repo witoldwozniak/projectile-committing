@@ -15,6 +15,9 @@ impl Editor for Design {
     fn name(&self) -> &'static str {
         "design"
     }
+    fn kind(&self) -> look::Kind {
+        look::Kind::Design
+    }
     fn endings(&self) -> &'static [&'static str] {
         &[".design.html"]
     }

@@ -2747,6 +2747,27 @@ fn a_session_has_terminals() {
     live.until("its end", |live| terminals(live).len() == 1);
 }
 
+/// Most shells call their terminal by the folder, and a tab would lose it then: it knows the terminal by our name.
+#[test]
+fn a_terminal_keeps_its_name_when_its_shell_calls_itself_something_else() {
+    let mut live = start(&answers(&[("", json!({"text": "Yes."}))]));
+    let session = live.say_first("Hello");
+    live.until_quiet(&session);
+    let command = Some("cd / && printf '\\033]2;keeper@tower:/\\007' && touch \"$OLDPWD/said\" && sleep 61".to_owned());
+    live.carry_out(Command::StartTerminal { session: session.clone(), name: "Terminal 1".into(), command });
+    let said = live.project.join("said");
+    live.until("the shell's own title", |_| said.exists());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    // As after a restart of the window.
+    live.send(Command::Terminals { session: session.clone() });
+    let terminals = |live: &Live| live.store.talk(&session).unwrap().terminals.clone();
+    live.until("what runs", |live| terminals(live).iter().any(|one| one.program.as_deref() == Some("sleep")));
+    let terminals = terminals(&live);
+    let [terminal] = &terminals[..] else { panic!("{terminals:?}") };
+    assert_eq!(terminal.name, "Terminal 1");
+    assert_eq!(terminal.folder, live.folder(), "where it was started");
+}
+
 /// The server has a conversation only after its first message.
 #[test]
 fn a_conversation_has_terminals_before_its_first_message() {
@@ -3077,6 +3098,15 @@ fn accounts_come_and_go_while_the_server_runs_and_a_key_is_told_to_nobody() {
     live.carry_out(Command::Accounts(Ask::Remove { account: account.id.clone() }));
     live.until("its models to go", |live| !offers(live, "openrouter"));
     assert_eq!(look(&mut live, "openrouter").accounts, []);
+
+    // Another program is asked again without a second account, and the account keeps its name.
+    let way = look(&mut live, "claude-agent").ways[0].id.clone().expect("a way");
+    live.carry_out(Command::Accounts(Ask::Use { service: "claude-agent".into(), way, answers: Answers::new() }));
+    let [before] = &look(&mut live, "claude-agent").accounts[..] else { panic!("one account") };
+    let again = Ask::Again { service: "claude-agent".into(), account: before.id.clone() };
+    live.carry_out(Command::Accounts(again));
+    let [after] = &look(&mut live, "claude-agent").accounts[..] else { panic!("one account") };
+    assert_eq!((&after.label, after.id == before.id), (&before.label, false));
 
     // A sign-in in the browser waits, takes no code that is wrong, and can be given up.
     let ways = look(&mut live, "openai").ways;
