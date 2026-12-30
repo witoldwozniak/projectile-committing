@@ -4,6 +4,7 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { join } from "node:path"
+import { given as forTests, setApart } from "./apart.ts"
 import { marked, PLAIN, temporary } from "./config/setups/ours.ts"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
 import { busy, claim, ended, send, works, type Request, type Work } from "./control.ts"
@@ -90,6 +91,10 @@ const READY_MS = first ? 15 * 60_000 : 60_000
 /** After this long, the user hears that the first start goes on. */
 const FIRST_SAYS_MS = 10_000
 delete process.env[WATCHED]
+
+/** Before anything is started: the server, the windows and the programs beside them all get what is left. */
+const leftOut = setApart()
+if (leftOut.length > 0) console.error(`These variables are for another OpenCode, so the team doesn't get them: ${leftOut.join(", ")}.`)
 
 type Env = Record<string, string | undefined>
 
@@ -726,7 +731,7 @@ async function environment(token: string | undefined, password: string, author: 
 		// With a key here, Claude Code would bill the key instead of the subscription.
 		ANTHROPIC_API_KEY: undefined,
 	})
-	return { ...process.env, ...given }
+	return { ...process.env, ...forTests(), ...given }
 }
 
 const TAKEN = `Something already runs on ${url}. If a team or \`bun start connect\` is open in a terminal, end it there with Ctrl+C. After a crash, \`fuser -k ${PORT}/tcp\` ends the server that it left behind.`

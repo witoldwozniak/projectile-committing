@@ -125,6 +125,8 @@ Everything the team keeps is in `~/.local/share/projectile-committing`: its own 
 OpenCode's sign-ins, what the tracker holds, and the logs in `server.log`,
 `delivery.log` and `tracker.log`, and those of the last windows in `logs`. Only Claude Code, which Claude Agent runs, keeps its files in
 its usual place. Your checkout and any other OpenCode on the computer stay as they are.
+No variable that begins with `OPENCODE_` reaches the team either: a file with rules or plugins for another OpenCode would count
+for the team's agents, after the rules of the team. The start names those that it left out (`apart.ts`).
 Only you can get into that folder: the start closes one that others could get into, and says so. Agents' temporary files are in
 `projectile-committing-` with your user's number, in the system's folder for such files, and only you can read them too.
 
@@ -174,6 +176,7 @@ change the tests' workflow file.
 | `start.ts` | Starts the program that delivers to agents ([crates/delivery](../crates/delivery/README.md)), which starts the tracker, then the server and the window |
 | `needs.ts` | What the installation needs to build everything |
 | `control.ts` | How a second start reaches the team that runs |
+| `apart.ts` | Keeps the settings of another OpenCode out |
 | `terminals.ts` | What runs in the terminals on the display |
 | `home.ts` | The data folder, and the move from its old name |
 | `versions.ts` | The version in use, the one before it and the one that waits |
