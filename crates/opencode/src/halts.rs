@@ -57,7 +57,7 @@ pub fn used_up(error: &StepError, provider: &str, at: Time) -> Option<UsedUp> {
         limit: window.or(named.map(str::to_owned)),
         renews: renews
             .or(error.retry_after_ms.map(|wait| at + wait))
-            .or_else(|| said_to_renew(&error.message, at, |at| LocalTime::at(at))),
+            .or_else(|| said_to_renew(&error.message, at, LocalTime::at)),
     })
 }
 
