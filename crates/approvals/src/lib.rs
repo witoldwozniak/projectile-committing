@@ -14,7 +14,7 @@ use std::time::Duration;
 use host::{Field, Host, Insert, Place, Scene};
 use look::{Ringed as _, corner, space, text};
 use question::Given;
-use rune::{El, KeyEvent, PresentedOutcome, PressActivation, Tx, col, row};
+use rune::{El, Key, KeyEvent, PresentedOutcome, PressActivation, Tx, col, row};
 use rune_core::time::Instant;
 use types::{Answer, Ask, Automation, Command, Fits, Questions, Refusal, Request, Ticket, Update, UsedUpBy, tracker};
 
@@ -67,6 +67,8 @@ pub struct State {
     refused: HashSet<String>,
     /// Requests that can't be allowed as if nothing had happened: these files were changed since the agent asked.
     outdated: HashMap<String, Outdated>,
+    /// The approval that shows what "Always allow" covers, because somebody went to that button.
+    always: Option<String>,
     /// The thread, or the limit, whose card somebody opened above the text box of a session.
     opened: HashMap<String, String>,
     /// Folders whose models were asked for.
@@ -546,15 +548,22 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, directory: &str) -> Option<E
     Some(foot.child(area).child(col().w_full().shrink_by(0.0).px(space::M).child(more)))
 }
 
+/// The agent that asks, by the name that stands above its messages.
+fn asker<H: ApprovalsHost>(s: &H, request: &Request) -> String {
+    let Some(asker) = request.session.as_deref() else { return "A tool".to_owned() };
+    let agent = s.store().session(asker).and_then(|session| session.agent.as_deref());
+    agent.map_or_else(|| "The agent".to_owned(), |agent| s.store().agent_name(asker, agent))
+}
+
 /// Who asks, and for what kind of thing.
 fn asks<H: ApprovalsHost>(s: &H, session: &str, request: &Request, verb: &str, what: Option<El>) -> El {
     let look = s.look();
-    let name = request.session.as_deref().map_or_else(|| "A tool".to_owned(), |asker| s.name(asker));
+    let name = asker(s, request);
     // A thread's request also stands in the conversation that started it.
-    let thread = request.session.as_deref().is_some_and(|asker| asker != session);
+    let thread = request.session.as_deref().filter(|asker| *asker != session);
+    let thread = thread.map(|thread| card::words(look, format!("in # {}", card::plain(&s.name(thread)))).shrink());
     let color = look.tint(&name).name;
-    let name = card::plain(&name);
-    let name = card::title(look, if thread { format!("# {name}") } else { name }).color(color);
+    let name = card::title(look, card::plain(&name)).color(color);
     row()
         .w_full()
         .shrink_by(0.0)
@@ -563,6 +572,7 @@ fn asks<H: ApprovalsHost>(s: &H, session: &str, request: &Request, verb: &str, w
         .gap(space::S)
         .child(card::waits(look, &request.id))
         .child(name.shrink())
+        .children(thread)
         .child(card::words(look, verb).shrink())
         .children(what)
 }
@@ -604,6 +614,20 @@ fn meant<H: ApprovalsHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
         return false;
     };
     state.old(since) && began.is_none_or(|(began, _)| began >= since + TOO_SOON)
+}
+
+/// Shows what "Always allow" of `request` covers, or hides it again. The buttons do something else then, so they have to be
+/// read anew.
+fn open_always<H: ApprovalsHost>(s: &mut H, session: &str, request: &str, open: bool, tx: &mut Tx) {
+    if !meant(s, session, tx) {
+        return;
+    }
+    let state = s.approvals_mut();
+    state.always = open.then(|| request.to_owned());
+    // Where it was scrolled to before says nothing.
+    state.ends.remove(&format!("covers-{request}"));
+    state.unread();
+    await_frame(s, tx);
 }
 
 /// Asks to be told when the display shows what is new. Returns whether it had to.
@@ -923,7 +947,7 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         })
     };
     let news: Vec<New> = sessions.iter().filter_map(news).collect();
-    let State { places, rooms, turn, .. } = s.approvals_mut();
+    let State { places, rooms, turn, always, .. } = s.approvals_mut();
     let next = *turn + 1;
     let stays = |session: &String| sessions.iter().any(|(here, _)| here == session);
     places.retain(|session, _| stays(session));
@@ -940,6 +964,10 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         // A session that comes on screen with its text box has nothing new to tell.
         if other || known.map_or(face.is_some(), |known| known.face != face) {
             swapped.push(session.clone());
+        }
+        // What was read of it isn't what would be allowed now.
+        if other || known.is_some_and(|known| known.outdated != outdated) {
+            always.take_if(|open| request.as_ref().is_some_and(|request| request.id == *open));
         }
         changed |= known.is_some() || face.is_some();
         // The next card may fit. The foot tells its place again only when that changes.
@@ -959,6 +987,10 @@ fn places<H: ApprovalsHost>(s: &mut H, sessions: Vec<(String, String)>) -> (bool
         );
         *turn = next;
     }
+    // Out of sight, it would take the next Escape from something else.
+    let is_shown =
+        |open: &str| places.values().any(|one| one.request.as_ref().is_some_and(|request| request.id == open));
+    always.take_if(|open| !is_shown(open));
     (changed, swapped)
 }
 
@@ -1006,6 +1038,7 @@ fn keep_answers<H: ApprovalsHost>(s: &mut H) {
     state.given.retain(|request, _| waits.contains(request));
     state.refused.retain(|request| waits.contains(request));
     state.outdated.retain(|request, _| waits.contains(request));
+    state.always.take_if(|open| !waits.contains(open));
     for (request, mut new) in new {
         // What was typed stays when the harness tells a request anew.
         state.given.remove(&request).into_iter().for_each(|old| new.take_over(old));
@@ -1033,6 +1066,11 @@ fn ask_for_models<H: ApprovalsHost>(s: &mut H) {
 }
 
 /// A key that nothing with the focus took. Returns whether it did something.
-pub fn key<H: ApprovalsHost>(_: &mut H, _: &KeyEvent, _: &mut Tx) -> bool {
-    false
+pub fn key<H: ApprovalsHost>(s: &mut H, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key != Key::Escape || s.approvals_mut().always.take().is_none() {
+        return false;
+    }
+    s.approvals_mut().unread();
+    await_frame(s, tx);
+    true
 }

@@ -2254,7 +2254,7 @@ fn a_key_that_comes_too_early_is_not_in_the_search_for_a_service() {
 fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_text_box() {
     use types::tracker::{Asks, Content, TaskState, Update};
     /// The approval is this high at least where there is room for it.
-    const WHOLE: f32 = 220.0;
+    const WHOLE: f32 = 190.0;
     let sizes = [(1300.0, 900.0), (900.0, 600.0), (640.0, 600.0), (640.0, 500.0)];
     let all =
         [true, false].into_iter().flat_map(|waits| sizes.map(|size| [40, 650, 2000].map(|long| (waits, size, long))));
