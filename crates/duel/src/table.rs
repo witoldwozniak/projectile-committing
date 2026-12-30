@@ -14,6 +14,8 @@ use crate::{DuelHost, bits, task};
 const FEW: usize = 10;
 /// How wide a number and at least a name is.
 const CELL: f32 = 60.0;
+/// "No winner" is longer than the names of the others.
+const LAST_CELL: f32 = 104.0;
 const NAME: f32 = 184.0;
 
 /// How a model did.
@@ -81,7 +83,7 @@ pub fn words<H: DuelHost>(s: &H, model: &ModelChoice) -> Option<String> {
         duels += usize::from(!theirs.is_empty());
         won += usize::from(matches!(verdict, Verdict::Winner(winner) if theirs.contains(&winner)));
     }
-    let few = if duels < FEW { ", which says little" } else { "" };
+    let few = if duels < FEW { ", which isn't much" } else { "" };
     (duels > 0).then(|| format!("won {won} of {}{few}", bits::count(duels, "duel", "duels")))
 }
 
@@ -104,10 +106,13 @@ pub fn view<H: DuelHost>(s: &H) -> El {
         option(Some(kind.clone()), words)
     });
     let options = row().w_full().flex_wrap().gap(space::XS).role("radiogroup").child(all).children(options);
-    let cell = |words: String| row().w(CELL).shrink_by(0.0).justify_end().child(bits::body(look, words));
+    let cell = |(at, words): (usize, String)| {
+        let wide = if at == 4 { LAST_CELL } else { CELL };
+        row().w(wide).shrink_by(0.0).justify_end().child(bits::body(look, words))
+    };
     let line = |name: El, cells: [String; 5]| {
         // Where it is narrow, the numbers go below the name, which stays whole.
-        let cells = row().shrink_by(0.0).children(cells.into_iter().map(cell));
+        let cells = row().shrink_by(0.0).children(cells.into_iter().enumerate().map(cell));
         let name = name.grow(1.0).flex_basis(NAME).min_w(0.0);
         row()
             .w_full()
@@ -120,7 +125,7 @@ pub fn view<H: DuelHost>(s: &H) -> El {
             .child(name)
             .child(cells)
     };
-    let head = ["Duels", "Won", "Tied", "Lost", "None"].map(|words| words.to_owned());
+    let head = ["Duels", "Won", "Tied", "Lost", "No winner"].map(|words| words.to_owned());
     let head = line(bits::note(look, "Model"), head);
     let rows = scores.iter().map(|(model, score)| {
         let name = bits::model(s, model);
@@ -137,14 +142,14 @@ pub fn view<H: DuelHost>(s: &H) -> El {
     });
     let counted = duels - unknown;
     let few = (counted < FEW).then(|| {
-        let words = format!("Only {} stand behind this, which says little.", bits::count(counted, "duel", "duels"));
+        let words = format!("Based on only {}.", bits::count(counted, "duel", "duels"));
         rune::text(words).font(text::SMALL).color(look.waits).wrap()
     });
     let unknown = (unknown > 0).then(|| {
         let words = bits::count(unknown, "duel isn't counted", "duels aren't counted");
-        bits::note(look, format!("{words}, because nobody knows any more which models took part.")).wrap()
+        bits::note(look, format!("{words}, because it isn't known any more which models took part.")).wrap()
     });
-    let about = "None: no attempt in the duel was good enough. A model stands here once for each effort.";
+    let about = "No winner: no attempt in the duel was good enough. A model stands here once for each effort.";
     col()
         .key("duel-table")
         .w_full()

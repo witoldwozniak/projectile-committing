@@ -13,10 +13,8 @@ use crate::{ApprovalsHost, asks, give, usable};
 const QUESTIONS: f32 = 450.0;
 
 /// What stands in the card of a request that a duel holds back, and what stands there when that lasts.
-const HELD: &str = "What it is could tell whose an attempt in your duel is. It is shown by itself as soon as it is known who asks \
-                    and what the models are called.";
-const LASTS: &str = "That takes longer than it should. You can go on waiting, or refuse it here. Then the agent gets a no, and \
-                     nobody has seen what it wanted.";
+const HELD: &str = "Hidden for a moment, because it could give away which model this is in your duel.";
+const LASTS: &str = "This takes longer than it should. You can wait, or reject it without having seen it.";
 
 /// What was picked and written for the questions of a request. Nobody has it yet.
 #[derive(Default)]
@@ -216,12 +214,12 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, questions
         card.add(card::words(look, LASTS));
         let (place, request) = (session.to_owned(), id.to_owned());
         let refuse = move |s: &mut H, tx: &mut Tx| give(s, &place, &request, no.clone(), tx);
-        return card.view::<H>(vec![card::button(look, format!("refuse-{id}"), "Refuse", live.then_some(refuse))]);
+        return card.view::<H>(vec![card::button(look, format!("refuse-{id}"), "Reject", live.then_some(refuse))]);
     }
     let verb = if count == 1 { "asks a question" } else { "asks questions" };
     card.head(s, asks(s, session, request, verb, None));
     if count == 0 {
-        card.add(card::words(look, "It asks for something that this app can't show. Answer it in OpenCode's own app."));
+        card.add(card::words(look, "It asks something that this app can't show. Answer it in OpenCode's own app."));
     } else {
         let all = questions.questions.iter().map(|question| one(s, id, question, given, live));
         let all = col().w_full().shrink_by(0.0).gap(space::L).children(all);
