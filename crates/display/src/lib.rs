@@ -39,6 +39,7 @@ mod tabs;
 #[cfg(not(target_arch = "wasm32"))]
 mod term;
 mod terminals;
+mod texts;
 #[cfg(not(target_arch = "wasm32"))]
 mod web;
 // The browser and the terminal need the computer. The phone gets a note in their place.
@@ -884,7 +885,7 @@ pub fn hear_tracker<H: DisplayHost>(_: &mut H, _: &tracker::Update, _: &mut Tx) 
 /// Runs before each frame. Returns whether something changed that is drawn.
 pub fn poll<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
     shown::note(s);
-    let changed = prepare(s, tx);
+    let changed = changes::poll(s) | prepare(s, tx);
     // After the terminals were attached to.
     opened::poll(s, tx);
     shown::keep(s);
