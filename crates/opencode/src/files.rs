@@ -613,7 +613,8 @@ fn terminal(info: &Value) -> Terminal {
     let text = |key: &str| info[key].as_str().unwrap_or_default().to_owned();
     let runs = info["status"] == "running";
     let program = info["foregroundProcess"].as_str().filter(|_| runs && !is_shell(info)).map(str::to_owned);
-    Terminal { id: text("id"), name: name_of(info), folder: text("cwd"), program, runs }
+    let named = info["userTitle"].is_string();
+    Terminal { id: text("id"), name: name_of(info), named, folder: text("cwd"), program, runs }
 }
 
 async fn terminals(server: &Server, shared: &Shared, ticket: Option<Ticket>, session: String) -> Vec<Heard> {
@@ -675,7 +676,10 @@ mod tests {
             let found = terminal(&info(status, program));
             assert_eq!((found.program.as_deref(), found.runs), wanted, "{status}");
             assert_eq!((&*found.id, &*found.name, &*found.folder), ("pty_1", "Terminal 1", "/work"));
+            assert!(found.named);
         }
+        let says_so = json!({"id": "pty_2", "title": "Terminal 1", "status": "running"});
+        assert_eq!((&*terminal(&says_so).name, terminal(&says_so).named), ("Terminal 1", false));
     }
 
     #[test]

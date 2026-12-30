@@ -34,6 +34,8 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 - An agent that takes a task up itself right after your start can choose or replace its role, model and place without a
   warning, such as the project's own folder in place of a worktree. The same goes for a task that was taken up while no
   window was open. Its rights, its goal and its check are always said beside the buttons to start and to stop it.
+- Where an agent runs commands without a question, an attempt in a duel can also write into the worktrees of the others. The
+  comparison shows that as the work of the one whose worktree it is, and nothing says so.
 
 ## The display
 

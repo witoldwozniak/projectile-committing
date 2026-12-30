@@ -317,7 +317,11 @@ test("only what the phone needs is passed on", async () => {
 	// A new worktree is made of a checkout that OpenCode knows, and nothing else in the call names a place.
 	for (const body of [{ from: "/etc" }, {}, { from: world.project, directory: "/etc" }]) expect([body, (await ask("POST", "/api/worktree", { projectID: "x", ...body })).status]).toEqual([body, 403])
 	// A call for files says which folder it means: OpenCode would take the one that it was started in.
-	for (const path of ["/api/fs/list", "/api/fs/find?query=lamp", "/api/fs/read/notes.md", "/api/vcs/diff?mode=working"]) expect([path, (await ask("GET", path)).status]).toEqual([path, 403])
+	for (const path of ["/api/fs/list", "/api/fs/find?query=lamp", "/api/fs/read/notes.md", "/api/vcs/diff?mode=working", "/api/vcs"]) expect([path, (await ask("GET", path)).status]).toEqual([path, 403])
+	expect((await ask("POST", "/api/rpc/projectile-committing.setups/repository", { input: {} })).status).toBe(403)
+	// Without these a folder where nothing changed would show an error.
+	for (const path of ["/api/vcs/diff?mode=working&", "/api/vcs?"]) expect([path, (await ask("GET", `${path}location%5Bdirectory%5D=${inside}`)).status]).toEqual([path, 200])
+	expect((await ask("POST", `/api/rpc/projectile-committing.setups/repository?location%5Bdirectory%5D=${inside}`, { input: {} })).status).not.toBe(403)
 	expect((await ask("POST", "/api/experimental/fs/watch", { path: "notes.md" })).status).toBe(403)
 	// Nor does it open a web page or a terminal on the computer.
 	const show = (item: unknown) => ask("POST", `/api/rpc/command-center.canvas/show?location%5Bdirectory%5D=${inside}`, { input: { session, item, beside: false } })

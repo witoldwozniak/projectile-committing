@@ -99,7 +99,9 @@ fn a_problem_goes_once_it_is_solved_in_another_way() {
         hear(s, Tell::Ended { id: "programs".into(), problem: Some("It couldn't install them.".into()) });
     });
     drawn.frame(0.1);
-    assert!(words(&mut drawn).contains("couldn't install") && drawn.find("setup-says-programs").is_some());
+    let said = words(&mut drawn);
+    assert!(said.contains("couldn't install") && said.contains("Try again"), "{said}");
+    assert!(drawn.find("setup-says-programs").is_some());
     drawn.update(|s, _| hear(s, there()));
     drawn.frame(0.1);
     assert!(!words(&mut drawn).contains("couldn't install") && drawn.find("setup-says-programs").is_none());

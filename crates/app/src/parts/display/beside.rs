@@ -1345,9 +1345,9 @@ fn the_keyboard_never_leaves_a_dialog() {
     assert_eq!(text(&drawn, HERE), "");
 }
 
-/// Agents hear that somebody types in a chat on the display, also on the card in it, and not when it is in the main one.
+/// Agents hear that somebody is in a chat on the display, also on the card in it, and not when it is in the main one.
 #[test]
-fn agents_hear_in_which_tab_somebody_types() {
+fn agents_hear_in_which_tab_somebody_is() {
     let (mut drawn, asked) = window(THERE, "/work");
     let told = |drawn: &mut Runtime<App>| {
         let asked = asked.take(&drawn.state.agents).into_iter().filter(|asked| asked.contains(" typing "));
@@ -1355,16 +1355,18 @@ fn agents_hear_in_which_tab_somebody_types() {
     };
     click(&mut drawn, &in_text_box(HERE));
     write(&mut drawn, "one");
-    click(&mut drawn, &in_text_box(THERE));
     assert_eq!(told(&mut drawn), []);
-    write(&mut drawn, "Hel");
-    write(&mut drawn, "lo");
+    click(&mut drawn, &in_text_box(THERE));
     assert_eq!(told(&mut drawn), [(true, false)]);
+    write(&mut drawn, "Hello");
     press(&mut drawn, Key::Enter);
-    assert_eq!(told(&mut drawn), [(true, true)], "it is sent");
     event(&mut drawn, THERE, "permission.asked", approval(THERE));
     write(&mut drawn, "And");
-    assert_eq!(told(&mut drawn), [(true, false)]);
+    assert_eq!(told(&mut drawn), [], "they are still there");
+    event(&mut drawn, THERE, "permission.replied", json!({"requestID": format!("per_{THERE}")}));
+    press(&mut drawn, Key::Enter);
+    click(&mut drawn, &in_text_box(HERE));
+    assert_eq!(told(&mut drawn), [(true, true)], "all is sent, and they left");
 }
 
 /// The conversation was deleted while the window had room for the display only.
@@ -2521,8 +2523,13 @@ fn a_command_for_a_new_terminal_is_no_message_to_the_agent() {
     assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("draft".into(), String::new()));
     let tab = json!({"id": "7", "item": {"kind": "terminal", "name": "Terminal 1"}, "by": "user", "shown": 8});
     canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [tab]}]));
-    let one =
-        types::agents::Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true, ..Default::default() };
+    let one = types::agents::Terminal {
+        id: "pty_1".into(),
+        name: "Terminal 1".into(),
+        named: true,
+        runs: true,
+        ..Default::default()
+    };
     let update = types::Update::Terminals { session: HERE.into(), terminals: vec![one] };
     drawn.update(|s, tx| {
         s.store.apply(update.clone());
@@ -2549,8 +2556,13 @@ fn what_an_agent_opens_never_takes_the_keyboard() {
     let mut drawn = as_it_runs(THERE);
     clicks(&mut drawn, &in_text_box(HERE));
     types(&mut drawn, "one");
-    let one =
-        types::agents::Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true, ..Default::default() };
+    let one = types::agents::Terminal {
+        id: "pty_1".into(),
+        name: "Terminal 1".into(),
+        named: true,
+        runs: true,
+        ..Default::default()
+    };
     let update = types::Update::Terminals { session: HERE.into(), terminals: vec![one] };
     drawn.update(|s, tx| {
         s.store.apply(update.clone());
@@ -2765,4 +2777,17 @@ fn no_letter_slips_through_when_a_terminal_goes() {
         _ = drawn.frame(1.0 / 60.0);
         goes_nowhere(&mut drawn, &asked, &format!("{first:?}, {wait} frames later"));
     }
+}
+
+/// The agent closes the tab while they are at a prompt. It stays, and so does the keyboard.
+#[test]
+fn a_tab_that_its_agent_closed_keeps_the_keyboard() {
+    let (mut drawn, _) = in_terminal();
+    let mut sides = terminal_tab("7", 1);
+    sides[0]["tabs"][0]["closed"] = true.into();
+    canvas(&mut drawn, 9, sides);
+    frames(&mut drawn);
+    assert!(host::words(&mut drawn).contains("The agent closed this."));
+    let keyboard = has_keyboard(&drawn);
+    assert!(keyboard.as_ref().is_some_and(|(path, _)| path.ends_with("terminal-pty_1")), "{keyboard:?}");
 }
