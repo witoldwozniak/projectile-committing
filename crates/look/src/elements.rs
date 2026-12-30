@@ -1,6 +1,5 @@
 use rune::{Color, El, Icon, LinkPaint, Span, col, el, icon, row};
 use rune_kit::Markdown;
-use rune_theme_opencode::icons;
 
 use crate::{Look, Tint, corner, letters, size, space, text};
 
@@ -191,9 +190,10 @@ pub enum Mark {
 impl Mark {
     pub const ALL: [Mark; 5] = [Mark::Waits, Mark::Works, Mark::Done, Mark::Failed, Mark::Quiet];
 
-    /// The sign before its word. What ended well has one, so that it differs from the rest without a color.
-    pub fn sign(self) -> Option<&'static Icon> {
-        (self == Mark::Done).then_some(&icons::CHECK_SMALL)
+    /// The sign before its word. What ended well has one, so that it differs from the rest without a color. It is a letter
+    /// of the font and stands in the same text as the word, so whoever draws it still says how the words break.
+    pub fn sign(self) -> Option<char> {
+        (self == Mark::Done).then_some('\u{2713}')
     }
 }
 
@@ -209,17 +209,14 @@ impl Look {
     }
 }
 
+/// The word of a state in its color, with its sign. It is one text that doesn't break: add `wrap` or `truncate` for
+/// another way.
 pub fn mark(look: &Look, mark: Mark, words: &str) -> El {
-    let color = look.state(mark);
-    let said = rune::text(words.to_owned()).font(text::SMALL).color(color);
-    match mark.sign().filter(|_| !words.is_empty()) {
-        Some(sign) => row()
-            .items_center()
-            .gap(space::XS)
-            .child(icon(sign, size::ARROW).color(color).shrink_by(0.0))
-            .child(said.truncate().shrink().min_w(0.0)),
-        None => said.nowrap(),
-    }
+    let said = match mark.sign().filter(|_| !words.is_empty()) {
+        Some(sign) => format!("{sign} {words}"),
+        None => words.to_owned(),
+    };
+    rune::text(said).font(text::SMALL).color(look.state(mark)).nowrap()
 }
 
 /// The small word behind a name that says where it belongs, such as the project of a task. It is quiet: [`badge`] is for

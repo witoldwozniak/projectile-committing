@@ -365,6 +365,42 @@ mod tests {
         }
     }
 
+    /// The word of a state with its sign is one text, so whoever draws it says how it breaks: a sentence wraps where it
+    /// is asked to, and a short word beside a long name is never cut.
+    #[test]
+    fn a_state_with_a_sign_breaks_as_its_place_says() {
+        const SENTENCE: &str = "Allowed. Its variables are in every command.";
+        const NAME: &str = "a-thread-with-a-name-that-is-much-longer-than-its-row";
+        fn view(_: &(), _: &mut rune::Cx<()>) -> rune::El {
+            let look = Look::dark();
+            let wraps = mark(&look, Mark::Done, SENTENCE).wrap().shrink().min_w(0.0);
+            let name = rune::text(NAME).font(text::BODY).truncate().grow(1.0).min_w(0.0);
+            let beside = rune::row().w_full().child(name).child(mark(&look, Mark::Done, "done"));
+            let alone = rune::row().child(mark(&look, Mark::Done, "done"));
+            rune::col().w(200.0).child(rune::row().w_full().child(wraps)).child(beside).child(alone)
+        }
+        let size = (200.0, 400.0);
+        let spec = rune::AppSpec { fonts: FONTS, families: FAMILIES, ..rune::AppSpec::new("test", size, || (), view) };
+        let mut drawn = spec.with_state(()).headless_runtime(size, rune::Env::new(true, 1.0));
+        drawn.frame(0.0);
+        let all = drawn.elements();
+        let rects = |words: &str| -> Vec<[f32; 4]> {
+            all.iter().filter(|one| one.text.as_deref() == Some(words)).map(|one| one.rect).collect()
+        };
+        let [[_, _, wide, high]] = rects(&format!("\u{2713} {SENTENCE}"))[..] else {
+            panic!("the sentence is drawn once")
+        };
+        assert!(wide <= 200.0 && high >= 2.0 * text::SMALL.line_height, "it wraps: {wide} x {high}");
+        let [beside, alone] = rects("\u{2713} done")[..] else { panic!("the word is drawn twice") };
+        assert!(
+            alone[2] > 30.0 && beside[2] == alone[2],
+            "beside a long name it has {}, alone {}",
+            beside[2],
+            alone[2]
+        );
+        assert!(beside[0] + beside[2] <= 200.0, "it ends at {}", beside[0] + beside[2]);
+    }
+
     /// What needs the user is found at a glance, and the quiet states can still be read. The red of what failed is the
     /// one of every error, and isn't measured here: on a selected row of the lighter set it has less than 3.
     #[test]

@@ -632,7 +632,7 @@ fn view_entry<H: ProjectsHost>(s: &H, entry: &Entry) -> El {
     let told = bits::note(look, told).max_lines(2).grow(1.0).shrink().min_w(0.0);
     let state = look::mark(look, tells_state(how), word(how)).shrink_by(0.0);
     let person = (!own && !is_duel).then_some(person);
-    let below = row().w_full().items_start().gap(space::S).child(state).children(person).child(told).children(steps);
+    let below = row().w_full().items_baseline().gap(space::S).child(state).children(person).child(told).children(steps);
     let mark = el().size(8.0, 8.0).radius(4.0).mt(6.0).shrink_by(0.0).fill(look.state(tells_state(how)));
     let words = col().grow(1.0).min_w(0.0).gap(2.0).child(head).child(below);
     let line = leads(s, last, format!("entry-{}", entry.key), &says)
