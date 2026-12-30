@@ -3276,6 +3276,15 @@ fn a_saved_file_keeps_its_rights_and_its_links() {
     std::fs::set_permissions(at(&live, "a.sh"), std::fs::Permissions::from_mode(0o750)).unwrap();
     symlink("docs/there.md", at(&live, "link.md")).unwrap();
     std::fs::hard_link(at(&live, "twin.md"), at(&live, "other twin.md")).unwrap();
+    // What programs note on a file, such as a color. Python is on every computer that runs this.
+    #[cfg(target_os = "linux")]
+    let noted = |live: &Live, code: &str| {
+        let ran =
+            std::process::Command::new("python3").args(["-I", "-c", code]).arg(at(live, "a.sh")).output().unwrap();
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    #[cfg(target_os = "linux")]
+    noted(&live, "import os, sys; os.setxattr(sys.argv[1], 'user.color', b'red')");
     let directory = live.folder();
     for path in ["a.sh", "link.md", "twin.md", odd] {
         let watch = live.send(Command::Watch { directory: directory.clone(), path: path.into() });
@@ -3296,6 +3305,8 @@ fn a_saved_file_keeps_its_rights_and_its_links() {
         }
     }
     assert_eq!(std::fs::metadata(at(&live, "a.sh")).unwrap().mode() & 0o777, 0o750);
+    #[cfg(target_os = "linux")]
+    assert_eq!(noted(&live, "import os, sys; print(os.getxattr(sys.argv[1], 'user.color'))"), "b'red'\n");
     assert!(std::fs::symlink_metadata(at(&live, "link.md")).unwrap().is_symlink());
     assert_eq!(std::fs::read_to_string(at(&live, "docs/there.md")).unwrap(), "newer\n");
     assert_eq!(std::fs::read_to_string(at(&live, "other twin.md")).unwrap(), "newer\n", "both names have it");
