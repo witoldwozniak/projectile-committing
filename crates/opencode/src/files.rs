@@ -225,7 +225,7 @@ async fn read(server: &Server, shared: &Shared, ticket: Ticket, what: What) -> R
         What::Within { directory, path } => {
             let input = json!({ "path": path, "whole": true });
             let answer = display::ask(display::SETUPS, server, &directory, "within", &input).await;
-            let answer = answer.map_err(|error| match display::refusal(&error) {
+            let answer = answer.map_err(|error| match display::refusal(&error, &directory) {
                 types::agents::DisplayRefusal::NoPlugin => Refusal::Failed(
                     "The app can't look into it here. Start the app again, and if that doesn't help, install it anew."
                         .into(),
