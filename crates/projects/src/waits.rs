@@ -1,17 +1,17 @@
 //! Everything that waits for the user, in one place. Home lists it, and the number on its icon and the summary of the
 //! timeline count the same, so nothing can wait without being seen.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use host::Place;
 use look::{size, space, text};
-use rune::{El, Tx, col};
+use rune::{El, Side, Tx, col};
 use types::blind;
 use types::tracker::{Author, Content, Duel, Record, Task, TaskState};
 use types::{Ask, Deleted, Draft, Request, Session, State as Doing, UsedUpBy};
 
 use crate::bits::count;
-use crate::{ProjectsHost, asks, bits, doing, icons, notes};
+use crate::{ProjectsHost, asks, bits, doing, home, icons, menu, notes};
 
 pub enum Waiting<'a> {
     /// An approval or a question of an agent.
@@ -174,14 +174,34 @@ pub fn duels<H: ProjectsHost>(s: &H) -> Vec<Waiting<'_>> {
 
 /// The task that waits for an answer of the user in the conversation `session` of its Worker. That has a text box for as long.
 pub fn answers<'a, H: ProjectsHost>(s: &'a H, session: &str) -> Option<&'a Record> {
-    // Only a thread has none otherwise, and looking through all records takes long.
-    s.store().family.parent(session)?;
+    // Looking through all records takes long. A Worker that the user started on Home stands under no other conversation, and
+    // is known by what it waits for.
+    if s.store().family.parent(session).is_none() && !asks::asking(s).contains(session) {
+        return None;
+    }
     if s.store().works(session) {
         return None;
     }
     let mut waiting = asks::waiting(s).into_iter();
     let here = waiting.find(|(_, task, waits)| *waits != asks::Waits::Word && task.session.as_deref() == Some(session));
     here.map(|(record, ..)| record)
+}
+
+/// The tasks that stand under "Needs you", by their ids.
+pub fn tasks_above<H: ProjectsHost>(s: &H) -> HashSet<&str> {
+    let tasks = tasks(s).into_iter().flat_map(|waiting| match waiting {
+        Waiting::Word(record, _) | Waiting::Talk(record, ..) => vec![&*record.id],
+        Waiting::Proposals(_, tasks) => tasks.into_iter().map(|(record, _)| &*record.id).collect(),
+        // Duels have a section of their own, and the others are no tasks.
+        Waiting::Duel(..)
+        | Waiting::Request(_)
+        | Waiting::UsedUp(_)
+        | Waiting::Restart(_)
+        | Waiting::Note(_)
+        | Waiting::Moved(..)
+        | Waiting::Left(..) => Vec::new(),
+    });
+    tasks.collect()
 }
 
 pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
@@ -215,7 +235,9 @@ pub fn row<H: ProjectsHost>(s: &H, waiting: &Waiting) -> El {
         Waiting::Proposals(agent, tasks) => asks::proposals(s, agent, tasks),
         Waiting::Talk(record, task, session) => {
             let place = Place::Session((*session).to_owned());
-            line(s, &record.id, of(session), task.goal.clone(), asks::question(s, record), place)
+            let line = line(s, &record.id, of(session), task.goal.clone(), asks::question(s, record), place);
+            let line = line.child(home::more::<H>(s.look(), record, &task.goal));
+            menu::opens::<H>(line, menu::Of::Task(record.id.clone()), format!("more-{}", record.id), Side::Bottom)
         }
         Waiting::Moved(draft, was_in) => {
             let home = Some(store.projects.around(&draft.directory));

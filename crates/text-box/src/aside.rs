@@ -77,10 +77,14 @@ pub(crate) fn put<H: TextBoxHost>(s: &mut H, session: &str) {
     if !ready(s, session) {
         return;
     }
-    let written = s.text_box().draft(session).expect("it is ready").written();
+    let mut written = s.text_box().draft(session).expect("it is ready").written();
     if written.is_empty() {
         return;
     }
+    if let Err(why) = keep::store(s, written.files.iter_mut()) {
+        return s.say(why);
+    }
+    keep::lighter(written.files.iter_mut().filter(|file| file.stored.0.is_some()));
     let size: usize = written.files.iter().filter_map(|file| file.data.as_ref()).map(String::len).sum();
     if size > MOST {
         return s.say("The files are too large to be saved with a draft. Remove them first.".into());
@@ -97,9 +101,12 @@ pub(crate) fn bring_back<H: TextBoxHost>(s: &mut H, session: &str, name: &str) {
         return;
     }
     match keep::take_aside(s, name) {
-        Ok(Some(back)) => {
+        Ok(Some((back, lost))) => {
             let draft = s.text_box_mut().draft_mut(session).expect("it is ready");
             draft.bring(back).expect("it is ready");
+            if !lost.is_empty() {
+                s.say(keep::missing(&lost));
+            }
         }
         // Another text box took it since the list was drawn.
         Ok(None) => {}

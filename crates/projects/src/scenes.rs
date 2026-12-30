@@ -153,6 +153,9 @@ pub fn scenes() -> Vec<Scene> {
         ),
         Scene::new("projects/proposals", "Many tasks that one agent proposes", (1300.0, 620.0), proposals, draw),
         Scene::new("projects/moved", "Words of a conversation that was deleted", (1300.0, 700.0), moved, draw),
+        Scene::new("projects/happened", "What happened in a night", (1000.0, 620.0), morning, happened),
+        Scene::new("projects/earlier", "What happened in a night, and before", (1000.0, 620.0), earlier, happened),
+        Scene::new("projects/next", "What needs the user next, after an answer", (1300.0, 420.0), next_one, draw),
         Scene::new("projects/new-task", "The dialog for a new task", (1100.0, 720.0), new_task, draw),
         Scene::new("projects/task", "Tasks that ended, one with all its details", (1300.0, 1100.0), opened, draw),
         Scene::new("projects/task-phone", "The same on a phone", (390.0, 1100.0), opened, page),
@@ -493,6 +496,129 @@ pub(crate) fn question() -> Note {
 const GIVES: &str = "This task gives everything without asking, in a separate copy (Git worktree), and an agent wrote that or may have \
     changed it. When it was last known to be your own word, it gave edits without asking, in a separate copy (Git worktree). Start it \
     again if you want it like that.";
+
+/// A morning with a task that is done, one that failed, and a duel that was decided.
+pub(crate) fn morning(look: Look) -> Window {
+    let mut stage = work(look);
+    let now = stage.now;
+    let mut keep = |id: &str, by: tracker::Author, content: tracker::Content| {
+        let record = Box::new(tracker::sample(id, by, now - bits::MINUTE, content));
+        stage.hear_tracker(tracker::Update::Record(record));
+    };
+    let agent = |id: &str| tracker::Author::Agent(id.into());
+    let task = |goal: &str, session: &str, state, model: Option<&str>| {
+        let model = model.map(|id| types::ModelChoice { provider: "pond".into(), id: id.into(), effort: None });
+        tracker::Content::Task(Box::new(tracker::Task {
+            project: "project_lighthouse".into(),
+            issue: None,
+            goal: goal.into(),
+            agent: Some("builder".into()),
+            model,
+            permissions: None,
+            place: types::agents::Place::Folder("/work/lighthouse".into()),
+            check: "The tests pass.".into(),
+            state,
+            session: Some(session.into()),
+            commits: Vec::new(),
+            pull_requests: Vec::new(),
+            position: 90.0,
+        }))
+    };
+    let event = |task: &str, by: &str, what, text: String, why: Option<&str>, before: i64| {
+        let event = tracker::Event {
+            project: "project_lighthouse".into(),
+            task: Some(task.into()),
+            who: agent(by),
+            what,
+            text,
+            why: why.map(str::to_owned),
+            asks: None,
+            leads_to: None,
+            at: now - before * bits::MINUTE,
+        };
+        tracker::Content::Event(event)
+    };
+    use tracker::{Happened, TaskState};
+    let lamp = "Make the harbor lamp brighter, so that ships see it from the outer buoy";
+    let bell = "Replace the parser for the bell schedule, which fails on leap days";
+    keep("task_lamp", agent("ses_land"), task(lamp, "ses_land", TaskState::Done, None));
+    keep("task_bell", agent("ses_first_room"), task(bell, "ses_first_room", TaskState::Failed, None));
+    let done = format!(
+        "{lamp}: The lamp is twice as bright now. I left the timer as it was, because it belongs to another file."
+    );
+    keep(
+        "event_lamp_1",
+        agent("ses_land"),
+        event("task_lamp", "ses_land", Happened::Started, format!("Started: {lamp}"), None, 50),
+    );
+    keep(
+        "event_lamp_2",
+        agent("ses_land"),
+        event("task_lamp", "ses_land", Happened::Finished, done, Some("I ran the tests: 14 pass."), 4),
+    );
+    let failed = format!("{bell}: The schedule comes from a program that isn't in this repository.");
+    keep(
+        "event_bell",
+        agent("ses_first_room"),
+        event("task_bell", "ses_first_room", Happened::Failed, failed, None, 6),
+    );
+    let goal = "Light the lamp in the tower";
+    let given = task(goal, "", TaskState::Done, None);
+    keep("task_given", tracker::Author::User, given);
+    let attempts = ["heron", "wagtail", "osprey"];
+    for (at, model) in attempts.into_iter().enumerate() {
+        let state = if at == 0 { TaskState::Done } else { TaskState::Failed };
+        let (id, session) = (format!("task_try_{at}"), format!("ses_duel_{at}"));
+        keep(&id, tracker::Author::User, task(goal, &session, state, Some(model)));
+        let what = if at == 0 { Happened::Finished } else { Happened::Failed };
+        let ends = event(&id, &session, what, format!("{goal}: It is lit."), None, 9);
+        keep(&format!("event_try_{at}"), agent("tasks"), ends);
+        let was = format!("Attempt {} was pond/{model}", types::blind::letter(at));
+        let was = event(&id, "ses_land", Happened::Decided, was, Some("It took less than a minute."), 3);
+        keep(&format!("event_was_{at}"), agent("tasks"), was);
+    }
+    let duel = tracker::Duel {
+        project: "project_lighthouse".into(),
+        task: "task_given".into(),
+        attempts: (0..3).map(|at| format!("task_try_{at}")).collect(),
+        kind_of_work: "other".into(),
+        choice: Some(tracker::Verdict::Winner("task_try_0".into())),
+    };
+    keep("duel_lamp", tracker::Author::User, tracker::Content::Duel(duel));
+    stage
+}
+
+/// Something was answered here, and two more wait elsewhere.
+fn next_one(look: Look) -> Window {
+    let mut stage = project(look);
+    for (id, session) in [("per_garden", "ses_garden"), ("per_more", "ses_garden")] {
+        let approval = recordings::approval();
+        stage.hear(Update::Asked(types::Request { id: id.into(), session: Some(session.into()), ..approval }));
+    }
+    stage.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
+    let tx = &mut Tx::default();
+    poll(&mut stage, tx);
+    let here = stage.store.requests().iter().filter(|request| request.session.as_deref() != Some("ses_garden"));
+    let here: Vec<String> = here.map(|request| request.id.clone()).collect();
+    here.into_iter().for_each(|request| stage.hear(Update::Answered(request)));
+    poll(&mut stage, tx);
+    stage
+}
+
+/// The same, without what stands above it on Home.
+/// The user looked after the first of it, and wants to see that again.
+fn earlier(look: Look) -> Window {
+    let mut stage = morning(look);
+    let (last, line) = (stage.now, stage.now - 5 * bits::MINUTE);
+    keep(&mut stage, |kept| (kept.timeline.last, kept.timeline.line) = (last, line));
+    stage.part.timeline.show_all();
+    stage
+}
+
+fn happened(s: &Window, _: &mut Cx<Window>) -> El {
+    let page = timeline::view(s).expect("something happened");
+    col().w_full().h_full().fill(s.look.chat).padding(look::space::XL).child(page)
+}
 
 /// The dialog for a new task.
 fn new_task(look: Look) -> Window {
@@ -841,7 +967,8 @@ pub(crate) fn draw(s: &Window, cx: &mut Cx<Window>) -> El {
             };
             let alone = room < BOTH;
             let to_display = alone.then_some((|_, _| {}) as fn(&mut Window, &mut Tx));
-            let chat = col().child(heading(s, &session, to_display, !alone)).child(empty("The chat")).child(foot);
+            let chat = col().child(heading(s, &session, to_display, !alone)).child(empty("The chat"));
+            let chat = chat.children(next_line(s, &session)).child(foot);
             let chat = chat.h_full();
             if alone { chat } else { columns(s, room, chat, empty("The display")) }
         }
