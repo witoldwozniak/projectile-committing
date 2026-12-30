@@ -1576,7 +1576,7 @@ fn a_refused_first_message_says_why_although_its_conversation_goes() {
         };
         answers.send(answer).unwrap();
         let data = json!({"sessionID": ROOT});
-        events.send(Incoming::Event { ty: "session.deleted".into(), data: data.into() }).unwrap();
+        events.send(Incoming::Event { ty: "session.deleted".into(), data }).unwrap();
         let news = code.poll();
         let back: Vec<&Refusal> = news
             .iter()
