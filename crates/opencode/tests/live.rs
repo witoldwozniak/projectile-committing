@@ -878,7 +878,7 @@ fn each_permission_mode_asks_for_what_it_should() {
         {"text": "Done."},
     ]);
     for (mode, asks) in [
-        (PermissionMode::AskFirst, &["read", "edit", "shell"][..]),
+        (PermissionMode::AskFirst, &["edit", "shell"][..]),
         (PermissionMode::AcceptEdits, &["shell"]),
         (PermissionMode::FullAccess, &[]),
     ] {
@@ -2705,6 +2705,72 @@ fn files_are_found_read_written_and_watched() {
     use types::ChangeKind::{Added, Modified};
     assert_eq!(found, [("docs/a b.md", Modified, 1, 1), ("new/one.md", Added, 1, 0)]);
     assert!(changes[0].patch.as_ref().unwrap().contains("-Old\n+Newer"));
+}
+
+/// An empty list of the server says nothing by itself. The plugin knows the reason.
+#[test]
+fn nothing_changed_is_only_said_when_somebody_could_look() {
+    use types::agents::Since;
+    let mut live = Live::start(&json!({"rules": []}), "project", &[("notes.md", "# Notes\n")]);
+    let home = live.project.parent().unwrap().to_owned();
+    let git = |folder: &std::path::Path, words: &[&str]| {
+        let who = ["-c", "user.name=A", "-c", "user.email=a@example.com"];
+        let ran = std::process::Command::new("git").args(who).args(words).current_dir(folder).output().unwrap();
+        assert!(ran.status.success(), "{words:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    };
+    let make = |name: &str| {
+        let folder = home.join(name);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("a.md"), "one\n").unwrap();
+        git(&folder, &["init", "-q"]);
+        git(&folder, &["add", "-A"]);
+        git(&folder, &["commit", "-qm", "Begin"]);
+        folder
+    };
+    let look = |live: &mut Live, folder: &std::path::Path| {
+        let directory = folder.to_str().unwrap().to_owned();
+        let ticket = live.send(Command::Changes { directory, since: Since::LastCommit });
+        match live.answer(ticket) {
+            Update::Changes { changes, .. } => Ok(changes.len()),
+            Update::Refused { why, .. } => Err(why.words().to_owned()),
+            other => panic!("{other:?}"),
+        }
+    };
+    let plain = home.join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    for (name, plugin) in [("without", false), ("with", true)] {
+        if plugin {
+            let plugins = home.join(".config/opencode/plugins");
+            std::fs::create_dir_all(&plugins).unwrap();
+            let plugin = concat!(env!("CARGO_MANIFEST_DIR"), "/../../team/config/setups/index.ts");
+            std::fs::write(plugins.join("setups.ts"), format!("export {{ default }} from {plugin:?}\n")).unwrap();
+            live.stop_server();
+            live.start_server();
+            live.new_window();
+            live.until("the connection", |live| live.told.iter().any(|told| told.update == Update::Connected));
+        }
+        let changed = make(name);
+        std::fs::write(changed.join("a.md"), "two\n").unwrap();
+        assert_eq!(look(&mut live, &changed), Ok(1), "also at the first look, {name} the plugin");
+        std::fs::write(changed.join("a.md"), "one\n").unwrap();
+        assert_eq!(look(&mut live, &changed), Ok(0));
+        let why = look(&mut live, &plain).unwrap_err();
+        let ends = if plugin { "has no Git, so changes can't be shown." } else { "says why." };
+        assert!(why.ends_with(ends), "{why}");
+    }
+    let clean = make("clean");
+    assert_eq!(look(&mut live, &clean), Ok(0));
+    std::fs::write(clean.join(".git/config"), "[x\n").unwrap();
+    let why = look(&mut live, &clean).unwrap_err();
+    assert!(why.contains("bad config"), "{why}");
+    std::fs::write(clean.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+    std::fs::write(clean.join("a.md"), "two\n").unwrap();
+    assert_eq!(look(&mut live, &clean), Ok(1), "once it is put right");
+    let moves = make("moves");
+    assert_eq!(look(&mut live, &moves), Ok(0));
+    std::fs::rename(&moves, home.join("moved")).unwrap();
+    let why = look(&mut live, &moves).unwrap_err();
+    assert!(why.ends_with("isn't there any more."), "{why}");
 }
 
 #[test]
