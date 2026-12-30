@@ -12,6 +12,9 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   change to them. A conversation without a mode lets an agent change them, and an edit tells whether the text that it replaces
   is in them. "Always allow" for another file doesn't free them, except in "ask first". Whoever has secrets in
   such a file picks "ask first", and no "Always allow" for reading, editing or searching there.
+- A secret is hidden in what commands and tools print as it is, reversed, as hex, with percent or JSON escapes, and as Base64 or
+  Base32. In any other form it shows, also in pieces with something between them. Of one that a hex dump breaks into lines, a piece of up to five letters at the beginning
+  or the end can show. A secret of fewer than seven letters isn't found in Base64 and Base32, and one of fewer than four isn't in hex.
 - A question from a tool that belongs to no conversation, which a few MCP servers ask, is missed when it was asked
   before the window opened, in a project where no agent runs. Opening the project shows it.
 - An approval shows the command and the change as OpenCode gives them. When another plugin of yours took a part out of a
