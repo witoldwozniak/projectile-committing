@@ -12,6 +12,10 @@ export function inFront(env: Record<string, string | undefined>) {
 	return { ...env, PATH: [FOLDER, env.PATH].filter(Boolean).join(":") }
 }
 
+/** `command`, which starts the server, with the number of its process in its variables: a shell keeps its number for what takes
+ * its place. The name doesn't begin like our other variables, because `hold` keeps those from what the server starts. */
+export const started = (command: string[]) => ["/bin/sh", "-c", 'GIT_FRONT_SERVER=$$ exec "$@"', "sh", ...command]
+
 /** The `PATH` as it was before, for commands of agents and of the project. */
 export const withoutFront = (path: string) => path.split(":").filter((folder) => folder !== FOLDER).join(":")
 

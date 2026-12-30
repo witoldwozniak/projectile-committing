@@ -6,7 +6,7 @@ import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, r
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Rule as Answers, standIn, type Turn } from "../../../dev/model.ts"
-import { inFront } from "../../front/front.ts"
+import { inFront, started } from "../../front/front.ts"
 import { mustRun, onFreePort } from "../../test-port.ts"
 import { marked, TOKEN } from "./ours.ts"
 import type { Rule } from "./tracker.ts"
@@ -157,7 +157,7 @@ export class Server {
 
 	async #serveOn(port: number, ours: boolean) {
 		this.#url = `http://127.0.0.1:${port}`
-		this.#process = Bun.spawn([join(import.meta.dir, "../../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", ...(this.#service ? ["--service"] : []), "--print-logs", "--port", String(port)], {
+		this.#process = Bun.spawn(started([join(import.meta.dir, "../../node_modules/@opencode/cli-linux-x64/bin/opencode"), "serve", ...(this.#service ? ["--service"] : []), "--print-logs", "--port", String(port)]), {
 			cwd: this.home,
 			env: inFront({
 				PATH: `${join(this.home, "bin")}:${process.env.PATH}`,

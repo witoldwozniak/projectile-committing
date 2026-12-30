@@ -12,11 +12,13 @@ done
 unset IFS
 [[ $real ]] || { echo "git: there is no Git on the PATH" >&2; exit 127; }
 
-# The server starts it itself. In a terminal of the server, a shell can put Git in its own place, which looks the same.
-# Commands of agents don't have this folder on their `PATH`. A plugin of ours says that it is ours, because `flock` can stand
-# between them.
-server=$here/../node_modules/@opencode/cli-linux-x64/bin/opencode
-[[ $PROJECTILE_COMMITTING_FRONT == 1 || (! $OPENCODE_TERMINAL && /proc/$PPID/exe -ef $server) ]] || exec "$real" "$@"
+# The server is the parent of what it starts itself, and `started` in front.ts wrote down its number. Nothing in /proc is asked:
+# the server may keep that from others. Without the number nobody can tell, and then the settings are taken away.
+# In a terminal of the server, a shell can put Git in its own place, which looks the same. Commands of agents don't have this
+# folder on their `PATH`. A plugin of ours says that it is ours, because `flock` can stand between them.
+if [[ $PROJECTILE_COMMITTING_FRONT != 1 ]]; then
+	[[ ! $OPENCODE_TERMINAL && ${GIT_FRONT_SERVER:-$PPID} == "$PPID" ]] || exec "$real" "$@"
+fi
 unset PROJECTILE_COMMITTING_FRONT
 
 # What stands before Git's command: which repository it is about, and settings for this one call.

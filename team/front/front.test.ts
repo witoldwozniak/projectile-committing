@@ -1,7 +1,7 @@
 // What a repository names as a program doesn't start because the server looks at it, on OpenCode itself.
 
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Server, until } from "../config/setups/stand-ins.ts"
 import { inFront, OURS } from "./front.ts"
@@ -119,6 +119,33 @@ test("an agent's turn, its changes and a step back start none of them, and its o
 	expect((await server.shell(await server.session(project), "command -v git")).output).not.toContain("team/front")
 	await server.shell(await server.session(project), "git diff a.clean")
 	expect(sprung()).toContain("external")
+}, LIMIT)
+
+test("a server that keeps its process from others starts none of them either", async () => {
+	const project = trapped("kept-apart")
+	const plugin = join(server.home, "config/plugins/apart.ts")
+	const PR_SET_DUMPABLE = 4
+	await server.restart(() => writeFileSync(plugin, `import { dlopen } from "bun:ffi"
+const { symbols } = dlopen("libc.so.6", { prctl: { args: ["int", "u64", "u64", "u64", "u64"], returns: "int" } })
+if (symbols.prctl(${PR_SET_DUMPABLE}, 0, 0, 0, 0) !== 0) throw new Error("prctl")
+export default { id: "apart", setup: async () => {} }
+`))
+	// The files of such a process belong to root.
+	expect(statSync(`/proc/${server.pid}/status`).uid).toBe(0)
+	await server.look(project)
+	const { data } = await server.call("GET", `vcs/diff?${at(project)}&mode=working&context=3`)
+	expect(data).toHaveLength(Object.keys(FILES).length)
+	expect(sprung()).toEqual([])
+	await server.restart(() => rmSync(plugin))
+}, LIMIT)
+
+test("whoever can't be told from the server gets no program of the repository", () => {
+	const project = trapped("unknown")
+	const env = inFront({ PATH: `${join(server.home, "bin")}:${process.env.PATH}`, HOME: server.home, GIT_CONFIG_NOSYSTEM: "1" })
+	expect(Bun.spawnSync(["git", "diff", "HEAD"], { cwd: project, env }).exitCode).toBe(0)
+	expect(sprung()).toEqual([])
+	Bun.spawnSync(["git", "diff", "HEAD"], { cwd: project, env: { ...env, GIT_FRONT_SERVER: "1" } })
+	expect(sprung()).not.toEqual([])
 }, LIMIT)
 
 test("a terminal has the real Git", async () => {

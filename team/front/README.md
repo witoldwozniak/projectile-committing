@@ -15,8 +15,9 @@ plugins run, it
   without programs that show them;
 - looks into a repository inside of the project only when that one names no program. Otherwise only its commits count.
 
-Commands of agents, terminals and all other programs have the real Git, as it is. Which of them asks, it knows by who started
-it: the server's own calls have the server as their parent.
+Commands of agents, terminals and all other programs have the real Git, as it is. Who asks, it knows by its parent: the server
+starts its own calls itself, and gets the number of its process as it starts (`started` in `front.ts`). When that is missing, the
+settings are taken away.
 
 When the settings of a repository can't be read, Git doesn't run, and says why. Each call takes a few milliseconds longer: 5,
 and 10 for a difference, where Git alone took 2 and 4 (measured in a small cloud computer).
