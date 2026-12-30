@@ -3989,6 +3989,28 @@ fn the_question_about_terminals_names_what_runs_and_both_answers_do_what_they_sa
     }
 }
 
+/// What is typed in a web page is nowhere else. Closing it anyway goes on to the question about the terminals.
+#[test]
+fn a_window_asks_before_unsaved_changes_in_web_pages_are_lost() {
+    for (key, goes_on) in [("closing-stay", false), ("closing-anyway", true)] {
+        let mut app = closes_with_the_team().0;
+        app.leaves = Some(closing::Leaves::Unsaved(vec!["Order a lamp".into()]));
+        let mut drawn = host::draw(app, (900.0, 700.0), crate::view::view);
+        let words = host::words(&mut drawn);
+        for says in ["A web page has unsaved changes", "Order a lamp", "lost when the app closes"] {
+            assert!(words.contains(says), "{says}: {words}");
+        }
+        host::click(&mut drawn, key);
+        assert!(drawn.state.closing.is_none(), "{key}");
+        assert_eq!(matches!(drawn.state.leaves, Some(closing::Leaves::Asked(..))), goes_on, "{key}");
+    }
+    // "×" once more means the pages, and not what runs in the terminals.
+    let (mut app, tx) = (closes_with_the_team().0, &mut Tx::default());
+    app.leaves = Some(closing::Leaves::Unsaved(vec!["Order a lamp".into()]));
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    assert!(matches!(app.leaves, Some(closing::Leaves::Asked(..))));
+}
+
 /// Many press Enter on a question. In the text box behind it, that would send what isn't finished.
 #[test]
 fn nothing_behind_the_question_takes_keys_or_clicks() {

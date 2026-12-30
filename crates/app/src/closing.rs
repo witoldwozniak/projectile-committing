@@ -1,8 +1,8 @@
 //! The window closes, and something is still on its way to a file, the tracker or an agent. It waits, says after a moment
 //! what for, and ends after a while whatever comes of it. What didn't get through is kept for the next window.
 //!
-//! Before that it asks, when the team ends with the window and something runs in a terminal: that ends too, and nobody could
-//! get it back.
+//! First of all it asks when a web page has something that isn't saved. Then it asks, when the team ends with the window and
+//! something runs in a terminal: that ends too, and nobody could get it back.
 //!
 //! A part that saves something adds it here in two places: what it still saves to [`waits_for`], in words for the person,
 //! and what is left at the end to [`App::quit`]. While the window waits, everything goes on as before, so answers come in.
@@ -28,8 +28,12 @@ const TELLS: Duration = Duration::from_secs(3);
 /// So many lines are shown of a list.
 const LINES: usize = 4;
 
-/// What closing the window would end in terminals.
+/// What closing the window would end or lose.
 pub enum Leaves {
+    /// The web pages were asked whether something in them isn't saved.
+    Pages(Instant),
+    /// The person decides: these have something.
+    Unsaved(Vec<String>),
     /// The server was asked.
     Asked(Ticket, Instant),
     /// The person decides. `None`: the server didn't say.
@@ -54,11 +58,35 @@ fn sends(s: &App) -> bool {
 pub fn asked(s: &mut App, tx: &mut Tx) -> CloseResponse {
     match s.leaves {
         // Nothing was said yet, so a second time can't mean that it may end.
-        Some(Leaves::Asked(_, since)) if since.elapsed() < SAYS => return CloseResponse::Defer,
+        Some(Leaves::Asked(_, since) | Leaves::Pages(since)) if since.elapsed() < SAYS => return CloseResponse::Defer,
+        // The question about the terminals is still to come.
+        Some(Leaves::Pages(_) | Leaves::Unsaved(_)) => return after_pages(s, tx),
         Some(_) => return CloseResponse::Close,
         None if s.closing.is_some() => return CloseResponse::Close,
         None => {}
     }
+    ::display::ask_pages(s);
+    match ::display::unsaved_pages(s) {
+        Some(unsaved) => pages_said(s, unsaved, tx),
+        None => {
+            s.leaves = Some(Leaves::Pages(Instant::now()));
+            tx.wake_after(Duration::ZERO);
+            CloseResponse::Defer
+        }
+    }
+}
+
+fn pages_said(s: &mut App, unsaved: Vec<String>, tx: &mut Tx) -> CloseResponse {
+    if unsaved.is_empty() {
+        return after_pages(s, tx);
+    }
+    s.leaves = Some(Leaves::Unsaved(unsaved));
+    CloseResponse::Defer
+}
+
+/// Nothing is lost in pages, or the person wants it so.
+fn after_pages(s: &mut App, tx: &mut Tx) -> CloseResponse {
+    s.leaves = None;
     if s.ends_the_team() {
         let ticket = s.ask(Command::Running);
         s.leaves = Some(Leaves::Asked(ticket, Instant::now()));
@@ -137,6 +165,16 @@ pub fn ends(s: &App) -> bool {
 
 /// Closes the window when there is nothing to wait for any more. Returns whether something changed that is drawn.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    if let Some(Leaves::Pages(since)) = s.leaves {
+        let Some(unsaved) = ::display::unsaved_pages(s) else {
+            tx.wake_after(Duration::from_millis(50));
+            return since.elapsed() >= SAYS;
+        };
+        if matches!(pages_said(s, unsaved, tx), CloseResponse::Close) {
+            tx.close_window();
+        }
+        return true;
+    }
     match &s.leaves {
         Some(Leaves::Asked(_, since)) if since.elapsed() < TELLS => {
             tx.wake_after(Duration::from_millis(50));
@@ -149,7 +187,8 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         Some(Leaves::Runs(Some(programs))) if programs.is_empty() => {
             goes_on(s, tx);
         }
-        Some(Leaves::Runs(_) | Leaves::Unkept(_)) => return false,
+        Some(Leaves::Runs(_) | Leaves::Unkept(_) | Leaves::Unsaved(_)) => return false,
+        Some(Leaves::Pages(_)) => unreachable!("that is above"),
         None => {}
     }
     let Some(since) = s.closing else { return false };
@@ -170,7 +209,17 @@ pub fn layer(s: &App) -> Option<El> {
             let words = "It ends when the app closes.";
             return Some(dialog(s, "Checking what runs in your terminals", Vec::new(), words, goes_on));
         }
-        Some(Leaves::Asked(..)) => return None,
+        Some(Leaves::Pages(since)) if since.elapsed() >= SAYS => {
+            let words = "What isn't saved in them is lost when the app closes.";
+            return Some(dialog(s, "Checking your web pages", Vec::new(), words, closes_pages));
+        }
+        Some(Leaves::Asked(..) | Leaves::Pages(_)) => return None,
+        Some(Leaves::Unsaved(pages)) => {
+            let title =
+                if let [_] = &**pages { "A web page has unsaved changes" } else { "Web pages have unsaved changes" };
+            let lines = pages.iter().map(|page| look::unseen::spelled(page)).collect();
+            return Some(dialog(s, title, lines, "They are lost when the app closes.", closes_pages));
+        }
         Some(Leaves::Runs(programs)) => return ends_in_terminals(s, programs.as_deref()),
         Some(Leaves::Unkept(why)) => {
             let words = format!(
@@ -214,6 +263,12 @@ fn ends_in_terminals(s: &App, programs: Option<&[Running]>) -> Option<El> {
         }
     };
     Some(dialog(s, title, lines, words, goes_on))
+}
+
+fn closes_pages(s: &mut App, tx: &mut Tx) {
+    if matches!(after_pages(s, tx), CloseResponse::Close) {
+        tx.close_window();
+    }
 }
 
 fn stays(s: &mut App, _: &mut Tx) {
