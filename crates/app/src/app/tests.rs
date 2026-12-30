@@ -724,6 +724,28 @@ fn the_first_conversation_of_a_project_is_the_coordinators_whoever_was_picked_la
     }
 }
 
+/// Who clicks into the text box just then would hit a button below it.
+#[test]
+fn the_text_box_of_a_new_project_stands_still_when_its_models_are_known() {
+    for size in [(700.0, 700.0), (1300.0, 900.0)] {
+        let mut app = app();
+        arrive(&mut app, vec![]);
+        app.go(Place::New("/new".into()), &mut Tx::default());
+        let here = app.here().to_owned();
+        let mut drawn = in_window(app, size);
+        let mut places = Vec::new();
+        for frame in 0..180 {
+            if frame == 60 {
+                drawn.update(|app, _| offers_in(app, "/new", &["build", "coordinator", "plan"]));
+            }
+            drawn.frame(1.0 / 60.0);
+            places.push(drawn.presented(&format!("text-box-{here}")).map(|place| place.0));
+        }
+        places.dedup();
+        assert_eq!(places.len(), 1, "{size:?}: {places:?}\n{}", host::words(&mut drawn));
+    }
+}
+
 /// On a new connection the server is asked once more, because it may have been another one, or away.
 #[test]
 fn each_connection_asks_for_the_conversations_whose_words_are_here() {
@@ -5252,11 +5274,15 @@ fn only_the_first_conversation_of_a_project_begins_as_general() {
 
 /// The settings that name these agents for the user to talk to.
 fn offers(app: &mut App, agents: &[&str]) {
+    offers_in(app, "/work", agents);
+}
+
+fn offers_in(app: &mut App, folder: &str, agents: &[&str]) {
     let agent =
         |id: &&str| types::Agent { id: (*id).into(), name: (*id).into(), for_people: true, ..Default::default() };
     let models = vec![types::Model { provider: "p".into(), id: "m".into(), name: "M".into(), ..Default::default() }];
     let catalog = types::Catalog { agents: agents.iter().map(agent).collect(), models, ..Default::default() };
-    app.store.apply(Update::Catalog { directory: "/work".into(), catalog: Ok(catalog) });
+    app.store.apply(Update::Catalog { directory: folder.into(), catalog: Ok(catalog) });
 }
 
 fn talk(id: &str, title: &str, agent: &str, created: i64) -> SessionInfo {
