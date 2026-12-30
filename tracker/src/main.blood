@@ -54,21 +54,27 @@ priv fn put_back(records: str) -> str {
     "To put a backup in its place, first remove $records-wal and $records-shm if they are there, then copy it to $records."
 }
 
+/// How much room opening the records needs beyond the file itself: its write-ahead log and shared-memory file, which the
+/// `sql` package makes before it can read. A disk with less free than this can't open a whole file, so a probe that writes
+/// this much tells too little room apart from a file that is really damaged. Opening needs about 32 KiB at the least; this
+/// leaves a margin so that a nearly-full disk is never taken for a damaged file.
+const ROOM_TO_OPEN: u64 = 256 * 1024
+
 /// What is wrong when the records can't be opened, for a person. Only a file that is really corrupt or no SQLite file is
-/// called damaged and advised to be replaced from a backup; a full disk, no rights, or a folder that can't be written each
-/// say what is so and advise nothing about the file, which may be whole. The `sql` package reports a full disk and a
-/// damaged file as the same error ([`sql.Error.Internal`]), so this tells them apart by trying to write a little in the
-/// folder: whatever can write there is not the file's fault.
+/// called damaged and advised to be replaced from a backup; too little room, no rights, or a folder that can't be written
+/// each say what is so and advise nothing about the file, which may be whole. The `sql` package reports too little room and
+/// a damaged file as the same error ([`sql.Error.Internal`]), so this tells them apart by trying to write as much as
+/// opening the records needs: a folder that takes that much is not the file's fault.
 fn trouble(folder: str, records: str, error: str) -> str needs { std.sys.Fs } {
     let probe = std.path.join(folder, ".tracker-probe")
-    match (try std.sys.write_text(probe, "probe")) {
-        .Ok(_) => {
-            std.sys.Fs.remove(probe) ?? ()
-            "$records is damaged or is no SQLite file ($error). ${put_back(records)} To start with no records, move all of them away."
-        }
+    let outcome = try std.sys.Fs.write(probe, std.Vec.zeroed_u8(ROOM_TO_OPEN))
+    // A write that failed may have left a part of the file behind, which would itself take room.
+    std.sys.Fs.remove(probe) ?? ()
+    match outcome {
+        .Ok(_) => "$records is damaged or is no SQLite file ($error). ${put_back(records)} To start with no records, move all of them away."
         .Err(std.sys.IoError { kind, .. }) => {
             if is_full(kind) {
-                "The disk is full, so $records couldn't be opened. Free some space and start the tracker again. The records are left as they are."
+                "There isn't enough free space on the disk to open $records, which needs room for its journal. Free some space and start the tracker again. The records are left as they are."
             } else if is_denied(kind) {
                 "The tracker may not write in $folder, so $records couldn't be opened. Give it the rights and start it again. The records are left as they are."
             } else {
