@@ -864,16 +864,14 @@ fn what_a_card_asks_is_whole_on_a_phone() {
         ["asks", "stop-task_next_0", "start-task_next_0"].map(place)
     };
     let [asks, ..] = at(1300.0);
-    for width in [600.0, 375.0, 320.0, 268.0, 229.0] {
+    for width in (229..=600).step_by(3).map(|width| width as f32) {
         let [here, stop, start] = at(width);
         assert_eq!(here[2..], asks[2..], "the question is cut or broken at {width}");
         let ends = |[x, _, w, _]: [f32; 4]| x + w;
         assert!(ends(here).max(ends(stop)).max(ends(start)) <= width, "{width}: {here:?} {stop:?} {start:?}");
         let is_beside = stop[1] < here[1] + here[3];
-        assert!(
-            is_beside == (width >= 375.0) || width == 320.0,
-            "the buttons go below it for want of room, at {width}"
-        );
+        assert!(!is_beside || ends(here) <= stop[0], "they lie over each other at {width}");
+        assert!(is_beside || width < 420.0, "there is room beside it at {width}");
     }
 }
 
@@ -1355,11 +1353,7 @@ fn a_thread_that_waits_cannot_be_put_away() {
         let mut stage = project(Look::dark());
         let of = menu::Of::Channel(thread.into());
         menu::open(&mut stage, of, format!("channel-{thread}"), rune::Side::Right, &mut Tx::default());
-        // It is all this menu holds, so there is no menu without it.
-        assert_eq!(stage.part.menu.is_some(), can, "{thread}");
-        if can {
-            assert!(words(&mut drawn(stage)).contains("Put away"), "{thread}");
-        }
+        assert_eq!(drawn(stage).find("menu-put").is_some(), can, "{thread}");
     }
 }
 
@@ -4160,4 +4154,282 @@ fn a_question_that_is_asked_on_home_only_lies_over_nothing_and_can_be_answered()
     click(&mut drawn, &format!("home-{}-{}", answer.id, note.key));
     let chosen = crate::chosen_in_notes(&mut drawn.state);
     assert_eq!((&*chosen[0].key, &*chosen[0].choice, chosen.len()), (&*note.key, &*answer.id, 1));
+}
+
+// Renaming
+
+const GUIDE: &str = "ses_player_guide";
+
+fn has_keyboard(drawn: &Runtime<Window>) -> Option<String> {
+    let on = drawn.elements().into_iter().find(|element| element.focused && !element.exiting)?;
+    on.path.rsplit('/').next().map(str::to_owned)
+}
+
+fn types(drawn: &mut Runtime<Window>, words: &str) {
+    for letter in words.chars() {
+        press(drawn, Key::Text(letter.to_string()), Mods::NONE);
+        drawn.frame(1.0 / 60.0);
+    }
+}
+
+fn double_click(drawn: &mut Runtime<Window>, key: &str) {
+    click(drawn, key);
+    drawn.frame(1.0 / 60.0);
+    click(drawn, key);
+    settle(drawn);
+}
+
+fn renames(s: &Window) -> Vec<(String, String)> {
+    let renamed = s.done.iter().filter_map(|done| match done {
+        Done::Sent(Command::Rename { session, title }) => Some((session.clone(), title.clone())),
+        _ => None,
+    });
+    renamed.collect()
+}
+
+fn hears(drawn: &mut Runtime<Window>, update: Update) {
+    drawn.update(|s, tx| {
+        s.hear(update.clone());
+        crate::hear(s, &update, tx);
+    });
+    settle(drawn);
+}
+
+fn titled(s: &Window, session: &str, title: &str) -> Update {
+    let info = s.store.session(session).unwrap().clone();
+    Update::Session(Box::new(types::Session { title: title.into(), ..info }))
+}
+
+#[test]
+fn a_double_click_on_a_channel_writes_its_name_in_place() {
+    let field = format!("rename-{GUIDE}");
+    let row = format!("channel-{GUIDE}");
+    let begin = || {
+        let mut drawn = drawn(project(Look::dark()));
+        settle(&mut drawn);
+        drawn.state.done.clear();
+        double_click(&mut drawn, &row);
+        assert_eq!(drawn.state.place, Place::Session(GUIDE.into()), "the first click opens it");
+        assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field));
+        drawn
+    };
+    let told = |written: &str, ends: Option<Key>| {
+        let mut drawn = begin();
+        // All of it is selected, so the first letter takes its place.
+        types(&mut drawn, written);
+        match ends {
+            Some(key) => press(&mut drawn, key, Mods::NONE),
+            None => click(&mut drawn, "channel-ses_land"),
+        }
+        settle(&mut drawn);
+        assert!(drawn.find(&field).is_none(), "{written}");
+        (renames(&drawn.state).pop().map(|(session, title)| (session == GUIDE).then_some(title).unwrap()), drawn)
+    };
+    for ends in [Some(Key::Enter), None] {
+        let (sent, mut drawn) = told("New guide", ends.clone());
+        assert_eq!(sent.as_deref(), Some("New guide"));
+        assert_eq!(renames(&drawn.state).len(), 1, "once: {ends:?}");
+        assert!(words(&mut drawn).contains("New guide"), "it shows before the server answers");
+    }
+    assert_eq!(told("New guide", Some(Key::Escape)).0, None);
+    assert_eq!(told("", Some(Key::Enter)).0, None, "nothing was changed");
+    assert_eq!(told(" ", Some(Key::Enter)).0, None);
+    assert_eq!(told("#", Some(Key::Enter)).0, None);
+    assert_eq!(told("player-guide", Some(Key::Enter)).0, None, "that is its name");
+    assert_eq!(told(" # The  new guide ", Some(Key::Enter)).0.as_deref(), Some("The new guide"));
+    assert_eq!(told("Issue #7", Some(Key::Enter)).0.as_deref(), Some("Issue #7"));
+}
+
+#[test]
+fn nothing_that_happens_meanwhile_ends_the_renaming_but_the_end_of_its_conversation() {
+    let field = format!("rename-{GUIDE}");
+    let mut drawn = drawn(project(Look::dark()));
+    settle(&mut drawn);
+    // It is folded, too, and the row stays.
+    double_click(&mut drawn, &format!("channel-{GUIDE}"));
+    types(&mut drawn, "Lam");
+    let update = titled(&drawn.state, GUIDE, "From elsewhere");
+    hears(&mut drawn, update);
+    hears(&mut drawn, Update::Works { session: GUIDE.into(), works: true });
+    hears(&mut drawn, Update::Works { session: GUIDE.into(), works: false });
+    drawn.update(|s, tx| s.go(Place::Session("ses_land".into()), tx));
+    settle(&mut drawn);
+    channels::put(&mut drawn.state, GUIDE, true, &mut Tx::default());
+    settle(&mut drawn);
+    assert_eq!(has_keyboard(&drawn).as_ref(), Some(&field), "it is put away, and that section is folded");
+    types(&mut drawn, "p");
+    drawn.state.done.clear();
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    settle(&mut drawn);
+    assert_eq!(renames(&drawn.state), [(GUIDE.to_owned(), "Lamp".to_owned())]);
+
+    double_click(&mut drawn, "channel-ses_land");
+    types(&mut drawn, "Sea");
+    drawn.state.done.clear();
+    hears(&mut drawn, Update::Gone("ses_land".into()));
+    assert!(drawn.find("rename-ses_land").is_none() && renames(&drawn.state).is_empty());
+}
+
+#[test]
+fn a_name_that_the_server_refuses_goes_back_and_a_newer_one_stays() {
+    let mut drawn = drawn(project(Look::dark()));
+    settle(&mut drawn);
+    let rename = |drawn: &mut Runtime<Window>| {
+        double_click(drawn, &format!("channel-{GUIDE}"));
+        types(drawn, "Lamp");
+        press(drawn, Key::Enter, Mods::NONE);
+        settle(drawn);
+        assert_eq!(says(drawn, "Lamp").len(), 1);
+    };
+    rename(&mut drawn);
+    // What was on its way when the server heard of it.
+    let old = titled(&drawn.state, GUIDE, "player-guide");
+    hears(&mut drawn, old);
+    assert_eq!(says(&drawn, "Lamp").len(), 1);
+    let sent = drawn.state.done.iter().rposition(|done| matches!(done, Done::Sent(Command::Rename { .. }))).unwrap();
+    let ticket = types::Ticket(sent as u64 + 1);
+    hears(&mut drawn, Update::Refused { ticket, why: types::Refusal::Failed("No.".into()) });
+    assert!(says(&drawn, "Lamp").is_empty() && says(&drawn, "player-guide").len() == 1);
+    assert!(!crate::shows_itself(&drawn.state, &Update::Refused { ticket, why: types::Refusal::Failed("No.".into()) }));
+
+    rename(&mut drawn);
+    let newer = titled(&drawn.state, GUIDE, "Lantern");
+    hears(&mut drawn, newer);
+    assert!(says(&drawn, "Lamp").is_empty() && says(&drawn, "Lantern").len() == 1, "somebody else came after");
+}
+
+#[test]
+fn the_menu_and_f2_rename_whatever_the_agent_does() {
+    let row = format!("channel-{GUIDE}");
+    for state in ["rests", "works", "waits"] {
+        let begin = || {
+            let mut stage = project(Look::dark());
+            stage.hear(Update::Works { session: GUIDE.into(), works: state == "works" });
+            if state == "waits" {
+                let request =
+                    types::Request { id: "per_1".into(), session: Some(GUIDE.into()), ..types::recordings::approval() };
+                stage.hear(Update::Asked(request));
+            }
+            let mut drawn = drawn(stage);
+            settle(&mut drawn);
+            drawn.state.done.clear();
+            drawn
+        };
+        let mut with_menu = begin();
+        let (x, y) = with_menu.find(&row).unwrap();
+        with_menu.secondary_down(x, y);
+        with_menu.secondary_up(x, y);
+        settle(&mut with_menu);
+        let [rename, put] = ["menu-rename", "menu-put"].map(|key| with_menu.find(key).map(|(_, y)| y));
+        assert_eq!(put.is_some(), state == "rests", "{state}");
+        assert!(put.is_none_or(|put| rename.unwrap() < put), "the first one");
+        click(&mut with_menu, "menu-rename");
+
+        let mut with_key = begin();
+        with_key.update({
+            let row = row.clone();
+            move |_, tx| tx.focus(row, true)
+        });
+        settle(&mut with_key);
+        press(&mut with_key, Key::Function(2), Mods::NONE);
+        for mut drawn in [with_menu, with_key] {
+            settle(&mut drawn);
+            assert_eq!(has_keyboard(&drawn), Some(format!("rename-{GUIDE}")), "{state}");
+            types(&mut drawn, "Lamp");
+            press(&mut drawn, Key::Enter, Mods::NONE);
+            settle(&mut drawn);
+            assert_eq!(renames(&drawn.state), [(GUIDE.to_owned(), "Lamp".to_owned())], "{state}");
+            assert_eq!(has_keyboard(&drawn).as_ref(), Some(&row), "back where it was: {state}");
+        }
+    }
+}
+
+#[test]
+fn the_heading_of_the_chat_renames_too_and_an_unsent_conversation_has_no_name_yet() {
+    let mut stage = project(Look::dark());
+    stage.place = Place::Session(GUIDE.into());
+    let mut drawn = drawn(stage);
+    settle(&mut drawn);
+    double_click(&mut drawn, "heading/name");
+    assert_eq!(has_keyboard(&drawn), Some(format!("rename-heading-{GUIDE}")));
+    assert!(drawn.find(&format!("rename-{GUIDE}")).is_none(), "one field is enough");
+    types(&mut drawn, "Lamp");
+    drawn.state.done.clear();
+    press(&mut drawn, Key::Enter, Mods::NONE);
+    settle(&mut drawn);
+    assert_eq!(renames(&drawn.state), [(GUIDE.to_owned(), "Lamp".to_owned())]);
+    assert_eq!(words(&mut drawn).matches("Lamp").count(), 2, "in the list and in the heading");
+
+    let mut drawn = self::drawn(crate::scenes::moved(Look::dark()));
+    drawn.update(|s, tx| s.go(Place::Session("ses_instead".into()), tx));
+    settle(&mut drawn);
+    double_click(&mut drawn, "channel-ses_instead");
+    assert!(drawn.find("rename-ses_instead").is_none());
+}
+
+#[test]
+fn the_first_conversation_of_a_project_is_general() {
+    let home = "/work/lamp";
+    let begin = || {
+        let mut stage: Window = host::Stage::new(State::default(), Look::dark(), &[], Place::Session("ses_new".into()));
+        stage.now = 10;
+        stage.store.arrange(&[home.into(), "/work/other".into()]);
+        let directory = home.to_owned();
+        let session = "ses_new".into();
+        let words = Some("Light it".into());
+        stage.drafts.push(types::Draft { session, directory, words, unsent: false, was_in: None, replaces: false });
+        stage
+    };
+    let there = |stage: &mut Window, id: &str, directory: &str, more: types::Session| {
+        let (id, directory, title) = (id.into(), directory.into(), "Rose bed".into());
+        stage.hear(Update::Session(Box::new(types::Session { id, directory, title, created: 1, ..more })));
+    };
+    let named = |stage: &Window| crate::starts_as(stage, "ses_new");
+    let general = || Some("general".to_owned());
+
+    let mut stage = begin();
+    assert_eq!(named(&stage), general());
+    // One of another project, and one that is archived.
+    there(&mut stage, "ses_other", "/work/other", types::Session::default());
+    there(&mut stage, "ses_old", home, types::Session { archived: Some(2), ..Default::default() });
+    assert_eq!(named(&stage), general());
+    // Whatever that one is called, and however long nothing happened in it.
+    there(&mut stage, "ses_first", home, types::Session::default());
+    assert_eq!(named(&stage), None);
+    stage.now += 30 * bits::DAY;
+    assert_eq!(named(&stage), None);
+    channels::put(&mut stage, "ses_first", true, &mut Tx::default());
+    assert_eq!(named(&stage), general());
+    channels::put(&mut stage, "ses_first", false, &mut Tx::default());
+    assert_eq!(named(&stage), None);
+    stage.hear(Update::Gone("ses_first".into()));
+    assert_eq!(named(&stage), general());
+    // The server has it: its name is the server's.
+    there(&mut stage, "ses_new", home, types::Session::default());
+    assert_eq!(named(&stage), None);
+}
+
+/// The list moves between the two clicks, so the second one is on another channel.
+#[test]
+fn a_second_click_on_another_channel_only_opens_it() {
+    let mut drawn = drawn(project(Look::dark()));
+    settle(&mut drawn);
+    let (x, y) = drawn.find(&format!("channel-{GUIDE}")).unwrap();
+    let click_there = |drawn: &mut Runtime<Window>| {
+        drawn.pointer_down(x, y);
+        drawn.pointer_up(x, y);
+        drawn.frame(1.0 / 60.0);
+    };
+    click_there(&mut drawn);
+    assert_eq!(drawn.state.place, Place::Session(GUIDE.into()));
+    let gone = Update::Gone("ses_first_room".into());
+    drawn.update(|s, tx| {
+        s.hear(gone.clone());
+        crate::hear(s, &gone, tx);
+    });
+    (0..18).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    click_there(&mut drawn);
+    settle(&mut drawn);
+    assert_eq!(drawn.state.place, Place::Session("ses_stairs".into()));
+    assert!(drawn.elements().iter().all(|element| !element.path.contains("/rename-")));
 }

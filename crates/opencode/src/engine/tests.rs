@@ -44,7 +44,14 @@ fn say(code: &mut Opencode, text: &str) -> String {
     let id = code.message_id();
     let prompt = Prompt { id: id.clone(), text: text.into(), ..Prompt::default() };
     let place = Place::Folder("/work".into());
-    code.send(Command::Start(Box::new(Start { session: ROOT.into(), place, parent: None, permissions: None, prompt })));
+    code.send(Command::Start(Box::new(Start {
+        session: ROOT.into(),
+        place,
+        parent: None,
+        title: None,
+        permissions: None,
+        prompt,
+    })));
     id
 }
 

@@ -4285,3 +4285,124 @@ fn what_was_typed_is_there_after_a_kill() {
     let mut next = next_window(&folder);
     assert_eq!(edited(&mut next, "a.md").text(), "one\nbefore the kill\n");
 }
+
+/// The first message can be on its way for a while, and the server knows of no conversation yet.
+#[test]
+fn only_the_first_conversation_of_a_project_begins_as_general() {
+    let mut app = app();
+    assert_eq!(app.name(app.here()), "New conversation", "until the server lists them, there may be others");
+    arrive(&mut app, vec![]);
+    let begun_as = |app: &App| match &app.asked.last().unwrap().1 {
+        Command::Start(start) => start.title.clone(),
+        other => panic!("{other:?}"),
+    };
+    let first = app.here().to_owned();
+    assert_eq!(app.name(&first), "general");
+    say(&mut app, "Light the harbor.");
+    assert_eq!((begun_as(&app).as_deref(), &*app.name(&first)), (Some("general"), "general"));
+    app.open_new("/work".into(), &mut Tx::default());
+    let next = app.here().to_owned();
+    assert_ne!(first, next);
+    assert_eq!(app.name(&next), "New conversation");
+    say(&mut app, "And the pier.");
+    assert_eq!(begun_as(&app), None);
+    app.open_new("/elsewhere".into(), &mut Tx::default());
+    say(&mut app, "Something else.");
+    assert_eq!(begun_as(&app).as_deref(), Some("general"));
+}
+
+#[test]
+fn a_new_name_is_written_in_its_field_and_nowhere_else() {
+    let mut app = app();
+    // One that was quiet for a day is out of sight.
+    let now = app.now();
+    arrive(&mut app, vec![session(ROOT, None, "/work", now), session("ses_other", None, "/work", now - 1)]);
+    app.open("ses_other", &mut Tx::default());
+    app.writing_mut().edit = TextEdit::new("the other one");
+    app.open(ROOT, &mut Tx::default());
+    app.writing_mut().edit = TextEdit::new("half a thought");
+    let mut drawn = in_window(app, (1300.0, 900.0));
+    drawn.on_key = Some(crate::on_key);
+    drawn.poll = Some(App::poll);
+    let frames = |drawn: &mut rune::Runtime<App>, count: usize| (0..count).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+    let press = |drawn: &mut rune::Runtime<App>, key: rune::Key| {
+        drawn.key(rune::KeyEvent { key: key.clone(), mods: rune::Mods::NONE });
+        drawn.key_up(rune::KeyEvent { key, mods: rune::Mods::NONE });
+        frames(drawn, 6);
+    };
+    let texts = |drawn: &rune::Runtime<App>| {
+        [ROOT, "ses_other"].map(|chat| drawn.state.text_box.state.draft(chat).unwrap().edit.text.clone())
+    };
+    let renamed = |drawn: &rune::Runtime<App>| {
+        let of = |(_, command): &(Ticket, Command)| match command {
+            Command::Rename { session, title } => Some((session.clone(), title.clone())),
+            _ => None,
+        };
+        drawn.state.asked.iter().filter_map(of).collect::<Vec<_>>()
+    };
+    let has = |drawn: &rune::Runtime<App>, key: &str| {
+        let on = drawn.elements().into_iter().find(|element| element.focused && !element.exiting);
+        on.is_some_and(|on| on.path.split('/').any(|part| part == key))
+    };
+    frames(&mut drawn, 60);
+    // The open one, and another one, which the first click opens.
+    for chat in [ROOT, "ses_other"] {
+        drawn.state.asked.clear();
+        for _ in 0..2 {
+            host::click(&mut drawn, &format!("channel-{chat}"));
+            frames(&mut drawn, 1);
+        }
+        assert_eq!(drawn.state.here(), chat);
+        frames(&mut drawn, 6);
+        let field = format!("rename-{chat}");
+        assert!(has(&drawn, &field), "{chat}");
+        press(&mut drawn, rune::Key::Text("N".into()));
+        // A request wants an answer, the server has news, and the row changes.
+        let request = format!("per_{chat}");
+        let mut asks = approval(chat);
+        asks["id"] = request.clone().into();
+        drawn.state.agents.hear_event("permission.asked", &asks);
+        press(&mut drawn, rune::Key::Text("e".into()));
+        drawn.state.agents.hear_event("permission.replied", &json!({"sessionID": chat, "requestID": request}));
+        press(&mut drawn, rune::Key::Text("w".into()));
+        assert!(has(&drawn, &field), "{chat}");
+        assert_eq!(texts(&drawn), ["half a thought", "the other one"], "{chat}");
+        press(&mut drawn, rune::Key::Enter);
+        // Whoever hits it twice sends nothing.
+        press(&mut drawn, rune::Key::Enter);
+        assert_eq!(renamed(&drawn), [(chat.to_owned(), "New".to_owned())]);
+        assert!(!drawn.state.asked.iter().any(|(_, command)| matches!(command, Command::Send { .. })), "{chat}");
+        assert_eq!(texts(&drawn), ["half a thought", "the other one"], "{chat}");
+        assert!(has(&drawn, &format!("text-box-{chat}")), "they write on in the chat");
+    }
+    // However fast the second click comes, also before the window was drawn again.
+    for between in [0, 1, 20] {
+        for chat in [ROOT, "ses_other"] {
+            drawn.state.asked.clear();
+            host::click(&mut drawn, &format!("channel-{chat}"));
+            frames(&mut drawn, between);
+            host::click(&mut drawn, &format!("channel-{chat}"));
+            frames(&mut drawn, 6);
+            assert!(has(&drawn, &format!("rename-{chat}")), "{chat} {between}");
+            press(&mut drawn, rune::Key::Text("X".into()));
+            press(&mut drawn, rune::Key::Escape);
+            press(&mut drawn, rune::Key::Escape);
+            assert!(has(&drawn, &format!("text-box-{chat}")) && renamed(&drawn).is_empty(), "{chat} {between}");
+            // So that the next click is a first one again.
+            frames(&mut drawn, 60);
+        }
+    }
+    assert_eq!(texts(&drawn), ["half a thought", "the other one"]);
+    // It is deleted under whoever writes. What they type next is in the message.
+    host::click(&mut drawn, "channel-ses_other");
+    frames(&mut drawn, 1);
+    host::click(&mut drawn, "channel-ses_other");
+    frames(&mut drawn, 6);
+    press(&mut drawn, rune::Key::Text("Z".into()));
+    drawn.state.agents.hear_event("session.deleted", &json!({"sessionID": "ses_other"}));
+    frames(&mut drawn, 6);
+    press(&mut drawn, rune::Key::Text("q".into()));
+    let here = drawn.state.writing().edit.text.clone();
+    assert!(here.starts_with("the other one") && here.ends_with('q') && !here.contains('Z'), "{here}");
+    assert!(!drawn.state.problem.as_ref().is_some_and(|problem| problem.contains("rename")));
+}
