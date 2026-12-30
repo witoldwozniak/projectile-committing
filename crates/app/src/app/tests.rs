@@ -3791,7 +3791,13 @@ fn a_setup_is_stored_by_the_plugin_and_a_change_from_elsewhere_is_said() {
 #[test]
 fn a_project_moves_only_once_its_permissions_hold_in_the_new_folder() {
     use ::projects::ProjectsHost as _;
-    let of = |home: &str| ::projects::Move { home: home.into(), again: None };
+    let plan = |home: &str, to: &str, wrong: Option<&str>, joins| {
+        let part = ::projects::Part { home: home.into(), rest: String::new(), took: None };
+        let goes = ::projects::Goes { session: "ses_a".into(), from: home.into(), to: to.into() };
+        let step = ::projects::Step { part: part.clone(), to: to.into(), joins, goes: vec![goes] };
+        let what = ::projects::Move { from: home.into(), wrong: wrong.map(str::to_owned), parts: vec![part] };
+        ::projects::Plan { what, to: to.into(), steps: vec![step] }
+    };
     let (mut app, _, folder) = on_setup();
     let own =
         |home: &str| json!({"general": {"tools": {"gh": "freely"}}, "projects": {home: {"tools": {"gh": "never"}}}});
@@ -3816,14 +3822,14 @@ fn a_project_moves_only_once_its_permissions_hold_in_the_new_folder() {
         crate::parts::tools::hear(app, &update, &mut Tx::default());
     };
     let tx = &mut Tx::default();
-    assert_eq!(app.permissions_move(&of("/old"), "/new", false), Ok(false));
+    assert_eq!(app.permissions_move(&plan("/old", "/new", None, false)), Ok(false));
     let (first, _, _) = asked(&app);
-    assert!(app.permissions_move(&of("/old"), "/new", false).unwrap_err().contains("still being saved"));
+    assert!(app.permissions_move(&plan("/old", "/new", None, false)).unwrap_err().contains("still being saved"));
     answers(&mut app, first, Err(types::agents::DisplayRefusal::Refused("The disk is full.".into())));
     assert_eq!(app.problem.take().unwrap(), "Nothing was moved. The disk is full.");
     assert!(!goes(&app));
 
-    assert_eq!(app.permissions_move(&of("/old"), "/new", false), Ok(false));
+    assert_eq!(app.permissions_move(&plan("/old", "/new", None, false)), Ok(false));
     let (second, sent, directory) = asked(&app);
     assert_eq!(directory, "/new", "nothing answers from a folder that is gone");
     let same = |one: &serde_json::Value| serde_json::from_value::<types::Setups>(one.clone()).unwrap();
@@ -3840,20 +3846,34 @@ fn a_project_moves_only_once_its_permissions_hold_in_the_new_folder() {
     };
     let garden = json!({"variables": {"LAMP": "on"}});
     put(&two(garden.clone(), "/new"));
-    assert_eq!(app.permissions_move(&of("/new"), "/garden", true), Ok(false));
+    assert_eq!(app.permissions_move(&plan("/new", "/garden", None, true)), Ok(false));
     let (joins, sent, _) = asked(&app);
     let strict = json!({"variables": {"LAMP": "on"}, "tools": {"gh": "never"}});
     assert_eq!(same(&sent), same(&two(strict.clone(), "/new")));
     put(&two(strict, "/new"));
     answers(&mut app, joins, Ok(json!({})));
-    let again = ::projects::Again { from: "/new".into(), to: "/garden".into(), took: Vec::new() };
-    let back = ::projects::Move { home: "/new".into(), again: Some(again) };
-    assert_eq!(app.permissions_move(&back, "/right", false), Ok(false));
+    assert_eq!(app.permissions_move(&plan("/new", "/right", Some("/garden"), false)), Ok(false));
     let (undone, sent, _) = asked(&app);
     assert_eq!(same(&sent), same(&two(garden, "/right")));
     answers(&mut app, undone, Ok(json!({})));
+    // What the user set in the other project since then stays.
+    put(&two(json!({"variables": {"LAMP": "on"}}), "/new"));
+    app.permissions_move(&plan("/new", "/garden", None, true)).unwrap();
+    let (joins, ..) = asked(&app);
+    let changed = json!({"variables": {"LAMP": "off"}, "tools": {"gh": "never"}});
+    put(&two(changed.clone(), "/new"));
+    answers(&mut app, joins, Ok(json!({})));
+    app.permissions_move(&plan("/new", "/right", Some("/garden"), false)).unwrap();
+    let (undone, sent, _) = asked(&app);
+    assert_eq!(same(&sent), same(&two(changed, "/right")));
+    answers(&mut app, undone, Ok(json!({})));
+    // While a change from outside waits for the user, nobody knows which rules hold.
+    std::fs::write(folder.join("setups.outside.json"), own("/else").to_string()).unwrap();
+    let why = app.permissions_move(&plan("/new", "/right", None, false)).unwrap_err();
+    assert!(why.contains("on the page \"Environment\""), "{why}");
+    std::fs::remove_file(folder.join("setups.outside.json")).unwrap();
     // One without anything of its own needs no answer.
-    assert_eq!(app.permissions_move(&of("/other"), "/further", false), Ok(true));
+    assert_eq!(app.permissions_move(&plan("/other", "/further", None, false)), Ok(true));
     crate::parts::tools::hear(&mut app, &Update::PluginsChanged, tx);
     std::fs::remove_dir_all(folder).unwrap();
 }

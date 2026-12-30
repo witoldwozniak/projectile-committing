@@ -439,22 +439,156 @@ fn a_move_to_the_wrong_folder_is_taken_back() {
 fn a_move_is_undone_at_once_when_the_first_folder_is_back() {
     let all = Folders::new("undone", &["first", "second"]);
     let mut stage = crate::scenes::folder_gone(Look::dark());
-    let took = vec![(LIGHTHOUSE_COORDINATOR.to_owned(), all.at("second"))];
-    let again = Some(list::Again { from: all.at("first"), to: all.at("second"), took });
-    list::undo_move(&mut stage, &list::Move { home: all.at("second"), again }, &mut Tx::default());
+    let took = Some(vec![(LIGHTHOUSE_COORDINATOR.to_owned(), all.at("second"))]);
+    let parts = vec![moves::Part { home: all.at("second"), rest: String::new(), took }];
+    let back = moves::Move { from: all.at("first"), wrong: Some(all.at("second")), parts };
+    moves::undo(&mut stage, &back, &mut Tx::default());
     let goes = Command::WorkIn { session: LIGHTHOUSE_COORDINATOR.into(), directory: all.at("first") };
     assert!(stage.done.contains(&Done::Sent(goes)), "{:?}", stage.done);
     // Only the last move can be undone: an earlier one would begin where the project isn't any more.
-    list::show_where(
-        &mut stage,
-        &list::Move { home: all.at("first"), again: None },
-        &all.at("second"),
-        &mut Tx::default(),
-    );
+    let what = moves::of(&stage, &all.at("first"));
+    moves::start(&mut stage, &what, &all.at("second"), &mut Tx::default());
     let mut drawn = drawn(stage);
     drawn.frame(1.0 / 60.0);
     let undoes = |folder: &str| drawn.presented(&format!("undo-moved-{}", all.at(folder))).is_some();
     assert_eq!((undoes("first"), undoes("second")), (false, true));
+}
+
+/// All that `done` moved: each conversation, and the folder where it goes.
+fn sent_to(done: &[Done]) -> std::collections::BTreeMap<String, String> {
+    let sent = done.iter().filter_map(|done| match done {
+        Done::Sent(Command::WorkIn { session, directory }) => Some((session.clone(), directory.clone())),
+        _ => None,
+    });
+    sent.collect()
+}
+
+/// The harness tells of conversations in these folders.
+fn talks_in(stage: &mut Window, all: &[(&str, &str)]) {
+    for (id, directory) in all {
+        let info = types::Session { id: (*id).into(), directory: (*directory).into(), ..Default::default() };
+        stage.hear(Update::Session(Box::new(info)));
+    }
+}
+
+/// Whoever renames a folder may just open it by its new name. The harness counts the old channels to it then, but what
+/// their agents may do stands under the old folder, and new channels would begin without it.
+#[test]
+fn a_renamed_folder_that_was_opened_gets_all_that_was_kept_for_the_old_one() {
+    let (old, new) = (folder("Lighthouse"), "/work/beacon");
+    // In an old channel, and in one that was begun in the new folder.
+    for here in [LIGHTHOUSE_COORDINATOR, "ses_begun"] {
+        let mut stage = crate::scenes::left_behind(Look::dark());
+        stage.go(Place::Session(here.into()), &mut Tx::default());
+        let ours: Vec<String> = stage.store.conversations(new).iter().map(|info| info.id.clone()).collect();
+        assert!(!ours.is_empty() && stage.store.conversations(&old).is_empty());
+        let what = moves::of(&stage, &old);
+        let plan = moves::plan(&stage, &what, new);
+        assert!(!plan.steps[0].joins, "nobody else works there");
+        let went: Vec<&str> = plan.steps[0].goes.iter().map(|one| &*one.session).collect();
+        assert!(ours.iter().all(|id| went.contains(&&**id)), "{went:?}");
+        if here == "ses_begun" {
+            let of = stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone();
+            let info = types::Session { id: here.into(), directory: new.into(), ..of };
+            stage.hear(Update::Session(Box::new(info)));
+        }
+        let mut drawn = drawn(stage);
+        click(&mut drawn, "bring-here");
+        settle(&mut drawn);
+        let said = words(&mut drawn);
+        assert!(said.contains(&format!("in {new} instead of {old}")), "{here}: {said}");
+        assert!(sent_to(&drawn.state.done).is_empty(), "only after the question");
+    }
+    // Whoever took the old one off the list doesn't want to hear of it.
+    let mut stage = crate::scenes::left_behind(Look::dark());
+    let begun = types::Session {
+        id: "ses_begun".into(),
+        directory: new.into(),
+        ..stage.store.session(LIGHTHOUSE_COORDINATOR).unwrap().clone()
+    };
+    stage.hear(Update::Session(Box::new(begun)));
+    assert!(moves::folder_note(&stage, "ses_begun").is_some());
+    let mut there = crate::scenes::left_behind(Look::dark());
+    there.kept = stage.kept.clone();
+    let begun = stage.store.session("ses_begun").unwrap().clone();
+    there.hear(Update::Session(Box::new(begun)));
+    for here in ["ses_begun", LIGHTHOUSE_COORDINATOR] {
+        there.place = Place::Session(here.into());
+        let what = moves::of(&there, &old);
+        let plan = moves::plan(&there, &what, new);
+        moves::finish(&mut there, &plan, &mut Tx::default());
+        assert_eq!(there.place, Place::Session(here.into()), "the user stays where they are");
+    }
+    // What stands there already stays apart, so that undoing it takes nothing away.
+    let joins = |stage: &Window| moves::plan(stage, &moves::of(stage, &old), new).steps[0].joins;
+    assert!(!joins(&stage));
+    stage.part.rules.push(new.into());
+    assert!(joins(&stage));
+    stage.part.rules.pop();
+    list::rename(&mut stage, new, "Beacon");
+    assert!(joins(&stage));
+    list::remove(&mut stage, &old, &mut Tx::default());
+    assert!(moves::folder_note(&stage, "ses_begun").is_none());
+    // Once all of it is there, nothing is said any more.
+    let mut stage = crate::scenes::left_behind(Look::dark());
+    let what = moves::of(&stage, &old);
+    moves::start(&mut stage, &what, new, &mut Tx::default());
+    assert_eq!(stage.part.rules, [new]);
+    for (id, directory) in sent_to(&stage.done) {
+        let info = types::Session { directory, ..stage.store.session(&id).unwrap().clone() };
+        stage.hear(Update::Session(Box::new(info)));
+    }
+    assert!(moves::folder_note(&stage, LIGHTHOUSE_COORDINATOR).is_none());
+}
+
+/// Each has rules of its own for its agents, and channels of its own.
+#[test]
+fn a_project_inside_of_another_one_goes_along_with_what_is_its_own() {
+    let all = Folders::new("inside", &["pier/inner", "pier/deep", "garden", "quay/inner/src", "quay/deep"]);
+    let [old, inner] = ["harbor", "harbor/inner"].map(|name| all.at(name));
+    let mut stage = start(Look::dark());
+    let source = format!("{inner}/src");
+    talks_in(
+        &mut stage,
+        &[("ses_out", &old), ("ses_deep", &all.at("harbor/deep")), ("ses_in", &inner), ("ses_src", &source)],
+    );
+    stage.part.rules = vec![old.clone(), inner.clone()];
+    let to = |stage: &Window, what: &moves::Move, name: &str| {
+        let plan = moves::plan(stage, what, &all.at(name));
+        plan.steps.into_iter().map(|step| (step.part.home, step.to)).collect::<Vec<_>>()
+    };
+    let what = moves::of(&stage, &old);
+    let [pier, there] = ["pier", "pier/inner"].map(|name| all.at(name));
+    assert_eq!(to(&stage, &what, "pier"), [(old.clone(), pier.clone()), (inner.clone(), there.clone())]);
+    let plan = moves::plan(&stage, &what, &pier);
+    assert!(moves::question(&stage, &plan).contains("With it goes what is inside: \u{201c}inner\u{201d}."));
+    // In a wrong folder there is no such project, so the inner one stays, and comes along to the right one.
+    moves::start(&mut stage, &what, &all.at("garden"), &mut Tx::default());
+    let goes = sent_to(&stage.done);
+    let garden = all.at("garden");
+    let wanted = [("ses_out".to_owned(), garden.clone()), ("ses_deep".to_owned(), garden.clone())];
+    assert_eq!(goes, wanted.into());
+    assert_eq!(stage.part.rules, [garden, inner]);
+    let back = stage.part.notes.last_move().expect("it can be undone");
+    stage.done.clear();
+    moves::start(&mut stage, &back, &all.at("quay"), &mut Tx::default());
+    let quay = |name: &str| all.at(&format!("quay{name}"));
+    let wanted = [("ses_out", ""), ("ses_deep", "/deep"), ("ses_in", "/inner"), ("ses_src", "/inner/src")];
+    assert_eq!(sent_to(&stage.done), wanted.map(|(id, name)| (id.to_owned(), quay(name))).into());
+    assert_eq!(stage.part.rules, [quay(""), quay("/inner")]);
+}
+
+/// Its own record and picture would be taken for those of another project.
+#[test]
+fn a_project_that_is_there_again_goes_nowhere() {
+    let all = Folders::new("again", &["harbor"]);
+    let mut stage = start(Look::dark());
+    let home = all.at("harbor");
+    talks_in(&mut stage, &[("ses_out", &home)]);
+    let what = moves::of(&stage, &home);
+    finder::ask(&mut stage, &what, home, &mut Tx::default());
+    assert!(stage.part.finder.is_none() && sent_to(&stage.done).is_empty());
+    assert!(matches!(stage.done.last(), Some(Done::Said(words)) if words.contains("nothing has to be moved")));
 }
 
 /// Folders on the disk for one test, gone with it.

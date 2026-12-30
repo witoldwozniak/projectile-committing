@@ -62,7 +62,8 @@ pub fn poll(s: &mut App) {
 
 /// The project in `old` is in `new` now, and keeps its picture.
 pub fn moved(s: &mut App, old: &str, new: &str) {
-    if projects::chosen_pictures(s).contains_key(old) {
+    let chosen = projects::chosen_pictures(s);
+    if chosen.contains_key(old) && !chosen.contains_key(new) {
         let file = folder(s).join(id_of(old));
         take(s, new, Some(&file));
         take(s, old, None);

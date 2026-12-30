@@ -17,6 +17,7 @@ mod icons;
 pub mod kept;
 mod list;
 mod menu;
+mod moves;
 mod next;
 mod notes;
 mod paths;
@@ -55,7 +56,8 @@ pub use icons::{
     all_chosen as chosen_pictures, chose as chose_picture, found as found_icon, icon, show_chosen as show_picture,
 };
 pub use kept::PART;
-pub use list::{Again, Move, add as add_project, folder_note, relocate as move_project, undo as bring_back};
+pub use list::{add as add_project, undo as bring_back};
+pub use moves::{Goes, Move, Part, Plan, Step, finish as finish_move, folder_note, looks_at};
 pub use notes::{
     Choice, Chosen, Note, ask_on_home, asks as asks_in_a_note, choose, chosen as chosen_in_notes, not_passed_on,
     questions, questions_gone, show as show_note, take_back as take_back_note,
@@ -122,6 +124,8 @@ pub struct State {
     channels_at: Option<bits::Scrolled>,
     /// How folders are, in a scene.
     folders: std::collections::HashMap<String, OnDisk>,
+    /// The folders of projects with rules of their own for agents, in a scene.
+    rules: Vec<String>,
     /// Something has the place of the text box, in a scene.
     no_text_box: bool,
     /// The user of a test is somewhere else.
@@ -222,10 +226,14 @@ pub trait ProjectsHost: Host {
         OnDisk::Unknown
     }
 
-    /// Has what agents may do in a project hold in `new` too, before any of them works there. `joins`: `new` is another project
-    /// already. `Ok(false)`: that is being saved, and [`move_project`] is called afterwards. An error says why nothing may
-    /// move.
-    fn permissions_move(&mut self, _what: &Move, _new: &str, _joins: bool) -> Result<bool, String> {
+    /// The folders of the projects that have rules of their own for what agents may do.
+    fn has_permissions(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Has what agents may do in a project hold in its new folder too, before any of them works there. `Ok(false)`: that is
+    /// being saved, and [`finish_move`] is called afterwards. An error says why nothing may move.
+    fn permissions_move(&mut self, _plan: &Plan) -> Result<bool, String> {
         Ok(true)
     }
 

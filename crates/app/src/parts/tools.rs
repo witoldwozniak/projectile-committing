@@ -28,20 +28,17 @@ pub struct Part {
     next: Option<Setups>,
     /// The project that goes from the one folder to the other once `saving` is stored.
     moves: Option<Moves>,
-    /// What the last project that joined another one brought along, so that it can be taken back.
-    joined: Option<Joined>,
+    /// What the projects of the last move brought to others that they joined, so that it can be taken back.
+    joined: Vec<Joined>,
     /// Waits for the display of this session to say whether it is there: without it, nobody would see the terminal.
     runs: Option<(Ticket, String, Run)>,
 }
 
 struct Moves {
-    what: projects::Move,
-    new: String,
-    joins: bool,
-    joined: Option<Joined>,
+    plan: projects::Plan,
+    joined: Vec<Joined>,
 }
 
-#[derive(Clone)]
 struct Joined {
     old: String,
     new: String,
@@ -81,7 +78,7 @@ impl Part {
             saving: None,
             next: None,
             moves: None,
-            joined: None,
+            joined: Vec::new(),
             runs: None,
         }
     }
@@ -180,44 +177,61 @@ fn save(s: &mut App, before: &Setups, setups: Setups) {
     s.tools.saving = Some((ticket, setups));
 }
 
-/// Has the setup of the project hold in `new`. Its agents must not work there before: they could do what the user
-/// forbade them. See [`projects::ProjectsHost::permissions_move`].
-pub fn project_moves(s: &mut App, what: &projects::Move, new: &str, joins: bool) -> Result<bool, String> {
+/// The folders of the projects with a setup of their own.
+pub fn projects_with_setups(s: &App) -> Vec<String> {
+    s.setups().projects.keys().cloned().collect()
+}
+
+const NOTHING_MOVED: &str = "Nothing was moved.";
+
+/// Has the setup of each project that moves hold in its new folder. Its agents must not work there before: they could do what
+/// the user forbade them. See [`projects::ProjectsHost::permissions_move`].
+pub fn project_moves(s: &mut App, plan: &projects::Plan) -> Result<bool, String> {
     s.tools.file.look();
     if let Some(differs) = s.tools.file.differs() {
-        return Err(format!(
-            "{} Decide about that first, on the page \"What agents have to work with\".",
-            differs.says
-        ));
+        return Err(format!("{} Decide about that first, on the page \"Environment\".", differs.says));
     }
     if s.tools.saving.is_some() {
         return Err("What agents have to work with is still being saved. Try again in a moment.".into());
     }
     let before = s.tools.file.setups().clone();
-    let (old, mut setups) = (&*what.home, before.clone());
-    // What it brought to the project that it joined by mistake goes from there, unless the user changed that one since.
-    if let Some(joined) = s.tools.joined.as_ref().filter(|joined| joined.old == old && what.again.is_some())
-        && setups.projects.get(&joined.new) == joined.after.as_ref()
-    {
-        match &joined.before {
-            Some(own) => _ = setups.projects.insert(joined.new.clone(), own.clone()),
-            None => _ = setups.projects.remove(&joined.new),
+    let mut setups = before.clone();
+    // What it brought to a project that it joined by mistake goes from there, unless the user changed that one since.
+    let back = plan.steps.iter().filter(|_| plan.what.wrong.is_some());
+    for joined in back.filter_map(|step| s.tools.joined.iter().find(|joined| joined.old == step.part.home)) {
+        if setups.projects.get(&joined.new) == joined.after.as_ref() {
+            match &joined.before {
+                Some(own) => _ = setups.projects.insert(joined.new.clone(), own.clone()),
+                None => _ = setups.projects.remove(&joined.new),
+            }
         }
     }
-    setups = setups.moved(old, new, joins, tools::limit).unwrap_or(setups);
-    let of = |setups: &Setups| setups.projects.get(new).cloned();
-    let joined = Joined { old: old.to_owned(), new: new.to_owned(), before: of(&before), after: of(&setups) };
-    let joined = joins.then_some(joined);
+    let mut joined = Vec::new();
+    for step in &plan.steps {
+        let (old, new) = (&step.part.home, &step.to);
+        let was = setups.projects.get(new).cloned();
+        setups = setups.moved(old, new, step.joins, tools::limit).unwrap_or(setups);
+        if step.joins {
+            let after = setups.projects.get(new).cloned();
+            joined.push(Joined { old: old.clone(), new: new.clone(), before: was, after });
+        }
+    }
     if setups == before {
         s.tools.joined = joined;
+        forget_refusal(s);
         return Ok(true);
     }
     let input = serde_json::json!({ "before": before, "setups": setups });
     // The old folder is gone, and nothing answers from there.
-    let ticket = s.ask(Command::Setups { directory: new.to_owned(), method: "take_setups".into(), input });
+    let ticket = s.ask(Command::Setups { directory: plan.to.clone(), method: "take_setups".into(), input });
     s.tools.saving = Some((ticket, setups));
-    s.tools.moves = Some(Moves { what: what.clone(), new: new.to_owned(), joins, joined });
+    s.tools.moves = Some(Moves { plan: plan.clone(), joined });
     Ok(false)
+}
+
+/// It is moved now, so what kept it from that doesn't count any more.
+fn forget_refusal(s: &mut App) {
+    s.problem.take_if(|problem| problem.starts_with(NOTHING_MOVED));
 }
 
 /// The plugin stored it, or says why not.
@@ -265,11 +279,12 @@ pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
         if matches!(update, Update::Refused { .. }) {
             s.tools.next = None;
         }
-        let problem = problem.map(|why| if moves.is_some() { format!("Nothing was moved. {why}") } else { why });
+        let problem = problem.map(|why| if moves.is_some() { format!("{NOTHING_MOVED} {why}") } else { why });
         saved(s, stored, problem);
-        if let Some(Moves { what, new, joins, joined }) = moves.filter(|_| is_stored) {
+        if let Some(Moves { plan, joined }) = moves.filter(|_| is_stored) {
             s.tools.joined = joined;
-            projects::move_project(s, &what, &new, joins, tx);
+            forget_refusal(s);
+            projects::finish_move(s, &plan, tx);
         }
         return;
     }

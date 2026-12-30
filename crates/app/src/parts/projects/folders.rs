@@ -79,7 +79,8 @@ pub fn poll(s: &mut App) -> bool {
     if s.focused {
         let clock = s.clock();
         let open = s.directory_of(s.here()).map(str::to_owned);
-        let all: Vec<String> = s.store.projects.order().iter().cloned().chain(open).collect();
+        let more = projects::looks_at(s, open.as_deref());
+        let all: Vec<String> = s.store.projects.order().iter().cloned().chain(open).chain(more).collect();
         let folders = &mut s.projects.folders;
         for folder in all {
             let due = folders.asked.get(&folder).is_none_or(|at| clock - at >= COUNTS);

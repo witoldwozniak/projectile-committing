@@ -27,7 +27,13 @@ struct Moving {
     old: String,
     new: String,
     asked: Option<Ticket>,
+    /// When, on the window's clock.
+    at: f64,
 }
+
+/// So long the old folder can still be on the list, in seconds. A conversation that couldn't be moved stays in it, and then
+/// it needs a record again.
+const LEAVES: f64 = 30.0;
 
 /// The same for the same folder, so that two windows make the same record.
 pub(super) fn id_of(directory: &str) -> String {
@@ -64,8 +70,13 @@ pub fn says_itself(s: &App, update: &Update) -> bool {
 
 /// The project in `old` is in `new` now. Its tasks, reports and rules belong to its record, so that goes along.
 pub fn moved(s: &mut App, old: &str, new: &str) {
+    assert_ne!(old, new, "it is there already");
     let records = &s.store.records;
     let Some(record) = records.project_at(old) else { return };
+    // Both have tasks, and those of one project can't be given to another record at once.
+    if records.project_at(new).is_some_and(|there| records.of_project(&there.id).next().is_some()) {
+        return;
+    }
     // The one that was made when the user only opened the new folder. Nothing belongs to it.
     let empty = records.project_at(new).map(|empty| Change::Remove { id: empty.id.clone(), revision: empty.revision });
     let Content::Project(project) = &record.content else { unreachable!("it was found as one") };
@@ -75,7 +86,8 @@ pub fn moved(s: &mut App, old: &str, new: &str) {
         s.save(empty);
     }
     let asked = Some(s.save(change));
-    s.projects.records.moving.push(Moving { old: old.to_owned(), new: new.to_owned(), asked });
+    let at = s.clock();
+    s.projects.records.moving.push(Moving { old: old.to_owned(), new: new.to_owned(), asked, at });
 }
 
 /// Makes the records that are missing, and gives a project the name that it has in the harness now.
@@ -83,9 +95,13 @@ pub fn poll(s: &mut App) {
     if !s.projects.records.known {
         return;
     }
+    let clock = s.clock();
     let (projects, records) = (&s.store.projects, &s.store.records);
     let listed = |home: &String| projects.order().contains(home);
-    s.projects.records.moving.retain(|one| listed(&one.old) || records.project_at(&one.new).is_none());
+    s.projects
+        .records
+        .moving
+        .retain(|one| listed(&one.old) && clock - one.at < LEAVES || records.project_at(&one.new).is_none());
     let moving = &s.projects.records.moving;
     let rests = |home: &&String| !moving.iter().any(|one| one.old == **home || one.new == **home);
     let change = |home: &String| {

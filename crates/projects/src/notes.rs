@@ -7,7 +7,7 @@ use look::{Mark, corner, motion, size, space, text};
 use rune::{El, Tx, col, el, row};
 
 use crate::kept::Settled;
-use crate::{ProjectsHost, bits, channels, list, settled};
+use crate::{ProjectsHost, bits, channels, list, moves, settled};
 
 /// How long a note stays that asks nothing, in seconds.
 const STAYS: f64 = 8.0;
@@ -64,7 +64,7 @@ pub enum Undo {
     /// Not something to take back, but to do: this folder has no Git.
     StartGit(String),
     /// The project was moved to another folder.
-    Moved(list::Move),
+    Moved(moves::Move),
     /// These sessions were archived, each with what the user had done with it before.
     Archived(Vec<(String, Option<Settled>)>),
 }
@@ -110,6 +110,16 @@ pub fn show_with_undo<H: ProjectsHost>(s: &mut H, note: Note, undo: Undo) {
 /// Takes away the notes about projects that were moved before. What they would undo isn't where they left it any more.
 pub fn forget_moves<H: ProjectsHost>(s: &mut H) {
     s.projects_mut().notes.all.retain(|shown| !matches!(shown.undo, Some(Undo::Moved(_))));
+}
+
+#[cfg(test)]
+impl Notes {
+    pub fn last_move(&self) -> Option<moves::Move> {
+        self.all.iter().find_map(|shown| match &shown.undo {
+            Some(Undo::Moved(back)) => Some(back.clone()),
+            _ => None,
+        })
+    }
 }
 
 /// Shows a note with a button for each of `ways`: its words, and where it leads. It stays as long.
@@ -266,7 +276,7 @@ fn undo<H: ProjectsHost>(look: &look::Look, what: &Undo, key: &str) -> El {
         match &what {
             Undo::Removed(home) => list::undo(s, home),
             Undo::StartGit(home) => list::start_git(s, home),
-            Undo::Moved(back) => list::undo_move(s, back, tx),
+            Undo::Moved(back) => moves::undo(s, back, tx),
             Undo::Archived(before) => channels::unarchive(s, before),
         }
     });

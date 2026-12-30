@@ -29,6 +29,19 @@ impl ProjectsHost for Window {
     fn folder_is(&self, folder: &str) -> crate::OnDisk {
         self.part.folders.get(folder).copied().unwrap_or_default()
     }
+    fn has_permissions(&self) -> Vec<String> {
+        self.part.rules.clone()
+    }
+    fn permissions_move(&mut self, plan: &crate::Plan) -> Result<bool, String> {
+        for step in &plan.steps {
+            self.part
+                .rules
+                .iter_mut()
+                .filter(|home| **home == step.part.home)
+                .for_each(|home| home.clone_from(&step.to));
+        }
+        Ok(true)
+    }
     fn folder_moved(&mut self, old: &str, new: &str, _: bool) {
         self.say(format!("Moved {old} to {new}"));
     }
@@ -189,6 +202,7 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("projects/without-git", "A folder without Git was added", (1300.0, 700.0), without_git, draw),
         Scene::new("projects/gone", "The folder of a project was moved", WINDOW, folder_gone, draw),
         Scene::new("projects/joining", "It would go to the folder of another project", WINDOW, joining, draw),
+        Scene::new("projects/left-behind", "The new folder was opened by its name", WINDOW, left_behind, draw),
         Scene::new("projects/gone-home", "The same on Home", WINDOW, folder_gone_home, draw),
         Scene::new(
             "projects/clones",
@@ -901,7 +915,25 @@ pub(crate) fn folder_gone(look: Look) -> Window {
 /// The user picked the folder of another project for it.
 fn joining(look: Look) -> Window {
     let mut stage = folder_gone(look);
-    finder::ask_in_scene(&mut stage, sample::folder("Lighthouse"), "/work/garden");
+    let what = crate::moves::of(&stage, &sample::folder("Lighthouse"));
+    finder::ask(&mut stage, &what, "/work/garden".into(), &mut Tx::default());
+    stage
+}
+
+/// The harness counts its channels to the new folder, and what its agents may do still stands under the old one.
+pub(crate) fn left_behind(look: Look) -> Window {
+    let mut stage = folder_gone(look);
+    let (old, new) = (sample::folder("Lighthouse"), "/work/beacon".to_owned());
+    stage.part.rules.push(old);
+    stage.part.folders.insert(new.clone(), crate::OnDisk::There { git: true });
+    let known = stage.store.projects.order().to_vec();
+    let mut projects: Vec<types::Project> =
+        known.iter().filter_map(|home| stage.store.projects.at(home)).cloned().collect();
+    let moved = projects.iter_mut().find(|project| project.name == "Lighthouse").expect("it is in the sample");
+    moved.directory.clone_from(&new);
+    stage.hear(types::Update::Projects(projects));
+    stage.arrange();
+    stage.place = Place::Session(LIGHTHOUSE_COORDINATOR.into());
     stage
 }
 

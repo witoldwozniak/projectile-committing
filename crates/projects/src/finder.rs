@@ -13,7 +13,7 @@ use types::{Message, Time};
 
 use crate::bits;
 use crate::doing::{is_away, rests, whole_words, words};
-use crate::list::{Again, Move};
+use crate::moves::{self, Move};
 use crate::settings::{plain, plainly};
 use crate::{ProjectsHost, channels, columns, general, home_open, list, menu, paths, settings, task, timeline, work};
 
@@ -666,12 +666,17 @@ fn open_folder<H: ProjectsHost>(s: &mut H, folder: String, tx: &mut Tx) {
 /// have nothing to do with it.
 fn ask_to_move<H: ProjectsHost>(s: &mut H, what: &Move, folder: String, tx: &mut Tx) {
     let wide = host::holds_home(Path::new(&folder));
+    let plan = moves::plan(s, what, &folder);
+    if plan.steps.is_empty() {
+        s.projects_mut().finder = None;
+        return moves::start(s, what, &folder, tx);
+    }
     let why = match wide {
         true => {
             "Your home folder is in there, and agents could change everything in it. Choose the folder of the project."
                 .to_owned()
         }
-        false => list::moving(s, what, &folder),
+        false => moves::question(s, &plan),
     };
     let clock = s.clock();
     let finder = s.projects_mut().finder.as_mut().expect("it asks for the folder");
@@ -679,7 +684,7 @@ fn ask_to_move<H: ProjectsHost>(s: &mut H, what: &Move, folder: String, tx: &mut
     match asked {
         Some(at) if clock - at >= READS_IT => {
             s.projects_mut().finder = None;
-            list::show_where(s, what, &folder, tx);
+            moves::start(s, what, &folder, tx);
         }
         // The second press of the same haste.
         Some(_) => {}
@@ -692,11 +697,11 @@ fn ask_to_move<H: ProjectsHost>(s: &mut H, what: &Move, folder: String, tx: &mut
     }
 }
 
-/// The question whether the project in `old` goes to `folder`, for a scene.
-pub(crate) fn ask_in_scene<H: ProjectsHost>(s: &mut H, old: String, folder: &str) {
-    let tx = &mut Tx::default();
+/// Asks whether the project goes to `folder`. Another one can still be chosen.
+pub fn ask<H: ProjectsHost>(s: &mut H, what: &Move, folder: String, tx: &mut Tx) {
     open(s, Mode::Folder, tx);
-    ask_to_move(s, &Move { home: old, again: None }, folder.to_owned(), tx);
+    s.projects_mut().finder.as_mut().expect("it was just opened").moves = Some(what.clone());
+    ask_to_move(s, what, folder, tx);
 }
 
 /// So many seconds pass before an answer to a question counts.
@@ -889,10 +894,9 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     let problem = finder.problem.as_ref().filter(|problem| problem.typed == *query).map(|problem| &*problem.why);
     let sure =
         finder.asked.as_ref().map(|(folder, _)| folder.clone()).filter(|folder| problem.is_some() && folder == query);
-    let again = finder.moves.as_ref().and_then(|what| what.again.as_ref());
-    let undoes = again.map(|again| {
-        let Again { from, to, .. } = again;
-        format!("Nothing can go back to {from}, because that folder is gone. Until you say where the project is, it stays in {to}.")
+    let undoes = finder.moves.as_ref().and_then(|what| {
+        let (from, to) = (&what.from, what.wrong.as_ref()?);
+        Some(format!("Nothing can go back to {from}, because that folder is gone. Until you say where the project is, it stays in {to}."))
     });
     let undoes = undoes.unwrap_or_default();
     let hint = match (finder.mode, problem) {

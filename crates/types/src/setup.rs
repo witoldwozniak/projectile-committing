@@ -182,6 +182,11 @@ impl Setups {
         for (from, to) in [(&own.servers, &mut there.servers), (&own.skills, &mut there.skills)] {
             to.extend(from.iter().filter(|(_, on)| !**on).map(|(name, on)| (name.clone(), *on)));
         }
+        // What it did without, its agents don't get there either.
+        let without = own.without_variables.iter();
+        let without = without.filter(|name| !there.variables.contains_key(*name) && !there.secrets.contains_key(*name));
+        let without: Vec<String> = without.cloned().collect();
+        there.without_variables.extend(without);
         if *there == Setup::default() {
             all.projects.remove(new);
         }
@@ -267,6 +272,10 @@ mod tests {
         };
         let joined = all(&[("/old", &old), ("/new", &own)]).moved("/old", "/new", false, start);
         assert_eq!(joined, Some(all(&[("/old", &old), ("/new", &both)])));
+        // A general secret that the project does without isn't given to its agents in another one.
+        let without = Setup { without_variables: BTreeSet::from(["TOKEN".to_owned()]), ..Setup::default() };
+        let joined = all(&[("/old", &without)]).moved("/old", "/new", true, start);
+        assert_eq!(joined, Some(all(&[("/old", &without), ("/new", &without)])));
         let free = tools(&[("curl", Reach::Freely)]);
         assert_eq!(all(&[("/old", &free)]).moved("/old", "/new", true, start), None);
     }

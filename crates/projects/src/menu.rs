@@ -7,7 +7,7 @@ use rune::{Align, El, HasPopup, Key, ScrollSpec, Side, TextEdit, Tx, col};
 use crate::doing::{is_away, rests};
 use crate::kept::{Dragged, Item, Target};
 use crate::rename::{self, At};
-use crate::{OnDisk, ProjectsHost, bits, channels, finder, general, keep, list, settings, strip, task};
+use crate::{OnDisk, ProjectsHost, bits, channels, finder, general, keep, list, moves, settings, strip, task};
 
 /// What a menu is about.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,8 +152,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
                 match s.folder_is(home) {
                     OnDisk::Gone => {
                         let folder = home.clone();
-                        let what = list::Move { home: folder.clone(), again: None };
-                        let act = move |s: &mut H, tx: &mut Tx| finder::find_again(s, what.clone(), tx);
+                        let act = move |s: &mut H, tx: &mut Tx| finder::find_again(s, moves::of(s, &folder), tx);
                         item("find-again", "Show where it is now\u{2026}", Box::new(act));
                     }
                     OnDisk::There { git: false } => {
