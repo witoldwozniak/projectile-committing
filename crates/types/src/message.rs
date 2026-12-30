@@ -265,6 +265,9 @@ pub struct Notice {
     pub id: String,
     /// In a sentence, such as "The model is Haiku now."
     pub text: String,
+    /// The session that it is about, such as a Worker whose task failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     /// How the run before it ended. The entry closes a turn and has no text of its own then.
     pub ends_turn: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
