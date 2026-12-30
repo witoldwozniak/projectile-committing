@@ -89,6 +89,11 @@ pub(crate) enum What {
         session: String,
         asked: u64,
     },
+    /// Whether the server has this message of the window. It is in no list.
+    Lost {
+        session: String,
+        message: UserMessage,
+    },
     Context {
         session: String,
     },
@@ -393,6 +398,12 @@ pub(crate) enum Heard {
         asked: u64,
         waiting: Result<Vec<Waiting>, WireError>,
     },
+    /// The server doesn't have the message that it took, or doesn't say.
+    Lost {
+        session: String,
+        message: UserMessage,
+        why: Refusal,
+    },
     Context {
         session: String,
         context: Result<Context, WireError>,
@@ -584,6 +595,19 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
             let waiting = waiting(server, &session).await;
             vec![Heard::Queue { session, asked, waiting }]
         }
+        What::Lost { session, message } => {
+            let why = match server.get(&at(&session, &format!("/message/{}", message.id))).await {
+                Ok(_) => return Vec::new(),
+                // Another window may have taken it out of the queue for a moment, to change that.
+                Err(error) if error.status() == Some(404) => match inbox(server, &session).await {
+                    Ok(rows) if rows.iter().any(|row| row["id"] == *message.id) => return Vec::new(),
+                    Ok(_) => Refusal::Failed(LOST.into()),
+                    Err(error) => Refusal::Unsure(plain(&error)),
+                },
+                Err(error) => Refusal::Unsure(plain(&error)),
+            };
+            vec![Heard::Lost { session, message, why }]
+        }
         What::Context { session } => vec![fullness(server, session).await],
         What::Details { session } => details(server, shared, session).await.into_iter().collect(),
         What::AllDetails { asked } => {
@@ -593,8 +617,7 @@ async fn answer(server: &Server, computer: Option<&dyn Computer>, shared: &Share
         What::Unread { sessions, since } => match left_unread(server, computer, sessions, since).await {
             Ok(left) => vec![Heard::Unread { left }],
             Err(error) => {
-                let why =
-                    format!("Whether messages were left unread when OpenCode ended isn't known: {}", plain(&error));
+                let why = format!("Whether agents missed messages when the app ended isn't known: {}", plain(&error));
                 vec![Heard::Update(Update::Problem(why))]
             }
         },
@@ -884,7 +907,7 @@ async fn compose(server: &Server, prompt: &str, model: Option<&ModelChoice>) -> 
             Err(NotComposed::NoModel(why) | NotComposed::Failed(why)) => return Err(Refusal::Failed(why)),
             Err(NotComposed::NoSuchCall) => {
                 return Err(Refusal::NotSupported(
-                    "This OpenCode server can't have a model write a text by itself.".into(),
+                    "The overview can't be written here: a model can't write a text by itself on this computer.".into(),
                 ));
             }
             Ok(text) => return Ok(text),
@@ -1054,6 +1077,9 @@ pub(crate) fn is_restart(message: &Value) -> bool {
     message["metadata"]["notice"] == "restart"
 }
 
+/// Why a message comes back that the server took and doesn't have.
+const LOST: &str = "No agent has read it, and it isn't in the conversation any more. The computer's disk may be full.";
+
 /// Why nothing can be done with a message that isn't in the queue any more.
 async fn read_already(server: &Server, session: &str, message: &str) -> Option<Refusal> {
     match inbox(server, session).await {
@@ -1114,7 +1140,7 @@ async fn take_away(server: &Server, session: &str, made: Made) -> Option<Heard> 
         "It may have a commit that is on no branch".to_owned()
     };
     let why = why.trim_end_matches('.');
-    let why = format!("The new worktree {directory} wasn't needed, but it is still there: {why}.");
+    let why = format!("The new separate copy {directory} (Git worktree) wasn't needed, but it is still there: {why}.");
     Some(refused(None, Refusal::Failed(why)))
 }
 
@@ -1839,7 +1865,7 @@ pub(crate) mod tests {
         assert_eq!(
             composed(200, json!({"data": {}})),
             Err(NotComposed::Failed(
-                "OpenCode's answer isn't what this app expects. Another version of OpenCode may be needed.".into()
+                "The part of the app that runs the agents gave an answer that this window can't read. They may be of different versions.".into()
             ))
         );
     }
@@ -2272,6 +2298,31 @@ pub(crate) mod tests {
         }
     }
 
+    /// It can stand further up than the page that was read, when much was said while nobody listened.
+    #[test]
+    fn only_the_server_says_that_a_message_is_lost() {
+        for (status, waits, wanted) in [(200, false, ""), (404, true, ""), (404, false, "lost"), (500, false, "unsure")]
+        {
+            let (server, _) = played(move |_, words| match words.split(['?', ' ']).nth(1).unwrap() {
+                "/api/session/s/message/m" => Some((status, json!({"data": {"id": "m", "type": "user"}}))),
+                "/api/session/s/inbox" => {
+                    Some((200, json!({"data": if waits { json!([{"id": "m"}]) } else { json!([]) }})))
+                }
+                _ => careful(words),
+            });
+            let (mut calls, heard) = connect(server, None, Arc::new(|| {}));
+            let message = UserMessage { id: "m".into(), text: "Paint it".into(), ..UserMessage::default() };
+            calls(Call { ticket: None, what: What::Lost { session: "s".into(), message } });
+            let told = match heard.recv_timeout(Duration::from_secs(if wanted.is_empty() { 1 } else { 20 })) {
+                Ok(Heard::Lost { message, why: Refusal::Failed(_), .. }) if message.text == "Paint it" => "lost",
+                Ok(Heard::Lost { why: Refusal::Unsure(_), .. }) => "unsure",
+                Ok(_) => "something else",
+                Err(_) => "",
+            };
+            assert_eq!(told, wanted, "{status} {waits}");
+        }
+    }
+
     /// Waits until everything that session `s` was to do is done, and returns what was told meanwhile.
     fn until_done(calls: &mut Calls, heard: &Receiver<Heard>) -> Vec<Heard> {
         let (ticket, what) = (Some(Ticket(9)), What::Withdraw { session: "s".into(), message: "none".into() });
@@ -2354,7 +2405,9 @@ pub(crate) mod tests {
                 Heard::Update(Update::Problem(why)) => Some(why.as_str()),
                 _ => None,
             });
-            let why = why.map(|why| format!("The new worktree /new wasn't needed, but it is still there: {why}"));
+            let why = why.map(|why| {
+                format!("The new separate copy /new (Git worktree) wasn't needed, but it is still there: {why}")
+            });
             assert_eq!(said, why.as_deref(), "{case}");
         }
     }
@@ -2892,7 +2945,7 @@ pub(crate) mod tests {
         for (status, waits, files, reads) in [
             (200, true, &one, Ok("@@ -0,0 +1 @@\n+a\n")),
             (200, true, &both, Ok("@@ -0,0 +1 @@\n+a\n@@ -9,0 +9 @@\n+evil\n")),
-            (200, true, &unsaid, Err("doesn't say what would change")),
+            (200, true, &unsaid, Err("What would change in a.md")),
             (200, false, &one, Err("isn't waiting any more, or isn't known here")),
             (500, true, &one, Err("")),
         ] {

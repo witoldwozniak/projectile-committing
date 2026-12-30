@@ -389,7 +389,9 @@ impl App {
             && !unreadable
             && let Err(problem) = self.kept.keep(UNSAVED, left)
         {
-            last_words(&format!("What couldn't be saved in the work tracker is lost. {problem}"));
+            last_words(&format!(
+                "Your last changes to tasks, replies and reactions couldn't be saved and are lost. {problem}"
+            ));
         }
         let mut all = display::keeps_all(self);
         for (part, left) in display::to_keep(self) {

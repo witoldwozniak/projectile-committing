@@ -123,8 +123,7 @@ pub(crate) async fn save(
     let (place, new) = match said[..] {
         [.., "beside", place, new] => {
             let names = from_numbers(place).zip(from_numbers(new)).filter(|(_, new)| new.ends_with(&name));
-            names
-                .ok_or_else(|| Refusal::Failed(format!("{path} wasn't written: OpenCode's shell said an odd name.")))?
+            names.ok_or_else(|| Refusal::Failed(format!("{path} wasn't written: its new name can't be read.")))?
         }
         [.., "full"] => return Ok(Saved::Not(FULL.into())),
         [.., "locked"] => return Ok(Saved::Not("it can only be read".into())),
@@ -150,7 +149,7 @@ pub(crate) async fn save(
     }
     let sum = before.map(sum).unwrap_or_default();
     let placed = run(PLACE, &[&numbers(&place), &numbers(&new), &size, &sum]).await;
-    let unclear = || Saved::Unclear("OpenCode didn't say whether it is in its place".into());
+    let unclear = || Saved::Unclear("the app couldn't find out whether it is in its place".into());
     Ok(match placed.ok().flatten().as_deref().and_then(|said| said.lines().last()) {
         Some("done") => Saved::Done,
         Some("changed") => Saved::Changed,

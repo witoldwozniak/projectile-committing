@@ -121,7 +121,7 @@ pub fn kept(value: &Value) -> Result<Vec<Change>, String> {
         Some(Change::Save { id, content, revision })
     };
     let changes = value.as_array().and_then(|changes| changes.iter().map(read).collect());
-    changes.ok_or_else(|| "What the last window couldn't save in the work tracker can't be read.".into())
+    changes.ok_or_else(|| "Changes to tasks that the last window couldn't save can't be read.".into())
 }
 
 /// The change in words, as the person knows it.

@@ -420,6 +420,18 @@ impl Store {
         }
     }
 
+    /// The name of the agent `id` in `session`, as the harness shows it, or its id with a capital letter.
+    pub fn agent_name(&self, session: &str, id: &str) -> String {
+        let catalog = self.session(session).and_then(|session| self.catalog(&session.directory));
+        let known = catalog.and_then(|catalog| catalog.as_ref().ok());
+        let known = known.and_then(|catalog| catalog.agents.iter().find(|agent| agent.id == id));
+        if let Some(agent) = known.filter(|agent| !agent.name.is_empty()) {
+            return agent.name.clone();
+        }
+        let mut letters = id.chars();
+        letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+    }
+
     /// What can be picked in `directory`. `None` until it arrived.
     pub fn catalog(&self, directory: &str) -> Option<&Result<Catalog, String>> {
         self.catalogs.get(directory)

@@ -84,6 +84,9 @@ running (`left.ts`) and starts the server again with the same address and passwo
 A thread that was at work is told once that it was interrupted, and goes on when "Threads go on after a restart" is on. After three ends within five minutes, or when the server can't be
 started again, the windows ask whether to try again, and "More" shows the end of `server.log`.
 
+Stopping the team ends the program in front in each of its terminals, also one that ignores that it is asked to. What you put into
+the background there with `nohup` stays, as in any terminal.
+
 When the team's process is killed, everything ends with it but the window. That one stays for what you wrote in it, says so,
 and can't be used with the next team.
 

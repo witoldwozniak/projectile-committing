@@ -65,8 +65,8 @@ pub enum Undo {
     StartGit(String),
     /// The project was moved to another folder.
     Moved(list::Move),
-    /// This session was archived. `before`: what the user had done with it.
-    Archived { session: String, before: Option<Settled> },
+    /// These sessions were archived, each with what the user had done with it before.
+    Archived(Vec<(String, Option<Settled>)>),
 }
 
 /// A note, and when it goes, on the window's clock.
@@ -267,7 +267,7 @@ fn undo<H: ProjectsHost>(look: &look::Look, what: &Undo, key: &str) -> El {
             Undo::Removed(home) => list::undo(s, home),
             Undo::StartGit(home) => list::start_git(s, home),
             Undo::Moved(back) => list::undo_move(s, back, tx),
-            Undo::Archived { session, before } => channels::unarchive(s, session, *before),
+            Undo::Archived(before) => channels::unarchive(s, before),
         }
     });
     row().pt(space::XS).child(button)

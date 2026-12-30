@@ -1122,7 +1122,9 @@ impl Host for App {
             Place::Request(request) => self.open_request(&request, tx),
             Place::Setup(_) => self.say("The page \"Environment\" is only on the computer.".into()),
             Place::SetUp => self.say("What the app needs is set up on the computer.".into()),
-            Place::Accounts(_) => self.say("Providers are connected on the computer, on its page \"Accounts\".".into()),
+            Place::Accounts(_) => {
+                self.say("AI providers are connected on the computer, on the page \"AI providers\".".into())
+            }
         }
     }
     fn show(&mut self, item: Item, how: Beside, tx: &mut Tx) {
