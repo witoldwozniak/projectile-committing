@@ -735,6 +735,41 @@ fn every_switch_on_the_settings_page_changes_its_setting() {
     assert!(drawn.state.settings.silent.contains(&types::Sound::Merge));
 }
 
+/// It is kept with the overview, and the phone has none.
+#[test]
+fn projects_are_summed_up_by_themselves_or_not_by_a_switch() {
+    let mut stage = project(Look::dark());
+    turn_to(&mut stage, Place::Settings);
+    stage.place = Place::Settings;
+    let settings = stage.settings.clone();
+    let mut drawn = drawn_in(stage, (1300.0, 2400.0));
+    assert!(words(&mut drawn).contains("Sum up projects by itself"));
+    for on in [false, true] {
+        click(&mut drawn, "sums-up");
+        assert_eq!(drawn.state.sums_up(), Some(on));
+    }
+    assert_eq!(drawn.state.settings, settings);
+}
+
+#[test]
+fn the_button_of_the_overview_stands_beside_its_heading_and_nowhere_else() {
+    let draw = |s: &Window, _: &mut rune::Cx<Window>| {
+        let action = Some(rune::el().key("sum-up").size(40.0, 20.0));
+        let overview = (!s.kept.contains_key("no overview")).then(|| rune::text("All of them"));
+        view_page(s, Places { overview, overview_action: action, ..Places::default() })
+    };
+    let mut stage = project(Look::dark());
+    stage.place = Place::Home;
+    turn_to(&mut stage, Place::Home);
+    let mut drawn = host::draw(stage, (1300.0, 2400.0), draw);
+    let (x, y) = drawn.find("sum-up").unwrap();
+    let (left, middle) = drawn.find("overview").unwrap();
+    assert!(x > left && y < middle, "at the right, above the content");
+    drawn.state.kept.insert("no overview".into(), serde_json::Value::Null);
+    let mut drawn = host::draw(drawn.state, (1300.0, 2400.0), draw);
+    assert!(drawn.find("sum-up").is_none(), "without an overview there is no heading");
+}
+
 #[test]
 fn a_model_is_picked_for_one_project() {
     let mut stage = project(Look::dark());

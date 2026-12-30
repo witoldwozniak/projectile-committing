@@ -11,13 +11,13 @@ use types::{State as Doing, Time};
 use crate::kept::{Failed, Said};
 use crate::policy::{AN_HOUR, MINUTE};
 use crate::source::{Need, Source, says_nothing_waits, sources};
-use crate::{OverviewHost, change, want};
+use crate::{OverviewHost, stop, want};
 
 const HOUR: Time = 60 * MINUTE;
 const DAY: Time = 24 * HOUR;
 
-const WHO: &str = "A model writes this from the reports of each project's own agents. It can only read, and it can be wrong. \
-                   The app counts what waits for you: requests, conversations that stand still, and tasks.";
+/// Under what a model wrote. When that happens and what the model can do is in the settings and in the README.
+const WHO: &str = "Written by a model from the agents' reports. It can be wrong.";
 
 fn ago(now: Time, then: Time) -> String {
     match (now - then).max(0) {
@@ -29,23 +29,65 @@ fn ago(now: Time, then: Time) -> String {
     }
 }
 
+/// Whether a model reads reports, or is about to. A click stops that.
+fn sums_up<H: OverviewHost>(s: &H) -> bool {
+    let state = s.overview();
+    !state.stopped && (reads(s).is_some() || !state.wanted.is_empty())
+}
+
+/// The project whose reports a model reads right now, by the id of its record, also for another window.
+fn reads<H: OverviewHost>(s: &H) -> Option<&str> {
+    let asked = s.overview().kept.asked.as_ref().filter(|asked| asked.runs(s.now()));
+    asked.map(|asked| &*asked.project)
+}
+
+/// Why nobody can sum up anything now, when that isn't about one project. The reports are there all the same.
+fn held_up<H: OverviewHost>(s: &H) -> Option<&'static str> {
+    if s.overview().cannot {
+        return Some("Projects can't be summed up here. The agents' reports are further below.");
+    }
+    s.store().offline.is_some().then_some("There is no connection right now, so nothing new is summed up.")
+}
+
+/// The button beside the heading: it sums up what is new, or stops that. `None` when there is nothing to do.
+pub fn action<H: OverviewHost>(s: &H) -> Option<El> {
+    let (look, state) = (s.look(), s.overview());
+    if !state.tracked || held_up(s).is_some() {
+        return None;
+    }
+    if sums_up(s) {
+        let button =
+            look::button(look, "overview-stop", "Summing up\u{2026}").label("Summing up\u{2026} Click to stop");
+        return Some(button.help("Click to stop").on_press(|s: &mut H, _: &mut Tx| stop(s)));
+    }
+    let is_new = |source: &Source| {
+        matches!(source.need(s, &state.kept, &state.models), Need::Now | Need::Later(_) | Need::Models)
+    };
+    sources(s).iter().any(is_new).then(|| {
+        look::button(look, "overview-now", "Sum up now")
+            .help("Has a model read the new reports")
+            .on_press(|s: &mut H, _: &mut Tx| want(s))
+    })
+}
+
 /// `None` when no project has a report or a statement. Then there is no heading either.
 pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
     let (look, state, now) = (s.look(), s.overview(), s.now());
     let note = |words: String| rune::text(words).font(text::SMALL).color(look.muted).wrap();
     let kept = &state.kept;
+    let held_up = held_up(s).map(|words| note(words.to_owned()).key("overview-held-up"));
     let mut rows = Vec::new();
-    let mut news = false;
+    let (mut news, mut wrote) = (false, false);
     if state.tracked && !s.store().projects.order().is_empty() {
         let sources = sources(s);
         if sources.is_empty() {
             return None;
         }
         if state.cannot {
-            let words = "This OpenCode server can't have a model sum up the reports. They stand below as the agents wrote them.";
-            return Some(note(words.to_owned()).key("overview-cannot"));
+            return held_up;
         }
         let waits = waits(s, &sources);
+        let reads = reads(s).filter(|_| sums_up(s));
         for source in &sources {
             let need = source.need(s, kept, &state.models);
             news |= matches!(need, Need::Now | Need::Later(_) | Need::Models);
@@ -55,8 +97,12 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
             let failed = failed.map(|failed| fails(failed, now, kept.only_on_click));
             let count = waits.get(source.home).copied().unwrap_or(0);
             let hushed = said.is_some_and(|said| says_nothing_waits(&said.text)) && (count > 0 || source.names_waits());
-            let about = about(source, said, &need, hushed);
-            rows.push(project(s, source.home, said.filter(|_| !hushed), (count, source.names_waits()), about, failed));
+            let about = about(source, said, &need, hushed, reads == Some(source.project));
+            let shown = said.filter(|_| !hushed);
+            wrote |= shown.is_some();
+            // What the app counts itself says enough.
+            let named = count == 0 && source.names_waits();
+            rows.push(project(s, source.home, shown, (count, named), about, failed));
         }
     } else {
         // What was written before is still there without the tracker, and without the server.
@@ -65,73 +111,26 @@ pub fn view<H: OverviewHost>(s: &H) -> Option<El> {
             return None;
         }
         all.sort_by_key(|said| &said.home);
+        wrote = true;
         rows.extend(all.into_iter().map(|said| project(s, &said.home, Some(said), (0, false), None, None)));
-        rows.push(
-            note("The projects or their reports aren't known right now, so this may be old.".into())
-                .key("overview-old"),
-        );
+        rows.push(note("The agents' reports can't be read right now, so this may be old.".into()).key("overview-old"));
     }
 
-    let asks = kept.asked.as_ref().filter(|asked| asked.runs(now)).map(|asked| {
-        let project = s.store().records.get(&asked.project).map(|record| &record.content);
-        let name = match project {
-            Some(Content::Project(project)) => s.store().projects.name(project.directory.trim_end_matches('/')),
-            _ => "a project",
-        };
-        note(format!("A model is reading the reports of {name}.")).key("overview-asks")
-    });
-    let full = kept.within_an_hour(now).count() >= AN_HOUR && news && !kept.only_on_click;
+    let full = kept.within_an_hour(now).count() >= AN_HOUR && news && !kept.only_on_click && !sums_up(s);
     let full = full.then(|| {
-        note(format!(
-            "{AN_HOUR} times within an hour is enough by itself. The rest follows later, or when you ask for it."
-        ))
-        .key("overview-full")
+        note("That's enough for this hour. The rest follows later, or with \u{201c}Sum up now\u{201d}.".into())
+            .key("overview-full")
     });
     let limits = (!state.wanted.is_empty() && s.store().plans.is_none())
-        .then(|| note("It begins when the limits of your subscriptions are known.".into()).key("overview-limits"));
+        .then(|| note("It begins once the limits of your subscriptions are known.".into()).key("overview-limits"));
     let broken = state.broken.as_ref().map(|why| {
-        note(format!("Nothing new is summed up, because the overview can't be kept: {why}"))
+        note(format!("Nothing new is summed up, because it couldn't be saved: {why}"))
             .color(look.failed)
             .key("overview-broken")
     });
-    let button = (news && asks.is_none())
-        .then(|| look::button(look, "overview-now", "Sum up what is new").on_press(|s: &mut H, _: &mut Tx| want(s)));
-    let stop = (!state.wanted.is_empty()).then(|| {
-        look::button(look, "overview-stop", "Stop after this one").on_press(|s: &mut H, _: &mut Tx| {
-            s.overview_mut().wanted.clear();
-        })
-    });
-    let says = if kept.only_on_click { "Sum up by itself" } else { "Only when I ask" };
-    let switch = look::button(look, "overview-switch", says).on_press(|s: &mut H, _: &mut Tx| {
-        change(s, |kept| kept.only_on_click = !kept.only_on_click);
-        s.overview_mut().next = 0.0;
-    });
-    let who = if kept.only_on_click {
-        format!("{WHO} It is written when you ask for it.")
-    } else {
-        format!("{WHO} It is written while you look at this page, when there is something new.")
-    };
-    let foot = row()
-        .key("overview-foot")
-        .w_full()
-        .flex_wrap()
-        .items_center()
-        .gap(space::S)
-        .child(note(who).key("overview-who").grow(1.0).flex_basis(320.0).min_w(0.0))
-        .children(button.filter(|_| stop.is_none()))
-        .children(stop)
-        .child(switch);
-    Some(
-        col()
-            .w_full()
-            .gap(space::XS)
-            .children(rows)
-            .children(asks)
-            .children(limits)
-            .children(full)
-            .children(broken)
-            .child(foot),
-    )
+    let who = wrote.then(|| note(WHO.to_owned()).key("overview-who"));
+    let notes = [held_up, limits, full, broken, who];
+    Some(col().w_full().gap(space::XS).children(rows).children(notes.into_iter().flatten()))
 }
 
 /// Why there is no newer statement. The reason is what the provider or the server says, so it stands in quotes.
@@ -139,47 +138,47 @@ fn fails(failed: &Failed, now: Time, only_on_click: bool) -> String {
     let left = failed.next() - now;
     let again = match left {
         _ if only_on_click => String::new(),
-        left if !(1..=failed.pause()).contains(&left) => " It is tried again.".to_owned(),
+        left if !(1..=failed.pause()).contains(&left) => " It is tried again soon.".to_owned(),
         left => match (left + MINUTE - 1) / MINUTE {
-            minutes @ ..=60 => format!(" It is tried again in {minutes} min."),
-            minutes => format!(" It is tried again in {} h.", (minutes + 59) / 60),
+            minutes @ ..=60 => format!(" The next try is in {minutes} min."),
+            minutes => format!(" The next try is in {} h.", (minutes + 59) / 60),
         },
     };
     let (ago, Failed { model, why, .. }) = (ago(now, failed.at), failed);
-    format!("The last try, {ago}, with the model \u{201c}{model}\u{201d} failed: \u{201c}{why}\u{201d}.{again}")
+    format!("Summing up failed {ago}, with the model \u{201c}{model}\u{201d}: \u{201c}{why}\u{201d}.{again}")
 }
 
-/// What is to be said about a statement beside how old it is.
-fn about(source: &Source, said: Option<&Said>, need: &Need, hushed: bool) -> Option<String> {
+/// What is to be said about a project beside its statement. `reads`: a model reads its reports right now.
+fn about(source: &Source, said: Option<&Said>, need: &Need, hushed: bool, reads: bool) -> Option<String> {
     let hushed =
-        hushed.then(|| "The model's statement isn't shown, because it says that nothing waits for you.".to_owned());
-    let left_out = (source.strangers > 0).then(|| match source.strangers {
-        1 => "1 newer report is left out, because it isn't known that an agent of this project wrote it.".to_owned(),
-        n => format!("{n} newer reports are left out, because it isn't known that agents of this project wrote them."),
-    });
+        hushed.then(|| "The model wrote that nothing needs you. That isn't so, and it isn't shown.".to_owned());
     let new = match need {
-        Need::None => None,
-        Need::Now | Need::Later(_) | Need::Models if said.is_some() => {
-            Some("A newer report isn't in it yet.".to_owned())
-        }
+        _ if reads && said.is_some() => Some("A newer report is being summed up\u{2026}".to_owned()),
+        _ if reads => Some("Being summed up\u{2026}".to_owned()),
+        Need::Now | Need::Later(_) | Need::Models if said.is_some() => Some("There is a newer report.".to_owned()),
         Need::Now | Need::Later(_) | Need::Models => Some("Not summed up yet.".to_owned()),
-        Need::Limit(limit) => {
-            Some(format!("Its new report isn't summed up, because the limit \"{limit}\" is nearly used up."))
-        }
-        Need::NoModel => {
-            Some("Its new report isn't summed up, because it isn't known which model wrote it.".to_owned())
-        }
+        Need::Limit(limit) => Some(format!(
+            "The new report isn't summed up, because the limit \u{201c}{limit}\u{201d} is nearly used up."
+        )),
+        Need::NoModel => Some("The new report isn't summed up, because nobody knows which model wrote it.".to_owned()),
+        // Only others wrote about it.
+        Need::None if source.newest().is_none() => Some("Nothing reported yet.".to_owned()),
+        Need::None => None,
     };
     let others = said.filter(|said| said.others > 0).map(|said| match said.others {
-        1 => "1 report isn't in it, because its agent uses another provider.".to_owned(),
-        n => format!("{n} reports aren't in it, because their agents use other providers."),
+        1 => "1 report is missing here, because it came from a model of another provider.".to_owned(),
+        n => format!("{n} reports are missing here, because they came from models of other providers."),
+    });
+    let left_out = (source.strangers > 0).then(|| match source.strangers {
+        1 => "1 report is left out, because it may come from another project.".to_owned(),
+        n => format!("{n} reports are left out, because they may come from other projects."),
     });
     let all: Vec<String> = hushed.into_iter().chain(new).chain(others).chain(left_out).collect();
     (!all.is_empty()).then(|| all.join(" "))
 }
 
 /// What the newest report says waits for the user. It stands above the model's words, so that it is read before them.
-const NAMED: &str = "The newest report names something that waits for you.";
+const NAMED: &str = "The newest report says that something needs you.";
 
 /// The whole row leads to the project. `waits` is what the app counts there, and `named` whether the newest report names
 /// something.
@@ -195,16 +194,16 @@ fn project<H: OverviewHost>(
     let name = s.store().projects.name(home).to_owned();
     let waits = match waits {
         0 => None,
-        1 => Some("1 waits for you".to_owned()),
-        n => Some(format!("{n} wait for you")),
+        1 => Some("1 needs you".to_owned()),
+        n => Some(format!("{n} need you")),
     };
     let age = said.map(|said| {
         let reports = if said.reports == 1 { "a report".to_owned() } else { format!("{} reports", said.reports) };
-        let newest = if said.reports == 1 { "made" } else { "the newest made" };
-        let (written, reported) = (ago(now, said.at), ago(now, said.reported));
         // Not the name of the conversation: an agent can choose it, and here it would look like the app's words.
-        format!("Written {written} from {reports} by this project's agents, {newest} {reported}.")
+        format!("Written {} from {reports}.", ago(now, said.at))
     });
+    // Nobody needs it at first sight, so it stands in the tooltip.
+    let reported = said.map(|said| format!("The newest report is from {}.", ago(now, said.reported)));
     let below = age.into_iter().chain(about).collect::<Vec<_>>().join(" ");
     // A screen reader reads only this of a row that can be pressed.
     let wrote = said.map(|said| format!("A model wrote: {}", said.text));
@@ -242,7 +241,7 @@ fn project<H: OverviewHost>(
         .fill(look.raised)
         .hover(look.selected)
         .ring_inside(look)
-        .child(look::project(look, &name, size::PROJECT))
+        .child(s.project_icon(home, size::PROJECT))
         .child(
             col()
                 .grow(1.0)
@@ -255,7 +254,10 @@ fn project<H: OverviewHost>(
                 .children(
                     said.map(|said| rune::text(said.text.clone()).font(text::BODY).color(look.text).wrap_anywhere()),
                 )
-                .child(rune::text(below).font(text::SMALL).color(look.muted).wrap())
+                .child(match reported {
+                    Some(words) => rune::text(below).font(text::SMALL).color(look.muted).wrap().help(words),
+                    None => rune::text(below).font(text::SMALL).color(look.muted).wrap(),
+                })
                 .children(failed.map(|words| rune::text(words).font(text::SMALL).color(look.failed).wrap_anywhere())),
         )
         .on_press(move |s: &mut H, tx: &mut Tx| s.go(Place::Project(folder.clone()), tx))

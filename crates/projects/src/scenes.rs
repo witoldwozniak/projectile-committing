@@ -10,6 +10,13 @@ use types::recordings::{self, LIGHTHOUSE_COORDINATOR};
 pub(crate) type Window = Stage<State>;
 
 impl ProjectsHost for Window {
+    // As the overview keeps it.
+    fn sums_up(&self) -> Option<bool> {
+        Some(self.kept.get("overview").is_none_or(|kept| kept["only_on_click"] != true))
+    }
+    fn sum_up(&mut self, on: bool) {
+        self.kept.insert("overview".into(), serde_json::json!({ "only_on_click": !on }));
+    }
     fn projects(&self) -> &State {
         &self.part
     }
