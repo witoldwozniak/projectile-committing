@@ -2294,20 +2294,25 @@ fn nothing_that_is_heard_at_the_start_moves_or_takes_away_the_first_button() {
     };
     frames(&mut drawn, 1);
     let place = button(&drawn);
-    // Empty for a moment, and nobody says that no provider is connected.
+    // Empty for a moment. The step to connect a provider has its place all the time.
     catalog(&mut drawn, Vec::new());
     frames(&mut drawn, 1);
     assert_eq!(button(&drawn), place);
-    assert!(drawn.presented("first-provider").is_none());
+    let connected = |drawn: &mut rune::Runtime<App>| {
+        let said = host::words(drawn);
+        assert!(said.contains("Connect an AI provider"), "{said}");
+        said.contains("Connected")
+    };
+    assert!(!connected(&mut drawn));
     let model = types::Model { provider: "p".into(), id: "m".into(), name: "M".into(), ..Default::default() };
     catalog(&mut drawn, vec![model]);
     frames(&mut drawn, 3);
-    assert!(drawn.presented("first-provider").is_none());
+    assert!(connected(&mut drawn));
     assert_eq!(button(&drawn), place);
     // It stays empty.
     catalog(&mut drawn, Vec::new());
     frames(&mut drawn, 3);
-    assert!(drawn.presented("first-provider").is_some());
+    assert!(!connected(&mut drawn));
     assert_eq!(button(&drawn), place);
     // The tracker is away for longer than a moment.
     told.borrow_mut().news.push(types::tracker::Update::Offline("Nobody answers.".into()));
@@ -3650,6 +3655,35 @@ fn what_can_not_be_kept_is_said_tried_again_and_asked_about_before_the_window_cl
     assert!(!next.settings().sounds && next.part("text-box").unwrap().to_string().contains("words that matter"));
 }
 
+/// The first message goes out after its conversation was made, so it needs the window for longer than others.
+#[test]
+fn a_window_that_closes_waits_for_a_message_on_its_way() {
+    let tx = &mut Tx::default();
+    let sending = || {
+        let mut app = app();
+        exists(&mut app);
+        let id = say(&mut app, "hello");
+        (app, id)
+    };
+    let (mut app, id) = sending();
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    app.closing = Some(Instant::now() - Duration::from_secs(1));
+    app.poll(0.0, tx);
+    assert!(!closing::ends(&app) && closing::layer(&app).is_some());
+    hear(&mut app, Incoming::PromptAccepted { session: ROOT.into(), id });
+    app.poll(0.0, tx);
+    assert!(closing::ends(&app), "the server has it");
+    // One that is refused is in the text box, which is kept.
+    let (mut app, id) = sending();
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    hear(&mut app, Incoming::SendFailed { session: ROOT.into(), id, error: refused() });
+    assert!(closing::ends(&app));
+    // Without a connection nobody would take it.
+    let (mut app, _) = sending();
+    app.store.offline = Some("It isn't running.".into());
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close);
+}
+
 #[test]
 fn a_window_closes_at_once_when_all_is_saved() {
     assert_eq!(closing::asked(&mut app(), &mut Tx::default()), rune::CloseResponse::Close);
@@ -4374,6 +4408,72 @@ fn what_was_typed_a_second_before_a_crash_is_in_the_next_window() {
     assert_eq!(own(&folder), 0);
 }
 
+/// Replies, corrections, answers and the like, by the part that has the field.
+#[test]
+fn what_is_written_in_fields_is_in_the_next_window_whether_this_one_closes_or_crashes() {
+    use ::conversation::ConversationHost as _;
+    let lefts = [
+        (r#"conversation ["reply","ses_root","msg_1"]"#, "a reply"),
+        (r#"conversation ["edit","ses_root","msg_1"]"#, "a correction"),
+        (r#"approvals ["answer","ses_root","question_1","q1"]"#, "an answer"),
+        (r#"duel ["goal","/work",""]"#, "a goal"),
+    ];
+    for closes in [true, false] {
+        let mut app = app();
+        exists(&mut app);
+        let folder = app.kept.folder().to_owned();
+        for (name, words) in lefts {
+            let of: Value = serde_json::from_str(name.split_once(' ').unwrap().1).unwrap();
+            crate::fields::take_over(&mut app, name, json!({"of": of, "words": words})).unwrap();
+        }
+        let written = crate::fields::written(&app, false);
+        assert_eq!(written.len(), lefts.len());
+        let left = crate::crash::left(&app).expect("it looks again by itself");
+        app.poll(app.clock() + left, &mut Tx::default());
+        if closes {
+            app.quit();
+        } else {
+            until(|| lefts.iter().all(|(_, words)| copied(&folder, words)));
+            crash(app);
+        }
+        let mut next = next_window(&folder);
+        assert_eq!(crate::fields::written(&next, false), written, "closes: {closes}");
+        // It lasts through the window after that, too, and there is one copy of each.
+        next.quit();
+        assert_eq!(copies(&folder).len(), lefts.len());
+        let mut last = next_window(&folder);
+        assert_eq!(crate::fields::written(&last, false), written, "closes: {closes}");
+        // Two windows at once: the second one has nothing of the first.
+        assert!(crate::fields::written(&next_window(&folder), false).is_empty());
+        // What is emptied leaves nothing.
+        *last.conversation_mut() = ::conversation::State::default();
+        *::approvals::ApprovalsHost::approvals_mut(&mut last) = ::approvals::State::default();
+        last.duels = ::duel::State::default();
+        last.quit();
+        assert!(copies(&folder).is_empty());
+    }
+}
+
+/// Each of two windows has an answer to the same question, which the next one doesn't know yet.
+#[test]
+fn what_two_windows_left_in_the_same_field_is_all_there() {
+    let folder = app().kept.folder().to_owned();
+    let window = || next_window(&folder);
+    let name = r#"approvals ["answer","ses_root","question_1","q1"]"#;
+    let of = json!(["answer", "ses_root", "question_1", "q1"]);
+    let mut both = [window(), window()];
+    for (app, words) in both.iter_mut().zip(["the first", "the second"]) {
+        crate::fields::take_over(app, name, json!({"of": of, "words": words})).unwrap();
+    }
+    both.into_iter().for_each(|mut app| app.quit());
+    for _ in 0..2 {
+        let mut next = window();
+        let words = crate::fields::written(&next, false).into_values().map(|field| field.words).collect::<Vec<_>>();
+        assert!(words.len() == 1 && words[0].contains("the first") && words[0].contains("the second"), "{words:?}");
+        next.quit();
+    }
+}
+
 /// Those that read a file whole. The other two write each change into the file at once.
 #[test]
 fn every_editor_gets_back_what_was_done_before_a_crash() {
@@ -4506,7 +4606,9 @@ fn a_disk_that_takes_nothing_is_said_for_as_long_as_it_is_so() {
     // Nothing can be made below a file.
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("unsaved"), "").unwrap();
-    let says = |app: &App| app.chat_trouble().iter().any(|said| said.contains("isn't saved in a file is lost"));
+    let says = |app: &App| {
+        app.chat_trouble().iter().any(|said| said.contains("What you type isn't kept for the next time now"))
+    };
     within(&mut app, 0.0, says);
     // Whatever else goes wrong meanwhile.
     app.hear(
@@ -4516,6 +4618,23 @@ fn a_disk_that_takes_nothing_is_said_for_as_long_as_it_is_so() {
     assert!(app.problem.is_some() && says(&app));
     app.quit();
     assert!(app.kept.part(::editors::UNSAVED).unwrap()[0]["left"].as_str().unwrap().contains("two"));
+}
+
+/// A reply that is half written has only its copy, and that can't be made.
+#[test]
+fn a_window_asks_before_it_closes_with_a_field_that_has_no_copy() {
+    let mut app = app();
+    exists(&mut app);
+    let folder = app.kept.folder().to_owned();
+    std::fs::create_dir_all(&folder).unwrap();
+    // Nothing can be made below a file.
+    std::fs::write(folder.join("unsaved"), "").unwrap();
+    let name = r#"conversation ["reply","ses_root","msg_1"]"#;
+    let reply = json!({"of": ["reply", "ses_root", "msg_1"], "words": "half a reply"});
+    crate::fields::take_over(&mut app, name, reply).unwrap();
+    within(&mut app, 0.0, |app| crate::crash::unkept(app).is_some());
+    assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Defer);
+    assert!(matches!(app.leaves, Some(closing::Leaves::Unkept(_))));
 }
 
 #[test]

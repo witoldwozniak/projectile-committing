@@ -146,6 +146,11 @@ has an id. A part that keeps only the keys it knows adds the others again
 A file of these that is broken is put aside as `<name>.broken-<time>`, and `<name>.last`, how it was before the last change,
 takes its place. What can't be written stays in the window and is written later, so a part never tries again by itself.
 
+What somebody writes in a field and hasn't sent yet, such as a reply or an answer, is in no file of the window's while it
+is open. A part with such a field hands its words out as `host::Field`s and takes them back (`fields` and `take_field`), and
+`crates/app/src/fields.rs` lists these parts. The window copies them to the disk, so they are there again after it closed or
+crashed. A field for something secret must not be among them.
+
 What other parts fill or connect later:
 
 - `projects::Places` holds what stands on the start screen below the projects. The app fills only the overview, in
