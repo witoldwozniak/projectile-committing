@@ -27,8 +27,6 @@ const NEAR_TOP: f32 = 1500.0;
 const BEHIND: f32 = 400.0;
 /// How many steps of a turn are drawn before one asks for all of them.
 const STEPS: usize = 40;
-/// How long a new word takes to appear, in seconds.
-const WORD: f32 = 0.18;
 /// Names what the menu of selected words adds.
 const MORE: &str = "more";
 /// The widest that a card gets.
@@ -67,7 +65,7 @@ pub fn view<H: ConversationHost>(s: &H, session: &str) -> El {
     let agent = s.store().session(session).and_then(|session| session.agent.clone());
     let d = Rc::new(Drawing {
         session: session.into(),
-        style: MarkdownStyle::from_kit(&kit).body_font(text::BODY),
+        style: look::markdown(&kit),
         kit: Arc::clone(&kit),
         look: *look,
         page: Page::new(&state::source(s, session), room.news.as_deref(), offset),
@@ -290,7 +288,7 @@ fn to_the_end<H: ConversationHost>(s: &H, session: &str) -> El {
 }
 
 /// How high an address can be before it scrolls.
-const ADDRESS: f32 = 96.0;
+const ADDRESS: f32 = 90.0;
 
 /// Where a link leads, before it opens: for a finger, which can't rest on it, and for one that names another address.
 fn leads_to<H: ConversationHost>(s: &H, session: &str, to: &Leads) -> El {
@@ -342,7 +340,7 @@ fn small_button(look: &Look, key: &str, words: &str) -> El {
         .label(words.to_owned())
         .focusable(true)
         .shrink_by(0.0)
-        .h(dense(look, 22.0))
+        .h(dense(look, size::LOW))
         .px(space::S)
         .center()
         .radius(corner::ROW)
@@ -508,12 +506,12 @@ fn heading<H: ConversationHost>(s: &H, d: &Drawing, who: &Who, time: String, ids
             .help(says)
             .focusable(true)
             .shrink_by(0.0)
-            .size(dense(look, 16.0), dense(look, 16.0))
+            .size(dense(look, 20.0), dense(look, 20.0))
             .center()
             .radius(corner::ROW)
             .hover(look.selected)
             .ring(look)
-            .child(icon(glyph, 12.0).color(color))
+            .child(icon(glyph, size::ARROW).color(color))
     };
     let keep = marks().find(|(_, marks)| !marks.bookmarks.is_empty()).map(|(id, _)| {
         let on = On::new(&d.session, id);
@@ -583,21 +581,28 @@ fn words<H: ConversationHost>(s: &H, d: &Drawing, id: &str, original: &str, live
                 small_button(look, &format!("undelete-{id}"), "Bring it back")
                     .on_press(move |s: &mut H, _: &mut Tx| actions::undelete(s, &record))
             });
-            vec![row().items_center().gap(space::S).child(small("This message was deleted.")).children(back)]
+            vec![
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(space::S)
+                    .child(small("This message was deleted."))
+                    .children(back),
+            ]
         }
         Some((_, Some(text))) => {
             let text = &naming::shown(text);
             let words = said_in::<H>(d, id, text);
             std::iter::once(drawn(d, words)).chain(disguised(look, text)).collect()
         }
-        None => std::iter::once(markdown::<H>(d, id, original, live)).chain(disguised(look, original)).collect(),
+        None => std::iter::once(markdown(s, d, id, original, live)).chain(disguised(look, original)).collect(),
     }
 }
 
-fn markdown<H: ConversationHost>(d: &Drawing, id: &str, words: &str, live: bool) -> El {
+fn markdown<H: ConversationHost>(s: &H, d: &Drawing, id: &str, words: &str, live: bool) -> El {
     let view = said_in::<H>(d, id, words).streaming(live);
-    let view = if live { view.reveal(WORD) } else { view };
-    drawn(d, view)
+    drawn(d, s.conversation().room(&d.session).pace.fade(id, live, s.clock()).into_iter().fold(view, Markdown::reveal))
 }
 
 /// Each text would be a selection of its own. Without that, one goes on across messages.
@@ -726,7 +731,7 @@ fn below<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Vec<El> {
                 }
             }
             let chip = look::reaction(look, emoji, people.len())
-                .h(dense(look, 24.0))
+                .h(dense(look, size::LOW))
                 .key(format!("reaction-{emoji}-{id}"))
                 .role("button")
                 .label(format!("{emoji} {}, by {}", people.len(), givers(s, &people)))
@@ -744,14 +749,14 @@ fn below<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Vec<El> {
             .label("React with another emoji")
             .help("React")
             .focusable(true)
-            .h(dense(look, 24.0))
+            .h(dense(look, size::LOW))
             .px(space::S)
             .center()
             .radius(corner::MENU)
             .fill(look.raised)
             .hover(look.selected)
             .press_scale(motion::PRESSED)
-            .child(icon(&icons::SMILE, 14.0).color(look.muted))
+            .child(icon(&icons::SMILE, size::SMALL_SIGN).color(look.muted))
             .on_press(move |s: &mut H, _: &mut Tx| actions::open(s, &on, Kind::Emoji));
         below.push(row().flex_wrap().gap(space::XS).pt(space::XS).children(chips).child(more));
     }
@@ -958,7 +963,7 @@ fn thread<H: ConversationHost>(s: &H, d: &Rc<Drawing>, id: &str) -> Option<El> {
         .children(news)
         .children(unsent)
         .children(works.then(|| dots(look)))
-        .child(icon(arrow, 12.0).color(look.link))
+        .child(icon(arrow, size::ARROW).color(look.link))
         .on_press(move |s: &mut H, _: &mut Tx| {
             let now = s.clock();
             let room = s.conversation_mut().room_mut(&session);
@@ -1071,14 +1076,14 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
                 .expanded(open)
                 .focusable(true)
                 .self_start()
-                .h(dense(look, 20.0))
+                .h(dense(look, 24.0))
                 .gap(space::XS)
                 .items_center()
                 .radius(corner::ROW)
                 .ring(look)
                 .child(rune::text(words).font(text::SMALL).color(look.muted))
                 .children(failed.map(|failed| rune::text(failed).font(text::SMALL).color(look.failed)))
-                .child(icon(arrow, 12.0).color(look.muted))
+                .child(icon(arrow, size::ARROW).color(look.muted))
                 .on_press(move |s: &mut H, _: &mut Tx| {
                     let now = s.clock();
                     s.conversation_mut().room_mut(&session).toggle(&key, now);
@@ -1148,7 +1153,9 @@ fn failure_line(look: &Look, words: &str) -> El {
         .w_full()
         .gap(space::S)
         .py(space::XS)
-        .child(el().shrink_by(0.0).pt(3.0).child(icon(&shared::CIRCLE_EXCLAMATION, 14.0).color(look.failed)))
+        .child(
+            el().shrink_by(0.0).pt(3.0).child(icon(&shared::CIRCLE_EXCLAMATION, size::SMALL_SIGN).color(look.failed)),
+        )
         .child(words.shrink().min_w(0.0))
 }
 
@@ -1259,14 +1266,14 @@ fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, labe
         .expanded(open)
         .focusable(true)
         .w_full()
-        .min_h(dense(look, 24.0))
+        .min_h(dense(look, size::LOW))
         .px(space::XS)
         .gap(space::S)
         .items_center()
         .radius(corner::ROW)
         .hover(look.hover)
         .ring(look)
-        .child(icon(&shared::OUTLINE_BRAIN, 14.0).color(look.muted))
+        .child(icon(&shared::OUTLINE_BRAIN, size::SMALL_SIGN).color(look.muted))
         .child(rune::text(label).font(text::SMALL).color(look.muted))
         .on_press(move |s: &mut H, _: &mut Tx| {
             let now = s.clock();
@@ -1274,7 +1281,11 @@ fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, labe
         });
     let inside = room.draws(key).then(|| {
         let words = rune::text(words.trim().to_owned()).font(text::SMALL).color(look.muted).selectable(true);
-        row().w_full().pl(space::XS + 14.0 + space::S).pb(space::S).child(words.wrap_anywhere().shrink().min_w(0.0))
+        row()
+            .w_full()
+            .pl(space::XS + size::SMALL_SIGN + space::S)
+            .pb(space::S)
+            .child(words.wrap_anywhere().shrink().min_w(0.0))
     });
     col().w_full().child(line).child(fold(format!("inside-{key}"), open, inside))
 }
@@ -1306,7 +1317,7 @@ fn workers<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, turn: &Turn) ->
         let agent = agent.map(|agent| agent_name(store, thread, agent));
         let name = s.name(thread);
         let works = mark == Mark::Works;
-        let picture = look::picture(look, &name, 24.0);
+        let picture = look::picture(look, &name, size::LOW);
         let picture = if works { picture.looping(motion::THINKS) } else { picture };
         let (go, beside) = (thread.to_owned(), thread.to_owned());
         let open = look::icon_button(look, &format!("beside-{thread}"), "Open beside this chat", &shared::SPLIT);
@@ -1330,7 +1341,7 @@ fn workers<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, turn: &Turn) ->
             .child(rune::text(format!("# {name}")).font(text::NAME).color(look.text).truncate().shrink().min_w(0.0))
             .children(agent.map(|agent| look::badge(look, &agent)))
             .child(rune::spacer())
-            .child(look::mark(look, mark, words))
+            .child(look::mark(look, mark, words).truncate().shrink().min_w(0.0))
             .children(works.then(|| dots(look)))
             .child(open.on_press(move |s: &mut H, tx: &mut Tx| {
                 s.show(Item::Chat { session: beside.clone() }, Beside::Side, tx);
@@ -1381,7 +1392,7 @@ fn changed<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, one: &Row, turn
             .min_w(0.0)
             .gap(space::S)
             .items_center()
-            .child(icon(&shared::FILE_DOCUMENT, 14.0).color(look.muted))
+            .child(icon(&shared::FILE_DOCUMENT, size::SMALL_SIGN).color(look.muted))
             .child(
                 rune::text(file.path.clone()).font(text::SMALL).color(look.text).truncate_head().shrink().min_w(0.0),
             );
@@ -1401,7 +1412,7 @@ fn changed<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, one: &Row, turn
             .label(format!("Open {}", file.path))
             .focusable(true)
             .w_full()
-            .h(dense(look, 24.0))
+            .h(dense(look, size::LOW))
             .radius(corner::ROW)
             .hover(look.hover)
             .px(space::XS)
@@ -1436,7 +1447,11 @@ fn aside<H: ConversationHost>(s: &H, id: &str, words: &str) -> El {
         .py(space::XS)
         .gap(space::L)
         .child(
-            row().w(size::PICTURE).shrink_by(0.0).justify_center().child(icon(&shared::INFO, 14.0).color(look.muted)),
+            row()
+                .w(size::PICTURE)
+                .shrink_by(0.0)
+                .justify_center()
+                .child(icon(&shared::INFO, size::SMALL_SIGN).color(look.muted)),
         )
         .child(words.shrink().min_w(0.0))
 }
@@ -1463,11 +1478,17 @@ fn compaction_row<H: ConversationHost>(s: &H, d: &Drawing, one: &Compaction) -> 
         .expanded(open)
         .focusable(true)
         .w_full()
-        .min_h(dense(look, 24.0))
+        .min_h(dense(look, size::LOW))
         .gap(space::L)
         .items_center()
         .ring(look)
-        .child(row().w(size::PICTURE).shrink_by(0.0).justify_center().child(icon(&shared::COLLAPSE, 14.0).color(color)))
+        .child(
+            row()
+                .w(size::PICTURE)
+                .shrink_by(0.0)
+                .justify_center()
+                .child(icon(&shared::COLLAPSE, size::SMALL_SIGN).color(color)),
+        )
         .child(rune::text(words).font(text::SMALL).color(color).wrap().shrink().min_w(0.0))
         .children(runs.then(|| dots(look)))
         .on_press(move |s: &mut H, _: &mut Tx| {
@@ -1476,7 +1497,7 @@ fn compaction_row<H: ConversationHost>(s: &H, d: &Drawing, one: &Compaction) -> 
         });
     let inside = room
         .draws(&key)
-        .then(|| el().w_full().pl(space::MESSAGE - space::L).child(markdown::<H>(d, &one.id, &one.summary, false)));
+        .then(|| el().w_full().pl(space::MESSAGE - space::L).child(markdown(s, d, &one.id, &one.summary, false)));
     let row = col().key(format!("message-{}", one.id)).w_full().px(space::L).py(space::XS);
     row.child(line).child(fold(format!("inside-{key}"), open, inside))
 }
