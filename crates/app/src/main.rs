@@ -4,6 +4,7 @@
 mod app;
 mod closing;
 mod crash;
+mod fields;
 mod kept;
 mod keyboard;
 mod larger;

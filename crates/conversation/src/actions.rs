@@ -257,7 +257,7 @@ pub(crate) fn corrected(words: &str) -> TextEdit {
 }
 
 /// What the agent reads of a correction: the threads that are still named in it have their ids again.
-fn agent_reads(edit: &TextEdit) -> String {
+pub(crate) fn agent_reads(edit: &TextEdit) -> String {
     let (mut words, mut at) = (String::new(), 0);
     for (piece, id) in edit.pills() {
         words.push_str(&edit.text[at..piece.start]);
