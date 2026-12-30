@@ -8,7 +8,7 @@ use std::time::Duration;
 use look::{Look, corner, size, space};
 use rune::{El, Tx, el, row};
 
-use crate::{ProjectsHost, asks, bits, doing};
+use crate::{ProjectsHost, asks, bits, doing, waits};
 
 /// How long a name may be missing before the row does without, in seconds.
 const WAITS: f64 = 4.0;
@@ -88,7 +88,8 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     let listed = s.listed();
     let missing = &mut s.projects_mut().missing;
     missing.since = since;
-    let began = Some(*missing.began.get_or_insert(clock)).filter(|_| !listed);
+    let began = *missing.began.get_or_insert(clock);
+    let began = (!listed).then_some(began);
     let ends = missing.since.values().copied().chain(began).map(|since| since + WAITS);
     let (over, left): (Vec<f64>, Vec<f64>) = ends.partition(|end| clock >= *end);
     if let Some(next) = left.into_iter().reduce(f64::min) {
@@ -96,7 +97,7 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     }
     let more = over.len() > missing.over;
     missing.over = over.len();
-    more
+    more && !waits::all(s).is_empty()
 }
 
 /// Stands where the project's icon comes.
