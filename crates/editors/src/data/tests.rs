@@ -273,6 +273,55 @@ fn an_agents_change_is_seen_and_never_overwritten() {
 }
 
 #[test]
+fn every_change_can_be_taken_back_and_done_again() {
+    for (name, text) in [
+        ("a.csv", "\u{feff}a;b\r\n1;\"x;\r\ny\"\r\n2;z"),
+        ("a.json", "[\n  {\"a\": 1, \"b\": \"x\"},\n  {\"a\": 2, \"b\": \"ż\"}\n]\n"),
+        ("a.jsonl", "{\"a\": 1, \"b\": \"x\"}\n{\"a\": 2, \"b\": \"y\"}\n"),
+    ] {
+        let file = Temp::new(name, text);
+        let mut reader = file.reader();
+        let mut texts = vec![text.to_owned()];
+        let mut changes = vec![
+            Change::RemoveRow { row: 0 },
+            Change::AddRow,
+            Change::AddRow,
+            Change::RemoveRow { row: 1 },
+            Change::Set { row: Some(0), column: 0, was: Cell::Number("2".into()), to: "7".into() },
+        ];
+        // JSON has no columns of its own.
+        if name.ends_with("csv") {
+            changes[2] = Change::AddColumn { name: "c".into() };
+            changes[3] = set(None, 0, "first");
+        }
+        for (at, change) in changes.into_iter().enumerate() {
+            let answer = reader.answer(&Ask::Change { change, stamp: reader.stamp.clone() });
+            // A CSV file has numbers without a kind of their own.
+            let answer = answer.unwrap_or_else(|why| panic!("{name}: {why}"));
+            assert_eq!((&answer["undo"], &answer["redo"]), (&json!(at + 1), &json!(0)), "{name}");
+            reader.answer(&Ask::Open { table: None }).unwrap();
+            texts.push(fs::read_to_string(&file.0).unwrap());
+        }
+        for text in texts[..5].iter().rev() {
+            reader.answer(&Ask::Travel { back: true }).unwrap();
+            assert_eq!(&fs::read_to_string(&file.0).unwrap(), text, "{name}");
+        }
+        assert!(reader.answer(&Ask::Travel { back: true }).unwrap_err().contains("nothing to undo"));
+        for (at, text) in texts[1..].iter().enumerate() {
+            let answer = reader.answer(&Ask::Travel { back: false }).unwrap();
+            assert_eq!((&answer["undo"], &answer["redo"]), (&json!(at + 1), &json!(4 - at)));
+            assert_eq!(&fs::read_to_string(&file.0).unwrap(), text, "{name}");
+        }
+        // What an agent wrote elsewhere stays.
+        reader.answer(&Ask::Travel { back: true }).unwrap();
+        let theirs = fs::read_to_string(&file.0).unwrap() + "\n";
+        fs::write(&file.0, &theirs).unwrap();
+        reader.answer(&Ask::Travel { back: false }).unwrap();
+        assert_eq!(fs::read_to_string(&file.0).unwrap(), texts[5].clone() + "\n", "{name}");
+    }
+}
+
+#[test]
 fn a_file_that_is_too_large_to_be_replaced_is_only_looked_at() {
     let file = Temp::new("a.csv", String::from("a,b\n") + &"1,2\n".repeat((WRITABLE / 4) as usize));
     assert_eq!(file.reader().answer(&Ask::Open { table: None }).unwrap()["changes"], false);
