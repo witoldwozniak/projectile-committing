@@ -689,6 +689,25 @@ fn the_files_stand_beside_a_file_only_where_there_is_room_and_until_they_are_fol
     assert!(!there(&mut self::drawn(one(Look::dark(), a("README.md")), (900.0, 600.0))));
 }
 
+/// The tab is there already, behind a file, and the column was folded.
+#[test]
+fn the_key_for_the_files_leads_into_the_tree() {
+    let mut drawn = with_files();
+    shows_it(&mut drawn, a("README.md"));
+    click(&mut drawn, "files-beside-0");
+    drawn.frame(1.0 / 60.0);
+    drawn.update(|s, tx| _ = shortcuts::press(s, host::keys::FILES, None, tx));
+    for _ in 0..3 {
+        drawn.frame(1.0 / 60.0);
+    }
+    for key in [rune::Key::End, rune::Key::Enter] {
+        drawn.key(KeyEvent { key, mods: rune::Mods::NONE });
+        drawn.frame(1.0 / 60.0);
+    }
+    assert_eq!(opened(&drawn.state), ["README.md"]);
+    assert!(drawn.state.part.browse.is_open);
+}
+
 #[test]
 fn a_file_is_found_by_its_name() {
     let mut drawn = with_files();
