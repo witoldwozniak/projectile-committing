@@ -281,6 +281,19 @@ mod tests {
     }
 
     #[test]
+    fn there_is_nothing_to_take_back_in_a_document_that_was_just_opened() {
+        let mut drawn = host::draw(opened(Look::dark(), DOC, "one"), SIZE, doc);
+        host::click(&mut drawn, &on("text"));
+        press(&mut drawn, Key::Text("z".into()), true);
+        assert_eq!(text(&drawn), "one");
+        press(&mut drawn, Key::End, true);
+        press(&mut drawn, Key::Text("!".into()), false);
+        press(&mut drawn, Key::Text("z".into()), true);
+        press(&mut drawn, Key::Text("z".into()), true);
+        assert_eq!(text(&drawn), "one");
+    }
+
+    #[test]
     fn line_ends_stay_as_they_were() {
         for (before, after) in [("a\r\nb\r\n", "a\r\nb\r\nc"), ("a\nb\r\n", "a\nb\r\nc")] {
             let mut drawn = host::draw(opened(Look::dark(), DOC, before), SIZE, doc);
