@@ -151,7 +151,7 @@ All are in `~/.local/share/projectile-committing`, for the user only:
 
 ## Notifications
 
-`src/notes.rs` says what is told: what waits for four seconds without being dealt with, also whether agents that write to each other a
+`src/notes.rs` says what is told: what waits for four seconds without being dealt with, also a Worker's question about its task and whether agents that write to each other a
 lot go on, and as the window's settings say, what
 failed or finished. That another phone was paired is told whatever they say. A phone can't take one back that was answered
 elsewhere, so the app closes it when it is opened.

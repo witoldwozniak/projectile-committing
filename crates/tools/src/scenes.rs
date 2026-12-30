@@ -101,6 +101,22 @@ pub(crate) fn scenes() -> Vec<Scene> {
             general,
         ),
         Scene::new(
+            "tools/envrc",
+            "The user reads an .envrc before they allow it",
+            (900.0, 560.0),
+            |look| {
+                let mut stage = stage(look);
+                let mut found = found();
+                let envrc = found.envrc.as_mut().expect("the example has one");
+                envrc.text = Some("export LAMPS=2\nPATH_add bin\nsource_env ../common/.envrc\n# caf\u{e9}\n".into());
+                let sees = envrc.file.clone().zip(envrc.mark.clone());
+                stage.part.state.found(LIGHTHOUSE.into(), Ok(found));
+                stage.part.state.reading = sees;
+                stage
+            },
+            variables_alone,
+        ),
+        Scene::new(
             "tools/contradiction",
             "A suggested rule that contradicts one that holds",
             (900.0, 450.0),
@@ -187,9 +203,8 @@ pub(crate) fn contradicting(look: Look) -> Window {
 pub(crate) fn changed(look: Look) -> Window {
     let mut stage = stage(look);
     stage.part.differs = Some(Differs {
-        says:
-            "Something other than this app changed ~/.config/projectile-committing/setups.json: general > tools > gh (was \"Not at all\", now \"Freely\")."
-                .into(),
+        says: "Something outside the app changed what agents have to work with, and nothing was taken over: general > tools > gh (was \"Not at all\", now \"Freely\").".into(),
+        lines: vec!["general > tools > gh (was \"Not at all\", now \"Freely\")".into()],
         can_stay: true,
     });
     stage
@@ -240,6 +255,11 @@ pub(crate) const MISSING: &str = "Agents aren't signed in to Proton Pass. The ap
 
 fn secrets_alone(s: &Window, _: &mut Cx<Window>) -> El {
     let list = crate::page::secrets_of(s, Some(LIGHTHOUSE));
+    col().w_full().h_full().padding(look::space::L).fill(s.look().chat).child(list)
+}
+
+fn variables_alone(s: &Window, _: &mut Cx<Window>) -> El {
+    let list = crate::page::variables_of(s, Some(LIGHTHOUSE));
     col().w_full().h_full().padding(look::space::L).fill(s.look().chat).child(list)
 }
 

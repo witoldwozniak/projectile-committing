@@ -913,6 +913,8 @@ impl App {
             let duels = types::blind::waiting(&self.heard).into_iter();
             all.waits.extend(duels.map(|(duel, at)| types::blind::note_name(duel, at)));
             all.known.push("duel/");
+            all.waits.extend(self.heard.questions().into_iter().map(|(event, ..)| types::question_name(event)));
+            all.known.push("task/");
         }
         if self.questions.known {
             all.waits.extend(self.questions.open.iter().map(|id| format!("talk/{id}")));
