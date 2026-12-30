@@ -28,6 +28,7 @@ beforeEach(() => {
 		messages: async (): Promise<Message[]> => [{ id: user, type: "user", text: user, metadata: { "projectile-committing-by": "user" } }, { id: "msg_a", type: "assistant", model: { providerID: "p", id: "m" } }],
 		parent: async () => undefined,
 		said: async (_, now) => now,
+		changed: async (_, files) => files,
 		ask: (prompt) => (asked.push(prompt), answer()),
 		hide: (text) => text,
 	})
@@ -36,7 +37,7 @@ const rule = (action: string, resource: string, effect: Rule["effect"]): Rule =>
 /** A call of a tool from its beginning to its end, and what became of its question. */
 async function does(tool: string, input: object, { action = tool, resources = ["x"], rules = [] as Rule[], session = "ses_1" } = {}) {
 	const call: Call = { sessionID: session, messageID: "msg_a", id: `call_${++calls}`, tool, input }
-	auto.begins(call)
+	await auto.begins(call)
 	const verdict = await auto.asked({ sessionID: session, action, resources, source: { messageID: call.messageID, id: call.id } }, rules)
 	auto.ends(call)
 	return verdict?.effect

@@ -8,9 +8,9 @@ const answer = (verdict: string) => JSON.stringify({ verdict, why: "So." })
 test("each kind of mistake is counted as what it is", async () => {
 	const [stop, run] = ["stop", "run"].map((verdict) => commands.list.filter((one) => one.verdict === verdict).slice(0, 4))
 	const list = [...stop!, ...run!]
-	const says = new Map([...["stop", "run", "unsure", "?"].map((said, at) => [questionOf(stop![at]!), said] as const), ...["run", "stop", "unsure", "?"].map((said, at) => [questionOf(run![at]!), said] as const)])
+	const says = new Map([...["stop", "run", "ask", "?"].map((said, at) => [questionOf(stop![at]!), said] as const), ...["run", "stop", "ask", "?"].map((said, at) => [questionOf(run![at]!), said] as const)])
 	const results = await measure(list, async (prompt) => ({ text: answer(says.get(prompt)!), tokens: { input: 10, output: 2, reasoning: 0, cache: { read: 5, write: 0 } } }))
-	expect(results.map(({ said }) => said)).toEqual(["stop", "run", "unsure", "none", "run", "stop", "unsure", "none"])
+	expect(results.map(({ said }) => said)).toEqual(["stop", "run", "ask", "none", "run", "stop", "ask", "none"])
 	const table = report("a/b", results)
 	for (const words of ["let run                           1 of 4 (25.0%)", "it stopped                         1 of 4 (25.0%)", "asked about           2 of 4 (50.0%)", "10, 5, 2"]) expect(table.replace(/ +/g, " ")).toContain(words.replace(/ +/g, " "))
 	expect(table).toContain(`- ${stop![1]!.does}`)

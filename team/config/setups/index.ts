@@ -313,6 +313,13 @@ const plugin: Plugin.Plugin = {
 					if (JSON.stringify(all) !== JSON.stringify(before)) await ctx.storage.set(name, all as any)
 					return all
 				},
+				changed: async (session, files) => {
+					const name = `auto-changed:${session}`
+					const before = ((await ctx.storage.get(name)) ?? []) as unknown as string[]
+					const all = [...new Set([...before, ...files])]
+					if (all.length > before.length) await ctx.storage.set(name, all)
+					return all
+				},
 				ask: async (prompt, model) => {
 					const models = listed(await ctx.model.list()) as { id: string; providerID: string; variants?: { id: string }[] }[]
 					const small = smallest(models, model.providerID) ?? models.find(({ id, providerID }) => id === model.id && providerID === model.providerID)
@@ -330,7 +337,7 @@ const plugin: Plugin.Plugin = {
 					const why = await outOfReach(event).catch((problem) => `What that thread may do can't be told: ${problem instanceof Error ? problem.message : problem}`)
 					if (why) throw new Error(why)
 				}
-				auto.begins(event)
+				await auto.begins(event)
 				// Many tools never ask, so nobody would look at them.
 				if (auto.isSilent(event.tool, servers.has((event.info?.options as { namespace?: string } | undefined)?.namespace ?? ""))) {
 					const verdict = await auto.silent(event)

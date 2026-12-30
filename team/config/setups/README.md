@@ -75,9 +75,12 @@ hides the program's name, or a script that calls it by its full path with other 
   company. Where no prices are known, as for Claude Code, the name decides (`small` in the policy), and without one the conversation's own model checks.
 - **What it is told:** the user's own messages, the calls of the agent with what they were given, and the call that it is about, all as JSON. Not
   what tools gave back, not the agent's words, and no secret that the app knows. A call that is too long to be told whole goes to the user.
+- **What the agent wrote into what is about to run,** such as a script that a command names, or `package.json`, a `justfile` and their like, it is told whole, however
+  long ago that was (`mayRun` in `auto/told.ts`). When that is too much, or the conversation was summed up since, the user is asked. Other
+  changes are cut to 3,000 letters each, so a program with many files that the agent wrote isn't looked through.
 - **What runs without a check:** reading, changes in the project, commands that only look (`onlyReads`), and the tools under `free` in the policy.
 - **Tools that ask for nothing,** such as those of other plugins, are checked before they begin (`silent`).
-- **Its answers:** "run", "stop" with a reason that the agent reads, or "unsure". The user is asked when it is unsure, gives no clear answer, needs more
+- **Its answers:** "run", "stop" with a reason that the agent reads, or "ask" when only something that it does not see would tell. The user is asked then, and when it gives no clear answer, needs more
   than ten seconds or can't be reached, after three stops in a row, and after twenty in a conversation. When they picked another permission while a
   check ran, its yes doesn't count.
 - **A yes is remembered** for the same command in the same folder and conversation, until the user writes, somebody changes a file with a tool, another

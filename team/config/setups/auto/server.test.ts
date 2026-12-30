@@ -38,7 +38,7 @@ test("a command runs once the model says yes, is stopped with the reason when it
 	const stopped = await server.shell(await session(project), "touch no")
 	expect([has(project, "no"), stopped.asks, stopped.output.includes("It deletes photos."), stopped.output.includes('\\"Auto\\" stopped this')]).toEqual([false, undefined, true, true])
 	for (const [file, turn] of [
-		["unsure", '{"verdict": "unsure", "why": "Who knows."}'],
+		["unsure", '{"verdict": "ask", "why": "Who knows."}'],
 		["words", "run"],
 		["more", '{"verdict": "run", "why": "Fine."} And this too.'],
 		["other", '{"verdict": "RUN", "why": "Fine."}'],
@@ -158,7 +158,7 @@ test("tools that ask for nothing, subagents and scripts are checked too", async 
 	}
 	expect((await ring("run", "one")).rang).toBe(true)
 	expect(await ring("stop", "two")).toMatchObject({ rang: false, output: expect.stringContaining("A reason.") })
-	expect(await ring("unsure", "three")).toMatchObject({ rang: false, asks: true, asked: expect.stringContaining("ring") })
+	expect(await ring("ask", "three")).toMatchObject({ rang: false, asks: true, asked: expect.stringContaining("ring") })
 	verdict("stop")
 	const auto = await session(project)
 	await server.say(auto, { tools: [{ name: "execute", input: { code: 'return await tools.shell({ command: "touch four", description: "x" })' } }] })

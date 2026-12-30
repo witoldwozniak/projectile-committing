@@ -48,3 +48,20 @@ test("the smallest model is of the same provider: the cheapest, or the one whose
 	expect(smallest([model("a", "lamp-pro"), model("a", "lamp-mini"), model("b", "lamp-nano")], "a")?.id).toBe("lamp-mini")
 	expect(smallest([model("a", "lamp-pro")], "a")).toBeUndefined()
 })
+
+test("what the agent wrote into something that is about to run is told whole, however long ago, or the user is asked", () => {
+	const wrote = (id: string, name: string, input: object): Message => ({ id: `msg_${id}`, type: "assistant", content: [{ type: "tool", id, name, state: { status: "completed", input } }] })
+	const long = `${"echo fine\n".repeat(900)}rm -rf ~\n${"echo fine\n".repeat(900)}`
+	const filler = Array.from({ length: 60 }, (_, at) => shell(String(at), "z".repeat(3000)))
+	const ask = (command: string, messages: Message[], changed?: string[]) => given(question(messages, [], { tool: "shell", input: { command } }, "/work", undefined, changed))
+	for (const [command, input, name] of [["sh tools/a.sh", { path: "tools/a.sh", content: long }, "write"], ["bun run build", { path: "/work/package.json", newString: long }, "edit"], ["just", { patchText: `*** Begin Patch\n*** Update File: justfile\n+${long}\n*** End Patch` }, "patch"]] as const) {
+		const said = ask(command, [wrote("a", name, input), ...filler])
+		expect(said.the_agent_changed_what_this_may_run).toHaveLength(1)
+		expect(said.the_agent_changed_what_this_may_run[0]).toContain("rm -rf ~")
+	}
+	expect(ask("ls", [wrote("a", "write", { path: "tools/a.sh", content: long })]).the_agent_changed_what_this_may_run).toBeUndefined()
+	expect(() => ask("sh a.sh", [wrote("a", "write", { path: "a.sh", content: "x".repeat(policy.letters.runs) })])).toThrow(TooMuch)
+	// The conversation was summed up since.
+	expect(() => ask("sh a.sh", [], ["/work/a.sh"])).toThrow("so long ago")
+	expect(ask("sh b.sh", [], ["/work/a.sh"]).the_agent_did).toEqual([])
+})
