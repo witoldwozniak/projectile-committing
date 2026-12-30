@@ -11,6 +11,7 @@ mod tiles;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use look::{Look, motion};
@@ -55,6 +56,23 @@ struct Copying {
     old: bool,
     /// What came of it.
     words: Vec<u8>,
+    /// Once it takes a while, whether something else was copied since, in any program.
+    clipboard: Option<Clipboard>,
+}
+
+/// Sees when something is copied, for as long as it is there.
+struct Clipboard {
+    changed: Arc<AtomicBool>,
+    _watch: rune::clipboard::ClipboardSubscription,
+}
+
+impl Clipboard {
+    fn watch() -> Self {
+        let changed = Arc::new(AtomicBool::new(false));
+        let sees = changed.clone();
+        let watch = rune::clipboard::on_changed(move || sees.store(true, Ordering::Relaxed));
+        Self { changed, _watch: watch }
+    }
 }
 
 /// What the person is told about a copy that ended.
@@ -62,6 +80,9 @@ struct Copying {
 pub enum Copied {
     /// It is on the clipboard, but for so many pages that couldn't be read.
     Without(usize),
+    /// Something else was copied meanwhile, and that isn't replaced without a word: so many pages wait, and so many of them
+    /// couldn't be read.
+    Waits { pages: usize, without: usize },
     /// It is more text than is copied at once.
     TooMuch,
     /// The process ended while it copied.
@@ -114,6 +135,8 @@ pub struct Viewer {
     /// What the person copies, once the process has said it.
     copied: Option<String>,
     copy_ended: Option<Copied>,
+    /// The text that waits, with [`Copied::Waits`].
+    waits: Option<String>,
     /// How many changes of the selection the process hasn't answered.
     picking: usize,
 }
@@ -156,6 +179,7 @@ impl Viewer {
             copies: 0,
             copied: None,
             copy_ended: None,
+            waits: None,
             picking: 0,
         }
     }
@@ -234,7 +258,7 @@ impl Viewer {
         // The selection was in the process.
         (self.selected, self.selection, self.picking) = (false, HashMap::new(), 0);
         if self.copying.take().is_some() {
-            self.copy_ended = Some(Copied::Lost);
+            self.tell_of_copy(Some(Copied::Lost));
         }
         if self.search.goes_on() {
             let words = self.search.words().to_owned();
@@ -302,6 +326,7 @@ impl Viewer {
                 (done <= of && of <= pages).then_some(())?;
                 if let Some(copying) = self.copying.as_mut().filter(|copying| copying.id == id) {
                     copying.done = Some((done, of));
+                    copying.clipboard.get_or_insert_with(Clipboard::watch);
                 }
             }
             // One that was stopped may still be on its way.
@@ -313,12 +338,21 @@ impl Viewer {
                 copying.words.extend(bytes);
                 (copying.words.len() <= limits::COPY && without <= pages).then_some(())?;
                 if last {
-                    let words = self.copying.take().expect("it is still there").words;
-                    self.copied = Some(String::from_utf8(words).ok()?).filter(|words| !words.is_empty());
-                    self.copy_ended = (without > 0).then_some(Copied::Without(without));
+                    let Copying { words, clipboard, done, .. } = self.copying.take().expect("it is still there");
+                    let words = Some(String::from_utf8(words).ok()?).filter(|words| !words.is_empty());
+                    let changed = clipboard.is_some_and(|clipboard| clipboard.changed.load(Ordering::Relaxed));
+                    if let Some((_, pages)) = done.filter(|_| changed && words.is_some()) {
+                        (self.waits, self.copy_ended) = (words, Some(Copied::Waits { pages, without }));
+                    } else {
+                        self.copied = words;
+                        self.copy_ended = (without > 0).then_some(Copied::Without(without));
+                    }
                 }
             }
-            Say::TooMuch { .. } => (self.copying, self.copy_ended) = (None, Some(Copied::TooMuch)),
+            Say::TooMuch { .. } => {
+                self.copying = None;
+                self.tell_of_copy(Some(Copied::TooMuch));
+            }
             Say::Found { id, page, count } => {
                 page_there(page)?;
                 let heard = self.search.found(id, page, count)?;
@@ -393,7 +427,7 @@ impl Viewer {
 
     /// As if it copied and were so far, for a picture.
     pub fn seem_to_copy(&mut self, done: usize, of: usize) {
-        self.copying = Some(Copying { id: 0, done: Some((done, of)), old: false, words: Vec::new() });
+        self.copying = Some(Copying { id: 0, done: Some((done, of)), old: false, words: Vec::new(), clipboard: None });
     }
 
     /// As if the search weren't through, for a picture.
@@ -640,8 +674,8 @@ impl Viewer {
         }
         self.copies += 1;
         self.process.ask(Ask::Copy { id: self.copies });
-        self.copying = Some(Copying { id: self.copies, done: None, old: false, words: Vec::new() });
-        self.copy_ended = None;
+        self.copying = Some(Copying { id: self.copies, done: None, old: false, words: Vec::new(), clipboard: None });
+        self.tell_of_copy(None);
     }
 
     /// Stops copying. What is on the clipboard stays there.
@@ -655,6 +689,18 @@ impl Viewer {
         self.copying.is_some()
     }
 
+    /// Whether a text is on its way to the clipboard, or waits for the person. It would be lost without this view.
+    pub fn holds_copy(&self) -> bool {
+        self.is_copying() || self.waits.is_some()
+    }
+
+    /// The text that waited goes to the clipboard after all.
+    pub fn take_waiting(&mut self) -> Option<String> {
+        let words = self.waits.take();
+        self.copy_ended = None;
+        words
+    }
+
     /// How many pages of a copy that takes a while are read, and how many there are.
     pub fn copying(&self) -> Option<(usize, usize)> {
         self.copying.as_ref()?.done
@@ -666,7 +712,7 @@ impl Viewer {
 
     /// The person is told about a copy that ended like this, or has read about the one before.
     pub fn tell_of_copy(&mut self, ended: Option<Copied>) {
-        self.copy_ended = ended;
+        (self.copy_ended, self.waits) = (ended, None);
     }
 
     /// Asks for what the view needs, and lets go of the rest. Returns whether the view has to be drawn anew.
@@ -1069,6 +1115,12 @@ pub fn view<S: 'static>(
 
 #[cfg(test)]
 impl Viewer {
+    /// As if somebody copied something else.
+    pub fn copies_elsewhere(&self) {
+        let clipboard = self.copying.as_ref().and_then(|copying| copying.clipboard.as_ref());
+        clipboard.expect("it is watched").changed.store(true, Ordering::Relaxed);
+    }
+
     pub fn is_selected(&self) -> bool {
         self.selected
     }

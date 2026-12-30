@@ -385,6 +385,29 @@ fn the_document_can_be_used_while_it_copies() {
 }
 
 #[test]
+fn a_long_copy_does_not_replace_what_was_copied_meanwhile() {
+    for answer in ["copy-now", "copy-known"] {
+        let mut drawn = copies_long();
+        viewer(&drawn).copies_elsewhere();
+        until(&mut drawn, "it ends", |drawn| !viewer(drawn).is_copying());
+        assert!(drawn.take_copy_request().is_none(), "it isn't on the clipboard");
+        let words = host::words(&mut drawn);
+        assert!(words.contains("400 pages are ready to copy. You copied something else"), "{words}");
+        // Nor does it go away with its tab.
+        drawn.update(|s, _| s.pdf_mut(KEY).unwrap().is_seen(false));
+        assert!(pdf_of(&drawn).unseen().is_none());
+        host::click(&mut drawn, &format!("pdf-{answer}-{KEY}"));
+        let request = drawn.take_copy_request();
+        assert_eq!(request.is_some(), answer == "copy-now");
+        for copied in request {
+            assert_eq!(copied.content().text().matches("The beacon on the north rock").count(), 80);
+        }
+        assert!(!host::words(&mut drawn).contains("ready to copy"));
+        assert!(pdf_of(&drawn).unseen().is_some(), "nothing holds it any more");
+    }
+}
+
+#[test]
 fn too_much_text_is_not_copied_and_the_document_stays() {
     let mut drawn = shown(samples::long(700));
     read(&mut drawn);

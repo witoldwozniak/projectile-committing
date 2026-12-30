@@ -218,7 +218,7 @@ impl Pdf {
     }
 
     fn show(&mut self, process: Process, sizes: Vec<[f32; 2]>) {
-        let copied = self.viewer_mut().is_some_and(|viewer| viewer.is_copying());
+        let copied = self.viewer_mut().is_some_and(|viewer| viewer.holds_copy());
         self.put(Content::Waiting);
         let sizes = sizes.into_iter().map(|[w, h]| Size::new(w, h)).collect();
         let bytes = self.bytes.clone().expect("it was opened from them");
@@ -241,7 +241,7 @@ impl Pdf {
 
     /// How long nobody has seen it, if nobody does and it does nothing for the person.
     pub fn unseen(&self) -> Option<Duration> {
-        if matches!(&self.content, Content::Open(viewer) if viewer.is_copying()) {
+        if matches!(&self.content, Content::Open(viewer) if viewer.holds_copy()) {
             return None;
         }
         self.unseen.map(|since| since.elapsed())
@@ -596,11 +596,27 @@ fn copying<H: PdfHost>(look: &Look, viewer: &Viewer, key: &str) -> Option<El> {
         let words = match viewer.copy_ended()? {
             Copied::Without(1) => "Copied without 1 page that couldn't be read.".to_owned(),
             Copied::Without(pages) => format!("Copied without {pages} pages that couldn't be read."),
+            Copied::Waits { pages, without } => {
+                let without = match without {
+                    0 => String::new(),
+                    1 => ", without 1 that couldn't be read".to_owned(),
+                    without => format!(", without {without} that couldn't be read"),
+                };
+                format!("{pages} pages are ready to copy{without}. You copied something else in the meantime.")
+            }
             Copied::TooMuch => "Nothing was copied: it is too much text at once. Select fewer pages.".to_owned(),
             Copied::Lost => "Nothing was copied: it was interrupted. Select the text and copy it again.".to_owned(),
         };
         (words, button("copy-known", "Close", |viewer| viewer.tell_of_copy(None)))
     };
+    let now = matches!(viewer.copy_ended(), Some(Copied::Waits { .. })).then(|| {
+        let mine = key.to_owned();
+        let now = look::button(look, &format!("pdf-copy-now-{key}"), "Copy now").fill(look.selected).shrink_by(0.0);
+        now.on_press(move |s: &mut H, tx: &mut Tx| {
+            let words = s.pdf_mut(&mine).and_then(Pdf::viewer_mut).and_then(Viewer::take_waiting);
+            words.into_iter().for_each(|words| tx.copy(words));
+        })
+    });
     let strip = row()
         .key(format!("pdf-copying-{key}"))
         .role("status")
@@ -609,9 +625,11 @@ fn copying<H: PdfHost>(look: &Look, viewer: &Viewer, key: &str) -> Option<El> {
         .shrink()
         .min_w(0.0)
         .items_center();
-    let strip = strip.gap(space::M).px(space::M).py(space::S).radius(corner::ROW).fill(look.raised);
+    // In a narrow display the buttons stand below the words.
+    let strip = strip.flex_wrap().gap(space::M).px(space::M).py(space::S).radius(corner::ROW).fill(look.raised);
     let strip = strip
-        .child(rune::text(words).font(text::SMALL).color(look.text).wrap().shrink().min_w(0.0))
+        .child(rune::text(words).font(text::SMALL).color(look.text).wrap().shrink().min_w(150.0))
+        .children(now)
         .child(button.shrink_by(0.0));
     // Above where a link says where it leads, and as wide as it needs to be.
     let place = row().key("copying").child(strip);
