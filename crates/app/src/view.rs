@@ -166,8 +166,6 @@ pub fn foot_key(session: &str) -> String {
 /// that is switched to voice, because the microphone stays open.
 fn foot(s: &App, session: &str) -> El {
     let request = approvals::request(s, session);
-    // They stand above whatever else is there, so nobody is kept from writing.
-    let threads = approvals::threads(s, session);
     let write = || if s.writes_in(session) { text_box::view(s, session) } else { projects::thread_foot(s, session) };
     let voice = voice::view(s, session);
     // Above the text box it is drawn there.
@@ -183,8 +181,7 @@ fn foot(s: &App, session: &str) -> El {
     let foot = rune::col().key(foot_key(session)).w_full().min_h(0.0).shrink().children(beside);
     // Only a text box has the button that asks for voice.
     let no_voice = if writes { voice::card(s, session) } else { None };
-    let foot = foot.children(go_on).children(threads);
-    foot.children(notes(s, session, has_bar)).children(request).children(no_voice).children(foot_of)
+    foot.children(go_on).children(notes(s, session, has_bar)).children(request).children(no_voice).children(foot_of)
 }
 
 /// That notes about the thread `session`, such as comments on its changes, wait in the message to another conversation.

@@ -12,7 +12,7 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   each change to them. "Always allow" for another file doesn't free them there. A conversation without a mode lets an agent
   change them, and an edit tells whether the text that it replaces is in them. Whoever has secrets in such a file picks a mode.
 - Before an agent changes what Git or OpenCode takes programs, settings or skills from, such as `.git/config`, you are asked each time,
-  but not in "full access". Also through a link, but not through a hard link, which can't be told from the file. Other files that can run something once somebody uses them, such as `package.json` or a `justfile`, and
+  but not in "full access". Other files that can run something once somebody uses them, such as `package.json` or a `justfile`, and
   instructions such as `AGENTS.md` count as any other file ([more](../team/config/links/README.md#what-an-always-doesnt-free)).
 - What agents may use is changed only in the window. When a program changes the file while the app is off, the app asks at the next start,
   and the stricter of both counts until then. A program that also changes OpenCode's database while the app is off isn't noticed.
@@ -27,6 +27,8 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
 - A message that OpenCode had taken but not begun to read when it ended is read after the restart, unless it is more than a day
   old or work doesn't go on after a restart in your settings. That needs the app or its program for messages to run on the
   same computer as OpenCode, with Linux.
+- Agents wait for the network as long as it takes, and go on when their provider can be reached again. With a provider that OpenCode
+  reaches through the AI SDK, which are those without a package of OpenCode's own, a run still fails after about a minute and a half.
 - The same can wake an agent for a message that another program put into OpenCode for its next run only, because OpenCode
   doesn't say which ones those are.
 - Two windows that are open on the same question of a Worker can both send an answer when Enter is pressed in both within a

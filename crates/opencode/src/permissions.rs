@@ -39,8 +39,7 @@ type Rules = &'static [(&'static str, &'static str, &'static str)];
 /// Looks inside the project's folder. Another folder is an action of its own, `external_directory`. Files with secrets ask, as
 /// OpenCode's own rules have it. They are named here so that the team's plugin has them asked about each time, whatever was
 /// allowed for good (`team/config/links`). So are the files from which Git or OpenCode takes programs, settings or skills for
-/// agents: a change there would do more than it looks like. Reading them stays free, but for the settings of Git, where the
-/// address of a remote can hold a password.
+/// agents: a change there would do more than it looks like. Reading them stays free.
 const ASK_FIRST: Rules = &[
     (ALL, ALL, "ask"),
     ("question", ALL, "allow"),
@@ -49,8 +48,6 @@ const ASK_FIRST: Rules = &[
     ("read", "*.env.*", "ask"),
     ("read", "*.env.example", "allow"),
     ("read", "*.envrc", "ask"),
-    ("read", "*.git/*config", "ask"),
-    ("read", "*.git/*config.worktree", "ask"),
     ("glob", ALL, "allow"),
     ("grep", ALL, "allow"),
     ("edit", ALL, "ask"),
@@ -73,8 +70,6 @@ const ACCEPT_EDITS: Rules = &[
     ("read", "*.env.*", "ask"),
     ("read", "*.env.example", "allow"),
     ("read", "*.envrc", "ask"),
-    ("read", "*.git/*config", "ask"),
-    ("read", "*.git/*config.worktree", "ask"),
     ("glob", ALL, "allow"),
     ("grep", ALL, "allow"),
     ("edit", ALL, "allow"),
@@ -618,8 +613,7 @@ mod tests {
             ("read", ".env", "ask"),
             ("read", "app/.env.local", "ask"),
             ("read", ".envrc", "ask"),
-            ("read", ".git/config", "ask"),
-            ("read", ".git/HEAD", "allow"),
+            ("read", ".git/config", "allow"),
             ("edit", "src/a.rs", "ask"),
             ("shell", "ls", "ask"),
             ("external_directory", "/etc/*", "ask"),

@@ -50,9 +50,9 @@ test("very many files at once count like each by itself", () => {
 })
 
 test("the names that are kept are those the rules still ask about", () => {
-	expect(kept(rules("accept_edits", []))).toEqual(["*.env", "*.env.*", "*.envrc", "*.git/*config", "*.git/*config.worktree"])
+	expect(kept(rules("accept_edits", []))).toEqual(["*.env", "*.env.*", "*.envrc"])
 	expect(kept(rules("full_access", []))).toEqual([])
-	expect(kept(rules("ask_first", []))).toEqual(["*.env", "*.env.*", "*.envrc", "*.git/*config", "*.git/*config.worktree"])
+	expect(kept(rules("ask_first", []))).toEqual(["*.env", "*.env.*", "*.envrc"])
 	expect(kept(asksAll)).toEqual(["*"])
 	const read = (resource: string, effect: Rule["effect"]): Rule => ({ action: "read", resource, effect })
 	expect(kept([read("*", "allow"), read("a", "deny"), read("b", "ask"), read("a", "allow")])).toEqual(["b"])
@@ -109,8 +109,8 @@ test("a change of what Git or OpenCode runs is asked about, whatever was allowed
 		for (const [paths, why] of [[git, "Git runs programs that are named here."], [opencode, "OpenCode takes settings, programs or skills for agents from here."]] as const)
 			for (const path of paths) {
 				expect([mode, path, step(path, where)]).toEqual([mode, path, [{ effect: "ask", why }]])
-				// Reading them stays free, but for what can hold the password of a remote.
-				expect([mode, path, step(path, where, "read").length]).toEqual([mode, path, /git\/.*config$/i.test(path) && !path.startsWith(".GIT") ? 1 : 0])
+				// Reading them stays free.
+				expect([mode, path, step(path, where, "read")]).toEqual([mode, path, []])
 			}
 		for (const path of ["notes", ".gitignore", ".github/workflows/a.yml", "git/config", "src/opencode.rs", "digit"]) expect([mode, path, step(path, where)]).toEqual([mode, path, []])
 	}

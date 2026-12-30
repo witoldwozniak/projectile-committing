@@ -10,6 +10,7 @@ pub mod blind;
 mod catalog;
 mod command;
 mod family;
+mod half;
 mod item;
 mod message;
 pub mod naming;
@@ -22,7 +23,6 @@ mod settings;
 mod setup;
 mod store;
 pub mod tracker;
-pub mod unseen;
 mod usage;
 
 pub use agents::{Agents, Command, Prompt, Refusal, Ticket, Update, Waker};
@@ -30,6 +30,7 @@ pub use blind::Blind;
 pub use catalog::{Agent, Catalog, Model, ModelChoice, Provider, Shortcut, ShortcutFrom, ShortcutKind};
 pub use command::Fits;
 pub use family::Family;
+pub use half::{REFUSED_UNCHANGED, is_half_written};
 pub use item::{Item, Profile};
 pub use message::{
     Attachment, Author, Change, ChangeKind, Compaction, Failure, Message, Notice, Part, Reply, Retry, Shows, Step,
