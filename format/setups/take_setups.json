@@ -1,0 +1,35 @@
+{
+  "about": "The window tells the plugin what the user set, and out of what. Only the plugin writes setups.json, and what it was told is what counts. When `before` isn't what counts any more, it refuses.",
+  "request": {
+    "method": "take_setups",
+    "input": {
+      "before": {
+        "agents_token": "pass://Agents/projectile-committing-agents/token",
+        "general": {
+          "tools": {
+            "gh": "look_only"
+          }
+        },
+        "projects": {}
+      },
+      "setups": {
+        "agents_token": "pass://Agents/projectile-committing-agents/token",
+        "general": {
+          "tools": {
+            "gh": "never"
+          }
+        },
+        "projects": {
+          "/work/lighthouse": {
+            "secrets": {
+              "MAP_TOKEN": "pass://agents/maps/token"
+            }
+          }
+        }
+      }
+    }
+  },
+  "response": {
+    "output": {}
+  }
+}

@@ -207,6 +207,16 @@ pub struct Event {
     pub at: Time,
 }
 
+impl Event {
+    /// Whether the user answers this with a word about its `task`, and nothing else tells them so: its Worker asked and ended
+    /// its turn, or the task starts once they agree. An approval is a request of the harness, and a session that was cut
+    /// off or has used up its limit says that itself.
+    pub fn asks_user(&self, task: &Task) -> bool {
+        let is_own = self.asks == Some(Asks::Answer) || task.session.is_none();
+        self.what == Happened::Asked && task.state == TaskState::NeedsUser && is_own
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Asks {

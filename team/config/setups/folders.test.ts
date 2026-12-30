@@ -13,7 +13,7 @@ const NEW = "ghp_theNewLampOil0123456789"
 async function started(given: Record<string, string> = {}) {
 	const server = await Server.start({ pass: false, given })
 	const [team, before, after] = [server.project("team"), server.project("before"), server.project("after")]
-	server.setups({ projects: { [before]: { secrets: LAMP }, [after]: { secrets: LAMP } } })
+	await server.setups({ projects: { [before]: { secrets: LAMP }, [after]: { secrets: LAMP } } })
 	const hand = (method: string, input: object) => server.call("POST", `rpc/projectile-committing.setups/${method}?location%5Bdirectory%5D=${encodeURIComponent(team)}`, { input })
 	await server.look(team)
 	return { server, before, after, hand }
@@ -43,7 +43,7 @@ test("the agents' token for Proton Pass counts and is hidden in each folder, whe
 test("a token for GitHub that was replaced stays hidden in each folder", async () => {
 	const { server, before, after, hand } = await started({ GH_TOKEN: OLD })
 	try {
-		server.setups({})
+		await server.setups({})
 		const early = await server.session(before)
 		await server.shell(early, "true")
 		expect((await hand("take_github_token", { token: NEW })).status).toBe(200)
