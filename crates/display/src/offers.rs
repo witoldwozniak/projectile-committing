@@ -127,7 +127,7 @@ fn browser<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> El {
     let session = session.to_owned();
     let field = TextInput::new(&s.display().address)
         .label("Address of a web page")
-        .placeholder("Type an address")
+        .placeholder("Address")
         .plain()
         .width(None)
         .on_edit(|s: &mut H| &mut s.display_mut().address)
@@ -177,9 +177,11 @@ fn shells<H: DisplayHost>(s: &H, session: &str, roomy: bool) -> Vec<El> {
     let new = look::entry(look, "open-terminal", "New terminal", &icons::TERMINAL, "New terminal", roomy);
     let new = new.child(key_of(look, keys::NEW_TERMINAL));
     let new = new.on_press(move |s: &mut H, tx: &mut Tx| shortcuts::start(s, &of, tx));
+    let latest = shortcuts::latest(s, session).map(|one| &*one.id);
     // What ended, such as a sign-in, stays on its tab.
     let running = terminals::called(s, session).into_iter().filter(|(one, _)| one.runs).map(|(one, name)| {
         let entry = look::quiet_entry(look, &format!("open-terminal-{}", one.id), &format!("Terminal {name}"), &name);
+        let entry = entry.children((latest == Some(&*one.id)).then(|| key_of(look, keys::TERMINAL)));
         opens::<H>(entry, session, Item::Terminal { name: one.name.clone(), id: Some(one.id.clone()) })
     });
     std::iter::once(new).chain(running).collect()

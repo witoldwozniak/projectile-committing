@@ -44,8 +44,9 @@ pub fn press<H: DisplayHost>(s: &mut H, key: Shortcut, path: Option<&str>, tx: &
         keys::TERMINAL => {
             let tab = front(s, &session);
             s.display_mut().before = Before { session: session.clone(), tab, path: path.map(str::to_owned) };
-            match latest(s, &session) {
-                Some(item) => bring(s, &session, item, tx),
+            let latest = latest(s, &session).map(|one| (one.name.clone(), one.id.clone()));
+            match latest {
+                Some((name, id)) => bring(s, &session, Item::Terminal { name, id: Some(id) }, tx),
                 None => start(s, &session, tx),
             }
         }
@@ -94,12 +95,11 @@ pub fn start<H: DisplayHost>(s: &mut H, session: &str, tx: &mut Tx) {
 }
 
 /// The terminal that was used last, or else the newest that runs.
-fn latest<H: DisplayHost>(s: &H, session: &str) -> Option<Item> {
+pub fn latest<'a, H: DisplayHost>(s: &'a H, session: &str) -> Option<&'a Terminal> {
     let all = s.store().talk(session).map(|talk| talk.terminals.as_slice()).unwrap_or_default();
     let last = s.display().used.get(session);
     let runs = || all.iter().filter(|one| one.runs);
-    let one = runs().find(|one| last == Some(&one.id)).or_else(|| runs().next_back())?;
-    Some(Item::Terminal { name: one.name.clone(), id: Some(one.id.clone()) })
+    runs().find(|one| last == Some(&one.id)).or_else(|| runs().next_back())
 }
 
 fn front<H: DisplayHost>(s: &H, session: &str) -> Option<String> {

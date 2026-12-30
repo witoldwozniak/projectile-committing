@@ -462,8 +462,18 @@ impl Writer {
             }
             9 | 10 if !::projects::is_open(self.app()) => self.opens_the_accounts(),
             11 if !::projects::is_open(self.app()) => self.opens_set_up(),
+            12 => self.presses_a_key_of_the_window(),
             _ => self.answers(),
         }
+    }
+
+    /// One of those that VS Code has too. No letter gets lost by it, wherever it leads.
+    fn presses_a_key_of_the_window(&mut self) {
+        let keys = [('g', true), ('e', true), ('b', true), ('p', true), ('p', false), ('b', false), ('w', false)];
+        let (letter, shift) = self.used.dice.of(&keys);
+        self.say(format!("presses Ctrl and {letter}, with Shift: {shift}"));
+        self.key(Key::Command(letter), Mods { ctrl: true, cmd: true, shift, ..Mods::NONE });
+        self.finds_the_keyboard();
     }
 
     /// They look where the cursor is before they go on.
