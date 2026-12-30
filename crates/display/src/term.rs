@@ -56,6 +56,8 @@ struct Open {
     session: TerminalSession,
     /// Columns and rows that the program was told.
     size: Cell<(u16, u16)>,
+    /// Where a drag-select began, in the whole scrollback, so the selection's anchor holds while the screen scrolls.
+    anchor: Cell<Option<GridPoint>>,
     /// The screen that was drawn last.
     drawn: u64,
     #[cfg(test)]
@@ -167,6 +169,7 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
                         of: seen.session.clone(),
                         session,
                         size: Cell::new((0, 0)),
+                        anchor: Cell::new(None),
                         drawn: 0,
                         #[cfg(test)]
                         broken: false,
@@ -333,28 +336,54 @@ fn with<H: DisplayHost, T>(s: &mut H, id: &str, act: impl FnOnce(&Open) -> T) ->
     s.display().terminals.open.get(id).map(act)
 }
 
-/// The cell under a place in the terminal's element.
+/// The row in the whole scrollback (not only the viewport) at a viewport row, so a selected cell keeps its content when
+/// the screen scrolls under it. `offset` is where the top of the viewport sits from the top of the scrollback.
+fn screen_row(offset: u64, viewport_row: u16) -> u32 {
+    offset.saturating_add(u64::from(viewport_row)).min(u64::from(u32::MAX)) as u32
+}
+
+/// The cell under a place in the terminal's element, counted in the whole scrollback (`GridPoint::Screen`), not the
+/// viewport, so a selection holds its text while the screen scrolls rather than drifting onto whatever scrolls into view.
 fn point(x: f32, y: f32, screen: &TerminalSnapshot) -> GridPoint {
     let (w, h) = cell();
     let at =
         |place: f32, each: f32, count: u16| (((place - space::S) / each).max(0.0) as u16).min(count.saturating_sub(1));
-    GridPoint::Viewport { col: at(x, w, screen.cols), row: at(y, h, screen.rows) }
+    GridPoint::Screen { col: at(x, w, screen.cols), row: screen_row(screen.scrollbar.offset, at(y, h, screen.rows)) }
 }
 
 fn select(open: &Open, drag: &Drag) {
     let screen = open.session.snapshot();
-    let (start, end) = (point(drag.start_x, drag.start_y, &screen), point(drag.x, drag.y, &screen));
-    let what = match (drag.phase, drag.clicks) {
-        (Phase::Down, 2) => SelectionOp::Word(start),
-        (Phase::Down, 3..) => SelectionOp::Line(start),
-        (Phase::Down, _) => SelectionOp::Clear,
-        // A click that stays where it is selects nothing.
-        _ if start == end => return,
-        _ => SelectionOp::Range { start, end, rectangular: false },
-    };
     if drag.phase == Phase::Down {
         open.session.interact();
     }
+    let here = |x, y| point(x, y, &screen);
+    let what = match (drag.phase, drag.clicks) {
+        (Phase::Down, 2) => {
+            let p = here(drag.start_x, drag.start_y);
+            open.anchor.set(Some(p));
+            SelectionOp::Word(p)
+        }
+        (Phase::Down, 3..) => {
+            let p = here(drag.start_x, drag.start_y);
+            open.anchor.set(Some(p));
+            SelectionOp::Line(p)
+        }
+        (Phase::Down, _) => {
+            open.anchor.set(Some(here(drag.start_x, drag.start_y)));
+            SelectionOp::Clear
+        }
+        // The anchor was fixed where the drag began, in the whole scrollback, so it holds while the screen scrolls; the
+        // other end follows the place under the pointer now.
+        _ => {
+            let start = open.anchor.get().unwrap_or_else(|| here(drag.start_x, drag.start_y));
+            let end = here(drag.x, drag.y);
+            // A drag that stays in the same cell selects nothing.
+            if start == end {
+                return;
+            }
+            SelectionOp::Range { start, end, rectangular: false }
+        }
+    };
     open.session.select(what);
 }
 
@@ -687,6 +716,17 @@ mod tests {
     }
 
     #[test]
+    fn a_selected_cell_is_counted_in_the_whole_scrollback_so_it_holds_while_scrolling() {
+        // The row is the viewport row plus where the viewport sits in the scrollback, so the same content keeps the same
+        // Screen row as the screen scrolls: when the viewport moves up by N (offset grows by N), a cell that scrolls from
+        // viewport row r to r+N keeps the row offset+r.
+        assert_eq!(screen_row(0, 5), 5);
+        assert_eq!(screen_row(100, 5), 105);
+        // The Screen row is never wider than it can hold.
+        assert_eq!(screen_row(u64::MAX, 3), u32::MAX);
+    }
+
+    #[test]
     fn a_paste_that_may_run_something_asks_first() {
         // A program that can tell a paste from keys gets all but what would end the paste early.
         assert_eq!(judge("ls\ncat a\n", true), Some("ls\ncat a\n"));
@@ -745,6 +785,7 @@ mod tests {
                     of: String::new(),
                     session,
                     size: Cell::new((0, 0)),
+                    anchor: Cell::new(None),
                     drawn: 0,
                     broken: false,
                     typed: Default::default(),
