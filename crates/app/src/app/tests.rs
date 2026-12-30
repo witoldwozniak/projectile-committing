@@ -377,6 +377,29 @@ fn a_comment_that_is_being_written_moves_with_the_words_of_a_deleted_conversatio
     }
 }
 
+/// The server never heard of a new conversation before its first message, which doesn't mean that it was deleted.
+#[test]
+fn a_comment_in_a_new_conversation_stays_there_and_is_not_lost_when_somebody_leaves_it() {
+    let mut app = app();
+    arrive(&mut app, vec![session("ses_other", None, "/work", 1)]);
+    let new = app.open.clone();
+    let comment = json!({"session": new, "directory": "/work", "path": "src/lamp.rs", "lines": [16, 16], "text": "B"});
+    ::display::copies::take_over(&mut app, json!({ "comments": [comment] })).unwrap();
+    app.poll(0.0, &mut Tx::default());
+    assert!(!app.looked_up.contains(&new), "nobody asks for what is only here");
+    assert_eq!(app.open, new);
+    assert_eq!(::display::commented(&app).len(), 1, "it is still being written");
+
+    // Nothing would lead back to it.
+    app.open("ses_other", &mut Tx::default());
+    app.poll(0.0, &mut Tx::default());
+    hear(&mut app, Incoming::LookupMissing(new));
+    let drafts = app.drafts_in("/work");
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].unarrived_text(), "src/lamp.rs:16-16: B");
+    assert_eq!(drafts[0].summary().was_in, None, "nothing was deleted");
+}
+
 /// The server makes a conversation for the first message, refuses that, and takes the conversation away again.
 #[test]
 fn why_a_first_message_was_refused_is_told_and_not_that_a_conversation_was_deleted() {
