@@ -108,6 +108,8 @@ pub struct Talk {
     /// Their texts and their thoughts, which count their parts apart.
     texts: Holes,
     thoughts: Holes,
+    /// Replies with a text that only this window has: the server went away before the text was done.
+    kept: HashSet<String>,
 }
 
 impl Talk {
@@ -146,6 +148,7 @@ impl Talk {
             gapped: HashSet::new(),
             texts: Holes::default(),
             thoughts: Holes::default(),
+            kept: HashSet::new(),
         }
     }
 
@@ -241,6 +244,7 @@ impl Talk {
         let mut follow = Vec::new();
         for message in &mut messages {
             let Message::Assistant(reply) = message else { continue };
+            self.keep_text(reply);
             if reply.completed.is_some() || reply.has_error() {
                 continue;
             }
@@ -283,6 +287,12 @@ impl Talk {
         if let types::Message::Notice(notice) = &mut message {
             notice.about = self.about.get(&notice.id).cloned();
         }
+        if let types::Message::Reply(reply) = &mut message
+            && self.kept.contains(&reply.id)
+            && let Some(failure) = reply.failure.as_mut().filter(|failure| failure.stopped)
+        {
+            failure.message = "It was cut off here. The agent itself doesn't have this last text any more.".into();
+        }
         message
     }
 
@@ -292,6 +302,25 @@ impl Talk {
         self.talk.prepend_hot_messages(messages.clone());
         self.older = older;
         messages
+    }
+
+    /// The server writes a text down when it is done. When the server goes away before that, `reply`, its copy from after
+    /// that, has the place of the text and nothing in it. Then it stays as far as it was heard.
+    fn keep_text(&mut self, reply: &mut Assistant) {
+        let known = self.talk.messages.iter().rev().find(|message| message.id() == reply.id);
+        let Some(Message::Assistant(known)) = known else { return };
+        let Some((count, (at, last))) = texts(&reply.parts).enumerate().last() else { return };
+        let Some((_, heard)) = texts(&known.parts).nth(count).filter(|(_, heard)| !heard.is_empty()) else { return };
+        if !last.is_empty() {
+            return;
+        }
+        let heard = heard.into_owned();
+        reply.parts.update(at, |part| {
+            if let Part::Text { text } = part {
+                *text = heard.into();
+            }
+        });
+        self.kept.insert(reply.id.to_string());
     }
 
     /// What is being written of `reply`, a copy from a page, may be ahead of the pieces that were heard. They still come,
@@ -773,6 +802,43 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// The server died while an agent wrote. What it says of the reply later has nothing of the text in it.
+    #[test]
+    fn a_text_that_the_server_lost_stays_as_far_as_it_was_heard() {
+        let page = |text: &str, ended: bool| {
+            let mut reply = json!({"id": "msg_2", "type": "assistant", "agent": "build", "time": {"created": 2},
+                "content": [{"type": "text", "text": "First."}, {"type": "text", "text": text}]});
+            if ended {
+                reply["time"]["completed"] = 3.into();
+                reply["error"] = json!({"type": "aborted", "message": "Step interrupted"});
+            }
+            opencode_kit::model::parse_messages(&json!({"data": [reply]}))
+        };
+        let told = |talk: &Talk| {
+            let types::Message::Reply(reply) = talk.told(&talk.talk.messages[0], None) else { panic!() };
+            (reply.text(), reply.failure.map(|failure| failure.message))
+        };
+        let (mut heard, _) = talk();
+        heard.messages(page("Second, up to he", false), None, 1);
+        for (asked, ended) in [(2, false), (3, true), (4, true)] {
+            heard.messages(page("", ended), None, asked);
+            let (text, why) = told(&heard);
+            assert!(text.ends_with("Second, up to he") && text.starts_with("First."), "{text}");
+            assert_eq!(why.is_some_and(|why| why.contains("The agent itself doesn't have")), ended);
+        }
+        // A window that is opened later never had it.
+        let (mut late, _) = talk();
+        late.messages(page("", true), None, 1);
+        let (text, why) = told(&late);
+        assert_eq!(
+            (text.trim_end(), &*why.unwrap()),
+            ("First.", "It was cut off here, and what it was writing is lost.")
+        );
+        // The person's stop writes the text down first.
+        late.messages(page("Second", true), None, 2);
+        assert_eq!(told(&late).1.unwrap(), "It was stopped here.");
+    }
 
     fn talk() -> (Talk, Runs) {
         (Talk::new("ses_root".into(), "/work".into(), false), Runs::default())
