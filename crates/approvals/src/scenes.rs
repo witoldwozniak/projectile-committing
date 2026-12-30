@@ -55,6 +55,7 @@ pub fn scenes() -> Vec<Scene> {
         scene("approvals/question-several", "A question with several answers", (760.0, 350.0), several_answers),
         scene("approvals/questions-narrow", "Two questions at once in a narrow column", (320.0, 520.0), question),
         scene("approvals/questions-touch", "The same for a finger", (390.0, 700.0), touched),
+        scene("approvals/approval-touch", "An approval for a finger", (390.0, 420.0), touched_approval),
         scene("approvals/held", "One that a duel holds back for a moment", (760.0, 200.0), held),
         scene("approvals/held-long", "The same when that lasts too long", (760.0, 260.0), held_long),
         scene("approvals/two", "Two that wait at once", (760.0, 420.0), two),
@@ -146,7 +147,10 @@ fn long(look: Look) -> Window {
 /// The harness names only the last command of it.
 fn elsewhere(look: Look) -> Window {
     approval_as(look, |approval| {
-        shell(approval, json!({"command": "cd drafts && ls | wc -l && rm -rf *", "workdir": "docs"}));
+        shell(
+            approval,
+            json!({"command": "cd drafts && ls | wc -l && rm -rf *", "workdir": "docs", "description": "Clean up the drafts"}),
+        );
         approval.folder = Some("/work/lighthouse/docs".into());
         approval.resources = vec!["rm -rf *".into()];
         approval.can_always = false;
@@ -329,6 +333,11 @@ fn held_long(look: Look) -> Window {
 
 fn touched(look: Look) -> Window {
     question(look.for_touch())
+}
+
+/// An approval on a phone, where nobody sees a hint on a button.
+fn touched_approval(look: Look) -> Window {
+    approval(look.for_touch())
 }
 
 /// Those of one kind, with the first option picked.
