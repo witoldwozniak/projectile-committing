@@ -3605,6 +3605,20 @@ fn a_file_in_the_tree_has_a_menu() {
     assert_eq!(drawn.take_copy_request().expect("the path").to_string(), "docs");
 }
 
+/// It closes only when it has said that there is nothing to lose in it.
+#[test]
+fn a_page_that_was_asked_before_it_closed_opens_again() {
+    let page = Item::Web { address: "https://example.org/a".into(), profile: Profile::Agents };
+    let mut stage = shows(Look::dark(), &[&[(page.clone(), true)]]);
+    let tab = stage.part.canvases.get(ROOT).unwrap().tabs().next().unwrap().id.clone();
+    shortcuts::close_asked(&mut stage, ROOT, &tab);
+    assert_eq!(stage.part.closed, [(ROOT.to_owned(), page)]);
+    // Somebody else closed the tab meanwhile.
+    stage.part.closed.clear();
+    shortcuts::close_asked(&mut stage, ROOT, "gone");
+    assert_eq!(stage.part.closed, []);
+}
+
 /// The last one first, and none that is open by now.
 #[test]
 fn closed_tabs_open_again() {
