@@ -61,16 +61,19 @@ pub fn goes(s: &mut App, to: &Place) {
 
 /// The last of `places` that is still there and isn't where they are.
 fn last(s: &mut App, places: fn(&mut Back) -> &mut Vec<Place>) -> Option<Place> {
-    let here = s.place();
     while let Some(place) = places(&mut s.back).pop() {
-        // What was written there keeps a deleted one, and it stands elsewhere by then.
-        let gone = |session: &str| s.store.is_gone(session) || !s.can_open(session);
-        let there = !matches!(&place, Place::Session(session) if gone(session));
-        if there && !is_same(&here, &place) {
+        if can_lead(s, &place) {
             return Some(place);
         }
     }
     None
+}
+
+/// Whether `place` is still there and isn't where they are.
+fn can_lead(s: &App, place: &Place) -> bool {
+    // What was written there keeps a deleted one, and it stands elsewhere by then.
+    let gone = |session: &str| s.store.is_gone(session) || !s.can_open(session);
+    !matches!(place, Place::Session(session) if gone(session)) && !is_same(&s.place(), place)
 }
 
 fn lead(s: &mut App, place: Place, tx: &mut Tx) {
@@ -82,7 +85,7 @@ fn lead(s: &mut App, place: Place, tx: &mut Tx) {
 /// The button that leads back, over a page that has none. It says where to.
 pub fn way(s: &App) -> El {
     let look = s.look();
-    let words = match s.back.places.last() {
+    let words = match s.back.places.iter().rev().find(|place| can_lead(s, place)) {
         Some(Place::Settings) => "Settings".to_owned(),
         Some(Place::Usage) => "Usage".to_owned(),
         Some(Place::Home) => "Home".to_owned(),
@@ -221,6 +224,26 @@ mod tests {
         host::click(&mut drawn, "back");
         assert_eq!(drawn.state.place(), Place::Settings);
         assert!(drawn.find("back").is_none(), "it has its button on the strip");
+    }
+
+    #[test]
+    fn the_button_names_the_place_that_it_leads_to_when_the_last_one_is_gone() {
+        let mut app = crate::app::tests::app();
+        let tx = &mut Tx::default();
+        app.store.apply(types::Update::Session(Box::new(types::Session {
+            id: "ses_b".into(),
+            directory: "/work".into(),
+            ..Default::default()
+        })));
+        app.go(Place::Settings, tx);
+        app.go(Place::Session("ses_b".into()), tx);
+        assert_eq!(app.place(), Place::Session("ses_b".into()));
+        app.go(Place::Accounts(None), tx);
+        app.store.apply(types::Update::Gone("ses_b".into()));
+        let mut drawn = host::draw(app, (1200.0, 800.0), crate::view::view);
+        assert!(host::words(&mut drawn).contains("Back to Settings (Escape)"));
+        host::click(&mut drawn, "back");
+        assert_eq!(drawn.state.place(), Place::Settings);
     }
 
     #[test]

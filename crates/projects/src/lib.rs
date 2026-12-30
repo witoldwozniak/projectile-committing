@@ -441,8 +441,9 @@ pub fn beside<H: ProjectsHost>(s: &H, width: f32) -> f32 {
     let state = s.projects();
     let wish = state.channels.or(state.kept().channels).unwrap_or(size::CHANNELS).clamp(CHANNELS[0], CHANNELS[1]);
     let rest = width - STRIP - size::LINE;
-    // A list that was made wide gives way before it folds.
-    let no_room = rest - wish.min(size::CHANNELS) < BOTH;
+    // The list gives way down to its least before it folds. How wide the user wants it doesn't count for that, or it would
+    // fold under the pointer that drags it.
+    let no_room = rest - CHANNELS[0] < BOTH;
     let narrow = if rename::holds_the_list(s) { state.narrow.get() } else { state.hidden || no_room };
     state.narrow.set(narrow);
     let wide = if no_room { wish } else { wish.min(rest - BOTH) };

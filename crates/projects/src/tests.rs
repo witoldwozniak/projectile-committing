@@ -1816,6 +1816,37 @@ fn the_channels_are_dragged_wider_and_narrower() {
     drawn.set_viewport((1600.0, 900.0), 1.0);
     settle(&mut drawn);
     assert_eq!(wide(&drawn), 400.0);
+    // Without room for a wider one it stays as it is under the pointer, and doesn't fold.
+    drag(&mut drawn, -900.0);
+    drawn.set_viewport((1060.0, 900.0), 1.0);
+    settle(&mut drawn);
+    let most = 1060.0 - look::size::STRIP - look::size::LINE - BOTH;
+    let (x, y) = drawn.find("channels-edge").unwrap();
+    drawn.pointer_down(x, y);
+    for by in [10.0, 25.0, 35.0, 300.0, 5.0] {
+        drawn.pointer_move(x + by, y);
+        drawn.frame(1.0 / 60.0);
+        let should = (200.0 + by).min(most);
+        assert!((wide(&drawn) - should).abs() < 2.0, "{by}: {}, not {should}", wide(&drawn));
+    }
+    drawn.pointer_up(x + 5.0, y);
+    settle(&mut drawn);
+    assert!(drawn.find("channels-edge").is_some());
+}
+
+#[test]
+fn the_buttons_of_the_heading_stay_in_a_narrow_chat_and_its_name_goes_last() {
+    let mut stage = project(Look::dark());
+    stage.place = Place::Session("ses_player_guide".into());
+    let mut drawn = drawn_in(stage, (840.0, 640.0));
+    settle(&mut drawn);
+    let sides = |key: &str| {
+        let [x, _, wide, _] = drawn.presented(key).unwrap_or_else(|| panic!("{key}")).0;
+        (x, x + wide)
+    };
+    let (chat, search, name, from) = (sides("chat-column"), sides("search"), sides("name"), sides("to-conversation"));
+    assert!(search.1 <= chat.1, "{search:?} in {chat:?}");
+    assert!(name.1 - name.0 > 80.0 && from.1 - from.0 < 150.0, "{name:?}, {from:?}");
 }
 
 #[test]
