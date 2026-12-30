@@ -1422,6 +1422,10 @@ impl Host for App {
         }
         text_box::insert_about(self, &to, session, insert, tx);
     }
+    fn take_out(&mut self, session: &str, inserted: &Insert) {
+        let instead = self.instead.clone().filter(|_| session == self.open);
+        text_box::take_out(self, instead.as_deref().unwrap_or(session), inserted);
+    }
     fn follow(&mut self, session: &str, link: &str, in_file: Option<&str>, other: bool, tx: &mut Tx) {
         display::follow(self, session, link, in_file, other, tx);
     }
