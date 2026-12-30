@@ -342,8 +342,8 @@ mod tests {
         hear(&mut stage, &Update::FileChanged { directory: FOLDER.into(), path: BOARD.into() }, &mut Tx::default());
         arrives(&mut stage, r#"{"type": "excali"#);
         let drawn = host::draw(stage, SIZE, board);
-        assert!(drawn.find(&*format!("mine-{FOLDER}/{BOARD}")).is_some());
-        assert!(drawn.find(&*format!("theirs-{FOLDER}/{BOARD}")).is_none());
+        assert!(drawn.find(&format!("mine-{FOLDER}/{BOARD}")).is_some());
+        assert!(drawn.find(&format!("theirs-{FOLDER}/{BOARD}")).is_none());
     }
 
     #[test]
