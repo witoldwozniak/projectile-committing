@@ -116,6 +116,9 @@ pub trait ToolsHost: Host {
     /// Takes over what something else wrote.
     fn keep_it(&mut self);
 
+    /// Leaves the page, to where the user was before it.
+    fn back(&mut self, tx: &mut Tx);
+
     /// Opens a terminal on the display with something in it that only the user can do.
     fn terminal(&mut self, run: Run, tx: &mut Tx);
 
