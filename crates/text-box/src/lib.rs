@@ -772,6 +772,18 @@ pub fn insert<H: TextBoxHost>(s: &mut H, session: &str, insert: Insert, _: &mut 
     commands::insert(s, session, insert, None);
 }
 
+/// Takes out again what [`insert`] put there, unless the person has changed it.
+pub fn take_out<H: TextBoxHost>(s: &mut H, session: &str, inserted: &Insert) {
+    if let Some(draft) = s.text_box_mut().draft_mut(session) {
+        match inserted {
+            Insert::Text(words) => draft.take_out_words(words),
+            Insert::Attachment(file) => draft.take_out_file(file),
+            // Nobody takes these out.
+            Insert::File(_) | Insert::Comment { .. } => {}
+        }
+    }
+}
+
 /// The same for something about the thread `about`, which has no text box itself. It begins with the thread's name.
 pub fn insert_about<H: TextBoxHost>(s: &mut H, session: &str, about: &str, insert: Insert, _: &mut Tx) {
     commands::insert(s, session, insert, Some(about));
@@ -780,6 +792,12 @@ pub fn insert_about<H: TextBoxHost>(s: &mut H, session: &str, about: &str, inser
 /// How often what is written in `session` and hasn't gone out names the thread `about`.
 pub fn notes_about<H: TextBoxHost>(s: &H, session: &str, about: &str) -> usize {
     s.text_box().draft(session).map_or(0, |draft| draft.names(&Chip::Thread(about.to_owned())))
+}
+
+/// Whether the text box asks the person about this refusal, so that nobody else has to say it. Ask before [`hear`].
+pub fn shows_itself<H: TextBoxHost>(s: &H, update: &Update) -> bool {
+    let Update::Refused { ticket, why: types::Refusal::Overwrites { .. } } = update else { return false };
+    matches!(s.text_box().asked.get(ticket), Some(Asked::Rewind { .. }))
 }
 
 /// Takes in what the store doesn't keep, such as a message that comes back.
@@ -864,6 +882,10 @@ pub fn hear<H: TextBoxHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                         let (files, unclear, stays) = (files.clone(), unclear.clone(), stays.clone());
                         let kind = Kind::Overwrites { to, files, unclear, stays, nothing: *nothing };
                         menu::ask(s, &session, kind);
+                        // The question waits there, and whoever went elsewhere meanwhile doesn't see it.
+                        if s.place() != Place::Session(session.clone()) {
+                            s.say(format!("In #{}: {}", s.name(&session), why.words()));
+                        }
                     }
                 }
                 Some(Asked::Fork { .. } | Asked::Withdraw { .. }) | None => {}

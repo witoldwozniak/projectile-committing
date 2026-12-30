@@ -79,7 +79,7 @@ impl Part {
     /// What to say when the window opens, wherever the user is: they decide whether it is taken over.
     pub fn trouble(&self) -> Option<String> {
         let says = &self.file.differs()?.says;
-        Some(format!("{says} The page \"What agents have to work with\" asks what to do with it."))
+        Some(format!("{says} The page \"Environment\" asks what to do with it."))
     }
 }
 
@@ -97,7 +97,7 @@ impl ToolsHost for App {
     fn change_setups(&mut self, setups: Setups) {
         self.tools.file.look();
         if let Some(differs) = self.tools.file.differs() {
-            let first = "Decide about that first, on the page \"What agents have to work with\".";
+            let first = "Decide about that first, on the page \"Environment\".";
             let why = format!("{} {first}", differs.says);
             return self.say(why);
         }
@@ -226,16 +226,17 @@ pub fn hear(s: &mut App, update: &Update, tx: &mut Tx) {
         Update::Refused { why, .. } => match (writing.step, why) {
             // Maybe there is none yet.
             (Step::Read, _) => {
-                s.problem = None;
+                s.unsays();
                 put(s, writing, "", None);
             }
             // Somebody else changed it meanwhile, so it is read again, with their change.
             (Step::Change, Refusal::Changed(_)) => {
-                s.problem = None;
+                s.unsays();
                 s.write(&writing.home, writing.block, writing.text);
             }
             (Step::Make, Refusal::Changed(_)) => {
-                s.problem = Some(format!("{AGENTS} can't be read, so nothing was written into it."));
+                s.unsays();
+                s.say(format!("{AGENTS} can't be read, so nothing was written into it."));
             }
             // The window says why already.
             _ => {}

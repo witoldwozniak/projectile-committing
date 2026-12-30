@@ -2129,6 +2129,7 @@ dependencies = [
  "duel",
  "editors",
  "host",
+ "libc",
  "look",
  "opencode",
  "overview",
