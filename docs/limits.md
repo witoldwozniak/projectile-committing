@@ -45,6 +45,8 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
 - A page in the built-in browser can't be told that it has lost the keyboard, so it may go on drawing its cursor. What you type
   then goes nowhere, and the window says so in yellow above the text box. A click into the page gives it the keyboard.
+- A page that another one opened can't answer it: the engine hands over only its address. Where a site signs you in with such a
+  window ("Sign in with …"), the site doesn't hear of it. Open it in your own browser.
 - A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
   button over it changes that. With scripts one small way out is still open to it (names that WebRTC looks up), so don't
   type a secret into such a page.

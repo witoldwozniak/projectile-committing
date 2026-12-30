@@ -258,6 +258,9 @@ fn tab<H: DisplayHost>(s: &H, session: &str, tab: &Tab, open: bool) -> El {
         let close =
             look::icon_button(look, &format!("close-{}", tab.id), &format!("Close {name}"), &icons::CLOSE_SMALL);
         close.size(look.icon, look.icon).on_press(move |s: &mut H, _: &mut Tx| {
+            if web::asks_first(s, &session, &id) {
+                return;
+            }
             files::closes(s, &session, &item);
             crate::ask(s, &session, Ask::Close { tab: id.clone() });
         })
