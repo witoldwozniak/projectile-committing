@@ -2465,6 +2465,8 @@ fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_te
             event(&mut app, "permission.asked", approval(THREAD));
         }
         app.go(Place::Session(THREAD.into()), &mut Tx::default());
+        // Nobody answers at the server's address, which is heard at some moment. The message about it takes room as well.
+        hears_of_no_server(&mut app);
         let mut drawn = in_window(app, size);
         (0..60).for_each(|_| _ = drawn.frame(1.0 / 60.0));
         assert_eq!(host::words(&mut drawn).matches("Continue anyway? ").count(), 1, "{case}");
@@ -2482,8 +2484,8 @@ fn a_worker_that_is_held_back_shows_its_card_beside_an_approval_and_above_the_te
         // Until its end was in sight, the button that starts it has another key.
         let unread = drawn.presented("unread-task_lamp").is_some();
         assert_eq!(unread, size.1 < 700.0 && long > 40 || long == 2000, "{case}");
-        // It can be read to its end wherever that is asked for.
-        assert!(!unread || place("gives-task_lamp-1")[3] >= 60.0, "{case}");
+        // Wherever that is asked for, at least one line of it is there to scroll to its end.
+        assert!(!unread || place("gives-task_lamp-1")[3] >= 16.0, "{case}");
         for button in [if unread { "unread-task_lamp" } else { "start-task_lamp" }, "stop-task_lamp"] {
             let (top, end) = whole(button, 20.0);
             assert!(card.0 <= top && end <= card.1, "{button}: {case}");

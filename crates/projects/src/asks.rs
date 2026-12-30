@@ -1364,7 +1364,13 @@ pub fn start_once_read<H: ProjectsHost>(s: &H, record: &Record, task: &Task, key
         .label(format!("{name}, after you have read all of it: {}", task.goal))
         .help("Scroll to the end of the task first")
         .opacity(0.5)
-        .on_press(|s: &mut H, _: &mut Tx| s.say("Read the task to its end first: there is more below.".into()))
+        .on_press({
+            // A low window with other things in it can leave no room to scroll there.
+            let home = if goes_on(s, record, task) { " The card on Home shows all of it." } else { "" };
+            move |s: &mut H, _: &mut Tx| {
+                s.say(format!("Read the task to its end first: there is more below.{home}"));
+            }
+        })
 }
 
 /// Whether the user has seen all that the task gives now: they made it or agreed to it, and nobody changed it since.
