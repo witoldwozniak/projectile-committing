@@ -258,13 +258,17 @@ pub trait TextBoxHost: Host {
     }
 }
 
-/// Whether another conversation in the project of `session` is being begun: its first message is on its way.
+/// Whether another conversation in the project of `session` is being begun, so that this one isn't the first: its first message
+/// is on its way, or was written before anything was here.
 pub fn begins_another<H: TextBoxHost>(s: &H, session: &str) -> bool {
     let (store, drafts) = (s.store(), &s.text_box().drafts);
-    let Some(here) = drafts.get(session).map(|draft| store.projects.around(&draft.directory)) else { return false };
+    let Some(own) = drafts.get(session) else { return false };
+    let here = store.projects.around(&own.directory);
     let others = drafts.values().filter(|draft| draft.session != session && store.session(&draft.session).is_none());
-    let mut sending = others.filter(|draft| draft.sending());
-    sending.any(|draft| store.projects.around(&draft.directory) == here)
+    // A later one's id comes first in the alphabet.
+    let before = |draft: &&Draft| !draft.is_empty() && (own.is_empty() || draft.session > own.session);
+    let mut first = others.filter(|draft| draft.sending() || !own.sending() && before(draft));
+    first.any(|draft| store.projects.around(&draft.directory) == here)
 }
 
 /// Whether `session` still has a text box. A click or a key can be on its way when its conversation is deleted, and acts on

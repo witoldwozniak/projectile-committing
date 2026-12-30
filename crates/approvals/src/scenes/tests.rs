@@ -86,6 +86,9 @@ fn a_click_right_after_an_approval_appeared_is_ignored() {
     assert_eq!(drawn.state.done, [], "it was there for less than half a second");
     drawn.state.part.pass(Duration::from_millis(1));
     host::click(&mut drawn, once);
+    assert_eq!(drawn.state.done, [], "the click before began the time anew");
+    drawn.state.part.pass(TOO_SOON);
+    host::click(&mut drawn, once);
     let answer = Command::Answer { request: "per_waits".into(), answer: Answer::Once };
     assert_eq!(drawn.state.done, [Done::Sent(answer)]);
 }
@@ -732,6 +735,74 @@ fn the_second_click_of_a_double_click_does_not_answer_the_next_request() {
     drawn.state.part.shown_for(TOO_SOON);
     click(&mut drawn);
     assert_eq!(answered(&drawn), [(request, Answer::Once), ("per_thread".into(), Answer::Once)]);
+}
+
+/// Somebody allows a command that looks harmless, and goes on clicking while the next ones come to the same place.
+#[test]
+fn a_row_of_fast_clicks_answers_only_the_first_of_several_requests() {
+    // How long after each other, in milliseconds. The harness needs a moment to take an answer.
+    for (between, takes) in [(200, 0), (200, 1), (90, 3), (450, 0), (499, 2)] {
+        let mut stage = two(Look::dark());
+        let mut third = stage.store().request("per_thread").unwrap().clone();
+        third.id = "per_third".into();
+        stage.hear(Update::Asked(third));
+        let mut drawn = drawn(stage);
+        let request = first(&drawn.state);
+        let (x, y) = drawn.find(&format!("once-{request}")).unwrap();
+        let click = |drawn: &mut Runtime<Window>| {
+            drawn.pointer_down(x, y);
+            drawn.pointer_up(x, y);
+            drawn.frame(FRAME);
+        };
+        click(&mut drawn);
+        for step in 0..14 {
+            drawn.state.part.pass(Duration::from_millis(between));
+            if step == takes {
+                drawn.update(|s, _| s.hear(Update::Answered(request.clone())));
+            }
+            show(&mut drawn);
+            click(&mut drawn);
+            assert_eq!(answered(&drawn), [(request.clone(), Answer::Once)], "{between} ms, click {step}");
+        }
+        assert_eq!(drawn.find("once-per_thread"), Some((x, y)), "it is in the same place");
+        // They stop, and read it.
+        drawn.state.part.pass(TOO_SOON);
+        click(&mut drawn);
+        assert_eq!(answered(&drawn), [(request, Answer::Once), ("per_thread".into(), Answer::Once)]);
+    }
+}
+
+/// The same with the space bar, the one key that presses a button.
+#[test]
+fn a_space_bar_that_is_held_down_or_hit_again_and_again_answers_nothing() {
+    let mut drawn = drawn(approval(Look::dark()));
+    let request = first(&drawn.state);
+    let once = format!("once-{request}");
+    drawn.update(move |_, tx| tx.focus(once.clone(), true));
+    drawn.frame(FRAME);
+    let space = || press(Key::Text(" ".into()));
+    for _ in 0..20 {
+        drawn.state.part.pass(Duration::from_millis(100));
+        drawn.repeat_key(space());
+        drawn.frame(FRAME);
+        assert_eq!(answered(&drawn), [], "it is held down");
+    }
+    drawn.key_up(space());
+    let hit = |drawn: &mut Runtime<Window>| {
+        drawn.key(space());
+        drawn.frame(FRAME);
+        drawn.key_up(space());
+        drawn.frame(FRAME);
+    };
+    drawn.state.part.shown_for(Duration::ZERO);
+    for _ in 0..10 {
+        drawn.state.part.pass(Duration::from_millis(200));
+        hit(&mut drawn);
+        assert_eq!(answered(&drawn), [], "again and again");
+    }
+    drawn.state.part.pass(TOO_SOON);
+    hit(&mut drawn);
+    assert_eq!(answered(&drawn), [(request, Answer::Once)]);
 }
 
 #[test]
