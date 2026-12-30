@@ -73,7 +73,14 @@ pub fn make<H: EditorsHost>(s: &mut H, session: &str, directory: &str, editor: &
     let path = format!("{FOLDER}/.gitignore");
     let ticket = s.send(write(directory, path, IGNORE.to_owned()));
     let (session, directory, step) = (session.to_owned(), directory.to_owned(), Step::Folder(ticket));
+    s.makes(&session, true);
     s.editors_mut().new.push(New { session, directory, editor, number: 1, step });
+}
+
+/// It couldn't be made, and why.
+fn failed<H: EditorsHost>(s: &mut H, new: &New, why: &str) {
+    s.makes(&new.session, false);
+    s.say(format!("No new {} was made: {why}", new.editor.name()));
 }
 
 /// Only when there is none yet.
@@ -112,7 +119,7 @@ pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             new.number += 1;
             next(s, new, tx);
         }
-        (_, Err(why)) => s.say(format!("No new {} was made: {}", new.editor.name(), why.words())),
+        (_, Err(why)) => failed(s, &new, why.words()),
     }
 }
 
@@ -134,7 +141,7 @@ fn next<H: EditorsHost>(s: &mut H, mut new: New, tx: &mut Tx) {
     {
         return match made {
             Ok(()) => s.show_file(Some(&new.session), &new.directory, &new.path(), tx),
-            Err(why) => s.say(format!("No new {} was made: {why}", new.editor.name())),
+            Err(why) => failed(s, &new, &why),
         };
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -151,7 +158,7 @@ fn next<H: EditorsHost>(s: &mut H, mut new: New, tx: &mut Tx) {
             wake();
         };
         if let Err(why) = std::thread::Builder::new().name("new file".into()).spawn(make) {
-            return s.say(format!("No new {} was made: {why}", new.editor.name()));
+            return failed(s, &new, &why.to_string());
         }
         new.step = Step::Program(result);
         s.editors_mut().new.push(new);
@@ -205,7 +212,7 @@ pub fn poll<H: EditorsHost>(s: &mut H, tx: &mut Tx) -> bool {
     for (new, result) in made {
         match result {
             Ok(()) => s.show_file(Some(&new.session), &new.directory, &new.path(), tx),
-            Err(why) => s.say(format!("No new {} was made: {why}", new.editor.name())),
+            Err(why) => failed(s, &new, &why),
         }
     }
     changed

@@ -309,6 +309,12 @@ pub trait EditorsHost: Host {
         });
     }
 
+    /// The user makes a new file on the display of `session`. [`Self::show_file`] comes once it is there, and what they type
+    /// meanwhile is for it. `false`: it couldn't be made.
+    fn makes(&mut self, session: &str, _: bool) {
+        let _ = session;
+    }
+
     /// Shows the file on the display: of `session` if there is one, otherwise wherever the user sees it best. Its folder is
     /// `directory`, which needn't be that of the open session.
     fn show_file(&mut self, session: Option<&str>, directory: &str, path: &str, tx: &mut Tx) {

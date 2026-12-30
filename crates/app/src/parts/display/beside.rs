@@ -2488,6 +2488,44 @@ fn a_command_for_a_new_terminal_is_no_message_to_the_agent() {
     assert_eq!(text(&drawn, HERE), "draft!");
 }
 
+/// They make a document and type its title at once, while the file is still made and read.
+#[test]
+fn a_new_document_has_the_keyboard_and_its_title_is_typed_over() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "draft");
+    clicks(&mut drawn, "display-plus");
+    clicks(&mut drawn, "new-document");
+    types(&mut drawn, "H");
+    let answered = |drawn: &mut Runtime<App>, answer: fn(types::Ticket) -> types::Update| {
+        drawn.update(|s, tx| (1..2000).for_each(|ticket| super::hear(s, &answer(types::Ticket(ticket)), tx)));
+        frames(drawn);
+    };
+    // The folder is hidden from Git, and then the file is made.
+    for _ in 0..2 {
+        answered(&mut drawn, |ticket| types::Update::Written { ticket, version: "1".into() });
+        types(&mut drawn, "a");
+    }
+    let path = ".projectile/new/Document.md";
+    let tab = json!({"id": "7", "item": {"kind": "file", "path": path}, "by": "user", "shown": 8});
+    canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [tab]}]));
+    types(&mut drawn, "r");
+    answered(&mut drawn, |ticket| {
+        // "# Untitled" with two breaks.
+        let file = types::Attachment { data: Some("IyBVbnRpdGxlZAoK".into()), ..Default::default() };
+        types::Update::File { ticket, file, version: "1".into() }
+    });
+    types(&mut drawn, "b");
+    types(&mut drawn, "or");
+    let file = drawn.state.display.editors.state.file("/work", path).expect("it is open");
+    assert_eq!(file.text(), "# Haarbor\n\n");
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("draft".into(), String::new()));
+    // Back in their message, an agent's change takes nothing away from them.
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "!");
+    assert_eq!(text(&drawn, HERE), "draft!");
+}
+
 /// An agent opens a terminal while they write to it.
 #[test]
 fn what_an_agent_opens_never_takes_the_keyboard() {

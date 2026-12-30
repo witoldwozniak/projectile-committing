@@ -3,10 +3,10 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use display::{DisplayHost, Drawn, Id, More, OwnPage, Raw, State, TerminalConfig, TerminalSession};
+use display::{DisplayHost, Drawn, Focus, Id, More, OwnPage, Raw, State, TerminalConfig, TerminalSession};
 use host::{Beside, Host};
 use pdf::{Pdf, PdfHost, Pdfs};
-use rune::{El, Tx, Waker};
+use rune::{El, KeyEvent, Tx, Waker};
 use serde_json::Value;
 use types::{Item, Update};
 
@@ -90,6 +90,12 @@ impl DisplayHost for App {
     }
     fn editor(&self, session: &str, file: &Id, over: bool) -> El {
         editors::view(self, session, file, over)
+    }
+    fn focus(&mut self, file: &Id, tx: &mut Tx) -> Focus {
+        editors::focus(self, file, tx)
+    }
+    fn pressed(&mut self, file: &Id, key: &KeyEvent, tx: &mut Tx) {
+        editors::pressed(self, file, key, tx);
     }
     fn left(&self, directory: &str) -> Vec<String> {
         editors::left(self, directory)

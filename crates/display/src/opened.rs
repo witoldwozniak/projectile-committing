@@ -43,8 +43,23 @@ pub fn by_user<H: DisplayHost>(s: &mut H, session: &str, item: &Item) {
         _ => false,
     };
     let until = s.clock() + OPENS;
-    let opened = Opened { session: session.to_owned(), item: item.clone(), until, held: Vec::new(), ready: false };
+    // What they pressed while this was still made.
+    let made = s.display_mut().opened.take().filter(|made| made.session == session && made.item == unnamed());
+    let held = made.map(|made| made.held).unwrap_or_default();
+    let opened = Opened { session: session.to_owned(), item: item.clone(), until, held, ready: false };
     s.display_mut().opened = takes.then_some(opened);
+}
+
+/// The user makes a new file on the display of `session`. It has no name yet, and [`by_user`] comes once it has.
+pub fn makes<H: DisplayHost>(s: &mut H, session: &str) {
+    let until = s.clock() + OPENS;
+    let opened = Opened { session: session.to_owned(), item: unnamed(), until, held: Vec::new(), ready: false };
+    s.display_mut().opened = Some(opened);
+}
+
+/// Stands for a file without a name.
+fn unnamed() -> Item {
+    Item::File { path: String::new(), lines: None }
 }
 
 /// The user went on elsewhere, such as with a click.
@@ -105,6 +120,7 @@ pub fn press<H: DisplayHost>(s: &mut H, pressed: &KeyEvent, tx: &mut Tx) -> bool
 fn focus<H: DisplayHost>(s: &mut H, session: &str, item: &Item, tx: &mut Tx) -> Focus {
     match item {
         Item::Terminal { name } => term::focus(s, session, name, tx),
+        Item::File { path, .. } if path.is_empty() => Focus::Later,
         Item::File { path, .. } => {
             let file = (s.directory(session).unwrap_or_default(), path.clone());
             s.focus(&file, tx)

@@ -57,6 +57,13 @@ impl EditorsHost for App {
         tx.set_full_screen(on);
         true
     }
+    fn makes(&mut self, session: &str, goes_on: bool) {
+        if goes_on {
+            display::makes(self, session);
+        } else {
+            display::let_go(self);
+        }
+    }
     fn show_file(&mut self, session: Option<&str>, directory: &str, path: &str, tx: &mut Tx) {
         let id = (directory.to_owned(), path.to_owned());
         let gone = self.display.editors.state.file(directory, path).is_some_and(editors::File::is_gone);
@@ -172,6 +179,25 @@ pub fn view(s: &App, session: &str, file: &Id, over: bool) -> El {
         return note("Opening the file…");
     }
     editors::view(s, session, &file.0, &file.1)
+}
+
+/// Gives the editor of a file that the user opened the keyboard.
+pub fn focus(s: &mut App, file: &Id, tx: &mut Tx) -> display::Focus {
+    match editors::focus(s, &file.0, &file.1, tx) {
+        editors::Focus::Later => display::Focus::Later,
+        editors::Focus::Has => display::Focus::Has,
+        editors::Focus::None => display::Focus::None,
+    }
+}
+
+/// A key that they pressed before that.
+pub fn pressed(s: &mut App, file: &Id, key: &rune::KeyEvent, tx: &mut Tx) {
+    if editors::pressed(s, &file.0, &file.1, key, tx) {
+        return;
+    }
+    if let Some(address) = s.display.editors.state.address(&file.0, &file.1).map(str::to_owned) {
+        display::own_key(s, &address, key, tx);
+    }
 }
 
 /// The files in `directory` that couldn't be closed and that nobody sees now.
