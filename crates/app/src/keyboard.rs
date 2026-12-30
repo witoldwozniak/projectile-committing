@@ -43,8 +43,7 @@ pub struct Keyboard {
     /// They wrote in this thread, which works again, so its text box is gone and nothing has the keyboard. The rest goes there, too:
     /// its chat shows what it keeps for the next time that the thread asks.
     writes_on: Option<String>,
-    /// A field, a page or a terminal on the display had the keyboard and is gone. What they type on was meant for that, such as a
-    /// password, so it goes nowhere until they give the keyboard to something themselves.
+    /// A field, a page or a terminal on the display had the keyboard and is gone. What they type on was meant for that, so it goes nowhere until they give the keyboard to something themselves.
     was_on_display: bool,
     /// The conversation that opens now is instead of a deleted one, beside which they were in something on the display. So it
     /// doesn't get the keyboard.
