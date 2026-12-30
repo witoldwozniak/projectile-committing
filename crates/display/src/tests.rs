@@ -838,9 +838,9 @@ fn the_pages_of_a_window_that_was_killed_are_there_in_the_next() {
         stage.part.mine.0.insert(name.into(), Mine { session: "ses_other".into(), ..opened(address, false) });
     }
     let mut stage = drawn(stage, LONE);
-    stage.update(|s, tx| drop(poll(s, tx)));
+    stage.update(|s, tx| _ = poll(s, tx));
     stage.update(|s, _| s.part.went(ROOT, "0", "page-1", "https://example.org/mine/2"));
-    stage.update(|s, tx| drop(poll(s, tx)));
+    stage.update(|s, tx| _ = poll(s, tx));
     let kept = stage.state.kept(PART).unwrap().clone();
     assert!(!kept.to_string().contains("4711"), "{kept}");
     assert_eq!(kept["of a newer version"], 1);
@@ -850,7 +850,7 @@ fn the_pages_of_a_window_that_was_killed_are_there_in_the_next() {
     assert_eq!(next.part.stands_at(ROOT, "0", "page-1"), Some("https://example.org/mine/2"));
     // Closed, nobody finds it in the file any more.
     stage.update(|s, _| s.part.canvases = shows(Look::dark(), &[&[(page("page-2"), true)]]).part.canvases);
-    stage.update(|s, tx| drop(poll(s, tx)));
+    stage.update(|s, tx| _ = poll(s, tx));
     let kept = stage.state.kept(PART).unwrap().to_string();
     assert!(!kept.contains("example.org"), "{kept}");
 }
