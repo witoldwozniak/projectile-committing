@@ -158,10 +158,13 @@ export function found(canvas: Canvas, id: string, terminal: string): Canvas {
 	return { ...canvas, revision: canvas.revision + 1, sides: canvas.sides.map((side) => ({ ...side, tabs: side.tabs.map(find) })) }
 }
 
-/** The file `from` has another name now. Its tab stays where it is. */
+/** Whether `item` is the file or folder `path`, or in it. */
+export const isAt = (item: Item, path: string) => (item.kind === "file" || item.kind === "folder") && (item.path === path || item.path.startsWith(`${path}/`))
+
+/** The file or folder `from` has another name now. Its tab stays where it is, and those of what is in it do too. */
 export function renamed(canvas: Canvas, from: string, to: string): Canvas {
 	const revision = canvas.revision + 1
-	const rename = (tab: Tab): Tab => (tab.item.kind === "file" && tab.item.path === from ? { ...tab, item: { ...tab.item, path: to } } : tab)
+	const rename = (tab: Tab): Tab => (isAt(tab.item, from) ? { ...tab, item: { ...tab.item, path: to + (tab.item as { path: string }).path.slice(from.length) } as Item } : tab)
 	return { ...canvas, revision, sides: canvas.sides.map((side) => ({ ...side, tabs: side.tabs.map(rename) })) }
 }
 
