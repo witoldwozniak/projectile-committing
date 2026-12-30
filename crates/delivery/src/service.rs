@@ -1928,15 +1928,11 @@ impl Service {
         }
     }
 
-    /// Every banked reset: what the provider tells, or else what the user entered.
+    /// Every banked reset that a provider tells.
     fn resets(&self) -> Vec<(String, BankedReset)> {
         let plans = self.store.plans.as_deref().unwrap_or_default();
         let told = plans.iter().filter_map(|plan| Some((&plan.provider, plan.resets.as_ref()?)));
-        let tells = |provider: &String| plans.iter().any(|plan| plan.provider == *provider && plan.resets.is_some());
-        let entered = self.settings.resets.iter().filter(|(provider, _)| !tells(provider));
-        told.chain(entered)
-            .flat_map(|(provider, all)| all.iter().map(|reset| (provider.clone(), reset.clone())))
-            .collect()
+        told.flat_map(|(provider, all)| all.iter().map(|reset| (provider.clone(), reset.clone()))).collect()
     }
 
     /// What a provider is called.
