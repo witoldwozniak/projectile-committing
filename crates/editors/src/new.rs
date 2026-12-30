@@ -55,14 +55,19 @@ impl New {
     }
 }
 
-/// Buttons for "+", one for each kind of file, that make a new one on the display of `session`, and the one for the trash.
-pub fn buttons<H: EditorsHost>(s: &H, session: &str, directory: &str) -> Vec<El> {
-    let button = |editor: &&'static dyn Editor| {
-        let (editor, session, directory) = (*editor, session.to_owned(), directory.to_owned());
-        look::button(s.look(), &format!("new-{}", editor.name().replace(' ', "-")), &format!("New {}", editor.name()))
+/// A tile for each kind of file. It makes a new one on the display of `session`.
+pub fn tiles<H: EditorsHost>(s: &H, session: &str, directory: &str, roomy: bool) -> Vec<El> {
+    let mut editors = EDITORS.to_vec();
+    editors.sort_by_key(|editor| editor.kind());
+    let tile = |editor: &'static dyn Editor| {
+        let (session, directory, name) = (session.to_owned(), directory.to_owned(), editor.name());
+        let key = format!("new-{}", name.replace(' ', "-"));
+        let mut letters = name.chars();
+        let shown: String = letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect();
+        look::tile(s.look(), &key, &format!("New {name}"), editor.kind(), &shown, roomy)
             .on_press(move |s: &mut H, _: &mut Tx| make(s, &session, &directory, editor))
     };
-    EDITORS.iter().map(button).chain(crate::temporary::trash(s, session, directory)).collect()
+    editors.into_iter().map(tile).collect()
 }
 
 /// Makes a new file for `editor` in `directory`, and shows it on the display of `session` once it is there.

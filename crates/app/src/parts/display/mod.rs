@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use display::{DisplayHost, Drawn, Id, OwnPage, Raw, State, TerminalConfig, TerminalSession};
+use display::{DisplayHost, Drawn, Id, More, OwnPage, Raw, State, TerminalConfig, TerminalSession};
 use host::{Beside, Host};
 use pdf::{Pdf, PdfHost, Pdfs};
 use rune::{El, Tx, Waker};
@@ -97,10 +97,13 @@ impl DisplayHost for App {
     fn own_pages(&self) -> Vec<OwnPage> {
         editors::pages(self)
     }
-    fn more(&self, session: &str) -> Vec<El> {
-        let button = look::button(Host::look(self), "open-duel", "Duel: one task for several models");
-        let duel = button.on_press(|s: &mut App, tx: &mut Tx| ::duel::open_start(s, tx));
-        editors::buttons(self, session).into_iter().chain([duel]).collect()
+    fn more(&self, session: &str, roomy: bool) -> More {
+        let look = Host::look(self);
+        let says = "Duel: one task for several models";
+        let duel = look::entry(look, "open-duel", says, &look::DUEL, "Duel", roomy);
+        let duel = duel.child(look::detail("one task for several models", look.muted));
+        let duel = duel.on_press(|s: &mut App, tx: &mut Tx| ::duel::open_start(s, tx));
+        More { opens: vec![duel], ..editors::more(self, session, roomy) }
     }
     fn notice(&self, session: &str) -> Option<El> {
         editors::notice(self, session)

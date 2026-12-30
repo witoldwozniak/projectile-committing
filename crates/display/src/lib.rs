@@ -26,6 +26,7 @@ mod held;
 mod kind;
 mod links;
 mod merge;
+mod offers;
 mod scenes;
 mod shared;
 mod shown;
@@ -47,6 +48,7 @@ pub use frame::{layer, name_of, parts, view};
 pub use held::{poll as hold, sent, unfocus};
 pub use links::{Leads, follow, leads};
 pub use merge::{Clash, Keep, Merged, merge};
+pub use offers::{More, offers};
 pub use scenes::scenes;
 pub use shared::{Next, QUIET, Shared};
 pub use shown::record;
@@ -117,6 +119,8 @@ enum Asked {
     Write(files::Id),
     List(folder::Id),
     Changes(changes::Id),
+    /// What runs in the terminals of a session, for the list of what can be opened.
+    Terminals,
     /// The user opened a page of their own in this session.
     Mine(String),
 }
@@ -225,9 +229,10 @@ pub trait DisplayHost: Host {
         Vec::new()
     }
 
-    /// Buttons of other parts for what "+" opens in `session`, such as a new document.
-    fn more(&self, _session: &str) -> Vec<El> {
-        Vec::new()
+    /// What other parts let the user open or make in `session`, such as a new document. `roomy`: on the page of an empty
+    /// display, and not above something else.
+    fn more(&self, _session: &str, _roomy: bool) -> More {
+        More::default()
     }
 
     /// What another part has to tell the user on the display of `session`. It stands below what is open.
@@ -728,6 +733,13 @@ pub fn hear<H: DisplayHost>(s: &mut H, update: &Update, _: &mut Tx) {
     }
 }
 
+/// Whether `update` says that something didn't work which is said here, so that the window needn't: the changes say it in
+/// their place, and the list of what can be opened leaves out what isn't known.
+pub fn shows_itself(state: &State, update: &Update) -> bool {
+    let Update::Refused { ticket, .. } = update else { return false };
+    matches!(state.asked.get(ticket), Some(Asked::Changes(_) | Asked::Terminals))
+}
+
 fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
     let state = s.display_mut();
     state.web.not_brought(ticket, why.words());
@@ -736,7 +748,7 @@ fn refused<H: DisplayHost>(s: &mut H, ticket: Ticket, why: &Refusal) {
         Some(Asked::Write(id)) => state.files.unwritten(&id, why),
         Some(Asked::List(id)) => state.folders.failed(&id, why.words()),
         Some(Asked::Changes(id)) => state.changes.failed(&id, why.words()),
-        Some(Asked::Mine(_)) | None => {}
+        Some(Asked::Mine(_) | Asked::Terminals) | None => {}
     }
 }
 
@@ -761,6 +773,7 @@ fn prepare<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
         Err(left) => tx.wake_after(left),
     }
     keep_reading(s, tx);
+    offers::need(s);
     let seen = seen(s);
     let mut unmarked = false;
     for seen in &seen {

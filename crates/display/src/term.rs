@@ -29,6 +29,11 @@ pub struct Terminals {
 }
 
 impl Terminals {
+    /// Whether nobody asked yet for the terminals of `session`. From now on somebody did.
+    pub fn asks(&mut self, session: &str) -> bool {
+        self.asked.insert(session.to_owned())
+    }
+
     /// The connection to the server was lost. Those that broke with it are attached to again, if they still run.
     pub fn gap(&mut self) {
         self.asked.clear();

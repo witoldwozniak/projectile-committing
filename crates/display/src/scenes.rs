@@ -95,9 +95,18 @@ impl DisplayHost for Window {
         let higher = look::button(self.look(), "higher", &says);
         rune::col().key(file.key).child(higher.on_press(move |s: &mut Window, _: &mut Tx| typing(s, &id)))
     }
-    #[cfg(test)]
-    fn more(&self, _: &str) -> Vec<El> {
-        vec![look::button(self.look(), "open-tide", "New tide")]
+    /// As the editors and the duel add them.
+    fn more(&self, _: &str, roomy: bool) -> More {
+        let look = self.look();
+        let names = ["Document", "Presentation", "Design", "Sheet", "Table of data", "Whiteboard", "3D build"];
+        let tile = |(kind, name): (look::Kind, &str)| look::tile(look, &format!("new-{name}"), name, kind, name, roomy);
+        let duel = look::entry(look, "open-duel", "Duel", &look::DUEL, "Duel", roomy);
+        let kept = look::seldom_entry(look, "trash", "Temporary files", &look::TEMPORARY, "Temporary files");
+        More {
+            opens: vec![duel.child(look::detail("one task for several models", look.muted))],
+            makes: look::Kind::ALL.into_iter().zip(names).map(tile).collect(),
+            ends: vec![kept.child(look::detail("3", look.muted))],
+        }
     }
 }
 
@@ -281,13 +290,40 @@ fn clash(look: Look) -> Window {
 /// The user typed in a file that somebody deleted, and closed its tab.
 fn deleted(look: Look) -> Window {
     let mut stage = one(look, a("src/lamp.rs"));
+    leave(&mut stage);
+    stage.part.plus.insert(ROOT.to_owned(), 0);
+    stage
+}
+
+/// What was typed in a file that is gone.
+fn leave(stage: &mut Window) {
     let id = ("/work/lighthouse".to_owned(), "docs/night.md".to_owned());
     let file = Attachment { data: Some(kind::base64(b"# The night\n")), ..Attachment::default() };
     stage.part.files.arrived(&id, &file, "1", false, std::sync::Arc::new(|| {}));
-    files::typed(&mut stage, &id, "# The night\n\nThe lamp is lit at eight.\n");
+    files::typed(stage, &id, "# The night\n\nThe lamp is lit at eight.\n");
     let why = Refusal::NoFile { why: "There is no file docs/night.md.".into(), path: id.1.clone() };
     stage.part.files.unread(&id, &why);
+}
+
+fn plus(look: Look) -> Window {
+    let mut stage = guide(look);
     stage.part.plus.insert(ROOT.to_owned(), 0);
+    serve(&mut stage);
+    stage
+}
+
+/// Shells name their terminals themselves.
+fn busy(look: Look) -> Window {
+    let mut stage = shows(look, &[]);
+    let names = [("keeper@tower:~/Work/lighthouse", true), ("vim docs/guide.md", true), ("Sign-in", false)];
+    let terminal = |(at, (name, runs)): (usize, &(&str, bool))| Terminal {
+        id: format!("pty_{at}"),
+        name: (*name).into(),
+        runs: *runs,
+    };
+    let terminals = names.iter().enumerate().map(terminal).collect();
+    stage.hear(Update::Terminals { session: ROOT.into(), terminals });
+    leave(&mut stage);
     stage
 }
 
@@ -496,6 +532,8 @@ fn beyond(look: Look) -> Window {
 pub fn scenes() -> Vec<Scene> {
     const ONE: (f32, f32) = (740.0, 860.0);
     const TWO: (f32, f32) = (1240.0, 760.0);
+    const WIDE: (f32, f32) = (900.0, 860.0);
+    const NARROW: (f32, f32) = (320.0, 860.0);
     vec![
         Scene::new("display/tabs", "Tabs, with a document in front", ONE, guide, draw),
         Scene::new("display/split", "Two things side by side", TWO, split, draw),
@@ -545,7 +583,12 @@ pub fn scenes() -> Vec<Scene> {
             waiting,
             draw,
         ),
-        Scene::new("display/empty", "Nothing yet, and what can be opened", ONE, |look| shows(look, &[]), draw),
+        Scene::new("display/empty", "Nothing yet, and what can be opened", WIDE, |look| shows(look, &[]), draw),
+        Scene::new("display/empty-narrow", "The same in a narrow window", NARROW, |look| shows(look, &[]), draw),
+        Scene::new("display/plus", "What can be opened, above a document", WIDE, plus, draw),
+        Scene::new("display/plus-narrow", "The same in a narrow window", NARROW, plus, draw),
+        Scene::new("display/busy", "Terminals run, and something isn't saved", WIDE, busy, draw),
+        Scene::new("display/busy-narrow", "The same in a narrow window", NARROW, busy, draw),
         Scene::new("display/no-plugin", "A server without the plugin", ONE, no_plugin, draw),
         Scene::new("display/moves", "What moves. The button does what an agent would", TWO, guide, moves),
         Scene::new("display/dialog", "A file that a link led to, over the window", TWO, dialog, draw),

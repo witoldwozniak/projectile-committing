@@ -2,7 +2,7 @@
 //! "Keep" moves it into the project before that. The display's plugin does all of it, because the files are where the
 //! server is, also while no window is open (`team/config/canvas/trash.ts`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use host::Place;
@@ -39,6 +39,8 @@ pub struct Temporary {
     moved: BTreeMap<At, f64>,
     /// The trash of each folder, as it was last asked for.
     trash: BTreeMap<String, Trash>,
+    /// The folders whose trash couldn't be read when nobody had asked for it.
+    unread: BTreeSet<String>,
     /// The session that has it open under "+".
     open: Option<String>,
     /// For which folder it was last asked for by itself, and when it is again.
@@ -176,6 +178,11 @@ fn look<H: EditorsHost>(s: &mut H, tx: &mut Tx) {
     }
     s.editors_mut().temporary.looks = Some((directory.clone(), now + LOOKS));
     ask(s, &session, &directory, "trash", json!({}), Asked::Trash { directory: directory.clone(), wanted: false });
+}
+
+/// What can be opened came on screen, and with it [`trash`]: the window looks at once.
+pub fn look_again(state: &mut State) {
+    state.temporary.looks = None;
 }
 
 /// Whether it can't be saved without the user, who has to see its editor for that.
@@ -331,11 +338,15 @@ pub fn hear<H: EditorsHost>(s: &mut H, update: &Update, tx: &mut Tx) {
             Ok(Err(_)) | Err(_) => s.editors_mut().temporary.lost.push((now + SOON, of)),
         },
         (Asked::Trash { directory, .. }, Ok(answer)) => match Trash::deserialize(answer) {
-            Ok(trash) => drop(s.editors_mut().temporary.trash.insert(directory, trash)),
+            Ok(trash) => {
+                let temporary = &mut s.editors_mut().temporary;
+                temporary.unread.remove(&directory);
+                temporary.trash.insert(directory, trash);
+            }
             Err(_) => s.say(odd(answer)),
         },
         // A server without the plugin says so on the display.
-        (Asked::Trash { wanted: false, .. }, Err(_)) => {}
+        (Asked::Trash { directory, wanted: false }, Err(_)) => _ = s.editors_mut().temporary.unread.insert(directory),
         (Asked::Trash { .. }, Err(why)) => s.say(format!("The trash can't be read: {why}")),
         (Asked::Back { session, directory, id }, Ok(answer)) => {
             if let Some(trash) = s.editors_mut().temporary.trash.get_mut(&directory) {
@@ -376,11 +387,22 @@ pub fn bar<H: EditorsHost>(s: &H, session: &str, directory: &str, path: &str) ->
     col().key(format!("temporary-{directory}/{path}")).w_full().shrink_by(0.0).child(bar).child(look::line_across(look))
 }
 
-/// The button for "+" that shows the new files, and what is in the trash.
+/// The row that shows the new files and what is in the trash, and under it those. It isn't there when there are none, but it
+/// is when nobody knows: whoever presses it hears why.
 pub fn trash<H: EditorsHost>(s: &H, session: &str, directory: &str) -> Vec<El> {
     let look = s.look();
     let of = (session.to_owned(), directory.to_owned());
-    let button = look::button(look, "trash", "Temporary files").on_press({
+    let temporary = &s.editors().temporary;
+    let is_open = temporary.open.as_deref() == Some(session);
+    let known = temporary.trash.get(directory);
+    let count = known.map(|trash| trash.new.len() + trash.files.len());
+    if !is_open && count.map_or(!temporary.unread.contains(directory), |count| count == 0) {
+        return Vec::new();
+    }
+    let title = "Temporary files";
+    let count = count.map(|count| look::detail(count.to_string(), look.muted));
+    let button = look::seldom_entry(look, "trash", title, &look::TEMPORARY, title).expanded(is_open).children(count);
+    let button = button.on_press({
         let (session, directory) = of.clone();
         move |s: &mut H, _: &mut Tx| {
             if s.editors_mut().temporary.open.take_if(|open| *open == session).is_none() {
@@ -390,34 +412,35 @@ pub fn trash<H: EditorsHost>(s: &H, session: &str, directory: &str) -> Vec<El> {
             }
         }
     });
-    let temporary = &s.editors().temporary;
-    let open = temporary.open.as_deref() == Some(session);
-    let Some(Trash { files, new, .. }) = temporary.trash.get(directory).filter(|_| open) else {
+    let Some(Trash { files, new, .. }) = known.filter(|_| is_open) else {
         return vec![button];
     };
     let now = s.now();
+    let one = |key: String, path: &str, more: Option<String>| {
+        let says = more.as_ref().map_or(name(path).to_owned(), |more| format!("{}, {more}", name(path)));
+        let more = more.map(|more| look::detail(more, look.muted));
+        look::quiet_entry(look, &key, &says, name(path)).children(more)
+    };
     let file = |file: &Trashed| {
         let left = file.until.map(|until| {
             let days = ((until - now + DAY - 1) / DAY).max(1);
-            format!(", {days} {} left", if days == 1 { "day" } else { "days" })
+            format!("{days} {} left", if days == 1 { "day" } else { "days" })
         });
-        let words = format!("{}{}", name(&file.path), left.unwrap_or_default());
         let ((session, directory), id) = (of.clone(), file.id.clone());
-        look::button(look, &format!("back-{id}"), &words).on_press(move |s: &mut H, _: &mut Tx| {
+        one(format!("back-{id}"), &file.path, left).on_press(move |s: &mut H, _: &mut Tx| {
             let asked = Asked::Back { session: session.clone(), directory: directory.clone(), id: id.clone() };
             ask(s, &session, &directory, "back", json!({"session": session, "id": id}), asked);
         })
     };
     let fresh = |New { path, linked }: &New| {
         let ((session, directory), path) = (of.clone(), path.clone());
-        let why = linked.as_ref().map(|by| format!(", linked from {by}")).unwrap_or_default();
-        let button = look::button(look, &format!("open-{path}"), &format!("{}{why}", name(&path)));
+        let why = linked.as_ref().map(|by| format!("linked from {by}"));
+        let button = one(format!("open-{path}"), &path, why);
         button.on_press(move |s: &mut H, tx: &mut Tx| s.show_file(Some(&session), &directory, &path, tx))
     };
     let part = |key: &str, words: &str, files: Vec<El>| {
-        let words = rune::text(words.to_owned()).font(text::SMALL).color(look.muted);
-        let files = row().w_full().flex_wrap().gap(space::XS).children(files);
-        col().key(key.to_owned()).w_full().pt(space::XS).gap(space::S).child(words).child(files)
+        let heading = look::entries_heading(look, words);
+        col().key(key.to_owned()).w_full().child(heading).children(files)
     };
     let new = (!new.is_empty()).then(|| part("not-kept", "New, and not kept yet", new.iter().map(fresh).collect()));
     let words = if files.is_empty() { "The trash is empty" } else { "In the trash. Click one to take it back" };

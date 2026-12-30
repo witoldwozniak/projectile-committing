@@ -96,9 +96,10 @@ fn new_doc(s: &Window, _: &mut Cx<Window>) -> El {
 }
 
 fn plus(s: &Window, _: &mut Cx<Window>) -> El {
-    let buttons = rune::row().w_full().flex_wrap().gap(look::space::XS);
-    let buttons = buttons.children(super::buttons(s, LIGHTHOUSE_COORDINATOR, FOLDER));
-    rune::col().w_full().padding(look::space::L).child(buttons)
+    let tiles = super::tiles(s, LIGHTHOUSE_COORDINATOR, FOLDER, true).into_iter().map(|tile| tile.w(168.0));
+    let tiles = rune::row().w_full().flex_wrap().children(tiles);
+    let trash = super::trash(s, LIGHTHOUSE_COORDINATOR, FOLDER);
+    rune::col().w_full().max_w(368.0).padding(look::space::L).child(tiles).children(trash)
 }
 
 /// The answer of the display's plugin about a trash with `files`: an id, a name, and how many days are left.
@@ -438,7 +439,7 @@ mod tests {
         for editor in EDITORS.iter().filter(|editor| !editor.is_made_by_a_program()) {
             let stage = opened(Look::dark(), DOC, "");
             let plus = |s: &Window, _: &mut Cx<Window>| {
-                rune::col().children(buttons(s, LIGHTHOUSE_COORDINATOR, FOLDER)).w_full()
+                rune::col().children(tiles(s, LIGHTHOUSE_COORDINATOR, FOLDER, true)).w_full()
             };
             let mut drawn = host::draw(stage, SIZE, plus);
             host::click(&mut drawn, &format!("new-{}", editor.name().replace(' ', "-")));
