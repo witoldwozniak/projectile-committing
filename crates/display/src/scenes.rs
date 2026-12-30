@@ -175,6 +175,11 @@ fn serve(s: &mut Window) {
                     };
                     Update::Listed { ticket, entries: entries.iter().map(|path| entry(path)).collect() }
                 }
+                Command::Find { words, .. } => {
+                    let all = ["docs/guide.md", "docs/lamps.csv", "src/door.rs", "src/lamp.rs", "tests/lamp/turn.rs"];
+                    let found = all.iter().filter(|path| path.contains(&*words));
+                    Update::Found { ticket, paths: found.map(|path| (*path).to_owned()).collect() }
+                }
                 Command::Changes { .. } => {
                     let change = |path: &str, change, added, removed, patch: &str| Change {
                         path: path.into(),
@@ -698,6 +703,9 @@ pub fn scenes() -> Vec<Scene> {
         Scene::new("display/busy", "Terminals run, and something isn't saved", WIDE, busy, draw),
         Scene::new("display/busy-narrow", "The same in a narrow window", NARROW, busy, draw),
         Scene::new("display/no-plugin", "A server without the plugin", ONE, no_plugin, draw),
+        Scene::new("display/files-beside", "The files stay beside the one that is open", ONE, beside_files, draw),
+        Scene::new("display/files-naming", "A file in the tree gets another name", ONE, naming, draw),
+        Scene::new("display/files-found", "A file is looked for by its name", ONE, finds, draw),
         Scene::new("display/moves", "What moves. The button does what an agent would", TWO, guide, moves),
         Scene::new("display/dialog", "A file that a link led to, over the window", TWO, dialog, draw),
     ]
@@ -707,6 +715,42 @@ fn folder(look: Look) -> Window {
     let mut stage = one(look, Item::Folder { path: String::new() });
     let id = ("/work/lighthouse".to_owned(), String::new());
     stage.part.folders.open(&id, "docs");
+    serve(&mut stage);
+    stage
+}
+
+/// The tree stays beside the file that was opened from it.
+fn beside_files(look: Look) -> Window {
+    let mut stage = one(look, a("src/lamp.rs"));
+    stage.part.browse.looks(ROOT, "");
+    let id = ("/work/lighthouse".to_owned(), String::new());
+    serve(&mut stage);
+    stage.part.folders.open(&id, "src");
+    serve(&mut stage);
+    stage
+}
+
+/// A file gets another name, after another one went to the trash.
+fn naming(look: Look) -> Window {
+    let mut stage = beside_files(look);
+    let of = |path: &str| filing::Of {
+        session: ROOT.into(),
+        directory: "/work/lighthouse".into(),
+        path: path.into(),
+        is_folder: false,
+    };
+    let gone = json!({ "id": "2099-12-31-0a1b2c3d4e5f" });
+    filing::answered(&mut stage, &of("src/old.rs"), &filing::Ask::Delete, Ok(&gone), &mut Tx::default());
+    let (of, names) = (of("src/door.rs"), filing::Names::Rename);
+    filing::asks_for(&mut stage, of, names, [110.0, 170.0], &mut Tx::default());
+    serve(&mut stage);
+    stage
+}
+
+/// Somebody looks for a file by its name.
+fn finds(look: Look) -> Window {
+    let mut stage = beside_files(look);
+    stage.part.browse.words = rune::TextEdit::new("lamp");
     serve(&mut stage);
     stage
 }

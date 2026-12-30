@@ -234,6 +234,11 @@ fn send(s: &mut App, message: Message) {
     }
 }
 
+/// Why there are no copies of what is written in fields, for as long as that is so. Nobody else has that.
+pub fn unkept(s: &App) -> Option<&str> {
+    s.crash.failed.as_deref().filter(|_| !s.crash.fields.is_empty())
+}
+
 /// What to say for as long as nothing can be written. Other messages come and go meanwhile.
 pub fn trouble(s: &App) -> Option<String> {
     let why = s.crash.failed.as_ref()?;

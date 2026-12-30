@@ -16,6 +16,7 @@ use types::agents::Running;
 use types::{Command, Ticket, Update};
 
 use crate::app::App;
+use crate::crash;
 use crate::parts::{display, voice};
 
 /// Until then it only looks as if the window took a moment.
@@ -33,6 +34,8 @@ pub enum Leaves {
     Asked(Ticket, Instant),
     /// The person decides. `None`: the server didn't say.
     Runs(Option<Vec<Running>>),
+    /// The person decides, because what they wrote or set can't be kept, and why.
+    Unkept(String),
 }
 
 /// What the parts are still saving, by the name that the person knows it by.
@@ -86,13 +89,39 @@ pub fn hear(s: &mut App, update: &Update) {
 fn goes_on(s: &mut App, tx: &mut Tx) {
     s.leaves = None;
     saves(s, tx);
+    if s.leaves.is_none() {
+        waits(s, tx);
+    }
+}
+
+/// The window closes with one of the next frames.
+fn waits(s: &mut App, tx: &mut Tx) {
     s.closing = Some(Instant::now());
     tx.wake_after(Duration::ZERO);
+}
+
+/// It is lost, and the person wants it so.
+fn lets_go(s: &mut App, tx: &mut Tx) {
+    s.leaves = None;
+    waits(s, tx);
+}
+
+/// Why something that the person wrote or set would be gone when the window closed now. It is tried once more before.
+fn unkept(s: &mut App) -> Option<String> {
+    text_box::save(s);
+    s.kept.again_what_failed();
+    let drafts = text_box::unkept(&s.text_box.state).map(str::to_owned);
+    let fields = || crash::unkept(s).map(str::to_owned);
+    drafts.or_else(fields).or_else(|| s.kept.failed().map(str::to_owned))
 }
 
 fn saves(s: &mut App, tx: &mut Tx) -> CloseResponse {
     voice::end(s, tx);
     display::quit(s, tx);
+    if let Some(why) = unkept(s) {
+        s.leaves = Some(Leaves::Unkept(why));
+        return CloseResponse::Defer;
+    }
     if waits_for(s).is_empty() {
         return CloseResponse::Close;
     }
@@ -120,7 +149,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         Some(Leaves::Runs(Some(programs))) if programs.is_empty() => {
             goes_on(s, tx);
         }
-        Some(Leaves::Runs(_)) => return false,
+        Some(Leaves::Runs(_) | Leaves::Unkept(_)) => return false,
         None => {}
     }
     let Some(since) = s.closing else { return false };
@@ -143,6 +172,13 @@ pub fn layer(s: &App) -> Option<El> {
         }
         Some(Leaves::Asked(..)) => return None,
         Some(Leaves::Runs(programs)) => return ends_in_terminals(s, programs.as_deref()),
+        Some(Leaves::Unkept(why)) => {
+            let words = format!(
+                "{why}. Send what you wrote or copy it before you close the app, or put that right and try again."
+            );
+            let title = "What you wrote or changed last would be lost";
+            return Some(dialog(s, title, Vec::new(), &words, lets_go));
+        }
         None => {}
     }
     s.closing.filter(|since| since.elapsed() >= SAYS)?;
