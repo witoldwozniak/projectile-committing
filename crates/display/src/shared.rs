@@ -343,18 +343,13 @@ impl Shared {
         self.unread = Some(why);
     }
 
-    /// There is no such file any more. What the user typed stays, and they say what becomes of it. Returns whether there is
-    /// anything of theirs.
-    pub fn gone(&mut self) -> bool {
+    /// There is no such file any more. What was in it and what the user typed stay, and they say what becomes of it.
+    pub fn gone(&mut self) {
         (self.reading, self.writing) = (false, None);
         (self.wrote, self.half) = (None, false);
-        if !self.unsaved() {
-            return false;
-        }
         (self.clash, self.unread, self.failed) = (None, None, None);
         // Without a version it wasn't there before either, and the user is making it.
         self.deleted = self.version.is_some();
-        true
     }
 
     /// Whether the user has to say what becomes of a deleted file.
@@ -431,7 +426,7 @@ mod tests {
                     Next::Typing { until: time } => until = Some(time),
                     Next::Read => match &self.text {
                         Some(text) => drop(shared.arrived(text.clone(), self.version.to_string())),
-                        None => drop(shared.gone()),
+                        None => shared.gone(),
                     },
                     Next::Write { text, from } => {
                         if from == self.text.as_ref().map(|_| self.version.to_string()) {
@@ -652,6 +647,22 @@ mod tests {
             disk.serve(&mut next, 30 * REST);
             assert_eq!((disk.text(), next.keeps(), next.deleted()), ("door\nlamp\n", false, false));
         }
+    }
+
+    /// Nothing was typed in it. Whoever is there goes on, and nothing is lost or made without them.
+    #[test]
+    fn a_file_that_goes_away_leaves_what_was_in_it() {
+        let (mut disk, mut shared) = opened();
+        disk.text = None;
+        shared.changed();
+        disk.serve(&mut shared, REST);
+        assert_eq!((shared.deleted(), shared.text(), shared.keeps(), shared.stuck()), (true, TEXT, false, None));
+        shared.type_in("door\n".into(), REST);
+        disk.serve(&mut shared, 9 * REST);
+        assert!(disk.text.is_none() && shared.stuck().is_some());
+        shared.again(9 * REST);
+        disk.serve(&mut shared, 9 * REST);
+        assert_eq!((disk.text(), shared.deleted()), ("door\n", false));
     }
 
     #[test]

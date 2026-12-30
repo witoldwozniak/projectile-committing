@@ -6,6 +6,7 @@ mod approvals;
 mod authors;
 mod calls;
 mod catalog;
+mod checkouts;
 mod computer;
 mod display;
 mod engine;

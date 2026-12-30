@@ -6,7 +6,7 @@ none. The choices add up to a table.
 | File | What it holds |
 |---|---|
 | `src/start.rs` | The dialog that says what a duel uses up, and starts it |
-| `src/compare.rs` | The attempts side by side on the display, and the choice |
+| `src/compare.rs` | The attempts side by side, and the choice: on the display while they work, and on the whole page to compare them |
 | `src/list.rs` | "Duels" on the start screen: suggestions, those that run, those that wait for the choice |
 | `src/table.rs` | Which model won how often, and the words for the list of models in the text box |
 | [`../types/src/blind.rs`](../types/src/blind.rs) | What keeps a duel blind, for every program with a store: the window, Delivery, the phone and its server |

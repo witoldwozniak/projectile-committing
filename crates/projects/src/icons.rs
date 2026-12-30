@@ -10,8 +10,8 @@ use base64::engine::general_purpose::STANDARD;
 use look::{Look, corner, size, text};
 use rune::{Color, El, Image, ImageCache, SurfaceFit, Waker, el};
 
-use crate::ProjectsHost;
 use crate::kept::Item;
+use crate::{ProjectsHost, keep};
 
 /// A picture that is larger than this isn't an icon. In bytes, as it stands in the address: that is read while the window
 /// draws, so it has to be little.
@@ -29,6 +29,8 @@ pub struct Pictures {
     all: HashMap<String, (u64, Image)>,
     /// The icons that the window found in the folders of projects.
     files: HashMap<String, Arc<[u8]>>,
+    /// The pictures that the user chose.
+    chosen: HashMap<String, Arc<[u8]>>,
     /// How many of them could be drawn the last time.
     ready: usize,
     /// The projects changed, so there may be others.
@@ -39,6 +41,12 @@ impl Pictures {
     /// `waker` is called when a picture was decoded, which happens beside the window.
     pub fn attach(&mut self, waker: Waker) {
         (self.cache, self.stale) = (Some(ImageCache::new(waker)), true);
+    }
+
+    /// Tells the picture of the project `home` from any other.
+    #[cfg(test)]
+    pub fn shown(&self, home: &str) -> Option<u64> {
+        self.all.get(home).map(|(hash, _)| *hash)
     }
 
     /// Waits for all of them, for a scene that is drawn once. Returns whether every one could be read.
@@ -55,6 +63,37 @@ pub fn found<H: ProjectsHost>(s: &mut H, home: &str, bytes: Arc<[u8]>) {
     pictures.stale = true;
 }
 
+/// The picture that the user chose for the project `home`, or `None` for its own again. It comes before all others.
+/// `mark` is what tells it from the one before.
+pub fn chose<H: ProjectsHost>(s: &mut H, home: &str, mark: String, bytes: Option<Arc<[u8]>>) {
+    let known = bytes.is_some();
+    let pictures = &mut s.projects_mut().pictures;
+    match bytes {
+        Some(bytes) => _ = pictures.chosen.insert(home.to_owned(), bytes),
+        None => _ = pictures.chosen.remove(home),
+    }
+    pictures.stale = true;
+    keep(s, |kept| {
+        if known {
+            kept.pictures.insert(home.to_owned(), mark);
+        } else {
+            kept.pictures.remove(home);
+        }
+    });
+}
+
+/// The same picture, read again from what the window kept.
+pub fn show_chosen<H: ProjectsHost>(s: &mut H, home: &str, bytes: Arc<[u8]>) {
+    let pictures = &mut s.projects_mut().pictures;
+    pictures.chosen.insert(home.to_owned(), bytes);
+    pictures.stale = true;
+}
+
+/// The projects with a picture that the user chose, each with its mark.
+pub fn all_chosen<H: ProjectsHost>(s: &H) -> &std::collections::BTreeMap<String, String> {
+    &s.projects().kept().pictures
+}
+
 /// What the picture of a project is read from.
 enum Source {
     Address(String),
@@ -65,12 +104,13 @@ enum Source {
 pub fn poll<H: ProjectsHost>(s: &mut H) -> bool {
     if s.projects().pictures.stale {
         let (projects, files) = (&s.store().projects, &s.projects().pictures.files);
+        let own = &s.projects().pictures.chosen;
         let known = projects.order().iter().filter_map(|home| {
             let project = projects.at(home);
             let picture = project.and_then(|project| project.picture.clone()).map(Source::Address);
             let chosen = project.is_some_and(|project| project.color.is_some());
             let file = || files.get(home).filter(|_| !chosen).cloned().map(Source::File);
-            Some((home.clone(), picture.or_else(file)?))
+            Some((home.clone(), own.get(home).cloned().map(Source::File).or(picture).or_else(file)?))
         });
         let known: Vec<(String, Source)> = known.collect();
         let pictures = &mut s.projects_mut().pictures;
