@@ -60,6 +60,13 @@ done already isn't done again. A Worker whose run ended with the server is told 
 most `restarts_a_day` times within a day. When the user's setting "Threads go on after a restart" is off, or nothing happened in
 it for a day, its task waits for the user instead and says why. A worktree whose commands didn't finish is removed and made again, because nobody has worked in it.
 
+An outage of the network ends no run (`network.ts`). OpenCode tries again for about a minute and a half, and Claude Code's own
+program for three. After that this plugin holds the run in OpenCode's hook `retry`, looks whether anything answers at the
+address of the provider, with the pauses of `knock_after_seconds` in between, and lets the run go on. No model is asked for that. It
+goes for every conversation, and the user can stop it as always. The provider's address comes from the hook `model.request`. For
+providers behind the AI SDK, OpenCode doesn't know it, so there its own tries are all, apart from Claude Code's program, whose
+service is known.
+
 Once a Worker has ended its task with `task_end`, nobody looks at it any more. So from then on it changes and runs nothing: it
 can read, write to another agent and say a last sentence, and after `last_words_seconds` its run is ended. That holds until
 the user writes to it or starts the task again, or the Coordinator has it go on with `task_go_on`. What the user wrote while the

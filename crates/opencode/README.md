@@ -259,6 +259,9 @@ What to know about the rest:
   sends nothing twice.
   A message that was changed or moved after a stop is a new one for OpenCode. It is put back with
   `projectile-committing-rests` in its metadata, and nothing wakes the agent for it.
+- **A run without a network** goes on for OpenCode: the plugin for tasks holds each next try back until the provider's address
+  answers (`team/config/tasks/network.ts`). The adapter says so in `Session::no_network`, from OpenCode's word that it tries
+  again until anything else comes of that run. A window that opens in the middle hears of it with the next try.
 - **A server that runs as a service** (`opencode serve --service`, OpenCode's own app) goes on by itself as it starts,
   and has no switch for it. After `GoOnAfterRestart(false)` the adapter stops such runs as soon as it's connected. What
   the agent does before that can't be prevented, and nothing stops it while no window is open.

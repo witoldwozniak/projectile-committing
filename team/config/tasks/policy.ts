@@ -23,6 +23,8 @@ export interface Policy {
 	restarts_a_day: number
 	/** How long the run of a Worker may go on after it has ended its task. */
 	last_words_seconds: number
+	/** A provider that can't be reached is tried again after so many seconds, the last number again and again. */
+	knock_after_seconds: number[]
 	/** How many tasks one Coordinator may start within an hour. */
 	starts_an_hour: number
 	/** A report is asked for so long after the last work, */
@@ -45,6 +47,7 @@ export function policy(options: { readonly [name: string]: unknown }): Policy {
 	const { ready, base, duel, ...rest } = options
 	for (const name of ["nudges", "answer_minutes", "restarts_a_day", "last_words_seconds", "starts_an_hour", "report_after_idle_minutes", "report_every_minutes", "look_every_seconds", "check_every_seconds"])
 		if (typeof rest[name] !== "number" || !(rest[name] >= 0)) throw wrong(`the option "${name}" has to be a number`)
+	if (!Array.isArray(rest.knock_after_seconds) || rest.knock_after_seconds.length === 0 || !rest.knock_after_seconds.every((pause) => typeof pause === "number" && pause > 0)) throw wrong('the option "knock_after_seconds" has to be a list of numbers')
 	if (typeof base !== "string") throw wrong('the option "base" has to be the name of a branch')
 	if (typeof ready !== "object" || ready === null) throw wrong('the option "ready" has to hold the ready-made tasks')
 	for (const [role, { where, check, permissions }] of Object.entries(ready as Record<string, Ready>)) {

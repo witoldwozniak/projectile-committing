@@ -1103,7 +1103,11 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
         inside.extend(words(s, d, &answer.id, &answer.text(), writes));
     }
     if let Some(retry) = last.and_then(|last| last.retry.as_ref()).filter(|_| turn.live) {
-        let words = format!("Trying again at {}: {}", crate::when::clock(retry.at, d.offset), retry.message);
+        let words = if s.store().session(&d.session).is_some_and(|info| info.no_network) {
+            format!("Waits for the network, and goes on when it is back: {}", retry.message)
+        } else {
+            format!("Trying again at {}: {}", crate::when::clock(retry.at, d.offset), retry.message)
+        };
         inside.push(rune::text(words).font(text::SMALL).color(look.waits).wrap_anywhere());
     }
     // What failed after the answer was written would otherwise be out of sight, and the answer would mislead.
@@ -1312,6 +1316,9 @@ fn workers<H: ConversationHost>(s: &H, d: &Drawing, talk: &Talk, turn: &Turn) ->
         let store = s.store();
         let (mark, words) = match store.state(thread, None) {
             Doing::Waits => (Mark::Waits, "needs you"),
+            Doing::Works if store.session(thread).is_some_and(|known| known.no_network) => {
+                (Mark::Quiet, "waiting for the network")
+            }
             Doing::Works => (Mark::Works, "working"),
             Doing::Failed => (Mark::Failed, "failed"),
             Doing::Later => (Mark::Quiet, "continues later"),
