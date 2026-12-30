@@ -1,13 +1,14 @@
 //! What the view keeps for itself, and how it changes with what the harness says.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use host::{Insert, Place};
 use look::{motion, size, space, text};
 use rune::{PresentedOutcome, TextEdit, Tx};
 use rune_kit::diff::DiffState;
 use types::tracker::{self, MessageRef, RuleState};
-use types::{Command, Item, Message, Refusal, Store, Talk, Ticket, Time, Update};
+use types::{Attachment, Command, Item, Message, Refusal, Store, Talk, Ticket, Time, Update};
 
 use crate::actions::remove;
 use crate::links::Leads;
@@ -119,11 +120,13 @@ pub(crate) struct Step {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Way {
-    /// What a message of the user said goes into the text box once it is done.
+    /// What a message of the user said goes into the text box once it is done, with the files that were on it.
     Back {
         to: String,
         files: bool,
         words: Option<String>,
+        /// Shared, because a question about the step has it in each of its buttons.
+        attached: Arc<[Attachment]>,
     },
     Forth,
 }
@@ -546,8 +549,18 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         }
         Update::Done(ticket) => {
             let step = s.conversation_mut().steps.remove(ticket);
-            if let Some(Step { session, way: Way::Back { words: Some(words), .. }, .. }) = step {
-                s.insert(&session, Insert::Text(words), tx);
+            if let Some(Step { session, way: Way::Back { words, attached, .. }, .. }) = step {
+                words.into_iter().for_each(|words| s.insert(&session, Insert::Text(words), tx));
+                let (whole, named): (Vec<_>, Vec<_>) = attached.iter().cloned().partition(|file| file.data.is_some());
+                whole.into_iter().for_each(|file| s.insert(&session, Insert::Attachment(file), tx));
+                if !named.is_empty() {
+                    let names: Vec<String> = named.into_iter().map(|file| file.name).collect();
+                    s.say(format!(
+                        "{} couldn't be put back into the text box, because only the name is known. Bring the messages back \
+                         if you still need it.",
+                        names.join(", ")
+                    ));
+                }
             }
         }
         Update::NotSent { session, message, .. } => {
