@@ -36,6 +36,7 @@ mod keyboard;
 mod lost;
 mod markdown;
 mod menu;
+mod pickers;
 mod provider;
 mod queue;
 mod scenes;
@@ -89,6 +90,8 @@ pub struct State {
     copy: Option<String>,
     /// The folders whose list of models is empty.
     lacks: HashMap<String, provider::Lack>,
+    /// How much room the buttons for who answers have in each text box.
+    rooms: HashMap<String, f32>,
     keeping: keep::Keeping,
 }
 
@@ -121,6 +124,7 @@ impl State {
             deaf: None,
             copy: None,
             lacks: HashMap::new(),
+            rooms: HashMap::new(),
             keeping: keep::Keeping::default(),
         }
     }
@@ -153,6 +157,7 @@ impl State {
     pub fn remove(&mut self, session: &str) -> Option<Draft> {
         self.menu.take_if(|open| open.session == session);
         self.keeping.note(session);
+        self.rooms.remove(session);
         self.drafts.remove(session)
     }
 }
@@ -341,7 +346,7 @@ pub fn view<H: TextBoxHost>(s: &H, session: &str) -> El {
         .gap(2.0)
         .pb(space::XS)
         .child(add_button::<H>(look, session))
-        .child(picked(s, draft))
+        .child(pickers::view(s, draft))
         .children(fullness(s, session));
     let field = col()
         .key(format!("text-box-{session}"))
@@ -567,63 +572,6 @@ fn group(look: &Look, key: String) -> El {
     row().key(key).min_h(line(look)).items_center().gap(2.0)
 }
 
-/// Who answers, and with what.
-fn picked<H: TextBoxHost>(s: &H, draft: &Draft) -> El {
-    let look = s.look();
-    let session = &draft.session;
-    if s.only_answers(session) {
-        return row().grow(1.0);
-    }
-    let now = choice::now(s, session);
-    let picks = |kind: Kind, name: &str, says: String, help: String| {
-        let here = session.clone();
-        let expanded = s.text_box().menu.as_ref().is_some_and(|open| open.session == here && open.kind == kind);
-        let words = rune::text(says.clone()).font(text::SMALL).color(look.text).truncate().min_w(0.0).shrink();
-        let arrow = icon(&icons::CHEVRON_DOWN, size::ARROW).color(look.muted).shrink_by(0.0);
-        pressable(look, &format!("{name}-{here}"))
-            .h(look.icon)
-            .px(space::S)
-            .gap(2.0)
-            .min_w(0.0)
-            .shrink()
-            .fill(if expanded { look.selected } else { look.raised })
-            .child(words)
-            .child(arrow)
-            .label(format!("{help}: {says}"))
-            .help(help)
-            .expanded(expanded)
-            .on_press(move |s: &mut H, tx: &mut Tx| open(s, &here, kind.clone(), tx))
-    };
-    let agents = choice::agents(s, session);
-    let agent = (agents.len() > 1).then(|| {
-        let name = agents.into_iter().find(|row| row.checked).map_or_else(|| "Agent".to_owned(), |row| row.title);
-        picks(Kind::Agent, "agent", name, "Agent".into())
-    });
-    let help = format!("Model ({})", keyboard::MODEL.shown());
-    let model = picks(Kind::Model, "model", choice::model_name(s, session), help);
-    let efforts = !choice::efforts(s, session, "").is_empty();
-    let effort = efforts.then(|| {
-        let effort = now.model.and_then(|model| model.effort).unwrap_or_else(|| {
-            // On a phone the names beside it need the room.
-            if for_touch(look) { "default".into() } else { "default effort".into() }
-        });
-        picks(Kind::Effort, "effort", effort, format!("Effort ({})", keyboard::EFFORT.shown()))
-    });
-    let mode = now.permissions.map_or(choice::DEFAULT_PERMISSIONS, choice::mode_name).to_owned();
-    let help = format!("Permissions: what the agent may do without asking ({})", keyboard::PERMISSIONS.shown());
-    let mode = picks(Kind::Permissions, "permissions", mode, help);
-    // The name of the model is the longest, and gives way first. Of the others nothing would be left.
-    let model = model.shrink_by(50.0).min_w(64.0);
-    group(look, format!("picked-{session}"))
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .children(agent)
-        .child(model)
-        .children(effort)
-        .child(mode)
-}
-
 fn small_button(look: &Look, key: &str, words: &str) -> El {
     let words = rune::text(words.to_owned()).font(text::SMALL).color(look.text).truncate().min_w(0.0).shrink();
     pressable(look, key).h(least(look, size::LOW)).px(space::XS).child(words)
@@ -676,9 +624,8 @@ fn fullness<H: TextBoxHost>(s: &H, session: &str) -> Option<El> {
     let (used, holds) = context(s, session)?;
     let percent = holds.map(|holds| used * 100 / holds);
     let words = match percent {
-        // On a phone the names beside it need the room.
-        Some(percent) if for_touch(look) => format!("{percent}%"),
-        Some(percent) => format!("{percent}% of context"),
+        // The names beside it need the room. What it is a part of stands in the help and in what it opens.
+        Some(percent) => format!("{percent}%"),
         None => format!("{} used", choice::tokens(used)),
     };
     let color = if percent.is_some_and(|percent| percent >= 80) { look.waits } else { look.muted };
@@ -802,7 +749,7 @@ fn below<H: TextBoxHost>(s: &H, draft: &Draft) -> Option<El> {
         };
         if submit::waits_for_the_end(s, &draft.session, &choice::to_send(s, &draft.session)) {
             let keeps = if submit::when(s, &draft.session, false) == When::Queued { first } else { second };
-            (format!("Your choice starts with the next answer. {keeps}: send when it's done."), false)
+            (format!("Your choice starts with the next answer. {keeps}: send then."), false)
         } else {
             (format!("{first}: {enter}. {second}: {ctrl}."), false)
         }

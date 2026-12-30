@@ -3681,6 +3681,48 @@ fn the_text_box_has_the_same_two_lines_whatever_is_in_it() {
     }
 }
 
+/// Two letters of a name tell nobody who answers.
+#[test]
+fn who_answers_can_be_read_beside_the_display() {
+    let pickers = |width: f32, name: &str, picks: Option<PermissionMode>| {
+        let mut stage = window(Look::dark(), SESSION);
+        let mut catalog = crate::scenes::catalog();
+        catalog.models[0].name = name.into();
+        let known =
+            |name: &str| types::Agent { id: name.into(), name: name.into(), for_people: true, ..<_>::default() };
+        catalog.agents.extend([known("Build"), known("Plan")]);
+        stage.hear(Update::Catalog { directory: "/work/lighthouse".into(), catalog: Ok(catalog) });
+        stage.hear(Update::Works { session: SESSION.into(), works: true });
+        stage.part.draft_mut(SESSION).unwrap().pick.permissions = picks;
+        let mut drawn = draw(stage, (width, 700.0), crate::scenes::draw);
+        rest(&mut drawn);
+        let wide = |key: &str| drawn.presented(&format!("{key}-{SESSION}")).unwrap_or_else(|| panic!("{key}")).0[2];
+        let [agent, model, effort, permissions] = ["agent", "model", "effort", "permissions"].map(wide);
+        (model, [agent, effort, permissions])
+    };
+    let long = "A model with a name that nobody can read in one breath, and that goes on";
+    for picks in [None, Some(PermissionMode::AcceptEdits)] {
+        // There is room for all of it.
+        let whole = pickers(1400.0, "Stand-in 4.5", picks);
+        for width in [470.0, 545.0, 760.0] {
+            assert_eq!(pickers(width, "Stand-in 4.5", picks), whole, "{width}, {picks:?}");
+            let (model, others) = pickers(width, long, picks);
+            assert_eq!(others, whole.1, "only the name of the model gives way: {width}, {picks:?}");
+            assert!(model >= whole.0, "as much of a long name can be read: {width}, {picks:?}: {model}");
+        }
+        // Without room for the words there is a sign, and never a word with its end cut off.
+        for width in [330.0, 380.0, 420.0] {
+            for name in ["Stand-in 4.5", long] {
+                let (model, others) = pickers(width, name, picks);
+                let sign = look::size::BUTTON;
+                let whole = others.iter().zip(whole.1).all(|(wide, words)| *wide == words || *wide == sign);
+                assert!(whole && (width > 400.0 || others[2] == sign), "{width}, {picks:?}: {others:?}");
+                assert!(model > 100.0, "{width}, {picks:?}: {model}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_long_message_gets_a_third_of_the_window() {
     let high = |window_high: f32| {

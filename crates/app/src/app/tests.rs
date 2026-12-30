@@ -696,6 +696,28 @@ fn words_of_a_deleted_conversation_begin_a_coordinator_only_where_none_is_left()
     assert_eq!(starts_as(&next, &place).as_deref(), Some("build"));
 }
 
+/// Whoever was picked last in the project answers in the next conversation, but not in the first of all: that one is the
+/// Coordinator's.
+#[test]
+fn the_first_conversation_of_a_project_is_the_coordinators_whoever_was_picked_last() {
+    for is_first in [true, false] {
+        let mut app = app();
+        arrive(&mut app, if is_first { Vec::new() } else { vec![session(ROOT, None, "/work", 1)] });
+        app.store.apply(Update::Projects(vec![types::Project { directory: "/work".into(), ..Default::default() }]));
+        let agents = ["build", "coordinator"]
+            .map(|id| types::Agent { id: id.into(), for_people: true, ..Default::default() })
+            .into();
+        let catalog = types::Catalog { agents, ..Default::default() };
+        app.store.apply(Update::Catalog { directory: "/work".into(), catalog: Ok(catalog) });
+        let kept = json!({"picked": {"/work": r#"{"agent":"build"}"#}});
+        app.kept.keep("text-box", kept).unwrap();
+        let place = "ses_new".to_owned();
+        app.text_box.state.insert(Draft::new(place.clone(), "/work".into()));
+        let starts = text_box::choice(&app, &place).agent;
+        assert_eq!(starts.as_deref(), (!is_first).then_some("build"));
+    }
+}
+
 /// On a new connection the server is asked once more, because it may have been another one, or away.
 #[test]
 fn each_connection_asks_for_the_conversations_whose_words_are_here() {
