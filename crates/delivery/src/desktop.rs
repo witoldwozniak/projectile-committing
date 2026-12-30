@@ -43,6 +43,7 @@ const SAVES: &str = "power-saver";
 
 pub trait Desktop {
     /// Shows a notification, with a button for each choice. One with the same key takes the place of the last.
+    /// [`News::Shown`] or [`News::NotShown`] says how it went, as soon as the desktop can be reached.
     fn show(&mut self, key: &str, title: &str, text: &str, choices: &[Choice]);
     /// Takes it back, if it is still there.
     fn close(&mut self, key: &str);
@@ -60,6 +61,10 @@ pub enum News {
         key: String,
         choice: String,
     },
+    /// The desktop took it, by [`Desktop::show`]'s key.
+    Shown(String),
+    /// It didn't. [`News::Problem`] says why.
+    NotShown(String),
     /// It isn't there any more.
     Gone(String),
     /// Whether the user doesn't want to be disturbed.
@@ -270,11 +275,15 @@ fn carry_out(bus: &Connection, asked: Asked, shown: &mut Shown, marks_up: bool, 
             match bus.call::<_, u32>(to, path, interface, &member, &body, CALL) {
                 Ok(number) => {
                     shown.change(|kept| {
-                        kept.numbers.insert(key, number);
+                        kept.numbers.insert(key.clone(), number);
                     });
                     tell(News::Problem(None));
+                    tell(News::Shown(key));
                 }
-                Err(why) => tell(News::Problem(Some(format!("The desktop didn't show \"{title}\": {why}")))),
+                Err(why) => {
+                    tell(News::Problem(Some(format!("The desktop didn't show \"{title}\": {why}"))));
+                    tell(News::NotShown(key));
+                }
             }
         }
         Asked::Close(key) => {
@@ -338,7 +347,7 @@ mod stand_in;
 mod tests {
     use std::sync::mpsc::channel;
 
-    use super::stand_in::{Daemon, Got, LONG, serve_on};
+    use super::stand_in::{Daemon, Got, LONG, REFUSED, serve_on};
     use super::*;
     use crate::files::tests::nowhere;
 
@@ -362,11 +371,11 @@ mod tests {
         let text = "&lt;a href=\"https://example.com\"&gt;Look&lt;/a&gt; &amp; see".to_owned();
         let first = Got::Shown { replaces: 0, title: "Waits".into(), text, actions: actions.clone() };
         assert_eq!(got.recv_timeout(LONG), Ok(first));
-        assert_eq!(next(), News::Problem(None));
+        assert_eq!([next(), next()], [News::Problem(None), News::Shown("a".into())]);
         desktop.show("a", "Still waits", "", &[]);
         let second = Got::Shown { replaces: 1, title: "Still waits".into(), text: String::new(), actions };
         assert_eq!(got.recv_timeout(LONG), Ok(second));
-        assert_eq!(next(), News::Problem(None));
+        assert_eq!([next(), next()], [News::Problem(None), News::Shown("a".into())]);
 
         let emit = |member: &str, number: u32, word: &str| {
             server.emit_signal(None, NOTIFICATIONS_PATH, NOTIFICATIONS, member, &(number, word)).unwrap();
@@ -390,9 +399,14 @@ mod tests {
         desktop.show("b", "Next", "", &[stop]);
         let Ok(Got::Shown { replaces: 0, actions, .. }) = got.recv_timeout(LONG) else { panic!("closed once") };
         assert_eq!(actions, ["default", "Open", "stop", "Stop"]);
-        assert_eq!(next(), News::Problem(None));
+        assert_eq!([next(), next()], [News::Problem(None), News::Shown("b".into())]);
         emit("ActionInvoked", 3, "stop");
         assert_eq!(next(), News::Chose { key: "b".into(), choice: "stop".into() });
+
+        // One that the desktop refuses is said, and by its key.
+        desktop.show("e", REFUSED, "", &[]);
+        assert!(matches!(next(), News::Problem(Some(why)) if why.contains("too many notifications")));
+        assert_eq!(next(), News::NotShown("e".into()));
 
         // The next start knows what is there, and takes it back.
         let mut later = connect(Some(daemon.1.clone()), folder.join("shown.json"), |_| {}).unwrap();
@@ -403,7 +417,7 @@ mod tests {
         let (_bus, closed) = serve_on(&other.1, true);
         desktop.show("c", "One more", "", &[]);
         assert!(matches!(got.recv_timeout(LONG), Ok(Got::Shown { .. })));
-        assert_eq!(next(), News::Problem(None));
+        assert_eq!([next(), next()], [News::Problem(None), News::Shown("c".into())]);
         let mut elsewhere = connect(Some(other.1.clone()), folder.join("shown.json"), |_| {}).unwrap();
         elsewhere.close("c");
         elsewhere.show("d", "Here", "", &[]);
