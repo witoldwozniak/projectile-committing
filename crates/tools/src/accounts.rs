@@ -1126,10 +1126,8 @@ fn connected(look: Look) -> Window {
 /// The services were asked for again meanwhile.
 fn outdated(look: Look) -> Window {
     let mut stage = typing(look);
-    stage.tools_mut().accounts.outdated = Some(
-        "The agents can't be reached right now, because the part of the app that runs them didn't answer in time."
-            .into(),
-    );
+    stage.tools_mut().accounts.outdated =
+        Some("There was no answer in time from the part of the app that runs the agents.".into());
     stage
 }
 

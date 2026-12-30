@@ -44,12 +44,11 @@ pub fn of_system(error: &std::io::Error) -> String {
     text.split(" (os error").next().unwrap_or_default().to_owned()
 }
 
-/// Without a period, because some of them stand behind what they are the reason for.
+/// Without a period, because some of them stand behind what they are the reason for. One call can fail while all else works,
+/// so only one that found nobody says that the agents are away.
 pub fn words(error: &WireError) -> String {
     let ours = match &error.kind {
-        WireKind::TimedOut => {
-            "The agents can't be reached right now, because the part of the app that runs them didn't answer in time"
-        }
+        WireKind::TimedOut => "There was no answer in time from the part of the app that runs the agents",
         WireKind::Unreachable(why) => match why.to_lowercase() {
             why if ["host not found", "lookup", "dns", "no route", "unreachable"]
                 .iter()
@@ -59,7 +58,7 @@ pub fn words(error: &WireError) -> String {
             }
             _ => "The agents can't be reached right now, because the part of the app that runs them isn't running",
         },
-        WireKind::Dropped(_) => "The agents can't be reached right now, because the connection was lost",
+        WireKind::Dropped(_) => "The connection to the agents was lost before an answer came",
         WireKind::Tls(_) => {
             "The agents can't be reached right now, because no secure connection could be made. Check its certificate"
         }
@@ -85,7 +84,7 @@ pub fn words(error: &WireError) -> String {
             _ => "This couldn't be done",
         },
         WireKind::Shape(_) => {
-            "This can't be shown, because the part of the app that runs the agents gave an answer that this window can't read. They may be of different versions"
+            "The answer can't be read. This window and the part of the app that runs the agents may be of different versions"
         }
         WireKind::TooLarge { limit, .. } => {
             return format!("This is larger than the {} MB that the app reads at once", limit / 1_000_000);
@@ -93,9 +92,7 @@ pub fn words(error: &WireError) -> String {
         WireKind::PartialOutput { .. } => "Only the beginning of what a tool said arrived",
         // Without a call these are the words of a step that wasn't done.
         WireKind::Other(why) if error.method.is_empty() => why,
-        WireKind::Other(_) => {
-            "The agents can't be reached right now, because the connection failed. Try again in a moment"
-        }
+        WireKind::Other(_) => "The connection to the agents failed. Try again in a moment",
     };
     ours.to_owned()
 }
@@ -159,6 +156,11 @@ pub mod tests {
             let line = away(&error);
             assert!(line.starts_with("The agents can't be reached right now") && line.ends_with('.'), "{line}");
             assert_eq!(line.matches("can't be reached").count(), 1, "{line}");
+        }
+        // Such as a slow model: everybody else works on.
+        for kind in [WireKind::TimedOut, WireKind::Dropped("".into()), WireKind::Other("odd".into())] {
+            let said = words(&WireError::new("POST", "/api/x", kind));
+            assert!(!said.contains("can't be reached"), "{said}");
         }
     }
 

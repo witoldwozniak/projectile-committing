@@ -120,7 +120,7 @@ async fn fetch(server: &Server, directory: &str) -> Result<Answers, String> {
 fn rows(text: &str) -> Result<Value, String> {
     let mut answer: Value = serde_json::from_str(text).map_err(|e| {
         note(&format!("a list can't be read: {e}"));
-        "This can't be shown, because the part of the app that runs the agents gave an answer that this window can't read. They may be of different versions"
+        "The answer can't be read. This window and the part of the app that runs the agents may be of different versions"
     })?;
     let rows = if answer.is_object() { answer["data"].take() } else { answer };
     if rows.is_array() { Ok(rows) } else { Err("the answer isn't a list".into()) }

@@ -1030,11 +1030,11 @@ impl Service {
             ),
             Server::Back => None,
             Server::GivenUp => {
-                Some("Agents can't work right now, because the part of the app that runs them stopped several times.")
+                Some("Agents can't work, because the part of the app that runs them stopped several times.")
             }
-            Server::Fails => Some(
-                "Agents can't work right now, because the part of the app that runs them stopped and doesn't start again.",
-            ),
+            Server::Fails => {
+                Some("Agents can't work, because the part of the app that runs them stopped and doesn't start again.")
+            }
         };
         let new = (server == Server::Back).then_some(
             "What agents did a moment ago was cut off, because the part of the app that runs them stopped. It was \
@@ -1051,7 +1051,7 @@ impl Service {
             let notice = Notice {
                 key: NO_SERVER.into(),
                 kind: Kind::Failure,
-                title: "The agents can't work right now".into(),
+                title: "The agents can't work".into(),
                 text: words.into(),
                 text_when_locked: words.into(),
                 opens: Opens::Home,
