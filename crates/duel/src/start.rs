@@ -410,7 +410,7 @@ pub fn layer<H: DuelHost>(s: &H) -> Option<El> {
         .modal_tx(true, close::<H>)
         .on_escape(close::<H>)
         .w_full()
-        .max_w(720.0)
+        .max_w(800.0)
         .h_full()
         .max_h(980.0)
         .fill(look.chat)
@@ -469,7 +469,7 @@ fn is_low() -> bool {
 }
 
 fn goal<H: DuelHost>(s: &H, form: &Form) -> El {
-    let area = TextArea::new(&form.goal).label("What to do").width(None).auto_grow(3, if is_low() { 3 } else { 10 });
+    let area = TextArea::new(&form.goal).label("What to do").width(None).auto_grow(2, if is_low() { 3 } else { 10 });
     let area = area.placeholder("The files that matter, and the limits. The models see nothing else");
     let area = area.on_edit(|s: &mut H| text_in(s, |form| &mut form.goal)).build(&s.look().kit());
     in_sight::<H>(area.key("duel-goal").w_full())
@@ -499,7 +499,7 @@ fn kind<H: DuelHost>(s: &H, form: &Form) -> El {
             change(s, |form| (form.kind, form.picked) = (TextEdit::new(""), kind));
         })
     });
-    let input = row().w(160.0).child(input.w_full());
+    let input = row().w(200.0).child(input.w_full());
     row().w_full().flex_wrap().items_center().gap(space::XS).children(options).child(input)
 }
 

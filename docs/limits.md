@@ -47,6 +47,8 @@ do to you in ["Before you trust it"](../README.md#before-you-trust-it).
   is ignored when a link leads to it.
 - The built-in browser is downloaded from OpenCode, which keeps only a few earlier versions. When the one this app accepts
   is gone from there, a new computer has no built-in browser until the app is updated, and links open in your own.
+- A page in the built-in browser can't be told that it has lost the keyboard, so it may go on drawing its cursor. What you type
+  then goes nowhere, and the window says so in yellow above the text box. A click into the page gives it the keyboard.
 - A web page of the project that an agent wrote has no network, and either the files beside it or its scripts, not both. A
   button over it changes that. With scripts one small way out is still open to it (names that WebRTC looks up), so don't
   type a secret into such a page.

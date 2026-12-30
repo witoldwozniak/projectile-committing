@@ -169,7 +169,7 @@ mod tests {
 
     /// The question goes when the tracker has the choice, and nothing has the keyboard then.
     #[test]
-    fn after_the_choice_enter_sends_nothing_and_letters_go_into_the_message() {
+    fn after_the_choice_enter_sends_nothing_and_no_letter_goes_into_the_message() {
         let (mut drawn, asked) = window("done");
         press(&mut drawn, Key::Text("Not ".into()));
         drawn.update(|_, tx| tx.focus("duel-tie", true));
@@ -189,9 +189,10 @@ mod tests {
         assert!(drawn.find("duel-sure").is_none() && drawn.find("duel-tie").is_none());
         press(&mut drawn, Key::Enter);
         press(&mut drawn, Key::Enter);
-        for letter in ["f", "in"] {
-            press(&mut drawn, Key::Text(letter.into()));
-        }
+        // The button was on the display, so what they type then isn't for the message until they click there.
+        press(&mut drawn, Key::Text("x".into()));
+        host::click(&mut drawn, &format!("text-box-{HERE}/prompt"));
+        press(&mut drawn, Key::Text("fin".into()));
         assert_eq!(drawn.state.text_box.state.draft(HERE).unwrap().edit.text, "Not fin");
         let sent = asked.take(&drawn.state.agents);
         assert!(!sent.iter().any(|sent| sent.starts_with("send")), "{sent:?}");
@@ -233,6 +234,9 @@ mod tests {
             assert!(drawn.find("duel-answer-task_a").is_none());
             press(&mut drawn, Key::Enter);
             press(&mut drawn, Key::Enter);
+            // The field was on the display, so what they type then isn't for the message until they click there.
+            press(&mut drawn, Key::Text("x".into()));
+            host::click(&mut drawn, &format!("text-box-{HERE}/prompt"));
             press(&mut drawn, Key::Text("finished".into()));
             assert_eq!(drawn.state.text_box.state.draft(HERE).unwrap().edit.text, "Not finished", "{how}");
             assert_eq!(sent(&drawn), [""; 0], "{how}");
