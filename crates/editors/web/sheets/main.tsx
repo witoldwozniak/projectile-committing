@@ -4,6 +4,7 @@ import english from "@univerjs/preset-sheets-core/locales/en-US"
 import { CommandType, LocaleType, createUniver } from "@univerjs/presets"
 import type { ICellData, IWorkbookData } from "@univerjs/presets"
 import { connect, redoWithBoth, stay } from "../frame"
+import { type Book, type Move, Stored } from "./stored"
 import "./style.css"
 
 stay()
@@ -24,6 +25,15 @@ const { univerAPI: api } = createUniver({
 
 const book = () => api.getActiveWorkbook()!
 
+/** The user has changed something since the file was shown. */
+let changedByUser = false
+
+/** What the file has for formulas that Univer can't calculate. */
+let stored: Stored | undefined
+
+/** The whole file as it is saved. */
+const saved = () => stored!.fill(book().save() as Book) as IWorkbookData
+
 type Cells = Record<string, Record<string, ICellData | null> | undefined>
 
 /** Agents and other programs write `null` for what isn't there. Univer only takes that where nothing is written. */
@@ -32,7 +42,8 @@ function without(all: object) {
 }
 
 const changed = connect({
-  text: () => JSON.stringify(book().save()),
+  text: () => JSON.stringify(saved()),
+  changed: () => changedByUser,
   show(file, first) {
     const data: Partial<IWorkbookData> = without(JSON.parse(file))
     data.sheets = Object.fromEntries(Object.entries(data.sheets!).map(([id, sheet]) => [id, without(sheet)]))
@@ -43,6 +54,8 @@ const changed = connect({
       at = { sheet: sheet.getSheetId(), range: sheet.getActiveRange()?.getA1Notation(), row, column }
       api.disposeUnit(book().getId())
     }
+    stored = new Stored(structuredClone(data) as Book, stored)
+    changedByUser = false
     api.createWorkbook({ locale: LocaleType.EN_US, ...data })
     // Where the user was.
     const sheet = at && book().getSheetBySheetId(at.sheet)
@@ -71,9 +84,15 @@ const changed = connect({
   },
 })
 
-api.addEvent(api.Event.CommandExecuted, ({ type }) => {
-  if (type === CommandType.MUTATION) changed()
+api.addEvent(api.Event.CommandExecuted, ({ type, id, params, options }) => {
+  if (type !== CommandType.MUTATION) return
+  stored?.moved(id, params as Move)
+  if (!options?.fromFormula && !options?.onlyLocal && !NOT_THE_USER.test(id)) changedByUser = true
+  changed()
 })
+
+/** What is typed in an open cell isn't in the sheet yet, and Univer finds out by itself how high a row has to be. */
+const NOT_THE_USER = /^doc\.|auto-height/
 
 /** What is typed in the cell that is open. Univer draws it, so no field of the page has it. */
 let typed: { where: string; text: string } | undefined
