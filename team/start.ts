@@ -7,10 +7,11 @@ import { join } from "node:path"
 import { given as forTests, setApart } from "./apart.ts"
 import { marked, PLAIN, temporary } from "./config/setups/ours.ts"
 import { Problem as SetupProblem, SetupFile } from "./config/setups/setup.ts"
-import { busy, claim, ended, send, works, type Request, type Work } from "./control.ts"
+import { busy, claim, ended, place, send, works, type Request, type Work } from "./control.ts"
 import { inFront, started } from "./front/front.ts"
 import { HOME as home, moveOldHome, narrow, OLD_HOME, ownTemporary } from "./home.ts"
 import { endCommands } from "./left.ts"
+import { BY_INPUT, tellPassword } from "./password.ts"
 import { Problem } from "./problem.ts"
 import { REPOSITORY } from "./repository.ts"
 import { inWords, room, SOME } from "./room.ts"
@@ -167,6 +168,9 @@ const RULES = [join(import.meta.dir, "config"), join(import.meta.dir, "front"), 
 /** What says to a window what setting up needs, and does it (`setup/run.ts`). */
 const setup = JSON.stringify([process.execPath, ...PLAIN, join(import.meta.dir, "setup/run.ts")])
 
+/** The same for updates of the app (`update/run.ts`). */
+const update = JSON.stringify([process.execPath, ...PLAIN, join(import.meta.dir, "update/run.ts")])
+
 /** Starts the server for the team, or for connecting a provider. `signal` ends what the start is doing, and `before` is done
  * right before the server can start. `launch` starts one, also in the place of one that ended. */
 async function start(signal?: AbortSignal, before?: (password: string) => Promise<void>, starting?: Starting) {
@@ -316,17 +320,6 @@ function returned() {
 	if (!found || found.said) return
 	writeNote(file, { ...found, said: true } satisfies Returned)
 	return `The new version of the app didn't start, so the one before is back. ${found.restored ? "The new one had changed how your data is kept, so that is as it was before, and what agents did in between is gone from their conversations. " : ""}What it said: ${found.why}`
-}
-
-/** For the programs beside the server: the password comes as the first line of their input (`crates/opencode/src/server.rs`). Every
- * program of the user can read the variables that another one was started with, and so could what an agent runs. */
-const BY_INPUT = { PROJECTILE_COMMITTING_PASSWORD_BY_INPUT: "1" }
-
-/** Tells `program` the password. It isn't given as a `Blob`: Bun may put that into memory which stays open as the input. */
-function tellPassword(program: Bun.Subprocess<"pipe", any, any>, password: string) {
-	program.stdin.write(`${password}\n`)
-	// It may have ended at once. Then its end says so.
-	void Promise.resolve(program.stdin.end()).catch(() => {})
 }
 
 /** The server and its windows. The agents keep working while no window is open. */
@@ -672,6 +665,7 @@ class Team {
 					PROJECTILE_COMMITTING_SAYS: says,
 					PROJECTILE_COMMITTING_NO_GITHUB: this.#noGitHub,
 					PROJECTILE_COMMITTING_SETUP: setup,
+					PROJECTILE_COMMITTING_UPDATE: update,
 				},
 				// Not a pipe: that ends with this process, and a window that can't write then would end too, with what was written in it.
 				stdio: ["pipe", output, output],
@@ -1009,7 +1003,8 @@ const soon = (what: Promise<unknown>) => Promise.race([what, Bun.sleep(500)])
 
 /** Tells the program that delivers how the server is, and that one tells the windows (`crates/delivery/src/windows.rs`). */
 async function sayServer(server: "ended" | "back" | "given_up" | "fails") {
-	const socket = reach(join(home, "delivery.sock"))
+	const { near, close } = place(join(home, "delivery.sock"))
+	const socket = reach(near)
 	const said = new Promise<void>((resolve, reject) => {
 		socket.on("error", reject)
 		socket.end(`${JSON.stringify({ server })}\n`, resolve)
@@ -1021,6 +1016,7 @@ async function sayServer(server: "ended" | "back" | "given_up" | "fails") {
 		console.error(`The windows can't be told about the server: ${(problem as Error).message}`)
 	} finally {
 		socket.destroy()
+		close()
 	}
 }
 

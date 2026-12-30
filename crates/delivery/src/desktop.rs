@@ -254,10 +254,21 @@ fn serve(
     }
 }
 
+/// What an agent wrote may hold letters that nobody sees, and that turn others around, so that a sentence reads as another one.
+/// The window spells them out, and in the few words here they are left out. Emoji need the two that join letters.
+fn seen(text: &str) -> String {
+    let hidden = |letter: char| {
+        matches!(letter, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+            || letter.is_control() && letter != '\n'
+    };
+    text.chars().filter(|letter| !hidden(*letter)).collect()
+}
+
 fn carry_out(bus: &Connection, asked: Asked, shown: &mut Shown, marks_up: bool, tell: &dyn Fn(News)) {
     let call = |member: &str| (Some(NOTIFICATIONS), NOTIFICATIONS_PATH, Some(NOTIFICATIONS), member.to_owned());
     match asked {
         Asked::Show { key, title, text, choices } => {
+            let (title, text) = (seen(&title), seen(&text));
             // What an agent wrote may hold a link or a picture.
             let text = if marks_up { escape(&text) } else { text };
             let hints: BTreeMap<&str, Value> = BTreeMap::from([
@@ -424,6 +435,11 @@ mod tests {
         assert!(matches!(closed.recv_timeout(LONG), Ok(Got::Shown { replaces: 0, .. })), "nothing was closed there");
         // The threads of the three go on until the test ends, and may write there.
         std::fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn letters_that_nobody_sees_turn_nothing_around() {
+        assert_eq!(seen("rm \u{202e}txt.exe\u{202c}\u{200b}\u{7}\nLook 👩\u{200d}🚀"), "rm txt.exe\nLook 👩\u{200d}🚀");
     }
 
     #[test]

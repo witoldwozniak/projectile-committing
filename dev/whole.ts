@@ -3,11 +3,13 @@
 // the team's roles and plugins, the tracker, the program that delivers, and the window on a screen of its own, which gets
 // the pointer and the keys as from a hand. How to run it is in README.md.
 
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { GitHubStandIn } from "../team/config/tasks/stand-ins.ts"
+import { layOut } from "../team/stand-in-app.ts"
 import { testPort } from "../team/test-port.ts"
+import { built, places } from "../team/versions.ts"
 import { HOLDS } from "./for-tests.ts"
 import { type Rule, standIn, type Turn } from "./model.ts"
 import { PATIENCE_MS, until, Window } from "./window.ts"
@@ -115,6 +117,9 @@ async function screen(): Promise<string> {
 	return `:${new TextDecoder().decode(value).trim()}`
 }
 
+/** What the start script gets. */
+let env: Record<string, string>
+
 async function start(display: string) {
 	const log = Bun.file(join(pictures!, "start.log"))
 	const config = {
@@ -132,7 +137,7 @@ async function start(display: string) {
 	}
 	const child = Bun.spawn([...WITH_THIS, process.execPath, "--preload", join(import.meta.dir, "for-tests.ts"), join(import.meta.dir, "../team/start.ts")], {
 		cwd: home,
-		env: {
+		env: (env = {
 			PATH: `${join(home, "bin")}:${process.env.PATH}`,
 			HOME: home,
 			TMPDIR: join(home, "tmp"),
@@ -144,7 +149,7 @@ async function start(display: string) {
 			PROJECTILE_COMMITTING_PORT: String(await testPort()),
 			PROJECTILE_COMMITTING_GITHUB_API: github.url,
 			[HOLDS]: JSON.stringify({ OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG_CONTENT: JSON.stringify(config) }),
-		},
+		}),
 		// Nobody there opens the window again, so the team stops when it closes.
 		stdin: "ignore",
 		stdout: log,
@@ -157,6 +162,38 @@ async function start(display: string) {
 	// Between two steps nobody listens, and at the end it ends as it should.
 	over.catch(() => {})
 }
+
+/** The teams that a version of the installed app started. Each outlives whoever started it. */
+const teams = () => readdirSync("/proc").filter((pid) => /^\d+$/.test(pid)).filter((pid) => {
+	try {
+		return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(join(data, "app/team/start.ts"))
+	} catch {
+		// It just ended.
+		return false
+	}
+})
+
+/** Has the same user open the app from its menu, in one version, while another waits. */
+async function installed(display: string) {
+	over = new Promise(() => {})
+	const team = running.at(-1)!
+	endWindow()
+	await team.exited
+	const { app, next } = places(data)
+	const opens = (commit: string) => `echo ${commit} >> "$HOME/opened"\n${readFileSync(join(home, "bin/projectile-committing"), "utf8").split("\n").slice(1).join("\n")}`
+	layOut(app, app, ONE, opens(ONE))
+	layOut(next, app, TWO, opens(TWO))
+	// Somebody looked just now, so nobody asks the real GitHub.
+	mkdirSync(join(data, "update"))
+	writeFileSync(join(data, "update/found.json"), JSON.stringify({ at: Date.now(), installed: ONE, why: [] }))
+	// It takes the place of the first at its start, so it comes only once that runs.
+	renameSync(next, `${next}.later`)
+	Bun.spawn([join(app, "projectile-committing")], { cwd: home, env: { ...env, BUN_OPTIONS: `--preload=${join(import.meta.dir, "for-tests.ts")}` }, stdio: ["ignore", Bun.file(join(pictures!, "restart.log")), "ignore"], detached: true }).unref()
+	await until("the first version", async () => existsSync(join(home, "opened")))
+	renameSync(`${next}.later`, next)
+	window = await Window.at(join(home, "window.sock"), display)
+}
+const [ONE, TWO] = ["1".repeat(40), "2".repeat(40)]
 
 /** The tracker's records, as the window reads them. */
 async function records(kind: string): Promise<any[]> {
@@ -331,12 +368,33 @@ async function run() {
 		if (new Set(models).size !== 2) throw new Error(`both attempts were ${models[0]}`)
 		for (const [at, id] of models.entries()) await window.see({ text: RIVALS[id], within: `duel-attempt-${"AB"[at]}` })
 	})
+	await step("A new version of the app is ready", async () => {
+		await installed(display)
+		await window.click({ key: `project-${project}` })
+		await window.click({ key: "prompt" })
+		await window.type(DRAFT)
+		await window.see({ text: DRAFT })
+		await window.click({ key: "to-home" })
+		await window.see({ key: "update-restart" })
+	})
+	await step("After the restart it runs, and the draft is there", async () => {
+		await window.click({ key: "update-restart" })
+		await until("the new version", async () => readFileSync(join(home, "opened"), "utf8") === `${ONE}\n${TWO}\n`)
+		window = await until("its window", async () => {
+			const next = await Window.at(join(home, "window.sock"), display)
+			return (await next.all({ text: DRAFT }).catch(() => [])).length > 0 && next
+		})
+		await until("the end of its first start", async () => !existsSync(places(data).first))
+		const now = [places(data).app, places(data).old].map((folder) => built(folder)?.commit)
+		if (now.join() !== `${TWO},${ONE}`) throw new Error(`in use and before it are: ${now.join(", ")}`)
+	})
 }
 
 /** The models of the duel, by their ids. */
 const RIVALS = { heron: "Heron", wagtail: "Wagtail" }
 const DUEL = "Light the harbor"
 const GOAL = "Make the lamp brighter"
+const DRAFT = "This is not sent yet"
 /** The changed line, as an agent reads it. */
 const PLACE = "lamp.txt:3-3"
 const COMMENT = "Even brighter, please."
@@ -414,7 +472,9 @@ async function tidy() {
 		child.kill()
 		await child.exited
 	}
+	for (const pid of teams()) process.kill(Number(pid))
 	endWindow()
+	await until("the end of the teams", async () => teams().length === 0)
 	for (const log of ["server.log", "delivery.log", "tracker.log"]) if (existsSync(join(data, log))) copyFileSync(join(data, log), join(pictures!, log))
 	await Promise.all([model.stop(), github.stop(), pulls.stop(true)])
 	rmSync(home, { recursive: true, force: true })
@@ -433,7 +493,7 @@ async function stopped(signal: string) {
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => void stopped(signal))
 mkdirSync(pictures, { recursive: true })
 // What an earlier run left there. Anything else stays.
-for (const name of readdirSync(pictures)) if (/^(\d\d-.*\.png|stopped\.png|(start|server|delivery|tracker)\.log)$/.test(name)) rmSync(join(pictures, name))
+for (const name of readdirSync(pictures)) if (/^(\d\d-.*\.png|stopped\.png|(start|restart|server|delivery|tracker)\.log)$/.test(name)) rmSync(join(pictures, name))
 let failed = false
 try {
 	prepare()

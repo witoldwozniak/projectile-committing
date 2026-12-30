@@ -189,8 +189,14 @@ fn chat(s: &App) -> El {
     let directory = s.directory(session);
     let foot = match approvals::view(s, session, &directory) {
         Some(request) => request,
-        None if s.writes(session) => text_box::view(s, session),
-        None => projects::thread_foot(s, session),
+        None => {
+            let foot = if s.writes(session) { text_box::view(s, session) } else { projects::thread_foot(s, session) };
+            approvals::after(s, session, foot, |s, session, tx| {
+                if s.writes(session) {
+                    text_box::focus(session, tx);
+                }
+            })
+        }
     };
     let trouble = s.chat_trouble(session).into_iter().enumerate();
     col()

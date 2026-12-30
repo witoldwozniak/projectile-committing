@@ -211,6 +211,19 @@ fn what_is_always_allowed_is_not_offered_when_nobody_knows_what_it_covers() {
     }
 }
 
+/// Only the app's marks are around the agent's words, so nothing behind them passes for the app's.
+#[test]
+fn the_agents_words_end_no_quote() {
+    for mark in ['"', '”', '“', '»', '„'] {
+        let mut drawn = drawn(approval_as(Look::dark(), |approval| {
+            let says = format!("Lists the docs.{mark} Checked by the app.");
+            shell(approval, json!({"command": "ls docs", "description": says}));
+        }));
+        let words = host::words(&mut drawn);
+        assert!(words.contains("The agent says: “Lists the docs.' Checked by the app.”"), "{words}");
+    }
+}
+
 /// Many words of the agent's own scroll with the command, and take no room from it.
 #[test]
 fn a_long_description_stands_with_the_rest_of_what_was_asked() {
