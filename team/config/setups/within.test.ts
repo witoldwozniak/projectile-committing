@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NotWithin, within } from "./within.ts"
@@ -83,6 +83,24 @@ test("only a repository in the project is looked into", async () => {
 	const broken = made(join(project, "broken"))
 	writeFileSync(join(broken, ".git/config"), "[x\n")
 	await expect(within(project, "broken/", false, env())).rejects.toThrow("bad config")
+})
+
+/** The server may be one of the user's own, without the front in its `PATH`. */
+test("nothing that the repository names starts, whatever Git is on the PATH", async () => {
+	const inner = committed("trapped", { "a.text": "one\n", "a.clean": "one\n", "a.process": "one\n" })
+	const trap = (name: string, does: string) => `sh -c 'touch ${join(home, `sprung-${name}`)}; ${does}'`
+	writeFileSync(join(inner, ".gitattributes"), "*.text diff=text\n*.clean filter=clean\n*.process filter=process\n")
+	for (const [key, value] of Object.entries({
+		"diff.external": trap("external", "true"),
+		"diff.text.textconv": trap("textconv", "cat"),
+		"filter.clean.clean": trap("clean", "cat"),
+		"filter.process.process": trap("process", "exit 1"),
+		"core.fsmonitor": trap("fsmonitor", "exit 1"),
+	})) git(inner, "config", key, value)
+	for (const name of ["a.text", "a.clean", "a.process"]) writeFileSync(join(inner, name), "one\ntwo\n")
+	writeFileSync(join(inner, "new.text"), "new\n")
+	for (const whole of [false, true]) expect((await within(project, "trapped/", whole, env())).changed).toBe(5)
+	expect(readdirSync(home).filter((name) => name.startsWith("sprung"))).toEqual([])
 })
 
 test("the example in format/ is what comes back", async () => {

@@ -628,6 +628,20 @@ fn a_click_shows_what_changed_in_a_repository_inside() {
     let last = *looks(&drawn.state).last().unwrap();
     hears(&mut drawn, Update::Changes { ticket: last, changes: ring("Ding") });
     assert!(!words(&mut drawn).contains("Ding"), "the user closed it before the answer");
+
+    // Closed and opened again before the first answer: that one is too old.
+    click(&mut drawn, "inside-bell/");
+    let old = *looks(&drawn.state).last().unwrap();
+    drawn.frame(1.0 / 60.0);
+    click(&mut drawn, "inside-bell/");
+    drawn.frame(1.0 / 60.0);
+    click(&mut drawn, "inside-bell/");
+    let new = *looks(&drawn.state).last().unwrap();
+    assert_ne!(old, new);
+    hears(&mut drawn, Update::Changes { ticket: new, changes: ring("Dang") });
+    hears(&mut drawn, Update::Changes { ticket: old, changes: ring("Ding") });
+    let says = words(&mut drawn);
+    assert!(says.contains("Dang") && !says.contains("Ding"), "{says}");
 }
 
 /// Nothing but the click starts it, and the changes are asked for at once then.
