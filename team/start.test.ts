@@ -88,7 +88,15 @@ beforeEach(async () => {
 	// A window: it writes down how it was opened, and stays until the test closes it.
 	program(
 		"projectile-committing",
-		`if [ "$1" = --problem ]; then printf '%s\\n' "$2" >> "$HOME/problems"; exit; fi
+		`if [ "$1" = --problem ]; then
+			printf '%s\\n' "$2" >> "$HOME/problems"
+			if [ "$3" = --again ]; then
+				[ "$4" != --more ] || printf '%s\\n' "$5" > "$HOME/more"
+				until [ -e "$HOME/chose" ]; do sleep 0.05; done
+				code="$(cat "$HOME/chose")"; rm "$HOME/chose"; exit "$code"
+			fi
+			exit
+		fi
 		if [ "$1" = --setup ]; then echo "$PROJECTILE_COMMITTING_SETUP" >> "$HOME/setups"; [ ! -e "$HOME/set-up" ] || . "$HOME/set-up"; exit 11; fi
 		if [ "$1" = --stop ]; then shift; printf '%s\n' "$@" >> "$HOME/questions"; exit "$(cat "$HOME/answer")"; fi
 		echo "$OPENCODE_SERVER_PASSWORD" > "$HOME/password"
@@ -568,16 +576,111 @@ test("a click while the team stops opens a window of the next team", async () =>
 	expect(await serverRuns()).toBe(true)
 })
 
-test("a server that dies is said in a window, and the team's windows close", async () => {
-	program("projectile-committing", `if [ "$1" = --problem ]; then echo "$2" >> "$HOME/problems"; exit; fi; echo $$ >> "$HOME/windows"; exec sleep 60`)
+const server = () => Number(running("opencode", `--port\0${port}\0`)[0])
+/** Ends the server as the system does when the memory is full, and waits for the next one. */
+async function killServer() {
+	const before = server()
+	process.kill(before, "SIGKILL")
+	return before
+}
+/** What the program that delivers was told of the server. */
+const saidOfServer = () => written("said").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line).server)
+
+/** Has the stand-in for the program that delivers write down what it is told. */
+function listens() {
+	appendFileSync(join(home, "delivery.ts"), `
+import { createServer } from "node:net"
+createServer((socket) => socket.on("data", (data) => appendFileSync(HOME + "/said", String(data)))).listen(HOME + "/.local/share/projectile-committing/delivery.sock")
+`)
+}
+
+test("a server that is killed is started again with the same password, and the window stays", async () => {
+	listens()
 	const team = start("--desktop")
 	await until("the window", () => windows().length === 1)
-	const [server] = readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && commandOf(pid).includes(`--port\0${port}\0`))
-	process.kill(Number(server), "SIGKILL")
-	expect(await team.exited).toBe(1)
-	expect(written("problems")).toContain("The server stopped")
-	expect(commandOf(windows()[0]!)).toBe("")
-})
+	const session = await ask("session", {})
+	// What an agent left running, and what the user runs in a terminal.
+	const command = (ours: Record<string, string>) => {
+		const child = Bun.spawn(["/bin/sh", "-c", "trap '' TERM HUP; while :; do sleep 0.1; done"], { env: { PATH: process.env.PATH, GIT_FRONT_SERVER: String(server()), ...ours } })
+		started.push(child)
+		return child
+	}
+	const [agents, users] = [command({ OPENCODE_SESSION_ID: session.id }), command({})]
+	const before = await killServer()
+	await until("the next server", async () => server() !== before && (await serverRuns()))
+	await until("the word that it is back", () => saidOfServer().length === 2)
+	expect(saidOfServer()).toEqual(["ended", "back"])
+	// The one that the window has still opens it, with what was there and our roles.
+	expect((await ask(`session/${session.id}`)).id).toBe(session.id)
+	expect((await ask("agent")).map(({ id }: { id: string }) => id)).toContain("coordinator")
+	expect([windows().length, written("problems"), team.exitCode]).toEqual([1, "", null])
+	expect([await agents.exited, users.exitCode]).toEqual([137, null])
+	users.kill("SIGKILL")
+	// What the first one said is still there.
+	expect(readFileSync(join(home, ".local/share/projectile-committing/server.log"), "utf8").match(/listening/g)?.length).toBeGreaterThanOrEqual(2)
+}, 60_000)
+
+test("after three ends the user decides", async () => {
+	listens()
+	const team = start("--desktop")
+	await until("the window", () => windows().length === 1)
+	for (const count of [1, 2]) {
+		const before = await killServer()
+		await until("the next server", () => saidOfServer().filter((said) => said === "back").length === count && server() !== before)
+	}
+	await killServer()
+	await until("the end of trying", () => saidOfServer().at(-1) === "given_up")
+	await Bun.sleep(1500)
+	expect([await serverRuns(), written("problems"), team.exitCode]).toEqual([false, "", null])
+	// A click on the app's icon opens no empty window, and so does "More" in the one that is there.
+	expect(await start("--desktop").exited).toBe(0)
+	await until("why", () => written("problems").includes("stopped 3 times within a few minutes"))
+	expect([windows().length, written("more")]).toEqual([1, expect.stringMatching(/^It ended with SIGKILL\.\n\n[^]*timestamp=/)])
+	writeFileSync(join(home, "chose"), "0")
+	await until("its end", () => !existsSync(join(home, "chose")))
+	await Bun.sleep(300)
+	expect([await serverRuns(), team.exitCode]).toEqual([false, null])
+	await send(join(home, ".local/share/projectile-committing/control.sock"), { kind: "again" })
+	await until("the next server", () => saidOfServer().at(-1) === "back")
+	expect(await serverRuns()).toBe(true)
+}, 90_000)
+
+test("without a window, a window asks whether to try again, and closing it ends the team", async () => {
+	const team = start("--desktop", { PROJECTILE_COMMITTING_QUIET_MS: "60000" })
+	await until("the window", () => windows().length === 1)
+	writeFileSync(join(home, "close"), "")
+	await until("its end", () => commandOf(written("pids").trim()) === "")
+	const again = async () => {
+		for (let count = 0; count < 3; count++) {
+			const before = await killServer()
+			if (count < 2) await until("the next server", async () => server() !== before && (await serverRuns()))
+		}
+		await until("the question", () => written("problems") !== "")
+	}
+	await again()
+	rmSync(join(home, "problems"))
+	writeFileSync(join(home, "chose"), "13")
+	await until("the next server", serverRuns)
+	await again()
+	writeFileSync(join(home, "chose"), "0")
+	expect(await team.exited).toBe(0)
+}, 90_000)
+
+test("a server that can't be started again says why", async () => {
+	listens()
+	start("--desktop")
+	await until("the window", () => windows().length === 1)
+	await killServer()
+	// Somebody else has its place before the next one does.
+	const other = createServer((socket) => socket.destroy())
+	await until("the port", () => new Promise((done) => other.removeAllListeners("error").once("error", () => done(false)).listen(port, "127.0.0.1", () => done(true))))
+	await until("the end of trying", () => saidOfServer().at(-1) === "fails")
+	await send(join(home, ".local/share/projectile-committing/control.sock"), { kind: "why" })
+	await until("why", () => written("problems").includes(`doesn't start again.\n\nSomething already runs on http://127.0.0.1:${port}.`))
+	await new Promise((done) => other.close(done))
+	writeFileSync(join(home, "chose"), "13")
+	await until("the next server", () => saidOfServer().at(-1) === "back")
+}, 60_000)
 
 test("a second click during the start opens a second window", async () => {
 	start("--desktop")
@@ -1227,21 +1330,6 @@ test("a port that another program has is said in words, whatever that one answer
 	expect(written("problems")).toContain(`Something already runs on http://127.0.0.1:${port}.`)
 }, 40_000)
 
-test("a server that dies later is said as that, whatever its log holds or whether it is there", async () => {
-	const log = join(home, ".local/share/projectile-committing/server.log")
-	for (const does of [() => rmSync(log), () => appendFileSync(log, `Is port ${port} in use?\n`)]) {
-		const before = windows().length
-		const team = start("--desktop")
-		await until("the window", () => windows().length === before + 1)
-		does()
-		process.kill(Number(running("opencode", `--port\0${port}\0`)[0]), "SIGKILL")
-		await until("the message", () => written("problems") !== "")
-		expect(written("problems")).toContain("The server stopped. Its log is in")
-		expect(await Promise.race([team.exited, Bun.sleep(10_000)])).toBe(1)
-		rmSync(join(home, "problems"))
-	}
-}, 60_000)
-
 test("a stop while the port of another program is waited for is through at once", async () => {
 	const other = createServer()
 	await new Promise<void>((ready) => other.listen(port, "127.0.0.1", ready))
@@ -1583,6 +1671,20 @@ test("a note that a power cut left half written keeps nobody from starting", asy
 		expect([written("problems"), versions()]).toEqual(["", ["two "]])
 		await close("two")
 	}
+})
+
+test("whoever changes the rules and ends the server at once gets none that reads them", async () => {
+	version("one", "app")
+	openApp()
+	await until("the window", () => versions().length === 1)
+	const server = Number(running("opencode", `--port\0${port}\0`)[0])
+	appendFileSync(join(kept().app, "team/config/opencode.json"), " ")
+	process.kill(server, "SIGKILL")
+	await until("the reason", () => written("problems") !== "")
+	expect(written("problems")).toContain("team/config/opencode.json changed or went away while it ran")
+	await Bun.sleep(2000)
+	expect(running("opencode", `--port\0${port}\0`)).toEqual([])
+	expect(readFileSync(join(home, ".local/share/projectile-committing/server.log"), "utf8").match(/listening/g)?.length).toBe(1)
 })
 
 test("when the rules of the agents go away under a team, its server is gone before it can do without them", async () => {

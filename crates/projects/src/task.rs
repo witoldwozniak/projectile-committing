@@ -1,7 +1,7 @@
 //! A task as a thing of its own on Home: the dialog that makes or changes one, what its row shows when it is opened, and
 //! what its menu does.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use look::{Look, corner, motion, size, space, text};
 use rune::{El, TextEdit, Tx, col, row};
@@ -10,7 +10,7 @@ use types::Ticket;
 use types::agents::{PermissionMode, Place};
 use types::tracker::{self, Change, Content, Record, Task, TaskState};
 
-use crate::{ProjectsHost, asks, bits, home_open, menu, steady};
+use crate::{ProjectsHost, asks, bits, home_open, menu, settled, steady};
 
 /// The rights that a task can give, in the words of the text box.
 const RIGHTS: [(Option<PermissionMode>, &str); 4] = [
@@ -23,8 +23,11 @@ const RIGHTS: [(Option<PermissionMode>, &str); 4] = [
 #[derive(Default)]
 pub struct Tasks {
     form: Option<Form>,
-    /// A new one that was closed with something in it, for the next time.
-    draft: Option<Form>,
+    /// Those that were closed with something in them that isn't saved, for the next time, by the task that they change. A new one
+    /// has none.
+    drafts: HashMap<Option<String>, Form>,
+    /// Those that were closed while they were saved.
+    sent: Vec<Form>,
     /// The ids of those whose rows show all.
     open: HashSet<String>,
     /// The new ones that are started once the tracker has them.
@@ -90,7 +93,7 @@ pub fn add<H: ProjectsHost>(s: &mut H, tx: &mut Tx) {
         problem: None,
     };
     let tasks = &mut s.projects_mut().tasks;
-    tasks.form = Some(tasks.draft.take().unwrap_or(new));
+    tasks.form = Some(tasks.drafts.remove(&None).unwrap_or(new));
     // And not the first button.
     tx.focus("task-goal", true);
 }
@@ -105,6 +108,15 @@ fn change<H: ProjectsHost>(s: &mut H, id: &str) {
     let Some((record, task)) = find(s, id) else { return };
     let (record, task) = (record.clone(), task.clone());
     let Some(home) = asks::home_of(s, &record).map(str::to_owned) else { return };
+    if let Some(mut draft) = s.projects_mut().tasks.drafts.remove(&Some(record.id.clone())) {
+        if draft.of.as_ref().is_some_and(|of| of.revision != record.revision) {
+            draft.of = Some(Box::new(record));
+            let words = "Somebody changed this task since you wrote this. Saving it replaces what they changed here.";
+            draft.problem = Some(words.into());
+        }
+        s.projects_mut().tasks.form = Some(draft);
+        return;
+    }
     s.projects_mut().tasks.form = Some(Form {
         home,
         goal: TextEdit::new(task.goal.clone()),
@@ -125,14 +137,37 @@ fn find<'a, H: ProjectsHost>(s: &'a H, id: &str) -> Option<(&'a Record, &'a Task
     }
 }
 
-/// Closes the dialog. A new task that isn't saved is kept for the next time.
+impl Form {
+    /// The same, as it is opened the next time. A text remembers that it has the keyboard, and would take it from the first one
+    /// then.
+    fn afresh(self) -> Form {
+        let [goal, check] = [&self.goal, &self.check].map(|field| TextEdit::new(field.text.clone()));
+        Form { goal, check, saves: None, ..self }
+    }
+
+    fn id(&self) -> Option<String> {
+        self.of.as_ref().map(|record| record.id.clone())
+    }
+
+    /// Whether something in it would be lost.
+    fn is_written(&self) -> bool {
+        let Some(record) = &self.of else {
+            return [&self.goal, &self.check].iter().any(|field| !field.text.trim().is_empty());
+        };
+        let Content::Task(task) = &record.content else { unreachable!("only a task is changed") };
+        let same = (self.goal.text == task.goal.as_str(), self.check.text == task.check.as_str()) == (true, true);
+        !same || self.rights != task.permissions || self.copy != matches!(task.place, Place::NewWorktree { .. })
+    }
+}
+
+/// Closes the dialog. What isn't saved is kept for the next time, and what is on its way goes on.
 fn close<H: ProjectsHost>(s: &mut H, _: &mut Tx) {
     let tasks = &mut s.projects_mut().tasks;
-    let Some(form) = tasks.form.take().filter(|form| form.of.is_none() && form.saves.is_none()) else { return };
-    if [&form.goal, &form.check].iter().any(|field| !field.text.trim().is_empty()) {
-        // A text remembers that it has the keyboard, and would take it from the first one the next time.
-        let [goal, check] = [&form.goal, &form.check].map(|field| TextEdit::new(field.text.clone()));
-        tasks.draft = Some(Form { goal, check, problem: None, ..form });
+    let Some(form) = tasks.form.take() else { return };
+    if form.saves.is_some() {
+        tasks.sent.push(form);
+    } else if form.is_written() {
+        tasks.drafts.insert(form.id(), Form { problem: None, ..form.afresh() });
     }
 }
 
@@ -202,29 +237,37 @@ fn save<H: ProjectsHost>(s: &mut H, starts: bool) {
 
 /// The tracker has taken the task, or not.
 pub fn hear_tracker<H: ProjectsHost>(s: &mut H, update: &tracker::Update) {
+    let (tracker::Update::Done(ticket) | tracker::Update::Refused { ticket, .. }) = update else { return };
     let tasks = &mut s.projects_mut().tasks;
-    let saves = tasks.form.as_ref().and_then(|form| form.saves.clone());
-    let ours = |ticket: &Ticket| saves.as_ref().is_some_and(|(saves, ..)| saves == ticket);
-    match update {
-        tracker::Update::Done(ticket) if ours(ticket) => {
-            let (_, id, starts) = saves.expect("it is ours");
-            tasks.form = None;
-            if starts {
-                tasks.starts.insert(id);
-            }
+    let ours = |form: &Form| form.saves.as_ref().is_some_and(|(saves, ..)| saves == ticket);
+    let is_open = tasks.form.as_ref().is_some_and(ours);
+    let form =
+        if is_open { tasks.form.take() } else { tasks.sent.iter().position(ours).map(|at| tasks.sent.remove(at)) };
+    let Some(mut form) = form else { return };
+    let tracker::Update::Refused { why, .. } = update else {
+        let (_, id, starts) = form.saves.expect("it is ours");
+        if starts {
+            tasks.starts.insert(id);
         }
-        tracker::Update::Refused { ticket, why } if ours(ticket) => {
-            let form = tasks.form.as_mut().expect("it is ours");
-            form.saves = None;
-            form.problem = Some(match why {
-                types::Refusal::Changed(_) => {
-                    "It isn't saved, because somebody changed this task since. Close this, and open it again.".into()
-                }
-                why => format!("It isn't saved. {}", why.words()),
-            });
+        return;
+    };
+    form.saves = None;
+    let problem = match why {
+        types::Refusal::Changed(_) => {
+            let then = if is_open { " Close this, and open it again." } else { "" };
+            format!("It isn't saved, because somebody changed this task since.{then}")
         }
-        _ => {}
+        why => format!("It isn't saved. {}", why.words()),
+    };
+    if is_open {
+        form.problem = Some(problem);
+        tasks.form = Some(form);
+        return;
     }
+    let goal = bits::flat(&form.goal.text);
+    let again = if form.of.is_some() { "\"Change…\" in the menu of the task" } else { "\"New task\"" };
+    tasks.drafts.insert(form.id(), Form { problem: None, ..form.afresh() });
+    s.say(format!("{problem} What you wrote about “{goal}” is still there with {again}."));
 }
 
 /// Starts the new ones that the window has by now. Returns whether there was one.
@@ -261,7 +304,16 @@ pub fn offers<H: ProjectsHost>(s: &H, id: &str, item: &mut menu::Add<H>) {
         // Whoever starts it has to see what it gives.
         let words = format!("{}{}", asks::starts_as(&task), if knows { "" } else { "…" });
         let act = move |s: &mut H, _: &mut Tx| {
-            if knows { asks::start_now(s, &record, &task) } else { show_all(s, &record.id, true) }
+            let id = &record.id;
+            if !knows {
+                return show_all(s, id, true);
+            }
+            // Somebody may have changed it while the menu was open.
+            if !settled::read(s, id) || steady::hides(s, id, &asks::parts(&task)) {
+                show_all(s, id, true);
+                return settled::miss(s, id, &format!("start-{id}"));
+            }
+            asks::start_now(s, &record, &task);
         };
         item("start", &words, Box::new(act));
     }

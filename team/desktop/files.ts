@@ -11,6 +11,7 @@ export const START = [
 	"control.ts",
 	"front/front.ts",
 	"front/git",
+	"left.ts",
 	"terminals.ts",
 	"home.ts",
 	"problem.ts",

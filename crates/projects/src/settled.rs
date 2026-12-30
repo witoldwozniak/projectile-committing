@@ -13,10 +13,13 @@ use crate::{ProjectsHost, steady};
 /// How long it is said that a click didn't count, in seconds.
 const SAYS: f64 = 3.0;
 
+const SOON: f64 = motion::TOO_SOON.as_secs_f64();
+
 #[derive(Default)]
 pub struct Settled {
-    /// When each button came to its place in the window, by its key and on the window's clock.
-    moved: HashMap<String, f64>,
+    /// When each button came to its place in the window, on the window's clock, and how long it has to stand there until a click
+    /// counts. By its key.
+    moved: HashMap<String, (f64, f64)>,
     /// Which button stood last for each task, by its key.
     was: HashMap<String, String>,
     /// The revision of each task, and when it got another one.
@@ -54,9 +57,11 @@ fn follows<H: ProjectsHost>(button: El, key: String, of: Option<String>) -> El {
         let clock = s.clock();
         let Settled { moved, was, .. } = &mut s.projects_mut().settled;
         let other = of.as_ref().and_then(|of| was.insert(of.clone(), key.clone())).is_some_and(|was| was != key);
-        let from = if other { clock + motion::TOO_SOON.as_secs_f64() } else { clock };
-        moved.retain(|_, at| clock - *at < motion::TOO_SOON.as_secs_f64());
-        moved.insert(key.clone(), from);
+        moved.retain(|_, (at, needs)| clock - *at < *needs);
+        // One that only moves on while it is new needs as long as before.
+        let before = moved.get(&key).map(|(_, needs)| *needs);
+        let needs = if other { 2.0 * SOON } else { before.unwrap_or(SOON) };
+        moved.insert(key.clone(), (clock, needs));
         // Nothing is drawn differently for it.
         tx.live_only();
     })
@@ -89,18 +94,15 @@ pub fn poll<H: ProjectsHost>(s: &mut H, tx: &mut Tx) -> bool {
     true
 }
 
-fn long_ago<H: ProjectsHost>(s: &H, since: Option<f64>) -> bool {
-    since.is_none_or(|since| s.clock() - since >= motion::TOO_SOON.as_secs_f64())
-}
-
 /// Whether the button with this key, which [`follow`] follows, has stood where it is for a moment.
 pub fn settled<H: ProjectsHost>(s: &H, button: &str) -> bool {
-    long_ago(s, s.projects().settled.moved.get(button).copied())
+    s.projects().settled.moved.get(button).is_none_or(|(at, needs)| s.clock() - at >= *needs)
 }
 
 /// Whether what the task `id` says has been there for a moment. For a button that agrees to it.
 pub fn read<H: ProjectsHost>(s: &H, id: &str) -> bool {
-    long_ago(s, s.projects().settled.revisions.get(id).and_then(|(_, since)| *since))
+    let since = s.projects().settled.revisions.get(id).and_then(|(_, since)| *since);
+    since.is_none_or(|since| s.clock() - since >= SOON)
 }
 
 /// A click on `button`, which belongs to `of`, a note or a task, came too soon to be meant for it. It is said there. Whoever
@@ -109,7 +111,8 @@ pub fn miss<H: ProjectsHost>(s: &mut H, of: &str, button: &str) {
     let clock = s.clock();
     let settled = &mut s.projects_mut().settled;
     settled.missed = Some((of.to_owned(), clock));
-    settled.moved.insert(button.to_owned(), clock);
+    let needs = settled.moved.get(button).map_or(SOON, |(_, needs)| *needs);
+    settled.moved.insert(button.to_owned(), (clock, needs));
     steady::free(s, of);
 }
 

@@ -381,7 +381,7 @@ fn ask<H: ProjectsHost>(s: &mut H, home: &str) {
         return s.say(why);
     }
     let Some(session) = coordinator(s, home).map(str::to_owned) else {
-        return s.say("This project has no conversation with a coordinator any more.".into());
+        return s.say("This project has no channel with a Coordinator any more.".into());
     };
     let asked = Asked { at: s.now(), message: None, problem: None };
     let asks = &mut s.projects_mut().asks;

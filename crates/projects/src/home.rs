@@ -156,7 +156,7 @@ fn project<'a, H: ProjectsHost>(s: &'a H, home: &str, sum: Sum, goings: &Goings<
     }
     let named = pressing(s, home, goings);
     let none = named.is_empty().then(|| {
-        let words = if s.store().is_loading(home) { "Loading\u{2026}" } else { "No conversations yet" };
+        let words = if s.store().is_loading(home) { "Loading\u{2026}" } else { "No channels yet" };
         row().px(space::S).child(bits::note(look, words))
     });
     let rows = named.into_iter().take(NAMED).map(|(id, state)| {
@@ -334,7 +334,8 @@ fn tasks<H: ProjectsHost>(s: &H) -> Option<El> {
             .children(result.map(|words| bits::note(look, words).truncate().shrink_by(2.0).min_w(0.0)))
             .child(spacer())
             .child(rune::text(words).font(text::SMALL).color(color).nowrap())
-            .children(stops.then(|| asks::stop(s, record, task)))
+            // With both, nothing of the title would be left there. The menu has it too.
+            .children((stops && !(starts && is_narrow())).then(|| asks::stop(s, record, task)))
             .children(ready.then(|| asks::start(s, record, task)))
             .children((starts && !ready).then(|| asks::look_first(s, record, task)))
             .child(more::<H>(look, record, &task.goal));
@@ -554,7 +555,7 @@ fn reminders<H: ProjectsHost>(s: &H) -> Option<El> {
             content: Content::Reminder(Reminder { done: true, ..(*reminder).clone() }),
             revision: record.revision,
         };
-        let button = look::icon_button(look, &format!("done-{}", record.id), "Done", &bits::PUT_AWAY);
+        let button = look::icon_button(look, &format!("done-{}", record.id), "Done", &bits::DONE);
         let done = goes_away::<H>(button, format!("done-{}", record.id), &record.id, done);
         let due = reminder.at <= s.now();
         let words = bits::when(s.now(), reminder.at);

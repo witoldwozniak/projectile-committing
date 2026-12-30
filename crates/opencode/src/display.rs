@@ -89,7 +89,7 @@ fn lane_of(rpc: &'static str, server: Server, answers: Sender<Answer>, waker: Wa
     async_queue(rpc, move |question: Question| {
         let (server, answers, waker) = (server.clone(), answers.clone(), waker.clone());
         async move {
-            let answer = put(rpc, &server, &question).await.map_err(|error| refusal(&error));
+            let answer = put(rpc, &server, &question).await.map_err(|error| refusal(&error, &question.directory));
             // Nobody listens any more once the window is closed.
             if answers.send(Answer { ticket: question.ticket, about: question.about, answer }).is_err() {
                 return ControlFlow::Break(());
@@ -123,8 +123,11 @@ pub fn is_unavailable(error: &WireError) -> bool {
     message.starts_with("RPC is unavailable")
 }
 
-pub(crate) fn refusal(error: &WireError) -> DisplayRefusal {
+pub(crate) fn refusal(error: &WireError, directory: &str) -> DisplayRefusal {
     match &error.kind {
+        _ if guard::is_folder_gone(error) => {
+            DisplayRefusal::Refused(format!("The folder {directory} isn't there any more."))
+        }
         // An OpenCode too old for plugins like it answers 404.
         WireKind::Status { status: 404, .. } => DisplayRefusal::NoPlugin,
         _ if is_unavailable(error) => DisplayRefusal::NoPlugin,
@@ -151,11 +154,20 @@ mod tests {
     fn a_server_without_the_plugin_is_told_from_a_plugin_that_refuses() {
         let unavailable = format!("RPC is unavailable: {RPC}");
         for error in [refused(404, "Not found"), refused(400, &unavailable)] {
-            assert_eq!(refusal(&error), DisplayRefusal::NoPlugin);
+            assert_eq!(refusal(&error, "/work"), DisplayRefusal::NoPlugin);
         }
         let no = "There is no file gone.md.";
-        assert_eq!(refusal(&refused(400, no)), DisplayRefusal::Refused(no.into()));
-        assert!(matches!(refusal(&refused(500, "broken")), DisplayRefusal::Failed(_)));
+        assert_eq!(refusal(&refused(400, no), "/work"), DisplayRefusal::Refused(no.into()));
+        assert!(matches!(refusal(&refused(500, "broken"), "/work"), DisplayRefusal::Failed(_)));
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_is_no_server_without_the_plugin() {
+        let mut error = refused(404, "Location not found: /work/gone");
+        let WireKind::Status { tag, .. } = &mut error.kind else { unreachable!("it was made as one") };
+        *tag = Some("LocationNotFoundError".into());
+        let words = "The folder /work/gone isn't there any more.";
+        assert_eq!(refusal(&error, "/work/gone"), DisplayRefusal::Refused(words.into()));
     }
 
     #[test]
