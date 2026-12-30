@@ -1772,7 +1772,7 @@ fn nothing_runs_out_of_a_narrow_window() {
     first.store.waits = types::Waits::Known;
     for mut home in [start(Look::dark()), first] {
         home.store.records.offline = Some("The work tracker isn't running, and starting it took too long.".into());
-        let mut home = drawn_in(home, (600.0, 900.0));
+        let mut home = drawn_in(home, (320.0, 900.0));
         settle(&mut home);
         let all = home.elements();
         let words =
@@ -2242,7 +2242,7 @@ fn home_says_that_a_task_may_wait_while_the_tracker_is_away() {
         let nothing = said.lines().any(|line| line == "Nothing.");
         let icon = says(&drawn, "Home").concat();
         assert_eq!(icon == "Home", nothing, "the number is as sure as the list: {icon}");
-        (nothing, said.contains("Looking for tasks"), said.contains("the tasks can't be read. It stopped."))
+        (nothing, said.contains("Looking for tasks"), said.contains("the tasks can't be read right now."))
     };
     let away = || Tracked::Offline("It stopped.".into());
     assert_eq!(quiet(&[]), (false, true, false));
