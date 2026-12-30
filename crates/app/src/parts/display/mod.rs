@@ -20,7 +20,8 @@ pub use editors::{presented, presenting, shows_itself};
 
 #[derive(Default)]
 pub struct Part {
-    pub state: State,
+    /// Boxed, because it is large and the window's state is moved as one piece.
+    pub state: Box<State>,
     pub editors: editors::Part,
     /// The size of the window's content, when the display was in the last frame.
     pub window: Cell<Option<[f32; 2]>>,
@@ -96,6 +97,9 @@ impl DisplayHost for App {
     }
     fn left(&self, directory: &str) -> Vec<String> {
         editors::left(self, directory)
+    }
+    fn is_unsaved(&self, directory: &str, path: &str) -> bool {
+        editors::is_unsaved(self, directory, path)
     }
     fn own_pages(&self) -> Vec<OwnPage> {
         editors::pages(self)

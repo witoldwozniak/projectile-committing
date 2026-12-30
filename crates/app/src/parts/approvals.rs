@@ -142,10 +142,15 @@ pub fn request(s: &App, session: &str) -> Option<El> {
     approvals::view(s, session, s.directory_of(session).unwrap_or_default())
 }
 
+/// What the threads of `session` wait for, above its text box.
+pub fn threads(s: &App, session: &str) -> Option<El> {
+    approvals::threads(s, session, s.directory_of(session).unwrap_or_default())
+}
+
 /// What to say when a question waits whose every field is of a kind OpenCode's client leaves out, such as a link to open.
 pub fn trouble(s: &App, session: &str) -> Option<String> {
     let empty = |request: &&Request| matches!(&request.ask, Ask::Questions(Questions { questions, .. }) if questions.is_empty());
-    let waits = approvals::waiting(s, session, s.directory_of(session).unwrap_or_default());
+    let waits = approvals::all(s, session, s.directory_of(session).unwrap_or_default());
     let words = "An agent asks for something this app can't show, and waits. Answer it in OpenCode's own app.";
     // One that a duel holds back comes by itself, and that app would name the model.
     let held = |request: &&Request| types::blind::held(request).is_some();

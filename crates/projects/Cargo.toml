@@ -12,4 +12,5 @@ serde_json.workspace = true
 host.workspace = true
 look.workspace = true
 rune.workspace = true
+rune-kit.workspace = true
 types.workspace = true

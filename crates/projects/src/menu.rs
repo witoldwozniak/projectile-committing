@@ -7,7 +7,7 @@ use rune::{Align, El, HasPopup, Key, ScrollSpec, Side, TextEdit, Tx, col};
 use crate::doing::{is_away, rests};
 use crate::kept::{Dragged, Item, Target};
 use crate::rename::{self, At};
-use crate::{ProjectsHost, bits, channels, general, keep, list, settings, strip};
+use crate::{ProjectsHost, bits, channels, general, keep, list, settings, strip, task};
 
 /// What a menu is about.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +22,10 @@ pub enum Of {
     Channel(String),
     /// What new threads start with, in the project in this folder or in all.
     Model(Option<String>),
+    /// A task, by its id.
+    Task(String),
+    /// Whether to delete that task.
+    Remove(String),
 }
 
 pub struct Menu {
@@ -104,7 +108,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             }
             let folder = home.clone();
             let act = move |s: &mut H, tx: &mut Tx| s.go(Place::Setup(Some(folder.clone())), tx);
-            item("setup", "What agents have to work with", Box::new(act));
+            item("setup", "Environment", Box::new(act));
             let muted = s.settings().muted.contains(home);
             let folder = home.clone();
             let words = if muted { "Speak up again" } else { "Mute" };
@@ -206,6 +210,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
                 item("put", if away { "Restore" } else { "Archive" }, act);
             }
         }
+        Of::Task(id) => task::offers(s, id, &mut item),
+        Of::Remove(id) => task::asks_to_remove(s, id, &mut item),
         Of::Model(home) => {
             for (at, (words, choice)) in settings::offers(s, home.as_ref()).into_iter().enumerate() {
                 let home = home.clone();
@@ -273,8 +279,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
 }
 
 /// What a row of the menu does.
-type Act<H> = Box<dyn Fn(&mut H, &mut Tx)>;
-type Add<'a, H> = dyn FnMut(&str, &str, Act<H>) + 'a;
+pub(crate) type Act<H> = Box<dyn Fn(&mut H, &mut Tx)>;
+pub(crate) type Add<'a, H> = dyn FnMut(&str, &str, Act<H>) + 'a;
 
 fn moves<H: ProjectsHost>(item: &mut Add<H>, what: &Dragged, at: usize, spots: &[Item]) {
     if at > 0 {

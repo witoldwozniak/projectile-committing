@@ -15,6 +15,8 @@ export const START = [
 	"terminals.ts",
 	"home.ts",
 	"problem.ts",
+	"room.ts",
+	"starting.ts",
 	"repository.ts",
 	"rules.ts",
 	"needs.ts",

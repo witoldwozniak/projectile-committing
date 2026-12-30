@@ -11,24 +11,26 @@
 //! - **A page of another part of this app**, such as an editor, has a profile of its own that ends with it. Its address
 //!   holds a secret, so it isn't said, stored or sent anywhere.
 
+use rune::time::{SystemTime, UNIX_EPOCH};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
 
-use browser_pane::prompts::PermissionDecision;
-use browser_pane::protocol::RemoteProxyConfig;
+use browser_pane::prompts::{DialogGate, PermissionDecision};
+use browser_pane::protocol::{DialogKind, RemoteProxyConfig};
 use browser_pane::{BrowserHost, BrowserTab, ContextKind, EmbedKeyOutcome, EngineStatus};
 use look::{Look, space, text};
-use rune::{El, FileDialogOptions, Ime, Key, KeyEvent, TextEdit, Tx, Waker, col, row};
+use rune::{El, FileDialogOptions, Ime, Key, KeyEvent, ScrollSpec, TextEdit, Tx, Waker, col, row};
 use rune_kit::TextInput;
 use rune_theme_opencode::icons;
 use serde_json::{Value, json};
 use types::agents::DisplayRefusal;
 use types::{Command, Item, Profile, Ticket};
 
+use crate::canvas::Ask;
 use crate::files::{self, Id};
 use crate::gate::{self, Asks, Content, Gate, May};
 use crate::kind::Kind;
-use crate::{DisplayHost, Focus, Seen, State, frame, offers, opened};
+use crate::{DisplayHost, Focus, Seen, State, frame, offers, opened, shortcuts};
 
 /// The browser and the user's sign-ins are in `~/.local/state` under this name.
 pub const HOME: &str = "projectile-committing";
@@ -41,6 +43,8 @@ pub struct Web {
     /// The tabs with a page of the user's that the user opened in this window. Any other waits for a click, whoever put it
     /// on the display.
     allowed: HashSet<(String, String)>,
+    /// The session and the tab of the page that opened another one last, until that one is there.
+    opens: Option<(String, String)>,
     /// Counts the pages of the project, for a name that no two have.
     count: u64,
     /// What the user chose for pages of the project, where it isn't what the page itself suggests.
@@ -80,6 +84,18 @@ struct Open {
     /// The address field. It follows the page unless the user types in it.
     address: TextEdit,
     typing: bool,
+    /// The answer that is typed to the question of the page with this number.
+    reply: Option<(u64, TextEdit)>,
+    /// The user closes its tab.
+    closes: Option<Closes>,
+    /// The tab of the page that opened it, in the same session.
+    opener: Option<String>,
+    /// The number of what [`TELLS_ITS_END`] asked such a page.
+    ends: Option<u64>,
+    /// The question with a field that it asks, by its number.
+    asked: Option<u64>,
+    /// The number of what [`IS_THERE`] asked it.
+    comes: Option<u64>,
     /// What stands in the field was entered, and no page of the web has that address.
     is_wrong: bool,
     /// For a file: which content it has.
@@ -93,6 +109,55 @@ struct Open {
     /// For a page of another part: whether it was still loading when it was told to stay ([`STAYS`]).
     stays: Option<bool>,
 }
+
+/// Waits until a page that another one opened closes itself. The engine opens it like any page, and such a one can't.
+const TELLS_ITS_END: &str = "new Promise((ends) => { window.close = () => ends(true); })";
+
+/// Waits until one can type in a page, which is before its last picture. Says when the page began, in milliseconds since 1970.
+const IS_THERE: &str = "new Promise((is) => {
+    const says = () => is(location.protocol === 'about:' ? 0 : performance.timeOrigin);
+    if (document.readyState === 'loading') addEventListener('DOMContentLoaded', says); else says();
+})";
+
+/// Between "×" and the end of a page.
+enum Closes {
+    /// It was asked whether something in it isn't saved: the number of that question, and until when it can answer.
+    Asked(u64, f64),
+    /// It says so.
+    Unsaved,
+    /// It didn't answer. The question may still be answered.
+    Hangs(u64),
+}
+
+/// So many seconds a page has to answer.
+const ANSWERS: f64 = 2.0;
+
+/// Goes to `address` in place of the page. One that stands still at a question of its own never gets there, so the browser gives
+/// the tab a new page. That one can't go back.
+fn leave_for(host: &mut BrowserHost, open: &mut Open, address: &str) {
+    let tab = host.tab(open.id).filter(|tab| {
+        let asked = tab.prompts.dialog.open();
+        matches!(open.closes, Some(Closes::Hangs(_))) || asked.is_some_and(|asked| asked.kind != DialogKind::Leave)
+    });
+    let old = tab.map(|tab| {
+        let asked = tab.prompts.dialog.open().map(|asked| asked.id);
+        (tab.context.clone(), tab.prompts.agent_driven, asked)
+    });
+    let Some((context, is_agents, asked)) = old else { return host.navigate(open.id, address) };
+    // The whole browser stands still while a question waits, and nobody could answer it once its page is gone.
+    if let Some(asked) = asked {
+        host.answer_dialog(open.id, asked, false, String::new(), true);
+    }
+    // First the new one: without any page the browser ends.
+    let new = host.open_tab_with_context(address, Vec::new(), context, false, is_agents);
+    host.close_tab(std::mem::replace(&mut open.id, new));
+    (open.closes, open.reply) = (None, None);
+}
+
+/// Asks a page what a browser asks it before it closes: whether the user would lose something.
+const WOULD_ASK: &str = "(() => { const asked = document.createEvent('BeforeUnloadEvent');
+asked.initEvent('beforeunload', false, true); window.dispatchEvent(asked);
+return asked.defaultPrevented || !!asked.returnValue; })()";
 
 /// A file that a page of the project waits for.
 struct Beside {
@@ -207,6 +272,10 @@ impl Web {
 
     fn close(&mut self, page: &Page) {
         let Some(open) = self.pages.remove(page) else { return };
+        let asked = self.host_mut().tab(open.id).and_then(|tab| tab.prompts.dialog.open()).map(|asked| asked.id);
+        if let Some(asked) = asked {
+            self.host_mut().answer_dialog(open.id, asked, false, String::new(), true);
+        }
         self.host_mut().close_tab(open.id);
         if let Some((_, count)) = open.gate {
             self.host_mut().drop_context(ContextKind::RemoteServer { server_id: alone(count), proxy: None });
@@ -274,6 +343,10 @@ fn alone(count: u64) -> String {
 
 /// What the user typed as the address of a page. `None`: it's no page of the web.
 pub fn address(words: &str) -> Option<String> {
+    // It would go to a search engine as words, with the password.
+    if offers::names_somebody(words) {
+        return None;
+    }
     let address = browser_pane::resolve_address(words);
     browser_pane::allowed_destination(&address, &[]).then_some(address)
 }
@@ -360,6 +433,8 @@ pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], tx: &mut Tx) -> bool {
     clipboard(s, tx);
     asks(s, tx);
     links(s, tx);
+    changed |= closes(s, tx);
+    to_question(s, tx);
     addresses(s);
     changed
 }
@@ -382,7 +457,7 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
     }
     let host = web.host.get_or_insert_with(|| {
         // Without this it would share its folder, and so the sign-ins, with OpenCode's own app.
-        if let Some(home) = rune::dirs::AppDirs::new(HOME) {
+        if let Some(home) = crate::engine::home() {
             browser_pane::installer::set_home(home);
         }
         let mut host = BrowserHost::new();
@@ -421,6 +496,15 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
         id,
         address: TextEdit::default(),
         typing: false,
+        reply: None,
+        closes: None,
+        opener: match page {
+            Page::Tab(session, _) => web.opens.take_if(|(of, ..)| of == session).map(|(_, tab)| tab),
+            _ => None,
+        },
+        ends: None,
+        asked: None,
+        comes: None,
         is_wrong: false,
         version,
         gate: way,
@@ -603,7 +687,8 @@ fn links<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
         let context = web.host.as_ref().and_then(|host| host.tab(popup.opener_tab_id)).map(|tab| &tab.context);
         let profile = inherits(context);
         match opener {
-            Some(Page::Tab(session, _)) => {
+            Some(Page::Tab(session, tab)) => {
+                s.display_mut().web.opens = Some((session.clone(), tab));
                 // Whoever clicked on a link goes on in the page that it opens.
                 if !popup.background && tx.focus_within(&format!("{SURFACE}{}", popup.opener_tab_id)) {
                     opened::by_user(s, &session, &Item::Web { address: popup.url.clone(), profile });
@@ -653,6 +738,159 @@ pub fn own_link<H: DisplayHost>(s: &mut H, address: &str, link: &str, tx: &mut T
         return;
     }
     s.follow(&session, link, None, false, tx);
+}
+
+/// "×" on the tab of a page. Returns whether the page is asked first, and the tab stays until then.
+pub fn asks_first<H: DisplayHost>(s: &mut H, session: &str, tab: &str) -> bool {
+    let until = s.clock() + ANSWERS;
+    let web = &mut s.display_mut().web;
+    let Some(open) = web.pages.get_mut(&Page::Tab(session.to_owned(), tab.to_owned())) else { return false };
+    if open.closes.is_some() {
+        // The second click of two came before anybody could read what is asked.
+        return true;
+    }
+    let host = web.host.as_mut().expect("a page is open");
+    let shows = host.tab(open.id).is_some_and(|tab| tab.load_error.is_none() && tab.refusal.is_none());
+    if !shows || !matches!(host.status(), EngineStatus::Ready) {
+        return false;
+    }
+    // It stands still until its own question is answered, and the whole browser with it.
+    if let Some(asked) = host.tab(open.id).and_then(|tab| tab.prompts.dialog.open()).map(|asked| asked.id) {
+        host.answer_dialog(open.id, asked, false, String::new(), true);
+        return false;
+    }
+    let script = json!({"expression": WOULD_ASK, "returnByValue": true});
+    let Ok(request) = host.send_cdp(open.id, "Runtime.evaluate", script, None) else { return false };
+    open.closes = Some(Closes::Asked(request, until));
+    true
+}
+
+/// Whoever is in a page that asks something with a field goes on in that field.
+fn to_question<H: DisplayHost>(s: &mut H, tx: &mut Tx) {
+    let web = &mut s.display_mut().web;
+    let host = web.host.as_ref().expect("a page is open");
+    for open in web.pages.values_mut() {
+        let asked = host.tab(open.id).and_then(|tab| tab.prompts.dialog.open());
+        let asked = asked.filter(|asked| asked.kind == DialogKind::Prompt).map(|asked| asked.id);
+        if open.asked == asked {
+            continue;
+        }
+        open.asked = asked;
+        if asked.is_some() && tx.focus_within(&format!("{SURFACE}{}", open.id)) {
+            tx.focus_when_shown(format!("web-answer-{}", open.id), false);
+        }
+    }
+}
+
+/// Closes the tabs whose pages have nothing to lose, and those of pages that closed themselves. Returns whether something is
+/// asked now.
+fn closes<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
+    let now = s.clock();
+    let web = &mut s.display_mut().web;
+    let host = web.host.as_mut().expect("a page is open");
+    // An answer waits behind these, and nobody reads them.
+    host.clear_cdp_events();
+    let (mut changed, mut ends) = (false, Vec::new());
+    for (page, open) in &mut web.pages {
+        let Page::Tab(session, tab) = page else { continue };
+        if let (Some(opener), Some(shown)) = (&open.opener, host.tab(open.id)) {
+            let loads = shown.loading;
+            match open.ends.and_then(|request| host.take_cdp_response(request)) {
+                Some(Ok(answer)) if answer["result"]["value"] == true => {
+                    ends.push((session.clone(), tab.clone(), Some(opener.clone())));
+                }
+                // It went on to another address, which is asked anew.
+                Some(_) => open.ends = None,
+                None => {}
+            }
+            if open.ends.is_none() && !loads {
+                let script = json!({"expression": TELLS_ITS_END, "awaitPromise": true, "returnByValue": true});
+                open.ends = host.send_cdp(open.id, "Runtime.evaluate", script, None).ok();
+            }
+        }
+        let (request, until) = match open.closes {
+            Some(Closes::Asked(request, until)) => (request, Some(until)),
+            Some(Closes::Hangs(request)) => (request, None),
+            Some(Closes::Unsaved) | None => continue,
+        };
+        if let Some(answer) = host.take_cdp_response(request) {
+            // Whoever can't say it has nothing to lose.
+            if answer.is_ok_and(|answer| answer["result"]["value"] == true) {
+                open.closes = Some(Closes::Unsaved);
+                changed = true;
+            } else {
+                ends.push((session.clone(), tab.clone(), None));
+            }
+        } else if let Some(until) = until {
+            if now >= until {
+                open.closes = Some(Closes::Hangs(request));
+                changed = true;
+            } else {
+                tx.wake_after(std::time::Duration::from_secs_f64(until - now));
+            }
+        }
+    }
+    let gone: Vec<u64> = host.drain_closed_tabs().map(|(id, _)| id).collect();
+    let by_itself = |open: &Open| gone.contains(&open.id);
+    let closed: Vec<Page> =
+        web.pages.iter().filter(|(_, open)| by_itself(open)).map(|(page, _)| page.clone()).collect();
+    for page in closed {
+        let open = web.pages.remove(&page).expect("listed from there");
+        if let Page::Tab(session, tab) = page {
+            ends.push((session, tab, open.opener));
+        }
+    }
+    for (session, tab, opener) in ends {
+        if opener.is_none() {
+            shortcuts::close_asked(s, &session, &tab);
+        }
+        // A window for a sign-in, say. They go on where they came from, and it doesn't come back.
+        if let Some(opener) = opener {
+            opened::close(s, &session, &tab);
+            let canvas = s.display().canvases.get(&session);
+            let item = canvas.and_then(|canvas| canvas.tabs().find(|one| one.id == opener)).map(|one| one.item.clone());
+            if let Some(item) = item {
+                s.display_mut().canvases.open(&session, &opener);
+                crate::ask(s, &session, Ask::Open { tab: opener });
+                opened::by_user(s, &session, &item);
+            }
+        }
+        changed = true;
+    }
+    changed
+}
+
+/// What is asked before a tab closes.
+fn closing<H: DisplayHost>(s: &H, session: &str, tab: &str, open: &Open) -> Option<El> {
+    let look: &Look = s.look();
+    let (words, stays) = match open.closes.as_ref()? {
+        Closes::Asked(..) => return None,
+        Closes::Unsaved => ("This page says that you have changes in it that aren't saved.", "Stay"),
+        Closes::Hangs(_) => ("This page doesn't respond. It can be that something in it isn't saved.", "Wait"),
+    };
+    let page = Page::Tab(session.to_owned(), tab.to_owned());
+    let stay = look::button(look, "web-stay", stays).on_press(move |s: &mut H, tx: &mut Tx| {
+        let Some(open) = s.display_mut().web.pages.get_mut(&page) else { return };
+        open.closes = None;
+        // They go on in it.
+        tx.focus(format!("{SURFACE}{}", open.id), false);
+    });
+    let (session, tab) = (session.to_owned(), tab.to_owned());
+    let close = look::button(look, "web-close", "Close it").on_press(move |s: &mut H, _: &mut Tx| {
+        shortcuts::close_asked(s, &session, &tab);
+    });
+    let words = rune::text(words.to_owned()).font(text::BODY).color(look.text).wrap();
+    Some(question(look, "web-closing").child(words.w_full()).child(answers(vec![close, stay])))
+}
+
+/// Where a question about a page stands, above it.
+fn question(look: &Look, key: &str) -> El {
+    let area = col().key(key.to_owned()).role("alert").w_full().shrink_by(0.0).gap(space::S);
+    area.px(space::M).py(space::S).fill(look.raised)
+}
+
+fn answers(buttons: Vec<El>) -> El {
+    row().w_full().shrink_by(0.0).justify_end().flex_wrap().gap(space::S).children(buttons)
 }
 
 /// The address fields follow their pages, and the next window will too.
@@ -755,8 +993,8 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
                     return;
                 };
                 open.typing = false;
-                let id = open.id;
-                web.host_mut().navigate(id, &to);
+                let host = web.host.as_mut().expect("a page is open");
+                leave_for(host, open, &to);
                 // What they type next is for the page.
                 opened::by_user(s, &goes.0, &goes.1);
             })
@@ -764,8 +1002,9 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
             .key(format!("address-{tab}"))
     };
     let whose = match profile {
-        Profile::User => "Your sign-ins",
-        Profile::Agents => "Without your sign-ins",
+        Profile::User if crate::engine::window() > 1 => format!("Sign-ins of window {}", crate::engine::window()),
+        Profile::User => "Your sign-ins".to_owned(),
+        Profile::Agents => "Without your sign-ins".to_owned(),
     };
     let outside = {
         let address = shown.map_or(address, |tab| &tab.url).to_owned();
@@ -785,8 +1024,9 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
         .w_full()
         .h_full()
         .child(bar)
-        .children(open.is_wrong.then(|| offers::wrong_address(look)))
-        .children(shown.and_then(|tab| dialog(s, tab)))
+        .children(open.is_wrong.then(|| offers::wrong_address(look, &open.address.text)))
+        .children(closing(s, session, tab, open))
+        .children(shown.and_then(|tab| dialog(s, &page, tab)))
         .children(shown.and_then(|tab| refused(look, tab)))
         .child(col().key("page-area").w_full().grow(1.0).min_h(0.0).child(surface(s, &page)))
 }
@@ -830,7 +1070,7 @@ pub fn page<H: DisplayHost>(s: &H, session: &str, id: &files::Id) -> El {
     });
     let words = without.or_else(refused).or(off);
     let line = words.map(|words| line(s.look(), words).children(button).children(serve));
-    let said = web.tab(&page).and_then(|tab| dialog(s, tab));
+    let said = web.tab(&page).and_then(|tab| dialog(s, &page, tab));
     let area = col().key("page-area").w_full().grow(1.0).min_h(0.0).child(surface(s, &page));
     col().w_full().h_full().children(line).children(said).child(area)
 }
@@ -888,6 +1128,7 @@ pub fn own_page<H: DisplayHost>(s: &H, address: &str, title: &str) -> El {
         });
         return frame::note(s.look(), "Another page took the place of the editor", "").child(back);
     }
+    let said = tab.and_then(|tab| dialog(s, &page, tab));
     let area = col().key("own-page").w_full().grow(1.0).min_h(0.0).child(surface(s, &page));
     let area = area.on_key_preview(move |s: &mut H, pressed: &KeyEvent, tx: &mut Tx| {
         let Some(key) = for_the_page(pressed) else { return false };
@@ -895,7 +1136,6 @@ pub fn own_page<H: DisplayHost>(s: &H, address: &str, title: &str) -> El {
         let (Some(host), Some(open)) = (&mut web.host, web.pages.get(&page)) else { return false };
         host.embed_key(open.id, &key, true, tx) == EmbedKeyOutcome::Handled
     });
-    let said = tab.and_then(|tab| dialog(s, tab));
     col().w_full().h_full().role("region").label(title.to_owned()).children(said).child(area)
 }
 
@@ -908,22 +1148,61 @@ pub fn own_key<H: DisplayHost>(s: &mut H, address: &str, pressed: &KeyEvent, tx:
     host.embed_key(open.id, key.as_ref().unwrap_or(pressed), true, tx) == EmbedKeyOutcome::Handled
 }
 
-/// What a page says with `alert`, `confirm` or `prompt`. The page stands still until it's answered.
-fn dialog<H: DisplayHost>(s: &H, tab: &BrowserTab) -> Option<El> {
+/// What a page asks in its own words. It stands still until that is answered.
+fn dialog<H: DisplayHost>(s: &H, page: &Page, tab: &BrowserTab) -> Option<El> {
     let look: &Look = s.look();
     let asked = tab.prompts.dialog.open()?;
-    let (id, asked_id) = (tab.id, asked.id);
-    let answer = |key: &str, words: &str, yes: bool| {
-        look::button(look, key, words).h(look.icon).on_press(move |s: &mut H, tx: &mut Tx| {
-            s.display_mut().web.host_mut().answer_dialog(id, asked_id, yes, String::new(), false);
-            // They go on in the page.
-            tx.focus(format!("{SURFACE}{id}"), false);
-        })
+    let (id, asked_id, kind) = (tab.id, asked.id, asked.kind);
+    let answer = |key: &str, words: &str, yes: bool, stop: bool| {
+        let page = page.clone();
+        look::button(look, key, words).on_press(move |s: &mut H, tx: &mut Tx| reply(s, &page, asked_id, yes, stop, tx))
     };
-    let words = rune::text(format!("The page says: {}", asked.message)).font(text::BODY).color(look.text).wrap();
-    let bar = row().w_full().shrink_by(0.0).items_center().gap(space::S).px(space::M).py(space::S).fill(look.raised);
-    let bar = bar.key("web-dialog").role("alert").child(words.grow(1.0).min_w(0.0));
-    Some(bar.child(answer("web-no", "Cancel", false)).child(answer("web-yes", "OK", true)))
+    let (says, no, yes) = match kind {
+        DialogKind::Alert => ("The page says:", None, "OK"),
+        DialogKind::Confirm => ("The page asks:", Some("Cancel"), "OK"),
+        DialogKind::Prompt => ("The page asks for an answer:", Some("Cancel"), "Send"),
+        DialogKind::Leave => ("This page says that you have changes in it that aren't saved.", Some("Stay"), "Leave"),
+    };
+    let says = rune::text(says.to_owned()).font(text::BODY).color(look.text).wrap();
+    let words = (kind != DialogKind::Leave && !asked.message.is_empty()).then(|| {
+        let words = rune::text(asked.message.clone()).font(text::BODY).color(look.text).wrap().selectable(true);
+        // However much it says, the buttons are below it.
+        col().key("web-says").w_full().min_h(0.0).shrink_by(1.0).scroll(ScrollSpec::default()).child(words.w_full())
+    });
+    let field = (kind == DialogKind::Prompt).then(|| {
+        let typed = s.display().web.pages.get(page).and_then(|open| open.reply.as_ref());
+        let suggested = TextEdit::new(&asked.default_text);
+        let edit = typed.filter(|(of, _)| *of == asked_id).map_or(&suggested, |(_, edit)| edit);
+        let (edited, sent, first) = (page.clone(), page.clone(), asked.default_text.clone());
+        TextInput::new(edit)
+            .label("Your answer")
+            .width(None)
+            .on_edit_opt(move |s: &mut H| {
+                let reply = &mut s.display_mut().web.pages.get_mut(&edited)?.reply;
+                reply.take_if(|(of, _)| *of != asked_id);
+                Some(&mut reply.get_or_insert_with(|| (asked_id, TextEdit::new(&first))).1)
+            })
+            .on_submit(move |s: &mut H, tx: &mut Tx| reply(s, &sent, asked_id, true, false, tx))
+            .build(&look.kit())
+            .key(format!("web-answer-{id}"))
+    });
+    let again = matches!(tab.prompts.dialog, DialogGate::Open { repeat: true, .. });
+    let stop = again.then(|| answer("web-stop", "Stop this page from asking", false, true));
+    let buttons = stop.into_iter().chain(no.map(|no| answer("web-no", no, false, false)));
+    let buttons = buttons.chain([answer("web-yes", yes, true, false)]).collect();
+    let area = question(look, "web-dialog").max_h_frac(2.0 / 3.0).child(says).children(words);
+    Some(area.children(field).child(answers(buttons)))
+}
+
+/// Answers the question of a page, which goes on then, and so does the user in it.
+fn reply<H: DisplayHost>(s: &mut H, page: &Page, asked: u64, yes: bool, stop: bool, tx: &mut Tx) {
+    let web = &mut s.display_mut().web;
+    let Some(open) = web.pages.get_mut(page) else { return };
+    let host = web.host.as_mut().expect("a page is open");
+    let suggested = host.tab(open.id).and_then(|tab| tab.prompts.dialog.open()).map(|asked| asked.default_text.clone());
+    let typed = open.reply.take().filter(|(of, _)| *of == asked).map(|(_, edit)| edit.text.clone());
+    host.answer_dialog(open.id, asked, yes, typed.or(suggested).unwrap_or_default(), stop);
+    tx.focus(format!("{SURFACE}{}", open.id), false);
 }
 
 /// What happens without the built-in browser.
@@ -1025,16 +1304,39 @@ fn in_front<H: DisplayHost>(s: &H, session: &str, address: &str, profile: Profil
     Some(state.web.pages.get(&page)?.id)
 }
 
-/// Gives the keyboard to a page that the user opened, once it has loaded. Until it has it, this is asked again.
-pub fn focus<H: DisplayHost>(s: &mut H, session: &str, address: &str, profile: Profile, tx: &mut Tx) -> Focus {
+/// Whether the page that the user opened at `since` can be typed in although it still loads.
+fn is_there(host: &mut BrowserHost, open: &mut Open, since: SystemTime) -> bool {
+    let answer = open.comes.and_then(|request| host.take_cdp_response(request));
+    if open.comes.is_none() || answer.is_some() {
+        let script = json!({"expression": IS_THERE, "awaitPromise": true, "returnByValue": true});
+        open.comes = host.send_cdp(open.id, "Runtime.evaluate", script, None).ok();
+    }
+    let began = answer.and_then(Result::ok).and_then(|answer| answer["result"]["value"].as_f64());
+    let since = since.duration_since(UNIX_EPOCH).expect("it is after 1970").as_secs_f64() * 1000.0;
+    // The one before it on the same tab may still be there. The address was sent a moment before this began.
+    began.is_some_and(|began| began > since - 100.0)
+}
+
+/// Gives the keyboard to a page that the user opened at `since`, once one can type in it. Until it has it, this is asked again.
+pub fn focus<H: DisplayHost>(
+    s: &mut H,
+    session: &str,
+    address: &str,
+    profile: Profile,
+    since: SystemTime,
+    tx: &mut Tx,
+) -> Focus {
     let Some(id) = in_front(s, session, address, profile) else { return Focus::Later };
     if has_keyboard(s, session, address, profile, tx) {
         return Focus::Has;
     }
-    let host = s.display_mut().web.host_mut();
+    let web = &mut s.display_mut().web;
+    let host = web.host.as_mut().expect("a page is open");
+    let open = web.pages.values_mut().find(|open| open.id == id).expect("it is in front");
+    let is_there = is_there(host, open, since);
     match host.tab(id) {
         Some(tab) if tab.load_error.is_some() || tab.refusal.is_some() => return Focus::None,
-        Some(tab) if !tab.loading => {
+        Some(tab) if !tab.loading || is_there => {
             host.focus_tab(id);
             tx.focus(format!("{SURFACE}{id}"), false);
         }
@@ -1122,7 +1424,20 @@ mod tests {
 
     #[test]
     fn what_a_browser_has_for_itself_is_no_address() {
-        for odd in ["about:config", "javascript:1", "data:text/html,hi", "chrome://version"] {
+        for odd in [
+            "ada:4711@localhost:8091/plain",
+            "ada:4711@example.org",
+            " ada:47@11@example.org/a b",
+            "ada:pa/4711@example.org",
+            "ada:47 11@example.org",
+            "ada:47/1 1@example.org",
+            "4711@example.org/a",
+            "ada@example.org",
+            "about:config",
+            "javascript:1",
+            "data:text/html,hi",
+            "chrome://version",
+        ] {
             assert_eq!(address(odd), None, "{odd}");
         }
     }
@@ -1130,6 +1445,13 @@ mod tests {
     #[test]
     fn an_address_leads_to_the_web_or_nowhere() {
         assert_eq!(address("https://example.org/a").as_deref(), Some("https://example.org/a"));
+        for with in
+            ["https://example.org/a:b@c", "https://example.org/?at=12:30@home", "example.org/a:b@c", "example.org/@ada"]
+        {
+            assert!(address(with).is_some_and(|address| address.contains("//example.org/")), "{with}");
+        }
+        assert!(address("lamp: who is ada@example.org").is_some_and(|address| address.contains("search")));
+        assert!(address("localhost:8091/@ada").is_some_and(|address| address.ends_with("localhost:8091/@ada")));
         assert!(address("example.org").is_some_and(|address| address.starts_with("http")));
         for odd in ["file:///etc/passwd", "javascript:alert(1)", "chrome://settings", "https://me:secret@example.org"] {
             assert!(address(odd).is_none_or(|address| !address.starts_with(odd)), "{odd}");

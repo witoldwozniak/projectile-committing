@@ -75,7 +75,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         }
         Page::Talk => projects::columns(s, room, |alone| chat(s, alone), || display::view(s)),
     };
-    let page = page.w_full().grow(1.0).min_h(0.0);
+    let page = ::projects::comes(s, page.w_full().grow(1.0).min_h(0.0));
     let bar = s.chats().iter().any(|session| voice::is_on(s, session));
     let line = voice::line(s, bar);
     let (duel, closing) = (::duel::layer(s), closing::layer(s));
@@ -92,7 +92,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .fill(look.side)
         .child(projects::taskbar(s))
-        .child(rune::col().grow(1.0).min_w(0.0).h_full().fill(look.chat).children(line).child(page))
+        // A page that comes from the left stays out of the strip.
+        .child(rune::col().grow(1.0).min_w(0.0).h_full().fill(look.chat).clip_x().children(line).child(page))
         .children(dialog)
         .children(duel)
         .children(closing)
@@ -167,6 +168,8 @@ pub fn foot_key(session: &str) -> String {
 /// that is switched to voice, because the microphone stays open.
 fn foot(s: &App, session: &str) -> El {
     let request = approvals::request(s, session);
+    // They stand above whatever else is there, so nobody is kept from writing.
+    let threads = approvals::threads(s, session);
     let write = || if s.writes_in(session) { text_box::view(s, session) } else { projects::thread_foot(s, session) };
     let voice = voice::view(s, session);
     // Above the text box it is drawn there.
@@ -182,7 +185,8 @@ fn foot(s: &App, session: &str) -> El {
     let foot = rune::col().key(foot_key(session)).w_full().min_h(0.0).shrink().children(beside);
     // Only a text box has the button that asks for voice.
     let no_voice = if writes { voice::card(s, session) } else { None };
-    foot.children(go_on).children(notes(s, session, has_bar)).children(request).children(no_voice).children(foot_of)
+    let foot = foot.children(go_on).children(threads);
+    foot.children(notes(s, session, has_bar)).children(request).children(no_voice).children(foot_of)
 }
 
 /// That notes about the thread `session`, such as comments on its changes, wait in the message to another conversation.
@@ -207,25 +211,37 @@ fn notes(s: &App, session: &str, has_bar: bool) -> Option<El> {
     Some(line.gap(::look::space::S).px(24.0).py(4.0).child(words).children(goes))
 }
 
+/// How high the messages before the newest one can be before they scroll.
+const EARLIER: f32 = 240.0;
+
 /// What went wrong, one line each. Only what doesn't mend by itself can be closed.
 pub fn troubles(s: &App, words: Vec<String>) -> Vec<El> {
     let look = s.look();
     // When the team ended, everything else that is wrong comes from that.
     let missing = missing::view(s).filter(|_| !s.team_ended());
-    let nowhere = s.keyboard.says_nowhere().then(|| {
-        let words = text(crate::keyboard::NOWHERE.to_owned()).font(::look::text::NAME).color(look.waits);
+    let nowhere = s.keyboard.says_nowhere(::display::opens_page(s)).map(|says| {
+        let words = text(says.to_owned()).font(::look::text::NAME).color(look.waits);
         let line = row().key("nowhere").role("alert").w_full().center().px(24.0).py(8.0).fill(look.raised);
         line.child(words.wrap().shrink().min_w(0.0))
     });
     let nowhere = nowhere.into_iter();
     let mut lines: Vec<El> = nowhere.chain(missing).chain(no_github::view(s)).chain(said(look, words)).collect();
-    if let Some(problem) = &s.problem {
-        let close = ::look::icon_button(look, "close-problem", "Close this message", &icons::CLOSE_SMALL)
-            .on_press(|s: &mut App, _: &mut Tx| s.problem = None);
-        // It stays the same line when another one comes above it, and whoever is on its button stays there.
-        let line = |line: El| line.key("problem").child(close.clone());
-        lines.extend(said(look, vec![problem.clone()]).into_iter().map(line));
+    // It stays the same line when another one comes above it, and whoever is on its button stays there.
+    let line = |at: usize, problem: &String| {
+        let of = if at == 0 { String::new() } else { format!("-{at}") };
+        let close = ::look::icon_button(look, &format!("close-problem{of}"), "Close this message", &icons::CLOSE_SMALL)
+            .on_press(move |s: &mut App, _: &mut Tx| s.closes(at));
+        said(look, vec![problem.clone()])
+            .into_iter()
+            .map(move |line| line.shrink_by(0.0).key(format!("problem{of}")).child(close.clone()))
+    };
+    // The newest is the closest to where the person writes. However long the others are, there is room to write.
+    if !s.earlier.is_empty() {
+        let earlier = s.earlier.iter().enumerate().rev().flat_map(|(at, problem)| line(at + 1, problem));
+        let earlier = rune::col().key("earlier-problems").w_full().max_h(EARLIER).min_h(40.0).children(earlier);
+        lines.push(earlier.scroll(rune::ScrollSpec::default()));
     }
+    lines.extend(s.problem.iter().flat_map(|problem| line(0, problem)));
     lines
 }
 
@@ -370,5 +386,66 @@ mod tests {
                 assert_eq!(ground.1[0], Some(look.side));
             }
         }
+    }
+
+    /// Where the page `key` stands in the first frame after a click on `on`, and how much of it is seen.
+    fn after(drawn: &mut Runtime<App>, on: &str, key: &str) -> (f32, f32) {
+        host::click(drawn, on);
+        let ([_, y, ..], seen) = drawn.presented(key).unwrap_or_else(|| panic!("{key} is drawn at once"));
+        (y, seen)
+    }
+
+    fn on_home(less_motion: bool) -> Runtime<App> {
+        let mut drawn = drawn_in((1300.0, 700.0), Page::Start, Colors::Dark, true);
+        drawn.update(|s, tx| {
+            s.closing = None;
+            s.change_settings(Settings { less_motion, ..s.settings().clone() });
+            ::projects::poll(s, tx);
+        });
+        settle(&mut drawn);
+        drawn
+    }
+
+    #[test]
+    fn a_page_comes_from_the_side_of_its_button_and_is_there_at_once() {
+        let mut drawn = on_home(false);
+        for (on, key, below) in [
+            ("to-settings", "start-settings", true),
+            ("to-usage", "start-usage", false),
+            ("to-settings", "start-settings", true),
+            ("to-home", "start", false),
+        ] {
+            let (y, seen) = after(&mut drawn, on, key);
+            assert!((5.0..30.0).contains(&if below { y } else { -y }), "{key} starts at {y}");
+            assert!((0.3..0.9).contains(&seen), "{key} is seen, but not whole yet: {seen}");
+            settle(&mut drawn);
+            assert_eq!(drawn.presented(key).unwrap(), (drawn.presented(key).unwrap().0, 1.0));
+            assert!(drawn.presented(key).unwrap().0[1].abs() < 0.1);
+        }
+    }
+
+    #[test]
+    fn a_click_in_the_middle_goes_straight_on() {
+        let mut drawn = on_home(false);
+        for on in ["to-settings", "to-usage", "to-settings", "to-usage", "to-home", "to-settings"] {
+            host::click(&mut drawn, on);
+            drawn.frame(1.0 / 60.0);
+        }
+        // What is typed is for the page that came last.
+        host::click(&mut drawn, "settings-search");
+        drawn.key(rune::KeyEvent { key: rune::Key::Text("zoom".into()), mods: rune::Mods::NONE });
+        settle(&mut drawn);
+        assert!(drawn.find("setting-size").is_some() && drawn.find("setting-colors").is_none());
+        let pages = ["start", "start-usage", "start-settings"].map(|key| drawn.presented(key).is_some());
+        assert_eq!(pages, [false, false, true]);
+    }
+
+    #[test]
+    fn with_less_motion_a_page_only_fades() {
+        let mut drawn = on_home(true);
+        let (y, _) = after(&mut drawn, "to-settings", "start-settings");
+        assert_eq!(y, 0.0);
+        settle(&mut drawn);
+        assert_eq!(drawn.presented("start-settings").unwrap().1, 1.0);
     }
 }
