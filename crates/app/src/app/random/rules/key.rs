@@ -111,7 +111,10 @@ impl Writer {
 
     fn picks_a_service(&mut self) {
         let mut ways: Vec<&str> = SERVICES.into();
-        ways.retain(|id| self.used.drawn.find(&format!("way-{id}-0")).is_some());
+        // Only what is in sight: below the list stands what went wrong.
+        let (list, _) = self.used.drawn.presented("accounts-scroll").expect("they are on the page");
+        let in_sight = |y: f32| (list[1]..list[1] + list[3]).contains(&y);
+        ways.retain(|id| self.used.drawn.find(&format!("way-{id}-0")).is_some_and(|(_, y)| in_sight(y)));
         if ways.is_empty() {
             return;
         }

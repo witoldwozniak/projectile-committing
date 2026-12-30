@@ -303,7 +303,9 @@ test("an always for one file doesn't free what Git or OpenCode runs", async () =
 			expect(message).toEndWith(EACH)
 		}
 		for (const tool of [write("sub/.opencode/plugins/a.ts"), write(".opencode/plugins/a.ts"), write("opencode.json"), write(".claude/skills/a/SKILL.md")]) expect([mode, tool, (await asks(session, tool))?.message]).toEqual([mode, tool, expect.stringMatching(new RegExp(`OpenCode takes settings, programs or skills for agents from here\\.\n${EACH}$`))])
-		expect([mode, await asks(session, { name: "read", input: { path: ".git/config" } })]).toEqual([mode, undefined])
+		expect([mode, await asks(session, { name: "read", input: { path: ".git/HEAD" } })]).toEqual([mode, undefined])
+		// The address of a remote can hold a password.
+		expect([mode, (await asks(session, { name: "read", input: { path: ".git/config" } }))?.message]).toEqual([mode, `“.git/config” may have secrets in it.\n${EACH}`])
 	}
 	// Without a mode, too. What was allowed for good holds for the rest.
 	const without = await world.session(other, "builder", { model: { providerID: "first", id: "standin" } })

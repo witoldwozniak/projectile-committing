@@ -8,7 +8,7 @@ mod entries;
 pub mod motion;
 pub mod page;
 mod piled;
-pub mod unseen;
+pub mod small;
 
 use std::sync::Arc;
 
@@ -20,6 +20,8 @@ pub use elements::{
     ringed_link, rings, wrapping_button,
 };
 pub use page::{Pages, Part, page};
+/// Letters that nobody sees. The types need it too, for the line that says what an agent waits for.
+pub use types::unseen;
 
 pub use entries::{
     CHANGES, DUEL, Kind, TEMPORARY, detail, entries_heading, entry, entry_height, quiet_entry, seldom_entry, tile,

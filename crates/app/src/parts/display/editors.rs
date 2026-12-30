@@ -174,6 +174,11 @@ pub fn view(s: &App, session: &str, file: &Id, over: bool) -> El {
     editors::view(s, session, &file.0, &file.1)
 }
 
+/// Whether something of the user's in the file `path`, or in one below it, isn't saved.
+pub fn is_unsaved(s: &App, directory: &str, path: &str) -> bool {
+    ::editors::is_unsaved(&s.display.editors.state, directory, path)
+}
+
 /// The files in `directory` that couldn't be closed and that nobody sees now.
 pub fn left(s: &App, directory: &str) -> Vec<String> {
     let Part { state, kept_open, .. } = &s.display.editors;

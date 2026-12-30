@@ -74,6 +74,12 @@ pub(crate) struct Room {
     near_top: bool,
     /// The newest messages are out of sight.
     pub behind: bool,
+    /// The newest message when they were last in sight.
+    pub seen: Option<String>,
+    /// The row at the top of what is in sight, and how far below the top it begins.
+    top: Option<(String, f32)>,
+    /// The same when the person went elsewhere. `None` when they were at the end.
+    left: Option<(String, f32)>,
     /// The message that the red line stands above.
     pub news: Option<String>,
     /// Up to when the person had read it, when they came and the messages hadn't arrived.
@@ -798,8 +804,15 @@ pub fn poll<H: ConversationHost>(s: &mut H, tx: &mut Tx) -> bool {
 
 /// The window went somewhere else.
 fn enter<H: ConversationHost>(s: &mut H, place: Place) {
+    if let Some(Place::Session(left) | Place::Message(MessageRef { session: left, .. })) =
+        s.conversation().place.clone()
+    {
+        let room = s.conversation_mut().room_mut(&left);
+        room.left = room.top.take().filter(|_| room.behind);
+    }
     if let Place::Message(message) = &place {
         seek(s, message);
+        s.conversation_mut().room_mut(&message.session).left = None;
     }
     if let Place::Session(session) | Place::Message(MessageRef { session, .. }) = &place {
         let since = s.store().session(session).filter(|known| known.unread()).and_then(|known| known.viewed);
@@ -895,7 +908,43 @@ fn tend<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
         }
         _ => {}
     }
-    changed | watch(s, session, tx) | sought(s, session, tx)
+    changed | watch(s, session, tx) | sought(s, session, tx) | returns(s, session, tx)
+}
+
+/// Notes the row at the top while the person scrolls. Once they are elsewhere, nobody knows it any more.
+pub(crate) fn note_top<H: ConversationHost>(session: &str, tx: &mut Tx) {
+    let session = session.to_owned();
+    tx.live_only();
+    tx.read_anchor(crate::view::rows_key(&session), move |s: &mut H, row, tx| {
+        s.conversation_mut().room_mut(&session).top = row;
+        tx.live_only();
+    });
+}
+
+/// Goes to where the person was before they went elsewhere, and notes what they have seen.
+fn returns<H: ConversationHost>(s: &mut H, session: &str, tx: &mut Tx) -> bool {
+    let Some(talk) = s.store().talk(session).filter(|talk| talk.loaded && s.on_screen(session)) else { return false };
+    let newest = talk.messages.last().map(|message| message.id().to_owned());
+    let (room, older) = (s.conversation().room(session), talk.older);
+    let Some((row, below)) = room.left.clone() else {
+        if !room.behind && room.seen != newest {
+            s.conversation_mut().room_mut(session).seen = newest;
+        }
+        return false;
+    };
+    let is_there = Page::new(&source(s, session), None, offset(s)).rows.iter().any(|known| known.key == row);
+    if !is_there && older {
+        ask_older(s, session);
+        return false;
+    }
+    let room = s.conversation_mut().room_mut(session);
+    room.left = None;
+    if is_there {
+        room.behind = true;
+        let key = format!("{}/{row}", crate::view::rows_key(session));
+        tx.scroll_to_anchor(rune::ScrollAnchor::from_viewport_offset(key, below.into()));
+    }
+    is_there
 }
 
 /// Goes to the message that is looked for, or loads more.

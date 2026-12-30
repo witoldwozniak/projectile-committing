@@ -156,9 +156,11 @@ fn a_threads_request_shows_in_it_and_in_what_started_it() {
     knows(&mut app, session("ses_sibling", Some(ROOT), "/work", 3));
     knows(&mut app, session("ses_other", None, "/work", 4));
     event(&mut app, "permission.asked", approval("ses_thread"));
-    let shows = |session: &str| !::approvals::waiting(&app, session, "/work").is_empty();
+    let shows = |session: &str| !::approvals::all(&app, session, "/work").is_empty();
     assert!(shows(ROOT) && shows("ses_thread"));
     assert!(!shows("ses_sibling") && !shows("ses_other"));
+    let takes_the_text_box = |session: &str| !::approvals::waiting(&app, session, "/work").is_empty();
+    assert!(takes_the_text_box("ses_thread") && !takes_the_text_box(ROOT));
     assert_eq!(app.state("ses_thread"), State::Waits);
     assert_eq!(app.state(ROOT), State::Idle, "its thread waits, not the conversation itself");
     assert_eq!(app.whole_state(ROOT), State::Waits);
@@ -694,6 +696,32 @@ fn words_of_a_deleted_conversation_begin_a_coordinator_only_where_none_is_left()
     let mut next = window_with(Conversation::New("ses_next".into()), as_if_it_crashed(app));
     arrive(&mut next, vec![leads(ROOT, 1)]);
     assert_eq!(starts_as(&next, &place).as_deref(), Some("build"));
+}
+
+/// Whoever was picked last in the project answers in the next conversation, but not in the first of all: that one is the
+/// Coordinator's.
+#[test]
+fn the_first_conversation_of_a_project_is_the_coordinators_whoever_was_picked_last() {
+    for is_first in [true, false] {
+        let mut app = app();
+        let main = opencode::testing::parse_session(&json!({
+            "id": ROOT, "title": "general", "agent": "coordinator", "location": {"directory": "/work"},
+            "time": {"created": 1, "updated": 1},
+        }));
+        arrive(&mut app, if is_first { Vec::new() } else { vec![main] });
+        app.store.apply(Update::Projects(vec![types::Project { directory: "/work".into(), ..Default::default() }]));
+        let agents = ["build", "coordinator", "plan"]
+            .map(|id| types::Agent { id: id.into(), for_people: true, ..Default::default() })
+            .into();
+        let catalog = types::Catalog { agents, ..Default::default() };
+        app.store.apply(Update::Catalog { directory: "/work".into(), catalog: Ok(catalog) });
+        let kept = json!({"picked": {"/work": r#"{"agent":"plan"}"#}});
+        app.kept.keep("text-box", kept).unwrap();
+        let place = "ses_new".to_owned();
+        app.text_box.state.insert(Draft::new(place.clone(), "/work".into()));
+        let starts = text_box::choice(&app, &place).agent;
+        assert_eq!(starts.as_deref(), Some(if is_first { "coordinator" } else { "plan" }));
+    }
 }
 
 /// On a new connection the server is asked once more, because it may have been another one, or away.
@@ -3013,7 +3041,7 @@ fn a_question_without_a_conversation_opens_where_it_can_be_answered() {
     let place = json!({"directory": "/repo"});
     event(&mut app, "form.created", json!({"id": "frm_1", "sessionID": GLOBAL, "fields": [field], "location": place}));
     app.open_request("frm_1", &mut Tx::default());
-    assert_eq!(::approvals::waiting(&app, app.here(), &app.writing().directory).len(), 1);
+    assert_eq!(::approvals::opened(&app, app.here(), &app.writing().directory).len(), 1);
 }
 
 #[test]
@@ -3628,6 +3656,46 @@ fn what_a_part_says_is_drawn_at_once() {
     assert!(!app.poll(3.0, tx), "nothing happens");
     host::Host::say(&mut app, "It took too long.".into());
     assert!(app.poll(4.0, tx) && !app.poll(5.0, tx), "once is enough");
+}
+
+/// As with a full disk: a folder stands where the new file has to be.
+#[test]
+fn what_can_not_be_kept_is_said_tried_again_and_asked_about_before_the_window_closes() {
+    use host::Host as _;
+    let tx = &mut Tx::default();
+    let mut app = app();
+    exists(&mut app);
+    let folder = app.kept.folder().to_owned();
+    std::fs::create_dir_all(&folder).unwrap();
+    let blocks = ["settings.json", "window.json"].map(|name| folder.join(format!("{name}.{}.new", std::process::id())));
+    blocks.iter().for_each(|block| std::fs::create_dir(block).unwrap());
+    let says =
+        |app: &App| app.chat_trouble().iter().filter(|said| said.contains("isn't kept for the next time")).count();
+    assert_eq!(says(&app), 0);
+    let quiet = types::Settings { sounds: false, ..app.settings().clone() };
+    app.change_settings(quiet);
+    assert_eq!((says(&app), app.settings().sounds), (1, false), "it holds, and stands there");
+    // Whatever else is said and closed meanwhile.
+    app.say("Something else.".into());
+    app.problem = None;
+    assert_eq!(says(&app), 1);
+    text_box::insert(&mut app, ROOT, host::Insert::Text("words that matter".into()), tx);
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Defer);
+    assert!(matches!(app.leaves, Some(closing::Leaves::Unkept(_))) && closing::layer(&app).is_some());
+    app.poll(app.clock() + 60.0, tx);
+    assert!(!closing::ends(&app), "it waits for the person, however long");
+    // A second time means that it may go.
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close);
+    // There is room again. Nobody has to change anything for it.
+    blocks.iter().for_each(|block| std::fs::remove_dir(block).unwrap());
+    app.leaves = None;
+    app.say(format!("{} The disk is full.", text_box::UNKEPT));
+    app.poll(app.clock() + 60.0, tx);
+    app.poll(app.clock() + 1.0, tx);
+    assert_eq!((says(&app), app.problem.clone()), (0, None), "nothing is wrong any more");
+    assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close);
+    let next = Kept::read(folder).unwrap();
+    assert!(!next.settings().sounds && next.part("text-box").unwrap().to_string().contains("words that matter"));
 }
 
 /// The first message goes out after its conversation was made, so it needs the window for longer than others.
@@ -4594,6 +4662,48 @@ fn a_disk_that_takes_nothing_is_said_for_as_long_as_it_is_so() {
     assert!(app.kept.part(::editors::UNSAVED).unwrap()[0]["left"].as_str().unwrap().contains("two"));
 }
 
+/// A reply that is half written has only its copy, and that can't be made.
+#[test]
+fn a_window_asks_before_it_closes_with_a_field_that_has_no_copy() {
+    let mut app = app();
+    exists(&mut app);
+    let folder = app.kept.folder().to_owned();
+    std::fs::create_dir_all(&folder).unwrap();
+    // Nothing can be made below a file.
+    std::fs::write(folder.join("unsaved"), "").unwrap();
+    let name = r#"conversation ["reply","ses_root","msg_1"]"#;
+    let reply = json!({"of": ["reply", "ses_root", "msg_1"], "words": "half a reply"});
+    crate::fields::take_over(&mut app, name, reply).unwrap();
+    within(&mut app, 0.0, |app| crate::crash::unkept(app).is_some());
+    assert_eq!(closing::asked(&mut app, &mut Tx::default()), rune::CloseResponse::Defer);
+    assert!(matches!(app.leaves, Some(closing::Leaves::Unkept(_))));
+}
+
+/// The text box writes only the drafts that changed since the last time.
+#[test]
+fn a_draft_is_kept_when_the_file_broke_while_the_window_was_open() {
+    for something_is_written in [true, false] {
+        let mut app = app();
+        exists(&mut app);
+        let folder = app.kept.folder().to_owned();
+        let tx = &mut Tx::default();
+        for words in ["first words", "and the last words"] {
+            text_box::insert(&mut app, ROOT, host::Insert::Text(words.into()), tx);
+            text_box::save(&mut app);
+        }
+        std::fs::write(folder.join("window.json"), "").unwrap();
+        if something_is_written {
+            host::Host::keep(&mut app, "projects", json!({"swapped": true}));
+        }
+        assert_eq!(closing::asked(&mut app, tx), rune::CloseResponse::Close);
+        app.quit();
+        let kept = Kept::read(folder).unwrap();
+        assert_eq!(kept.problem, None, "it is right already");
+        let kept = kept.part("text-box").unwrap().to_string();
+        assert!(kept.contains("first words") && kept.contains("and the last words"), "{kept}");
+    }
+}
+
 #[test]
 fn a_window_that_closes_and_cannot_keep_its_text_leaves_the_copy() {
     let (mut app, folder) = typed_in("a.md", "one\ntwo\n");
@@ -4930,7 +5040,10 @@ fn can_pick(app: App, session: &str) -> (Vec<String>, App) {
             host::words(&mut drawn)
         }
     };
-    let rows = ["coordinator", "build", "plan"].into_iter().filter(|id| words.lines().any(|line| line == *id));
+    // Behind the name stands what it does.
+    let names =
+        |line: &str, id: &str| line.strip_prefix(id).is_some_and(|does| does.is_empty() || does.starts_with(' '));
+    let rows = ["coordinator", "build", "plan"].into_iter().filter(|id| words.lines().any(|line| names(line, id)));
     let rows = rows.map(str::to_owned).collect();
     drawn.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::NONE });
     (0..6).for_each(|_| _ = drawn.frame(1.0 / 60.0));

@@ -1493,6 +1493,7 @@ dependencies = [
  "rune",
  "rune-kit-core",
  "rune-theme-opencode",
+ "types",
 ]
 
 [[package]]
@@ -2158,6 +2159,7 @@ dependencies = [
  "host",
  "look",
  "rune",
+ "rune-kit-core",
  "serde",
  "serde_json",
  "types",

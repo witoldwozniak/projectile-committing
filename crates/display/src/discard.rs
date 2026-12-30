@@ -9,7 +9,7 @@ use types::agents::{DisplayRefusal, Since};
 use types::{Change, ChangeKind, Command, Item};
 
 use crate::changes::Id;
-use crate::{Asked, DisplayHost, request};
+use crate::{Asked, DisplayHost, filing, request};
 
 /// What was asked of the plugin about a file of the changes.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +91,14 @@ pub fn asks<H: DisplayHost>(s: &mut H, id: &Id, path: &str) {
 fn discard<H: DisplayHost>(s: &mut H, session: &str, (id, path): &(Id, String), was: ChangeKind) {
     let discards = &mut s.display_mut().discards;
     (discards.asks, discards.told) = (None, None);
+    // It would be neither in the file nor in the trash, and the editor would ask which of the two counts.
+    if let Id::Since(directory, _) = id
+        && filing::is_unsaved(s, directory, path)
+    {
+        let why = format!("{} isn't saved yet. Discard it once it is.", unseen::spelled(path));
+        s.display_mut().discards.told = Some((directory.clone(), Told::Failed(why)));
+        return;
+    }
     ask(s, session, id, path, "discard", json!({ "path": path }), Ask::Discard { was });
 }
 
@@ -147,10 +155,22 @@ pub fn told<H: DisplayHost>(s: &H, session: &str, id: &Id) -> Option<El> {
             ask(s, &session, &id, &path, "back", json!({ "session": session, "id": name }), Ask::Undo);
         })
     });
-    let close = look::icon_button(look, "discard-known", "Close", &rune_theme_opencode::icons::CLOSE);
-    let close = close.on_press(|s: &mut H, _: &mut Tx| s.display_mut().discards.told = None);
+    let known = |s: &mut H, _: &mut Tx| s.display_mut().discards.told = None;
+    Some(said(look, "discarded", words, color, undo, known))
+}
+
+/// A line that says what was done, with the way back, until the user knows.
+pub fn said<S: 'static>(
+    look: &Look,
+    key: &str,
+    words: String,
+    color: rune::Color,
+    undo: Option<El>,
+    known: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let close = look::icon_button(look, &format!("{key}-known"), "Close", &rune_theme_opencode::icons::CLOSE);
     let words = rune::text(words).font(text::SMALL).color(color).wrap_anywhere().grow(1.0).min_w(0.0);
-    let bar = row().key("discarded").role("status").w_full().shrink_by(0.0).items_center().gap(space::S);
+    let bar = row().key(key.to_owned()).role("status").w_full().shrink_by(0.0).items_center().gap(space::S);
     let bar = bar.px(space::M).py(space::XS).border_sides([0.0, 0.0, size::LINE, 0.0], look.line);
-    Some(bar.child(words).children(undo).child(close))
+    bar.child(words).children(undo).child(close.on_press(known))
 }
