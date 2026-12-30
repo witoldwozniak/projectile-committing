@@ -45,6 +45,9 @@ pub enum Broken {
     Nobody(io::Error),
     /// It broke later: the call may have arrived.
     Midway(io::Error),
+    /// The tracker is there and answered, but with a server error of its own, such as when the disk is full. It carries
+    /// the tracker's own words. No token was sent.
+    NotWorking(String),
 }
 
 impl fmt::Display for Broken {
@@ -59,6 +62,7 @@ impl fmt::Display for Broken {
             }
             Broken::Nobody(e) => write!(f, "The work tracker can't be reached: {e}."),
             Broken::Midway(e) => write!(f, "The connection to the work tracker broke: {e}."),
+            Broken::NotWorking(why) => write!(f, "The work tracker isn't working right now. {why}"),
         }
     }
 }
@@ -141,6 +145,13 @@ pub fn open(access: &Access) -> Result<(Line, String), Broken> {
             hmac::verify(&key, format!("{}:{challenge}", address.port()).as_bytes(), &proof).is_ok()
         });
     if !proven {
+        // The tracker that can't read its records answers `GET /v1/health` with a server error in its own words (the disk
+        // is full, say). That is the tracker not working, not a stranger. No token is sent either way.
+        if (500..600).contains(&status)
+            && let Some(why) = problem_message(&health)
+        {
+            return Err(Broken::NotWorking(why));
+        }
         let said: serde_json::Value = serde_json::from_str(&health).unwrap_or_default();
         return Err(Broken::Stranger { older: said["program"] == PROGRAM && said["proof"].is_null() });
     }
@@ -160,6 +171,16 @@ fn ask(stream: TcpStream, address: &SocketAddr, challenge: &str) -> io::Result<(
     let mut health = String::new();
     answer.body.read_to_string(&mut health)?;
     Ok((answer.body.from, answer.status, health))
+}
+
+/// The message of a server-error answer that is shaped like the tracker's own (`error` and `message`), so a 5xx from the
+/// real tracker reads as the tracker not working rather than as a stranger. A stranger that answers in another shape, or
+/// none, isn't taken for the tracker.
+fn problem_message(health: &str) -> Option<String> {
+    let said: serde_json::Value = serde_json::from_str(health).ok()?;
+    let message = said["message"].as_str().filter(|message| !message.is_empty())?;
+    said["error"].as_str()?;
+    Some(message.to_owned())
 }
 
 /// The proof in an answer, as bytes.
