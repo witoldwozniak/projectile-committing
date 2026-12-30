@@ -291,6 +291,9 @@ pub struct Start {
     /// The session that it reports to. `None` starts a conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// What it is called. `None`: the harness names it after what it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// `None` keeps to what the harness's own settings say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<PermissionMode>,

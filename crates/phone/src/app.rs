@@ -1002,6 +1002,9 @@ impl Host for App {
     fn look(&self) -> &Look {
         &self.look
     }
+    fn starts_as(&self, session: &str) -> Option<String> {
+        ::projects::starts_as(self, session).filter(|_| !::text_box::begins_another(self, session))
+    }
     fn store(&self) -> &Store {
         self.before.as_ref().unwrap_or(&self.heard)
     }
