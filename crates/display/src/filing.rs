@@ -216,10 +216,13 @@ pub fn view<H: DisplayHost>(s: &H) -> Option<El> {
     Some(view)
 }
 
+/// What a row of the menu does.
+type Act<H> = Box<dyn Fn(&mut H, &mut Tx)>;
+
 fn choices<H: DisplayHost>(s: &H, of: &Of) -> Vec<El> {
     let look: &Look = s.look();
     let mut rows = Vec::new();
-    let mut item = |key: &str, words: &str, act: Box<dyn Fn(&mut H, &mut Tx)>| {
+    let mut item = |key: &str, words: &str, act: Act<H>| {
         let name = rune::text(words.to_owned()).font(text::BODY).color(look.text).nowrap();
         let entry = row().key(format!("files-{key}")).role("menuitem").label(words.to_owned()).focusable(true);
         let entry = entry.w_full().h(look.row).shrink_by(0.0).items_center().px(space::S).radius(corner::ROW);
