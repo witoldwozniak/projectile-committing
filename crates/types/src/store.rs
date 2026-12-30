@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{Terminal, Unanswered, Waiting};
 use crate::session::COORDINATOR;
+use crate::tracker::{Author, Content, Event, Record};
 use crate::{
     Catalog, Context, Family, Halt, Halted, Limit, Message, Model, ModelChoice, Outcome, Part, Plan, Projects, Request,
     Session, Time, Update, UsedUp, Versions, tracker,
@@ -450,6 +451,28 @@ impl Store {
         found
     }
 
+    /// The newest question about each task that waits for a word of the user, as the event that asks, and the conversation that the
+    /// answer goes to. Requests, limits and duels aren't among them.
+    pub fn questions(&self) -> Vec<(&Record, &Event, Option<&str>)> {
+        let duels = crate::blind::parts(&self.records);
+        let mut asked: HashMap<&str, (&Record, &Event, Option<&str>)> = HashMap::new();
+        // They come in the order they were made. The user knows what they wrote down themselves.
+        for record in self.records.iter().filter(|record| record.made.by != Author::User) {
+            if let Content::Event(event) = &record.content
+                && let Some(id) = event.task.as_deref().filter(|id| !duels.contains_key(id))
+                && let Some(Content::Task(task)) = self.records.get(id).map(|record| &record.content)
+                && event.asks_user(task)
+            {
+                asked.insert(id, (record, event, task.session.as_deref()));
+            }
+        }
+        let mut asked: Vec<_> = asked.into_values().collect();
+        // One that works was answered, and the tracker hears of that later.
+        asked.retain(|(.., session)| session.is_none_or(|session| !self.works(session) && !self.is_gone(session)));
+        asked.sort_by_key(|(record, ..)| record.revision);
+        asked
+    }
+
     // What goes on
 
     /// What `session` itself is up to, whatever its threads do. `draft` is what the text box keeps for it.
@@ -502,6 +525,11 @@ impl Store {
             None => State::Idle,
         }
     }
+}
+
+/// What a phone's notification about one of [`Store::questions`] is called, so that it can be taken away again.
+pub fn question_name(event: &Record) -> String {
+    format!("task/{}", event.id)
 }
 
 /// Whether it stands still until the person says how to go on.

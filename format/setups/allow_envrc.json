@@ -1,0 +1,13 @@
+{
+  "about": "The user read an .envrc and allows just that content. The mark is the one that `look` gave with the text. When the file changed since, the plugin refuses.",
+  "request": {
+    "method": "allow_envrc",
+    "input": {
+      "file": "/work/lighthouse/.envrc",
+      "mark": "f5b2ab2955e822903584563875479428d85ac856057a173014f37abdc4c6137c"
+    }
+  },
+  "response": {
+    "output": {}
+  }
+}
