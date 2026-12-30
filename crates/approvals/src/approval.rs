@@ -143,7 +143,7 @@ pub fn view<H: ApprovalsHost>(s: &H, session: &str, request: &Request, approval:
             ),
         ));
     }
-    let rejects = "Rejects this and everything else the agent asked for with it. The agent stops";
+    let rejects = "With everything else it asked for. The agent stops";
     facts.push(fact("Reject", card::note(look, rejects).color(look.text)));
     if is_outdated {
         let again = "Rejects this and everything else the agent asked for with it. The agent reads the file again and continues";

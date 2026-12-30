@@ -941,7 +941,7 @@ fn nothing_runs_out_of_a_narrow_window() {
         settle(&mut home);
         let all = home.elements();
         let words =
-            |one: &&rune::ElementInfo| one.text.as_deref().is_some_and(|text| text.starts_with("A task may wait"));
+            |one: &&rune::ElementInfo| one.text.as_deref().is_some_and(|text| text.starts_with("A task may need"));
         let [_, _, _, high] = all.iter().find(words).expect("Home says it").rect;
         assert!(high >= 2.0 * look::text::SMALL.line_px(), "it has more than one line: {high}");
     }
