@@ -2451,3 +2451,59 @@ fn letters_are_not_lost_when_a_thread_on_the_display_goes_on() {
     types(&mut drawn, "Hello");
     assert_eq!((text(&drawn, THREAD), text(&drawn, HERE)), ("Red roof".into(), "Hello".into()));
 }
+
+/// They press "New terminal" and type a command. The server takes a while, and the command isn't for the agent.
+#[test]
+fn a_command_for_a_new_terminal_is_no_message_to_the_agent() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "draft");
+    clicks(&mut drawn, "display-plus");
+    clicks(&mut drawn, "open-terminal");
+    ["l", "s"].into_iter().for_each(|letter| types(&mut drawn, letter));
+    drawn.key(KeyEvent { key: Key::Enter, mods: Mods::NONE });
+    frames(&mut drawn);
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("draft".into(), String::new()));
+    let tab = json!({"id": "7", "item": {"kind": "terminal", "name": "Terminal 1"}, "by": "user", "shown": 8});
+    canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [tab]}]));
+    let one =
+        types::agents::Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true, ..Default::default() };
+    let update = types::Update::Terminals { session: HERE.into(), terminals: vec![one] };
+    drawn.update(|s, tx| {
+        s.store.apply(update.clone());
+        super::hear(s, &update, tx);
+    });
+    frames(&mut drawn);
+    let there = |drawn: &Runtime<App>| has_keyboard(drawn).is_some_and(|(path, _)| path.ends_with("terminal-pty_1"));
+    assert!(there(&drawn), "{:?}", has_keyboard(&drawn));
+    // An agent shows something, and the keyboard stays.
+    types(&mut drawn, "x");
+    assert!(there(&drawn));
+    assert_eq!((text(&drawn, HERE), text(&drawn, THERE)), ("draft".into(), String::new()));
+    // Whoever clicks into the message meanwhile writes there.
+    clicks(&mut drawn, "display-plus");
+    clicks(&mut drawn, "open-terminal");
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "!");
+    assert_eq!(text(&drawn, HERE), "draft!");
+}
+
+/// An agent opens a terminal while they write to it.
+#[test]
+fn what_an_agent_opens_never_takes_the_keyboard() {
+    let mut drawn = as_it_runs(THERE);
+    clicks(&mut drawn, &in_text_box(HERE));
+    types(&mut drawn, "one");
+    let one =
+        types::agents::Terminal { id: "pty_1".into(), name: "Terminal 1".into(), runs: true, ..Default::default() };
+    let update = types::Update::Terminals { session: HERE.into(), terminals: vec![one] };
+    drawn.update(|s, tx| {
+        s.store.apply(update.clone());
+        super::hear(s, &update, tx);
+    });
+    let tab = json!({"id": "7", "item": {"kind": "terminal", "name": "Terminal 1"}, "by": "agent", "shown": 8});
+    canvas(&mut drawn, 8, json!([{"open": "7", "tabs": [tab]}]));
+    frames(&mut drawn);
+    types(&mut drawn, "two");
+    assert_eq!(text(&drawn, HERE), "onetwo");
+}

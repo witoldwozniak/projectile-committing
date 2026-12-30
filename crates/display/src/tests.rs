@@ -360,6 +360,66 @@ fn what_runs_in_a_terminal_is_looked_at_again_while_its_name_is_on_screen() {
     assert_eq!(count(&stage), before);
 }
 
+/// A letter in each frame, while the server starts the terminal and the window attaches to it.
+#[test]
+fn whoever_opens_a_terminal_and_types_at_once_types_into_it() {
+    let mut drawn = drawn(shows(Look::dark(), &[]), LONE);
+    let terminal =
+        |id: &str, name: &str| Terminal { id: id.into(), name: name.into(), runs: true, ..Default::default() };
+    click(&mut drawn, "open-terminal");
+    let letters = "abcdefghijklmnopqrst";
+    for (at, letter) in letters.chars().enumerate() {
+        drawn.update(|s, tx| {
+            if at == 4 {
+                let tab =
+                    json!({"id": "1", "item": {"kind": "terminal", "name": "Terminal 2"}, "by": "user", "shown": 9});
+                let sides = json!([{"open": "1", "tabs": [tab]}]);
+                let canvas = json!({"revision": 9, "next": 2, "front": 0, "ratio": 0.5, "sides": sides});
+                hear(s, &Update::Display { ticket: None, session: ROOT.into(), answer: Ok(canvas) }, tx);
+            }
+            if at == 8 {
+                let terminals = vec![terminal("pty_1", "Terminal 1"), terminal("pty_2", "Terminal 2")];
+                s.hear(Update::Terminals { session: ROOT.into(), terminals });
+            }
+            poll(s, tx);
+        });
+        // As the window hands it on: first to what is opening, and then to what has the keyboard.
+        let key = KeyEvent { key: rune::Key::Text(letter.into()), mods: rune::Mods::NONE };
+        let mut taken = false;
+        drawn.update(|s, tx| taken = press(s, &key, tx));
+        if !taken {
+            drawn.key(key);
+        }
+        drawn.frame(1.0 / 60.0);
+    }
+    assert_eq!(term::typed(&drawn.state, "pty_2"), letters);
+    assert!(!is_opening(&drawn.state));
+    assert!(drawn.elements().iter().any(|one| one.focused && one.path.ends_with("terminal-pty_2")));
+}
+
+/// What was opened may never come, and then the letters go nowhere else either.
+#[test]
+fn a_terminal_that_does_not_open_lets_go_of_the_keyboard() {
+    let key = |key| KeyEvent { key, mods: rune::Mods::NONE };
+    let mut stage = shows(Look::dark(), &[]);
+    let terminal = Item::Terminal { name: "Terminal 9".into() };
+    show(&mut stage, ROOT, terminal.clone(), Beside::Tab, &mut Tx::default());
+    assert!(press(&mut stage, &key(rune::Key::Text("l".into())), &mut Tx::default()));
+    stage.clock += 9.0;
+    poll(&mut stage, &mut Tx::default());
+    assert!(is_opening(&stage));
+    stage.clock += 2.0;
+    poll(&mut stage, &mut Tx::default());
+    assert!(!is_opening(&stage));
+    assert!(matches!(stage.done.last(), Some(Done::Said(words)) if words.contains("what you typed for it is lost")));
+    // Escape and a click elsewhere do it at once.
+    show(&mut stage, ROOT, terminal.clone(), Beside::Tab, &mut Tx::default());
+    assert!(!press(&mut stage, &key(rune::Key::Escape), &mut Tx::default()) && !is_opening(&stage));
+    // A file that no editor opens takes no keyboard.
+    show(&mut stage, ROOT, a("src/lamp.rs"), Beside::Tab, &mut Tx::default());
+    assert!(!is_opening(&stage));
+}
+
 /// Nobody tells the window what the user does in their own editor or in a terminal.
 #[test]
 fn what_changed_is_asked_for_again_while_it_is_on_screen_and_when_it_is_opened() {
