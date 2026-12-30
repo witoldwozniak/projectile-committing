@@ -1097,6 +1097,7 @@ impl App {
             tx.blur();
         }
         tx.instant();
+        ::projects::went(self);
         self.entitle(tx);
     }
 
@@ -1112,7 +1113,7 @@ impl App {
     pub fn title(&self) -> String {
         let page = match self.page {
             Page::Start => NAME.to_owned(),
-            Page::Setup => format!("What agents have to work with - {NAME}"),
+            Page::Setup => format!("Environment - {NAME}"),
             Page::SetUp => format!("Set up - {NAME}"),
             Page::Accounts => format!("AI providers - {NAME}"),
             Page::Talk => format!("{} - {NAME}", self.store.projects.name(self.home())),
@@ -1420,6 +1421,10 @@ impl Host for App {
             return text_box::insert(self, session, insert, tx);
         }
         text_box::insert_about(self, &to, session, insert, tx);
+    }
+    fn take_out(&mut self, session: &str, inserted: &Insert) {
+        let instead = self.instead.clone().filter(|_| session == self.open);
+        text_box::take_out(self, instead.as_deref().unwrap_or(session), inserted);
     }
     fn follow(&mut self, session: &str, link: &str, in_file: Option<&str>, other: bool, tx: &mut Tx) {
         display::follow(self, session, link, in_file, other, tx);

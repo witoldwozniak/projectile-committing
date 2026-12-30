@@ -1120,7 +1120,7 @@ impl Host for App {
                 conversation::seek(self, &message);
             }
             Place::Request(request) => self.open_request(&request, tx),
-            Place::Setup(_) => self.say("What agents have to work with is set up on the computer.".into()),
+            Place::Setup(_) => self.say("The page \"Environment\" is only on the computer.".into()),
             Place::SetUp => self.say("What the app needs is set up on the computer.".into()),
             Place::Accounts(_) => self.say("Providers are connected on the computer, on its page \"Accounts\".".into()),
         }
@@ -1138,6 +1138,9 @@ impl Host for App {
     }
     fn insert(&mut self, session: &str, insert: Insert, tx: &mut Tx) {
         text_box::insert(self, session, insert, tx);
+    }
+    fn take_out(&mut self, session: &str, inserted: &Insert) {
+        text_box::take_out(self, session, inserted);
     }
     fn follow(&mut self, session: &str, link: &str, in_file: Option<&str>, other: bool, tx: &mut Tx) {
         display::follow(self, session, link, in_file, other, tx);

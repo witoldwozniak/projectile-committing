@@ -59,6 +59,10 @@ pub struct State {
 pub(crate) struct Room {
     /// Turns, steps and reply threads that are open.
     pub open: HashSet<String>,
+    /// What steps back put into the text box. When the messages come back, it goes: otherwise it would be sent twice.
+    given: Vec<Insert>,
+    /// Some messages are hidden, as far as the harness has said.
+    is_rewound: bool,
     /// Those that are closing, and since when. What is in them is drawn until they have closed.
     closing: HashMap<String, f64>,
     /// New rows, and since when: they arrive, while those that are scrolled to are simply there.
@@ -607,6 +611,12 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         Update::Refused { ticket, why } => {
             let state = s.conversation_mut();
             let step = state.steps.remove(ticket);
+            if let Some(Step { session, way: Way::Forth, .. }) = &step
+                && let Some(room) = state.rooms.get_mut(session).filter(|room| !room.is_rewound)
+            {
+                // They went for good while it was asked.
+                room.given.clear();
+            }
             if let Some((step, Refusal::Overwrites { why, files, unclear, stays, nothing })) = step.zip(Some(why))
                 && s.on_screen(&step.session)
             {
@@ -638,10 +648,16 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
         }
         Update::Done(ticket) => {
             let step = s.conversation_mut().steps.remove(ticket);
+            if let Some(Step { session, way: Way::Forth, .. }) = &step {
+                let given = std::mem::take(&mut s.conversation_mut().room_mut(session).given);
+                given.iter().rev().for_each(|given| s.take_out(session, given));
+            }
             if let Some(Step { session, way: Way::Back { words, attached, .. }, .. }) = step {
-                words.into_iter().for_each(|words| s.insert(&session, Insert::Text(words), tx));
                 let (whole, named): (Vec<_>, Vec<_>) = attached.iter().cloned().partition(|file| file.data.is_some());
-                whole.into_iter().for_each(|file| s.insert(&session, Insert::Attachment(file), tx));
+                let words = words.into_iter().map(Insert::Text);
+                let given: Vec<Insert> = words.chain(whole.into_iter().map(Insert::Attachment)).collect();
+                given.iter().cloned().for_each(|given| s.insert(&session, given, tx));
+                s.conversation_mut().room_mut(&session).given.extend(given);
                 if !named.is_empty() {
                     let names: Vec<String> = named.into_iter().map(|file| file.name).collect();
                     s.say(format!(
@@ -650,6 +666,23 @@ pub fn hear<H: ConversationHost>(s: &mut H, update: &Update, tx: &mut Tx) {
                         names.join(", ")
                     ));
                 }
+            }
+        }
+        // What was hidden is gone then, and the text box is empty.
+        // Another window can do that too. When this one brings them back, that is over once its own step is done.
+        Update::Session(runs) => {
+            let state = s.conversation_mut();
+            let comes_back = state.steps.values().any(|step| step.session == runs.id && matches!(step.way, Way::Forth));
+            if let Some(room) = state.rooms.get_mut(&runs.id) {
+                let was = std::mem::replace(&mut room.is_rewound, runs.rewound_to.is_some());
+                if was && !room.is_rewound && !comes_back {
+                    room.given.clear();
+                }
+            }
+        }
+        Update::Sent { session, .. } => {
+            if let Some(room) = s.conversation_mut().rooms.get_mut(session) {
+                room.given.clear();
             }
         }
         Update::NotSent { session, message, .. } => {
