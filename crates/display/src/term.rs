@@ -8,7 +8,8 @@ use std::rc::Rc;
 use look::unseen::spelled;
 use look::{Look, Ringed, space, text};
 use rune::{
-    Color, Drag, El, GridRow, Key, KeyEvent, Phase, PopupItem, PopupMenu, Span, TextStyle, Tx, WheelEvent, col, el, row,
+    Color, Drag, El, GridRow, Key, KeyEvent, Phase, PointerEvent, PopupItem, PopupMenu, Span, TextStyle, Tx,
+    WheelEvent, col, el, row,
 };
 use terminal::{
     CellFlags, GhosttyKey, GridPoint, KeyAction, KeyInput, MouseBtn, MouseInput, MouseKind, Rgb, ScrollOp, SelectionOp,
@@ -316,7 +317,11 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) 
             });
             true
         })
-        .on_secondary_press(move |s: &mut H, press, tx: &mut Tx| menu(s, &menued, (press.x, press.y), tx))
+        // Local points place the mouse in the grid, as the drag does; window points place the menu.
+        .on_secondary_press_local(move |s: &mut H, p: PointerEvent, tx: &mut Tx| {
+            let w = p.window();
+            menu(s, &menued, (p.x, p.y), (w.x, w.y), tx);
+        })
         .children(screen);
     col().w_full().h_full().child(bar).children(question(s, &id)).child(crate::measured::<H>(area, key(&id)))
 }
@@ -482,11 +487,12 @@ pub(crate) fn end_terminal<H: DisplayHost>(s: &mut H, id: &str) {
 /// The menu of the other mouse button on a terminal: copy what is marked, paste, or end it. A program that is using the
 /// mouse gets the right button itself instead — there is no way to read Shift on a press to ask for the menu over it, so
 /// in the pane the menu is for when the program isn't using the mouse; the tab's menu always has these (tabs.rs).
-fn menu<H: DisplayHost>(s: &mut H, id: &str, at: (f32, f32), tx: &mut Tx) {
+/// `local` is the place in the element's own points, as the grid wants it; `window` is in window points, for the menu.
+fn menu<H: DisplayHost>(s: &mut H, id: &str, local: (f32, f32), window: (f32, f32), tx: &mut Tx) {
     if with(s, id, |open| open.session.snapshot().mouse_tracking) == Some(true) {
         with(s, id, |open| {
-            open.session.send_mouse(mouse_at(at.0, at.1, MouseKind::Press, MouseBtn::Right, rune::Mods::NONE));
-            open.session.send_mouse(mouse_at(at.0, at.1, MouseKind::Release, MouseBtn::Right, rune::Mods::NONE));
+            open.session.send_mouse(mouse_at(local.0, local.1, MouseKind::Press, MouseBtn::Right, rune::Mods::NONE));
+            open.session.send_mouse(mouse_at(local.0, local.1, MouseKind::Release, MouseBtn::Right, rune::Mods::NONE));
         });
         return;
     }
@@ -496,7 +502,7 @@ fn menu<H: DisplayHost>(s: &mut H, id: &str, at: (f32, f32), tx: &mut Tx) {
     }
     menu = menu.item(PopupItem::new("paste", "Paste")).separator().item(PopupItem::new("end", "End it"));
     let id = id.to_owned();
-    tx.popup_menu(menu, at, move |s: &mut H, picked, tx: &mut Tx| match picked {
+    tx.popup_menu(menu, window, move |s: &mut H, picked, tx: &mut Tx| match picked {
         Some("copy") => copy_selection(s, &id, tx),
         Some("paste") => paste_clipboard::<H>(&id, tx),
         Some("end") => end_terminal(s, &id),
