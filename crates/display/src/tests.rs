@@ -4043,6 +4043,38 @@ fn new_tabs_that_are_out_of_sight_are_counted_and_lead_there() {
     assert_eq!(says(&mut drawn), None);
 }
 
+/// Once an address is on its way, what is typed next is for the page, whatever comes of it.
+#[test]
+fn an_address_that_was_entered_gets_no_more_letters() {
+    let first = Item::Web { address: "https://example.org/".into(), profile: Profile::Agents };
+    for (fails, went_on) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut stage = one(Look::dark(), first.clone());
+        poll(&mut stage, &mut Tx::default());
+        if went_on {
+            stage.part.went(ROOT, "0", "https://example.org/", "https://example.org/b");
+        }
+        stage.part.web.last_failed(fails.then(|| "ERR_CONNECTION_REFUSED".into()));
+        let mut page = drawn(stage, LONE);
+        page.poll = Some(|s, _, tx| poll(s, tx));
+        let press = |page: &mut Runtime<Window>, key: rune::Key| {
+            page.key(KeyEvent { key, mods: rune::Mods::NONE });
+            (0..4).for_each(|_| _ = page.frame(1.0 / 60.0));
+        };
+        click(&mut page, "address-0");
+        press(&mut page, rune::Key::Command('a'));
+        "example.org/c".chars().for_each(|letter| press(&mut page, rune::Key::Text(letter.to_string())));
+        press(&mut page, rune::Key::Enter);
+        let case = format!("fails: {fails}, went on: {went_on}");
+        assert_eq!(opened::opening(&page.state).map(|(_, item)| item), Some(&first), "{case}: it is on its way");
+        "lamps".chars().for_each(|letter| press(&mut page, rune::Key::Text(letter.to_string())));
+        let focused = page.elements().into_iter().find(|one| one.focused && one.path.contains("address-0"));
+        assert!(focused.is_none(), "{case}: the field still has the keyboard");
+        let tree = page.accessibility_tree();
+        let values: Vec<&str> = tree.nodes.iter().filter_map(|(_, node)| node.value()).collect();
+        assert!(!values.iter().any(|value| value.contains("lamps")), "{case}: {values:?}");
+    }
+}
+
 /// What stands before a site can be a password, and nobody else gets it.
 #[test]
 fn an_address_with_a_password_stays_in_its_field_and_says_why() {
@@ -4080,6 +4112,8 @@ fn an_address_that_opens_nothing_stays_in_its_field_with_the_keyboard() {
             press(&mut page, rune::Key::Text(letter.to_string()));
         }
         press(&mut page, rune::Key::Enter);
+        // Long enough to read it. The cursor blinks meanwhile.
+        (0..300).for_each(|_| _ = page.frame(1.0 / 60.0));
         let on = |page: &Runtime<Window>| {
             page.elements().into_iter().any(|one| one.focused && !one.exiting && one.path.contains(field))
         };

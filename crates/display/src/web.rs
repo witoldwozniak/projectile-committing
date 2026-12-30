@@ -14,6 +14,7 @@
 use rune::time::{SystemTime, UNIX_EPOCH};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 use browser_pane::prompts::{DialogGate, PermissionDecision};
 use browser_pane::protocol::{DialogKind, RemoteProxyConfig};
@@ -100,8 +101,8 @@ struct Open {
     asked: Option<u64>,
     /// The number of what [`IS_THERE`] asked it.
     comes: Option<u64>,
-    /// What stands in the field was entered, and no page of the web has that address.
-    is_wrong: bool,
+    /// This was entered in the field, and no page of the web has that address.
+    refused: Option<String>,
     /// For a file: which content it has.
     version: u64,
     /// For a file: where all that it asks for goes, and the number of its profile.
@@ -313,6 +314,13 @@ impl Web {
     }
 
     /// What the browser runs for. The surface is drawn only after a page was opened.
+    /// The page that was opened last didn't load, and why.
+    #[cfg(test)]
+    pub fn last_failed(&mut self, why: Option<String>) {
+        let id = self.host_mut().tabs().last().expect("a page is open").id;
+        self.host_mut().set_tab_load_error(id, why);
+    }
+
     fn host_mut(&mut self) -> &mut BrowserHost {
         self.host.as_mut().expect("a page is open")
     }
@@ -509,7 +517,7 @@ fn open<H: DisplayHost>(s: &mut H, page: &Page, address: Option<&(String, Profil
         ends: None,
         asked: None,
         comes: None,
-        is_wrong: false,
+        refused: None,
         version,
         gate: way,
         without: None,
@@ -830,7 +838,7 @@ fn closes<H: DisplayHost>(s: &mut H, tx: &mut Tx) -> bool {
                 open.closes = Some(Closes::Hangs(request));
                 changed = true;
             } else {
-                tx.wake_after(std::time::Duration::from_secs_f64(until - now));
+                tx.wake_after(Duration::from_secs_f64(until - now));
             }
         }
     }
@@ -978,29 +986,30 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
     let (back, forward) = shown.map_or((false, false), |tab| (tab.can_go_back, tab.can_go_forward));
     let field = {
         let (edited, typed, sent) = (page.clone(), page.clone(), page.clone());
-        let goes = (session.to_owned(), Item::Web { address: address.to_owned(), profile });
         TextInput::new(&open.address)
             .label("Address")
             .on_edit_opt(move |s: &mut H| {
                 let open = s.display_mut().web.pages.get_mut(&edited)?;
-                (open.typing, open.is_wrong) = (true, false);
+                open.typing = true;
                 Some(&mut open.address)
             })
             .on_focus_change(move |s: &mut H, focused, _: &mut Tx| {
                 s.display_mut().web.pages.get_mut(&typed).into_iter().for_each(|open| open.typing = focused);
             })
-            .on_submit(move |s: &mut H, _: &mut Tx| {
+            .on_submit(move |s: &mut H, tx: &mut Tx| {
                 let State { web, .. } = s.display_mut();
                 let Some(open) = web.pages.get_mut(&sent) else { return };
                 let Some(to) = self::address(&open.address.text) else {
-                    open.is_wrong = true;
+                    open.refused = Some(open.address.text.clone());
                     return;
                 };
                 open.typing = false;
                 let host = web.host.as_mut().expect("a page is open");
                 leave_for(host, open, &to);
-                // What they type next is for the page.
-                opened::by_user(s, &goes.0, &goes.1);
+                // What they type next is for the page, and never for the address, whatever comes of the page.
+                open.address.focused = false;
+                tx.blur();
+                again(s, &sent);
             })
             .build(&look.kit())
             .key(format!("address-{tab}"))
@@ -1028,7 +1037,7 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, tab: &str, address: &str, prof
         .w_full()
         .h_full()
         .child(bar)
-        .children(open.is_wrong.then(|| offers::wrong_address(look, &open.address.text)))
+        .children(offers::wrong_address(look, open.refused.as_deref(), &open.address.text))
         .children(closing(s, session, tab, open))
         .children(shown.and_then(|tab| dialog(s, &page, tab)))
         .children(shown.and_then(|tab| refused(look, tab)))
@@ -1259,8 +1268,11 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
         if let Page::Own(_) = page {
             return frame::note(look, "The page didn't load", "Close the tab and open it again.");
         }
-        let again = look::button(look, "web-again", "Try again")
-            .on_press(move |s: &mut H, _: &mut Tx| s.display_mut().web.host_mut().reload(id));
+        let this = page.clone();
+        let again = look::button(look, "web-again", "Try again").on_press(move |s: &mut H, _: &mut Tx| {
+            s.display_mut().web.host_mut().reload(id);
+            self::again(s, &this);
+        });
         let buttons = [again].into_iter().chain(outside(s, page)).collect();
         return trouble::view(s, &trouble::of_page(why), why, buttons);
     }
@@ -1279,8 +1291,11 @@ fn surface<H: DisplayHost>(s: &H, page: &Page) -> El {
             return note.children(outside(s, page));
         }
         EngineStatus::Failed(why) => {
-            let again = look::button(look, "web-again", "Try again")
-                .on_press(|s: &mut H, _: &mut Tx| s.display_mut().web.host_mut().start_install());
+            let this = page.clone();
+            let again = look::button(look, "web-again", "Try again").on_press(move |s: &mut H, _: &mut Tx| {
+                s.display_mut().web.host_mut().start_install();
+                self::again(s, &this);
+            });
             let says = ("The built-in browser can't run", format!("{} {OUTSIDE}", trouble::of_browser(&why.fault)));
             return trouble::view(s, &says, &why.to_string(), [again].into_iter().chain(outside(s, page)).collect());
         }
@@ -1330,6 +1345,19 @@ fn is_there(host: &mut BrowserHost, open: &mut Open, since: SystemTime) -> bool 
     began.is_some_and(|began| began > since - 100.0)
 }
 
+/// A page that doesn't load says so no earlier than this after it was opened.
+const FAILS: Duration = Duration::from_secs(1);
+
+/// The user goes on in what `page` shows next. The tab knows what it is, also after it went elsewhere.
+fn again<H: DisplayHost>(s: &mut H, page: &Page) {
+    let Page::Tab(session, tab) = page else { return };
+    let seen = crate::seen(s)
+        .into_iter()
+        .find(|seen| seen.session == *session && seen.tab.as_deref().unwrap_or("over") == tab);
+    let item = seen.map(|seen| seen.item);
+    item.into_iter().for_each(|item| opened::by_user(s, session, &item));
+}
+
 /// Gives the keyboard to a page that the user opened at `since`, once one can type in it. Until it has it, this is asked again.
 pub fn focus<H: DisplayHost>(
     s: &mut H,
@@ -1346,9 +1374,16 @@ pub fn focus<H: DisplayHost>(
     let web = &mut s.display_mut().web;
     let host = web.host.as_mut().expect("a page is open");
     let open = web.pages.values_mut().find(|open| open.id == id).expect("it is in front");
+    if !matches!(host.status(), EngineStatus::Ready) {
+        return Focus::Later;
+    }
     let is_there = is_there(host, open, since);
     match host.tab(id) {
-        Some(tab) if tab.load_error.is_some() || tab.refusal.is_some() => return Focus::None,
+        Some(tab) if tab.load_error.is_some() || tab.refusal.is_some() => {
+            // It can still be about the page before, or the last try.
+            let is_new = since.elapsed().is_ok_and(|passed| passed >= FAILS);
+            return if tab.loading || !is_new { Focus::Later } else { Focus::None };
+        }
         Some(tab) if !tab.loading || is_there => {
             host.focus_tab(id);
             tx.focus(format!("{SURFACE}{id}"), false);
