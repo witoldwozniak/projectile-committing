@@ -110,18 +110,24 @@ const COMMANDS = {
 	builder: { runs: ["git status", "echo a > a", "git grep Lamps; echo", "cat README.md | head -1", "gh pr view 7"], refused: ["git tag v1", "git push origin main", "gh pr merge 7", "gh release create v1", "echo a; gh pr review 7 --approve"] },
 }
 
-test.each(Object.entries(COMMANDS))("the %s may do neither more nor less than OpenCode by itself lets it", async (role, { runs, refused }) => {
-	// The builder's own rules leave the rest to the conversation's.
-	const rules = role === "builder" ? [{ action: "*", resource: "*", effect: "allow" }, ...permissions] : []
-	const [before, now] = await Promise.all([plain, server].map(async (one) => one.session(one.project(`same-${role}`), rules, role)))
-	for (const command of [...runs, ...refused]) {
-		const [a, b] = await Promise.all([plain.shell(before!, command), server.shell(now!, command)])
-		const isRefused = refused.includes(command)
-		expect([command, a.asks, refusal(a.output)]).toEqual([command, undefined, isRefused ? "Permission denied: shell" : undefined])
-		expect([command, b.asks, refusal(b.output)]).toEqual([command, undefined, isRefused ? expect.stringMatching(/^Permission denied: shell\. The rules for you refused this, not the user/) : undefined])
-		if (!isRefused) expect([command, JSON.parse(b.output).status]).toEqual([command, "completed"])
-	}
-}, 120_000)
+test("no role may do more or less than OpenCode by itself lets it", async () => {
+	// Side by side, because one after the other takes long.
+	await Promise.all(Object.entries(COMMANDS).flatMap(([role, { runs, refused }]) => {
+		// The builder's own rules leave the rest to the conversation's.
+		const rules = role === "builder" ? [{ action: "*", resource: "*", effect: "allow" }, ...permissions] : []
+		const projects = [plain, server].map((one) => one.project(`same-${role}`))
+		return [runs, refused].map(async (commands) => {
+			const isRefused = commands === refused
+			const [before, now] = await Promise.all([plain.session(projects[0]!, rules, role), server.session(projects[1]!, rules, role)])
+			for (const command of commands) {
+				const [a, b] = await Promise.all([plain.shell(before, command), server.shell(now, command)])
+				expect([role, command, a.asks, refusal(a.output)]).toEqual([role, command, undefined, isRefused ? "Permission denied: shell" : undefined])
+				expect([role, command, b.asks, refusal(b.output)]).toEqual([role, command, undefined, isRefused ? expect.stringMatching(/^Permission denied: shell\. The rules for you refused this, not the user/) : undefined])
+				if (!isRefused) expect([role, command, JSON.parse(b.output).status]).toEqual([role, command, "completed"])
+			}
+		})
+	}))
+}, LIMIT)
 
 const rule = (resource: string, effect: Rule["effect"], action = "shell"): Rule => ({ action, resource, effect })
 const LIST = [rule("*", "deny", "*"), rule("git log *", "allow")]
