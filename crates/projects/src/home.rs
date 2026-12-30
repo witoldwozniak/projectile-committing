@@ -80,7 +80,7 @@ pub fn view<H: ProjectsHost>(s: &H, places: Places) -> El {
     all.extend(filled(after));
     // It comes and goes in the first seconds, and moves nothing down here.
     // Whoever has no project yet has no task either, and needn't hear that it is looked for.
-    let looks = s.store().records.offline.is_some() || s.store().projects.order().first().is_some();
+    let looks = s.store().records.offline.is_some() || !s.store().projects.order().is_empty();
     all.extend(asks::unsure(s).filter(|_| first && looks).map(|words| bits::note(look, words).wrap()));
     timeline::watch(s, bits::page(look, "home", all))
 }
