@@ -103,10 +103,15 @@ test("a task ends as failed, or as waiting for the user, and the Coordinator can
 	expect(await state(id)).toBe("needs_user")
 	const asked = (await events(id, 2)).at(-1)
 	expect([asked.what, asked.text, asked.why, asked.asks]).toEqual(["asked", `Find the key: ${question}`, undefined, "answer"])
+	const shown = async () => (await world.shown())?.filter(({ title }) => title.startsWith("Waits for you")).map(({ text, session }) => [text.slice(0, 32), session])
+	if (await world.shown()) await until("the user to be told", async () => (await shown())!.length > 0)
+	const told = [[`Find the key: ${question}`.slice(0, 32), worker]]
+	expect((await shown()) ?? told).toEqual(told)
 	expect(JSON.stringify((await world.steps(worker))[0].state)).toContain("The question is empty")
 	world.answer("It is the red door", end("failed", "There is no key."))
 	await world.use(coordinator, "task_go_on", { task: id, text: "It is the red door" })
 	await until("the task to fail", async () => (await state(id)) === "failed")
+	await until("that to be taken back", async () => !(await shown())?.length)
 	expect((await heard(worker)).some((text) => text.startsWith(`From: the agent ${coordinator}, not the user`) && text.includes("> It is the red door"))).toBe(true)
 	expect((await events(id, 4)).map(({ what }) => what)).toEqual(["started", "asked", "wrote", "failed"])
 	// It is done only with a check.
