@@ -8,6 +8,8 @@ import { places } from "../versions.ts"
 export const START = [
 	"start.ts",
 	"control.ts",
+	"front/front.ts",
+	"front/git",
 	"terminals.ts",
 	"home.ts",
 	"problem.ts",

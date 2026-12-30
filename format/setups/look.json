@@ -96,7 +96,9 @@
       ],
       "envrc": {
         "state": "blocked",
-        "file": "/work/lighthouse/.envrc"
+        "file": "/work/lighthouse/.envrc",
+        "text": "export LAMPS=2\nPATH_add bin\n",
+        "mark": "f5b2ab2955e822903584563875479428d85ac856057a173014f37abdc4c6137c"
       },
       "commands": [
         {

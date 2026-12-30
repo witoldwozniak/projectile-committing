@@ -16,6 +16,7 @@ mod icons;
 pub mod kept;
 mod menu;
 mod notes;
+mod rename;
 mod sample;
 mod scenes;
 mod settings;
@@ -67,6 +68,7 @@ pub struct State {
     page: Page,
     drag: Option<strip::Drag>,
     menu: Option<menu::Menu>,
+    rename: rename::State,
     finder: Option<finder::Finder>,
     /// The system's window for a folder is open.
     picks: bool,
@@ -166,6 +168,14 @@ pub trait ProjectsHost: Host {
     /// Since it was offered, the session may be gone, or something may have taken the text box's place.
     fn run_command(&mut self, session: &str, id: &str, tx: &mut Tx);
 
+    /// Whether projects are summed up without a click. `None`: this window has no overview, so nothing is set there.
+    fn sums_up(&self) -> Option<bool> {
+        None
+    }
+
+    /// Changes that. It is kept with the overview and isn't a field of [`types::Settings`].
+    fn sum_up(&mut self, _on: bool) {}
+
     /// Sections of other parts for the settings page, each with its title.
     fn more_settings(&self) -> Vec<(&'static str, El)> {
         Vec::new()
@@ -191,6 +201,20 @@ pub fn waiting_words<H: ProjectsHost>(s: &H) -> Option<String> {
         (n, false) => Some(format!("{n} wait for you")),
         (n, true) => Some(format!("{n} or more wait for you")),
     }
+}
+
+/// What the first conversation of a project is called.
+const FIRST: &str = "general";
+
+/// What the conversation `session` will be called, when nothing was sent from it yet and it is the first of its project. Those
+/// that the user put away don't count.
+pub fn starts_as<H: ProjectsHost>(s: &H, session: &str) -> Option<String> {
+    let store = s.store();
+    if !s.listed() || store.session(session).is_some() {
+        return None;
+    }
+    let others = store.conversations(doing::home_of(s, session)?);
+    others.iter().all(|info| doing::was_put_away(s, info)).then(|| FIRST.to_owned())
 }
 
 /// The conversation that stands on top of the channels of the project in the folder `home`, and the others below it.
@@ -237,6 +261,8 @@ pub struct Places {
     pub provider: Option<El>,
     /// The summary of all projects. The "Overview assistant" part fills it.
     pub overview: Option<El>,
+    /// The button beside its heading.
+    pub overview_action: Option<El>,
     /// Tasks that run, and the button that asks for a report. The "Tasks" part fills it.
     pub tasks: Option<El>,
     /// What happened while the user was away.
@@ -420,6 +446,7 @@ pub fn hear<H: ProjectsHost>(s: &mut H, update: &Update, _: &mut Tx) {
     usage::hear(s, update);
     settings::hear(s, update);
     asks::hear(s, update);
+    rename::hear(s, update);
     if let Update::Gone(session) = update {
         finder::gone(s, session);
     }
