@@ -670,6 +670,9 @@ pub struct Terminal {
     pub id: String,
     /// What it was called when it was started. It stays, whatever the shell calls itself.
     pub name: String,
+    /// Whether somebody gave it that name. Otherwise it is what the program in it says, which can say anything.
+    #[serde(default)]
+    pub named: bool,
     /// Where it was started. Empty when nobody knows.
     #[serde(default)]
     pub folder: String,
@@ -678,6 +681,14 @@ pub struct Terminal {
     pub program: Option<String>,
     /// Whether the program in it still runs.
     pub runs: bool,
+}
+
+impl Terminal {
+    /// The name for a new one, which none of `all` has.
+    pub fn free_name(all: &[Terminal]) -> String {
+        let mut names = (1..).map(|at| format!("Terminal {at}"));
+        names.find(|name| all.iter().all(|one| one.name != *name)).expect("there is always a next number")
+    }
 }
 
 /// Why it isn't known who answers in the conversations of a folder that have no agent.

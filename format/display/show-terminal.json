@@ -1,0 +1,66 @@
+{
+  "about": "The user starts a terminal. Its tab has only the name until the window knows which one it is.",
+  "request": {
+    "method": "POST",
+    "path": "/api/rpc/command-center.canvas/show?location%5Bdirectory%5D=%2Fwork%2Flighthouse",
+    "body": {
+      "input": {
+        "session": "ses_lighthouse",
+        "item": {
+          "kind": "terminal",
+          "name": "Terminal 1"
+        },
+        "beside": false
+      }
+    }
+  },
+  "response": {
+    "status": 200,
+    "body": {
+      "output": {
+        "revision": 7,
+        "next": 5,
+        "sides": [
+          {
+            "open": "4",
+            "tabs": [
+              {
+                "id": "1",
+                "item": {
+                  "kind": "file",
+                  "path": "docs/guide.md"
+                },
+                "by": "user",
+                "shown": 1
+              },
+              {
+                "id": "2",
+                "item": {
+                  "kind": "file",
+                  "path": "docs/rooms.md",
+                  "lines": [
+                    2,
+                    3
+                  ]
+                },
+                "by": "user",
+                "shown": 2
+              },
+              {
+                "id": "4",
+                "item": {
+                  "kind": "terminal",
+                  "name": "Terminal 1"
+                },
+                "by": "user",
+                "shown": 7
+              }
+            ]
+          }
+        ],
+        "front": 0,
+        "ratio": 0.25
+      }
+    }
+  }
+}

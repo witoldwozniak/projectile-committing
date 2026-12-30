@@ -129,7 +129,7 @@ pub fn heard(window: El) -> El {
             }
             s.keyboard.presses =
                 tx.focused_path().filter(|_| presses(pressed, tx)).map(|path| (path.to_owned(), tx.clock()));
-            s.keyboard.writes |= matches!(pressed.key, Key::Text(_) | Key::Backspace | Key::Delete | Key::Enter);
+            s.keyboard.writes |= approvals::types_words(pressed);
             false
         })
         .on_focus_within_change(|s: &mut App, has, _: &mut Tx| {
@@ -549,20 +549,12 @@ fn unseen(s: &mut App, tx: &Tx) {
     ::display::unfocus(s, path);
 }
 
-/// Agents leave alone what the person types in on the display.
+/// Agents leave alone what the person is in on the display.
 fn hold(s: &mut App, tx: &mut Tx) {
-    let path = tx.focused_path().map(str::to_owned);
-    let writes = std::mem::take(&mut s.keyboard.writes)
-        && path.as_ref().is_some_and(|path| {
-            // Words that are written on a card go into the chat's message.
-            is_place(path, tx) || ::approvals::is_card(path)
-        });
-    // Those of an answer count too, as long as the keyboard is there.
-    let answers = tx.text_focused() && path.as_ref().is_some_and(|path| ::approvals::is_card(path));
-    let unsent = move |s: &App, chat: &str| {
-        answers || s.text_box.state.draft(chat).is_some_and(|draft| !draft.edit.text.trim().is_empty())
-    };
-    ::display::hold(s, path.as_deref(), writes, unsent, tx);
+    // Words that are written on a card go into the chat's message.
+    let path = tx.focused_path().filter(|path| is_place(path, tx) || ::approvals::is_card(path)).map(str::to_owned);
+    let writes = std::mem::take(&mut s.keyboard.writes);
+    ::display::hold(s, path.as_deref(), writes, tx);
 }
 
 /// Whether the keyboard stays where it is although something came or went in the chats `swapped`: where one types or reads,

@@ -5,15 +5,17 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use look::unseen::spelled;
 use look::{Look, Ringed, space, text};
 use rune::{Color, Drag, El, GridRow, Key, KeyEvent, Phase, Span, TextStyle, Tx, WheelEvent, col, el, row};
 use terminal::{
     CellFlags, GhosttyKey, GridPoint, KeyAction, KeyInput, Rgb, ScrollOp, SelectionOp, SessionStatus, TerminalConfig,
     TerminalRow, TerminalSession, TerminalSnapshot, TerminalTheme, UnderlineKind,
 };
+use types::agents::Terminal;
 use types::{Command, Item};
 
-use crate::{DisplayHost, Focus, Seen, frame};
+use crate::{DisplayHost, Focus, Seen, frame, terminals};
 
 /// How many lines above the screen can be scrolled back to.
 const BACK: usize = 10_000;
@@ -100,10 +102,9 @@ fn config(look: &Look) -> TerminalConfig {
     }
 }
 
-/// The harness's id of the terminal `name`, and whether its program still runs.
-fn find<H: DisplayHost>(s: &H, session: &str, name: &str) -> Option<(String, bool)> {
-    let found = s.store().talk(session)?.terminals.iter().find(|one| one.name == name)?;
-    Some((found.id.clone(), found.runs))
+/// The harness's id of the terminal that an item means, and whether its program still runs.
+fn find<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) -> Result<(String, bool), usize> {
+    terminals::find(s, session, name, id).map(|found| (found.id.clone(), found.runs))
 }
 
 /// What the shell of the terminal `id` calls itself, when the window is attached to it.
@@ -139,11 +140,11 @@ pub fn columns<H: DisplayHost>(s: &H, id: &str) -> u16 {
 pub fn poll<H: DisplayHost>(s: &mut H, seen: &[Seen], _: &mut Tx) -> bool {
     let mut changed = false;
     for seen in seen {
-        let Item::Terminal { name } = &seen.item else { continue };
+        let Item::Terminal { name, id } = &seen.item else { continue };
         if s.display_mut().terminals.asked.insert(seen.session.clone()) {
             s.send(Command::Terminals { session: seen.session.clone() });
         }
-        let Some((id, _)) = find(s, &seen.session, name) else { continue };
+        let Ok((id, _)) = find(s, &seen.session, name, id.as_deref()) else { continue };
         let Some(room) = s.display().rooms.get(&key(&id)).copied() else { continue };
         let fits = fits(room);
         if !s.display().terminals.open.contains_key(&id) {
@@ -197,14 +198,29 @@ pub fn leads_here(path: &str) -> bool {
     path.rsplit('/').next().is_some_and(|part| part.trim_start_matches("#!").starts_with(SCREEN))
 }
 
-pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
+pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>) -> El {
     let look: &Look = s.look();
-    let Some((id, runs)) = find(s, session, name) else {
-        let (start, words) = ((session.to_owned(), name.to_owned()), format!("Nothing runs as {name}"));
-        let button = look::button(look, "terminal-start", "Start it").on_press(move |s: &mut H, _: &mut Tx| {
-            s.send(Command::StartTerminal { session: start.0.clone(), name: start.1.clone(), command: None });
-        });
-        return frame::note(look, &words, "").child(button);
+    let (id, runs) = match find(s, session, name, id) {
+        Ok(found) => found,
+        Err(0) => {
+            let (session, words) = (session.to_owned(), format!("Nothing runs as {}", spelled(name)));
+            let all = s.store().talk(&session).map(|talk| talk.terminals.as_slice()).unwrap_or_default();
+            // Another one may have the name by now.
+            let is_free = all.iter().all(|one| one.name != name);
+            let name = if is_free { name.to_owned() } else { Terminal::free_name(all) };
+            let button = look::button(look, "terminal-start", "Start it").on_press(move |s: &mut H, tx: &mut Tx| {
+                s.send(Command::StartTerminal { session: session.clone(), name: name.clone(), command: None });
+                crate::show(s, &session, Item::Terminal { name: name.clone(), id: None }, host::Beside::Tab, tx);
+            });
+            return frame::note(look, &words, "").child(button);
+        }
+        Err(many) => {
+            return frame::note(
+                look,
+                &format!("{many} terminals are called {}", spelled(name)),
+                "Open the one that you mean under \u{201c}+\u{201d}.",
+            );
+        }
     };
     let open = s.display().terminals.open.get(&id);
     let status = open.map(Open::status);
@@ -261,10 +277,10 @@ pub fn view<H: DisplayHost>(s: &H, session: &str, name: &str) -> El {
 }
 
 /// Gives the keyboard to the terminal `name`, once the window is attached to it and it is drawn.
-pub fn focus<H: DisplayHost>(s: &H, session: &str, name: &str, tx: &mut Tx) -> Focus {
-    match find(s, session, name) {
-        Some((_, false)) => Focus::None,
-        Some((id, true)) if s.display().terminals.open.contains_key(&id) => {
+pub fn focus<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>, tx: &mut Tx) -> Focus {
+    match find(s, session, name, id) {
+        Ok((_, false)) => Focus::None,
+        Ok((id, true)) if s.display().terminals.open.contains_key(&id) => {
             tx.focus(key(&id), false);
             Focus::Has
         }
@@ -272,13 +288,13 @@ pub fn focus<H: DisplayHost>(s: &H, session: &str, name: &str, tx: &mut Tx) -> F
     }
 }
 
-pub fn has_keyboard<H: DisplayHost>(s: &H, session: &str, name: &str, tx: &Tx) -> bool {
-    find(s, session, name).is_some_and(|(id, _)| tx.focus_within(&key(&id)))
+pub fn has_keyboard<H: DisplayHost>(s: &H, session: &str, name: &str, id: Option<&str>, tx: &Tx) -> bool {
+    find(s, session, name, id).is_ok_and(|(id, _)| tx.focus_within(&key(&id)))
 }
 
 /// A key for the terminal `name`, wherever the keyboard is.
-pub fn press<H: DisplayHost>(s: &mut H, session: &str, name: &str, pressed: &KeyEvent, tx: &mut Tx) {
-    if let Some((id, _)) = find(s, session, name) {
+pub fn press<H: DisplayHost>(s: &mut H, session: &str, name: &str, id: Option<&str>, pressed: &KeyEvent, tx: &mut Tx) {
+    if let Ok((id, _)) = find(s, session, name, id) {
         take(s, &id, pressed, tx);
     }
 }
