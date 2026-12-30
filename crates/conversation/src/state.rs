@@ -2,14 +2,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use host::{Insert, Place};
+use host::{Field, Insert, Place};
 use look::{motion, size, space, text};
 use rune::{PresentedOutcome, TextEdit, Tx};
 use rune_kit::diff::DiffState;
 use types::tracker::{self, MessageRef, RuleState};
 use types::{Command, Item, Message, Refusal, Store, Talk, Ticket, Time, Update};
 
-use crate::actions::remove;
+use crate::actions::{agent_reads, corrected, remove};
 use crate::links::Leads;
 use crate::page::{Page, Source, is_after, is_older, is_quiet, place as place_of, running};
 use crate::{ConversationHost, offset};
@@ -374,6 +374,52 @@ fn give_back<H: ConversationHost>(s: &mut H, session: &str, root: &str, text: &s
     let words = typed.map_or_else(|| text.to_owned(), |typed| format!("{text}\n\n{typed}"));
     room.drafts.insert(root.to_owned(), TextEdit::new(&words));
     room.open.insert(thread_fold(root));
+}
+
+/// What is written in this part and went nowhere yet, for the next window. `closes`: the window has time to hand on what is on
+/// its way to the tracker, so the next one sends that by itself.
+pub fn fields(state: &State, closes: bool) -> Vec<Field> {
+    let of_room = |(session, room): (&String, &Room)| -> Vec<Option<Field>> {
+        let on_its_way = |writing: &&Writing| closes && writing.saving;
+        let replies = room.drafts.iter().map(|(root, edit)| Field::new(&["reply", session, root], &edit.text));
+        let notes = room.notes.iter().map(|(message, edit)| Field::new(&["note", session, message], &edit.text));
+        let edits = room.edits.iter().filter(|(_, writing)| !on_its_way(writing));
+        let edits = edits.map(|(on, writing)| Field::new(&["edit", session, on], &agent_reads(&writing.edit)));
+        let wordings = room.wordings.iter().filter(|(_, writing)| !on_its_way(writing));
+        let wordings = wordings.map(|(rule, writing)| Field::new(&["wording", session, rule], &writing.edit.text));
+        replies.chain(notes).chain(edits).chain(wordings).collect()
+    };
+    state.rooms.iter().flat_map(of_room).flatten().collect()
+}
+
+/// Puts back what an earlier window left in a field. `Err`: this part has no such field.
+pub fn take_field(state: &mut State, field: &Field) -> Result<(), String> {
+    let [kind, session, on] = field.of()[..] else { return Err(format!("nobody knows the field {:?}", field.of)) };
+    let room = state.room_mut(session);
+    match kind {
+        "reply" => {
+            let edit = room.drafts.entry(on.to_owned()).or_default();
+            *edit = TextEdit::new(&field.before(&edit.text));
+            room.open.insert(thread_fold(on));
+        }
+        "note" => {
+            let edit = room.notes.entry(on.to_owned()).or_default();
+            *edit = TextEdit::new(&field.before(&edit.text));
+        }
+        "edit" => {
+            let there = room.edits.get(on).map_or_else(String::new, |writing| agent_reads(&writing.edit));
+            let mut edit = corrected(&field.before(&there));
+            edit.focused = false;
+            room.edits.insert(on.to_owned(), Writing { edit, saving: false });
+        }
+        "wording" => {
+            let there = room.wordings.get(on).map_or("", |writing| &writing.edit.text);
+            let edit = TextEdit::new(&field.before(there));
+            room.wordings.insert(on.to_owned(), Writing { edit, saving: false });
+        }
+        _ => return Err(format!("nobody knows the field {:?}", field.of)),
+    }
+    Ok(())
 }
 
 /// Removes the record of a reply that wasn't sent.

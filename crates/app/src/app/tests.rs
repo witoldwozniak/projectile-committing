@@ -4008,6 +4008,52 @@ fn what_was_typed_a_second_before_a_crash_is_in_the_next_window() {
     assert_eq!(own(&folder), 0);
 }
 
+/// Replies, corrections, answers and the like, by the part that has the field.
+#[test]
+fn what_is_written_in_fields_is_in_the_next_window_whether_this_one_closes_or_crashes() {
+    use ::conversation::ConversationHost as _;
+    let lefts = [
+        (r#"conversation ["reply","ses_root","msg_1"]"#, "a reply"),
+        (r#"conversation ["edit","ses_root","msg_1"]"#, "a correction"),
+        (r#"approvals ["answer","ses_root","question_1","q1"]"#, "an answer"),
+        (r#"duel ["goal","/work",""]"#, "a goal"),
+    ];
+    for closes in [true, false] {
+        let mut app = app();
+        exists(&mut app);
+        let folder = app.kept.folder().to_owned();
+        for (name, words) in lefts {
+            let of: Value = serde_json::from_str(name.split_once(' ').unwrap().1).unwrap();
+            crate::fields::take_over(&mut app, name, json!({"of": of, "words": words})).unwrap();
+        }
+        let written = crate::fields::written(&app, false);
+        assert_eq!(written.len(), lefts.len());
+        let left = crate::crash::left(&app).expect("it looks again by itself");
+        app.poll(app.clock() + left, &mut Tx::default());
+        if closes {
+            app.quit();
+        } else {
+            until(|| lefts.iter().all(|(_, words)| copied(&folder, words)));
+            crash(app);
+        }
+        let mut next = next_window(&folder);
+        assert_eq!(crate::fields::written(&next, false), written, "closes: {closes}");
+        // It lasts through the window after that, too, and there is one copy of each.
+        next.quit();
+        assert_eq!(copies(&folder).len(), lefts.len());
+        let mut last = next_window(&folder);
+        assert_eq!(crate::fields::written(&last, false), written, "closes: {closes}");
+        // Two windows at once: the second one has nothing of the first.
+        assert!(crate::fields::written(&next_window(&folder), false).is_empty());
+        // What is emptied leaves nothing.
+        *last.conversation_mut() = ::conversation::State::default();
+        *::approvals::ApprovalsHost::approvals_mut(&mut last) = ::approvals::State::default();
+        last.duels = ::duel::State::default();
+        last.quit();
+        assert!(copies(&folder).is_empty());
+    }
+}
+
 /// Those that read a file whole. The other two write each change into the file at once.
 #[test]
 fn every_editor_gets_back_what_was_done_before_a_crash() {

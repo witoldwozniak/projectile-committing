@@ -1,4 +1,4 @@
-use host::{Done, click, draw, words};
+use host::{Done, Field, click, draw, words};
 use look::Look;
 use types::tracker::{self, Author, Change, Content, Duel, Happened, TaskState, Verdict};
 use types::{Command, Refusal, Ticket, Update};
@@ -8,7 +8,7 @@ use crate::scenes::{
     session, state, suggest, through, waits,
 };
 use crate::table::{Score, scores};
-use crate::{DuelHost, start};
+use crate::{DuelHost, fields, start, take_field};
 
 const SIZE: (f32, f32) = (1240.0, 900.0);
 
@@ -944,4 +944,56 @@ fn a_duel_that_was_started_leaves_an_empty_dialog() {
         crate::poll(s, tx);
     });
     assert!(drawn.state.part.state.start.is_none() && drawn.state.part.state.kept.is_empty());
+}
+
+/// What an earlier window left is in the dialog when it opens again, and an answer in its field.
+#[test]
+fn what_is_written_is_there_in_the_next_window() {
+    let window = || {
+        let mut drawn = suggested(SIZE);
+        click(&mut drawn, "duel-cancel");
+        drawn.update(|s, _| s.part.state.kept.clear());
+        drawn
+    };
+    let mut before = window();
+    before.update(start::open);
+    change(&mut before, |form| (form.goal, form.kind) = (rune::TextEdit::new("Paint"), rune::TextEdit::new("bug")));
+    // Also in one that was closed.
+    before.update(|s, tx| start::close(s, tx));
+    before.update(|s, _| start::from_suggestion(s, "duel_bell"));
+    change(&mut before, |form| form.goal = rune::TextEdit::new("Mine"));
+    before.state.part.state.answers.insert("task_1".into(), rune::TextEdit::new("Yes."));
+    let left = fields(&before.state.part.state);
+    let take = |left: &[Field]| {
+        let mut next = window();
+        next.update(|s, _| left.iter().for_each(|field| take_field(&mut s.part.state, field.clone()).unwrap()));
+        next
+    };
+    let mut next = take(&left);
+    assert_eq!(fields(&next.state.part.state).len(), left.len(), "nobody opened it yet, and it can close again");
+    assert_eq!(next.state.part.state.answers["task_1"].text, "Yes.");
+    next.update(|s, _| start::from_suggestion(s, "duel_bell"));
+    let texts = |s: &Window| {
+        let form = s.part.state.start.as_ref().unwrap();
+        format!("{} | {}", form.goal.text, form.kind.text)
+    };
+    assert!(texts(&next.state).starts_with("Mine | ") && !words(&mut next).contains("changed"));
+    next.update(|s, tx| start::close(s, tx));
+    next.update(start::open);
+    assert_eq!(texts(&next.state), "Paint | bug");
+    // What was written about an older suggestion doesn't come back as if it were about this one.
+    let older: Vec<Field> = left
+        .iter()
+        .cloned()
+        .map(|mut field| {
+            if field.of[1] == "duel_bell" {
+                field.of[2] = "0".into();
+            }
+            field
+        })
+        .collect();
+    let mut next = take(&older);
+    next.update(|s, _| start::from_suggestion(s, "duel_bell"));
+    assert!(!texts(&next.state).starts_with("Mine"));
+    assert!(take_field(&mut next.state.part.state, Field::new(&["goal"], "x").unwrap()).is_err());
 }

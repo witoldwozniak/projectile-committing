@@ -11,7 +11,7 @@ use types::{Command, Item, Message, Part, Refusal, StepState, Ticket, Update};
 use crate::actions::On;
 use crate::page::{Goes, Page, What};
 use crate::scenes::{overwrites as overwrites_scene, *};
-use crate::state::source;
+use crate::state::{Writing, source};
 use crate::{hear_tracker, poll, shows_itself, steps, view};
 
 const SIZE: (f32, f32) = (760.0, 900.0);
@@ -2313,4 +2313,48 @@ fn a_file_of_a_message_or_a_step_opens_or_says_why_not() {
         let made = Done::Showed(attached("m2", Some("c2"), 0), how);
         assert_eq!(drawn.state.done, mine.chain([link]).chain(tools).chain([short, made]).collect::<Vec<_>>());
     }
+}
+
+/// Everything that is written in the conversation goes on in the next window, where it was.
+#[test]
+fn what_is_written_in_fields_is_there_in_the_next_window() {
+    let mut drawn = scene("Reply");
+    drawn.update(|s, _| {
+        crate::state::tests_reply(s, ROOM, "Which map?");
+        crate::actions::open(s, &On::new(ROOM, "m05"), crate::state::Kind::Forward);
+        let room = s.part.room_mut(ROOM);
+        *room.notes.get_mut("m05").unwrap() = rune::TextEdit::new("Look at this.");
+        room.edits.insert("m01".into(), Writing { edit: crate::actions::corrected("Better words."), saving: false });
+        room.wordings.insert("rule_1".into(), Writing { edit: rune::TextEdit::new("Ask first."), saving: true });
+    });
+    let written = |s: &Window, closes| {
+        let mut all = crate::fields(&s.part, closes);
+        all.sort_by(|one, other| one.of.cmp(&other.of));
+        all
+    };
+    let before = written(&drawn.state, false);
+    assert_eq!(
+        before.iter().map(|field| &*field.words).collect::<Vec<_>>(),
+        ["Better words.", "Look at this.", "Which map?", "Ask first."]
+    );
+    // What is on its way to the tracker is sent again by the next window, so it isn't in its field too.
+    assert_eq!(written(&drawn.state, true).len(), 3);
+    let mut next = scene("Reply");
+    next.update(|s, _| {
+        s.part.room_mut(ROOM).drafts.clear();
+        before.iter().for_each(|field| crate::take_field(&mut s.part, field).unwrap());
+    });
+    run(&mut next, 60);
+    assert_eq!(written(&next.state, false), before);
+    let shown = words(&mut next);
+    assert!(shown.contains("Which map?") && shown.contains("Better words."), "{shown}");
+    // Two windows can leave something for the same field. The same twice is one.
+    next.update(|s, _| {
+        before.iter().for_each(|field| crate::take_field(&mut s.part, field).unwrap());
+        let other = host::Field::new(&before[2].of(), "Whose map?").unwrap();
+        crate::take_field(&mut s.part, &other).unwrap();
+        assert!(crate::take_field(&mut s.part, &host::Field::new(&["reply", ROOM], "x").unwrap()).is_err());
+    });
+    let after: Vec<String> = written(&next.state, false).into_iter().map(|field| field.words).collect();
+    assert_eq!(after, ["Better words.", "Look at this.", "Whose map?\n\nWhich map?", "Ask first."]);
 }
