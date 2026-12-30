@@ -1532,6 +1532,22 @@ fn the_button_of_the_overview_stands_beside_its_heading_and_nowhere_else() {
     assert!(drawn.find("sum-up").is_none(), "without an overview there is no heading");
 }
 
+/// What stands below a section glides up when that is folded, and not through rows that still fade.
+#[test]
+fn the_rows_of_a_folded_section_are_gone_at_once() {
+    let mut drawn = drawn(project(Look::dark()));
+    settle(&mut drawn);
+    let rows = |drawn: &Runtime<Window>| {
+        let seen = drawn.elements().into_iter().filter(|one| one.opacity > 0.0).filter_map(|one| one.key);
+        seen.filter(|key| key.starts_with("channel-ses")).count()
+    };
+    let before = rows(&drawn);
+    click(&mut drawn, "section-workers");
+    let folded = rows(&drawn);
+    settle(&mut drawn);
+    assert!(folded < before && folded == rows(&drawn), "{before}, {folded}, {}", rows(&drawn));
+}
+
 /// The bar of the strip glides from the button before to the one of the project that opens, also out of a folder.
 #[test]
 fn the_bar_of_the_strip_comes_from_the_button_before() {
@@ -1583,30 +1599,30 @@ fn channels_come_from_where_they_stand_in_the_list() {
     let mut go = |place: Place| {
         stage.place = place;
         went(&mut stage);
-        (stage.part.travel.within, stage.part.travel.from)
+        stage.part.travel.from
     };
     let at = |at: usize| Place::Session(all[at].clone());
     go(at(0));
-    assert_eq!(go(at(1)), (true, Some(From::Below)));
-    assert_eq!(go(at(0)), (true, Some(From::Above)));
+    assert_eq!(go(at(1)), Some(From::Below));
+    assert_eq!(go(at(0)), Some(From::Above));
     // A thread that the list doesn't show lies behind its conversation.
-    assert_eq!(go(Place::Session(hidden.into())), (true, Some(From::Right)));
-    assert_eq!(go(at(0)), (true, Some(From::Left)));
-    assert_eq!(go(Place::Setup(Some("/work/lighthouse".into()))), (false, Some(From::Right)));
-    assert_eq!(go(at(0)), (false, Some(From::Left)));
-    assert_eq!(go(Place::New("/work/museum".into())), (false, Some(From::Below)));
-    assert_eq!(go(Place::Settings), (false, Some(From::Below)));
-    assert_eq!(go(Place::Accounts(None)), (false, Some(From::Right)));
+    assert_eq!(go(Place::Session(hidden.into())), Some(From::Right));
+    assert_eq!(go(at(0)), Some(From::Left));
+    assert_eq!(go(Place::Setup(Some("/work/lighthouse".into()))), Some(From::Right));
+    assert_eq!(go(at(0)), Some(From::Left));
+    assert_eq!(go(Place::New("/work/museum".into())), Some(From::Below));
+    assert_eq!(go(Place::Settings), Some(From::Below));
+    assert_eq!(go(Place::Accounts(None)), Some(From::Right));
     // Both lie behind the settings, side by side.
-    assert_eq!(go(Place::SetUp), (false, None));
-    assert_eq!(go(Place::Home), (false, Some(From::Above)));
+    assert_eq!(go(Place::SetUp), None);
+    assert_eq!(go(Place::Home), Some(From::Above));
     // The channels of a project that was taken off the strip come like those of the others.
     go(at(0));
     list::remove(&mut stage, "/work/lighthouse", &mut Tx::default());
     stage.place = at(1);
     went(&mut stage);
     assert!(strip::lies(&stage, "/work/lighthouse").is_none());
-    assert_eq!((stage.part.travel.within, stage.part.travel.from), (true, Some(From::Below)));
+    assert_eq!(stage.part.travel.from, Some(From::Below));
     // What comes a moment later, such as a folder that opens, comes for another reason.
     assert!(travel::now(&stage).is_some());
     stage.clock += 1.5;

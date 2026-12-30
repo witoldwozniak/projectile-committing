@@ -61,6 +61,12 @@ fn sends(s: &App) -> bool {
 /// The person closes the window. A second time is no answer to what it asks then: it can be the second half of a double click,
 /// and what is lost is gone. Only the buttons are one.
 pub fn asked(s: &mut App, tx: &mut Tx) -> CloseResponse {
+    let response = begins(s, tx);
+    fades(s, tx);
+    response
+}
+
+fn begins(s: &mut App, tx: &mut Tx) -> CloseResponse {
     if s.leaves.is_some() || s.closing.is_some() {
         return CloseResponse::Defer;
     }
@@ -202,6 +208,24 @@ pub fn ends(s: &App) -> bool {
 
 /// Closes the window when there is nothing to wait for any more. Returns whether something changed that is drawn.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let changed = look_after(s, tx);
+    fades(s, tx);
+    changed
+}
+
+/// Lets what the window asks fade in and out also when nobody clicked, such as when the server has answered. It has its place
+/// from the start, because its buttons can be clicked at once.
+fn fades(s: &mut App, tx: &mut Tx) {
+    let on_screen = s.asks.get();
+    let asks = question(s).is_some();
+    // Only what is drawn is on screen.
+    s.asks.set(on_screen);
+    if on_screen.is_some() != asks {
+        tx.animated();
+    }
+}
+
+fn look_after(s: &mut App, tx: &mut Tx) -> bool {
     if let Some(Leaves::Pages(since)) = s.leaves {
         let Some(unsaved) = ::display::unsaved_pages(s) else {
             tx.wake_after(Duration::from_millis(50));
