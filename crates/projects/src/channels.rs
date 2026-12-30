@@ -260,7 +260,7 @@ fn section<H: ProjectsHost>(
     // What is folded still says that something in it is new, and the open channel stays in sight.
     let (waits, news) = if open { (false, false) } else { says(s, sessions) };
     let key = format!("section-{name}");
-    let label = if waits { format!("{words}, waits for you") } else { words.clone() };
+    let label = if waits { format!("{words}, needs you") } else { words.clone() };
     let heading = bits::pressable(look, key.clone(), label)
         .expanded(open)
         .h(look.row)
@@ -270,7 +270,7 @@ fn section<H: ProjectsHost>(
         .child(rune::text(words).font(text::SMALL).color(if news { look.text } else { look.muted }))
         .child(bits::glyph(look, if open { &bits::DOWN } else { &bits::RIGHT }, size::ARROW))
         .children(waits.then(rune::spacer))
-        .children(waits.then(|| look::mark(look, Mark::Waits, "waits for you")))
+        .children(waits.then(|| look::mark(look, Mark::Waits, "needs you")))
         .on_press(move |s: &mut H, _: &mut Tx| {
             keep(s, |kept| {
                 if !kept.turned.remove(name) {

@@ -170,7 +170,7 @@ pub fn with_edges<S: 'static>(look: &Look, name: &str, list: El, at: Option<Scro
     let mark = |to: Option<&str>, up: bool| {
         let to = to?.to_owned();
         let (key, glyph) = if up { ("above", &UP) } else { ("below", &DOWN) };
-        let says = if up { "Something waits for you further up" } else { "Something waits for you further down" };
+        let says = if up { "Something needs you further up" } else { "Something needs you further down" };
         let pill = row()
             .size(32.0, 20.0)
             .center()

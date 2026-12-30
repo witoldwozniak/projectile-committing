@@ -57,7 +57,7 @@ fn a_limit_that_is_used_up_asks_once_for_all_threads() {
     let shown: Vec<&Did> = did.iter().filter(|did| matches!(did, Did::Shown { .. })).collect();
     let [Did::Shown { title, text, .. }] = &shown[..] else { panic!("{did:?}") };
     assert_eq!(title, "Stand-in Max: the limit \"Week\" is used up");
-    assert_eq!(text, "3 threads wait for you to say how to go on. A banked reset could be used.");
+    assert_eq!(text, "3 threads stopped. Say how to continue. You have a saved reset for it.");
     world.pass(1000);
     assert!(world.done().contains(&Did::Played(Sound::Question)));
     world.agents(vec![Update::Session(Box::new(stopped("ses_d")))]);
@@ -97,7 +97,7 @@ fn a_banked_reset_is_announced_a_week_and_a_day_before_it_ends_and_never_used() 
         }
         world.kill();
     }
-    let title = "Stand-in Max: a banked reset ends soon".to_owned();
+    let title = "Stand-in Max: a saved reset ends soon".to_owned();
     let text = |left: &str| format!("{left} left to use it. The app never uses one by itself.");
     assert_eq!(said, [(3, title.clone(), text("7 days")), (9, title, text("24 hours"))]);
     let harmless =
@@ -130,14 +130,14 @@ fn only_what_is_left_to_say_of_a_banked_reset_is_said() {
     let reset = |after: i64| BankedReset { until: START + after };
     // Half a day before its end the week is long over.
     let said = days(Settings::default(), &[reset(12 * HOUR)], 2);
-    let words = "Stand-in Max: a banked reset ends soon. ";
+    let words = "Stand-in Max: a saved reset ends soon. ";
     assert!(said.len() == 1 && said[0].1.starts_with(words) && said[0].1.contains("hours left"), "{said:?}");
 
     // Two at once are one announcement each time, and one that ends on another day is its own.
     let all = [reset(8 * DAY), reset(8 * DAY), reset(20 * DAY)];
     let said = days(Settings::default(), &all, 21);
     assert_eq!(said.iter().map(|(day, _)| *day).collect::<Vec<_>>(), [1, 7, 13, 19]);
-    assert!(said[0].1.starts_with("Stand-in Max: 2 banked resets end soon. 7 days left"), "{said:?}");
+    assert!(said[0].1.starts_with("Stand-in Max: 2 saved resets end soon. 7 days left"), "{said:?}");
 
     let off = Settings { notifications: Notifications::Off, ..Settings::default() };
     assert_eq!(days(off, &all, 21), []);

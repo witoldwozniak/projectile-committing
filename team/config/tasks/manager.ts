@@ -890,7 +890,7 @@ export class Manager {
 			if (now === "ended") return { effect: this.#spoken.has(session) || this.#spoken.has(found.session) ? "ask" : "deny", why: `${why} Its Worker does nothing more by itself. End your turn.` }
 			// Its session keeps the rules that it began with, so the lower mode is only looked at here.
 			if (now === "less" && found.mode) return { effect: "ask", mode: found.mode, why: `${why} The mode “${found.mode}” holds now, and doesn't allow this step by itself. To end that, stop the task and start it again.` }
-			if (now === "less") return { effect: "ask", why: `${why} So you are asked before each step. To end that, ${why === MISSED ? "use “Go on like that” where it is offered, or " : ""}stop the task and start it again.` }
+			if (now === "less") return { effect: "ask", why: `${why} So you are asked before each step. To end that, ${why === MISSED ? "use “Continue” where it is offered, or " : ""}stop the task and start it again.` }
 			if (Date.now() > end) return { effect: "ask", why: `So you are asked before each step, until it is known whether you took something away from this task: ${why}` }
 		}
 	}
@@ -1631,7 +1631,7 @@ export class Manager {
 				const why = `${this.#asking(now, MISSED)} If you want it like this, the Worker can go on.`
 				return {
 					steps: [
-						event(session, { project: now.fields.project, task: now.id, who: session, what: "asked", asks: "go_on", text: `Go on like that? ${line(now.fields.goal)}`, why, leads_to: { session } }, now.id, now.revision, "go on"),
+						event(session, { project: now.fields.project, task: now.id, who: session, what: "asked", asks: "go_on", text: `Continue anyway? ${line(now.fields.goal)}`, why, leads_to: { session } }, now.id, now.revision, "go on"),
 						{ keep: { key: `shown:${now.id}`, value: this.#seenAs(now) } },
 						{ keep: { key: `held:${now.id}`, value: session } },
 						{ change: { as: session, task: now.id, session, set: { state: "needs_user" } } },
@@ -2270,7 +2270,7 @@ export class Manager {
 			const ask = `${this.#asking(record, what)} Start it again if you want it like this.`
 			// The event first: the window offers to start the task beside the newest question, which must not be an older one.
 			await this.#do(id, [
-				event(as, { project: fields.project, task: id, who: as, what: "asked", text: `Start it like that? ${line(fields.goal)}`, why: ask }, id, record.revision),
+				event(as, { project: fields.project, task: id, who: as, what: "asked", text: `Start this task? ${line(fields.goal)}`, why: ask }, id, record.revision),
 				// Only what they were shown counts, so what an agent changes from here on is shown again. The next step takes it along.
 				{ keep: { key: `shown:${id}`, value: this.#seenAs(record) } },
 				// One with a Worker has its "Start again" in the window as one that failed. Nobody else takes it up meanwhile.

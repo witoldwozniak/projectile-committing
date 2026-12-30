@@ -113,7 +113,7 @@ fn what_becomes_of_the_winner_is_said_apart_from_its_attempt() {
         let mut drawn = draw(window, SIZE, one);
         let shown = words(&mut drawn);
         assert_eq!(shown.matches("didn't finish").count(), 1, "only the second attempt failed: {goes:?}\n{shown}");
-        assert_eq!(shown.matches("says it is done").count(), 2, "{goes:?}\n{shown}");
+        assert_eq!(shown.matches("finished").count(), 2, "{goes:?}\n{shown}");
         (shown, drawn.find("duel-next").is_some())
     };
     let done = (Done, Some((&worker, Happened::Finished)));
@@ -202,7 +202,7 @@ fn what_one_attempt_did_is_shown_only_when_all_are_through() {
     assert_eq!(window.done, [], "asking for its changes would show that it is through");
     let mut drawn = draw(window, SIZE, one);
     let shown = words(&mut drawn);
-    assert_eq!(shown.lines().filter(|line| *line == "works").count(), 3, "{shown}");
+    assert_eq!(shown.lines().filter(|line| *line == "working").count(), 3, "{shown}");
     assert!(drawn.find("duel-best-B").is_none() && drawn.find("duel-tie").is_none());
     through(&mut drawn.state, "lamp", "Turn it");
     look(&mut drawn);
@@ -582,7 +582,7 @@ fn a_duel_that_is_only_partly_there_says_so_and_can_be_taken_away() {
     let mut drawn = draw(window, SIZE, page);
     look(&mut drawn);
     let shown = words(&mut drawn);
-    assert!(shown.contains("A duel that isn't whole"), "{shown}");
+    assert!(shown.contains("An incomplete duel"), "{shown}");
     read(&mut drawn);
     click(&mut drawn, "duel-away-duel_gone");
     assert_eq!(removed(&drawn.state), ["duel_gone"]);
@@ -610,12 +610,12 @@ fn the_table_counts_wins_ties_and_none_and_says_when_that_means_little() {
     assert_eq!(all, wanted.map(|(at, score)| (choice(at), score)), "by their names, whoever won most");
     let (bugs, _) = scores(&window, Some("bug"));
     assert_eq!(bugs[0], (choice(0), score(2, 0, 0, 0)));
-    assert_eq!(crate::won(&window, &choice(0)).as_deref(), Some("won 2 of 5 duels, which says little"));
+    assert_eq!(crate::won(&window, &choice(0)).as_deref(), Some("won 2 of 5 duels, which isn't much"));
     assert_eq!(crate::won(&window, &types::ModelChoice::default()), None);
     let shown = words(&mut draw(window, SIZE, page));
-    assert!(shown.contains("Only 5 duels stand behind this, which says little."), "{shown}");
+    assert!(shown.contains("Based on only 5 duels."), "{shown}");
     for word in ["best", "winner", "recommend"] {
-        assert!(!shown.to_lowercase().contains(word), "{word}: {shown}");
+        assert!(!shown.to_lowercase().replace("no winner", "").contains(word), "{word}: {shown}");
     }
 }
 
