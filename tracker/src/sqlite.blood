@@ -128,8 +128,10 @@ pub fn prepare(note: Option<Note>, fresh: str) needs { sql.Db } fails { StoreErr
         }
     } catch {
         StoreError { message, unsure } => fail StoreError { message, unsure }
+        // Whether the file is really damaged, or the disk is full, or it can't be reached, is told apart where the folder
+        // can be probed (`trouble` in main.blood). Here, without that, nothing is called damaged.
         error => fail StoreError {
-            message: "The records are damaged or are no SQLite file ($error). To put a backup in their place, first remove tracker.sqlite-wal and tracker.sqlite-shm if they are there, then copy it to tracker.sqlite."
+            message: "The records couldn't be read or changed ($error). The disk may be full, or they can't be reached. Nothing was changed."
         }
     }
 }

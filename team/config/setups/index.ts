@@ -18,6 +18,7 @@ import { judge, reaches } from "./judge.ts"
 import { kept as setupThatCounts } from "./kept.ts"
 import { loses } from "./made.ts"
 import { close, forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
+import { Pauses } from "./pauses.ts"
 import { type Env, hidden, hiddenIn, run } from "./run.ts"
 import { own as ownPass, Secrets } from "./secrets.ts"
 import { Problem } from "./setup.ts"
@@ -542,12 +543,20 @@ const plugin: Plugin.Plugin = {
 			}
 			/** Tells the user in the timeline, once for each token, that it ends soon. */
 			let toldOf: string | undefined
+			const pauses = new Pauses()
 			const endsSoon = async (sessionID: string) => {
 				const ends = secrets.endsSoon()
 				if (ends === undefined || ends === toldOf || Object.keys(file.of(home).all.secrets).length === 0) return
+				if (pauses.waits(ends)) return
 				const project = await tracker.project(sessionID, home)
 				if (!project) return
-				await tracker.asked(sessionID, `event_pass_${ends}`, { project, text: `The agents' sign-in at Proton Pass ends on ${ends}. Renew it on the page "What agents have to work with"`, why: "After that, no command of an agent runs in a project that has secrets.", at: Date.now() })
+				const text = `The agents' sign-in at Proton Pass ends on ${ends}. Renew it on the page "What agents have to work with"`
+				try {
+					await tracker.asked(sessionID, ["pass", ends], { project, text, why: "After that, no command of an agent runs in a project that has secrets.", at: Date.now() })
+				} catch (problem) {
+					pauses.tries(ends)
+					throw problem
+				}
 				toldOf = ends
 			}
 			keep(await ctx.session.hook("prompt", async ({ sessionID }) => {

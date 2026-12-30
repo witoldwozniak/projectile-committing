@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Rule } from "../setups/denied.ts"
 import { rules } from "../tasks/modes.ts"
-import { closed, EACH, judged, kept, moved, protects, reading, shown } from "./contents.ts"
+import { closed, EACH, judged, kept, moved, type Place, protects, reading, shown } from "./contents.ts"
 import type { Match } from "./search.ts"
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "projectile-committing-contents-")))
@@ -13,12 +13,16 @@ const folder = join(home, "work")
 mkdirSync(join(folder, "deep"), { recursive: true })
 for (const name of [".env", ".env.local", ".env.example", "notes", "deep/app.env"]) writeFileSync(join(folder, name), "x")
 symlinkSync(".env", join(folder, "settings"))
-const place = { folder, project: folder, rules: rules("accept_edits", []) }
+const place: Place = { folder, project: folder, rules: rules("accept_edits", []) }
 const rule = (action: string, resource: string, effect: Rule["effect"]): Rule => ({ action, resource, effect })
+/** Of the user's own settings, which name no file. */
+const asksAll = [rule("*", "*", "ask")]
 const secrets = [".env", ".env.local", "deep/app.env", "settings"]
 
 test("a file counts under the name it has and under the one it really is", () => {
 	for (const path of secrets) for (const one of [path, join(folder, path)]) expect([one, reading(one, place)]).toEqual([one, "ask"])
+	// It can set secrets, too.
+	for (const action of ["read", "edit"]) expect([action, judged(action, ".envrc", place)]).toEqual([action, { effect: "ask", named: true }])
 	for (const path of [".env.example", "notes", join(folder, "notes")]) expect([path, reading(path, place)]).toEqual([path, "allow"])
 	for (const path of secrets) expect(reading(path, { ...place, rules: rules("full_access", []) })).toBe("allow")
 	expect(reading("notes", { ...place, rules: rules("full_access", [{ action: "read", resource: "notes", effect: "deny" }]) })).toBe("deny")
@@ -31,7 +35,7 @@ test("very many files at once count like each by itself", () => {
 	mkdirSync(join(folder, "deep/work"), { recursive: true })
 	symlinkSync("deep", join(folder, "down"))
 	const read = (resource: string, effect: Rule["effect"]) => rule("read", resource, effect)
-	const all = [place.rules, rules("ask_first", []), rules("full_access", [read("deep/*", "deny")]), [read("*", "allow"), read("deep/?otes", "ask"), rule("re*", "../*", "deny")], []]
+	const all = [place.rules, rules("ask_first", []), asksAll, rules("full_access", [read("deep/*", "deny")]), [read("*", "allow"), read("deep/?otes", "ask"), rule("re*", "../*", "deny")], []]
 	for (const [at, one] of all.entries())
 		for (const [here, project] of [[folder, folder], [join(folder, "deep"), folder], [folder, "/"], [join(folder, "deep/work"), join(folder, "deep")]])
 			for (const root of [folder, join(folder, "deep"), join(folder, "down"), home]) {
@@ -46,9 +50,10 @@ test("very many files at once count like each by itself", () => {
 })
 
 test("the names that are kept are those the rules still ask about", () => {
-	expect(kept(rules("accept_edits", []))).toEqual(["*.env", "*.env.*"])
+	expect(kept(rules("accept_edits", []))).toEqual(["*.env", "*.env.*", "*.envrc"])
 	expect(kept(rules("full_access", []))).toEqual([])
-	expect(kept(rules("ask_first", []))).toEqual(["*"])
+	expect(kept(rules("ask_first", []))).toEqual(["*.env", "*.env.*", "*.envrc"])
+	expect(kept(asksAll)).toEqual(["*"])
 	const read = (resource: string, effect: Rule["effect"]): Rule => ({ action: "read", resource, effect })
 	expect(kept([read("*", "allow"), read("a", "deny"), read("b", "ask"), read("a", "allow")])).toEqual(["b"])
 	expect(kept([])).toEqual(["*"])
@@ -56,12 +61,15 @@ test("the names that are kept are those the rules still ask about", () => {
 
 test("a search in one file, and a new name for one, count like reading it", () => {
 	const search = (path: string, before: Rule["effect"] = "allow", where = place) => protects({ action: "grep", paths: [path], before }, where).map((one) => one.effect)
-	for (const path of secrets) expect([path, search(path)]).toEqual([path, ["ask"]])
-	for (const path of ["notes", ".env.example", ".", "deep", "gone.env"]) expect([path, search(path)]).toEqual([path, []])
+	for (const mode of ["accept_edits", "ask_first"] as const) {
+		const where = { ...place, rules: rules(mode, []) }
+		for (const path of secrets) expect([mode, path, search(path, "allow", where)]).toEqual([mode, path, ["ask"]])
+		for (const path of ["notes", ".env.example", ".", "deep", "gone.env"]) expect([mode, path, search(path, "allow", where)]).toEqual([mode, path, []])
+	}
 	// Where all reading is a question, what the user allowed for good counts for a search too.
-	const first = { ...place, rules: rules("ask_first", []) }
+	const first = { ...place, rules: asksAll }
 	for (const path of ["notes", ...secrets]) for (const before of ["ask", "allow"] as const) expect([path, search(path, before, first)]).toEqual([path, []])
-	const closed = { ...place, rules: rules("ask_first", [rule("read", "notes", "deny")]) }
+	const closed = { ...place, rules: [...asksAll, rule("read", "notes", "deny")] }
 	expect(search("notes", "ask", closed)).toEqual(["deny"])
 	const patch = (from: string, file: string) => ({ files: [{ file, patch: `Index: ${join(folder, from)}\n====\n` }] })
 	expect(moved(patch("notes", "other"), folder)).toEqual([{ from: join(folder, "notes"), to: "other" }])
@@ -75,16 +83,46 @@ test("a search in one file, and a new name for one, count like reading it", () =
 test("a file with secrets is asked about, whatever was allowed for good", () => {
 	const step = (action: string, path: string, where = place) => protects({ action, paths: [path], before: "allow" }, where).map((one) => one.effect)
 	for (const action of ["read", "edit"]) {
-		for (const path of secrets) expect([action, path, step(action, path)]).toEqual([action, path, ["ask"]])
-		for (const path of ["notes", ".env.example", "."]) expect([action, path, step(action, path)]).toEqual([action, path, []])
+		for (const mode of ["accept_edits", "ask_first"] as const) {
+			const where = { ...place, rules: rules(mode, []) }
+			for (const path of secrets) expect([mode, action, path, step(action, path, where)]).toEqual([mode, action, path, ["ask"]])
+			for (const path of ["notes", ".env.example", "."]) expect([mode, action, path, step(action, path, where)]).toEqual([mode, action, path, []])
+		}
 		// Rules that name nothing leave it to the user, and full access asks about nothing.
-		for (const mode of ["ask_first", "full_access"] as const) expect([action, mode, step(action, ".env", { ...place, rules: rules(mode, []) })]).toEqual([action, mode, []])
+		for (const rulesOf of [asksAll, rules("full_access", [])]) expect([action, step(action, ".env", { ...place, rules: rulesOf })]).toEqual([action, []])
 	}
 	// Only a file whose reading is a question has secrets, not each that a role asks about.
 	expect(step("edit", "notes", { ...place, rules: [...place.rules, rule("edit", "notes", "ask")] })).toEqual([])
 	// Rules that let an agent change it do so.
 	expect(step("edit", ".env", { ...place, rules: [...place.rules, rule("edit", "*", "allow")] })).toEqual([])
 	expect(judged("read", ".env", place)).toEqual({ effect: "ask", named: true })
+})
+
+test("a change of what Git or OpenCode runs is asked about, whatever was allowed for good", () => {
+	const step = (path: string, where = place, action = "edit") => protects({ action, paths: [path], before: "allow" }, where)
+	mkdirSync(join(folder, ".git/hooks"), { recursive: true })
+	symlinkSync(".git/hooks", join(folder, "scripts"))
+	const git = [".git/config", ".git/hooks/pre-commit", "sub/.git", "sub/.git/config", ".git/modules/sub/config", "bare.git/config", ".GIT/config", join(folder, ".git/config"), "scripts/pre-commit", join(home, "other/.git/config")]
+	const opencode = [".opencode/plugins/a.ts", "sub/.opencode/opencode.json", "opencode.json", "sub/opencode.jsonc", ".claude/skills/a/SKILL.md", ".agents/skills/a/SKILL.md"]
+	for (const mode of ["accept_edits", "ask_first"] as const) {
+		const where = { ...place, rules: rules(mode, []) }
+		for (const [paths, why] of [[git, "Git runs programs that are named here."], [opencode, "OpenCode takes settings, programs or skills for agents from here."]] as const)
+			for (const path of paths) {
+				expect([mode, path, step(path, where)]).toEqual([mode, path, [{ effect: "ask", why }]])
+				// Reading them stays free.
+				expect([mode, path, step(path, where, "read")]).toEqual([mode, path, []])
+			}
+		for (const path of ["notes", ".gitignore", ".github/workflows/a.yml", "git/config", "src/opencode.rs", "digit"]) expect([mode, path, step(path, where)]).toEqual([mode, path, []])
+	}
+	for (const path of [...git, ...opencode]) {
+		expect([path, step(path, { ...place, rules: rules("full_access", []), full: true })]).toEqual([path, []])
+		// Without a mode the user's own rules hold, and OpenCode's allow every change.
+		for (const own of [[rule("*", "*", "allow")], asksAll, []]) expect([path, step(path, { ...place, rules: own })[0]?.effect]).toEqual([path, "ask"])
+	}
+	// A role that may change only some places: it's asked about there, and nothing is said about the rest, which is denied.
+	const role = rules("accept_edits", [rule("edit", "*", "deny"), rule("edit", "docs/*", "allow")])
+	expect(step("docs/.git/config", { ...place, rules: role })).toHaveLength(1)
+	expect(step(".git/config", { ...place, rules: role })).toEqual([])
 })
 
 test("the window knows the end of an approval that comes again", async () => {

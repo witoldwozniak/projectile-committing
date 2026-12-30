@@ -107,6 +107,15 @@ test("the user is told of each once, also of one that never came to a run", asyn
 	expect(told.at(-1)!.id).toBe("aut_4")
 })
 
+test("one that can't be told keeps no other one from being told, and isn't tried again at once", async () => {
+	all = [automation({ id: "aut_6" }), automation({ id: "aut_7" })]
+	tasks.ses_worker = standing("ended")
+	const tried: string[] = []
+	const refused = new Automations({ ...one.around, tell: async ({ id }) => (tried.push(id), id === "aut_6" ? Promise.reject(new Error("The tracker doesn't take it.")) : true) })
+	for (let time = 0; time < 20; time++) await refused.look()
+	expect(tried).toEqual(["aut_6", "aut_7"])
+})
+
 test("two that look at the same moment, as in two folders, hold back one and the same", async () => {
 	tasks.ses_worker = standing("ended")
 	// Both have looked before either writes it down, and the user is told of the first before the second writes.
