@@ -6397,3 +6397,31 @@ fn the_settings_find_what_is_on_the_pages_behind_them() {
     let computer = more.iter().find(|more| more.key == "computer").expect("it has a section");
     assert!(computer.words.contains("email"), "{}", computer.words);
 }
+
+#[test]
+fn a_click_and_a_letter_take_the_marks_of_the_search_away() {
+    let on = types::tracker::MessageRef { session: ROOT.into(), message: "msg_1".into() };
+    let marks = |drawn: &rune::Runtime<App>| drawn.elements().iter().filter(|element| element.role == "mark").count();
+    for clicks in [true, false] {
+        let mut app = app();
+        exists(&mut app);
+        let says = types::UserMessage { id: "msg_1".into(), text: "The lamp is out.".into(), ..Default::default() };
+        let messages = vec![types::Message::User(says)];
+        app.store.apply(Update::Messages { session: ROOT.into(), messages, older: false });
+        let mut drawn = in_window(app, (1200.0, 900.0));
+        drawn.update(|s, tx| {
+            ::projects::ProjectsHost::marks(s, "lamp");
+            s.go(Place::Message(on.clone()), tx);
+        });
+        (0..30).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        assert_eq!(marks(&drawn), 1);
+        if clicks {
+            drawn.pointer_down(700.0, 400.0);
+            drawn.pointer_up(700.0, 400.0);
+        } else {
+            drawn.key(rune::KeyEvent { key: rune::Key::Text("a".into()), mods: rune::Mods::NONE });
+        }
+        (0..3).for_each(|_| _ = drawn.frame(1.0 / 60.0));
+        assert_eq!(marks(&drawn), 0, "clicks: {clicks}");
+    }
+}

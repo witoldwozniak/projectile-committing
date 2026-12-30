@@ -8,13 +8,14 @@ use host::Place;
 use host::keys::{self, Shortcut};
 use look::{corner, motion, size, space, text};
 use rune::{Align, Color, El, FileDialogOptions, Key, ScrollSpec, TextEdit, Tx, col, row};
+use rune_kit::markdown::{Block, parse_cached};
 use types::tracker::{Content, MessageRef};
 use types::{Message, Time};
 
 use crate::bits;
 use crate::doing::{is_away, rests, whole_words, words};
 use crate::moves::{self, Move};
-use crate::settings::{plain, plainly};
+use crate::settings::{marked, plain, plainly, sought};
 use crate::{ProjectsHost, channels, columns, general, home_open, list, menu, paths, settings, task, timeline, work};
 
 /// The most that is listed of one kind.
@@ -88,6 +89,7 @@ struct Entry {
 }
 
 const HAPPENED: &str = "What happened";
+const MESSAGES: &str = "Messages";
 /// How long the index holds while messages come in, in seconds.
 const HOLDS: f64 = 2.0;
 
@@ -322,7 +324,10 @@ impl Index {
             // Not from a copy of the whole entry, which can have a very long text.
             let cut = |entry: &Entry| {
                 let Found { group, title, note, act, off } = &entry.found;
-                let title = around(title, &entry.lower, &query);
+                let title = match *group {
+                    MESSAGES => excerpt(title, &entry.lower, &query),
+                    _ => around(title, &entry.lower, &query),
+                };
                 Found { group, title, note: note.clone(), act: act.clone(), off: *off }
             };
             all.map(cut).collect()
@@ -493,7 +498,7 @@ pub fn edits<H: ProjectsHost>(s: &H) -> HashMap<(&str, &str), Option<&str>> {
     edits.into_iter().map(|(on, (_, text))| (on, text)).collect()
 }
 
-/// Messages. The harness has no search, so only those that the window has.
+/// Messages. The harness has no search in them for windows, so only those that the window has.
 fn messages<H: ProjectsHost>(s: &H) -> Vec<Entry> {
     let store = s.store();
     let now = s.now();
@@ -517,12 +522,46 @@ fn messages<H: ProjectsHost>(s: &H) -> Vec<Entry> {
             let text = types::naming::shown(&text);
             let on = MessageRef { session: info.id.clone(), message: message.id().to_owned() };
             let note = format!("#{name} {}", bits::when(now, at));
-            let found = Found { group: "Messages", title: text, note, act: Act::Go(Place::Message(on)), off: false };
+            let found = Found { group: MESSAGES, title: text, note, act: Act::Go(Place::Message(on)), off: false };
             all.push(Entry { lower: plainly(&found.title), found, at });
         }
     }
     all.sort_by_key(|entry| std::cmp::Reverse(entry.at));
     all
+}
+
+/// Like [`around`], of a message as one reads it: without the marks of Markdown. `lower` is all of it with them.
+fn excerpt(text: &str, lower: &str, query: &str) -> String {
+    /// Of a longer one, such as a pasted log, only what is shown is read as Markdown.
+    const LONG: usize = 20_000;
+    if text.len() > LONG {
+        return in_one_line(as_read(&around(text, lower, query)).chars()).collect();
+    }
+    let text = as_read(text);
+    around(&text, &plainly(&text), query)
+}
+
+/// The words of `markdown`, with a line for each block.
+fn as_read(markdown: &str) -> String {
+    fn read(block: &Block, into: &mut Vec<String>) {
+        match block {
+            Block::Para(words) | Block::Heading(_, words) => into.push(words.text.clone()),
+            Block::Code(code) | Block::Diff(code) | Block::Mermaid(code) => into.push(code.clone()),
+            Block::List { items, .. } => items.iter().flatten().for_each(|block| read(block, into)),
+            Block::Quote(blocks) => blocks.iter().for_each(|block| read(block, into)),
+            Block::Table(table) => {
+                let rows = std::iter::once(&table.head).chain(&table.rows);
+                into.extend(rows.map(|row| row.iter().map(|cell| &*cell.text).collect::<Vec<_>>().join(" ")));
+            }
+            Block::Image { alt, .. } => into.push(alt.clone()),
+            Block::Rule => {}
+        }
+    }
+    let mut lines = Vec::new();
+    parse_cached(markdown).iter().for_each(|block| read(block, &mut lines));
+    // Rune puts two narrow spaces on both sides of code, and marks that keep its direction apart, which nobody sees.
+    let unseen = ['\u{200b}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}'];
+    lines.join("\n").replace(unseen, "").replace("\u{202f}\u{202f}", "")
 }
 
 /// The part of `text` where the first of the words stands, in one line. `lower` begins with the text as
@@ -596,7 +635,10 @@ fn happened<H: ProjectsHost>(s: &H) -> Vec<Entry> {
 }
 
 pub fn run<H: ProjectsHost>(s: &mut H, act: Act, tx: &mut Tx) {
-    s.projects_mut().finder = None;
+    let finder = s.projects_mut().finder.take();
+    if let (Act::Go(Place::Message(_)), Some(finder)) = (&act, finder) {
+        s.marks(&finder.query.text);
+    }
     match act {
         // It can still be refused, and says so in the field.
         Act::Folder(folder) => unreachable!("{folder} is opened from the field"),
@@ -864,6 +906,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
                 .then(|| look::button(look, "pick-folder", "Browse …").on_press(|s: &mut H, tx: &mut Tx| pick(s, tx))),
         );
     let found = &finder.found;
+    let words = sought(query);
     let mut rows: Vec<El> = Vec::new();
     let mut group = "";
     for (at, found) in found.iter().enumerate() {
@@ -872,9 +915,8 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
             rows.push(bits::group(look, group));
         }
         let here = at == finder.at;
-        let title =
-            rune::text(found.title.clone()).font(text::BODY).color(if found.off { look.muted } else { look.text });
-        let title = title.truncate();
+        let title = marked(look, &found.title, text::BODY, &words);
+        let title = title.color(if found.off { look.muted } else { look.text }).truncate();
         let row = bits::pressable(look, format!("found-{at}"), format!("{}, {}", found.title, found.note))
             .role("option")
             .a11y_selected(here)
