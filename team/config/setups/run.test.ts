@@ -4,7 +4,8 @@ import { afterAll, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { PLENTY, run } from "./run.ts"
+import { Forms } from "./forms.ts"
+import { hiddenIn, PLENTY, run } from "./run.ts"
 
 const cwd = mkdtempSync(join(tmpdir(), "projectile-committing-run-"))
 afterAll(() => rmSync(cwd, { recursive: true, force: true }))
@@ -78,4 +79,26 @@ test("a secret of which only a part is read doesn't show in part", async () => {
 	// What only looks a little like it stays, and so does all of an output that is whole.
 	expect((await bash("sleep 1 & printf 'a decor'", { hide })).out).toBe("a decor")
 	expect((await bash("printf 'it is correct'", { hide })).out).toBe("it is correct")
+})
+
+test("a secret is hidden wherever an error holds it, and the error stays what it is", () => {
+	class Refused extends Error {
+		constructor(message: string, readonly reason: { _tag: string; body: string }) {
+			super(message)
+		}
+	}
+	const inner = Object.assign(Object.create({ kind: "inner" }), { _tag: "Reason", body: "it said lamp-oil-4711", at: new Date(0) })
+	const error = new Refused("lamp-oil-4711 is wrong", inner)
+	error.cause = { again: error, all: ["6c616d702d6f696c2d34373131", 7, null] }
+	const forms = new Forms(["lamp-oil-4711"])
+	const clean = hiddenIn({ error, name: "x" }, forms).error
+	expect(clean).toBeInstanceOf(Refused)
+	expect([clean.message, clean.reason.body, (clean.reason as any).kind, (clean.reason as any).at]).toEqual(["[hidden] is wrong", "it said [hidden]", "inner", new Date(0)])
+	expect((clean.cause as any).again).toBe(clean)
+	expect((clean.cause as any).all).toEqual(["[hidden]", 7, null])
+	expect(clean.stack).not.toContain("lamp-oil")
+	// What it was made of isn't changed, and without a secret it is the same one.
+	expect(error.message).toBe("lamp-oil-4711 is wrong")
+	const other = new Refused("another", { _tag: "Reason", body: "" })
+	expect(hiddenIn(other, forms)).toBe(other)
 })

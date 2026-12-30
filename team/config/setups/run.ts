@@ -130,6 +130,36 @@ export function hidden(text: string, secrets: string[] | Forms) {
 	return ranges.length === 0 ? text : replaced(bytes, ranges).toString()
 }
 
+/** `value` with the secrets hidden in every text of it, also in what an error holds. Where there is something to hide it is a copy, and
+ * its errors keep their class, because OpenCode tells by that what they say. */
+export function hiddenIn<T>(value: T, forms: Forms): T {
+	const copies = new Map<object, object>()
+	let found = false
+	const of = (one: unknown): unknown => {
+		if (typeof one === "string") {
+			const text = hidden(one, forms)
+			found ||= text !== one
+			return text
+		}
+		if (typeof one !== "object" || one === null) return one
+		const kind = Object.getPrototypeOf(one)
+		// Others, such as a date, aren't whole without what they keep inside. `_tag`: those of the library that OpenCode is made with.
+		if (!Array.isArray(one) && !(one instanceof Error) && kind !== Object.prototype && kind !== null && typeof (one as { _tag?: unknown })._tag !== "string") return one
+		const before = copies.get(one)
+		if (before) return before
+		const copy: object = Array.isArray(one) ? [] : Object.create(kind)
+		copies.set(one, copy)
+		for (const name of Reflect.ownKeys(one)) {
+			const { ...property } = Object.getOwnPropertyDescriptor(one, name)!
+			if ("value" in property) property.value = of(property.value)
+			Object.defineProperty(copy, name, property)
+		}
+		return copy
+	}
+	const all = of(value) as T
+	return found ? all : value
+}
+
 /** `bytes` with `[hidden]` in place of the ranges, which are in order. */
 export function replaced(bytes: Buffer, ranges: Range[]) {
 	const pieces: Buffer[] = []

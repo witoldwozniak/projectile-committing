@@ -16,7 +16,7 @@ import { holding } from "./holding.ts"
 import { judge, reaches } from "./judge.ts"
 import { loses } from "./made.ts"
 import { forCommands, gitHub, hold, serverOnly, takeGitHub, values } from "./ours.ts"
-import { type Env, hidden, run } from "./run.ts"
+import { type Env, hidden, hiddenIn, run } from "./run.ts"
 import { own as ownPass, Secrets } from "./secrets.ts"
 import { Problem, SetupFile } from "./setup.ts"
 import { Settings } from "./settings.ts"
@@ -68,15 +68,6 @@ const RPC = {
 		 look: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer, errors: { refused: answer } }, version: { input: { type: "object", properties: {}, additionalProperties: false }, output: answer } },
 	events: {},
 } as const
-
-/** A copy of `value` with the secrets hidden in every text of it. */
-function without<T>(value: T, hide: Forms): T {
-	if (typeof value === "string") return hidden(value, hide) as T
-	if (Array.isArray(value)) return value.map((one) => without(one, hide)) as T
-	if (value instanceof Error) return { name: value.name, message: hidden(value.message, hide) } as T
-	if (value === null || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return value
-	return Object.fromEntries(Object.entries(value).map(([name, one]) => [name, without(one, hide)])) as T
-}
 
 const listed = (answer: unknown) => (answer as { data: unknown[] }).data
 
@@ -273,9 +264,8 @@ const plugin: Plugin.Plugin = {
 				shells.takeBack(event.status === "completed" ? JSON.stringify(event.result) : event.error.message)
 				// A command may have written a secret to a file, which another tool then reads.
 				const hide = new Forms(hiding())
-				if (event.status === "completed") event.result = without(event.result, hide)
-				// OpenCode makes its own kind of error out of this again.
-				else event.error = without({ ...event.error, message: event.error.message, metadata: event.error.metadata, error: event.error.error }, hide) as typeof event.error
+				if (event.status === "completed") event.result = hiddenIn(event.result, hide)
+				else event.error = hiddenIn(event.error, hide)
 			}))
 			/** The rules of the agent that acts, with those of the settings and without the session's. */
 			const actor = async (sessionID: string, agent: string | undefined): Promise<{ id: string; rules: readonly Rule[] }> => {
