@@ -7,13 +7,9 @@
 //! `cargo run -p gallery -- look/motion` shows each of them, and README.md in `crates/` says how to draw one as a row of
 //! pictures.
 
-<<<<<<< HEAD
-use rune::{Beat, El, LoopSpec, Sequence, Spring, SpringPair, Stagger, Transition};
-=======
 use std::time::Duration;
 
-use rune::{Beat, LoopSpec, Sequence, Spring, SpringPair, Stagger, Transition};
->>>>>>> pages
+use rune::{Beat, El, LoopSpec, Sequence, Spring, SpringPair, Stagger, Transition};
 
 // What the user clicks has to be what they saw.
 

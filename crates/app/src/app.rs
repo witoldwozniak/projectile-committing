@@ -1029,12 +1029,8 @@ impl App {
             tx.blur();
         }
         tx.instant();
-<<<<<<< HEAD
         ::projects::went(self);
-        tx.set_title(self.title());
-=======
         self.entitle(tx);
->>>>>>> pages
     }
 
     fn entitle(&mut self, tx: &mut Tx) {
