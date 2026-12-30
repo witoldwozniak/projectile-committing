@@ -972,8 +972,10 @@ fn the_pages_of_a_window_that_was_killed_are_there_in_the_next() {
     stage.part.mine.0.insert("page-1".into(), opened("https://example.org/mine", false));
     stage.part.mine.0.insert("page-2".into(), opened("https://example.org/pop-up?code=4711", true));
     // Typed or pasted by the user, on the display of a conversation that isn't read yet.
-    for (name, address) in [("page-3", "https://example.org/a?token=4711"), ("page-4", "https://me:4711@example.org/")]
-    {
+    let long = format!("https://example.org/a?state=4711{}&room=2", "a".repeat(40));
+    let user_pass = "https://example.org/a?user_pass=4711";
+    let secret = ["https://example.org/a?token=4711", user_pass, "https://me:4711@example.org/", &long];
+    for (name, address) in ["page-3", "page-4", "page-5", "page-6"].into_iter().zip(secret) {
         stage.part.mine.0.insert(name.into(), Mine { session: "ses_other".into(), ..opened(address, false) });
     }
     let mut stage = drawn(stage, LONE);
@@ -983,6 +985,9 @@ fn the_pages_of_a_window_that_was_killed_are_there_in_the_next() {
     let kept = stage.state.kept(PART).unwrap().clone();
     assert!(!kept.to_string().contains("4711"), "{kept}");
     assert_eq!(kept["of a newer version"], 1);
+    // Without the part that lets somebody in, it is still a page to go back to.
+    assert_eq!(kept["pages"]["page-5"]["address"], "https://example.org/");
+    assert_eq!(kept["pages"]["page-6"]["address"], "https://example.org/a?room=2");
     let mut next = shows(Look::dark(), tabs);
     next.keep(PART, kept);
     hear(&mut next, &Update::Connected, &mut Tx::default());
@@ -991,7 +996,7 @@ fn the_pages_of_a_window_that_was_killed_are_there_in_the_next() {
     stage.update(|s, _| s.part.canvases = shows(Look::dark(), &[&[(page("page-2"), true)]]).part.canvases);
     stage.update(|s, tx| _ = poll(s, tx));
     let kept = stage.state.kept(PART).unwrap().to_string();
-    assert!(!kept.contains("example.org"), "{kept}");
+    assert!(!kept.contains("example.org/mine"), "{kept}");
 }
 
 #[test]

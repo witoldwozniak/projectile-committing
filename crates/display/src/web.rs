@@ -341,8 +341,22 @@ fn alone(count: u64) -> String {
     format!("project-{count}")
 }
 
+/// Whether they typed "name:password@site". That isn't taken for an address without "https://", so it would go to a search
+/// engine, with the password.
+fn has_password(words: &str) -> bool {
+    let word = words.split_whitespace().next().filter(|word| !word.contains("://"));
+    word.and_then(|word| word.split_once(':')).is_some_and(|(_, rest)| {
+        let after_port = rest.trim_start_matches(|letter: char| letter.is_ascii_digit());
+        let is_port = after_port.len() < rest.len() && after_port.starts_with('/');
+        rest.contains('@') && !is_port
+    })
+}
+
 /// What the user typed as the address of a page. `None`: it's no page of the web.
 pub fn address(words: &str) -> Option<String> {
+    if has_password(words) {
+        return None;
+    }
     let address = browser_pane::resolve_address(words);
     browser_pane::allowed_destination(&address, &[]).then_some(address)
 }
@@ -1420,7 +1434,16 @@ mod tests {
 
     #[test]
     fn what_a_browser_has_for_itself_is_no_address() {
-        for odd in ["about:config", "javascript:1", "data:text/html,hi", "chrome://version"] {
+        for odd in [
+            "ada:4711@localhost:8091/plain",
+            "ada:4711@example.org",
+            " ada:47@11@example.org/a b",
+            "ada:pa/4711@example.org",
+            "about:config",
+            "javascript:1",
+            "data:text/html,hi",
+            "chrome://version",
+        ] {
             assert_eq!(address(odd), None, "{odd}");
         }
     }
@@ -1428,6 +1451,8 @@ mod tests {
     #[test]
     fn an_address_leads_to_the_web_or_nowhere() {
         assert_eq!(address("https://example.org/a").as_deref(), Some("https://example.org/a"));
+        assert!(address("lamp: who is ada@example.org").is_some_and(|address| address.contains("search")));
+        assert!(address("localhost:8091/@ada").is_some_and(|address| address.ends_with("localhost:8091/@ada")));
         assert!(address("example.org").is_some_and(|address| address.starts_with("http")));
         for odd in ["file:///etc/passwd", "javascript:alert(1)", "chrome://settings", "https://me:secret@example.org"] {
             assert!(address(odd).is_none_or(|address| !address.starts_with(odd)), "{odd}");
