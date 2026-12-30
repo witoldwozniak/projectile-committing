@@ -263,6 +263,7 @@ fn said(look: &Look, words: Vec<String>) -> Vec<El> {
 mod tests {
     use std::time::{Duration, Instant};
 
+    use host::Place;
     use rune::{AppSpec, Color, Env, Runtime};
     use types::{Colors, Settings};
 
@@ -346,6 +347,67 @@ mod tests {
     fn colors_of(drawn: &Runtime<App>) -> Vec<(String, [Option<Color>; 4])> {
         let elements = drawn.elements().into_iter();
         elements.map(|e| (e.path, [Some(e.fill), e.effective_fill, e.border_color, e.text_color])).collect()
+    }
+
+    /// The window with the conversation `ses_here`, the keyboard in its text box, and `text` there.
+    fn talks(text: &str) -> Runtime<App> {
+        let mut drawn = drawn_in((1300.0, 800.0), Page::Talk, Colors::Dark, true);
+        drawn.update(|s, tx| {
+            (s.closing, s.problem) = (None, None);
+            for id in ["ses_there", "ses_here"] {
+                let info = types::Session { id: id.into(), directory: "/work".into(), ..Default::default() };
+                s.store.apply(types::Update::Session(Box::new(info)));
+                s.go(Place::Session(id.into()), tx);
+            }
+        });
+        looks(&mut drawn);
+        drawn.update(|s, _| {
+            s.writing_mut().edit = rune::TextEdit::new(text);
+            s.writing_mut().edit.focused = true;
+        });
+        looks(&mut drawn);
+        assert_eq!(drawn.state.place(), Place::Session("ses_here".into()));
+        drawn
+    }
+
+    /// Draws, and lets the parts look at what is new.
+    fn looks(drawn: &mut Runtime<App>) {
+        for _ in 0..3 {
+            drawn.update(|s, tx| _ = s.poll(1.0, tx));
+            settle(drawn);
+        }
+    }
+
+    #[test]
+    fn alt_left_leads_back_from_an_empty_text_box_and_moves_by_words_in_a_text() {
+        let alt = |key: rune::Key| rune::KeyEvent { key, mods: rune::Mods { alt: true, ..rune::Mods::NONE } };
+        for (text, leads) in [("", true), ("Light the lamp", false)] {
+            let mut drawn = talks(text);
+            drawn.key(alt(rune::Key::Left));
+            settle(&mut drawn);
+            let place = if leads { "ses_there" } else { "ses_here" };
+            assert_eq!(drawn.state.place(), Place::Session(place.into()), "with {text:?}");
+        }
+    }
+
+    #[test]
+    fn what_waits_next_is_said_to_nobody_who_writes() {
+        for (text, says) in [("", true), ("Light the lamp", false)] {
+            let mut drawn = talks(text);
+            let asks = |id: &str, session: &str| {
+                let request = types::recordings::approval();
+                types::Update::Asked(types::Request { id: id.into(), session: Some(session.into()), ..request })
+            };
+            drawn.update(|s, _| {
+                s.store.apply(asks("per_here", "ses_here"));
+                s.store.apply(asks("per_there", "ses_there"));
+            });
+            looks(&mut drawn);
+            assert!(drawn.find("next-waits").is_none());
+            drawn.update(|s, _| s.store.apply(types::Update::Answered("per_here".into())));
+            looks(&mut drawn);
+            assert_eq!(drawn.find("next-waits").is_some(), says, "with {text:?}");
+        }
     }
 
     #[test]

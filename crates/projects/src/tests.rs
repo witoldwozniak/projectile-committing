@@ -737,12 +737,36 @@ fn a_night_becomes_entries_below_a_count_and_above_the_line() {
     // All that is new comes before what is older.
     let mut drawn = drawn_in(stage, (1300.0, 6000.0));
     settle(&mut drawn);
-    assert!(!words(&mut drawn).contains("New since your last visit") && drawn.find("more-old").is_none());
+    assert!(!words(&mut drawn).contains("Before your last visit") && drawn.find("show-old").is_none());
     while drawn.find("more-new").is_some() {
         click(&mut drawn, "more-new");
         settle(&mut drawn);
     }
-    assert!(words(&mut drawn).contains("New since your last visit") && drawn.find("more-old").is_some());
+    assert!(!words(&mut drawn).contains("Before your last visit"));
+    click(&mut drawn, "show-old");
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    let (new, old) = said.split_once("Before your last visit").expect("the line is between them");
+    let entries = timeline::entries(&drawn.state);
+    let line = timeline::line(&drawn.state);
+    let goals =
+        |is_new: bool| entries.iter().filter(move |entry| (entry.events.last().unwrap().at > line) == is_new).count();
+    assert!(goals(true) > 0 && goals(false) > 0 && new.contains("What happened") && !old.is_empty());
+}
+
+#[test]
+fn with_nothing_new_the_earlier_ones_wait_behind_their_button() {
+    let mut stage = asks_alone();
+    becomes(&mut stage, "task_next_0", tracker::TaskState::Done);
+    let now = stage.now;
+    keep(&mut stage, |kept| (kept.timeline.last, kept.timeline.line) = (now, now));
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
+    settle(&mut drawn);
+    let said = words(&mut drawn);
+    assert!(drawn.find("entry-task_next_0").is_none() && !said.contains("Before your last visit"), "{said}");
+    click(&mut drawn, "show-old");
+    settle(&mut drawn);
+    assert!(drawn.find("entry-task_next_0").is_some() && words(&mut drawn).contains("Before your last visit"));
 }
 
 /// A task that asks the user, whose Worker stands under no other conversation, because the user started it on Home.
@@ -891,7 +915,9 @@ fn a_time_that_is_still_to_come_hides_nothing() {
 
 #[test]
 fn the_timeline_can_be_narrowed_and_an_entry_leads_to_its_message() {
-    let mut drawn = drawn_in(start(Look::dark()), (1300.0, 3000.0));
+    let mut stage = start(Look::dark());
+    stage.part.timeline.show_all();
+    let mut drawn = drawn_in(stage, (1300.0, 3000.0));
     let count = |drawn: &mut Runtime<Window>| {
         let said = words(drawn);
         said.lines().filter(|line| line.ends_with("steps") || line.starts_with("Told #coordinator")).count()
@@ -1643,6 +1669,9 @@ fn after_an_answer_the_next_one_is_a_click_away_for_a_while() {
         let approval = types::recordings::approval();
         let more = types::Request { id: "per_more".into(), session: Some("ses_garden".into()), ..approval };
         stage.hear(Update::Asked(more));
+        // Another one in the same conversation is seen there, and isn't the next one.
+        let here = types::Request { id: "per_here".into(), ..types::recordings::approval() };
+        stage.hear(Update::Asked(types::Request { session: Some(LIGHTHOUSE_COORDINATOR.into()), ..here }));
         let mut drawn = drawn_in(stage, (1300.0, 900.0));
         settle(&mut drawn);
         drawn
@@ -5540,6 +5569,31 @@ fn told_duel(stage: &mut Window, by: tracker::Author, choice: Option<tracker::Ve
         stage.hear_tracker(update.clone());
         hear_tracker(stage, &update, &mut Tx::default());
     }
+}
+
+/// Any agent can suggest one, and its task is then still a task like any other.
+#[test]
+fn only_a_duel_of_the_user_is_one_entry_of_what_happened() {
+    let entry = |by: tracker::Author| {
+        let mut stage = waiting_task(|task| task.state = tracker::TaskState::Next, vec![]);
+        let mut record = stage.store.records.get("task_next_0").unwrap().clone();
+        (record.made.by, record.revision) = (by.clone(), record.revision + 1);
+        stage.hear_tracker(tracker::Update::Record(Box::new(record)));
+        told_duel(&mut stage, by.clone(), None, by);
+        let now = stage.now;
+        let mut event = stage.store.records.get("event_whose").unwrap().clone();
+        let tracker::Content::Event(what) = &mut event.content else { panic!("it is an event") };
+        (what.at, event.revision) = (now, event.revision + 1);
+        stage.hear_tracker(tracker::Update::Record(Box::new(event)));
+        let mut drawn = drawn_in(stage, (1300.0, 5000.0));
+        settle(&mut drawn);
+        // Also what stands under "Needs you", as one that an agent suggests does.
+        click(&mut drawn, "narrow");
+        settle(&mut drawn);
+        ["entry-duel_1", "entry-task_next_0"].map(|key| drawn.find(key).is_some())
+    };
+    assert_eq!(entry(tracker::Author::User), [true, false]);
+    assert_eq!(entry(tracker::Author::Agent("ses_any".into())), [false, true]);
 }
 
 /// What the task says about changes that somebody else made to it.

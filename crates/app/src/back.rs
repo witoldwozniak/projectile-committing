@@ -8,6 +8,8 @@ use rune::{Key, KeyEvent, Mods, PointerButton, Tx};
 use crate::app::App;
 use crate::keyboard;
 
+const ALT: Mods = Mods { alt: true, ..Mods::NONE };
+
 /// So many are remembered.
 const MOST: usize = 64;
 
@@ -109,7 +111,6 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if keyboard::covered(s) {
         return false;
     }
-    const ALT: Mods = Mods { alt: true, ..Mods::NONE };
     match (&ev.key, ev.mods) {
         (Key::Left, ALT) | (Key::BrowserBack, _) => back(s, tx),
         (Key::Right, ALT) | (Key::BrowserForward, _) => forward(s, tx),
@@ -126,6 +127,16 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => return false,
     }
     true
+}
+
+/// An empty text box has no words to move by, so Alt+Left and Alt+Right lead back and forward from there, too.
+pub fn from_empty_box(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let leads = matches!((&ev.key, ev.mods), (Key::Left | Key::Right, ALT));
+    let is_empty = || {
+        let draft = keyboard::writes_to(tx).and_then(|chat| s.text_box.state.draft(&chat));
+        draft.is_some_and(|draft| draft.edit.focused && draft.edit.text.is_empty())
+    };
+    leads && is_empty() && key(s, ev, tx)
 }
 
 #[cfg(test)]
@@ -150,7 +161,7 @@ mod tests {
         for place in [Place::SetUp, Place::Accounts(None), Place::Accounts(Some("openai".into()))] {
             app.go(place, tx);
         }
-        let back = KeyEvent { key: Key::Left, mods: Mods { alt: true, ..Mods::NONE } };
+        let back = KeyEvent { key: Key::Left, mods: ALT };
         key(&mut app, &back, tx);
         assert_eq!(app.page, Page::SetUp);
         key(&mut app, &back, tx);
@@ -207,5 +218,21 @@ mod tests {
             press(&mut app, PointerButton::Back);
             assert_eq!(app.place(), wanted);
         }
+    }
+
+    #[test]
+    fn what_lies_over_the_window_is_closed_before_the_mouse_leads_back() {
+        let mut app = crate::app::tests::app();
+        let tx = &mut Tx::default();
+        app.go(Place::Home, tx);
+        app.go(Place::Usage, tx);
+        // The dialog of a window that waits to close.
+        app.closing = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(5));
+        assert!(keyboard::covered(&app));
+        assert!(button(&mut app, PointerButton::Back, tx));
+        assert_eq!(app.place(), Place::Usage);
+        app.closing = None;
+        assert!(button(&mut app, PointerButton::Back, tx));
+        assert_eq!(app.place(), Place::Home);
     }
 }

@@ -147,7 +147,14 @@ pub fn answers<'a, H: ProjectsHost>(s: &'a H, session: &str) -> Option<&'a Recor
 pub fn tasks_above<H: ProjectsHost>(s: &H) -> HashSet<&str> {
     let tasks = tasks(s).into_iter().filter_map(|waiting| match waiting {
         Waiting::Word(record, _) | Waiting::Talk(record, ..) => Some(&*record.id),
-        _ => None,
+        // Duels have a section of their own, and the others are no tasks.
+        Waiting::Duel(..)
+        | Waiting::Request(_)
+        | Waiting::UsedUp(_)
+        | Waiting::Restart(_)
+        | Waiting::Note(_)
+        | Waiting::Moved(..)
+        | Waiting::Left(..) => None,
     });
     tasks.collect()
 }

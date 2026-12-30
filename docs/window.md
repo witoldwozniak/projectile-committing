@@ -127,7 +127,7 @@ They are those of VS Code where it has one for the same. The app has them in one
 | `Ctrl+Shift+P`, `Ctrl+K`, `F1` | Opens the command palette |
 | `Ctrl+P`, `Ctrl+F` | Searches |
 | `Ctrl+B` | Hides the list of channels, or shows it again |
-| `Alt+Left`, `Alt+Right` | Leads back to where you were, or forward again, as the mouse's buttons for that do |
+| `Alt+Left`, `Alt+Right` | Leads back to where you were, or forward again, as the mouse's buttons for that do. With text in the text box, moves by words there |
 | `Ctrl+W` | Closes the tab in front on the display while that is on screen, and never the window |
 | `Ctrl+\` | Swaps the chat and the display |
 | `Ctrl+,` | Opens the settings |

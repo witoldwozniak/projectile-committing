@@ -153,6 +153,7 @@ pub fn scenes() -> Vec<Scene> {
         ),
         Scene::new("projects/moved", "Words of a conversation that was deleted", (1300.0, 700.0), moved, draw),
         Scene::new("projects/happened", "What happened in a night", (1000.0, 620.0), morning, happened),
+        Scene::new("projects/earlier", "What happened in a night, and before", (1000.0, 620.0), earlier, happened),
         Scene::new("projects/next", "What needs the user next, after an answer", (1300.0, 420.0), next_one, draw),
         Scene::new("projects/new-task", "The dialog for a new task", (1100.0, 720.0), new_task, draw),
         Scene::new("projects/task", "Tasks that ended, one with all its details", (1300.0, 1100.0), opened, draw),
@@ -563,6 +564,15 @@ fn next_one(look: Look) -> Window {
 }
 
 /// The same, without what stands above it on Home.
+/// The user looked after the first of it, and wants to see that again.
+fn earlier(look: Look) -> Window {
+    let mut stage = morning(look);
+    let (last, line) = (stage.now, stage.now - 5 * bits::MINUTE);
+    keep(&mut stage, |kept| (kept.timeline.last, kept.timeline.line) = (last, line));
+    stage.part.timeline.show_all();
+    stage
+}
+
 fn happened(s: &Window, _: &mut Cx<Window>) -> El {
     let page = timeline::view(s).expect("something happened");
     col().w_full().h_full().fill(s.look.chat).padding(look::space::XL).child(page)

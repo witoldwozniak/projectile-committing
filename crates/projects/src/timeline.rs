@@ -434,13 +434,16 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
     let shown_new = FEW + state.more.0;
     let news = new.iter().take(shown_new).map(|entry| view_entry(s, entry));
     let more_new = more("more-new", new.len().saturating_sub(shown_new), |state| &mut state.more.0);
-    // Older ones wait behind their button, but not when there is nothing else to see.
-    let shown_old = if new.is_empty() { FEW + state.more.1 } else { state.more.1 };
-    // First come all new ones.
-    let shown_old = if more_new.is_some() { 0 } else { shown_old };
+    // First come all new ones, and older ones only when somebody wants them.
     let old: &[&Entry] = if more_new.is_some() { &[] } else { &old };
+    let shown_old = if narrows { FEW + state.more.1 } else { state.more.1 };
     let olds = old.iter().take(shown_old).map(|entry| view_entry(s, entry));
-    let more_old = more("more-old", old.len().saturating_sub(shown_old), |state| &mut state.more.1);
+    let (is_closed, left_old) = (shown_old == 0, old.len().saturating_sub(shown_old));
+    let more_old = more("more-old", left_old, |state| &mut state.more.1).filter(|_| !is_closed);
+    let earlier = (is_closed && left_old > 0).then(|| {
+        look::button(look, "show-old", "Show earlier")
+            .on_press(|s: &mut H, _: &mut Tx| s.projects_mut().timeline.more.1 = FEW)
+    });
     let rule = || el().grow(1.0).h(size::LINE).fill(look.news);
     let left_off = row()
         .key("left-off")
@@ -449,7 +452,7 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .gap(space::S)
         .py(space::XS)
         .child(rule())
-        .child(rune::text("New since your last visit").font(text::SMALL).color(look.text).nowrap())
+        .child(rune::text("Before your last visit").font(text::SMALL).color(look.text).nowrap())
         .child(rule());
     let nothing = (fitting.is_empty() && narrows).then(|| bits::note(look, "Nothing found."));
     let list = col()
@@ -460,9 +463,10 @@ pub fn view<H: ProjectsHost>(s: &H) -> Option<El> {
         .children(nothing)
         .children(news)
         .children(more_new)
-        .children((line > 0 && !old.is_empty()).then_some(left_off))
+        .children((line > 0 && !is_closed && !old.is_empty()).then_some(left_off))
         .children(olds)
-        .children(more_old);
+        .children(more_old)
+        .children(earlier);
     Some(col().w_full().gap(space::M).child(summary).children(narrows.then(|| filters(s, &all))).child(list))
 }
 
