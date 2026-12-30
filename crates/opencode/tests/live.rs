@@ -88,11 +88,42 @@ fn the_picked_model_and_effort_answer() {
     let model = Some(types::ModelChoice { provider: "standin".into(), id: "other".into(), effort: None });
     let prompt = Prompt { id: live.opencode.message_id(), text: "Hello".into(), model, ..Prompt::default() };
     let place = types::agents::Place::Folder(directory);
-    let start = types::agents::Start { session: session.clone(), place, parent: None, permissions: None, prompt };
+    let start =
+        types::agents::Start { session: session.clone(), place, parent: None, title: None, permissions: None, prompt };
     live.send(Command::Start(Box::new(start)));
     live.until_quiet(&session);
     let reply = replies(&live, &session)[0];
     assert_eq!((reply.text().as_str(), reply.model.as_ref().unwrap().id.as_str()), ("The other one.", "other"));
+}
+
+/// OpenCode names a conversation after its first message, and only one that has no name.
+#[test]
+fn a_name_that_was_given_stays() {
+    let mut live = start(&turns("Hello", json!([{"text": "One."}, {"text": "Two."}])));
+    let begin = |live: &mut Live, title: Option<&str>| {
+        let (session, directory) = (live.opencode.session_id(), live.folder());
+        live.send(Command::Open { session: session.clone(), directory: directory.clone() });
+        let place = types::agents::Place::Folder(directory);
+        let (title, prompt) = (title.map(str::to_owned), live.prompt("Hello"));
+        let start =
+            types::agents::Start { session: session.clone(), place, parent: None, title, permissions: None, prompt };
+        live.send(Command::Start(Box::new(start)));
+        live.until_quiet(&session);
+        session
+    };
+    let title = |live: &Live, session: &str| live.store.session(session).map(|info| info.title.clone());
+    let general = begin(&mut live, Some("general"));
+    let other = begin(&mut live, None);
+    // By then the first one would have a name, too.
+    live.until("the name of the other one", |live| title(live, &other).as_deref() == Some("A chat"));
+    assert_eq!(title(&live, &general).as_deref(), Some("general"));
+    live.carry_out(Command::Rename { session: other.clone(), title: "Lamps".into() });
+    for session in [&general, &other] {
+        live.say(session, "Hello", When::Now);
+        live.until_quiet(session);
+    }
+    live.until("the new name", |live| title(live, &other).as_deref() == Some("Lamps"));
+    assert_eq!(title(&live, &general).as_deref(), Some("general"));
 }
 
 #[test]
@@ -280,7 +311,8 @@ fn a_message_to_an_agent_that_is_switched_off_comes_back() {
     let words = format!("Nobody would answer: the agent \"plan\" is switched off ({}).", file.display());
     let prompt = pick(&live, "Hello, new");
     let (id, new) = (prompt.id.clone(), live.opencode.session_id());
-    let start = types::agents::Start { session: new.clone(), place, parent: None, permissions: None, prompt };
+    let start =
+        types::agents::Start { session: new.clone(), place, parent: None, title: None, permissions: None, prompt };
     live.send(Command::Start(Box::new(start)));
     let why = came_back(&mut live, &id);
     assert!(why.starts_with(&words), "{why}");
@@ -2784,7 +2816,8 @@ fn a_conversation_has_terminals_before_its_first_message() {
     let before = terminals(&live);
 
     let (place, prompt) = (types::agents::Place::Folder(live.folder()), live.prompt("Hello"));
-    let start = types::agents::Start { session: session.clone(), place, parent: None, permissions: None, prompt };
+    let start =
+        types::agents::Start { session: session.clone(), place, parent: None, title: None, permissions: None, prompt };
     live.send(Command::Start(Box::new(start)));
     live.until_quiet(&session);
     live.carry_out(Command::StartTerminal { session: session.clone(), name: "Terminal 2".into(), command: None });

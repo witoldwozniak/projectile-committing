@@ -152,6 +152,7 @@ impl Team {
             session: session.clone(),
             place,
             parent,
+            title: None,
             permissions,
             prompt,
         })));
@@ -565,7 +566,7 @@ fn the_user_is_told_once_by_the_desktop_or_the_window_and_it_is_taken_back() {
         team.live.send(Command::Open { session: session.clone(), directory: directory.clone() });
         let prompt = Prompt { id: format!("msg_{at}"), text: "Light".into(), ..Prompt::default() };
         let (place_of_work, parent, permissions) = (Place::Folder(directory), None, None);
-        let start = Start { session: session.clone(), place: place_of_work, parent, permissions, prompt };
+        let start = Start { session: session.clone(), place: place_of_work, parent, title: None, permissions, prompt };
         team.live.send(Command::Start(Box::new(start)));
         team.live.until("the approval", |live| !live.store.requests().is_empty());
         let request = team.live.store.requests()[0].id.clone();
