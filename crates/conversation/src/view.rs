@@ -20,7 +20,7 @@ use crate::bounds;
 use crate::files::Files;
 use crate::links::{self, Leads};
 use crate::page::{Goes, Page, Row, Turn, What, is_quiet, place, said, when};
-use crate::state::{Asks, Kind, Older, Room, Step, Way, Writing};
+use crate::state::{Asks, Kind, Older, Picked, Room, Step, Way, Writing};
 use crate::steps::{self, dots, files, lines, step};
 use crate::{ConversationHost, dense, icons, offset, ours, state};
 
@@ -522,17 +522,23 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
     let (over, enter, right, tapped, asked) = (on.clone(), on.clone(), on.clone(), on.clone(), on.clone());
     let focused = key.clone();
     let block = if flash { block.fill(s.look().accent.alpha(0.22)) } else { block };
-    // On words, a right click and holding a finger select one and open their own menu, which leads on to this one.
+    // Holding a finger on words selects one and opens a small menu of its own, which leads on to this one. A right click
+    // opens this one at once.
     let words = on.clone();
-    let block = block.selection_menu(
-        |_: &H, _, menu| menu.separator().item(PopupItem::new(MORE, "More for this message")),
-        move |s: &mut H, picked, from, _: &mut Tx| {
-            if picked == MORE {
-                let at = from.point();
-                actions::open_all(s, &words, Some([at.x, at.y]));
-            }
-        },
-    );
+    let block = if pointed && room.by_mouse {
+        block
+    } else {
+        block.selection_menu(
+            |_: &H, _, menu| menu.separator().item(PopupItem::new(MORE, "More for this message")),
+            move |s: &mut H, picked, from, _: &mut Tx| {
+                if picked == MORE {
+                    let at = from.point();
+                    actions::open_all(s, &words, Some([at.x, at.y]));
+                }
+            },
+        )
+    };
+    let selected = key.clone();
     col()
         .w_full()
         .child(block)
@@ -542,11 +548,12 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
         .tab_index(-1)
         .ring_inside(s.look())
         .on_hover_change(move |s: &mut H, is, _: &mut Tx| {
-            let pointed = &mut s.conversation_mut().room_mut(&over.0.session).pointed;
+            let room = s.conversation_mut().room_mut(&over.0.session);
             if is {
-                *pointed = Some(over.0.message.clone());
+                room.pointed = Some(over.0.message.clone());
+                room.by_mouse = true;
             } else {
-                pointed.take_if(|known| *known == over.0.message);
+                room.pointed.take_if(|known| *known == over.0.message);
             }
         })
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| {
@@ -558,17 +565,28 @@ fn touched<H: ConversationHost>(s: &H, d: &Drawing, key: String, (id, also): (&s
             }
             opens
         })
-        .on_secondary_press(move |s: &mut H, at, _: &mut Tx| actions::open_all(s, &right, Some([at.x, at.y])))
+        .on_secondary_press(move |s: &mut H, at, tx: &mut Tx| {
+            actions::open_on(s, &right, [at.x, at.y], Picked { words: selected_in(tx, &selected), link: None });
+        })
         // For a screen reader, which reads a message with buttons in it by its parts and has none for the message itself.
         .a11y_action("actions", "What can be done with this message", move |s: &mut H, _: &mut Tx| {
             actions::open_all(s, &asked, None);
         })
         // A finger has no place over a message without touching it, so a tap shows the bar. Holding still selects text.
-        .on_press(move |s: &mut H, _: &mut Tx| {
-            s.conversation_mut().room_mut(&tapped.0.session).pointed = Some(tapped.0.message.clone());
+        .on_press(move |s: &mut H, tx: &mut Tx| {
+            let room = s.conversation_mut().room_mut(&tapped.0.session);
+            room.pointed = Some(tapped.0.message.clone());
+            room.by_mouse &= !tx.touch_tap();
         })
         .role("group")
         .children(bar)
+}
+
+/// The words that are selected in the element `key`.
+fn selected_in(tx: &Tx, key: &str) -> Option<String> {
+    let selection = tx.text_selection()?;
+    let is_here = selection.texts().iter().all(|text| text.path().split('/').any(|part| part == key));
+    (is_here && !selection.text().trim().is_empty()).then(|| selection.text().to_owned())
 }
 
 /// The name, the label beside it, the time, and what the user keeps about the messages `ids` of the row.
@@ -692,6 +710,7 @@ fn disguised(look: &Look, words: &str) -> Option<El> {
 fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown {
     let session = Rc::clone(&d.session);
     let (look, coded, files) = (d.look, On::new(&d.session, id), Rc::clone(&d.files));
+    let on = coded.clone();
     let ticked = d.copied.clone().filter(|copied| copied.starts_with(&coded.key("copy-code")));
     let key_of_frames = (format!("{:?}", look.sunken), look.row.to_bits(), ticked.clone());
     let careful: Vec<String> = links::disguised(words).into_iter().map(|(_, leads)| leads).collect();
@@ -720,6 +739,10 @@ fn said_in<H: ConversationHost>(d: &Drawing, id: &str, words: &str) -> Markdown 
             let other = tx.mods().cmd;
             s.follow(&session, link, None, other, tx);
         })
+        .on_link_secondary(move |s: &mut H, link, at, _: &mut Tx| {
+            actions::open_on(s, &on, [at.x, at.y], Picked { words: None, link: Some(link.to_owned()) });
+        })
+        .on_link_secondary_key(id)
 }
 
 /// A block of code with a head that says its language and copies it. The head stays in sight while one scrolls through the
@@ -1223,38 +1246,41 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
     let time = time.map_or_else(String::new, |at| crate::when::clock(at, d.offset));
     let mut inside = vec![heading(s, d, &who, time, &ids)];
 
-    let open = turn.live || room.is_open(&one.key);
-    if turn.worked(talk) && !turn.live {
+    // A thought alone is one line already, so it stays as it is, and the answer doesn't move when the turn ends.
+    let folds = turn.worked(talk) && !turn.only_thought(talk);
+    let open = turn.live || !folds || room.is_open(&one.key);
+    // It grows while the work folds, so that the answer under them only goes up.
+    let line = (folds && !turn.live).then(|| {
         let (session, key) = (Rc::clone(&d.session), one.key.clone());
         let words = format!("Worked for {}", turn.took(talk).map_or("a while".into(), crate::when::took));
         let arrow = if open { &shared::CHEVRON_DOWN } else { &shared::CHEVRON_RIGHT };
         let failed = turn.failed(talk);
         let failed = (failed > 0).then(|| format!("{failed} failed"));
         let label = failed.iter().fold(words.clone(), |words, failed| format!("{words}, {failed}"));
-        inside.push(
-            row()
-                .key(format!("worked-{}", one.key))
-                .role("button")
-                .label(label)
-                .expanded(open)
-                .focusable(true)
-                .self_start()
-                .h(dense(look, 24.0))
-                .gap(space::XS)
-                .items_center()
-                .radius(corner::ROW)
-                .ring(look)
-                .child(rune::text(words).font(text::SMALL).color(look.muted))
-                .children(failed.map(|failed| rune::text(failed).font(text::SMALL).color(look.failed)))
-                .child(icon(arrow, size::ARROW).color(look.muted))
-                .on_press(move |s: &mut H, _: &mut Tx| {
-                    let now = s.clock();
-                    s.conversation_mut().room_mut(&session).toggle(&key, now);
-                }),
-        );
-    }
-    let draws = turn.live || room.draws(&one.key);
-    let work = draws.then(|| work(s, d, talk, one, turn));
+        let line = row()
+            .key(format!("worked-{}", one.key))
+            .role("button")
+            .label(label)
+            .expanded(open)
+            .focusable(true)
+            .self_start()
+            .h(dense(look, 24.0))
+            .gap(space::XS)
+            .items_center()
+            .radius(corner::ROW)
+            .ring(look)
+            .child(rune::text(words).font(text::SMALL).color(look.muted))
+            .children(failed.map(|failed| rune::text(failed).font(text::SMALL).color(look.failed)))
+            .child(icon(arrow, size::ARROW).color(look.muted))
+            .on_press(move |s: &mut H, _: &mut Tx| {
+                let now = s.clock();
+                s.conversation_mut().room_mut(&session).toggle(&key, now);
+            });
+        col().child(line)
+    });
+    inside.push(fold(format!("line-{}", one.key), line.is_some(), line));
+    let draws = open || room.draws(&one.key);
+    let work = draws.then(|| work(s, d, talk, one, turn, doing)).flatten();
     inside.push(fold(format!("work-{}", one.key), open, work));
     if let Some(answer) = answer {
         let writes = turn.live && answer.completed.is_none();
@@ -1292,12 +1318,16 @@ fn turn_row<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row,
     if turn.broke_off(talk) {
         inside.push(failure_line(look, "The answer was cut off."));
     }
-    inside.extend(status(s, talk, turn, doing));
-    let mut cards = workers(s, d, talk, turn);
-    cards.extend((!turn.live).then(|| changed(s, d, talk, one, turn)).flatten());
+    inside.extend((doing == Some(Doing::Waits)).then(|| look::mark(look, Mark::Waits, "Needs you")));
+    let cards = workers(s, d, talk, turn);
+    let above = if cards.is_empty() { space::S } else { space::XS };
     if !cards.is_empty() {
         inside.push(col().w_full().pt(space::S).gap(space::XS).children(cards));
     }
+    // It comes at the end of the turn, and grows so that the answer doesn't leap up.
+    let card = (!turn.live).then(|| changed(s, d, talk, one, turn)).flatten();
+    let card = card.map(|card| col().w_full().pt(above).child(card));
+    inside.push(fold(format!("changed-{}", one.key), card.is_some(), card));
     // What was given to a reply whose block can't be seen stands here, so that it never gets lost.
     let unseen = ids.iter().filter(|other| Some(**other) != id && (!open || silent.contains(other)));
     inside.extend(unseen.flat_map(|id| below(s, d, id)));
@@ -1341,23 +1371,26 @@ fn runs(talk: &Talk, turn: &Turn) -> bool {
     last.is_some_and(|last| last.steps().last().is_some_and(|step| turn.goes(talk, last, step) == Goes::Runs))
 }
 
-/// What the agent is up to, when nothing else in the row says it.
-fn status<H: ConversationHost>(s: &H, talk: &Talk, turn: &Turn, doing: Option<Doing>) -> Option<El> {
-    let look = s.look();
-    let writes = turn.replies(talk).next_back().is_some_and(|last| {
-        last.completed.is_none()
-            && !is_quiet(last)
-            && matches!(last.parts.last(), Some(Part::Text { text }) if !text.trim().is_empty())
+/// Whether the agent thinks, and nothing else in the row says it. What it writes, and what it thinks aloud, say it. After
+/// them something else comes at once, or the turn ends.
+fn thinks(talk: &Talk, turn: &Turn, doing: Option<Doing>) -> bool {
+    let shows = turn.replies(talk).next_back().is_some_and(|last| match last.parts.last() {
+        Some(Part::Text { text }) => !text.trim().is_empty() && !is_quiet(last),
+        Some(Part::Reasoning { text, .. }) => !text.trim().is_empty(),
+        _ => false,
     });
-    match doing? {
-        Doing::Waits => Some(look::mark(look, Mark::Waits, "Needs you")),
-        _ if writes || runs(talk, turn) => None,
-        _ => Some(look::mark(look, Mark::Works, "Thinking")),
-    }
+    doing.is_some_and(|doing| doing != Doing::Waits) && !shows && !runs(talk, turn)
 }
 
-/// Everything a turn did besides its answer, in order.
-fn work<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row, turn: &Turn) -> El {
+/// Everything a turn did besides its answer, in order. Nothing, when it only answered.
+fn work<H: ConversationHost>(
+    s: &H,
+    d: &Rc<Drawing>,
+    talk: &Talk,
+    one: &Row,
+    turn: &Turn,
+    doing: Option<Doing>,
+) -> Option<El> {
     let look = s.look();
     let answer = turn.answer(talk).map(|reply| reply.id.as_str());
     let drawn = |reply: &Reply, part: &Part| match part {
@@ -1373,6 +1406,11 @@ fn work<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row, tur
         if reply.failure.is_some() && !turn.is_last(talk, reply) {
             parts.push((reply, reply.parts.len(), None));
         }
+    }
+    // It stands where the thought or the step will stand that comes next.
+    let thinks = thinks(talk, turn, doing).then(|| thought_line(look, "Thinking"));
+    if parts.is_empty() && thinks.is_none() {
+        return None;
     }
     let all = format!("all-{}", one.key);
     let left = parts.len().saturating_sub(STEPS);
@@ -1392,7 +1430,8 @@ fn work<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row, tur
         Some(Part::Reasoning { text, started, completed }) => {
             let label = match completed {
                 Some(end) => format!("Thought for {}", crate::when::took(end - started)),
-                None if turn.live && turn.is_last(talk, reply) => "Thinking".to_owned(),
+                // Some models say that a thought ended only at the end of the whole reply.
+                None if turn.live && turn.is_last(talk, reply) && at + 1 == reply.parts.len() => "Thinking".to_owned(),
                 None => "Thought".to_owned(),
             };
             thought(s, d, &format!("thought-{}-{at}", reply.id), text, label)
@@ -1417,7 +1456,18 @@ fn work<H: ConversationHost>(s: &H, d: &Rc<Drawing>, talk: &Talk, one: &Row, tur
             }
         }
     });
-    col().w_full().py(space::XS).children(earlier).children(parts)
+    Some(col().w_full().py(space::XS).children(earlier).children(parts).children(thinks))
+}
+
+fn thought_line(look: &Look, label: &str) -> El {
+    row()
+        .w_full()
+        .min_h(dense(look, size::LOW))
+        .px(space::XS)
+        .gap(space::S)
+        .items_center()
+        .child(icon(&shared::OUTLINE_BRAIN, size::SMALL_SIGN).color(look.muted))
+        .child(rune::text(label.to_owned()).font(text::SMALL).color(look.muted))
 }
 
 /// What the model thought: a line that opens.
@@ -1426,22 +1476,15 @@ fn thought<H: ConversationHost>(s: &H, d: &Drawing, key: &str, words: &str, labe
     let room = s.conversation().room(&d.session);
     let open = room.is_open(key);
     let (session, toggled) = (Rc::clone(&d.session), key.to_owned());
-    let line = row()
+    let line = thought_line(look, &label)
         .key(key.to_owned())
         .role("button")
-        .label(label.clone())
+        .label(label)
         .expanded(open)
         .focusable(true)
-        .w_full()
-        .min_h(dense(look, size::LOW))
-        .px(space::XS)
-        .gap(space::S)
-        .items_center()
         .radius(corner::ROW)
         .hover(look.hover)
         .ring(look)
-        .child(icon(&shared::OUTLINE_BRAIN, size::SMALL_SIGN).color(look.muted))
-        .child(rune::text(label).font(text::SMALL).color(look.muted))
         .on_press(move |s: &mut H, _: &mut Tx| {
             let now = s.clock();
             s.conversation_mut().room_mut(&session).toggle(&toggled, now);
