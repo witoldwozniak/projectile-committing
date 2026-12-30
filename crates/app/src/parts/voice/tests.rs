@@ -121,20 +121,28 @@ fn talk(drawn: &mut Runtime<App>) {
 }
 
 #[test]
-fn without_the_program_the_window_says_what_is_missing_and_works_as_before() {
+fn without_the_program_a_card_says_so_and_nothing_else_changes() {
     let (mut drawn, _) = window(PathBuf::new());
     drawn.state.voice.instead = None;
     press(&mut drawn, Key::Text("Hel".into()));
     click(&mut drawn, &format!("talk-{HERE}"));
-    let problem = drawn.state.problem.clone().expect("it is said");
-    assert!(problem.contains(PROGRAM) && problem.contains("Everything else works"), "{problem}");
+    let says = |drawn: &mut Runtime<App>| host::words(drawn).contains("Voice isn't installed");
+    assert!(says(&mut drawn) && drawn.state.voice.state.session().is_none());
+    assert_eq!((drawn.state.problem.clone(), drawn.state.writing().edit.text.as_str()), (None, "Hel"));
+    // The keyboard is where it was.
+    press(&mut drawn, Key::Text("l".into()));
+    assert_eq!(drawn.state.writing().edit.text, "Hell");
     // What is said to nobody doesn't look for the program again and again.
-    drawn.state.problem = None;
     drawn.state.ask_voice(Ask::Idle);
     assert_eq!(drawn.state.problem, None);
-    click(&mut drawn, &format!("voice-off-{HERE}"));
-    press(&mut drawn, Key::Text("lo".into()));
+    click(&mut drawn, &format!("voice-missing-close-{HERE}"));
+    assert!(!says(&mut drawn));
+    press(&mut drawn, Key::Text("o".into()));
     assert_eq!(drawn.state.writing().edit.text, "Hello");
+
+    click(&mut drawn, &format!("talk-{HERE}"));
+    click(&mut drawn, &format!("voice-how-{HERE}"));
+    assert!(host::words(&mut drawn).contains("cargo build --release --locked --package voice"), "the way to get it");
 }
 
 #[test]

@@ -2,8 +2,10 @@
 //! projects, and in each project its conversations and the threads they started.
 
 mod app;
+mod back;
 mod closing;
 mod crash;
+mod fields;
 mod kept;
 mod keyboard;
 mod keys;
@@ -78,7 +80,7 @@ fn main() -> ExitCode {
     let mut app = App::new(launch);
     app.larger = larger::by_plasma();
     app.opened_by(team::Team::new(), team::says());
-    app.no_github = no_github::says();
+    no_github::begin(&mut app, no_github::says());
     let spec = AppSpec {
         fonts: look::FONTS,
         families: look::FAMILIES,

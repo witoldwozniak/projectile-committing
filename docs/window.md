@@ -43,6 +43,8 @@ become in the [plan](plan.md).
 - **Comments on lines.** In a file and in the changes, a plus beside the line under the pointer begins a comment, and so do a click on
   the number of a line and a drag over several. You write it below these lines, and "Add to message" puts it into the text box. What
   you wrote stays there when you press Escape or go elsewhere, until you add it or click "Discard".
+- **A folder without Git.** Changes can't be shown there. The app says so, with a button that starts Git in that folder. It commits
+  nothing, and without the click nothing happens. While an agent there waits for an answer from you, you answer first.
 - **Two chats at once.** A thread's card, and "+" on the display, open its chat there, beside the conversation that you are in.
   Both work at the same time: keys go where you clicked, and a request of the thread stands in its own chat, so you can go on
   writing in the other. A file from a thread that works in a folder of its own opens over the window, from that folder.

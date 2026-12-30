@@ -30,11 +30,16 @@ pub fn missing(s: &App) -> Option<Missing> {
         (Some(_), _) => "Reactions, replies, tasks, reminders and messages between agents don't work right now.",
         (None, Some(_)) => "Reactions and replies don't reach the agents right now.",
     };
-    // The team starts both, and starts them again.
-    let does = if s.has_team() {
-        "They are started again by themselves."
-    } else {
-        "Open the app from its icon, which starts what they need."
+    // The team starts both, and starts them again. When that doesn't help, the reason comes first.
+    let reason = match tracker {
+        // Without the program that delivers, nobody starts the tracker.
+        Some(_) => projects::delivery::tracker_fails(s).map(str::to_owned).or_else(|| projects::delivery::fails(s)),
+        None => projects::delivery::fails(s),
+    };
+    let does = match reason {
+        _ if !s.has_team() => "Open the app from its icon, which starts what they need.".to_owned(),
+        Some(reason) => format!("{} The app tries it again every half a minute.", look::unseen::spelled(&reason)),
+        None => "The app starts what they need again.".to_owned(),
     };
     let delivery = delivery.map(|why| format!("The program that delivers to agents {why}."));
     let reasons: Vec<&str> = tracker.into_iter().chain(delivery.as_deref()).collect();
@@ -83,6 +88,23 @@ pub fn view(s: &App) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use rune::{AppSpec, Env};
+
+    #[test]
+    fn what_does_not_start_says_why_and_not_that_it_starts_by_itself() {
+        use delivery::windows::About;
+        let mut app = crate::app::tests::app();
+        app.opened_by(Some(crate::team::Team::gone(crate::kept::tests::nowhere())), None);
+        app.loses_the_tracker("Nobody answers.");
+        let says = |app: &crate::app::App| super::missing(app).unwrap().says;
+        assert!(says(&app).ends_with("The app starts what they need again."), "{}", says(&app));
+        app.projects.delivery.has(&[(About::NoTracker, "What they need stops. It says: No room\u{202e}.")]);
+        let expected = "What they need stops. It says: No room⟨U+202E⟩. The app tries it again every half a minute.";
+        assert!(says(&app).ends_with(expected), "{}", says(&app));
+        assert_eq!(app.trouble(), [""; 0], "it is said once");
+        app.projects.delivery.has(&[]);
+        app.projects.delivery.does_not_start("The file is broken.");
+        assert!(says(&app).contains("right after each start. It says: The file is broken."), "{}", says(&app));
+    }
 
     #[test]
     fn the_sentence_can_be_folded_away_and_another_one_shows_again() {
