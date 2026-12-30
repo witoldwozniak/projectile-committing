@@ -1292,6 +1292,36 @@ fn nothing_runs_out_of_a_narrow_window() {
 }
 
 #[test]
+fn the_channels_are_dragged_wider_and_narrower() {
+    let mut drawn = drawn_in(project(Look::dark()), (1600.0, 900.0));
+    settle(&mut drawn);
+    let wide = |drawn: &Runtime<Window>| drawn.presented("channels").unwrap().0[2];
+    let drag = |drawn: &mut Runtime<Window>, by: f32| {
+        let (x, y) = drawn.find("channels-edge").unwrap();
+        drawn.pointer_down(x, y);
+        drawn.pointer_move(x + by, y);
+        drawn.frame(1.0 / 60.0);
+        drawn.pointer_up(x + by, y);
+        settle(drawn);
+    };
+    assert_eq!(wide(&drawn), look::size::CHANNELS);
+    for (by, now) in [(60.0, 340.0), (900.0, 400.0), (-900.0, 200.0), (50.0, 250.0)] {
+        drag(&mut drawn, by);
+        assert!((wide(&drawn) - now).abs() < 1.0, "{by}: {}", wide(&drawn));
+    }
+    // It is kept, and in a smaller window a wide list gives way before the chat and the display do.
+    drag(&mut drawn, 900.0);
+    assert_eq!(drawn.state.part.kept().channels, Some(400.0));
+    drawn.set_viewport((1150.0, 900.0), 1.0);
+    settle(&mut drawn);
+    let left = 1150.0 - look::size::STRIP - look::size::LINE - BOTH;
+    assert!((wide(&drawn) - left).abs() < 2.0, "{}, not {left}", wide(&drawn));
+    drawn.set_viewport((1600.0, 900.0), 1.0);
+    settle(&mut drawn);
+    assert_eq!(wide(&drawn), 400.0);
+}
+
+#[test]
 fn a_narrow_window_folds_the_channels_behind_a_button() {
     let wide = drawn(project(Look::dark()));
     assert!(wide.find("channels").is_some() && wide.find("show-channels").is_none());
